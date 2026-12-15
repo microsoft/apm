@@ -34,6 +34,7 @@ _TARGET = ("--target", "claude", "--parallel-downloads", "0")
 
 @dataclass(frozen=True)
 class _World:
+    binary: Path
     environment: dict[str, str]
     consumer: LocalPackage
     repositories: LocalGitRepositoryFactory
@@ -52,7 +53,7 @@ def _instruction(marker: str) -> str:
     return f"---\napplyTo: '**'\ndescription: rules\n---\n# {marker}\n"
 
 
-def _world(root: Path) -> _World:
+def _world(root: Path, binary: Path) -> _World:
     """One branch-tracking dependency at v1: skill keep, agent old-agent, instruction rules."""
     isolated = IsolatedApmEnvironment.create(root, base_env=dict(os.environ))
     environment = isolated.subprocess_env()
@@ -71,12 +72,12 @@ def _world(root: Path) -> _World:
         dependencies=({"git": url, "ref": "main", "alias": "toolkit"},),
         targets=("claude",),
     )
-    return _World(environment, consumer, repositories, repository)
+    return _World(binary, environment, consumer, repositories, repository)
 
 
 def _apm(world: _World, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        (os.environ["APM_BINARY_PATH"], *args),
+        (str(world.binary), *args),
         cwd=world.consumer.root,
         env=world.environment,
         capture_output=True,
@@ -112,16 +113,17 @@ def _plan_lines(stdout: str) -> list[str]:
     return [line.strip() for line in stdout.splitlines()]
 
 
-@pytest.fixture
-def world(tmp_path: Path, apm_binary_path: Path) -> _World:
-    os.environ.setdefault("APM_BINARY_PATH", str(apm_binary_path))
-    built = _world(tmp_path / "lifecycle")
+def _installed(tmp_path: Path, binary: Path) -> _World:
+    built = _world(tmp_path / "lifecycle", binary)
     installed = _apm(built, "install", *_TARGET)
     assert installed.returncode == 0, installed.stdout + installed.stderr
     return built
 
 
-def test_update_dry_run_lists_added_removed_and_changed_primitives(world: _World) -> None:
+def test_update_dry_run_lists_added_removed_and_changed_primitives(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _installed(tmp_path, apm_binary_path)
     _publish_v2(world)
     root = world.consumer.root
     modules_before = _tree_bytes(root / "apm_modules")
@@ -140,7 +142,10 @@ def test_update_dry_run_lists_added_removed_and_changed_primitives(world: _World
     assert (root / "apm.lock.yaml").read_bytes() == lock_before
 
 
-def test_update_apply_lists_the_same_primitive_changes(world: _World) -> None:
+def test_update_apply_lists_the_same_primitive_changes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _installed(tmp_path, apm_binary_path)
     _publish_v2(world)
 
     applied = _apm(world, "update", "--yes", *_TARGET)
@@ -154,7 +159,8 @@ def test_update_apply_lists_the_same_primitive_changes(world: _World) -> None:
     assert not (claude / "agents" / "old-agent.md").exists()
 
 
-def test_update_with_no_primitive_change_says_so(world: _World) -> None:
+def test_update_with_no_primitive_change_says_so(tmp_path: Path, apm_binary_path: Path) -> None:
+    world = _installed(tmp_path, apm_binary_path)
     (world.repository.worktree / "README.md").write_text("Docs only.\n", encoding="utf-8")
     world.repositories.commit(world.repository, message="docs")
 
@@ -167,8 +173,9 @@ def test_update_with_no_primitive_change_says_so(world: _World) -> None:
 
 
 def test_update_without_a_local_old_copy_lists_names_and_never_claims_no_change(
-    world: _World,
+    tmp_path: Path, apm_binary_path: Path
 ) -> None:
+    world = _installed(tmp_path, apm_binary_path)
     _publish_v2(world)
     import shutil
 
@@ -182,3 +189,24 @@ def test_update_without_a_local_old_copy_lists_names_and_never_claims_no_change(
     assert "agents: -old-agent" in lines, preview.stdout
     assert "content not compared: no local copy of the old version" in lines, preview.stdout
     assert "no primitive changes" not in lines, preview.stdout
+
+
+def test_update_plan_primitive_changes_add_no_git_traffic(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _installed(tmp_path, apm_binary_path)
+    """The indexes read what resolve already fetched: git traffic equals main's.
+
+    main 6710c8e8 runs 12 upload-pack calls for this cold ``update --dry-run``.
+    """
+    _publish_v2(world)
+    trace = tmp_path / "git-trace.txt"
+    world.environment["GIT_TRACE"] = str(trace)
+    try:
+        preview = _apm(world, "update", "--dry-run", *_TARGET)
+    finally:
+        world.environment.pop("GIT_TRACE")
+
+    assert preview.returncode == 0, preview.stdout + preview.stderr
+    assert "skills: +new-skill" in _plan_lines(preview.stdout), preview.stdout
+    assert trace.read_text(encoding="utf-8").count("upload-pack") == 12

@@ -2970,6 +2970,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Update plans compare the resolver's default-branch name with the recorded ref.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-update-plan-recorded-ref",
+        rule_id="contracts-tooling-update-plan-recorded-ref",
+        path="src/apm_cli/install/plan.py",
+        old="    if old_index is None:\n        recorded = frozenset(old_names)\n",
+        new="    if old_index is None:\n        package_primitive_index(Path(), '')\n"
+        "        recorded = frozenset(old_names)\n",
+        intent="The pure plan module walks a package tree itself instead of plan_inputs (#6331).",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-vcs-metadata-membership",
         rule_id="contracts-tooling-vcs-metadata-membership",
         path="src/apm_cli/install/phases/local_content.py",

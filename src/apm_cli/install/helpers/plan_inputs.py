@@ -39,6 +39,7 @@ def confirm_update_plan(
         if selected_dependency_failed(ctx):
             raise_selected_dependency_failure(ctx)
         plan = build_resolved_update_plan(ctx, lockfile)
+        plan = plan.with_primitive_changes(_primitive_changes(ctx, lockfile, plan))
         if not plan_callback(plan):
             return False
     from apm_cli.install.service import InstallService
@@ -105,3 +106,49 @@ def build_resolved_update_plan(ctx: InstallContext, lockfile: LockFile | None) -
         resolved_content_hashes=ctx.package_hashes,
         verified_sources=verified_marketplace_sources(ctx),
     )
+
+
+def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: UpdatePlan) -> dict:
+    """Index each moved dependency's old and new copy for the plan (#6331).
+
+    Resolve already fetched the new copy into ``apm_modules`` and kept the
+    copy it replaced until commit or rollback, so nothing is fetched here:
+    one tree walk per moved package per side. With no old copy on disk the
+    old names come from the lockfile rows.
+    """
+    from apm_cli.install.plan import diff_primitives
+    from apm_cli.install.primitive_index import package_primitive_index
+    from apm_cli.lens.apm_layers import recorded_primitive_names
+
+    moved = {entry.dep_key for entry in plan.entries if entry.action == "update"}
+    if not moved or lockfile is None or ctx.apm_modules_dir is None:
+        return {}
+    staging = getattr(getattr(ctx, "transaction", None), "resolution", None)
+    from apm_cli.core.scope import is_user_scope
+
+    user_scope = ctx.scope is not None and is_user_scope(ctx.scope)
+    changes = {}
+    for dependency in ctx.deps_to_install:
+        key = dependency.get_unique_key()
+        locked = lockfile.dependencies.get(key)
+        if key not in moved or locked is None:
+            continue
+        path = dependency.get_install_path(ctx.apm_modules_dir)
+        prior = staging.prior_copy(path) if staging is not None else None
+        subset = frozenset(locked.skill_subset or ())
+
+        def index(root, name=path.name, subset=subset):
+            found = package_primitive_index(root, name)
+            return {
+                k: v for k, v in found.items() if k[0] != "skill" or not subset or k[1] in subset
+            }
+
+        old_names = {
+            ("prompt" if kind == "command" else kind, name)
+            for kind, name in recorded_primitive_names(locked.deployed_files, user_scope=user_scope)
+            if kind != "canvas"
+        }
+        changes[key] = diff_primitives(
+            index(prior) if prior is not None else None, index(path), old_names
+        )
+    return changes

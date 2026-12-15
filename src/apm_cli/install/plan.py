@@ -27,11 +27,12 @@ Design notes
 * Frozen dataclasses (``PlanEntry``, ``UpdatePlan``) so callers can
   freely pass them across phase boundaries without aliasing risk.
 * The ``deployed_files`` shown in a plan entry are taken from the
-  EXISTING lockfile (i.e. what is currently on disk).  We do not yet
-  know the post-update file list at the plan checkpoint, since
-  integration has not run.  Showing the "files at risk" surface is
-  honest enough for P0; a richer post-download diff is a P1+
-  enhancement.
+  EXISTING lockfile (i.e. what is currently on disk); ``--verbose``
+  previews them.
+* ``primitive_changes`` lists the primitives a moved dependency adds,
+  removes and changes (#6331). :func:`diff_primitives` compares two
+  package indexes that ``install/helpers/plan_inputs.py`` reads; this
+  module only compares and renders them.
 """
 
 from __future__ import annotations
@@ -128,6 +129,43 @@ def _short_sha(commit: str | None, length: int = 7) -> str:
 
 
 @dataclass(frozen=True)
+class PrimitiveChanges:
+    """Primitives one moved dependency adds, removes and changes, as ``(kind, name)``.
+
+    ``compared`` is False when no copy of the old version was on disk: the old
+    names then come from the lockfile rows and content is not compared.
+    """
+
+    added: tuple[tuple[str, str], ...] = ()
+    removed: tuple[tuple[str, str], ...] = ()
+    changed: tuple[tuple[str, str], ...] = ()
+    compared: bool = True
+
+
+def diff_primitives(
+    old_index: Mapping[tuple[str, str], str] | None,
+    new_index: Mapping[tuple[str, str], str],
+    old_names: Iterable[tuple[str, str]] = (),
+) -> PrimitiveChanges:
+    """Compare a dependency's old and new primitive indexes (pure)."""
+    if old_index is None:
+        recorded = frozenset(old_names)
+        kinds = {kind for kind, _ in recorded}
+        new_keys = {key for key in new_index if key[0] in kinds}
+        return PrimitiveChanges(
+            added=tuple(sorted(new_keys - recorded)),
+            removed=tuple(sorted(recorded - set(new_index))),
+            compared=False,
+        )
+    old_keys, new_keys = set(old_index), set(new_index)
+    return PrimitiveChanges(
+        added=tuple(sorted(new_keys - old_keys)),
+        removed=tuple(sorted(old_keys - new_keys)),
+        changed=tuple(sorted(k for k in old_keys & new_keys if old_index[k] != new_index[k])),
+    )
+
+
+@dataclass(frozen=True)
 class PlanEntry:
     """One dependency's before/after state in an :class:`UpdatePlan`.
 
@@ -152,6 +190,7 @@ class PlanEntry:
     new_content_hash: str | None = None
 
     deployed_files: tuple[str, ...] = ()
+    primitive_changes: PrimitiveChanges | None = None
 
     @property
     def has_changes(self) -> bool:
@@ -184,6 +223,16 @@ class UpdatePlan:
     @property
     def changed_entries(self) -> tuple[PlanEntry, ...]:
         return tuple(e for e in self.entries if e.has_changes)
+
+    def with_primitive_changes(self, changes: Mapping[str, PrimitiveChanges]) -> UpdatePlan:
+        """Return the plan with each entry's primitive changes attached by dependency key."""
+        return replace(
+            self,
+            entries=tuple(
+                replace(e, primitive_changes=changes[e.dep_key]) if e.dep_key in changes else e
+                for e in self.entries
+            ),
+        )
 
     def excluding(self, dep_keys: Iterable[str]) -> UpdatePlan:
         """Return the plan without *dep_keys* (shown elsewhere, e.g. as pin rewrites)."""
@@ -493,7 +542,9 @@ def render_plan_text(plan: UpdatePlan, *, verbose: bool = False) -> str:
         symbol = _ACTION_SYMBOLS.get(entry.action, "[?]")
         lines.append(f"  {symbol} {entry.display_name}")
         lines.append(f"      ref: {_format_ref_change(entry)}")
-        if entry.deployed_files:
+        if entry.primitive_changes is not None:
+            lines.extend(_primitive_change_lines(entry.primitive_changes))
+        if entry.deployed_files and (verbose or entry.primitive_changes is None):
             preview = ", ".join(entry.deployed_files[:3])
             if len(entry.deployed_files) > 3:
                 preview += f", +{len(entry.deployed_files) - 3} more"
@@ -525,6 +576,27 @@ def render_plan_text(plan: UpdatePlan, *, verbose: bool = False) -> str:
             lines.append("  " + "  ".join(legend_bits))
 
     return "\n".join(lines).rstrip()
+
+
+def _primitive_change_lines(changes: PrimitiveChanges) -> list[str]:
+    """One line per kind: ``+`` added, ``-`` removed, ``~`` changed, in list order."""
+    from apm_cli.install.primitive_index import KIND_LABELS
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    marks: dict[str, list[str]] = {}
+    for symbol, items in (("+", changes.added), ("-", changes.removed), ("~", changes.changed)):
+        for kind, name in items:
+            marks.setdefault(kind, []).append(symbol + printable_ascii_text(name))
+    lines = [
+        f"      {label}: {'  '.join(marks[kind])}"
+        for kind, label in KIND_LABELS.items()
+        if kind in marks
+    ]
+    if not changes.compared:
+        lines.append("      content not compared: no local copy of the old version")
+    elif not lines:
+        lines.append("      no primitive changes")
+    return lines
 
 
 _ACTION_SYMBOLS = {
