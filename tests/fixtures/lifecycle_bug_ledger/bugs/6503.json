@@ -1,6 +1,9 @@
 {
   "issue": 6503,
-  "pr": 6531,
+  "pr": [
+    6531,
+    6546
+  ],
   "fixed_in": "0.42.0",
   "summary": "A Git dependency from a SHA-256 repository, as a subdirectory or a whole repository, failed with a misleading clone, mirror or rev-parse error; install now refuses it with one clear message naming the dependency.",
   "failure_modes": [

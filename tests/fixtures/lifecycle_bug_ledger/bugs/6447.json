@@ -1,6 +1,9 @@
 {
   "issue": 6447,
-  "pr": 6525,
+  "pr": [
+    6525,
+    6546
+  ],
   "fixed_in": "Unreleased",
   "summary": "With no apm.yml, apm install <pkg> --target <t>, where every requested target was an experimental target with its flag disabled, still discovered and fetched org policy and probed the named package before printing the enable hint. The install-entry preflight now refuses an install that names packages with no manifest too, so it prints only the hint and exits 0 with no request and no write; a bare install keeps its missing-manifest error, and an invalid apm.yml now exits 2 before the package probe instead of after it (exit 1 when the package was unreachable).",
   "failure_modes": [

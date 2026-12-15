@@ -1,6 +1,9 @@
 {
   "issue": 6453,
-  "pr": 6529,
+  "pr": [
+    6529,
+    6546
+  ],
   "fixed_in": "Unreleased",
   "summary": "apm install -g retired a legacy skill copy recorded by an earlier --legacy-skill-paths install through a link: the stale-file cleanup deleted SKILL.md inside a symlinked skill folder or below a symlinked legacy skills root, and the kept line did not name the link. The folder and its target now stay untouched, keep their lockfile claim and are named once with the link target; a plain legacy copy is still retired. Red first: test_a_reinstall_never_removes_through_a_linked_legacy_skill_folder[folder] and [parent].",
   "why_missed": "links.scope_policy already forbade deleting through a followed link, but its cells covered only pinned deletes and configured roots, and no cross-cutting oracle compared removed paths against links, so the legacy-retirement cleanup path was never observed",
