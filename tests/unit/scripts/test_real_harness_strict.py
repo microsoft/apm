@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,9 @@ def test_expected_json_holds_every_strict_cell_for_claude_and_copilot() -> None:
     committed = {cell for cell in EXPECTED if "-strict-" in cell}
     lane = {cell for harness in probe.HARNESSES for cell in strict_cells(harness)}
     assert committed == lane
-    assert len(lane) == 2 * 3 * 2 * 2 * 2
+    # Claude: 3 policies + 4 allowlist policies; Copilot: 3 (its allowlist is unverified).
+    assert len(strict_cells("claude")) == 7 * 2 * 2 * 2
+    assert len(strict_cells("copilot")) == 3 * 2 * 2 * 2
 
 
 def test_every_vendor_positive_control_is_expected_to_load() -> None:
@@ -223,3 +226,55 @@ def test_the_known_red_list_is_exactly_the_tracked_expectations_and_only_shrinks
     assert probe.known_red_growth(smaller, listed) == []
     (added,) = probe.known_red_growth(listed, smaller)
     assert added.startswith(f"{next(iter(listed))}: known-red cell added")
+
+
+@pytest.mark.parametrize(
+    ("policy", "scope", "entry"),
+    [
+        ("allow-dir-exact", "project", "directory-abs"),
+        ("allow-dir-exact", "user", "directory-abs"),
+        ("allow-dir-pattern", "project", "pattern-abs"),
+        ("allow-as-written", "project", "as-written"),
+        ("allow-pattern-miss", "user", "miss"),
+    ],
+)
+def test_an_allowlist_policy_adds_one_entry_for_apms_directory(
+    tmp_path: Path, policy: str, scope: str, entry: str
+) -> None:
+    world = StrictRun(tmp_path, "claude", policy, scope)
+    folder = world.apm_marketplace_dir()
+    settings = world.settings_path()
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    written = {"source": "directory", "path": "./.agents/plugins"}
+    settings.write_text(
+        json.dumps({"extraKnownMarketplaces": {"apm-p-1": {"source": written}}}), encoding="utf-8"
+    )
+    url = "http://127.0.0.1:1/rh-vendor.git"
+    vendor, extra = world.policy_payload(url)["strictKnownMarketplaces"]
+    assert vendor == {"source": "git", "url": url}
+    if entry == "directory-abs":
+        assert extra == {"source": "directory", "path": str(folder)}
+    elif entry == "pattern-abs":
+        assert re.fullmatch(extra["pathPattern"], str(folder))
+    elif entry == "as-written":
+        assert extra == written
+    else:
+        assert not re.search(extra["pathPattern"], str(folder))
+
+
+def test_allowlist_expectations_load_except_the_relative_path_and_the_negative_control() -> None:
+    for cell, row in EXPECTED.items():
+        if "-strict-allow-" not in cell or "-apm-" not in cell:
+            continue
+        refused = "-allow-pattern-miss-" in cell or "-allow-as-written-apm-project-" in cell
+        assert row["verdict"] == ("DOES NOT LOAD" if refused else "LOADS"), cell
+        assert "issue" not in row and probe.creditable(row)
+
+
+def test_an_allowlist_cell_names_the_running_claude_version(tmp_path: Path) -> None:
+    world = StrictRun(tmp_path, "claude", "allow-dir-pattern", "project")
+    session = _claude_session(apm=False, vendor=True)
+    world.records["sessions"]["cold"] = {**session, "claude_version": "2.1.323"}
+    row = world.finish_cell("apm", "cold", "2.1.323 (Claude Code)")
+    assert row["verdict"] == "DOES NOT LOAD"
+    assert row["reason"].endswith("(claude 2.1.323)")

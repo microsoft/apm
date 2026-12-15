@@ -13,6 +13,19 @@ root-owned managed-settings file (``/etc/claude-code/managed-settings.json``,
 ``managed-disabled``
     ``enabledPlugins`` turns APM's plugin off by key.
 
+Claude only (Copilot's allowlist source types are unverified), remote-only plus
+one allowlist entry for APM's marketplace directory:
+
+``allow-dir-exact``
+    ``{"source": "directory", "path": <resolved absolute .agents/plugins>}``.
+``allow-as-written``
+    the directory source exactly as APM wrote it in settings (project scope:
+    the relative ``./.agents/plugins``; user scope: an absolute path).
+``allow-dir-pattern``
+    ``{"source": "pathPattern", "pathPattern": "^<escaped absolute dir>$"}``.
+``allow-pattern-miss``
+    a ``pathPattern`` that matches nothing: the negative control.
+
 Under the same policy, a vendor-route positive control installs another plugin
 from that allowed git marketplace (served on loopback by ``git http-backend``)
 with the harness's own documented commands, so the cell proves it can see a
@@ -36,6 +49,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -57,6 +71,12 @@ from scripts.real_harness.probe import (
 )
 
 POLICIES = ("permissive", "remote-only", "managed-disabled")
+ALLOWLIST_POLICIES = (
+    "allow-dir-exact",
+    "allow-as-written",
+    "allow-dir-pattern",
+    "allow-pattern-miss",
+)
 ROUTES = ("apm", "vendor")
 CACHES = ("cold", "warm")
 HARNESSES = ("claude", "copilot")
@@ -109,13 +129,18 @@ def cell_id(harness: str, policy: str, route: str, scope: str, cache: str) -> st
     return f"{harness}-strict-{policy}-{route}-{scope}-{cache}"
 
 
+def policies(harness: str) -> tuple[str, ...]:
+    """The policies the lane applies for *harness*."""
+    if harness == "claude":
+        return (*POLICIES, *ALLOWLIST_POLICIES)
+    return POLICIES if harness in HARNESSES else ()
+
+
 def strict_cells(harness: str) -> list[str]:
     """Every strict cell the lane runs for *harness* (the expected.json family)."""
-    if harness not in HARNESSES:
-        return []
     return [
         cell_id(harness, policy, route, scope, cache)
-        for policy in POLICIES
+        for policy in policies(harness)
         for route in ROUTES
         for scope in SCOPES
         for cache in CACHES
@@ -228,9 +253,34 @@ class StrictRun(Cell):
             self.run(label, argv, cwd)
         return served
 
+    def apm_marketplace_dir(self) -> Path:
+        return (self.project if self.scope == "project" else self.home) / ".agents" / "plugins"
+
+    def allowlist_entry(self) -> dict | None:
+        """The extra strictKnownMarketplaces entry for APM's directory, by policy."""
+        folder = str(self.apm_marketplace_dir())
+        if self.policy_name == "allow-dir-exact":
+            return {"source": "directory", "path": folder}
+        if self.policy_name == "allow-dir-pattern":
+            return {"source": "pathPattern", "pathPattern": "^" + re.escape(folder) + "$"}
+        if self.policy_name == "allow-pattern-miss":
+            return {"source": "pathPattern", "pathPattern": "^/nonexistent/rh-probe/.*$"}
+        if self.policy_name == "allow-as-written":
+            known = json.loads(_read(self.settings_path()) or "{}").get("extraKnownMarketplaces")
+            for entry in (known or {}).values():
+                source = (entry or {}).get("source") or {}
+                if source.get("source") == "directory":
+                    return dict(source)
+            raise RuntimeError("APM wrote no directory marketplace to allowlist as written")
+        return None
+
     def policy_payload(self, vendor_url: str) -> dict:
-        if self.policy_name == "remote-only":
-            return {"strictKnownMarketplaces": [{"source": "git", "url": vendor_url}]}
+        if self.policy_name == "remote-only" or self.policy_name in ALLOWLIST_POLICIES:
+            entries: list[dict] = [{"source": "git", "url": vendor_url}]
+            extra = self.allowlist_entry()
+            if extra is not None:
+                entries.append(extra)
+            return {"strictKnownMarketplaces": entries}
         if self.policy_name == "managed-disabled":
             return {"enabledPlugins": dict.fromkeys(self.apm_plugin_keys(), False)}
         return {}
@@ -296,8 +346,22 @@ class StrictRun(Cell):
             def ready() -> bool:
                 return all("tools/list" in _read(m) for m in (self.mcp_marker, self.vendor_mcp))
 
-            output, init = self.claude_session(f"session-{cache}", self.project, ready)
+            debug = self.logs / f"claude-debug-{cache}.log"
+            output, init = self.claude_session(
+                f"session-{cache}", self.project, ready, ("--debug-file", str(debug))
+            )
+            # Claude's own reason when policy blocks a plugin (anthropics/claude-code#82621).
+            record["policy_block"] = sorted(
+                {
+                    line.split("[DEBUG]", 1)[-1].strip()
+                    for line in _read(debug).splitlines()
+                    if "marketplace-blocked-by-policy" in line
+                    or "not in the allowed marketplace list" in line
+                }
+            )
             init = init or {}
+            # The running version, so a later regression is a version-tagged flip.
+            record["claude_version"] = init.get("claude_code_version")
             record["init_plugins"] = [p.get("name") for p in init.get("plugins") or []]
             record["init_skills"] = [s for s in init.get("skills") or [] if "rh-" in s]
             record["started"] = bool(init)
@@ -401,6 +465,9 @@ class StrictRun(Cell):
 
     def finish_cell(self, route: str, cache: str, version: str) -> dict:
         verdict, reason = self.verdict(route, cache)
+        if self.policy_name in ALLOWLIST_POLICIES:
+            running = self.records["sessions"].get(cache, {}).get("claude_version") or version
+            reason = f"{reason} (claude {running})"
         cell = cell_id(self.harness, self.policy_name, route, self.scope, cache)
         result = {
             "cell": cell,

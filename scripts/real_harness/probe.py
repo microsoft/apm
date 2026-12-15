@@ -548,12 +548,15 @@ class Cell:
         self.run("tmux-kill", [*tmux, "kill-server"], cwd, timeout=30)
         self.evidence["screen_tail"] = _tail(screen.stdout, 3000)
 
-    def claude_session(self, label: str, cwd: Path, ready=None) -> tuple[str, dict | None]:
+    def claude_session(
+        self, label: str, cwd: Path, ready=None, extra: tuple[str, ...] = ()
+    ) -> tuple[str, dict | None]:
         """Run ``claude -p`` and stop it once the plugin MCP server lists tools after init.
 
         The model call can never succeed (closed ANTHROPIC_BASE_URL), so waiting
         for the client's retries only burns time; hooks and MCP start by then.
-        *ready* replaces the "MCP server listed its tools" stop condition.
+        *ready* replaces the "MCP server listed its tools" stop condition;
+        *extra* arguments go after the fixed ones.
         """
         ready = ready or (lambda: "tools/list" in self.mcp_methods())
         argv = [
@@ -565,6 +568,7 @@ class Cell:
             "--verbose",
             "--max-turns",
             "1",
+            *extra,
         ]
         log = self.logs / f"{len(self.steps):02d}-{label}.log"
         started = time.monotonic()
@@ -1499,11 +1503,11 @@ def main() -> int:
     for env in args.env or defaults:
         for scope in args.scope or SCOPES:
             if env == STRICT_ENV:
-                from scripts.real_harness.strict import POLICIES, StrictRun
+                from scripts.real_harness.strict import StrictRun, policies
 
                 if args.harness not in ("claude", "copilot"):
                     parser.error("--env strict supports --harness claude or copilot")
-                for policy in POLICIES:
+                for policy in policies(args.harness):
                     for result in StrictRun(args.out, args.harness, policy, scope).execute():
                         print(
                             f"{result['cell']}: {result['verdict']} ({result['reason']})",
