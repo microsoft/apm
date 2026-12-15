@@ -168,11 +168,29 @@ def test_a_nested_directory_claim_never_hides_its_ancestor_files(
         "skill/SKILL.md",
         "skill/refs/ref.md",
     ]
-    # A nested claim reuses its ancestor's walk: no folder is listed twice.
+    # A nested claim reuses its ancestor's walk: no folder is listed twice, and a
+    # directory whose hashed file claims list it is never walked.
     root = os.fspath(tmp_path)
     assert sorted(calls["scandir"]) == sorted(
-        os.path.join(root, *rel.split("/")) for rel in ("kit", "kit/sub", "skill", "skill/refs")
+        os.path.join(root, *rel.split("/")) for rel in ("kit/sub", "skill", "skill/refs")
     )
+
+
+def test_a_directory_listed_by_hashed_file_claims_is_never_walked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6489 cost: a skill lock records its directory AND its hashed files; nothing is walked."""
+    for rel in ("skill/SKILL.md", "skill/cache/big/blob.bin"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("f", encoding="utf-8")
+    lock = _lock("skill", "skill/SKILL.md", hashed=("skill/SKILL.md",))
+    from apm_cli.install.helpers.gitattributes import merged_surfaces
+
+    merged_surfaces(tmp_path)
+    calls = _count_io(monkeypatch)
+
+    assert deployed_paths(lock, tmp_path) == ["skill/SKILL.md"]
+    assert calls["scandir"] == []
 
 
 def _files(root: Path, *rels: str) -> None:
