@@ -706,6 +706,50 @@ def _run_split(ctx) -> TargetSplit | None:
     return split_declared_targets(package_target_selection(package), ctx.target_override)
 
 
+def merged_config_files(project_root: Path, harness: str) -> list[str]:
+    """Project files *harness* merges entries into (its hook settings and MCP config)."""
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    files: list[str] = []
+    config = _MERGE_HOOK_TARGETS.get(harness)
+    target = KNOWN_TARGETS.get(harness)
+    if config is not None and target is not None and target.root_dir:
+        files.append(f"{target.root_dir}/{config.config_filename}")
+    try:
+        from apm_cli.factory import ClientFactory
+
+        mcp = Path(
+            ClientFactory.create_client(harness, project_root=project_root).get_config_path()
+        )
+        files.append(mcp.resolve().relative_to(project_root.resolve()).as_posix())
+    except Exception:
+        pass
+    return files
+
+
+def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]:
+    """Drop a personal harness that would merge entries into a file git tracks.
+
+    Interim until personal entries go to the harness's own local files: the
+    team's shared settings or MCP file is never written for one developer.
+    """
+    files = {name: merged_config_files(ctx.project_root, name) for name in harnesses}
+    tracked = tracked_paths(ctx.project_root, [f for names in files.values() for f in names])
+    kept = []
+    for name in harnesses:
+        hit = sorted(f for f in files[name] if f in tracked)
+        if not hit:
+            kept.append(name)
+        elif ctx.logger:
+            ctx.logger.warning(
+                f"Not deploying your {name}: git tracks {', '.join(hit)}, and APM never "
+                f"writes your entries into a shared file. To share {name} with the "
+                f"team, run: apm targets add {name}"
+            )
+    return tuple(kept)
+
+
 def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     """Choose this developer's harnesses for the run and record them on ``ctx``.
 
@@ -730,6 +774,10 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
         return ()
     if saved is None and personal.source != SOURCE_FLAG:
         save_choice(ctx.project_root, personal.harnesses)
+    harnesses = _withhold_tracked_merges(ctx, personal.harnesses)
+    if not harnesses:
+        return ()
+    personal = PersonalChoice(harnesses, personal.source)
     ctx.personal_targets = personal.harnesses
     if ctx.logger:
         from apm_cli.core.target_detection import provenance_line

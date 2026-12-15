@@ -190,3 +190,23 @@ def test_removing_a_personal_harness_cleans_only_its_files(tmp_path: Path) -> No
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
     assert _exclude_block(bob) is None, args
     oracles.no_cross_dev_deletes(bob, args=args)
+
+
+def test_a_personal_harness_never_merges_into_a_tracked_shared_file(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world, declared=("cursor",))
+    ana.write(".claude/settings.json", '{"permissions": {}}\n')
+    ana.commit_push("team shares Claude settings")
+    bob = world.dev("bob", harness="claude")
+    before, lock_before = bob.snapshot(), world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    output = f"{result.stdout}\n{result.stderr}"
+    assert "Not deploying your claude: git tracks .claude/settings.json" in output, args
+    after = bob.snapshot()
+    assert after[".claude/settings.json"] == before[".claude/settings.json"], args
+    assert not [p for p in oracles.changed(before, after) if p.startswith(".claude/")], args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)

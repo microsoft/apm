@@ -11,7 +11,7 @@ from apm_cli.core.target_detection import TargetSplit
 from apm_cli.install import harness_overlay as overlay
 from apm_cli.install.harness_overlay import PersonalChoice, PlannedOutput
 
-pytestmark = pytest.mark.component
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I5")]
 
 
 def _repo(root: Path) -> Path:
