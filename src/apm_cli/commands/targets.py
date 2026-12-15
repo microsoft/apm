@@ -248,14 +248,14 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
 
 
 @targets.command("add", help="Add harnesses to the team's targets (apm.yml targets:).")
-@click.argument("names", nargs=-1, required=True)
+@click.argument("names", nargs=-1)
 def add(names: tuple[str, ...]) -> None:
     """Add harnesses to apm.yml ``targets:``, the team set the lockfile records."""
     _edit_team_targets("add", names)
 
 
 @targets.command("remove", help="Remove harnesses from the team's targets (apm.yml targets:).")
-@click.argument("names", nargs=-1, required=True)
+@click.argument("names", nargs=-1)
 def remove(names: tuple[str, ...]) -> None:
     """Remove harnesses from apm.yml ``targets:``."""
     _edit_team_targets("remove", names)
@@ -266,6 +266,12 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     from apm_cli.core.team_targets import add_team_target, remove_team_target
     from apm_cli.utils.console import _rich_error, _rich_success
 
+    if not names:
+        from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
+
+        remedy = TEAM_TARGETS_DECLARE.with_command(f"apm targets {action} <harness>...")
+        _rich_error(f"No harnesses named. {remedy.sentence()}")
+        raise SystemExit(2)
     edit = add_team_target if action == "add" else remove_team_target
     try:
         team, unchanged = edit(Path.cwd(), names)

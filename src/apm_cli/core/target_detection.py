@@ -934,17 +934,21 @@ class EffectiveTargetDecision:
 
 @dataclass(frozen=True)
 class TargetSplit:
-    """A run's target request split against the team set apm.yml declares (#5955).
+    """A run's target request split against the team set (#5955, team model v2).
 
-    ``declared`` is apm.yml ``targets:`` (``None``: not declared, legacy mode);
-    ``team`` is what the run deploys for the team and the lockfile records;
-    ``outside`` is what ``--target`` asked for beyond the declared set.
+    ``mode`` is ``declared`` (apm.yml ``targets:``), ``inferred`` (no ``targets:``;
+    the team set inferred from the committed lock and tracked markers) or
+    ``legacy`` (neither: today's selection, kept as-is). ``declared`` is the
+    apm.yml set (``None`` unless declared); ``team`` is what the run deploys for
+    the team and the lockfile records; ``outside`` is what ``--target`` asked
+    for beyond the team set.
     """
 
     declared: tuple[str, ...] | None
     team: tuple[str, ...]
     outside: tuple[str, ...]
     source: str
+    mode: Literal["declared", "inferred", "legacy"] = "legacy"
 
 
 def _target_tokens(value: str | Iterable[str] | None) -> tuple[str, ...]:
@@ -956,27 +960,40 @@ def _target_tokens(value: str | Iterable[str] | None) -> tuple[str, ...]:
     )
 
 
-def split_declared_targets(
-    manifest_target: str | list[str] | None, explicit_target: str | list[str] | None
-) -> TargetSplit:
-    """Split *explicit_target* against the declared team set; pure, no filesystem.
+def _split_against(team_set: tuple[str, ...], requested: tuple[str, ...]):
+    """``(team, outside)`` of *requested* against *team_set*; ``all`` asks for the set."""
+    if not requested or "all" in requested:
+        return team_set, ()
+    if "all" in team_set:
+        return requested, ()
+    inside = tuple(name for name in requested if name in team_set)
+    return inside, tuple(name for name in requested if name not in team_set)
 
-    Legacy mode (nothing declared) keeps the request as-is. Declared mode deploys
-    the declared set, or the requested names inside it; ``all`` asks for the set.
+
+def split_declared_targets(
+    manifest_target: str | list[str] | None,
+    explicit_target: str | list[str] | None,
+    inferred: object | None = None,
+) -> TargetSplit:
+    """Split *explicit_target* against the team set; pure, no filesystem.
+
+    *inferred* is ``core.team_inference``'s ``InferredTeam`` (``team``, ``source``)
+    when apm.yml declares no ``targets:``; without it the run is legacy and the
+    request is kept as-is.
     """
     requested = _target_tokens(explicit_target)
-    if manifest_target is None:
-        return TargetSplit(None, requested, (), FLAG_TARGET_SOURCE if requested else "auto-detect")
-    declared = _target_tokens(manifest_target)
-    if not requested or "all" in requested or "all" in declared:
-        source = FLAG_TARGET_SOURCE if requested else MANIFEST_TARGET_SOURCE
-        return TargetSplit(declared, requested if "all" in declared else declared, (), source)
-    return TargetSplit(
-        declared,
-        tuple(name for name in requested if name in declared),
-        tuple(name for name in requested if name not in declared),
-        FLAG_TARGET_SOURCE,
-    )
+    flag_source = FLAG_TARGET_SOURCE if requested else None
+    if manifest_target is not None:
+        declared = _target_tokens(manifest_target)
+        team, outside = _split_against(declared, requested)
+        return TargetSplit(
+            declared, team, outside, flag_source or MANIFEST_TARGET_SOURCE, "declared"
+        )
+    if inferred is not None:
+        inferred_team = tuple(sorted(inferred.team))
+        team, outside = _split_against(inferred_team, requested)
+        return TargetSplit(None, team, outside, flag_source or inferred.source, "inferred")
+    return TargetSplit(None, requested, (), flag_source or "auto-detect", "legacy")
 
 
 def lock_records_for(split: TargetSplit, records: dict, prior: Iterable = ()) -> dict:
@@ -988,7 +1005,7 @@ def lock_records_for(split: TargetSplit, records: dict, prior: Iterable = ()) ->
     per-developer records wait for the explicit migration. Records of non-harness
     owners (MCP, LSP, legacy) always stay.
     """
-    if split.declared is None or "all" in split.declared:
+    if split.mode != "declared" or "all" in split.declared:
         return dict(records)
     team = set(split.declared)
     held = set(prior)

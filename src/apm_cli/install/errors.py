@@ -66,8 +66,8 @@ def refuse_outside_targets(split: Any, logger: Any) -> None:
 
     The single refusal of declared mode; *split* is a ``TargetSplit``.
     """
-    if not split.outside:
-        return
+    if split.mode != "declared" or not split.outside:
+        return  # inferred mode keeps today's behaviour until personal harnesses (S4)
     from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
 
     for name in split.outside:

@@ -75,3 +75,59 @@ def test_a_singular_target_is_folded_into_the_team_list(tmp_path: Path) -> None:
     assert team == ["claude", "copilot"]
     assert "target:" not in text.replace("targets:", "")
     assert "targets:" in text and "copilot" in text
+
+
+def test_a_bare_add_names_the_fix_and_writes_nothing(tmp_path: Path, monkeypatch) -> None:
+    """Until the team set can be inferred, `apm targets add` with no names refuses."""
+    from click.testing import CliRunner
+
+    from apm_cli.commands.targets import targets
+
+    root = _project(tmp_path)
+    original = (root / "apm.yml").read_bytes()
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(targets, ["add"])
+
+    assert result.exit_code == 2, result.output
+    assert "No harnesses named" in result.output
+    assert "apm targets add <harness>..." in result.output
+    assert (root / "apm.yml").read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("manifest", "flag", "inferred", "expected"),
+    [
+        pytest.param(None, None, None, ((), (), "legacy"), id="legacy-detect"),
+        pytest.param(None, "cursor", None, (("cursor",), (), "legacy"), id="legacy-flag"),
+        pytest.param(["claude"], None, None, (("claude",), (), "declared"), id="declared"),
+        pytest.param(["claude"], "cursor", None, ((), ("cursor",), "declared"), id="outside"),
+        pytest.param(
+            ["claude", "copilot"],
+            "all",
+            None,
+            (("claude", "copilot"), (), "declared"),
+            id="declared-all",
+        ),
+        pytest.param(
+            None,
+            None,
+            {"claude", "copilot"},
+            (("claude", "copilot"), (), "inferred"),
+            id="inferred",
+        ),
+        pytest.param(
+            None, "cursor", {"claude"}, ((), ("cursor",), "inferred"), id="inferred-outside"
+        ),
+    ],
+)
+def test_split_declared_targets_modes(manifest, flag, inferred, expected) -> None:
+    """Owner table: team, outside and mode of every selection the split decides."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import split_declared_targets
+
+    team = None if inferred is None else SimpleNamespace(team=frozenset(inferred), source="i")
+    split = split_declared_targets(manifest, flag, team)
+
+    assert (split.team, split.outside, split.mode) == expected

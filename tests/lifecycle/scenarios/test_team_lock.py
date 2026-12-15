@@ -79,7 +79,7 @@ def test_a_declared_target_given_by_flag_installs_and_locks(tmp_path: Path) -> N
 
 
 _EMPTY = KnownFailure(
-    "#5955",
+    "#6609",
     "targets: [] is not a team that commits no harness files",
     r"empty team set",
     kind="deferred-design",
