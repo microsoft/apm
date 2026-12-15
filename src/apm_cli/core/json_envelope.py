@@ -132,10 +132,10 @@ def local_path_field(path: object, *, mode: str = "json") -> str | None:
     ``mode="json"``: a path-valued field; an absolute local path is replaced
     whole by ``[local-path]``. ``mode="text"``: human-readable output. In CI,
     where logs are shared, an absolute local path is shown as ``[local-path]``,
-    its folder name and the first six hex digits of the SHA-256 of the
-    expanded, normalized path, so two local sources stay two lines (even with
-    one folder name) and each stays recognisable; the home folder and its
-    parents are never named.
+    its folder name and the first six hex digits of the SHA-256 of its
+    project-relative or ``~/``-relative path (:func:`_digest_preimage`), so two
+    local sources stay two lines (even with one folder name) and each stays
+    recognisable; the home folder and its parents are never named.
     Outside CI, and for any other text, it is shown as written.
     """
     if path is None:
@@ -156,9 +156,20 @@ def local_path_field(path: object, *, mode: str = "json") -> str | None:
     # The home folder or one of its parents would name the user: label only.
     if not name or name == "~" or home == where or home.startswith(os.path.join(where, "")):
         return LOCAL_PATH_PLACEHOLDER
-    # Two folders with one name stay two lines: a short, one-way digest of the path.
-    digest = hashlib.sha256(where.encode("utf-8", "surrogateescape")).hexdigest()[:6]
-    return f"{LOCAL_PATH_PLACEHOLDER} {name} #{digest}"
+    # Two folders with one name stay two lines: a short, one-way digest of the path
+    # with no user-specific prefix, so it cannot confirm a guessed user name.
+    digest = hashlib.sha256(_digest_preimage(where, home).encode("utf-8", "surrogateescape"))
+    return f"{LOCAL_PATH_PLACEHOLDER} {name} #{digest.hexdigest()[:6]}"
+
+
+def _digest_preimage(where: str, home: str) -> str:
+    """The text a CI path label digests: project-relative inside the project (the
+    working directory), ``~/<rest>`` under HOME, else the full path; ``/``-separated."""
+    project = os.path.normcase(os.path.normpath(os.getcwd()))
+    for base, prefix in ((project, ""), (home, "~/")):
+        if where.startswith(os.path.join(base, "")):
+            return prefix + where[len(os.path.join(base, "")) :].replace(os.sep, "/")
+    return where.replace(os.sep, "/")
 
 
 def dependency_key_field(key: object) -> str | None:

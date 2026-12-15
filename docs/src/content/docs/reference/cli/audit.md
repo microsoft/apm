@@ -444,7 +444,7 @@ line in text mode, a `"warned": true` check in `--ci` JSON and a
 
 **Lockfile written by a newer APM.** Plain `apm audit` warns once and evaluates. `apm audit --ci` exits 1 when the newer APM wrote fields this APM does not know, and names them: an older APM cannot certify data it does not understand. Upgrade APM in CI; see [Compatibility](../../compatibility/).
 
-With `--format json`, every error that ends the audit exits 1 and prints one JSON document on stdout instead of plain text, including a lockfile APM refuses to read and an explicit `--policy` that cannot load: `{"schema_version": 1, "ok": false, "errors": [{"code": "<error type>", "message": "<message>"}]}`.
+With `--format json`, an error that ends the audit before it writes a report prints one JSON document on stdout instead of plain text and keeps its exit code (1, or 3 for an external-scanner error), including a lockfile APM refuses to read and an explicit `--policy` that cannot load: `{"schema_version": 1, "ok": false, "errors": [{"code": "<error type>", "message": "<message>"}]}`. A usage error (exit 2) prints plain usage text, and a report whose checks fail is that report, not an error document.
 
 CI JSON includes a top-level `policy` object (`enforced`, `source`, `enforcement`); SARIF has it under `runs[0].invocations[0].properties.policy`. `enforced: false` means no policy checks ran.
 

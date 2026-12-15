@@ -186,3 +186,27 @@ def test_two_local_folders_with_one_name_print_two_distinct_ci_labels(
     assert shown == [json_envelope.local_path_field(path, mode="text") for path in (first, second)]
     assert json_envelope.local_path_field(first) == json_envelope.local_path_field(second)
     assert json_envelope.local_path_field(first) == "[local-path]"
+
+
+@pytest.mark.parametrize("spelling", ["absolute", "tilde"])
+def test_a_ci_label_digest_never_depends_on_the_user_s_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, spelling: str
+) -> None:
+    """#6518: one layout under two homes digests alike, so a label cannot confirm a
+    guessed user name; inside the project the digest is project-relative."""
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.chdir(tmp_path)
+    shown = []
+    for home in ("/home/alice", "/home/bob"):
+        monkeypatch.setenv("HOME", home)
+        monkeypatch.setenv("USERPROFILE", home)  # expanduser on Windows
+        path = f"{home}/work/Shared Package" if spelling == "absolute" else "~/work/Shared Package"
+        shown.append(json_envelope.local_path_field(path, mode="text"))
+
+    assert shown[0] == shown[1]
+    assert re.fullmatch(r"\[local-path\] Shared Package #[0-9a-f]{6}", shown[0])
+    in_project = [
+        json_envelope.local_path_field(str(root / "vendor" / "Shared Package"), mode="text")
+        for root in (tmp_path / "one", tmp_path / "two")
+    ]
+    assert in_project[0] != in_project[1]
