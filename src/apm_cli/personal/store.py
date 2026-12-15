@@ -82,13 +82,14 @@ def strip_userinfo(source: str) -> str:
     """*source* with URL userinfo REMOVED and every other byte kept (persistence).
 
     Credentials are never stored; the ref, query and fragment are stored
-    exactly as given. The parse is the shared credential owner's
-    (:func:`~apm_cli.utils.credential_rendering.strip_url_userinfo`). Display
+    exactly as given. The parse is the credential owner's storage parse
+    (:func:`~apm_cli.utils.credential_rendering.strip_url_userinfo_for_storage`):
+    RFC 3986 userinfo only, so an ``@`` after a valid host is kept. Display
     masking is :func:`display_source`, never this.
     """
-    from ..utils.credential_rendering import strip_url_userinfo
+    from ..utils.credential_rendering import strip_url_userinfo_for_storage
 
-    return strip_url_userinfo(source)
+    return strip_url_userinfo_for_storage(source)
 
 
 def display_source(source: str) -> str:

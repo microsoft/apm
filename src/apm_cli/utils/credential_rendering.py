@@ -574,30 +574,44 @@ def authority_problem(label: str, url: object) -> str | None:
     return None
 
 
-def strip_url_userinfo(url: str) -> str:
-    """*url* with its userinfo REMOVED and every other byte kept (persistence).
+def strip_url_userinfo_for_storage(url: str) -> str:
+    """*url* with its userinfo REMOVED and every other byte kept: the one parse
+    for a source APM stores or compares (#6507).
 
-    The same userinfo parse as :func:`redact_url_userinfo`, without masking:
-    scheme-less userinfo via :func:`schemeless_userinfo`, a userinfo hiding a
-    ``/``, ``?`` or ``#`` via :func:`_hidden_userinfo`, otherwise the netloc up
-    to its last ``@``. The ref, query and fragment are kept exactly.
+    Only RFC 3986 userinfo goes: scheme-less userinfo via
+    :func:`schemeless_userinfo`; a netloc holding ``@`` loses everything up to
+    its last ``@``; a netloc whose port does not parse (``u:a/b@host``) is no
+    ``host[:port]``, so its userinfo ends at the last ``@`` before the first
+    ``/``, ``?`` or ``#`` after the first ``@``. A valid ``host[:port]`` before a
+    ``/`` and an ``@`` (``https://ghes:8443/o/r@v1``) is kept byte for byte: the
+    display heuristic :func:`_hidden_userinfo` never rewrites a stored or compared
+    value. Display masking is :func:`redact_url_userinfo`.
     """
     if "://" not in url:
         userinfo = schemeless_userinfo(url)
         return url[len(userinfo) + 1 :] if userinfo else url
-    hidden = _hidden_userinfo(url)
-    if hidden is not None:
-        scheme, rest = hidden
-        return f"{scheme}{rest}"
     start = url.index("://") + 3
     try:
-        netloc = urlsplit(url).netloc
+        parts = urlsplit(url)
     except ValueError:
         return url
-    at = netloc.rfind("@")
-    if at == -1 or not url.startswith(netloc, start):
+    netloc = parts.netloc
+    if not netloc or not url.startswith(netloc, start):
         return url
-    return url[:start] + url[start + at + 1 :]
+    at = netloc.rfind("@")
+    if at != -1:
+        return url[:start] + url[start + at + 1 :]
+    try:
+        parts.port  # noqa: B018 - a port that parses makes the netloc a host
+        return url
+    except ValueError:
+        pass
+    first_at = url.find("@", start)
+    if first_at == -1:
+        return url
+    found = [i for i in (url.find(c, first_at) for c in "/?#") if i != -1]
+    last_at = url.rfind("@", start, min(found) if found else len(url))
+    return url[:start] + url[last_at + 1 :]
 
 
 def redact_url_userinfo(url: object, *, drop_query: bool = False) -> str:
