@@ -107,6 +107,17 @@ def _producer_reruns() -> list[pytest.MarkDecorator]:
 _ON_WINDOWS_PRODUCER_RERUNS = (
     WINDOWS_RECREATED_ROOT.mark() if sys.platform == "win32" else (lambda test: test)
 )
+# The seeded-fault control on Windows: the 0.40.3 baseline refuses too (#6332), so
+# exit parity hides U3 and the fault shows only as the control's U2 finding.
+_ON_WINDOWS_FAULT_AS_U2 = (
+    KnownFailure(
+        "#6332",
+        "on Windows the producer baseline refuses on a recreated root, so the fault is U2 not U3",
+        r"U2 control 'install' by candidate\+fault exit 1",
+    ).mark()
+    if sys.platform == "win32"
+    else (lambda test: test)
+)
 
 
 def _matrix() -> list:
@@ -146,7 +157,7 @@ def test_previous_release_state_is_accepted_on_the_pr_tier(tmp_path: Path, world
     _assert_accepted(run_upgrade_cell(tmp_path, world, producer_engine(N_1), candidate_engine()))
 
 
-@_ON_WINDOWS_PRODUCER_RERUNS
+@_ON_WINDOWS_FAULT_AS_U2
 def test_a_candidate_that_needs_git_from_home_turns_the_home_cell_red(tmp_path: Path) -> None:
     """Negative control: the seeded 0.38 -> 0.39 escape must not pass the PR tier."""
     # A Python candidate even when APM_BINARY_PATH names a packaged binary.
