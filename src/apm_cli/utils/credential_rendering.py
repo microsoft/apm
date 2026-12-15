@@ -100,7 +100,8 @@ def redact_embedded_urls(text: str, *, drop_query: bool = False) -> str:
 # How a hook command prints (#5990, AUD rule S-1 v2): an allowlist of its
 # structure. Operators, the program word of each segment, leading NAME= names,
 # flag names, no-argument short flags, header names, URL scheme and host,
-# $VAR references and script paths are shown; every other word is the
+# $VAR references, script paths and plain relative operands (#6280) are
+# shown; every other word is the
 # placeholder, so no value can leak whatever its quoting or shape. Accepted
 # residuals (AUD): a bare program word that is itself a secret, a script path,
 # a $NAME-shaped token and a URL host print verbatim.
@@ -290,6 +291,29 @@ def _command_long_flag(word: str) -> str:
     return f"{name}={shown}"
 
 
+# A plain operand such as a relative file name (#6280): ASCII letters, digits,
+# ``.``, ``_``, ``-`` and ``/`` only, never leading ``-`` or ``/``, so no
+# option, absolute path, URL, ``=``, ``:`` or ``@`` can match.
+_COMMAND_OPERAND_RE = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._/-]*$")
+_COMMAND_OPERAND_MAX = 128
+# A segment that reads as a token: dotless, 20+ characters with letters and
+# digits, or one mixing upper case, lower case and digits.
+_COMMAND_TOKEN_SEGMENT = re.compile(
+    r"^(?:(?=[^.]*[0-9])(?=[^.]*[A-Za-z])[^.]{20,}"
+    r"|(?=.*[0-9])(?=.*[a-z])(?=.*[A-Z]).+)$"
+)
+
+
+def _command_operand(word: str) -> bool:
+    """Whether *word* is a plain operand shown as written; any doubt masks it."""
+    return (
+        len(word) <= _COMMAND_OPERAND_MAX
+        and _COMMAND_OPERAND_RE.match(word) is not None
+        and SECRET_RE.search(word) is None
+        and not any(_COMMAND_TOKEN_SEGMENT.match(part) for part in word.split("/"))
+    )
+
+
 def _command_bare(word: str, program: bool, after_flag: bool) -> str:
     """A word that is not an operator, flag or assignment."""
     url = shape_url(word)
@@ -297,6 +321,8 @@ def _command_bare(word: str, program: bool, after_flag: bool) -> str:
         return url
     if _COMMAND_REFERENCE_RE.match(word) or _COMMAND_SCRIPT_RE.match(word):
         return word
+    if not program and not after_flag and _command_operand(word):
+        return word  # never an option value: the word after any flag stays masked
     plain_header = _COMMAND_PLAIN_HEADER_RE.match(word)
     if plain_header and not program and not after_flag:
         return f"{plain_header.group(1)}:{COMMAND_PLACEHOLDER}"
@@ -378,7 +404,8 @@ def shape_command_line(text: str) -> str:
     Shown: operators, each segment's program word (a plain name of at most 32
     characters, or a script path), the names of leading ``NAME=`` assignments,
     ``--flag`` names, short flags of up to four letters, a URL's scheme and
-    host, ``$VAR`` references and script paths. Every ``$(...)``, backtick and
+    host, ``$VAR`` references, script paths and plain relative operands that
+    follow no option. Every ``$(...)``, backtick and
     ``$'...'`` span is masked whole, to its real closer. At most
     :data:`COMMAND_DISPLAY_CAP` characters are read; a longer command ends in
     ``(truncated)`` and its cut word is masked. A command that does not lex

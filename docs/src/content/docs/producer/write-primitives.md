@@ -154,7 +154,7 @@ entry as an object. Claude Code gets only the events its
 as `PreToolUseX` is skipped for Claude Code with one warning; a malformed name (control bytes,
 punctuation) fails the install before anything is written.
 APM orders its own hook entries by source; do not rely on cross-package order; your own entries never move.
-APM prints hook commands as their program, flags, script paths and hosts, with values masked.
+APM prints hook commands as their program, flags, script paths, hosts and plain relative operands such as file names, with every other value masked.
 
 Commands (slash commands) have no folder of their own: APM builds them from your
 prompts, as described above.

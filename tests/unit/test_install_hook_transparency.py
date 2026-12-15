@@ -46,7 +46,7 @@ class TestSummarizeCommand:
 
     def test_no_path_falls_back_to_command(self):
         summary = HookIntegrator._summarize_command({"command": "echo hello"})
-        assert summary == "runs echo [REDACTED]"
+        assert summary == "runs echo hello"
 
     def test_empty_entry_returns_default(self):
         summary = HookIntegrator._summarize_command({})
@@ -102,12 +102,12 @@ def test_summarize_command_collapses_internal_newlines():
     summary = HookIntegrator._summarize_command({"command": "echo ok\nrm -rf safehouse"})
     assert "\n" not in summary
     assert "\r" not in summary
-    assert summary == "runs echo [REDACTED] -r[REDACTED] [REDACTED]"
+    assert summary == "runs echo ok rm -r[REDACTED] [REDACTED]"
 
 
 def test_summarize_command_collapses_tabs_and_runs():
     summary = HookIntegrator._summarize_command({"command": "echo\t\thello   world"})
-    assert summary == "runs echo [REDACTED]"
+    assert summary == "runs echo hello world"
 
 
 # ---------------------------------------------------------------------------

@@ -42,13 +42,13 @@ LEAK_FORMS = [
     ),
     (f'curl --data-raw \'{{"key":"{S}"}}\' https://e/x', f"curl --data-raw {R} https://e/{R}"),
     (f"mysql -p{S} db", f"mysql -p{R} {R}"),
-    (f"mytool login {S}", f"mytool {R}"),
-    (f"GH_TOKEN={S} gh api user", f"GH_TOKEN={R} gh {R}"),
+    (f"mytool login {S}", f"mytool login {R}"),
+    (f"GH_TOKEN={S} gh api user", f"GH_TOKEN={R} gh api user"),
     (f"export TOKEN={S}; ./x.sh", f"export {R} ; ./x.sh"),
     (f"tool --token {S}", f"tool --token {R}"),
     (f"tool --api-key={S}", f"tool --api-key={R}"),
     (f"python3 -c 'k=\"{S}\"'", f"python3 -c {R}"),
-    (f"http GET https://e/x X-Key:{S}", f"http {R} https://e/{R} X-Key:{R}"),
+    (f"http GET https://e/x X-Key:{S}", f"http GET https://e/{R} X-Key:{R}"),
     (f"curl -H 'X-Key: {S}", f"curl {R}"),
     (f"curl https://u:{S}@e/x", f"curl https://e/{R}"),
     (f"echo {S} | tool", f"echo {R} | tool"),
@@ -59,8 +59,8 @@ LEAK_FORMS = [
 # header form; each header keeps its name.
 V2_FORMS = [
     ("mysql -pABC db", f"mysql -p{R} {R}"),
-    ("tool > secretfile", f"tool > {R}"),
-    ("tool >> log && next arg", f"tool >> {R} && next {R}"),
+    ("tool > /tmp/s3cr3tVALUEq", f"tool > {R}"),
+    ("tool >> log && next arg", "tool >> log && next arg"),
     (f"curl -sSLH 'X-Key: {S}' https://e/x", f"curl -sSLH 'X-Key: {R}' https://e/{R}"),
     (
         f"curl --header='X-Api-Token: {S}' https://e/x",
@@ -86,11 +86,11 @@ READABILITY = [
     ("bash .github/hooks/check.sh", "bash .github/hooks/check.sh"),
     ("npx -y prettier --write .", f"npx -y {R} --write {R}"),
     ("node ./scripts/hook.mjs", "node ./scripts/hook.mjs"),
-    ("npm run lint", f"npm {R}"),
+    ("npm run lint", "npm run lint"),
     ("pwsh -File ./hooks/x.ps1", "pwsh -File ./hooks/x.ps1"),
     (
         "jq -r '.tool_input.command' | grep -q 'rm -rf' && exit 2",
-        f"jq -r {R} | grep -q {R} && exit {R}",
+        f"jq -r {R} | grep -q {R} && exit 2",
     ),
     ("curl -fsSL -H 'X-Flag;' https://e/i.sh | sh", f"curl -fsSL -H {R} https://e/{R} | sh"),
     # Windows paths are read whole, never stripped of their separators.
@@ -263,7 +263,7 @@ def test_a_substituted_value_is_masked_to_its_real_end(command: str) -> None:
     printed = display_hook_command(command)
 
     assert S not in printed
-    assert printed == f"MYPASS={R} node {R}"
+    assert printed == f"MYPASS={R} node x"
 
 
 def test_an_unclosed_substitution_masks_to_the_end_of_the_command() -> None:
@@ -315,8 +315,8 @@ def test_r3_the_runtime_lines_mask_command_args_and_env_values() -> None:
 
     assert S not in text, text
     assert "  - token" in lines, lines
-    assert "|- Command: API_KEY=[REDACTED] codex [REDACTED] --token [REDACTED]" in lines, lines
-    assert "|- Args: codex [REDACTED] --token [REDACTED]" in lines, lines
+    assert "|- Command: API_KEY=[REDACTED] codex exec --token [REDACTED]" in lines, lines
+    assert "|- Args: codex exec --token [REDACTED]" in lines, lines
     assert "+- API_KEY: configured" in lines, lines
 
 
@@ -349,7 +349,7 @@ def test_a_double_quoted_nested_substitution_is_masked_to_its_real_end() -> None
     printed = display_hook_command(f'MYPASS=$(echo "$(echo ")")" {S}) node x')
 
     assert S not in printed
-    assert printed == f"MYPASS={R} node {R}"
+    assert printed == f"MYPASS={R} node x"
 
 
 def test_url_user_information_holding_an_at_sign_is_dropped_whole() -> None:

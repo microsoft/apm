@@ -355,7 +355,7 @@ class TestPreviewFallbackRendering:
         ):
             result = CliRunner().invoke(preview, ["s"])
         assert result.exit_code == 0
-        assert "make [REDACTED]" in result.output
+        assert "make all" in result.output  # plain operands show (#6280)
 
     def test_fallback_with_prompt_files(self) -> None:
         """Fallback path (no rich) prints compiled command and file list."""
@@ -373,7 +373,7 @@ class TestPreviewFallbackRendering:
         ):
             result = CliRunner().invoke(preview, ["s"])
         assert result.exit_code == 0
-        assert "run [REDACTED]" in result.output and "compiled.txt" not in result.output
+        assert "run compiled.txt" in result.output  # plain operands show (#6280)
         assert str(Path(".apm/compiled") / "a.txt") in result.output
 
     def test_preview_import_error_from_script_runner(self) -> None:

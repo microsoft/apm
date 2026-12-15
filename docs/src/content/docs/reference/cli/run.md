@@ -85,18 +85,20 @@ List the scripts without running anything:
 
 ```bash
 $ apm run --list
-                               Available Scripts
-+-----------------------------------------------------------------------------+
-|     | Script       | Command                                                |
-|-----+--------------+--------------------------------------------------------|
-| [>] | start        | copilot -p hello-world.prompt.md --allow-all-tools     |
-|     | claude       | claude -p hello-world.prompt.md                        |
-|     | codex        | codex exec --skip-git-repo-check hello-world.prompt.md |
-|     | llm          | llm < hello-world.prompt.md                            |
-+-----------------------------------------------------------------------------+
+                          Available Scripts
++------------------------------------------------------------------+
+|     | Script       | Command                                     |
+|-----+--------------+---------------------------------------------|
+| [>] | start        | copilot -p [REDACTED] --allow-all-tools     |
+|     | claude       | claude -p [REDACTED]                        |
+|     | codex        | codex exec --skip-git-repo-check [REDACTED] |
+|     | llm          | llm < hello-world.prompt.md                 |
++------------------------------------------------------------------+
 
  [>] = default script (runs when no script name specified)
 ```
+
+The Command column shows an argument as written only when it is a plain relative operand, such as a file name: ASCII letters, digits, `.`, `_`, `-` and `/`, not starting with `-` or `/`, and not following an option. Option values, URLs, absolute paths, token-shaped text and anything else show as `[REDACTED]`.
 
 With no `scripts:` in `apm.yml`, it prints `[!] No scripts found.` and an example block to paste.
 
