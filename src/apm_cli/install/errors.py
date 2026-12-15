@@ -168,24 +168,17 @@ def reject_disabled_targets_before_entry(manifest_path: Path, cli_target: Any, l
 def reject_manifest_file_before_write(manifest_path: Path, scope: Any) -> None:
     """:func:`reject_duplicate_local_declarations` before marketplaces and positionals.
 
-    ``apm install -g`` reconciles marketplaces before it parses its install
-    plan, so the user manifest's dependency entries are checked first. In
-    project scope the parsed manifest is checked before a positional package is
-    validated, fetched or written (#6544). The read is quiet: a manifest or
-    entry that does not parse falls through to the normal flow, which reports
-    it. Cost: one manifest read.
+    Runs at install entry, before the scripts gate discovers policy, and again
+    before ``apm install -g`` reconciles marketplaces, so the manifest's
+    dependency entries are checked before any network access, positional
+    validation, fetch or write (#6544). It reads the raw entries in either
+    *scope*, so it never prints the manifest's own warnings a second time. The
+    read is quiet: a manifest or entry that does not parse falls through to the
+    normal flow, which reports it. Cost: one manifest read.
     """
-    from apm_cli.core.scope import InstallScope
-    from apm_cli.models.apm_package import APMPackage
     from apm_cli.utils.yaml_io import load_yaml
 
-    if scope is not InstallScope.USER:
-        try:
-            apm_package = APMPackage.from_apm_yml(manifest_path, create_config=False)
-        except Exception:  # the normal flow owns a missing or invalid manifest
-            return
-        reject_duplicate_local_declarations(apm_package)
-        return
+    del scope  # both scopes read the same raw entries
     try:
         data = load_yaml(manifest_path)
     except Exception:  # the normal flow reports a missing or unreadable manifest
