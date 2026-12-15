@@ -98,17 +98,23 @@ def complete_partial_selection(
     tree: DependencyTree,
     lockfile: LockFile | None,
 ) -> tuple[list[DependencyReference], frozenset[str]]:
-    """Add declared local deps the lock lacks to a partial selection, in graph order (#4198).
+    """Add declared local deps no lock row claims to a partial selection, in graph order.
+
+    #4198: the lock lacks them; #6550: the lock pins them in place without claims.
 
     Returns the completed selection and the unique keys added implicitly. The
     install pipeline and its dry-run preview both call this, so the preview
     names exactly what a real partial install locks.
     """
     locked = lockfile.dependencies if lockfile is not None else {}
+    # A row that claims no deployed file is not yet integrated: an init --discover
+    # --apply pin (#6550) records the source in place, and only an install claims it.
+    # A local whose integration yields no file re-integrates to the same row, a no-op.
+    claimed = {key for key, row in locked.items() if row.deployed_files}
     keep = {dep.get_identity() for dep in selected}
     implicit = [
         dep
-        for dep in unlocked_local_dependencies(tree, complete, locked)
+        for dep in unlocked_local_dependencies(tree, complete, claimed)
         if dep.get_identity() not in keep
     ]
     keep |= {dep.get_identity() for dep in implicit}

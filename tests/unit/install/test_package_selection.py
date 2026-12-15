@@ -6,6 +6,7 @@ import pytest
 
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.install.package_selection import (
+    complete_partial_selection,
     previous_selected_subtree_keys,
     selected_dependency_identity,
     selected_dependency_keys,
@@ -73,6 +74,36 @@ def test_unlocked_local_dependencies_complete_a_partial_install(
     assert selected_subtree_dependencies(["owner/root"], tree, refs) == [root]
     extra = unlocked_local_dependencies(tree, refs, locked_keys)
     assert [dependency.get_unique_key() for dependency in extra] == expected
+
+
+@pytest.mark.parametrize(
+    ("deployed", "implicit"),
+    [([], {"./local"}), ([".claude/skills/local", ".claude/skills/local/SKILL.md"], set())],
+    ids=["pinned-claims-nothing", "claims-its-files"],
+)
+def test_a_partial_install_integrates_a_locked_local_that_claims_nothing(
+    deployed: list[str], implicit: set[str]
+) -> None:
+    """A lock row with no deployed_files (an init --discover --apply pin, #6550) is not
+    yet integrated: a partial install completes it like an unlocked local (#4198)."""
+    root = DependencyReference.parse("owner/root")
+    local = DependencyReference.parse_from_dict({"path": "./local"})
+    nodes = [
+        SimpleNamespace(dependency_ref=root, children=[], depth=1),
+        SimpleNamespace(dependency_ref=local, children=[], depth=1),
+    ]
+    tree = SimpleNamespace(nodes=dict(enumerate(nodes)))
+    row = LockedDependency.from_dependency_ref(
+        local, resolved_commit=None, depth=1, resolved_by=None
+    )
+    row.deployed_files = list(deployed)
+    lock = _lock(row)
+    assert set(lock.dependencies) == {"./local"}
+
+    completed, added = complete_partial_selection([root], [root, local], tree, lock)
+
+    assert added == implicit
+    assert [dep.get_unique_key() for dep in completed] == ["owner/root", *sorted(implicit)]
 
 
 def _lock(*entries: LockedDependency) -> LockFile:

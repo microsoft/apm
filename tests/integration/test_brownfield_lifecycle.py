@@ -450,3 +450,43 @@ def test_native_only_context_stays_in_place_through_init_discover_and_compile(
     )
     assert_snapshot_set_unchanged(applied, onboarding.artifacts())
     assert {relative: (root / relative).read_bytes() for relative in native} == native
+
+
+def test_a_local_that_deploys_nothing_stays_a_no_op_through_partial_and_full_installs(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control for #6550: a partial install re-integrates every local row that claims no
+    file, and a local package with nothing to deploy for the target yields zero files, so
+    the run writes nothing and the converged install keeps its one-liner."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    root = isolated.work_root / "project"
+    (root / "pkgs" / "empty").mkdir(parents=True)
+    (root / "pkgs" / "empty" / "apm.yml").write_text(
+        "name: empty\nversion: 1.0.0\n", encoding="ascii"
+    )
+    skill = root / "pkgs" / "b" / ".apm" / "skills" / "b"
+    skill.mkdir(parents=True)
+    (root / "pkgs" / "b" / "apm.yml").write_text("name: b\nversion: 1.0.0\n", encoding="ascii")
+    (skill / "SKILL.md").write_bytes(b"---\nname: b\ndescription: b\n---\nB\n")
+    (root / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ./pkgs/empty\n    - path: ./pkgs/b\n",
+        encoding="ascii",
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(args, cwd=root, env=isolated.subprocess_env())
+        assert result.returncode == 0, f"{result.command}\n{result.stdout}\n{result.stderr}"
+        return result
+
+    apm("install", "--no-policy")
+    empty = LockFile.read(root / "apm.lock.yaml").dependencies["./pkgs/empty"]
+    assert empty.deployed_files == []
+    converged = ArtifactSnapshot.capture(root)
+
+    apm("install", "./pkgs/b", "--no-policy")
+    assert_unchanged(converged, ArtifactSnapshot.capture(root))
+    full = apm("install", "--no-policy")
+    assert_unchanged(converged, ArtifactSnapshot.capture(root))
+    assert "[i] No changes -- install state already up to date" in full.stdout, full.stdout
