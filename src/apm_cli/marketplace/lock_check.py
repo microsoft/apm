@@ -247,9 +247,10 @@ def _compare(
     row = matches[0]
     if row.source == "registry":
         return replace(entry, status=ARCHIVE_ONLY)
-    lock_commit = (row.resolved_commit or "").lower()
+    raw_lock = row.resolved_commit if isinstance(row.resolved_commit, str) else None
+    lock_commit = (raw_lock or "").lower()
     if not is_full_commit_sha(lock_commit):
-        return replace(entry, status=NO_LOCK_COMMIT, lock_commit=row.resolved_commit or None)
+        return replace(entry, status=NO_LOCK_COMMIT, lock_commit=raw_lock or None)
     entry = replace(entry, lock_commit=lock_commit)
     if catalog_commit is None:
         return replace(entry, status=NO_CATALOG_COMMIT)
