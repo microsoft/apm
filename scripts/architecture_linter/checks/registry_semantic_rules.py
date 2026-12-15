@@ -866,12 +866,18 @@ _RETIRED_RENDER_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "src/apm_cli/commands/audit.py",
         "_audit_ci_gate",
-        ("drift_findings = stale_renders.add_checks(ci_result, drift_check, drift_findings)",),
+        (
+            "drift_findings = stale_renders.add_checks(ci_result, drift_check, drift_findings, "
+            "is_user_workspace(cfg.project_root))",
+        ),
     ),
     (
         "src/apm_cli/commands/audit.py",
         "_audit_content_scan",
-        ("drift_findings = stale_renders.warn_stale_files(drift_findings)",),
+        (
+            "drift_findings = stale_renders.warn_stale_files(drift_findings, "
+            "is_user_workspace(project_root))",
+        ),
     ),
     (
         "src/apm_cli/commands/audit.py",

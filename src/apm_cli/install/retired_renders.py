@@ -391,10 +391,13 @@ def mark_stale(
     return marked
 
 
-def _refresh() -> Any:
+def _refresh(user_scope: bool = False) -> Any:
+    """The refresh remedy, in the ``-g`` form for a user-scope audit (#6449)."""
     from apm_cli.core.remediation import STALE_RENDER_REFRESH
 
-    return STALE_RENDER_REFRESH
+    return (
+        STALE_RENDER_REFRESH.with_command("apm install -g") if user_scope else STALE_RENDER_REFRESH
+    )
 
 
 def split_stale(findings: Iterable[DriftFinding]) -> tuple[list[DriftFinding], list[str]]:
@@ -409,24 +412,24 @@ def split_stale(findings: Iterable[DriftFinding]) -> tuple[list[DriftFinding], l
     return drift, stale
 
 
-def stale_line(path: str) -> str:
+def stale_line(path: str, user_scope: bool = False) -> str:
     """The one report line for a stale file."""
-    return f"{path}: rendered by an older apm; {_refresh().clause()}"
+    return f"{path}: rendered by an older apm; {_refresh(user_scope).clause()}"
 
 
-def add_checks(ci_result: Any, drift_check: Any, findings: list) -> list:
+def add_checks(ci_result: Any, drift_check: Any, findings: list, user_scope: bool = False) -> list:
     """``apm audit --ci``: append the drift check, then a warned stale-render check.
 
     Returns the drift findings without stale files, which never fail the run.
     """
     drift, stale = split_stale(findings)
     ci_result.checks.append(drift_check)
-    if (stale_render := stale_check(stale)) is not None:
+    if (stale_render := stale_check(stale, user_scope)) is not None:
         ci_result.checks.append(stale_render)  # warned, never failing (#6382)
     return drift
 
 
-def warn_stale_files(findings: list) -> list:
+def warn_stale_files(findings: list, user_scope: bool = False) -> list:
     """Bare ``apm audit``: name each stale file on stderr; return the drift findings."""
     import click
 
@@ -434,7 +437,7 @@ def warn_stale_files(findings: list) -> list:
 
     drift, stale = split_stale(findings)
     for path in stale:
-        click.echo(f"{STATUS_SYMBOLS['warning']} {stale_line(path)}", err=True)
+        click.echo(f"{STATUS_SYMBOLS['warning']} {stale_line(path, user_scope)}", err=True)
     return drift
 
 
@@ -452,7 +455,7 @@ def report_stale_files(stale: int, total: int, warn: Callable[[str], Any]) -> No
         warn(f"{total} check(s) passed; {stale} stale file(s) from an older apm.")
 
 
-def stale_check(paths: list[str]) -> Any:
+def stale_check(paths: list[str], user_scope: bool = False) -> Any:
     """The warned ``stale-render`` check for *paths*, or ``None`` when there are none."""
     if not paths:
         return None
@@ -463,8 +466,8 @@ def stale_check(paths: list[str]) -> Any:
         passed=True,
         warned=True,
         message=f"{len(paths)} file(s) rendered by an older apm",
-        details=[stale_line(path) for path in paths],
-        remediations=(_refresh(),),
+        details=[stale_line(path, user_scope) for path in paths],
+        remediations=(_refresh(user_scope),),
         # A stale render is valid output: never a SARIF result, even opted in (#6532).
         sarif_reportable=False,
     )
