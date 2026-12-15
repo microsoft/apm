@@ -4707,6 +4707,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="User-scope install policy discovery reads the deploy root again.",
     ),
     MutationCase(
+        guard_id="registry-delegation-sigterm-termination-request",
+        rule_id="registry_delegation.sigterm_termination_request",
+        path="src/apm_cli/cli.py",
+        old="    request_termination()\n",
+        new="    raise KeyboardInterrupt\n",
+        intent="The SIGTERM handler stops recording the request, so a dropped interrupt is lost.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-target-vocabulary",
         rule_id="registry_delegation.target_vocabulary",
         path="src/apm_cli/commands/uninstall/engine.py",
