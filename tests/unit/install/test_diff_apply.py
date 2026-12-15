@@ -1085,3 +1085,47 @@ def test_a_proven_subdirectory_copy_is_planned_and_a_missing_one_declines(
     shutil.rmtree(copy)
     with pytest.raises(Decline, match="virtual package copy missing"):
         diff_apply._plan_packages(tmp_path, lock)
+
+
+def _personal_clone(tmp_path: Path, team: str, saved: list[str], served: list[str]):
+    """A clone whose team declares *team*, with a saved personal choice and a receipt."""
+    import subprocess
+
+    from apm_cli.install.harness_overlay import save_choice
+    from apm_cli.install.overlay_state import ReceiptEntry, save_receipt
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+    (tmp_path / "apm.yml").write_text(
+        f"name: demo\nversion: 1.0.0\ntargets: [{team}]\n", encoding="utf-8"
+    )
+    save_choice(tmp_path, saved)
+    if served:
+        save_receipt(
+            tmp_path,
+            {f".{name}/rules/r.md": ReceiptEntry(name, "0" * 64) for name in served},
+        )
+    return [KNOWN_TARGETS[team]]
+
+
+@pytest.mark.parametrize(
+    ("saved", "served", "declines"),
+    [
+        # #6608 item 6 (red at 782054ff: the replay served a saved harness it never deployed).
+        (["cursor"], [], True),
+        (["cursor", "codex"], ["cursor"], True),
+        (["cursor"], ["cursor"], False),
+        (["claude"], [], False),  # a team harness is never personal
+        ([], [], False),
+    ],
+)
+def test_a_replay_never_skips_a_newly_saved_personal_harness(
+    tmp_path: Path, saved: list[str], served: list[str], declines: bool
+) -> None:
+    targets = _personal_clone(tmp_path, "claude", saved, served)
+    if declines:
+        with pytest.raises(Decline, match="personal harness"):
+            diff_apply._refuse_target_switch(tmp_path, targets)
+    else:
+        _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets)
+        assert resolved.targets == ["claude"]

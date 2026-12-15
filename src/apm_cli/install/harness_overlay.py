@@ -60,6 +60,7 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     _withhold_imported_hooks,
     local_remedy,
     merged_config_files,
+    name_kept_personal,
     note_withheld_hooks,
     share_remedy,
     withheld_kinds,
@@ -808,7 +809,8 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
             or (entry.owner not in reconciled and (not entry.owner or entry.owner in alive))
         }
         # Local .apm/ outputs of this run are routed next (route_personal_local).
-        retire_personal(root, keep | local | set(produced))
+        retired = retire_personal(root, keep | local | set(produced))
+        name_kept_personal(ctx, retired.kept_edited)
         current = load_receipt(root)
         current.update(personal_entries(root, produced))
         save_receipt(root, current)
