@@ -635,9 +635,11 @@ def test_a_clone_with_different_plugins_warns_and_audit_reports_it(
     sarif = world.run("audit", "--ci", "--no-policy", "-f", "sarif", cwd=clone)
     assert sarif.returncode == 0, _evidence(sarif)
     results = json.loads(sarif.stdout)["runs"][0]["results"]
-    assert [r["level"] for r in results if r["ruleId"] == "claude-shared-marketplace"] == [
-        "warning"
-    ], _evidence(sarif)
+    (shared,) = [r for r in results if r["ruleId"] == "claude-shared-marketplace"]
+    assert shared["level"] == "warning", _evidence(sarif)
+    # The SARIF text names the other checkout and carries the remedy.
+    assert other in shared["message"]["text"], shared
+    assert "then run 'apm install' to have Claude Code resolve" in shared["message"]["text"]
     report = json.loads(world.run("audit", "--ci", "--no-policy", "-f", "json", cwd=clone).stdout)
     (check,) = [c for c in report["checks"] if c["name"] == "claude-shared-marketplace"]
     assert check["passed"] is True and check.get("warned") is True, check

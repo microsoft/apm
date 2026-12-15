@@ -483,8 +483,8 @@ def shared_marketplace_check(project_root: Path, lockfile: Any) -> Any:
         passed=True,
         warned=True,
         advisory=True,
-        message="Claude Code resolves this project's marketplace from another checkout",
-        details=[report.message],
+        # The full report is the message: the advisory SARIF result carries only it.
+        message=report.message,
         remediations=(report.remedy,),
     )
 
