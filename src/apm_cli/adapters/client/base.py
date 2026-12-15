@@ -2026,7 +2026,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         ]
         if empty_value_vars and skip_prompting:
             var_names = [printable_ascii_text(str(ev.get("name"))) for ev in empty_value_vars]
-            library_logger().warning(
+            # Each render of one install meets the same variables; name them once.
+            library_logger().warning_once(
                 f"Required environment variables have no default value and cannot be "
                 f"prompted in non-interactive mode: {var_names}. "
                 + MCP_ENV_VARS_UNRESOLVED.bind(names="them").sentence()
