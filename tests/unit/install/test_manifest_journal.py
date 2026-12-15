@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.install.manifest_journal import (
     ManifestJournal,
@@ -49,8 +50,8 @@ def _served(path: Path) -> bytes:
 def _killed_add(workspace: Path, packages: list[str]) -> ManifestJournal:
     """A record as a process killed after it wrote apm.yml leaves it."""
     journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, packages)
+    journal.expect((_PRIOR + b"dependencies:\n  apm: [./x]\n").decode())
     (workspace / "apm.yml").write_bytes(_PRIOR + b"dependencies:\n  apm: [./x]\n")
-    journal.seal()
     return journal
 
 
@@ -126,8 +127,8 @@ def test_the_advice_repeats_the_interrupted_command_exactly(
     workspace: Path, options: tuple[list[str], list[str]], retry: str, kept: str
 ) -> None:
     journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"], options)
+    journal.expect((_PRIOR + b"dependencies:\n  apm: [./x]\n").decode())
     (workspace / "apm.yml").write_bytes(_PRIOR + b"dependencies:\n  apm: [./x]\n")
-    journal.seal()
     logger = MagicMock()
     replay_abandoned_manifest(workspace, logger, workspace / "apm.yml")
     assert (workspace / "apm.yml").read_bytes() == _PRIOR
@@ -152,8 +153,8 @@ def test_a_root_record_restores_its_source_manifest_only(
     deploy.mkdir()
     (source / "apm.yml").write_bytes(_PRIOR)
     journal = ManifestJournal(source / "apm.yml", deploy, _PRIOR, ["./x"])
+    journal.expect((_PRIOR + b"dependencies:\n  apm: [./x]\n").decode())
     (source / "apm.yml").write_bytes(_PRIOR + b"dependencies:\n  apm: [./x]\n")
-    journal.seal()
 
     with pytest.raises(InstallFailureAlreadyRendered):
         replay_abandoned_manifest(deploy, MagicMock(), tmp_path / "other" / "apm.yml")
@@ -466,8 +467,9 @@ def test_a_retried_update_recovers_the_killed_migration_before_reading_apm_yml(
 
     manifest = workspace / "apm.yml"
     killed = ManifestJournal(manifest, workspace, _ROOT_MANIFEST, [], command="update")
-    manifest.write_bytes(_ROOT_MANIFEST.replace(b"market\n", b"market/packages/tool\n"))
-    killed.seal()  # the update was killed here, before its lock committed
+    migrated = _ROOT_MANIFEST.replace(b"market\n", b"market/packages/tool\n")
+    killed.expect(migrated.decode())  # the update was killed here, before its lock committed
+    manifest.write_bytes(migrated)
     seen: list[bytes] = []
 
     def parse(path):
@@ -708,6 +710,21 @@ def _versions(shape: str) -> tuple[bytes, bytes]:
     return _PRIOR, _NEW
 
 
+class _OverlayClearInterrupted(ManifestJournal):
+    """A journal interrupted as its publish lets go of the staged apm.yml (the rename
+    has landed); the user acts on apm.yml just before the interrupt."""
+
+    act = None
+
+    def __setattr__(self, name: str, value) -> None:
+        super().__setattr__(name, value)
+        act, armed = self.act, name == "staged" and value is None
+        if armed and act is not None:
+            self.act = None
+            act()
+            raise KeyboardInterrupt
+
+
 def _interrupted_install(workspace: Path, monkeypatch, point: str, shape: str):
     """Run one install of ``./x`` until *point*; the user acts on apm.yml (*shape*) just
     before it. Returns the journal and the apm.yml link identity taken at the start."""
@@ -721,7 +738,8 @@ def _interrupted_install(workspace: Path, monkeypatch, point: str, shape: str):
         manifest.unlink()
         manifest.symlink_to("shared.yml")
     link = manifest_link_identity(manifest)
-    journal = ManifestJournal(manifest, workspace, prior, ["./x"])
+    kind = _OverlayClearInterrupted if point == "overlay-clear" else ManifestJournal
+    journal = kind(manifest, workspace, prior, ["./x"])
 
     def user_acts() -> None:
         if shape == "edited":
@@ -733,6 +751,11 @@ def _interrupted_install(workspace: Path, monkeypatch, point: str, shape: str):
 
     if point != "before-stage":
         journal.publish(new.decode(), exact=shape == "crlf")
+    if point == "overlay-clear":
+        journal.act = user_acts
+        with pytest.raises(KeyboardInterrupt):
+            publish_staged_manifest(journal)
+        return journal, link
     if point in ("before-stage", "after-stage"):
         user_acts()
         return journal, link
@@ -796,7 +819,14 @@ def _recover(workspace: Path, journal, link, path: str, committed: bool, prior: 
 @pytest.mark.parametrize("path", ["replay", "update", "rollback"])
 @pytest.mark.parametrize(
     "point",
-    ["before-stage", "after-stage", "after-rename", "edit-after-rename", "after-lock-commit"],
+    [
+        "before-stage",
+        "after-stage",
+        "after-rename",
+        "edit-after-rename",
+        "overlay-clear",
+        "after-lock-commit",
+    ],
 )
 def test_the_users_apm_yml_survives_every_interruption_and_recovery(
     workspace: Path, monkeypatch: pytest.MonkeyPatch, point: str, path: str, shape: str
@@ -822,6 +852,32 @@ def test_the_users_apm_yml_survives_every_interruption_and_recovery(
         assert manifest.read_bytes() == (new if committed else prior)
     if shape == "symlinked":
         assert os.readlink(manifest) == "shared.yml"
+
+
+def test_an_edit_kept_by_one_command_never_stops_the_next_commands_restore(
+    workspace: Path,
+) -> None:
+    """#6467 review (manifest_journal.py:401, red at 0256f2aa): two commands in one
+    process. The first keeps the user's mid-install edit; the second publishes, then
+    its lockfile write fails, and its rollback must still put the user's file back."""
+    from apm_cli.install.manifest_journal import rollback_manifest
+
+    manifest = workspace / "apm.yml"
+    with invocation_scope():
+        first = ManifestJournal(manifest, workspace, _PRIOR, ["./x"])
+        first.publish(_NEW.decode())
+        manifest.write_bytes(_USERS)
+        with pytest.raises(InstallFailureAlreadyRendered):
+            publish_staged_manifest(first)
+        rollback_manifest(manifest, _PRIOR, None, True, journal=first)
+    assert manifest.read_bytes() == _USERS
+
+    with invocation_scope():
+        second = ManifestJournal(manifest, workspace, _USERS, ["./x"])
+        second.publish((_USERS + b"dependencies:\n  apm: [./x]\n").decode())
+        publish_staged_manifest(second)
+        rollback_manifest(manifest, _USERS, None, True, journal=second)
+    assert manifest.read_bytes() == _USERS
 
 
 def test_an_edit_while_the_publish_prepares_its_temp_file_is_kept(

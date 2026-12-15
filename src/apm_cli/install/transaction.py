@@ -430,8 +430,8 @@ class InstallTransaction:
     def record_validation(self, validation: _ValidationOutcome) -> None:
         """Attach the validation outcome produced after transaction creation."""
         self._validation = validation
-        if self._manifest_journal is not None:
-            self._manifest_journal.seal()
+        if self._manifest_journal is not None and not validation.all_failed:
+            self._manifest_journal.seal()  # nothing validated: nothing was written
 
     def _settle_manifest_journal(self) -> None:
         """Drop the manifest record once the lockfile this attempt staged is on disk."""

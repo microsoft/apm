@@ -256,6 +256,8 @@ class ManifestJournal:
         }
         self.staged: tuple[Path, str, bool] | None = None  # (path, text, exact) at the commit
         self._publishing = False  # the staged apm.yml may already be on disk (an interrupt)
+        if not any(ref() is not None for ref in _OWNERS):
+            forget_invocation_state()  # a new attempt: nothing an earlier one kept applies
         _JOURNALED.add(self.manifest_path)  # a restore of it puts back only our bytes
         _write(self.path, self._record, own=True)
         _ACTIVE = self
@@ -302,11 +304,12 @@ class ManifestJournal:
         publish_staged_manifest(self)
 
     def seal(self) -> None:
-        """Record the manifest this attempt wrote (or staged), so replay may undo exactly it."""
-        try:
-            data = _STAGED.get(self.staged[0]) if self.staged else self.manifest_path.read_bytes()
-        except OSError:
-            return
+        """Record the manifest this attempt staged, so replay may undo exactly it.
+
+        Never the bytes on disk: this attempt names what it writes before writing
+        it, so unnamed bytes there are the user's and no restore may claim them.
+        """
+        data = _STAGED.get(self.staged[0]) if self.staged else None
         if data is not None:
             self._add([_digest(data)])
 
@@ -322,9 +325,9 @@ class ManifestJournal:
             from apm_cli.deps.lockfile_write_authority import forget_lockfile_companion
 
             forget_lockfile_companion(self._publish_staged)
-            _STAGED.pop(self.staged[0], None)
-            self.staged = None
+            _STAGED.pop(self.staged[0], None)  # the overlay first: an interrupt here retries
             _forget_manifest_reads()
+            self.staged = None
 
     def discard(self) -> None:
         self._forget_staged()
@@ -360,9 +363,9 @@ def publish_staged_manifest(journal: ManifestJournal) -> None:
         except (OSError, InstallFailureAlreadyRendered):
             journal._publishing = False  # the rename never happened: apm.yml holds its bytes
             raise
-        journal.staged = None
-        _STAGED.pop(staged[0], None)
+        _STAGED.pop(staged[0], None)  # before the reference: an interrupt leaves it to drop
         _forget_manifest_reads()
+        journal.staged = None
 
 
 def _refuse_if_edited(journal: ManifestJournal, target: Path) -> None:
@@ -431,6 +434,22 @@ def restore_overwrites_user(path: Any) -> bool:
 # this command wrote or named for a write: a restore puts back only those (#6467).
 _JOURNALED: set[Path] = set()
 _WRITTEN: set[str] = set()
+
+
+def forget_invocation_state() -> None:
+    """End one attempt: no kept edit, digest, overlay or journal reaches the next (#6467).
+
+    Run when a command ends and when a journal starts with no transaction of this
+    process live, so a later command in the same process restores its own apm.yml.
+    """
+    global _ACTIVE
+    _KEPT_FOR_USER.clear()
+    _JOURNALED.clear()
+    _WRITTEN.clear()
+    _ACTIVE = None
+    if _STAGED:
+        _STAGED.clear()
+        _forget_manifest_reads()
 
 
 def publish_now(journal: ManifestJournal) -> Callable[[], None]:
