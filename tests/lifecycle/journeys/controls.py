@@ -30,7 +30,8 @@ GUARDED_SEEDS = {
     "#5451": "tests/quality/test_promise_obligations.py"
     "::test_a_cell_earns_no_credit_for_a_dimension_that_did_not_vary",
     # Leaked git-credential helpers: the session guard and its own control.
-    "#5474": "tests/integration/test_credential_helper_isolation.py",
+    "#5474": "tests/integration/test_credential_helper_isolation.py"
+    "::test_guard_fails_the_session_that_leaves_a_credential_helper",
 }
 
 

@@ -723,6 +723,8 @@ def test_receipts_record_the_dimensions_the_step_observed(tmp_path: Path) -> Non
         "scope": "project",
         "served": "fast",
     }
+    forwarded = replace(fast, command=("apm", "install", "--mcp", "x", "--", "srv", "--user"))
+    assert oracles.observed_dimensions("project", before, forwarded)["scope"] == "project"
     with pytest.raises(AssertionError, match="claims scope=user but the step observed"):
         oracles.check_obligation(
             "G1|install|skill|none|user",

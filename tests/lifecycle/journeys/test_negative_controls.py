@@ -14,6 +14,7 @@ no control covers is red, never skipped.
 
 from __future__ import annotations
 
+import ast
 import json
 import shlex
 from collections.abc import Mapping
@@ -187,11 +188,31 @@ def coverage_gaps() -> list[str]:
         f"control id {i} is registered twice" for i in sorted({i for i in ids if ids.count(i) > 1})
     ]
     gaps += [
-        f"seed {seed}: guard {node} is missing"
+        f"seed {seed}: guard {node} {problem}"
         for seed, node in controls.GUARDED_SEEDS.items()
-        if not (REPO / node.split("::", 1)[0]).is_file()
+        if (problem := _guard_problem(node))
     ]
     return gaps
+
+
+# The PR-tier ratchet contract job runs these modules (.github/workflows/ci.yml).
+_PR_TIER_MODULES = frozenset({"tests/quality/test_promise_obligations.py"})
+
+
+def _guard_problem(node: str) -> str:
+    """Why *node* does not kill its seed on the PR tier ('' when it does)."""
+    path, _, name = node.partition("::")
+    file = REPO / path
+    if not file.is_file():
+        return "is missing"
+    tree = ast.parse(file.read_text(encoding="utf-8"))
+    test = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name), None)
+    if test is None:
+        return "is missing"
+    marks = {ast.unparse(d) for d in test.decorator_list}
+    if path in _PR_TIER_MODULES or "pytest.mark.lifecycle_smoke" in marks:
+        return ""
+    return "does not run on the PR tier (no lifecycle_smoke mark)"
 
 
 def test_every_journey_oracle_kills_its_seeded_faults(lifecycle_world, capsys) -> None:

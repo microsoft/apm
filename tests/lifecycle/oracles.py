@@ -28,6 +28,7 @@ from typing import Protocol
 
 from apm_cli.core.remediation import ORPHANED_PACKAGES
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.install.argv import _split_argv_at_double_dash
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
 from tests.lifecycle import list_oracle, receipts
@@ -485,7 +486,8 @@ def _observed_world(before: Observation | ArtifactSnapshotSet | None) -> str:
 def _observed_scope(declared: str, result: CommandResult | None) -> str:
     if result is None:
         return "unobserved"
-    argv = set(result.command)
+    # Arguments after ``--`` belong to the forwarded command (apm install --mcp x -- ...).
+    argv = set(_split_argv_at_double_dash(list(result.command))[0])
     if argv & _USER_SCOPE_FLAGS:
         return "user"
     return "project" if argv & _SCOPED_COMMANDS else declared
