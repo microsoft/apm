@@ -145,6 +145,11 @@ the first run. It uses 30 pairs, judges against the
 first attempt's attached JSON, and is attached as
 `perf-budget-v<version>-rerun.{md,json}` next to the first attempt.
 
+A published attempt is final: its assets are never replaced. A second rerun,
+or a rerun that names another run or another baseline, is refused before any
+benchmark runs. A population with no INCONCLUSIVE cell is carried into the
+rerun unchanged; only the others are measured again.
+
 For v0.40.3 against v0.40.2, the binary cells are VOID by design: the v0.40.2
 binary was frozen from `cli.py`, so it cannot prove the shipped entry point
 ran. Binary judging starts with the next release.

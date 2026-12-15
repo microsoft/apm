@@ -135,6 +135,68 @@ def validate(directory: Path, tag: str, attempt: int) -> list[Path]:
     return [directory / json_name, directory / md_name]
 
 
+# -- the one rerun: refuse before benchmarking, carry settled populations -----------
+
+
+def preflight(
+    tag: str,
+    attempt: int,
+    assets: set[str],
+    previous: str,
+    prior_run_id: str = "",
+    attempt1: dict | None = None,
+) -> str:
+    """The baseline to bench against, or AssetError before any benchmark runs.
+
+    A published attempt is final: its assets are never replaced. The one rerun
+    needs the release's attempt-1 asset, written by *prior_run_id* for this tag,
+    with a rerunnable cell, and it keeps attempt 1's baseline.
+    """
+    if not TAG_RE.match(tag):
+        raise AssetError(f"refusing tag {tag!r}")
+    published = sorted(set(names(tag, attempt)) & assets)
+    if published:
+        raise AssetError(f"attempt {attempt} is final: {', '.join(published)} already published")
+    if attempt == 1:
+        return previous
+    if set(names(tag, 1)) - assets or attempt1 is None:
+        raise AssetError(f"no published attempt-1 asset for {tag}: nothing to rerun")
+    _check_document(attempt1, tag, 1)
+    if str(attempt1["run_id"]) != prior_run_id:
+        raise AssetError(
+            f"prior_run_id {prior_run_id} is not the run that published attempt 1 "
+            f"({attempt1['run_id']})"
+        )
+    if previous and previous != attempt1["previous"]:
+        raise AssetError(f"the rerun keeps attempt 1's baseline {attempt1['previous']}")
+    if not any((p.get("budget") or {}).get("rerun") for p in attempt1["populations"].values()):
+        raise AssetError("no cell of attempt 1 is INCONCLUSIVE: a rerun is refused")
+    return attempt1["previous"]
+
+
+def carry(attempt1: dict, population: str, out: Path, prior: Path) -> str:
+    """How the rerun judges *population*: "rerun" (writes *prior*) or "carry".
+
+    A population with no rerunnable cell keeps its attempt-1 result unchanged in
+    *out*; only populations with a rerunnable cell are judged again, against it.
+    """
+    earlier = attempt1["populations"].get(population)
+    if earlier is None:
+        return "fresh"
+    if (earlier.get("budget") or {}).get("rerun"):
+        prior.write_text(json.dumps({"meta": {"budget": earlier["budget"]}}), encoding="utf-8")
+        return "rerun"
+    out.mkdir(parents=True, exist_ok=True)
+    meta = {key: earlier[key] for key in ("instrument", "release", "budget")}
+    (out / "result.json").write_text(json.dumps({"meta": meta}), encoding="utf-8")
+    (out / "exit-code").write_text(f"{earlier['exit']}\n", encoding="utf-8")
+    (out / "summary.md").write_text(
+        f"Carried forward unchanged from attempt 1 (run {attempt1['run_id']}): no cell to rerun.\n",
+        encoding="utf-8",
+    )
+    return "carry"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="release_budget_asset.py")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -148,6 +210,18 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--results", required=True)
     b.add_argument("--out", required=True)
     v.add_argument("directory")
+    f = sub.add_parser("preflight", help="the baseline, or refuse before benchmarking")
+    f.add_argument("--tag", required=True)
+    f.add_argument("--attempt", type=int, choices=(1, 2), required=True)
+    f.add_argument("--assets", required=True, help="file: the release's asset names")
+    f.add_argument("--previous", default="")
+    f.add_argument("--prior-run-id", default="")
+    f.add_argument("--attempt1", default=None, help="the release's attempt-1 JSON")
+    c = sub.add_parser("carry", help="rerun or carry forward one population")
+    c.add_argument("--population", required=True)
+    c.add_argument("--attempt1", required=True)
+    c.add_argument("--out", required=True)
+    c.add_argument("--prior", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "build":
@@ -155,6 +229,21 @@ def main(argv: list[str] | None = None) -> int:
                 args.tag, args.previous, args.attempt, args.run_id, Path(args.results),
                 Path(args.out),
             )  # fmt: skip
+        elif args.command == "preflight":
+            assets = set(Path(args.assets).read_text(encoding="utf-8").split())
+            attempt1 = (
+                json.loads(Path(args.attempt1).read_text(encoding="utf-8"))
+                if args.attempt1
+                else None
+            )
+            print(
+                preflight(
+                    args.tag, args.attempt, assets, args.previous, args.prior_run_id, attempt1
+                )
+            )
+        elif args.command == "carry":
+            attempt1 = json.loads(Path(args.attempt1).read_text(encoding="utf-8"))
+            print(carry(attempt1, args.population, Path(args.out), Path(args.prior)))
         else:
             for path in validate(Path(args.directory), args.tag, args.attempt):
                 print(path)

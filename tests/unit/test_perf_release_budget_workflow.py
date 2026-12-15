@@ -101,7 +101,7 @@ def test_the_upload_job_only_validates_and_attaches_this_runs_asset(caller_file)
     assert steps[1]["with"] == {"name": "perf-budget-asset", "path": "asset"}
     assert "ci_bench" not in text and "uv " not in text
     assert "release_budget_asset.py validate" in steps[2]["run"]
-    assert 'gh release upload "$TAG" "${files[@]}" --clobber' in steps[2]["run"]
+    assert 'gh release upload "$TAG" "${files[@]}" --repo' in steps[2]["run"]
     assert f"needs.{budget_job}.outputs.asset == 'true'" in upload["if"]
 
 
@@ -219,3 +219,104 @@ def test_the_gate_refuses_an_extra_or_renamed_file(tmp_path: Path) -> None:
         release_budget_asset.validate(asset, "v0.42.0", 1)
     with pytest.raises(release_budget_asset.AssetError, match="files must be exactly"):
         release_budget_asset.validate(_asset(tmp_path / "b"), "v0.42.0", 2)
+
+
+# -- the one rerun: refused before benchmarking, final assets immutable -------------
+
+
+def _attempt1(rerun: dict[str, bool], run_id: str = "41") -> dict:
+    return {
+        "schema": release_budget_asset.SCHEMA,
+        "tag": "v0.42.0",
+        "previous": "0.41.0",
+        "attempt": 1,
+        "run_id": run_id,
+        "populations": {
+            name: {
+                "exit": 3 if again else 0,
+                "instrument": {"verdict": "VALID"},
+                "release": {},
+                "budget": {"attempt": 1, "rerun": again, "cells": []},
+            }
+            for name, again in rerun.items()
+        },
+    }
+
+
+_ATTEMPT1 = {"perf-budget-v0.42.0.json", "perf-budget-v0.42.0.md"}
+_RERUN = {"perf-budget-v0.42.0-rerun.json", "perf-budget-v0.42.0-rerun.md"}
+
+
+def test_preflight_accepts_the_one_rerun_and_keeps_the_attempt1_baseline() -> None:
+    previous = release_budget_asset.preflight(
+        "v0.42.0", 2, _ATTEMPT1, "", "41", _attempt1({"linux-pypi": True})
+    )
+
+    assert previous == "0.41.0"
+
+
+@pytest.mark.parametrize(
+    ("attempt", "assets", "previous", "prior", "document", "message"),
+    [
+        (2, _ATTEMPT1 | _RERUN, "", "41", {"linux-pypi": True}, "attempt 2 is final"),
+        (1, _ATTEMPT1, "0.41.0", "", None, "attempt 1 is final"),
+        (2, set(), "", "41", {"linux-pypi": True}, "no published attempt-1"),
+        (2, _ATTEMPT1, "", "99", {"linux-pypi": True}, "not the run that published"),
+        (2, _ATTEMPT1, "0.40.3", "41", {"linux-pypi": True}, "baseline"),
+        (2, _ATTEMPT1, "", "41", {"linux-pypi": False}, "a rerun is refused"),
+    ],
+    ids=[
+        "second-rerun",
+        "republish-attempt-1",
+        "no-attempt-1",
+        "other-run",
+        "other-baseline",
+        "nothing-inconclusive",
+    ],
+)
+def test_preflight_refuses_before_any_benchmark(
+    attempt, assets, previous, prior, document, message
+) -> None:
+    attempt1 = _attempt1(document) if document is not None else None
+
+    with pytest.raises(release_budget_asset.AssetError, match=message):
+        release_budget_asset.preflight("v0.42.0", attempt, assets, previous, prior, attempt1)
+
+
+@pytest.mark.parametrize("caller_file", sorted(_CALLERS))
+def test_a_published_attempt_is_never_clobbered(caller_file) -> None:
+    _budget_job, write_jobs = _CALLERS[caller_file]
+    name = next(n for n, scope in write_jobs.items() if scope == "contents")
+    script = workflow_job(_load(caller_file), name)["steps"][2]["run"]
+
+    assert "gh release upload" in script and "--clobber" not in script
+
+
+def test_the_plan_refuses_a_consumed_rerun_before_the_bench_starts() -> None:
+    workflow = _budget()
+    plan = workflow_job(workflow, "plan")
+    script = plan["steps"][1]["run"]
+
+    assert "release_budget_asset.py preflight" in script
+    assert script.index("preflight") < script.index('"$GITHUB_OUTPUT"')
+    assert workflow_job(workflow, "bench")["needs"] == ["plan"]
+
+
+def test_a_partial_rerun_carries_settled_populations_and_judges_only_the_rest(
+    tmp_path: Path,
+) -> None:
+    attempt1 = _attempt1({"linux-pypi": True, "linux-binary": False})
+    settled, again = tmp_path / "settled", tmp_path / "again"
+
+    modes = (
+        release_budget_asset.carry(attempt1, "linux-binary", settled, tmp_path / "p1.json"),
+        release_budget_asset.carry(attempt1, "linux-pypi", again, tmp_path / "p2.json"),
+    )
+    carried = json.loads((settled / "result.json").read_text(encoding="utf-8"))
+
+    assert modes == ("carry", "rerun")
+    assert carried["meta"]["budget"] == attempt1["populations"]["linux-binary"]["budget"]
+    assert (settled / "exit-code").read_text(encoding="utf-8").strip() == "0"
+    assert not (tmp_path / "p1.json").exists() and not again.exists()
+    prior = json.loads((tmp_path / "p2.json").read_text(encoding="utf-8"))
+    assert prior == {"meta": {"budget": attempt1["populations"]["linux-pypi"]["budget"]}}

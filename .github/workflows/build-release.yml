@@ -1594,7 +1594,8 @@ jobs:
         set -euo pipefail
         mapfile -t files < <(python3 scripts/perf/release_budget_asset.py validate \
           --tag "$TAG" --attempt "$ATTEMPT" asset)
-        gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+        # A published attempt is final: never replaced, an existing asset fails here.
+        gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY"
         printf '[+] attached %s\n' "${files[@]##*/}" >> "$GITHUB_STEP_SUMMARY"
 
   perf-budget-notify:
