@@ -108,7 +108,8 @@ def test_the_upload_job_only_validates_and_attaches_this_runs_asset(caller_file)
     assert steps[1]["with"] == {"name": "perf-budget-asset", "path": "asset"}
     assert "ci_bench" not in text and "uv " not in text
     assert "release_budget_asset.py validate" in steps[2]["run"]
-    assert 'gh release upload "$TAG" "${files[@]}" --repo' in steps[2]["run"]
+    assert "release_budget_asset.py pending" in steps[2]["run"]
+    assert 'gh release upload "$TAG" "${todo[@]}" --repo' in steps[2]["run"]
     assert f"needs.{budget_job}.outputs.asset == 'true'" in upload["if"]
 
 
@@ -484,3 +485,36 @@ def test_a_failed_population_report_is_never_pass_in_the_row() -> None:
 
     assert "linux-pypi PASS" not in row
     assert "linux-pypi VOID (report exit 1)" in row
+
+
+# -- the gate reads decoded JSON, and a re-run upload never replaces a file ---------
+
+
+@pytest.mark.parametrize(
+    ("escaped", "message"),
+    [
+        ("\\u0067hp_" + "a" * 36, "credential"),
+        ("Bearer\\u0020" + "x" * 30, "credential"),
+        ("caf\\u00e9", "ASCII"),
+    ],
+    ids=["escaped-token", "escaped-space-bearer", "escaped-non-ascii"],
+)
+def test_the_gate_scans_every_decoded_json_string(tmp_path, escaped, message) -> None:
+    asset = _asset(tmp_path)
+    path = asset / "perf-budget-v0.42.0.json"
+    path.write_text(path.read_text(encoding="utf-8").replace('"VALID"', f'"{escaped}"', 1))
+
+    with pytest.raises(release_budget_asset.AssetError, match=message):
+        release_budget_asset.validate(asset, "v0.42.0", 1)
+
+
+def test_a_rerun_upload_sends_only_the_missing_file_and_never_replaces_one(tmp_path) -> None:
+    files = release_budget_asset.validate(_asset(tmp_path), "v0.42.0", 1)
+    published = tmp_path / "published"
+    published.mkdir()
+    (published / files[0].name).write_bytes(files[0].read_bytes())
+
+    assert release_budget_asset.pending(files, published) == [files[1]]
+    (published / files[1].name).write_bytes(b"another measurement")
+    with pytest.raises(release_budget_asset.AssetError, match="already published"):
+        release_budget_asset.pending(files, published)

@@ -361,3 +361,50 @@ def test_an_inconclusive_report_reruns_once_and_never_again(tmp_path: Path) -> N
     assert _budget_report(third, budget, second / "out.json", pairs=30) == 2
     rerun = json.loads((second / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]
     assert (rerun["attempt"], [c["verdict"] for c in rerun["cells"]]) == (2, ["PASS"])
+
+
+# -- a rerun never re-checks a cell settled in attempt 1 (#6279) --------------------
+
+_REPLAY = "tree-10/install-noop-replay/30"
+_OUTCOME = {"install-cold": "attested", "install-noop-replay": "hit", "copy-14-plugins": None}
+
+
+def _bench_journeys(root: Path, ratios: dict, pairs: int, untraced: str = "") -> None:
+    for pair in range(pairs):
+        for side in ("base", "new"):
+            results = []
+            for journey, ratio in ratios.items():
+                value = ratio[pair % len(ratio)] if isinstance(ratio, list) else ratio
+                outcome = None if journey == untraced else _OUTCOME[journey]
+                results.append(
+                    {
+                        "fixture": "tree-10",
+                        "journey": journey,
+                        "rtt_ms": 30,
+                        "cpu_p50_s": value if side == "new" else 1.0,
+                        "samples": [{"replay": outcome} if outcome else {}],
+                    }
+                )
+            run = root / "shard-1" / "runs" / f"{side}-{pair:02d}"
+            run.mkdir(parents=True)
+            (run / "journeys-1.json").write_text(json.dumps({"results": results}), encoding="utf-8")
+
+
+def test_a_rerun_ignores_a_settled_cells_new_samples(tmp_path: Path) -> None:
+    budget = {"population": "binary", "gated": {_KEY: 0.05, _REPLAY: 0.05}, "reported": []}
+    first, second = tmp_path / "a", tmp_path / "b"
+    spread = [0.9, 1.0, 1.1]  # p50 1.0, band upper 1.1 > 1.06: INCONCLUSIVE
+    _bench_journeys(
+        first, {"install-cold": 1.0, "install-noop-replay": spread, "copy-14-plugins": 1.0}, 15
+    )
+    _bench_journeys(
+        second,
+        {"install-cold": 1.0, "install-noop-replay": 1.0, "copy-14-plugins": 1.0},
+        30,
+        untraced="install-cold",
+    )
+
+    assert _budget_report(first, budget) == 3
+    assert _budget_report(second, budget, first / "out.json", pairs=30) == 0
+    cells = json.loads((second / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]["cells"]
+    assert {c["cell"]: c["verdict"] for c in cells} == {_KEY: "PASS", _REPLAY: "PASS"}

@@ -116,6 +116,28 @@ def _scan(name: str, data: bytes) -> str:
     return text
 
 
+def _strings(value: object):
+    """Every decoded string in a JSON value: dict keys, values and list items."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield str(key)
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+    elif isinstance(value, str):
+        yield value
+
+
+def _scan_decoded(name: str, document: object) -> None:
+    """The raw-byte scan misses JSON escapes (``\\u0067hp_``): check what they decode to."""
+    for text in _strings(document):
+        if any(not (0x20 <= ord(ch) <= 0x7E or ch in "\t\n\r") for ch in text):
+            raise AssetError(f"{name}: a decoded string is not printable ASCII")
+        if TOKEN_RE.search(text):
+            raise AssetError(f"{name}: a decoded string contains a credential-shaped string")
+
+
 def _check_document(document: object, tag: str, attempt: int) -> None:
     if not isinstance(document, dict) or set(document) != TOP_KEYS:
         raise AssetError(f"top-level keys must be exactly {sorted(TOP_KEYS)}")
@@ -142,11 +164,27 @@ def validate(directory: Path, tag: str, attempt: int) -> list[Path]:
     if found != expected:
         raise AssetError(f"files must be exactly {sorted(expected)}, found {sorted(found)}")
     json_name, md_name = names(tag, attempt)
-    _check_document(
-        json.loads(_scan(json_name, (directory / json_name).read_bytes())), tag, attempt
-    )
+    document = json.loads(_scan(json_name, (directory / json_name).read_bytes()))
+    _scan_decoded(json_name, document)
+    _check_document(document, tag, attempt)
     _scan(md_name, (directory / md_name).read_bytes())
     return [directory / json_name, directory / md_name]
+
+
+def pending(files: list[Path], published: Path) -> list[Path]:
+    """The validated *files* still to upload; a published one is final.
+
+    A re-run of a failed upload job sends only the missing file. A file already
+    published must match byte for byte: it is never replaced.
+    """
+    todo = []
+    for path in files:
+        existing = published / path.name
+        if not existing.is_file():
+            todo.append(path)
+        elif existing.read_bytes() != path.read_bytes():
+            raise AssetError(f"{path.name} is already published with other content: never replaced")
+    return todo
 
 
 # -- the one rerun: refuse before benchmarking, carry settled populations -----------
@@ -320,6 +358,9 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--attempt1", required=True)
     c.add_argument("--out", required=True)
     c.add_argument("--prior", required=True)
+    u = sub.add_parser("pending", help="the validated files a (re-run) upload still sends")
+    u.add_argument("--published", required=True, help="dir with this release's copies")
+    u.add_argument("files", nargs="+")
     sc = sub.add_parser("scorecard", help="the #6272 comment body with this run's row upserted")
     sc.add_argument("--tag", required=True)
     sc.add_argument("--attempt", type=int, choices=(1, 2), required=True)
@@ -349,6 +390,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "carry":
             attempt1 = json.loads(Path(args.attempt1).read_text(encoding="utf-8"))
             print(carry(attempt1, args.population, Path(args.out), Path(args.prior)))
+        elif args.command == "pending":
+            for path in pending([Path(f) for f in args.files], Path(args.published)):
+                print(path)
         elif args.command == "scorecard":
             if not re.fullmatch(
                 r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/[0-9]+", args.run_url

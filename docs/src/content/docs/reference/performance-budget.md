@@ -152,7 +152,10 @@ first attempt.
 A published attempt is final: its assets are never replaced. A second rerun,
 or a rerun that names another run or another baseline, is refused before any
 benchmark runs. A population with no INCONCLUSIVE cell is carried into the
-rerun unchanged; only the others are measured again.
+rerun unchanged; only the others are measured again. An omitted baseline on the
+rerun is attempt 1's. If an upload stops after one file, re-run the failed
+upload job of the same run: it attaches only the missing file, and fails if a
+published file differs.
 
 For v0.40.3 against v0.40.2, the binary cells are VOID by design: the v0.40.2
 binary was frozen from `cli.py`, so it cannot prove the shipped entry point

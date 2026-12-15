@@ -1592,10 +1592,23 @@ jobs:
         ATTEMPT: ${{ needs.perf-budget.outputs.attempt }}
       run: |
         set -euo pipefail
-        mapfile -t files < <(python3 scripts/perf/release_budget_asset.py validate \
+        listed=$(python3 scripts/perf/release_budget_asset.py validate \
           --tag "$TAG" --attempt "$ATTEMPT" asset)
-        # A published attempt is final: never replaced, an existing asset fails here.
-        gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY"
+        mapfile -t files <<< "$listed"
+        # A published file is final: a re-run of this job after a partial upload sends
+        # only the missing file, and one whose published bytes differ fails here.
+        published=$(mktemp -d)
+        for f in "${files[@]}"; do
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "${f##*/}" \
+            --dir "$published" 2>/dev/null || true
+        done
+        todo_text=$(python3 scripts/perf/release_budget_asset.py pending \
+          --published "$published" "${files[@]}")
+        todo=()
+        [ -z "$todo_text" ] || mapfile -t todo <<< "$todo_text"
+        if [ "${#todo[@]}" -gt 0 ]; then
+          gh release upload "$TAG" "${todo[@]}" --repo "$GITHUB_REPOSITORY"
+        fi
         printf '[+] attached %s\n' "${files[@]##*/}" >> "$GITHUB_STEP_SUMMARY"
 
   perf-budget-scorecard:

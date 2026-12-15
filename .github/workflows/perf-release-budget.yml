@@ -80,7 +80,8 @@ jobs:
         [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "[x] tag must be vX.Y.Z: $TAG"; exit 1; }
         [[ -z "$PRIOR" || "$PRIOR" =~ ^[0-9]+$ ]] || { echo "[x] prior_run_id must be digits"; exit 1; }
         new="${TAG#v}"
-        if [ -z "$PREVIOUS" ]; then
+        # Only attempt 1 picks a default baseline; the rerun keeps attempt 1's (preflight).
+        if [ -z "$PREVIOUS" ] && [ -z "$PRIOR" ]; then
           PREVIOUS=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
             | NEW="$new" python3 -c '

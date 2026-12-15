@@ -673,7 +673,7 @@ def report(args: argparse.Namespace) -> int:
     meta["instrument"] = instrument(rows, getattr(args, "control", None), window)
     meta["work_counts"] = work_counts(Path(args.root))
     meta["timers"] = timers(Path(args.root))
-    release_void = False
+    release_void, settled = False, set()
     budget_code = 0
     text = render(rows, meta)
     if getattr(args, "budget", None) and not getattr(args, "release", False):
@@ -691,7 +691,6 @@ def report(args: argparse.Namespace) -> int:
         )
         meta["release"] = {"population": population, "cells": cells}
         text += "\n".join(release_engagement.render(cells, population)) + "\n"
-        release_void = not cells or any(c["verdict"] == "VOID" for c in cells)
         if getattr(args, "budget", None):
             try:
                 meta["budget"] = _judge_budget(args, rows, cells, meta, population)
@@ -700,13 +699,19 @@ def report(args: argparse.Namespace) -> int:
                 return 2
             text += "\n".join(release_engagement.render_budget(meta["budget"])) + "\n"
             budget_code = release_engagement.budget_exit(meta["budget"])
+        # A rerun never re-checks a cell settled in attempt 1: its verdict is carried.
+        settled = release_engagement.carried(meta.get("budget"))
+        release_void = not cells or any(
+            c["verdict"] == "VOID" and _cell(c) not in settled for c in cells
+        )
     print(text, end="")
     if args.json:
         Path(args.json).write_text(
             json.dumps({"meta": meta, "rows": rows}, indent=2) + "\n", encoding="utf-8"
         )
     void = meta["instrument"]["verdict"] == "VOID" or release_void
-    return 1 if void or not rows or any(_incomplete(r, args) for r in rows) else budget_code
+    live = [r for r in rows if _cell(r) not in settled]
+    return 1 if void or not rows or any(_incomplete(r, args) for r in live) else budget_code
 
 
 def _judge_budget(
@@ -723,6 +728,10 @@ def _judge_budget(
     return release_engagement.judge(
         rows, cells, budget, meta["instrument"]["verdict"], population, prior
     )
+
+
+def _cell(row: dict) -> str:
+    return release_engagement.cell_key(row["fixture"], row["journey"], row["rtt_ms"])
 
 
 def _incomplete(row: dict, args: argparse.Namespace) -> bool:

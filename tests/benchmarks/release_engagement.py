@@ -339,7 +339,7 @@ def judge(
         settled = earlier.get(key)
         if settled is not None and not settled.get("rerunnable"):
             reason = f"attempt 1 is final ({settled['verdict']})"
-            cells.append({**settled, "reason": reason, "rerunnable": False})
+            cells.append({**settled, "reason": reason, "rerunnable": False, "carried": True})
         elif key not in engaged:
             verdict = _unmeasured_verdict(key, budget, settled)
             cells.append(_measured(key, {}, verdict, budget["gated"].get(key)))
@@ -353,6 +353,11 @@ def judge(
         "cells": cells,
         "rerun": any(c["rerunnable"] for c in cells),
     }
+
+
+def carried(result: dict | None) -> set[str]:
+    """The cells a rerun carried from attempt 1: their new samples are never checked."""
+    return {c["cell"] for c in (result or {}).get("cells", []) if c.get("carried")}
 
 
 def budget_exit(result: dict) -> int:
