@@ -726,6 +726,31 @@ def test_lockfile_load_row_projection_routes_through_ledger_codec(
 
 
 @pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        pytest.param(
+            "elif child_rel in disproved or evidence.verdict(child_rel, child) != AUTHORIZED:",
+            "elif child_rel in disproved:",
+            id="member-verdict-deleted",
+        ),
+    ],
+)
+def test_a_skill_member_deletion_cannot_drop_its_evidence_verdict(
+    original: str, replacement: str
+) -> None:
+    """A tracked member's deletion still asks its own evidence verdict (#3701, #5865)."""
+    path = "src/apm_cli/integration/cleanup.py"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "install-deployment-provenance-state"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
     ("path", "original", "replacement"),
     [
         pytest.param(
@@ -2351,8 +2376,8 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/hook_integrator.py",
-            "            if not self.keeps_edited_output(",
-            "            if not self.keeps_nothing(",
+            "            elif not self.keeps_edited_output(",
+            "            elif not self.keeps_nothing(",
             id="hook-file-bypasses-owner",
         ),
         pytest.param(
@@ -2394,8 +2419,8 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/hook_integrator.py",
-            "            if not self.keeps_edited_output(",
-            "            if True or not self.keeps_edited_output(",
+            "            elif not self.keeps_edited_output(",
+            "            elif True or not self.keeps_edited_output(",
             id="gate-short-circuited",
         ),
         pytest.param(
@@ -3889,6 +3914,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="def prepare_replacement(",
         new="def prepare_replacement_disabled(",
         intent="Resolution staging owner drops a mandatory replacement-activation method.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-retired-render-stale",
+        rule_id="install-deployment-retired-render-stale",
+        path="src/apm_cli/install/drift.py",
+        old="    begin_capture(scratch_root)",
+        new="    pass",
+        intent="The drift replay keeps no retired renderer inputs, so no stale file is provable.",
     ),
     MutationCase(
         guard_id="install-deployment-sealed-registry-probe",
@@ -5615,6 +5648,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="sourceBase parsing skips containment-checked URL path decoding.",
     ),
     MutationCase(
+        guard_id="transport-platform-userinfo-redaction-owner",
+        rule_id="transport-platform-userinfo-redaction-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old="    scrubbed = mask_text_userinfo(text, _REDACTED)",
+        new='    scrubbed = re.sub(r"(://)[^/@\\s]+@", rf"\\1{_REDACTED}@", text)',
+        intent="The .mcp.json value scrubber regrows its own first-'@' user-info regex.",
+    ),
+    MutationCase(
         guard_id="transport-platform-windows-stable-path",
         rule_id="transport-platform-windows-stable-path",
         path="install.ps1",
@@ -6516,6 +6557,25 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         old="        bin_approved, trust_bin, non_interactive=not stdout_is_interactive()\n",
         new="        bin_approved, trust_bin, non_interactive=not sys.stdout.isatty()\n",
         intent="Bin admission reads stdout's TTY itself instead of the owner's pinned verdict.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-userinfo-redaction-owner",
+        rule_id="transport-platform-userinfo-redaction-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old="    scrubbed = mask_text_userinfo(text, _REDACTED)",
+        new=(
+            '    replacement = r"\\1***@"\n'
+            '    scrubbed = re.sub(r"(://)[^/@\\s]+@", replacement, text)'
+        ),
+        intent="A user-info regex writes its mask through a name bound to the replacement.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-userinfo-redaction-owner",
+        rule_id="transport-platform-userinfo-redaction-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old="    scrubbed = mask_text_userinfo(text, _REDACTED)",
+        new=('    from re import sub\n\n    scrubbed = sub(r"(://)[^/@\\s]+@", r"\\1***@", text)'),
+        intent="A user-info regex runs through a bare sub imported from re.",
     ),
 )
 
