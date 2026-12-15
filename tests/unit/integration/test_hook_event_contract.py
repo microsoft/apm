@@ -217,3 +217,41 @@ def test_the_mapping_follows_the_harness_upstream_mapping(harness: str) -> None:
         elif event_map.get(event, event) != want:
             wrong[event] = f"{event_map.get(event, event)} != {want}"
     assert not wrong, f"rows differ from {source}: {wrong}"
+
+
+def test_a_no_hooks_harness_retires_the_hooks_an_older_apm_wrote(tmp_path) -> None:
+    """#6694: the next install removes APM's Windsurf hook entries; the user's stay."""
+    import dataclasses
+    import json
+
+    from apm_cli.install.manifest_reconcile import reconcile_dropped_merge_hook_targets
+    from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.targets import PrimitiveMapping
+    from apm_cli.models.apm_package import APMPackage, PackageInfo
+
+    windsurf = KNOWN_TARGETS["windsurf"]
+    older = dataclasses.replace(
+        windsurf,
+        primitives={
+            **windsurf.primitives,
+            "hooks": PrimitiveMapping("", "hooks.json", "windsurf_hooks"),
+        },
+    )
+    project = tmp_path / "proj"
+    (project / ".windsurf").mkdir(parents=True)
+    pkg = tmp_path / "apm_modules" / "pkg"
+    (pkg / "hooks").mkdir(parents=True)
+    hook = [{"hooks": [{"type": "command", "command": "echo apm"}]}]
+    (pkg / "hooks" / "h.json").write_text(json.dumps({"hooks": {"PreToolUse": hook}}))
+    info = PackageInfo(package=APMPackage(name="pkg", version="1.0.0"), install_path=pkg)
+    HookIntegrator().integrate_hooks_for_target(older, info, project)
+    config = project / ".windsurf" / "hooks.json"
+    data = json.loads(config.read_text())
+    mine = {"hooks": [{"type": "command", "command": "echo mine"}]}
+    data["hooks"]["PreToolUse"].append(mine)
+    config.write_text(json.dumps(data))
+
+    reconcile_dropped_merge_hook_targets(project, [windsurf], None)
+
+    assert json.loads(config.read_text())["hooks"] == {"PreToolUse": [mine]}
+    assert not (project / ".windsurf" / "apm-hooks.json").exists()

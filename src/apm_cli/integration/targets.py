@@ -1375,7 +1375,9 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     # their content to deploy to windsurf must declare it under
     # ``.apm/skills/<name>/SKILL.md`` (not under ``.apm/agents/``).
     # Workflows (~= commands) are markdown files under .windsurf/workflows/.
-    # Hooks are configured in .windsurf/hooks.json.
+    # No hooks: Windsurf is now Devin Local, which reads project hooks only from
+    # .devin/hooks.v1.json (docs.devin.ai/cli/extensibility/hooks/overview.md); it never
+    # read the .windsurf/hooks.json APM used to write, so APM writes none (#6694).
     # At user scope, ~/.codeium/windsurf/ is used.  Global rules use a single
     # file (~/.codeium/windsurf/memories/global_rules.md) with a different
     # format, so "instructions" is excluded from user scope.
@@ -1399,7 +1401,6 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
                 deploy_root=".agents",
             ),
             "commands": PrimitiveMapping("workflows", ".md", "windsurf_workflow"),
-            "hooks": PrimitiveMapping("", "hooks.json", "windsurf_hooks"),
         },
         auto_create=False,
         detect_by_dir=True,
@@ -1407,7 +1408,6 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_root_dir=".codeium/windsurf",
         unsupported_user_primitives=("instructions",),
         pack_prefixes=(".windsurf/", ".agents/"),
-        hooks_config_display=".windsurf/hooks.json",
         pack_cross_map=(
             (".github/skills/", ".agents/skills/"),
             (".github/agents/", ".windsurf/skills/"),

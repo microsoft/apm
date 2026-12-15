@@ -331,6 +331,9 @@ the package to targets that support it. PascalCase names absent from the
 table pass to Claude unchanged. Gemini CLI gets its own event names (`BeforeTool`,
 `AfterTool`, `BeforeAgent` for prompt submit, `AfterAgent` for `Stop`, `PreCompress`
 for compaction, `SessionStart`, `SessionEnd`); any other event is skipped with one warning.
+Copilot, Codex, Kiro and Antigravity likewise write only the events their docs
+list (see the targets matrix); Windsurf gets no hooks, because it never read the
+file APM wrote.
 For Copilot, names absent from the table are
 preserved; an unmapped name whose casing conflicts with the target convention
 emits an install warning. Equivalent spellings of one binding are written
@@ -339,8 +342,8 @@ separate.
 
 When a hook command references a script inside `hooks/` or `.apm/hooks/`,
 APM deploys that hook source bundle so sibling helper files resolve at
-runtime. Claude-family merged targets (Claude, Cursor, Codex, Gemini,
-Antigravity, and Windsurf), Copilot, and Kiro receive the same bundle.
+runtime. Claude-family merged targets (Claude, Cursor, Codex, Gemini and
+Antigravity), Copilot, and Kiro receive the same bundle.
 
 For portable hook scripts, quote the complete package-relative path:
 `"${PLUGIN_ROOT}/scripts/my hook.sh"`. A split-quoted path such as
@@ -361,7 +364,7 @@ background jobs, `env -S`, `ruby -e`/`perl -e` and unknown wrapper options.
 `npx`, `bunx`, `pnpm dlx` and `yarn dlx` running a registry package deploy; a
 path they run is checked like any script path.
 Name hook scripts without `$` or backticks: Claude rejects such a path;
-Copilot, Cursor, Gemini and Windsurf render it single-quoted after an
+Copilot, Cursor and Gemini render it single-quoted after an
 interpreter (`bash '<path>'`); Codex, Kiro, Antigravity, user scope and a script
 run directly as the program skip the entry with a warning.
 

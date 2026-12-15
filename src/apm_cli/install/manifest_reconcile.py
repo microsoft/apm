@@ -419,14 +419,18 @@ def reconcile_dropped_merge_hook_targets(
     to ``HookIntegrator.reconcile_dropped_targets``, its sole owner, which
     skips names that are not merge-hook targets (e.g. ``copilot``).
     """
-    if declared_targets is None:
-        return {"files_removed": 0, "errors": 0}
-
     from apm_cli.integration.hook_integrator import HookIntegrator
     from apm_cli.integration.targets import KNOWN_TARGETS
 
-    allowed_names = {t.name for t in active_targets} | {t.name for t in declared_targets}
-    dropped_names = [name for name in KNOWN_TARGETS if name not in allowed_names]
+    # An active target whose profile no longer deploys hooks keeps no APM hook entries
+    # either (Windsurf, #6694): its hooks are retired as if the target were dropped.
+    hookless = [t.name for t in active_targets if "hooks" not in t.primitives]
+    if declared_targets is None:
+        dropped_names = hookless
+    else:
+        allowed_names = {t.name for t in active_targets} | {t.name for t in declared_targets}
+        dropped_names = [name for name in KNOWN_TARGETS if name not in allowed_names]
+        dropped_names += hookless
     if not dropped_names:
         return {"files_removed": 0, "errors": 0}
     return HookIntegrator().reconcile_dropped_targets(
