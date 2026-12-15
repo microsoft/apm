@@ -28,6 +28,7 @@ __all__ = [
     "RANGE_FORMS_HINT",
     "SemVer",
     "SemverRange",
+    "compared_with_pin",
     "parse_range",
     "parse_semver",
     "prerelease_allowed",
@@ -395,6 +396,17 @@ def prerelease_allowed(version: SemVer, range_spec: str) -> bool:
     if parsed is None:
         return False
     return (version.major, version.minor, version.patch) in parsed.prerelease_tuples
+
+
+def compared_with_pin(version: SemVer, pin: SemVer | None) -> bool:
+    """Whether a tag at *version* is compared against an installed tag *pin* (#6646).
+
+    A stable pin compares against releases only, so a newer pre-release never
+    hides a newer release; a pre-release pin compares against every version in
+    SemVer order. A pin that is not SemVer (``None``) keeps every tag. The
+    pre-release eligibility owner for ``apm outdated`` tag pins.
+    """
+    return not version.is_prerelease or pin is None or pin.is_prerelease
 
 
 def range_alternatives(range_spec: str) -> list[list[str]] | None:
