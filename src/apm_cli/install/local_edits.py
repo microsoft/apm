@@ -410,19 +410,55 @@ def frozen_file_advice(drifted, lockfile, user_scope: bool) -> str:
     return either_sentence(*choices)
 
 
-def frozen_deployed_tip(drifted, unresolved, *, repair: str) -> str:
-    """The tip when a frozen install finds locked files this APM renders differently (#3654).
+def _frozen_scope(lockfile: Path) -> tuple[bool, Path | None]:
+    """``(user scope, --root DIR or None)`` of the frozen install that read *lockfile*."""
+    from apm_cli.core.scope import InstallScope, get_lockfile_dir, get_source_root_override
 
-    Only files that matched apm.lock.yaml before the deploy reach this check,
-    and the failed attempt restores them, so the remedy is one non-frozen
-    re-render, committed (#6377). An unresolved path keeps the repair tip.
+    try:
+        user_scope = lockfile.parent.resolve() == get_lockfile_dir(InstallScope.USER).resolve()
+    except OSError:
+        user_scope = False
+    return user_scope, lockfile.parent if get_source_root_override() is not None else None
+
+
+def frozen_deployed_tip(
+    drifted,
+    unresolved,
+    lockfile: Path | None = None,
+    *,
+    repair: str,
+    user_scope: bool = False,
+    root: Path | None = None,
+) -> str:
+    """The tip when a frozen install finds locked files that differ from this APM's render.
+
+    Only files that matched apm.lock.yaml before the deploy reach this check. A file
+    a retired renderer proves (retired_renders.keeps_stale_render) is kept, never
+    drifted, so every file here lacks that proof: its lock hash may have been edited
+    with it, so the tip restores the package content, never adopts a rendering
+    (RA-020). An unresolved path keeps the repair tip.
     """
     from apm_cli.core import remediation
 
     if drifted and not unresolved:
+        import dataclasses
+        import shlex
+
+        if lockfile is not None:  # the frozen install's scope, from its lockfile
+            user_scope, root = _frozen_scope(lockfile)
+        # A frozen install is the context: plain 'apm install' would re-enter frozen mode
+        # under CI and refuse the repair, so the restore runs --no-frozen in the same scope
+        # (--global or --root DIR, one literal shell word bound through a placeholder so a
+        # path holding braces stays literal) and the re-recorded lock is committed.
+        command = "apm install --no-frozen" + (" -g" if user_scope else "")
+        command += " --root {root}" if root is not None else ""
+        bound = remediation.RESTORE_EDITED.with_command(command).bind(
+            subject="the listed files", root=shlex.quote(str(root)) if root is not None else ""
+        )
+        restore = dataclasses.replace(bound, then="commit the result")
         return (
-            f"Tip: apm.lock.yaml records {len(drifted)} file(s) in a rendering this APM version "
-            f"no longer writes; {remediation.FROZEN_RENDERING_CHANGED.clause()}"
+            f"Tip: {len(drifted)} file(s) differ from what the locked packages render; "
+            f"{restore.clause()}"
         )
     return (
         f"{repair} To keep local edits, first "

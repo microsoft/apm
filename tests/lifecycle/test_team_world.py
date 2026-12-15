@@ -1,0 +1,244 @@
+"""The team world and its oracles: API smoke plus one negative control per oracle (Refs #5955).
+
+No APM command runs here: the world is plain git plus isolated homes, and
+each oracle is shown both passing on a sound state and failing on a broken one.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from tests.lifecycle import team_oracles as oracles
+from tests.lifecycle.team_world import TeamWorld, harness_home_dir
+from tests.utils.apm_lifecycle_runner import CommandResult
+
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
+
+
+def _result(stdout: str = "", stderr: str = "") -> CommandResult:
+    return CommandResult(
+        command=("apm", "install"), cwd=Path("."), returncode=0, stdout=stdout, stderr=stderr
+    )
+
+
+def test_developers_share_one_remote_with_their_own_homes(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write("README.md", "team\n")
+    ana.commit_push("init")
+    bob = world.dev("bob", harness=("cursor", "copilot"))
+    bob.write("notes.txt", "bob\n")
+    bob.commit_push("bob notes")
+    ana.pull()
+    ci = world.ci()
+
+    assert (bob.project / "README.md").read_text(encoding="utf-8") == "team\n"
+    assert (ana.project / "notes.txt").read_text(encoding="utf-8") == "bob\n"
+    assert (ci.project / "notes.txt").is_file()
+    assert (ana.home / harness_home_dir("claude")).is_dir()
+    assert not (bob.home / harness_home_dir("claude")).exists()
+    assert (bob.home / harness_home_dir("cursor")).is_dir()
+    assert (bob.home / harness_home_dir("copilot")).is_dir()
+    assert ana.env["HOME"] != bob.env["HOME"] != ci.env["HOME"]
+    assert ci.env["CI"] == "true" and "CI" not in ana.env
+    assert "CLAUDE_CONFIG_DIR" in ana.env and "CLAUDE_CONFIG_DIR" not in bob.env
+    assert not list(ci.home.iterdir()) or [p.name for p in ci.home.iterdir()] == [".apm"]
+    assert world.lock_bytes(ana) is None
+    assert bob.snapshot()["README.md"] == ana.snapshot()["README.md"]
+
+
+def test_team_lock_stable_negative_control() -> None:
+    oracles.team_lock_stable(b"lock", b"lock", who="bob", args="install")
+    with pytest.raises(AssertionError, match=r"lock\.team_stable:\n  bob changed apm\.lock\.yaml"):
+        oracles.team_lock_stable(b"lock", b"lock2", who="bob", args="install")
+
+
+def test_team_locks_agree_negative_control(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana, bob = world.dev("ana"), world.dev("bob")
+    ana.write("apm.lock.yaml", "a\n")
+    bob.write("apm.lock.yaml", "a\n")
+    oracles.team_locks_agree([ana, bob], args="pull")
+    bob.write("apm.lock.yaml", "b\n")
+    with pytest.raises(AssertionError, match=r"lock\.team_stable:\n  lockfiles differ"):
+        oracles.team_locks_agree([ana, bob], args="pull")
+
+
+def test_no_personal_files_negative_control(tmp_path: Path) -> None:
+    bob = TeamWorld(tmp_path).dev("bob", harness="cursor")
+    bob.write(".claude/skills/review/SKILL.md", "team\n")
+    oracles.no_personal_files(bob, ["cursor"], team=["claude"], args="install")
+    bob.write(".agents/skills/review/SKILL.md", "personal copy\n")
+    with pytest.raises(AssertionError, match=r"git\.no_personal_files:\n  bob: \?\? \.agents/"):
+        oracles.no_personal_files(bob, ["cursor"], team=["claude"], args="install")
+    # A shared folder a team target also deploys to holds team outputs.
+    oracles.no_personal_files(bob, ["cursor"], team=["copilot"], args="install")
+    bob.write(".cursor/rules/review.mdc", "personal\n")
+    with pytest.raises(AssertionError, match=r"git\.no_personal_files:\n  bob: \?\? \.cursor/"):
+        oracles.no_personal_files(bob, ["cursor"], team=["copilot"], args="install")
+
+
+def test_selection_names_source_negative_control() -> None:
+    named = _result(stdout="[i] Targets: claude, cursor  (source: apm.yml)")
+    oracles.selection_names_source(named, ["claude", "cursor"], args="install")
+    partial = _result(stdout="[i] Targets: copilot  (source: config)\nReading apm.yml")
+    with pytest.raises(AssertionError, match=r"selection\.names_source:\n  harness 'pi'"):
+        oracles.selection_names_source(partial, ["pi"], args="install")
+    with pytest.raises(AssertionError, match=r"selection\.names_source:\n  no 'Targets"):
+        oracles.selection_names_source(_result(stdout="claude from apm.yml"), [], args="install")
+
+
+def test_ci_team_only_negative_control() -> None:
+    before = {"apm.yml": "1"}
+    oracles.ci_team_only(
+        before, {**before, ".claude/skills/r/SKILL.md": "2"}, ["claude"], args="ci"
+    )
+    # APM's per-installation bookkeeping is not a harness write.
+    bookkeeping = {".apm-local/.gitignore": "1", ".apm-local/installation": "2"}
+    oracles.ci_team_only(before, {**before, **bookkeeping}, ["claude"], args="ci")
+    with pytest.raises(AssertionError, match=r"ci\.team_only:\n  CI wrote \.cursor/rules/r\.mdc"):
+        oracles.ci_team_only(before, {**before, ".cursor/rules/r.mdc": "2"}, ["claude"], args="ci")
+
+
+def test_ci_team_only_allows_shared_root_files_a_team_target_writes() -> None:
+    """.mcp.json (claude, copilot MCP) and AGENTS.md (agents/vscode compile) are team
+    outputs only when a team target writes them."""
+    before = {"apm.yml": "1"}
+    oracles.ci_team_only(before, {**before, ".mcp.json": "2"}, ["claude"], args="ci")
+    oracles.ci_team_only(
+        before, {**before, ".mcp.json": "2", "AGENTS.md": "2"}, ["copilot"], args="ci"
+    )
+    with pytest.raises(AssertionError, match=r"ci\.team_only:\n  CI wrote \.mcp\.json"):
+        oracles.ci_team_only(before, {**before, ".mcp.json": "2"}, ["cursor"], args="ci")
+    with pytest.raises(AssertionError, match=r"ci\.team_only:\n  CI wrote AGENTS\.md"):
+        oracles.ci_team_only(before, {**before, "AGENTS.md": "2"}, ["claude"], args="ci")
+
+
+def test_no_foreign_harness_writes_negative_control() -> None:
+    before: dict[str, str] = {}
+    oracles.no_foreign_harness_writes(
+        before,
+        {".cursor/rules/r.mdc": "1", ".claude/x.md": "1"},
+        own=["cursor"],
+        team=["claude"],
+        args="install",
+    )
+    with pytest.raises(
+        AssertionError, match=r"team\.no_foreign_harness_writes:\n  wrote \.windsurf/"
+    ):
+        oracles.no_foreign_harness_writes(
+            before, {".windsurf/rules/r.md": "1"}, own=["cursor"], team=["claude"], args="install"
+        )
+    with pytest.raises(
+        AssertionError, match=r"team\.no_foreign_harness_writes:\n  wrote agent-data/"
+    ):
+        oracles.no_foreign_harness_writes(
+            before,
+            {"agent-data/workflows/r/SKILL.md": "1"},
+            own=["cursor"],
+            team=["claude"],
+            args="install",
+        )
+    # A shared folder is owned only along the mapped subtree: cursor owns .agents/skills,
+    # while the rest of .agents is antigravity's.
+    oracles.no_foreign_harness_writes(
+        before, {".agents/skills/r/SKILL.md": "1"}, own=["cursor"], team=["claude"], args="x"
+    )
+    for path in (".agents/hooks.json", ".agents/rules/r.md"):
+        with pytest.raises(
+            AssertionError, match=rf"team\.no_foreign_harness_writes:\n  wrote {re.escape(path)}"
+        ):
+            oracles.no_foreign_harness_writes(
+                before, {path: "1"}, own=["cursor"], team=["claude"], args="install"
+            )
+
+
+def test_no_cross_dev_deletes_negative_control(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana")
+    ana.write("shared.md", "team\n")
+    ana.commit_push("shared")
+    bob = world.dev("bob")
+    oracles.no_cross_dev_deletes(bob, args="install")
+    (bob.project / "shared.md").unlink()
+    with pytest.raises(AssertionError, match=r"team\.no_cross_dev_deletes:\n  bob:  D shared\.md"):
+        oracles.no_cross_dev_deletes(bob, args="install")
+
+
+def test_harness_receives_negative_control(tmp_path: Path) -> None:
+    bob = TeamWorld(tmp_path).dev("bob", harness="cursor")
+    with pytest.raises(
+        AssertionError, match=r"team\.harness_receives:\n  bob's cursor has no review"
+    ):
+        oracles.harness_receives(bob, "cursor", ["review"], args="install")
+    # The reader catalog, not the deploy folder: cursor reads .claude/skills, gemini does not.
+    bob.write(".claude/skills/review/SKILL.md", "skill\n")
+    oracles.harness_receives(bob, "cursor", ["review"], args="install")
+    with pytest.raises(AssertionError, match=r"team\.harness_receives:\n  bob's gemini has no"):
+        oracles.harness_receives(bob, "gemini", ["review"], args="install")
+    bob.write(".agents/skills/review/SKILL.md", "skill\n")
+    oracles.harness_receives(bob, "gemini", ["review"], args="install")
+    # The catalog's skill folder, not a guessed one: grok-bot reads agent-data/workflows.
+    bob.write("agent-data/skills/review/SKILL.md", "unread\n")
+    with pytest.raises(AssertionError, match=r"team\.harness_receives:\n  bob's grok-bot has no"):
+        oracles.harness_receives(bob, "grok-bot", ["review"], args="install")
+    bob.write("agent-data/workflows/review/SKILL.md", "read\n")
+    oracles.harness_receives(bob, "grok-bot", ["review"], args="install")
+
+
+def test_a_base_world_lends_its_packages_and_services(tmp_path: Path, lifecycle_world) -> None:
+    """With base=lifecycle_world, each developer reaches the world's packages and git
+    rewrites from its own HOME, and no base-home path leaks into its environment."""
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    ana = world.dev("ana", harness="claude")
+
+    assert world.packages == lifecycle_world.packages and world.packages
+    assert ana.env["HOME"] == str(ana.home)
+    assert not [k for k, v in ana.env.items() if str(lifecycle_world.home) in v]
+    inherited = Path(lifecycle_world.env["GIT_CONFIG_GLOBAL"]).read_text(encoding="utf-8")
+    assert inherited in Path(ana.env["GIT_CONFIG_GLOBAL"]).read_text(encoding="utf-8")
+
+
+def test_harness_root_files_follow_one_path_model(tmp_path: Path) -> None:
+    """opencode.json is OpenCode's: a foreign write without it, a personal file with it."""
+    before: dict[str, str] = {}
+    oracles.no_foreign_harness_writes(
+        before, {"opencode.json": "1"}, own=["opencode"], team=["claude"], args="install"
+    )
+    with pytest.raises(
+        AssertionError, match=r"team\.no_foreign_harness_writes:\n  wrote opencode\.json"
+    ):
+        oracles.no_foreign_harness_writes(
+            before, {"opencode.json": "1"}, own=["cursor"], team=["claude"], args="install"
+        )
+    bob = TeamWorld(tmp_path).dev("bob", harness="opencode")
+    bob.write("opencode.json", "{}\n")
+    with pytest.raises(
+        AssertionError, match=r"git\.no_personal_files:\n  bob: \?\? opencode\.json"
+    ):
+        oracles.no_personal_files(bob, ["opencode"], team=["claude"], args="install")
+
+
+def test_a_symlink_into_another_harness_is_a_foreign_write(tmp_path: Path) -> None:
+    """The snapshot records links, not what they reach: a .windsurf/skills link to the
+    team's .claude/skills (or a broken link) is a write into a foreign harness folder."""
+    bob = TeamWorld(tmp_path).dev("bob", harness="cursor")
+    bob.write(".claude/skills/review/SKILL.md", "team\n")
+    before = bob.snapshot()
+    (bob.project / ".windsurf").mkdir()
+    (bob.project / ".windsurf" / "skills").symlink_to("../.claude/skills")
+    (bob.project / ".windsurf" / "rules.md").symlink_to("../missing.md")
+    after = bob.snapshot()
+
+    assert after[".windsurf/skills"] == "symlink:../.claude/skills", after
+    assert after[".windsurf/rules.md"] == "symlink:../missing.md", after
+    with pytest.raises(
+        AssertionError,
+        match=r"team\.no_foreign_harness_writes:\n  wrote \.windsurf/rules\.md\n  wrote \.windsurf/skills",
+    ):
+        oracles.no_foreign_harness_writes(
+            before, after, own=["cursor"], team=["claude"], args="install"
+        )
