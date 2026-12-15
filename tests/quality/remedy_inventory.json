@@ -3934,7 +3934,7 @@
       "catalog": [
         "interrupted-add-orphaned"
       ],
-      "step": "J32:6",
+      "step": "J32:8",
       "outcome": "after an install killed while writing its record leaves it torn, the printed 'apm install' sets the record aside and installs what apm.yml declares: .claude/skills/s2/SKILL.md holds S2. and apm.lock.yaml names _local/pkg2"
     },
     {
@@ -3984,7 +3984,7 @@
       "catalog": [
         "interrupted-add-retry"
       ],
-      "step": "J32:3",
+      "step": "J32:5",
       "outcome": "after an install killed past its apm.yml write, the printed rerun installs and locks the package: .claude/skills/s1/SKILL.md is deployed and apm.lock.yaml records _local/pkg"
     },
     {

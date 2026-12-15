@@ -227,6 +227,16 @@ _SEAMS: Mapping[str, str] = {
     "killed-after-manifest-seal": _KILL_AFTER_SEAL.format(torn=""),
     # ... and the record itself torn by the kill, so it cannot be read.
     "killed-record-torn": _KILL_AFTER_SEAL.format(torn="    open(self.path, 'wb').write(b'{')\n"),
+    # Killed right after the staged apm.yml reached disk, before its lockfile (#6383).
+    "killed-after-manifest-publish": (
+        "import os\n"
+        "import apm_cli.install.manifest_journal as m\n"
+        "_publish = m.publish_staged_manifest\n"
+        "def publish_staged_manifest(journal):\n"
+        "    _publish(journal)\n"
+        "    os._exit(137)\n"
+        "m.publish_staged_manifest = publish_staged_manifest\n"
+    ),
 }
 # Laws that read only the step's filesystem delta, so a killed command still earns them.
 _DELTA_LAWS = frozenset({"O6", "O9"})
