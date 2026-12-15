@@ -767,6 +767,7 @@ install-deployment-single-file-materialization
 install-deployment-skills-root-derivation
 install-deployment-source-plan
 install-deployment-skill-discovery
+install-deployment-team-transcript
 install-deployment-target-file-contraction
 install-deployment-trust-fingerprint
 install-deployment-trust-policy-outcome

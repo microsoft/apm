@@ -286,6 +286,10 @@ from scripts.architecture_linter.checks.install_skills_root_derivation import (
     _GUARD_SKILLS_ROOT,
     check_skills_root_derivation,
 )
+from scripts.architecture_linter.checks.install_team_transcript import (
+    GUARD_TEAM_TRANSCRIPT,
+    check_team_transcript,
+)
 from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_BUNDLE_ADMISSION,
     GUARD_BUNDLE_USER_SCOPE_ROOT,
@@ -691,6 +695,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_SKILL_DISCOVERY,
         "Where a package's skills are found comes from integration/skill_discovery.py.",
         check_skill_discovery,
+    ),
+    _rule(
+        GUARD_TEAM_TRANSCRIPT,
+        "The install transcript's lines are rendered only by core/command_logger.py.",
+        check_team_transcript,
     ),
     _rule(
         GUARD_EFFECTIVE_SELECTION,

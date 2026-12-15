@@ -69,6 +69,7 @@ LEGACY_AC_ALIASES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "install-deployment-resolution-replacement": ("AC36",),
         "install-deployment-resolver-queue-dedup": ("AC4",),
         "install-deployment-skill-discovery": ("AC3",),
+        "install-deployment-team-transcript": ("AC3",),
         "install-deployment-skill-subset-tokens": ("AC4",),
         "install-deployment-source-plan": ("AC3",),
         "install-deployment-target-file-contraction": ("AC4", "AC15a"),
