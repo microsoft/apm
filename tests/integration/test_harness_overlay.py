@@ -103,16 +103,6 @@ def test_the_saved_choice_lives_in_this_worktrees_git_dir(tmp_path: Path, home: 
     )
 
 
-def test_outside_git_the_choice_lives_under_apm_home(tmp_path: Path, home: Path) -> None:
-    project = tmp_path / "plain"
-    project.mkdir()
-
-    path = overlay.save_choice(project, [])
-
-    assert home / ".apm" / "projects" in path.parents and path.is_file()
-    assert overlay.read_saved_choice(project) == ()
-
-
 def _exclude(root: Path) -> Path:
     return root / ".git" / "info" / "exclude"
 
@@ -277,28 +267,6 @@ def test_a_moved_git_clone_keeps_its_personal_receipt(tmp_path: Path, home: Path
     assert not (moved / ".cursor/a.mdc").exists()
 
 
-def test_a_new_project_at_a_moved_projects_old_path_is_never_cross_deleted(
-    tmp_path: Path, home: Path
-) -> None:
-    old = tmp_path / "plain"
-    old.mkdir()
-    overlay.save_receipt(old, {".cursor/a.mdc": _written(old, ".cursor/a.mdc")})
-    old.rename(tmp_path / "plain-moved")
-    old.mkdir()
-    _written(old, ".cursor/a.mdc")  # same bytes, a different project
-
-    result = overlay.retire_personal(old, keep=[])
-
-    assert result == overlay.RetireResult()
-    assert (old / ".cursor/a.mdc").is_file()
-    moved = tmp_path / "plain-moved"
-    assert overlay.load_receipt(moved) == {}  # keyed by its new real path
-    # Not orphaned: the next plan adopts the identical file instead of refusing it.
-    digest = overlay.file_digest(moved / ".cursor/a.mdc")
-    _, adopt, withheld = overlay.reconcile_writes(moved, [_out(".cursor/a.mdc", digest)], {})
-    assert [o.destination for o in adopt] == [".cursor/a.mdc"] and withheld == ()
-
-
 def test_adding_a_local_harness_saves_it_for_this_clone_only(tmp_path: Path, home: Path) -> None:
     project = _repo(tmp_path / "p")
     overlay.save_choice(project, ["codex"])
@@ -368,3 +336,17 @@ def test_a_project_in_a_monorepo_subfolder_compares_and_excludes_its_own_paths(
         text=True,
     ).stdout
     assert ".cursor/a.mdc" not in status
+
+
+def test_outside_git_there_is_no_personal_state_and_no_home_write(
+    tmp_path: Path, home: Path
+) -> None:
+    project = tmp_path / "plain"
+    project.mkdir()
+
+    assert overlay.clone_state_dir(project) is None
+    assert overlay.read_saved_choice(project) is None
+    assert overlay.save_receipt(project, {}) is None
+    with pytest.raises(ValueError, match="git checkout"):
+        overlay.save_choice(project, ["cursor"])
+    assert not (home / ".apm" / "projects").exists()

@@ -61,7 +61,10 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _plain(root: Path) -> Path:
-    root.mkdir(parents=True, exist_ok=True)
+    """A minimal git checkout written by hand (this module spawns no process)."""
+    for folder in (".git/objects", ".git/refs/heads"):
+        (root / folder).mkdir(parents=True, exist_ok=True)
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     return root
 
 

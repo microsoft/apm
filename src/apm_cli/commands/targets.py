@@ -299,12 +299,21 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
         _rich_info(f"{name} is {state}; nothing changed for it")
     if retired is not None and retired.deleted:
         _rich_info(f"Removed {len(retired.deleted)} file(s) APM wrote for you")
+    from apm_cli.core.remediation import kept_note
+
     for path in retired.kept_edited if retired is not None else ():
-        _rich_warning(f"Kept {path}: you changed it after APM wrote it; delete it yourself")
+        _rich_warning(
+            kept_note(
+                path,
+                "you changed it after APM wrote it",
+                "Delete it yourself if you no longer want it.",
+            ),
+            symbol="warning",
+        )
     shown = ", ".join(harnesses) if harnesses else "none"
     _rich_success(f"Your harnesses in this clone: {shown} (not in apm.yml or apm.lock.yaml)")
     if action == "add":
-        _rich_info("Run apm install to deploy to them")
+        _rich_info("Saved for this clone; the next apm install deploys to them")
 
 
 def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
