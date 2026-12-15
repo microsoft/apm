@@ -1418,6 +1418,26 @@ def test_output_oracle_accepts_contract_output_and_ignores_non_apm_commands(
     check_cli_output(args, _cli(args, stdout, code=code, prefix=prefix))
 
 
+def test_apm_run_forwards_script_repeats_but_still_fails_on_a_traceback() -> None:
+    """apm run prints its script's own output; only an APM traceback is judged (I9)."""
+    args = ("run", "start")
+    check_cli_output(args, _cli(args, "tick\ntick\n[!] retry\n[i] a\n[!] retry\n"))
+    with pytest.raises(OutputOracleError, match="I9: stderr has a Python traceback"):
+        check_cli_output(args, _cli(args, "", "Traceback (most recent call last):\n", 1))
+
+
+def test_the_configured_binary_is_judged_whatever_its_file_name(tmp_path, monkeypatch) -> None:
+    """A renamed APM_BINARY_PATH launcher still runs APM, so its output is judged."""
+    binary = tmp_path / "apm-linux-x86_64"
+    binary.write_text("")
+    crash = _cli(("install",), "", "Traceback (most recent call last):\n", 1, (str(binary),))
+    monkeypatch.delenv("APM_BINARY_PATH", raising=False)
+    check_cli_output(("install",), crash)
+    monkeypatch.setenv("APM_BINARY_PATH", str(binary))
+    with pytest.raises(OutputOracleError, match="I9: stderr has a Python traceback"):
+        check_cli_output(("install",), crash)
+
+
 def test_known_output_cell_is_a_strict_expected_failure() -> None:
     cell = KnownOutputCell(
         "sample-cell", "I6", "#1", lambda args, _scenario: args[:1] == ("install",), "stdout"

@@ -479,8 +479,9 @@ def expect_output_violation(*laws: str, reason: str) -> Iterator[None]:
 def is_apm_entry_point(prefix: Sequence[str]) -> bool:
     """True when *prefix* runs APM.
 
-    That is ``-m apm_cli.cli``, an ``apm`` binary, or a recorded mutant
-    launcher under ``tests/fixtures/*_mutants/`` (it runs the real CLI).
+    That is ``-m apm_cli.cli``, an ``apm`` binary, the binary ``APM_BINARY_PATH``
+    names (any file name), or a recorded mutant launcher under
+    ``tests/fixtures/*_mutants/`` (it runs the real CLI).
     """
     if not prefix:
         return False
@@ -489,7 +490,19 @@ def is_apm_entry_point(prefix: Sequence[str]) -> bool:
         prefix[-1] == "apm_cli.cli"
         or last.name.lower() in {"apm", "apm.exe"}
         or (last.suffix == ".py" and last.parent.name.endswith("_mutants"))
+        or _is_configured_binary(last)
     )
+
+
+def _is_configured_binary(path: Path) -> bool:
+    """True when *path* is the binary ``APM_BINARY_PATH`` names, whatever its file name."""
+    configured = os.environ.get("APM_BINARY_PATH", "").strip()
+    if not configured:
+        return False
+    try:
+        return path.resolve() == Path(configured).resolve()
+    except OSError:
+        return False
 
 
 def _command_name(args: Sequence[str]) -> str:
@@ -538,8 +551,8 @@ def _logical_lines(text: str) -> list[str]:
     previous_raw = ""
     for raw in text.splitlines():
         broke_at_space = previous_raw.endswith(" ")
-        # A console wrap never exceeds the 80-column width; a longer line is
-        # unwrapped output (RA-010).
+        # A console wrap never exceeds the 80-column width the isolated
+        # environment pins (COLUMNS); a longer line is unwrapped output (RA-010).
         filled = _WRAP_WIDTH <= len(previous_raw) <= _WRAP_WIDTH + 1
         line = raw.rstrip()
         if filled and re.match(r" \S", line):
@@ -634,6 +647,12 @@ def output_violations(
             OutputViolation("I8", f"exit code {result.returncode} is outside {sorted(contract)}")
         )
     for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
+        if _command_name(args) == "run":
+            # apm run forwards a script's own output: its repeats are not APM's,
+            # so only a Python traceback is judged.
+            if _TRACEBACK in text:
+                found.append(OutputViolation("I9", f"{stream} has a Python traceback"))
+            continue
         if stream == "stderr" and _diagnostic_run(args, env):
             # A verbose or debug run asked for Python logging records; they are
             # diagnostics, not user output, so I9 does not judge their repeats.

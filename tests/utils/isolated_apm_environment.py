@@ -304,6 +304,7 @@ _PINNED_ENVIRONMENT_NAMES = (
     "GIT_COMMITTER_DATE",
     "GH_TELEMETRY",
     "DO_NOT_TRACK",
+    "COLUMNS",
     "PYTHONPATH",
 )
 _PROTECTED_OVERRIDE_NAMES = frozenset(_PINNED_ENVIRONMENT_NAMES) | _STRIPPED_ENV_NAMES
@@ -466,6 +467,9 @@ class IsolatedApmEnvironment:
             # gh >= 2.104 writes a telemetry device id under the isolated HOME.
             "GH_TELEMETRY": "0",
             "DO_NOT_TRACK": "1",
+            # The I9 oracle undoes console wraps at a fixed width; a COLUMNS
+            # inherited from a developer's terminal would wrap elsewhere.
+            "COLUMNS": "80",
             "PYTHONPATH": str(guard_root),
         }
         if tuple(pinned_environment) != _PINNED_ENVIRONMENT_NAMES:
