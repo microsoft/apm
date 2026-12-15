@@ -1260,7 +1260,13 @@ def _alias_anchor_pass(lockfile, removed_keys, walk, rekeys, gone, blocked):
             ):
                 continue
             holder = rekeyed_gone.get(row.resolved_by)
-            if (row.resolved_by not in gone and holder is None) or key not in walk.depths:
+            # apm.yml declares a transitive survivor: install promotes it whatever
+            # happens to its recorded parent, so prune does too (#6435).
+            declared = rekeys is not None and row.resolved_by is not None
+            declared = declared and walk.depths.get(key) == 1
+            if (row.resolved_by not in gone and holder is None and not declared) or (
+                key not in walk.depths
+            ):
                 continue
             seen.add(key)
             kind, reason = _survivor_rekey(
@@ -1275,6 +1281,10 @@ def _alias_anchor_pass(lockfile, removed_keys, walk, rekeys, gone, blocked):
                 if identity in gone or identity in rekeyed_gone:
                     # Another row shares this parent identity: which one a child names is unknown.
                     return anchors, key
+                if declared and row.resolved_by not in gone and holder is None:
+                    # A row it draws under it that prune cannot re-parent blocks it (#6435).
+                    if _drawn_rows(lockfile, walk, key, removed_keys, identity_counts) is None:
+                        return anchors, key
                 rekeys[key] = kind
                 rekeyed_gone[identity] = key
                 fresh = True
@@ -1287,13 +1297,79 @@ def _alias_anchor_pass(lockfile, removed_keys, walk, rekeys, gone, blocked):
             return anchors, None
 
 
+def _drawn_rows(lockfile, walk, promoted, removed_keys, identity_counts) -> set[str] | None:
+    """Rows install re-parents beneath *promoted* once apm.yml declares it (#6435).
+
+    Promoting a survivor to depth 1 shortens the walk below it; install records
+    each row there under its nearest parent, ties to the lowest key. A row whose
+    recorded parent is not that one is drawn. ``None`` when prune cannot re-parent
+    one exactly as install would: the promotion is then blocked (fail closed).
+    """
+    from apm_cli.deps.lockfile import lockfile_parent_identity
+
+    keys_by_identity: dict[str, list[str]] = {}
+    for key, row in lockfile.dependencies.items():
+        identity = lockfile_parent_identity(row, lockfile.replacements)
+        keys_by_identity.setdefault(identity, []).append(key)
+    # A row whose recorded parent goes is re-parented by the removal (#4989).
+    gone = {
+        identity for identity, keys in keys_by_identity.items() if set(keys) <= set(removed_keys)
+    }
+    drawn: set[str] = set()
+    seen, pending = {promoted}, [promoted]
+    while pending:
+        for child in sorted(walk.graph_children.get(pending.pop(), ())):
+            if child in seen or child in removed_keys or child not in lockfile.dependencies:
+                continue
+            seen.add(child)
+            pending.append(child)
+            row = lockfile.dependencies[child]
+            nearest = _nearest_parent_keys(walk, child)
+            if (
+                not nearest
+                or row.resolved_by in gone
+                or keys_by_identity.get(row.resolved_by) == [min(nearest)]
+            ):
+                continue
+            if (
+                row.source != "local"
+                or row.replacement is not None
+                or child not in walk.reachable_via
+                or _anchor_reason(lockfile, walk, child, row.repo_url, nearest, identity_counts)
+            ):
+                return None
+            drawn.add(child)
+    return drawn
+
+
+def drawn_under_promoted(lockfile, walk, standing, removed_keys) -> set[str]:
+    """Rows prune re-parents under the promoted survivors whose parent it keeps (#6435)."""
+    from apm_cli.deps.lockfile import lockfile_parent_identity
+
+    if walk is None or lockfile is None:
+        return set()
+    gone = {
+        lockfile_parent_identity(lockfile.dependencies[key], lockfile.replacements)
+        for key in removed_keys
+        if key in lockfile.dependencies
+    }
+    counts = parent_identity_counts(lockfile)
+    drawn: set[str] = set()
+    for key, kind in standing.items():
+        if kind == "promoted" and lockfile.dependencies[key].resolved_by not in gone:
+            drawn |= _drawn_rows(lockfile, walk, key, removed_keys, counts) or set()
+    return drawn
+
+
 def standing_rekeys(lockfile, rekeys, removed_keys) -> dict[str, str]:
     """The re-keys prune applies: each survivor's recorded parent goes or is re-keyed (#5435).
 
     Prune re-keys a survivor only when it removes the parent the row records
     (record v4). A re-key whose parent another chain keeps is dropped, with
     every re-key beneath it, and the survivor keeps its recorded row (fail
-    closed). A parent identity several rows share stands only when all go.
+    closed). A parent identity several rows share stands only when all go. A
+    promoted survivor (apm.yml declares it) stands whatever its parent's fate:
+    install promotes it either way (#6435).
     """
     from apm_cli.deps.lockfile import lockfile_parent_identity
 
@@ -1309,7 +1385,10 @@ def standing_rekeys(lockfile, rekeys, removed_keys) -> dict[str, str]:
         key
         for key in standing
         if not (parents := keys_by_identity.get(lockfile.dependencies[key].resolved_by))
-        or any(parent not in removed_keys and parent not in standing for parent in parents)
+        or (
+            standing[key] != "promoted"
+            and any(parent not in removed_keys and parent not in standing for parent in parents)
+        )
     ]:
         for key in stale:
             del standing[key]

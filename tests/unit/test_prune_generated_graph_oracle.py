@@ -11,12 +11,8 @@ from __future__ import annotations
 import pytest
 
 from tests.integration.test_prune_generated_local_graphs import (
-    _DRAWN_FIELDS,
     _depth_breaks,
     _depth_only_diff,
-    _drift,
-    _Exempt,
-    _promoted_subtree,
     _rekey_verdict,
 )
 
@@ -43,41 +39,6 @@ def test_a_metadata_drift_on_an_alias_row_is_not_signed_as_a_rekey(field: str, v
     assert f"'{field}'" in _rekey_verdict(1, settled, drifted, {"f"})
     assert "install re-keyed" in _rekey_verdict(1, settled, renamed, {"f"})
     assert _rekey_verdict(1, settled, settled, {"f"}) == "converged"
-
-
-def test_promoted_subtree_mask_never_hides_a_row_outside_it() -> None:
-    """Negative control (#6421): only rows beneath a promoted parent-kept survivor are masked."""
-
-    def row(url: str, depth: int | None, parent: str | None) -> dict:
-        return {"repo_url": url, "depth": depth, "resolved_by": parent, "declaring_parent": parent}
-
-    settled = {
-        "p0": row("_local/p0", None, None),
-        "p3": row("_local/p3", 2, "_local/p0"),
-        "p4": row("_local/p4", 3, "_local/p3"),
-        "p5": row("_local/p5", 2, "_local/p0"),
-        "p6": row("_local/p6", 3, "_local/p5"),
-    }
-    exempt = _Exempt(
-        rows=frozenset(),
-        rekeyed=frozenset({"p3"}),
-        beneath=frozenset(),
-        parent_kept=frozenset({"p3"}),
-        promoted=frozenset({"p3"}),
-    )
-    after = {**settled, "p4": {**settled["p4"], "depth": 2}, "p6": {**settled["p6"], "depth": 2}}
-
-    subtree = _promoted_subtree(settled, exempt)
-    masked = {name: _DRAWN_FIELDS for name in subtree}
-
-    assert subtree == {"p4"}
-    drift = _drift(settled, after, {"p4", "p6"}, masked)
-    assert [line.split(":", 1)[0] for line in drift] == ["p6"], drift
-    # Without the promotion, nothing is masked and both depth moves are reported.
-    unpromoted = _Exempt(
-        exempt.rows, exempt.rekeyed, exempt.beneath, parent_kept=exempt.parent_kept
-    )
-    assert _promoted_subtree(settled, unpromoted) == set()
 
 
 _MAIN_LOCK = b"""lockfile_version: '1'
