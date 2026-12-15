@@ -30,7 +30,8 @@
     "tests/integration/test_profile_apply_data_safety.py::test_an_interrupted_reapply_keeps_a_stale_member_whose_delete_fails",
     "tests/unit/lens/test_personal_layer_cost.py::test_listing_one_large_skill_costs_linear_comparisons",
     "tests/unit/personal/test_display_labels.py::test_a_ref_after_any_host_round_trips_byte_identical",
-    "tests/unit/personal/test_display_labels.py::test_a_port_shaped_password_is_masked_on_display"
+    "tests/unit/personal/test_display_labels.py::test_a_port_shaped_password_is_masked_on_display",
+    "tests/unit/personal/test_display_labels.py::test_a_credential_never_reaches_the_saved_bytes"
   ],
   "negative_control": "tests/integration/test_profile_apply_data_safety.py::test_reset_removes_every_member_when_nothing_changed_after_the_preflight",
   "known_gaps": [
