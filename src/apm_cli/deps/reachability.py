@@ -120,6 +120,8 @@ class ReachabilityResult:
             breadth-first order across production and dev roots (#4999), with
             that edge's ``(parent identity, local_path)`` (#4889).
         visit_order: Each walked key's rank in that breadth-first order.
+        root_keys: The key apm.yml's own declaration gives each walked local
+            node it declares directly, the key install ranks it by (#6435).
         local_edge_repos: The ``(repo_url, alias)`` each local edge resolves
             to, by ``(child key, parent key)``; another spelling or alias
             installs elsewhere.
@@ -142,6 +144,7 @@ class ReachabilityResult:
         default_factory=dict
     )
     visit_order: dict[str, int] = field(default_factory=dict)
+    root_keys: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -753,7 +756,21 @@ def compute_forward_reachable_keys(
         declaring_edges=parent_graph.edges(),
         local_edge_repos=local_edge_repos,
         visit_order=parent_graph.visit_order(),
+        root_keys=_root_keys(local_dirs, [*direct_refs, *dev_refs], project_root),
     )
+
+
+def _root_keys(local_dirs, root_refs, project_root: Path) -> dict[str, str]:
+    """The key apm.yml's own declaration gives each walked local node (#6435)."""
+    from apm_cli.deps.local_identity import root_local_dirs, stored_directory
+
+    roots = root_local_dirs(root_refs, project_root)
+    keys = {}
+    for key, directory in local_dirs.items():
+        ref = roots.get(stored_directory(Path(directory), project_root))
+        if ref is not None:
+            keys[key] = ref.get_unique_key()
+    return keys
 
 
 def declared_node_selections(
@@ -1312,9 +1329,11 @@ def _drawn_rows(lockfile, walk, promoted, removed_keys, identity_counts) -> set[
         identity = lockfile_parent_identity(row, lockfile.replacements)
         keys_by_identity.setdefault(identity, []).append(key)
     # A row whose recorded parent goes is re-parented by the removal (#4989).
-    gone = {
-        identity for identity, keys in keys_by_identity.items() if set(keys) <= set(removed_keys)
-    }
+    removed = set(removed_keys)
+    gone = {identity for identity, keys in keys_by_identity.items() if removed.issuperset(keys)}
+    renamed = walk.root_keys.get(promoted)
+    if renamed is None:
+        return None
     drawn: set[str] = set()
     seen, pending = {promoted}, [promoted]
     while pending:
@@ -1325,21 +1344,38 @@ def _drawn_rows(lockfile, walk, promoted, removed_keys, identity_counts) -> set[
             pending.append(child)
             row = lockfile.dependencies[child]
             nearest = _nearest_parent_keys(walk, child)
+            # Ranked as reparent_rows ranks it: the promoted survivor by its new key.
+            winner = min(nearest, key=lambda key: renamed if key == promoted else key, default=None)
             if (
-                not nearest
+                winner is None
                 or row.resolved_by in gone
-                or keys_by_identity.get(row.resolved_by) == [min(nearest)]
+                or keys_by_identity.get(row.resolved_by) == [winner]
             ):
                 continue
             if (
                 row.source != "local"
                 or row.replacement is not None
                 or child not in walk.reachable_via
-                or _anchor_reason(lockfile, walk, child, row.repo_url, nearest, identity_counts)
+                or _drawn_tie_differs(walk, child, nearest, winner, row.alias)
+                or _anchor_reason(lockfile, walk, child, row.repo_url, [winner], identity_counts)
             ):
                 return None
             drawn.add(child)
     return drawn
+
+
+def _drawn_tie_differs(walk, key, nearest, winner, alias) -> bool:
+    """Whether *winner* and the first nearest parent spell *key* differently (#5386).
+
+    Install takes the path and alias of the first edge it walked; a re-parent
+    under another tied parent is exact only when both edges agree.
+    """
+    if winner == nearest[0]:
+        return False
+    edges = walk.declaring_edges.get(key, {})
+    first_path = (edges.get(nearest[0]) or (None, None))[1]
+    first_alias = walk.local_edge_repos.get((key, nearest[0]), (None, None))[1]
+    return (edges.get(winner) or (None, None))[1] != first_path or first_alias != alias
 
 
 def drawn_under_promoted(lockfile, walk, standing, removed_keys) -> set[str]:
