@@ -327,8 +327,8 @@ _TRACEBACK = "Traceback (most recent call last)"
 _POLICY_CACHE_AGE = re.compile(r"fetched \d+[smhd] ago")
 _STATUS_PREFIXES = ("[+]", "[!]", "[x]", "[i]", "[*]", "[>]")
 _TREE_PREFIXES = ("|--", "+--", "`--", "\\--")
-# The narrowest console width Rich wraps at when stdout is not a terminal.
-_WRAP_WIDTH = 79
+# Rich's console width when stdout is not a terminal and COLUMNS is unset.
+DEFAULT_CONSOLE_WIDTH = 80
 # Starts of a printed line (status, tree or box row) as opposed to a wrap continuation.
 _LINE_OPENERS = (*_STATUS_PREFIXES, "|", "+", "`", "\\")
 _ALLOWED_CONTROL = frozenset("\n\r\t")
@@ -534,10 +534,17 @@ def _ascii_violations(stream: str, text: str, echoed: str = "") -> list[OutputVi
 _VERBOSE_LABELS = ("Phase:",)
 
 
-def _logical_lines(text: str) -> list[str]:
+def console_width(env: Mapping[str, str] | None) -> int:
+    """The width a command's console wraps at: its own COLUMNS, else Rich's default."""
+    value = (os.environ if env is None else env).get("COLUMNS", "").strip()
+    return int(value) if value.isdigit() and int(value) > 0 else DEFAULT_CONSOLE_WIDTH
+
+
+def _logical_lines(text: str, width: int = DEFAULT_CONSOLE_WIDTH) -> list[str]:
     """Non-blank lines with terminal wraps undone.
 
-    The console wraps a long status or tree line at its width: the broken
+    The console wraps a long status or tree line at *width* (the command's
+    ``console_width``): the broken
     line ends with the space it broke at, or fills the width when a word is
     split, and the continuation starts at column 0 with no status, tree or
     box prefix (or with the one space it broke at, when the broken line
@@ -551,9 +558,9 @@ def _logical_lines(text: str) -> list[str]:
     previous_raw = ""
     for raw in text.splitlines():
         broke_at_space = previous_raw.endswith(" ")
-        # A console wrap never exceeds the 80-column width the isolated
-        # environment pins (COLUMNS); a longer line is unwrapped output (RA-010).
-        filled = _WRAP_WIDTH <= len(previous_raw) <= _WRAP_WIDTH + 1
+        # A console wrap never exceeds the width; a longer line is unwrapped
+        # output (RA-010), and a line that fills another width is not a wrap.
+        filled = width - 1 <= len(previous_raw) <= width
         line = raw.rstrip()
         if filled and re.match(r" \S", line):
             # The continuation of a line that filled the width keeps the space it broke at.
@@ -574,13 +581,17 @@ def _logical_lines(text: str) -> list[str]:
     return lines
 
 
-def _noise_violations(stream: str, text: str) -> list[OutputViolation]:
+def _noise_violations(
+    stream: str, text: str, width: int = DEFAULT_CONSOLE_WIDTH
+) -> list[OutputViolation]:
     """One I9 violation per distinct duplicated line (one per cause), plus tracebacks."""
     found: list[OutputViolation] = []
     if _TRACEBACK in text:
         found.append(OutputViolation("I9", f"{stream} has a Python traceback"))
     # A cached-policy age ticks between phases; the same banner must still compare equal.
-    lines = [_POLICY_CACHE_AGE.sub("fetched <AGE> ago", line) for line in _logical_lines(text)]
+    lines = [
+        _POLICY_CACHE_AGE.sub("fetched <AGE> ago", line) for line in _logical_lines(text, width)
+    ]
     # Rules and table borders legitimately repeat; diagnostics carry words.
     consecutive = dict.fromkeys(
         first.strip()
@@ -657,7 +668,7 @@ def output_violations(
             # A verbose or debug run asked for Python logging records; they are
             # diagnostics, not user output, so I9 does not judge their repeats.
             text = "\n".join(line for line in text.splitlines() if not _LOG_RECORD.match(line))
-        found.extend(_noise_violations(stream, text))
+        found.extend(_noise_violations(stream, text, console_width(env)))
     return found
 
 

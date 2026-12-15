@@ -1438,6 +1438,16 @@ def test_the_configured_binary_is_judged_whatever_its_file_name(tmp_path, monkey
         check_cli_output(("install",), crash)
 
 
+def test_wraps_are_undone_at_the_command_own_console_width() -> None:
+    """An 80-column line is a wrap at COLUMNS=80 and a whole line at COLUMNS=400."""
+    full = "[!] Policy off for this invocation because the catalog said so: ".ljust(80, "k")
+    args = ("install",)
+    result = _cli(args, f"{full}\n alpha\n[i] a\n{full}\n beta\n")
+    check_cli_output(args, result, env={"COLUMNS": "80"})
+    with pytest.raises(OutputOracleError, match=r"I9: stdout repeats a diagnostic: '\[!\] Policy"):
+        check_cli_output(args, result, env={"COLUMNS": "400"})
+
+
 def test_known_output_cell_is_a_strict_expected_failure() -> None:
     cell = KnownOutputCell(
         "sample-cell", "I6", "#1", lambda args, _scenario: args[:1] == ("install",), "stdout"

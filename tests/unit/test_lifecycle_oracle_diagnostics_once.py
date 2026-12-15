@@ -126,6 +126,19 @@ def test_a_wrapped_warning_repeated_whole_is_reported() -> None:
     assert _i9(stdout) == [f"repeated warning: {_OPENING + 'alpha is gone'!r}"]
 
 
+# A warning that fills 80 columns exactly: a wrap at 80, a whole line at the world's 400.
+_FULL = "[!] Policy off for this invocation because the catalog said so: ".ljust(79, "k") + "k"
+
+
+def test_a_full_80_column_warning_is_whole_at_the_world_width() -> None:
+    """World commands run at COLUMNS=400: an 80-column line followed by an indented
+    one is two lines there, so the repeated warning is reported, never joined away."""
+    assert len(_FULL) == 80
+    stdout = "\n".join([_FULL, " alpha", "[*] next", _FULL, " beta"])
+
+    assert _i9(stdout) == [f"repeated warning: {_FULL!r}"]
+
+
 def test_the_cell_owns_only_one_drift_copy_per_stream() -> None:
     """A stderr-only repeat is not the #6552 shape: it is reported, never excused."""
     assert _i9("", _DRIFT + "\n" + _DRIFT, command="audit") == [
