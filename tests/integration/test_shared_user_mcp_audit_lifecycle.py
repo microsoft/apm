@@ -822,3 +822,53 @@ def test_an_unreadable_shared_config_folder_is_unverifiable_not_absent(
     assert audit.returncode == 0, output
     assert _shared_rows(output) == [_UNUSABLE_ROW], output
     assert "missing from" not in output, output
+
+
+def test_the_remedy_keeps_a_claimed_mcp_only_runtime_selected(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """targets [windsurf, copilot], installed with ``--target windsurf,intellij`` so the
+    lock claims IntelliJ. Only the Windsurf entry is removed. The printed remedy names
+    IntelliJ too (#6481): running it restores Windsurf and keeps IntelliJ's healthy
+    entry, where plain ``apm install`` would deselect IntelliJ and remove it."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "mixed", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    project = isolated.work_root / "alpha"
+    project.mkdir()
+    dump_yaml(
+        {
+            "name": "alpha",
+            "version": "1.0.0",
+            "targets": ["windsurf", "copilot"],
+            "dependencies": {"mcp": [_SERVER]},
+        },
+        project / "apm.yml",
+    )
+
+    def run(*args: str) -> CommandResult:
+        return runner.run(
+            args,
+            cwd=project,
+            env=isolated.subprocess_env(overrides=_WIDE),
+            scenario_id="shared-mcp-mixed-remedy",
+        )
+
+    installed = run("install", "--target", "windsurf,intellij", "--no-policy")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    windsurf = _shared_config(isolated, "windsurf")
+    intellij = _shared_config(isolated, "intellij")
+    _drop_entry(windsurf, "mcpServers", "notes")
+
+    report = run("audit", "--ci", "--no-policy", "--no-fail-fast", "-f", "json")
+
+    assert report.returncode == 0, report.stdout + report.stderr
+    shared = [c for c in json.loads(report.stdout)["checks"] if c["name"] == "shared-mcp-entries"]
+    assert [(c["passed"], c.get("warned"), len(c["details"])) for c in shared] == [(True, True, 1)]
+    assert shared[0]["remediation"]["command"] == "apm install --target intellij,windsurf"
+    restored = run(*shlex.split(shared[0]["remediation"]["command"])[1:], "--no-policy")
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert "notes" in _read_servers(windsurf, "mcpServers")
+    assert "notes" in _read_servers(intellij, "servers")
+    clean = run("audit", "--ci", "--no-policy", "--no-fail-fast")
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    assert "shared-mcp-entries" not in clean.stdout + clean.stderr

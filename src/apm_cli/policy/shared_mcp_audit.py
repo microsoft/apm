@@ -87,7 +87,6 @@ def _shared_entry_findings(
     claim alone never makes a server a candidate (it can be stale), a deliberate
     omission never counts, and an absent file is never judged."""
     from ..core.receipt_root import profile_mcp_entries
-    from ..core.target_detection import MCP_ONLY_TARGETS
     from ..factory import ClientFactory
     from ..install.mcp.ownership import _native_config_key
     from ..utils.paths import lexists_or_unreadable
@@ -101,11 +100,7 @@ def _shared_entry_findings(
     # claim discovers it alongside the profiles. A claim never re-adds an ordinary
     # runtime the current targets dropped. Only runtimes this machine recorded writing
     # to are resolved at all.
-    claimed = {
-        runtime
-        for runtime, servers in (lock.mcp_target_servers or {}).items()
-        if servers and runtime in MCP_ONLY_TARGETS
-    }
+    claimed = _claimed_mcp_only(lock)
     for runtime in sorted((set(targets) | claimed) & set(written)):
         try:
             client = ClientFactory.create_client(runtime, project_root=project_root)
@@ -141,12 +136,28 @@ def _shared_entry_findings(
     return missing, unusable
 
 
+def _claimed_mcp_only(lock: LockFile) -> set[str]:
+    """MCP-only runtimes (IntelliJ) the lock claims servers for: no profile names them."""
+    from ..core.target_detection import MCP_ONLY_TARGETS
+
+    return {
+        runtime
+        for runtime, servers in (lock.mcp_target_servers or {}).items()
+        if servers and runtime in MCP_ONLY_TARGETS
+    }
+
+
 def _remedy(
-    fix: remediation.Remediation, findings: list[tuple[str, str]], targets: Sequence[str]
+    fix: remediation.Remediation,
+    findings: list[tuple[str, str]],
+    targets: Sequence[str],
+    lock: LockFile,
 ) -> remediation.Remediation:
     """*fix*, run for the findings' runtimes: plain install redeploys the project's own
-    targets, but an MCP-only runtime outside them (IntelliJ) is written only by naming it."""
-    runtimes = {runtime for runtime, _ in findings}
+    targets, but an MCP-only runtime outside them (IntelliJ) is written only by naming it,
+    and plain install deselects one the lock claims, so the command names every such
+    claim too (#6481)."""
+    runtimes = {runtime for runtime, _ in findings} | _claimed_mcp_only(lock)
     if runtimes <= set(targets):
         return fix
     return fix.with_command(f"apm install --target {','.join(sorted(runtimes))}")
@@ -182,7 +193,7 @@ def check_shared_mcp_entries(
     missing, unusable = _shared_entry_findings(project_root, view, lock, names)
     results: list[CheckResult] = []
     if unusable:
-        fix = _remedy(remediation.SHARED_MCP_CONFIG_UNUSABLE, unusable, names)
+        fix = _remedy(remediation.SHARED_MCP_CONFIG_UNUSABLE, unusable, names, lock)
         results.append(
             CheckResult(
                 name=CHECK_NAME,
@@ -194,7 +205,7 @@ def check_shared_mcp_entries(
             )
         )
     if missing:
-        fix = _remedy(remediation.SHARED_MCP_ENTRY_MISSING, missing, names)
+        fix = _remedy(remediation.SHARED_MCP_ENTRY_MISSING, missing, names, lock)
         results.append(
             CheckResult(
                 name=CHECK_NAME,
