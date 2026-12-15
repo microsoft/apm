@@ -448,12 +448,16 @@ class InstallTransaction:
         """Drop the manifest record once the lockfile this attempt staged is on disk."""
         from apm_cli.deps.lockfile_write_authority import (
             after_lockfile_commit,
+            before_lockfile_commit,
             unless_lockfile_commits,
         )
+        from apm_cli.install.manifest_journal import publish_staged_manifest
 
         journal = self._manifest_journal
         if journal is None:
             return
+        # The staged apm.yml reaches disk right before the lockfile, never earlier (#6383).
+        before_lockfile_commit(lambda: publish_staged_manifest(journal))
 
         def settle() -> None:  # the lock is on disk: name it, then drop the record (#6383)
             committed = _committed_lockfile(journal.workspace)
@@ -466,8 +470,12 @@ class InstallTransaction:
             if self._manifest_restored():
                 journal.discard()
 
+        def published() -> None:  # nothing staged for the lockfile: publish apm.yml now
+            publish_staged_manifest(journal)
+            journal.discard()
+
         staged = unless_lockfile_commits(abandoned)
-        after_lockfile_commit(settle if staged else journal.discard, first=True)
+        after_lockfile_commit(settle if staged else published, first=True)
 
     def _manifest_restored(self) -> bool:
         """Whether apm.yml holds its pre-attempt state; otherwise replay keeps trying."""

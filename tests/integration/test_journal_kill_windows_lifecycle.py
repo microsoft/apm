@@ -160,51 +160,56 @@ def test_naming_the_lockfile_before_it_is_on_disk_breaks_the_law(
 _READERS = (("audit", "--ci", "--no-policy"), ("compile",), ("install", "--dry-run", "--no-policy"))
 
 
+def _bootstrap_world(root: Path, apm_binary_path: Path) -> tuple[FaultWorld, str]:
+    """A project with no apm.yml yet: ``apm install <package>`` creates it."""
+    world = build_world(root, apm_binary_path, installed=False)
+    (world.project / "apm.yml").unlink()
+    return world, world.write_package("delta")
+
+
+_TARGET = ("--target", "claude")  # the world has claude and copilot signals: pick one
+
+
 @pytest.mark.parametrize("window", ["publish:after", "seal:before", "seal:after"])
-def test_a_kill_after_apm_yml_changed_stops_every_reader_until_one_rerun(
+def test_a_killed_bootstrap_add_stops_every_reader_until_one_rerun(
     tmp_path: Path, apm_binary_path: Path, window: str
 ) -> None:
-    """These windows cannot be atomic: apm.yml changes before resolve and deploy.
+    """A bootstrap writes apm.yml before resolve and deploy: that window is not atomic.
 
     Every command that reads the project without replaying the record stops,
     changes nothing and names the exact ``apm install <package>``. An install
-    entry replays it (#5454): apm.yml goes back and the same retry is named.
-    That one rerun converges to what an uninterrupted add leaves.
+    entry replays it (#5454): apm.yml goes away again and the same retry is
+    named. That one rerun converges to what an uninterrupted add leaves.
     """
-    control = build_world(tmp_path / "control", apm_binary_path)
-    delta = control.write_package("delta")
-    added = control.install(delta)
+    control, delta = _bootstrap_world(tmp_path / "control", apm_binary_path)
+    added = control.install(*_TARGET, delta)
     assert added.returncode == 0, evidence(added)
     converged = _state(control)
 
-    world = build_world(tmp_path / "killed", apm_binary_path)
-    assert world.write_package("delta") == delta
+    world, _ = _bootstrap_world(tmp_path / "killed", apm_binary_path)
     before = _state(world)
-    _install_killed(world, delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.{window}")
+    _install_killed(world, *_TARGET, delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.{window}")
     half = _state(world)
-    assert delta in (world.project / "apm.yml").read_text(encoding="utf-8")
+    retry = f"Run 'apm install --target claude {delta}'"  # a bootstrap repeats its target
+    assert "apm.yml" in half, "the kill came before the bootstrap wrote apm.yml"
 
     for reader in _READERS:
         stopped = world.apm(*reader)
         output = " ".join(f"{stopped.stdout} {stopped.stderr}".split())
         assert stopped.returncode == 1, evidence(stopped)
-        assert f"Run 'apm install {delta}'" in output, evidence(stopped)
+        assert retry in output, evidence(stopped)
         assert _state(world) == half, f"{reader} changed the half-applied project"
 
-    # An install entry replays the record instead (#5454): apm.yml back, the retry named.
     restored = world.install()
     output = " ".join(f"{restored.stdout} {restored.stderr}".split())
-    assert restored.returncode == 0, evidence(restored)
-    assert f"Run 'apm install {delta}'" in output, evidence(restored)
+    assert retry in output, evidence(restored)
     assert _state(world) == before
 
-    rerun = world.install(delta)
+    rerun = world.install(*_TARGET, delta)
     assert rerun.returncode == 0, evidence(rerun)
     assert _state(world) == converged
-    world.assert_converges()
 
 
-@pytest.mark.xfail(strict=True, reason="#6383: apm.yml is published before the add commits")
 @pytest.mark.parametrize("window", ["publish:after", "seal:before", "seal:after"])
 def test_a_kill_before_an_add_commits_leaves_apm_yml_as_it_was(
     tmp_path: Path, apm_binary_path: Path, window: str

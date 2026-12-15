@@ -212,6 +212,7 @@ class ManifestJournal:
             "link": _link_text(self.manifest_path),
             "resolved": str(_resolved(self.manifest_path)),
         }
+        self.staged: tuple[Path, str, bool] | None = None  # (path, text, exact) at the commit
         _write(self.path, self._record)
         _ACTIVE = self
 
@@ -229,29 +230,32 @@ class ManifestJournal:
         )
 
     def publish(self, text: str, *, exact: bool = False) -> None:
-        """Name *text*, then replace the manifest (a link's referent) with it in one rename.
+        """Name *text* and stage it for the commit point; this command reads it in place (#6383).
 
-        *exact* keeps *text*'s line endings byte for byte (a CRLF apm.yml stays CRLF).
+        ``apm.yml`` keeps its bytes on disk until :func:`publish_staged_manifest`
+        writes *text* there just before the lockfile, so a kill before that leaves
+        it as it was. A bootstrap (no prior ``apm.yml``) writes it now. *exact*
+        keeps *text*'s line endings byte for byte (a CRLF apm.yml stays CRLF).
         """
-        from apm_cli.utils.atomic_io import atomic_write_text, umask_file_mode
-
         self.expect(text)
         if exact:
             self._add([_digest(text.encode("utf-8"))])
-        target = _resolved(self.manifest_path)  # renaming onto a link would replace the link
-        atomic_write_text(
-            target,
-            text,
-            new_file_mode=umask_file_mode(target),
-            normalize_line_endings=not exact,
-        )
+        if self._record["prior"] is None:
+            _write_manifest(self.manifest_path, text, exact)
+            return
+        target = _resolved(self.manifest_path)
+        self.staged = (target, text, exact)
+        _STAGED[target] = (text if exact else text.replace("\r\n", "\n")).encode("utf-8")
+        _forget_manifest_reads()
 
     def seal(self) -> None:
-        """Record the manifest this attempt wrote, so replay may undo exactly it."""
+        """Record the manifest this attempt wrote (or staged), so replay may undo exactly it."""
         try:
-            self._add([_digest(self.manifest_path.read_bytes())])
+            data = _STAGED.get(self.staged[0]) if self.staged else self.manifest_path.read_bytes()
         except OSError:
             return
+        if data is not None:
+            self._add([_digest(data)])
 
     def mark_commit(self, lockfile_identity: str) -> None:
         """Name the lockfile about to commit: a kill after its write settles the record."""
@@ -260,7 +264,50 @@ class ManifestJournal:
         _write(self.path, self._record)
 
     def discard(self) -> None:
+        if self.staged is not None:
+            _STAGED.pop(self.staged[0], None)
+            self.staged = None
+            _forget_manifest_reads()
         _remove(self.path)
+
+
+# The apm.yml an install staged for its commit point, by path: this process reads it (#6383).
+_STAGED: dict[Path, bytes] = {}
+
+
+def staged_manifest_bytes(path: Any) -> bytes | None:
+    """The bytes staged for the ``apm.yml`` at *path* this command, else ``None``."""
+    if not _STAGED:
+        return None
+    return _STAGED.get(_resolved(Path(os.path.abspath(path))))
+
+
+def publish_staged_manifest(journal: ManifestJournal) -> None:
+    """Write the staged apm.yml to disk at the commit point, just before the lockfile (#6383)."""
+    staged, journal.staged = journal.staged, None
+    if staged is not None:
+        _write_manifest(*staged)
+        _STAGED.pop(staged[0], None)
+        _forget_manifest_reads()
+
+
+def _write_manifest(path: Path, text: str, exact: bool) -> None:
+    """Replace the manifest (a link's referent) with *text* in one rename."""
+    from apm_cli.utils.atomic_io import atomic_write_text, umask_file_mode
+
+    target = _resolved(path)  # renaming onto a link would replace the link
+    atomic_write_text(
+        target, text, new_file_mode=umask_file_mode(target), normalize_line_endings=not exact
+    )
+
+
+def _forget_manifest_reads() -> None:
+    """Drop parsed apm.yml memos, so this command reads the staged bytes (or the file) next."""
+    import sys
+
+    package = sys.modules.get("apm_cli.models.apm_package")
+    if package is not None:
+        package.clear_apm_yml_cache()
 
 
 def _link_text(path: Path) -> str | None:
