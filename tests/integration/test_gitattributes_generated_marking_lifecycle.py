@@ -773,7 +773,7 @@ def test_a_dotfiles_repository_at_home_is_never_marked(
     shutil.rmtree(world.root / ".git")
     home = world.root.parent  # the project lives under this HOME
     subprocess.run(["git", "init", "-q", str(home)], check=True)
-    env = {**world.env, "HOME": str(home)}
+    env = {**world.env, "HOME": str(home), "USERPROFILE": str(home)}  # Path.home() on Windows
     # A fresh update-check stamp: the once-a-day version check stays offline.
     stamp = home / ".cache" / "apm" / "last_version_check"
     stamp.parent.mkdir(parents=True, exist_ok=True)
@@ -801,7 +801,7 @@ def test_a_monorepo_subproject_under_home_is_still_marked(
     world = _World(tmp_path, apm_binary_path, repo_at_project=False)
     home = world.repo.parent
     assert not (world.root / ".git").exists()
-    env = {**world.env, "HOME": str(home)}
+    env = {**world.env, "HOME": str(home), "USERPROFILE": str(home)}  # Path.home() on Windows
     world.depend(world.alpha)
 
     installed = world.runner.run(("install",), cwd=world.root, env=env)
@@ -870,6 +870,8 @@ def test_a_project_root_claim_never_marks_the_whole_project(
     for dependency in data["dependencies"]:
         if dependency["name"] == "alpha":
             dependency["deployed_files"] += [".", "./"]
+    row = next(d for d in data["deployments"] if d["value"] == ".claude/skills/alpha-skill")
+    data["deployments"] += [{**row, "value": value} for value in (".", "./")]
     lock.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
     removed = world.apm("uninstall", "../beta")

@@ -229,6 +229,88 @@ def test_the_block_never_names_the_projects_own_files(
     assert named == ({"/a/SKILL.md", "/a/apm.yml"} if "a" in claims else set()), text
 
 
+def test_merge_targets_from_the_hook_registry_are_never_marked(tmp_path: Path) -> None:
+    """#6489: .cursor/hooks.json and .gemini/settings.json are user files APM merges into."""
+    _files(tmp_path, ".cursor/hooks.json", ".cursor/rules/r.mdc", ".gemini/settings.json")
+
+    assert deployed_paths(_lock(".cursor/", ".gemini/"), tmp_path) == [".cursor/rules/r.mdc"]
+
+
+@pytest.mark.parametrize(
+    "claim",
+    ["..\\outside", "\\private", "C:\\private", "D:/outside", "./D:/outside", "a/D:/outside"],
+)
+def test_anchored_or_escaping_claims_mark_and_walk_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claim: str
+) -> None:
+    """#6489: a drive, root or ".." component may leave the project on some OS."""
+    # On POSIX these spellings are ordinary relative directories: make them real.
+    _files(tmp_path, "C:/private/x.md", "D:/outside/x.md", "a/D:/outside/x.md")
+    calls = _count_io(monkeypatch)
+
+    assert deployed_paths(_lock(claim), tmp_path) == []
+    assert calls["scandir"] == []
+
+
+_LOCK = """lockfile_version: '4'
+dependencies:
+- repo_url: _local/alpha
+  name: alpha
+  version: 0.1.0
+  source: local
+  local_path: ../alpha
+  deployed_files:
+  - .claude/rules/x.md
+  - .claude/skills/a
+  deployed_file_hashes:
+    .claude/rules/x.md: sha256:00
+deployments:
+- kind: project-relative
+  target: claude
+  value: .claude/rules/x.md
+  scope: project
+  owners: [../alpha]
+  active_owner: ../alpha
+  content_hash: sha256:00
+- kind: project-relative
+  target: claude
+  value: .claude/skills/a
+  scope: project
+  owners: [../alpha]
+  active_owner: ../alpha
+  content_hash: null
+"""
+
+
+def test_an_unlisted_claimed_directory_keeps_its_lines_and_audit_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6489: a read error is not an empty directory; its marking survives."""
+    from apm_cli.install.helpers.gitattributes import marking_drift, sync_generated_marking
+
+    (tmp_path / ".git").mkdir()  # the repository root, found by its .git entry
+    _files(tmp_path, ".claude/rules/x.md", ".claude/skills/a/SKILL.md", ".claude/skills/a/r/r.md")
+    (tmp_path / "apm.lock.yaml").write_text(_LOCK, encoding="utf-8")
+    sync_generated_marking(tmp_path)
+    block = (tmp_path / ".gitattributes").read_bytes()
+    assert b"/.claude/skills/a/r/r.md linguist-generated" in block
+
+    unreadable = os.path.join(os.fspath(tmp_path.resolve()), ".claude", "skills", "a")
+    real_scandir = os.scandir
+
+    def scandir(path=".", *args, **kwargs):
+        if os.fspath(path) == unreadable:
+            raise PermissionError(13, "Permission denied", unreadable)
+        return real_scandir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    sync_generated_marking(tmp_path)
+
+    assert (tmp_path / ".gitattributes").read_bytes() == block
+    drift = marking_drift(tmp_path)
+    assert drift == ".gitattributes not fully evaluated: could not list '.claude/skills/a'"
+
+
 @pytest.mark.parametrize(
     "user",
     ["", "*.md text", "*.md text\n", "\ufeff* text\r\n/x -linguist-generated", "a\r\nb\n"],

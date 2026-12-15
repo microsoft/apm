@@ -410,6 +410,17 @@ def native_hook_config(target_name: str) -> _MergeHookConfig | None:
     return _MERGE_HOOK_TARGETS.get(target_name)
 
 
+def project_merged_hook_configs() -> frozenset[str]:
+    """Project-relative path of every native hook config APM merges entries into."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    return frozenset(
+        f"{target.root_dir}/{config.config_filename}"
+        for name, config in _MERGE_HOOK_TARGETS.items()
+        if (target := KNOWN_TARGETS.get(name)) is not None
+    )
+
+
 class HookIntegrator(BaseIntegrator):
     """Handles integration of APM package hooks into target locations.
 

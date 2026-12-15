@@ -23,7 +23,7 @@ import stat
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from functools import wraps
+from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -45,11 +45,11 @@ OPT_OUT_HINT = (
 )
 
 # Files users own that APM merges entries into: never marked, even when recorded.
+# Native hook configs come from hook_integrator's registry (_merged_surfaces).
 # The project's own manifest and lock are never generated output (#6489).
 _PROJECT_FILES = frozenset({"apm.yml", "apm.lock.yaml"})
 _MERGED_SURFACES = frozenset(
     {
-        ".claude/settings.json",
         ".codex-native/ownership.json",
         ".cursor/mcp.json",
         ".github/copilot/settings.json",
@@ -196,8 +196,19 @@ def deployed_paths(lockfile: Any, project_root: Path | None = None) -> list[str]
     for the regular files under it in *project_root* (#6489): git attributes on
     a directory never reach its contents.
     """
+    return _marked_paths(lockfile, project_root)[0]
+
+
+def _marked_paths(
+    lockfile: Any, project_root: Path | None, kept: Iterable[str] = ()
+) -> tuple[list[str], list[str]]:
+    """The paths to mark, and the claimed directories that could not be listed.
+
+    An unlisted claim keeps the lines of *kept* (the current block) under it,
+    so a read error never deletes its marking (#6489).
+    """
     if lockfile is None:
-        return []
+        return [], []
     from ...core.deployment_ledger import DeploymentLedgerCodec
 
     recorded = DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
@@ -205,6 +216,7 @@ def deployed_paths(lockfile: Any, project_root: Path | None = None) -> list[str]
     paths = sorted(set(claims.values()))
     # A recorded directory is listed by its files, never as a blanket.
     leaves = [p for i, p in enumerate(paths) if not _has_children(paths, i)]
+    unlisted: list[str] = []
     if project_root is not None:
         hashed = {
             claim
@@ -213,20 +225,57 @@ def deployed_paths(lockfile: Any, project_root: Path | None = None) -> list[str]
         }
         expanded: list[str] = []
         for leaf in leaves:
-            below = None if leaf in hashed else _files_below(project_root, leaf)
+            try:
+                below = None if leaf in hashed else _files_below(project_root, leaf)
+            except _UnlistedClaim:
+                unlisted.append(leaf)
+                below = tuple(p for p in kept if p.startswith(f"{leaf}/"))
             expanded.extend((leaf,) if below is None else below)
         leaves = expanded
     directories = {claim for value, claim in claims.items() if value.endswith(("/", "\\"))}
-    return sorted(
+    merged = _merged_surfaces()
+    marked = sorted(
         {
             p
             for p in leaves
             if p not in directories
-            and p not in _MERGED_SURFACES
+            and p not in merged
             and posixpath.basename(p).lower() != GITATTRIBUTES_FILENAME
             and p.lower() not in _PROJECT_FILES
         }
     )
+    return marked, unlisted
+
+
+@lru_cache(maxsize=1)
+def _merged_surfaces() -> frozenset[str]:
+    """Every user-owned file APM merges into, from the owners' registries."""
+    from ...integration.hook_integrator import project_merged_hook_configs
+
+    return _MERGED_SURFACES | project_merged_hook_configs()
+
+
+def _block_values(text: str, target: Any) -> list[str]:
+    """The project-relative paths the current block of *target* marks."""
+    begin, end = f"{BEGIN_PREFIX}: {target.key}", f"{END_PREFIX}: {target.key}"
+    base = target.prefix.strip("/")
+    inside, values = False, []
+    for raw in text.splitlines():
+        line = raw.lstrip(_BOM).rstrip()
+        if line == begin:
+            inside = True
+        elif line == end:
+            break
+        elif inside and line.startswith("/") and line.endswith(f" {ATTRIBUTE}"):
+            path = re.sub(r"\\(.)", r"\1", line[1 : -len(ATTRIBUTE) - 1])
+            if base and not path.startswith(f"{base}/"):
+                continue
+            values.append(path[len(base) + 1 :] if base else path)
+    return values
+
+
+class _UnlistedClaim(OSError):
+    """A claimed directory, or a directory below it, could not be listed."""
 
 
 def _claim_path(value: str, *, warn: bool = True) -> str | None:
@@ -236,8 +285,17 @@ def _claim_path(value: str, *, warn: bool = True) -> str | None:
     case, at any depth) would mark every file or a repository's internals, so
     they are refused with one warning (#6489).
     """
+    from ...utils.path_security import is_anchored_path
+
     raw = value.replace("\\", "/")
-    if not raw.strip("/") or raw.startswith(("/", "~")) or ".." in raw.split("/"):
+    parts = raw.split("/")
+    if (
+        not raw.strip("/")
+        or raw.startswith("~")
+        or is_anchored_path(value)
+        or any(part == ".." or is_anchored_path(part) for part in parts)
+    ):
+        # Outside the project on some OS: an absolute, drive or UNC anchor, or "..".
         return None
     claim = posixpath.normpath(raw)
     if claim == "." or any(part.lower() == ".git" for part in claim.split("/")):
@@ -257,11 +315,12 @@ def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
     """The regular files under directory *claim*, or None when it is no real directory.
 
     One ``lstat`` decides an ordinary file claim. Only a real directory has its
-    ancestors checked and is walked, and no link (a symlink or a Windows
-    junction) is ever followed, so every file found lies inside *project_root*
-    (#6489).
+    ancestors checked, its containment asserted and is walked; no link (a
+    symlink or a Windows junction) is ever followed, so every file found lies
+    inside *project_root* (#6489). A directory that cannot be listed raises
+    :class:`_UnlistedClaim`.
     """
-    from ...utils.path_security import is_link_stat
+    from ...utils.path_security import PathTraversalError, ensure_path_within, is_link_stat
 
     def plain(path: str) -> os.stat_result | None:
         try:
@@ -277,6 +336,10 @@ def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
     for depth in range(1, len(parts)):
         if plain(os.path.join(project_root, *parts[:depth])) is None:
             return None
+    try:
+        ensure_path_within(Path(project_root, *parts), project_root)
+    except PathTraversalError:
+        return None
     found: list[str] = []
     pending = [(os.path.join(project_root, *parts), claim)]
     while pending:
@@ -284,8 +347,8 @@ def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
         try:
             with os.scandir(folder) as entries:
                 names = sorted(entry.name for entry in entries)
-        except OSError:
-            continue
+        except OSError as error:
+            raise _UnlistedClaim(f"could not list '{rel}'") from error
         for name in names:
             if name.lower() == ".git":
                 continue  # a nested repository's internals are never marked
@@ -422,14 +485,12 @@ def marking_drift(project_root: Path) -> str | None:
     except Exception as error:
         # Fail safe: the lockfile checks own this diagnosis; the report still renders.
         return f"not evaluated: apm.lock.yaml could not be read ({type(error).__name__})"
+    paths, unlisted = _marked_paths(lockfile, target.project_root, _block_values(text, target))
+    if unlisted:
+        named = ", ".join(f"'{claim}'" for claim in unlisted)
+        return f"{GITATTRIBUTES_FILENAME} not fully evaluated: could not list {named}"
     try:
-        outcome = plan(
-            text,
-            key=target.key,
-            prefix=target.prefix,
-            paths=deployed_paths(lockfile, target.project_root),
-            path=target.path,
-        )
+        outcome = plan(text, key=target.key, prefix=target.prefix, paths=paths, path=target.path)
     except GeneratedMarkingRefused as error:
         return str(error)
     if outcome is None or outcome.text == text:
@@ -462,13 +523,21 @@ def _sync(target: _Target, *, logger: Any = None) -> None:
         )
         return
     lockfile = LockFile.read(get_lockfile_path(target.project_root))
-    outcome = plan(
-        text,
-        key=target.key,
-        prefix=target.prefix,
-        paths=deployed_paths(lockfile, target.project_root),
-        path=target.path,
-    )
+    paths, unlisted = _marked_paths(lockfile, target.project_root, _block_values(text, target))
+    for claim in unlisted:
+        if f"unlisted:{claim}" not in _WARNED_SKIPS:
+            _WARNED_SKIPS.add(f"unlisted:{claim}")
+            from ...core.remediation import kept_note
+
+            _warn(
+                logger,
+                kept_note(
+                    f"the generated marking under '{claim}'",
+                    "the directory could not be listed",
+                    "Fix its read permissions, then run the command again.",
+                ),
+            )
+    outcome = plan(text, key=target.key, prefix=target.prefix, paths=paths, path=target.path)
     if outcome is None:
         return
     for value in outcome.skipped:
