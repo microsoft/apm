@@ -105,6 +105,28 @@ def test_an_absent_shared_config_is_never_judged(home: Path, tmp_path: Path) -> 
     assert not config.exists()
 
 
+def test_a_looping_shared_config_link_is_unverifiable_not_an_error(
+    home: Path, tmp_path: Path
+) -> None:
+    """A shared config that is a symlink to itself makes ``Path.resolve`` raise
+    RuntimeError before Python 3.13; the check reports it as unverifiable instead."""
+    config = _wrote(tmp_path / "project", "windsurf")
+    config.parent.mkdir(parents=True)
+    try:
+        config.symlink_to(config)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    (result,) = _check(tmp_path / "project", _lock(), "windsurf")
+
+    assert result.name == CHECK_NAME and result.passed and result.warned
+    assert result.details == [
+        f"windsurf MCP config {config.as_posix()} cannot be read, so the 1 MCP server(s) "
+        "this project declares there cannot be verified"
+    ]
+    assert config.is_symlink()
+
+
 def test_a_deliberately_omitted_server_is_never_judged(home: Path, tmp_path: Path) -> None:
     _wrote(tmp_path / "project", "windsurf")
     assert _check(tmp_path / "project", _lock(omitted=True), "windsurf") == ()

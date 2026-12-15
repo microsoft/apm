@@ -36,7 +36,7 @@ def _shared_config(client: Any, project_root: Path) -> Path | None:
     config = Path(client.peek_config_path())
     try:
         inside = config.resolve().is_relative_to(Path(project_root).resolve())
-    except OSError:
+    except (OSError, RuntimeError):  # a symlink loop raises RuntimeError before 3.13
         inside = False
     return None if inside else config
 

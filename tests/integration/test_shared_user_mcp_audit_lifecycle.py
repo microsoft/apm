@@ -547,6 +547,36 @@ def test_a_present_omitted_or_workspace_entry_has_no_shared_entry_row(
         assert audit.returncode == 0, output
 
 
+def test_a_looping_link_shared_config_never_aborts_the_audit(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The shared config is a symlink to itself. Resolving it raises on Python 3.12,
+    which must never abort the warn-only audit: it is reported as unverifiable, audit
+    exits 0 and the link and project are left as they were."""
+    projects = _projects(tmp_path, apm_binary_path)
+    link = projects.shared
+    link.unlink()
+    try:
+        link.symlink_to(link)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    root = projects.project("alpha")
+    project_before = ArtifactSnapshot.capture(root)
+
+    audit = _wide_audit(projects)
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert _shared_rows(output) == [
+        "[!] shared-mcp-entries 1 shared MCP config(s) cannot be read -- fix or remove the "
+        "unreadable shared MCP config, then run 'apm install' to write this project's MCP "
+        "entries to the shared user-wide config again"
+    ], output
+    assert "missing from" not in output, output
+    assert link.is_symlink() and os.readlink(link) == str(link)
+    assert_unchanged(project_before, ArtifactSnapshot.capture(root))
+
+
 def test_a_dangling_link_shared_config_is_unverifiable_not_missing(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
