@@ -14,6 +14,11 @@ modeled-RTT wall (the mirror injects ``--rtt`` per round trip): evidence for
 network-bound journeys such as a fresh install, never for CPU-bound ones,
 since runners are shared VMs.
 
+Each paired ratio prints as its p50 with the exact 95% order-statistic band
+(``band``); fewer than 6 pairs have no band. Wall samples are ``perf_counter_ns`` around
+each child's spawn and blocking reap; the report names the clock and its
+measured step.
+
 ``abab --profile`` adds one cProfile run per cell on the new side (shard
 artifacts carry ``profiles/*.txt``: cumulative and self-time top lists), the
 relative-share attribution every perf lane starts from.
@@ -41,17 +46,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tests.benchmarks import journeys  # noqa: E402
+from tests.benchmarks import journeys, release_engagement  # noqa: E402
 
 SIDES = ("base", "new")
 
 
-def abab(args: argparse.Namespace) -> int:
+def abab(args: argparse.Namespace, run=None) -> int:
+    run = run or journeys.main
     out = Path(args.out).resolve()
     apms = {"base": args.base_apm, "new": args.new_apm}
+    # Release cells (#6279): the fresh journeys carry the verdict-record trace too.
+    trace = ["--trace-fresh"] if getattr(args, "trace_fresh", False) else []
     failed = 0
     if args.profile:
-        failed |= journeys.main(
+        failed |= run(
             [
                 "run",
                 "--apm",
@@ -77,11 +85,13 @@ def abab(args: argparse.Namespace) -> int:
                 str(out / "profile"),
             ]
         )
+    # A frozen binary never loads the counter hook: its spawn counts are N/A, not 0.
+    counts = [] if getattr(args, "population", "sha") == "binary" else ["--counts"]
     for pair in range(args.pairs):
         order = SIDES if pair % 2 == 0 else tuple(reversed(SIDES))
         for side in order:
             print(f"[>] pair {pair + 1}/{args.pairs} side {side}", flush=True)
-            failed |= journeys.main(
+            failed |= run(
                 [
                     "run",
                     "--apm",
@@ -96,7 +106,7 @@ def abab(args: argparse.Namespace) -> int:
                     args.journeys,
                     "--runs",
                     "1",
-                    "--counts",
+                    *counts,
                     "--max-load",
                     "1000000",
                     "--load-wait-min",
@@ -105,10 +115,12 @@ def abab(args: argparse.Namespace) -> int:
                     str(out / "work" / side),
                     "--out",
                     str(out / "runs" / f"{side}-{pair:02d}"),
+                    *trace,
                 ]
             )
-    if getattr(args, "work_counts", False):
-        failed |= _count_work(args, apms, out)
+    # A frozen binary never loads the counter hook: its counts are N/A, not zero.
+    if getattr(args, "work_counts", False) and getattr(args, "population", "sha") != "binary":
+        failed |= _count_work(args, apms, out, run, trace)
     return 1 if failed else 0
 
 
@@ -116,7 +128,9 @@ def abab(args: argparse.Namespace) -> int:
 COUNTS_RUN = "counts-"
 
 
-def _count_work(args: argparse.Namespace, apms: dict, out: Path) -> int:
+def _count_work(
+    args: argparse.Namespace, apms: dict, out: Path, run=None, trace: list[str] | None = None
+) -> int:
     """One untimed run per side with every file-system counter on (S91).
 
     The resolve runs sequentially: the parallel resolve's workers race on a few
@@ -132,7 +146,7 @@ def _count_work(args: argparse.Namespace, apms: dict, out: Path) -> int:
     for side in SIDES:
         print(f"[>] work counts side {side}", flush=True)
         shutil.rmtree(work, ignore_errors=True)
-        failed |= journeys.main(
+        failed |= (run or journeys.main)(
             [
                 "run",
                 "--apm",
@@ -158,17 +172,14 @@ def _count_work(args: argparse.Namespace, apms: dict, out: Path) -> int:
                 str(work),
                 "--out",
                 str(out / "runs" / f"{COUNTS_RUN}{side}"),
+                *(trace or []),
             ]
         )
     shutil.rmtree(work, ignore_errors=True)
     return failed
 
 
-def _shard_of(path: Path, root: Path) -> str:
-    """The shard directory a run JSON sits under (artifact layouts nest ``runs/``)."""
-    parts = path.relative_to(root).parts
-    shard = next((p for p in parts if p.startswith(("perf-bench-shard-", "shard-"))), None)
-    return shard if shard is not None else path.parent.parent.name
+_shard_of = release_engagement.shard_of
 
 
 def _load(root: Path) -> dict:
@@ -185,6 +196,17 @@ def _load(root: Path) -> dict:
             key = (record["fixture"], record["journey"], record["rtt_ms"])
             cells.setdefault(key, {}).setdefault(side, []).append((f"{shard}/{pair}", record))
     return cells
+
+
+def timers(root: Path) -> list[str]:
+    """Each distinct wall clock (and its measured step) the runs under *root* recorded."""
+    seen: list[str] = []
+    for path in sorted(root.rglob("journeys-*.json")):
+        meta = json.loads(path.read_text(encoding="utf-8")).get("meta") or {}
+        text = journeys._timer_text(meta.get("timer"))
+        if text not in seen:
+            seen.append(text)
+    return seen
 
 
 def _total(counts: dict | None) -> int | None:
@@ -205,11 +227,15 @@ def _median(values: list[float]) -> float | None:
 
 def _ratios(sides: dict, metric) -> list[float]:
     """The per-pair new/base ratios of *metric*, pairs keyed by (runner shard, pair)."""
+    # A label seen twice on one side is ambiguous: no pair at all (the cell is VOID).
+    if release_engagement.duplicate_labels(sides):
+        return []
     base_by_pair = {p: metric(r) for p, r in sides.get("base", [])}
+    new_by_pair = {p: metric(r) for p, r in sides.get("new", [])}
     return [
         new / base_by_pair[p]
-        for p, r in sides.get("new", [])
-        if (new := metric(r)) is not None and base_by_pair.get(p)
+        for p, new in new_by_pair.items()
+        if new is not None and base_by_pair.get(p)
     ]
 
 
@@ -219,14 +245,22 @@ def _paired(sides: dict, metric) -> float | None:
 
 
 def band(ratios: list[float]) -> tuple[float, float] | None:
-    """The 95% order-statistic band of the median (scripts/perf/README.md, step 5)."""
+    """The exact 95% order-statistic band of the median (scripts/perf/README.md, step 5).
+
+    Ranks k and n-k+1 (1-based) for the largest k with 2 * P(Binomial(n, 1/2) < k)
+    <= 0.05, so the band covers the median with >= 95% probability. Fewer than 6
+    ratios have no such band: None.
+    """
     ordered = sorted(ratios)
     n = len(ordered)
-    if n == 0:
+    k = tail = 0
+    # 2 * tail / 2**n <= 0.05, in integers.
+    while 40 * (tail + math.comb(n, k)) <= 2**n:
+        tail += math.comb(n, k)
+        k += 1
+    if k == 0:
         return None
-    lo = max(0, math.floor(n / 2 - 1.96 * math.sqrt(n) / 2))
-    hi = min(n - 1, math.ceil(n / 2 + 1.96 * math.sqrt(n) / 2) - 1)
-    return round(ordered[lo], 4), round(ordered[hi], 4)
+    return round(ordered[k - 1], 4), round(ordered[n - k], 4)
 
 
 def summarize(root: Path) -> list[dict]:
@@ -256,6 +290,8 @@ def summarize(root: Path) -> list[dict]:
         row["paired_band"] = band(_ratios(sides, _cpu))
         row["paired_n"] = len(_ratios(sides, _cpu))
         row["paired_wall_new_over_base"] = _paired(sides, _wall)
+        row["paired_wall_band"] = band(_ratios(sides, _wall))
+        row["paired_wall_n"] = len(_ratios(sides, _wall))
         if any("oracle" in r for side in sides.values() for _, r in side):
             row["oracle"] = _oracle(sides)
         engagement = _engagement(sides)
@@ -312,17 +348,34 @@ def _change(before, after) -> str:
     return f"{journeys._cell(before)}->{journeys._cell(after)}"
 
 
+def _paired_cell(p50: float | None, band_: tuple[float, float] | None, n: int) -> str:
+    """A paired ratio's p50 with its 95% band; fewer than 6 pairs carry none."""
+    if p50 is None:
+        return "-"
+    if band_ is None:
+        return f"{p50:.3f} (n={n}, no CI)"
+    return f"{p50:.3f} [{band_[0]:.3f}, {band_[1]:.3f}]"
+
+
+def _counted(before, after) -> str:
+    """``base->new`` hook counts; N/A when neither side ran the counter hook."""
+    return "N/A" if before is None and after is None else f"{before}->{after}"
+
+
 def render(rows: list[dict], meta: dict) -> str:
     lines = [
         "## Perf bench: base vs new (CPU user+sys incl. children; counts)",
         "",
         f"base `{meta.get('base', '?')}` -> new `{meta.get('new', '?')}`; "
         f"{meta.get('shards', '?')} runners x {meta.get('pairs', '?')} interleaved pairs. "
-        "Wall is modeled-RTT wall: evidence for network-bound journeys only.",
+        "Wall is modeled-RTT wall: evidence for network-bound journeys only. "
+        "Paired ratios: p50 [95% order-statistic band].",
+        *(f"Wall clock: {timer}" for timer in meta.get("timers") or ()),
         *_render_instrument(meta.get("instrument")),
         "",
         "| fixture | journey | rtt ms | base CPU p50 s | new CPU p50 s | speedup x | "
-        "CPU removed | paired new/base | wall p50 s base->new | paired wall | "
+        "CPU removed | paired new/base [95% CI] | wall p50 s base->new | "
+        "paired wall [95% CI] | "
         "requests base->new | round trips base->new | connects base->new | "
         "spawns base->new | samples base/new | errors base/new |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
@@ -333,17 +386,23 @@ def render(rows: list[dict], meta: dict) -> str:
         if b["cpu_p50_s"] and n["cpu_p50_s"]:
             speedup = f"{b['cpu_p50_s'] / n['cpu_p50_s']:.2f}x"
             removed = f"{(1 - n['cpu_p50_s'] / b['cpu_p50_s']) * 100:+.1f}%"
-        paired = row["paired_new_over_base"]
-        wall = row.get("paired_wall_new_over_base")
+        paired = _paired_cell(
+            row["paired_new_over_base"], row.get("paired_band"), row.get("paired_n", 0)
+        )
+        wall = _paired_cell(
+            row.get("paired_wall_new_over_base"),
+            row.get("paired_wall_band"),
+            row.get("paired_wall_n", 0),
+        )
         lines.append(
             f"| {row['fixture']} | {row['journey']} | {row['rtt_ms']:g} "
             f"| {journeys._cell(b['cpu_p50_s'])} | {journeys._cell(n['cpu_p50_s'])} "
-            f"| {speedup} | {removed} | {'-' if paired is None else f'{paired:.3f}'} "
-            f"| {_change(b.get('wall_p50_s'), n.get('wall_p50_s'))} "
-            f"| {'-' if wall is None else f'{wall:.3f}'} "
+            f"| {speedup} | {removed} | {paired} "
+            f"| {_change(b.get('wall_p50_s'), n.get('wall_p50_s'))} | {wall} "
             f"| {b['requests']}->{n['requests']} "
             f"| {_change(b.get('round_trips'), n.get('round_trips'))} "
-            f"| {_change(b.get('connects'), n.get('connects'))} | {b['spawns']}->{n['spawns']} "
+            f"| {_change(b.get('connects'), n.get('connects'))} "
+            f"| {_counted(b['spawns'], n['spawns'])} "
             f"| {b['samples']}/{n['samples']} | {b['errors']}/{n['errors']} |"
         )
     lines += _render_oracles(rows) + _render_comparators(rows) + _render_engagement(rows)
@@ -397,7 +456,7 @@ def _render_instrument(result: dict | None) -> list[str]:
             "**Verdict: UNCONTROLLED (instrument)**",
         ]
     band_ = result["band"]
-    band_text = "-" if band_ is None else f"[{band_[0]:.3f}, {band_[1]:.3f}]"
+    band_text = "none (< 6 pairs)" if band_ is None else f"[{band_[0]:.3f}, {band_[1]:.3f}]"
     p50 = result["p50"]
     lo, hi = result["window"]
     lines += [
@@ -613,12 +672,28 @@ def report(args: argparse.Namespace) -> int:
     window = tuple(float(x) for x in window_text.split(","))
     meta["instrument"] = instrument(rows, getattr(args, "control", None), window)
     meta["work_counts"] = work_counts(Path(args.root))
-    print(render(rows, meta), end="")
+    meta["timers"] = timers(Path(args.root))
+    release_void = False
+    text = render(rows, meta)
+    if getattr(args, "release", False):
+        population = getattr(args, "population", "sha")
+        expected = (
+            int(args.shards) * int(args.pairs)
+            if str(args.shards).isdigit() and str(args.pairs).isdigit()
+            else None
+        )
+        cells = release_engagement.evaluate(
+            _load(Path(args.root)), Path(args.root), population, expected
+        )
+        meta["release"] = {"population": population, "cells": cells}
+        text += "\n".join(release_engagement.render(cells, population)) + "\n"
+        release_void = not cells or any(c["verdict"] == "VOID" for c in cells)
+    print(text, end="")
     if args.json:
         Path(args.json).write_text(
             json.dumps({"meta": meta, "rows": rows}, indent=2) + "\n", encoding="utf-8"
         )
-    void = meta["instrument"]["verdict"] == "VOID"
+    void = meta["instrument"]["verdict"] == "VOID" or release_void
     return 1 if void or not rows or any(_incomplete(r, args) for r in rows) else 0
 
 
@@ -657,6 +732,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_false",
         help="skip the untimed file-system work-count run per side",
     )
+    run_parser.add_argument(
+        "--trace-fresh",
+        action="store_true",
+        help="release cells (#6279): the fresh journeys carry the verdict-record trace",
+    )
+    run_parser.add_argument(
+        "--population",
+        choices=release_engagement.POPULATIONS,
+        default="sha",
+        help="how base/new were installed; binary skips the counted run (counts N/A)",
+    )
     rep = sub.add_parser("report", help="merge shard JSON into a markdown table")
     rep.add_argument("root")
     rep.add_argument("--json", default=None)
@@ -672,6 +758,12 @@ def main(argv: list[str] | None = None) -> int:
         default=",".join(str(x) for x in DEFAULT_WINDOW),
         help="lo,hi: the control's paired p50 outside it makes the run VOID",
     )
+    rep.add_argument(
+        "--release",
+        action="store_true",
+        help="judge the release cells' entrypoint proof (#6279); a VOID cell fails the report",
+    )
+    rep.add_argument("--population", choices=release_engagement.POPULATIONS, default="sha")
     args = parser.parse_args(argv)
     return abab(args) if args.command == "abab" else report(args)
 

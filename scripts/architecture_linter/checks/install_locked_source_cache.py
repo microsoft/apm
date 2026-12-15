@@ -37,7 +37,7 @@ _ROUTES = (
     ),
     (
         "src/apm_cli/commands/outdated.py",
-        "outdated",
+        "_attach_tiered_resolver",
         "attach_persistent_git_cache",
         "read locked sources through the shared git cache",
     ),

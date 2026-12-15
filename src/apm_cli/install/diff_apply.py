@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from apm_cli.install.fast_edges import refuse_unproven_edges as _refuse_unproven_edges
+
 # Escapes a JSON/TOML/YAML reader decodes into codepoints the ASCII guard cannot see.
 # The destination name the commit reserves a scratch slot for; never published.
 _SCRATCH = ".apm-fast-apply"
@@ -245,8 +247,6 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
     for key, dep in lock.dependencies.items():
         if key == "." or getattr(dep, "source", None) is not None:
             raise Decline("non-git source")
-        if getattr(dep, "discovered_via", None) or getattr(dep, "marketplace_plugin_name", None):
-            raise Decline("marketplace source")
         sha = getattr(dep, "resolved_commit", None)
         if not sha:
             raise Decline("unpinned dependency")
@@ -254,8 +254,8 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
             # locked_content_mismatch proves nothing without one: the full run decides.
             raise Decline("no locked content hash")
         ref = dep.to_dependency_ref()
-        if getattr(ref, "is_virtual", False) or getattr(ref, "virtual_path", None):
-            raise Decline("virtual package")
+        # A subdirectory or marketplace row is keyed like any other: its lock key,
+        # commit and content hash; get_install_path places the selected subdirectory.
         install_path = ref.get_install_path(modules)
         if os.path.lexists(install_path) and (
             install_path.is_symlink() or not install_path.is_dir()
@@ -273,6 +273,9 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
             ):
                 raise Decline("stale package copy")
             continue
+        if getattr(ref, "is_virtual", False):
+            # The full run materializes the selected subdirectory: only a proven copy replays.
+            raise Decline("virtual package copy missing")
         try:
             checkout = cache.get_checkout(ref.to_github_url(), dep.resolved_ref, locked_sha=sha)
         except Exception:
@@ -547,7 +550,6 @@ def _refuse_native_plugins(project_root: Path, lock: Any) -> None:
     """
     from apm_cli.codex_plugins.ledger import ledger_path_for
     from apm_cli.constants import APM_MODULES_DIR
-    from apm_cli.models.validation import PackageType
     from apm_cli.native_plugins.record import lock_native_plugins
 
     if lock_native_plugins(lock):
@@ -560,9 +562,48 @@ def _refuse_native_plugins(project_root: Path, lock: Any) -> None:
     if project_release_pending(project_root):
         # A Claude registry entry a failed uninstall left: the full run releases it (#5258).
         raise Decline("claude marketplace registration")
-    plugins = {PackageType.AGENT_PLUGIN.value, PackageType.MARKETPLACE_PLUGIN.value}
-    if any(getattr(dep, "package_type", None) in plugins for dep in lock.dependencies.values()):
+
+
+def _refuse_plugin_packages(project_root: Path, lock: Any, targets: Any) -> None:
+    """Native admission (claude_plugins/admission.py) re-decides a plugin package on
+    every full run while a target can load it natively: it may register, park or retire
+    it. An Agent Plugin always declines; a Claude-format plugin with no such target among
+    the recorded targets and the ones the install would choose now deploys loose, like
+    any package, and keeps the fast path (#6332).
+    """
+    from apm_cli.models.validation import PackageType
+    from apm_cli.native_plugins.scopes import plugin_harnesses
+
+    kinds = {getattr(dep, "package_type", None) for dep in lock.dependencies.values()}
+    if PackageType.AGENT_PLUGIN.value in kinds:
         raise Decline("plugin package")
+    if PackageType.MARKETPLACE_PLUGIN.value not in kinds:
+        return
+    names = {t.name for t in targets}  # _refuse_target_switch: the install's own set
+    if plugin_harnesses(agent_plugin=False, user_scope=False) & names:
+        raise Decline("plugin package")
+
+
+def _refuse_target_switch(project_root: Path, targets: Any) -> tuple[Any, Any]:
+    """A replay serves only the recorded targets: a saved ``apm config target`` or a
+    detected harness that the install would choose now retargets it (#6370).
+
+    Returns ``(manifest, resolved targets)``, parsed and resolved once for the render.
+    """
+    from click import ClickException
+
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.install.fast_output import install_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    try:
+        manifest = APMPackage.from_apm_yml(manifest_file(project_root))
+        resolved = install_targets(project_root, manifest)
+    except (ClickException, ValueError):
+        raise Decline("target set") from None  # the full run reports it
+    if set(resolved.targets) != {t.name for t in targets}:
+        raise Decline("target set")
+    return manifest, resolved
 
 
 def _refuse_legacy_skill_layout(project_root: Path, lock: Any) -> None:
@@ -643,16 +684,15 @@ def _commit(
     the pre-run tree and prints its own outcome once.
     """
     from apm_cli.constants import APM_MODULES_DIR
+    from apm_cli.core.termination import raise_if_terminated
     from apm_cli.deps.lockfile import get_lockfile_path
     from apm_cli.install.fast_output import held_output, quiet
     from apm_cli.install.resolution_staging import ResolutionStagingSession
     from apm_cli.install.transaction import ApplyRestoreIncomplete, journaled_apply
 
     modules = project_root / APM_MODULES_DIR
-    # Package copies and file bytes are staged inside apm_modules, on the
-    # project's filesystem, so each one appears by a single rename or link.
-    # An interrupted run leaves only an inactive staging root the next
-    # install removes (install/resolution_staging.py).
+    # Packages and file bytes are staged in apm_modules (the project's filesystem): each appears
+    # by one rename or link; a killed run leaves a staging root the next install removes.
     staging = ResolutionStagingSession(modules)
     created: list[_Created] = []
     try:
@@ -684,6 +724,7 @@ def _commit(
                 session.record(written, targets, owner)
             session.flush()
             render()
+            raise_if_terminated()  # a dropped SIGTERM restores the apply (#6457)
     except BaseException as exc:
         # The journal has put every deployed path back; the packages go next.
         prior = exc.issues if isinstance(exc, ApplyRestoreIncomplete) else []
@@ -709,7 +750,7 @@ def try_apply(
     decide_only: bool = False,
 ) -> bool:
     """Apply the verified diff and return True; False (with a trace reason) runs the full pipeline."""
-    from apm_cli.install import noop_diff
+    from apm_cli.install import errors, noop_diff
     from apm_cli.install.transaction import ApplyRestoreIncomplete
 
     if not noop_diff.eligible(options, argv):
@@ -791,6 +832,8 @@ def try_apply(
         _root, user_scope, targets = resolve_audit_scope(project_root, lock)
         if user_scope or not targets:
             raise Decline("scope")
+        chosen = _refuse_target_switch(project_root, targets)
+        _refuse_plugin_packages(project_root, lock, targets)
         _refuse_claude_carried_rules(project_root, targets, lock)
         if frozen_disposition.replay:  # the frozen preflight owner, before any decision
             verdict_attest.refuse_frozen_drift(project_root)
@@ -808,7 +851,7 @@ def try_apply(
                 return True
             raise _AttestedCommitted(
                 _commit_attested(
-                    project_root, lock, fetch, targets, session, started, frozen_disposition
+                    project_root, lock, fetch, targets, session, started, frozen_disposition, chosen
                 )
             )
         packages = _plan_packages(project_root, lock)
@@ -845,7 +888,16 @@ def try_apply(
                 return True
 
             def render() -> None:
-                _render(project_root, lock, outcomes, packages, files, started, frozen_disposition)
+                _render(
+                    project_root,
+                    lock,
+                    outcomes,
+                    packages,
+                    files,
+                    started,
+                    frozen_disposition,
+                    chosen,
+                )
 
             # The decision is final: nothing above wrote to the project or HOME.
             held = _commit(project_root, fetch, staged, files, targets, session, recheck, render)
@@ -854,8 +906,8 @@ def try_apply(
     except Decline as exc:
         _trace(f"full run ({exc})")
         return False
-    except ApplyRestoreIncomplete:
-        raise  # the tree is not the pre-run tree: never run the full pipeline on it
+    except (ApplyRestoreIncomplete, errors.NonRegularPackageFileError):
+        raise  # not the pre-run tree, or a file refused by name (#6397): never the full run
     except _AttestedCommitted as committed:
         # Committed: as below, the held output is printed outside the fallback.
         return verdict_attest.release_attested(committed.args[0])
@@ -890,11 +942,12 @@ def _commit_attested(
     session: Any,
     started: float,
     frozen_disposition: Any,
+    chosen: tuple[Any, Any],
 ) -> Any:
     """Render the no-op through the proven no-op's own path: an empty diff, journaled."""
 
     def render() -> None:
-        _render(project_root, lock, [], [], [], started, frozen_disposition)
+        _render(project_root, lock, [], [], [], started, frozen_disposition, chosen)
 
     return _commit(project_root, fetch, [], [], targets, session, False, render)
 
@@ -907,11 +960,11 @@ def _render(
     files: list,
     started: float,
     frozen_disposition: Any,
+    chosen: tuple[Any, Any],
 ) -> None:
-    """Print the full run's lines through its own owners (install/fast_output.py)."""
-    from apm_cli.core.scope import manifest_file
+    """Print the full run's lines through its own owners (install/fast_output.py);
+    *chosen* is the manifest and targets ``_refuse_target_switch`` resolved."""
     from apm_cli.install import fast_output
-    from apm_cli.models.apm_package import APMPackage
 
     copied = {str(install_path) for _c, install_path, _s in packages}
     fetched = frozenset(
@@ -920,7 +973,8 @@ def _render(
     fast_output.render(
         project_root,
         lock,
-        APMPackage.from_apm_yml(manifest_file(project_root)),
+        chosen[0],
+        targets=chosen[1],
         started=started,
         bodies={o.key: _body_printer(o.body) for o in outcomes} if (files or packages) else None,
         installed=sum(1 for o in outcomes if o.files_written or o.key in fetched),
@@ -935,63 +989,6 @@ def _body_printer(body: tuple[str, ...]) -> Any:
             logger.tree_item(line)
 
     return emit
-
-
-def _refuse_unproven_edges(project_root: Path, lock: Any, staged: list[tuple[Path, Path]]) -> None:
-    """Every declared dependency edge must be satisfied by the lock, as the frozen resolver proves.
-
-    Walks the root manifest (prod and dev) and each locked package's manifest
-    (its verified copy: present, or staged this run) and admits each edge
-    through the resolver's owner, ``ImmutableRequirements`` in frozen mode,
-    without a remote resolver: a ref the lock cannot prove declines.
-    """
-    from apm_cli.core.scope import manifest_file
-    from apm_cli.deps.dependency_graph import DependencyNode
-    from apm_cli.deps.immutable_requirements import (
-        ImmutableRequirementError,
-        ImmutableRequirements,
-    )
-    from apm_cli.models.apm_package import APMPackage
-
-    root = APMPackage.from_apm_yml(manifest_file(project_root))
-    if root.replace_rules:
-        raise Decline("replacement rules")
-    requirements = ImmutableRequirements(root.name, None, lock, frozen=True)
-    copies = {install_path: copy for copy, install_path in staged}
-    queue = [
-        (dep, None) for dep in (*root.get_apm_dependencies(), *root.get_dev_apm_dependencies())
-    ]
-    visited: set[str] = set()
-    while queue:
-        dep, parent = queue.pop(0)
-        if dep.is_parent_repo_inheritance or dep.is_marketplace or dep.is_local:
-            raise Decline("unproven dependency edge")
-        node = DependencyNode(
-            package=APMPackage(name=dep.get_display_name(), version="unknown"),
-            dependency_ref=dep,
-            depth=1 if parent is None else parent.depth + 1,
-            parent=parent,
-        )
-        try:
-            requirements.add(node)
-        except ImmutableRequirementError:
-            raise Decline("immutable requirement not proven by the lock") from None
-        key = dep.get_resolution_key()
-        if key in visited:
-            continue
-        visited.add(key)
-        locked = lock.get_dependency(dep.get_unique_key())
-        if locked is None:
-            raise Decline("unlocked dependency edge")
-        install_path = _install_path(project_root, locked)
-        package_dir = copies.get(install_path, install_path)
-        if not manifest_file(package_dir).is_file():
-            continue
-        try:
-            package = APMPackage.from_apm_yml(manifest_file(package_dir), source_path=package_dir)
-        except (OSError, ValueError):
-            raise Decline("unreadable package manifest") from None
-        queue.extend((child, node) for child in package.get_apm_dependencies())
 
 
 def _install_path(project_root: Path, dep: Any) -> Path:

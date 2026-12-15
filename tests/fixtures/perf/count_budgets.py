@@ -58,7 +58,17 @@ CLAUDE_JOURNEYS = (
     "install-local-claude-dropped",
     "install-local-claude-dropped-full",
 )
-JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS + PLUGIN_JOURNEYS + LIST_JOURNEYS + CLAUDE_JOURNEYS
+# A converged project whose lock records one Claude-format git plugin that no
+# target loads natively (opencode): it deploys loose and replays (#6332).
+LOOSE_PLUGIN_JOURNEYS = ("install-noop-loose-plugin",)
+JOURNEYS = (
+    TREE_JOURNEYS
+    + SKILL_JOURNEYS
+    + PLUGIN_JOURNEYS
+    + LIST_JOURNEYS
+    + CLAUDE_JOURNEYS
+    + LOOSE_PLUGIN_JOURNEYS
+)
 _FS_COUNTERS = (
     "files_written",
     "lockfile_reads",
@@ -76,7 +86,8 @@ _PR = re.compile(r"#[1-9]\d*")
 
 # The largest move of each jittering counter between two runs of one build on one
 # runner: v0.40.2 Linux A/A, perf-bench run 49122724995 (regent 16:34, step 3).
-# Every other counter was exact there and keeps the standard slack.
+# Every other work counter was exact there and keeps the standard slack; hashed_bytes
+# also moved, but with the length of the checkout path, not with the work done.
 AA_JITTER: dict[str, int] = {
     "fs.stat_calls": 5,
     "fs.open_reads": 3,

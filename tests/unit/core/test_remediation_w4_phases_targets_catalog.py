@@ -50,6 +50,9 @@ _RESTORE = (
 _LEGACY_SKILLS = "needs legacy per-client skill deployments recorded by an older APM"
 
 COMPONENT_ONLY: dict[str, str] = {
+    "package-file-not-regular": "executed as printed by "
+    "test_install_package_copy_special_file_lifecycle (remove the FIFO or socket, rerun "
+    "apm install)",
     "native-plugin-update-held": "needs a native plugin whose locked version changed while "
     "--target excludes its harness; covered by test_native_project_scope",
     "repository-not-found": "needs a direct dependency whose host answers repository-not-found; "

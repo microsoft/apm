@@ -1288,9 +1288,9 @@ class TestInstallGlobalFlag:
                 fake_home.mkdir()
                 with patch.object(Path, "home", return_value=fake_home):
                     result = self.runner.invoke(cli, ["install", "-g"])
-                # Should create ~/.apm/ directory
+                # Should create ~/.apm/; apm_modules/ waits for a download (#6328)
                 assert (fake_home / ".apm").is_dir()
-                assert (fake_home / ".apm" / "apm_modules").is_dir()
+                assert not (fake_home / ".apm" / "apm_modules").exists()
                 assert result.exit_code == 1  # No packages or manifest provided
                 assert "user scope" in result.output.lower() or "~/.apm/" in result.output
                 # No target is selected yet, so no unrelated-target warning (#3994).
@@ -1331,7 +1331,8 @@ class TestInstallGlobalFlag:
                 assert result.exit_code == 0
                 user_manifest = fake_home / ".apm" / "apm.yml"
                 assert user_manifest.exists(), f"Expected {user_manifest} to exist"
-                assert (fake_home / ".apm" / "apm_modules").is_dir()
+                # The mocked install downloads nothing, so no apm_modules/ (#6328).
+                assert not (fake_home / ".apm" / "apm_modules").exists()
             finally:
                 os.chdir(self.original_dir)
 

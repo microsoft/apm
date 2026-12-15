@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .attribution import allow_hit
 from .models import CheckResult, PolicySubject
 
 if TYPE_CHECKING:
@@ -32,6 +33,7 @@ _KIND_SUFFIXES = (
     (".memory.md", "context"),
 )
 _NOT_PACKAGE_CONTENT = frozenset({"apm_modules", ".git", "node_modules"})
+_RULE = "manifest.content_types"
 
 
 def content_kind(entry: str) -> str:
@@ -128,6 +130,7 @@ def check_content_types(
         )
     allowed = ", ".join(sorted(allow)) or "none"
     subjects = []
+    hits = []
     for name, roots in sorted(packages.items()):
         roots = tuple(roots)
         if not roots:
@@ -135,10 +138,18 @@ def check_content_types(
                 "its content is not on disk, so org policy manifest.content_types "
                 "cannot be verified"
             )
+            hits.append(allow_hit(len(subjects), _RULE, lambda _listed: True))
         else:
             blocked = frozenset().union(*map(package_content_kinds, roots)) - allow
             if not blocked:
                 continue
+            hits.append(
+                allow_hit(
+                    len(subjects),
+                    _RULE,
+                    lambda listed, kinds=blocked: bool(kinds - {content_kind(k) for k in listed}),
+                )
+            )
             reason = (
                 f"ships {', '.join(sorted(blocked))}; org policy manifest.content_types "
                 f"allows only: {allowed}"
@@ -154,6 +165,7 @@ def check_content_types(
         message=f"{len(subjects)} package(s) ship content types the policy does not allow",
         details=[f"{subject.ref}: {subject.reason}" for subject in subjects],
         subjects=tuple(subjects),
+        rule_hits=tuple(hits),
     )
 
 

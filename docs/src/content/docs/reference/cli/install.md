@@ -130,7 +130,7 @@ recorded hashes. See
 
 | Flag | Default | Description |
 |---|---|---|
-| `--no-policy` | off | Skip org policy enforcement for this invocation. Loudly logged. Does not bypass `apm audit --ci`. Env: `APM_POLICY_DISABLE=1`. |
+| `--no-policy` | off | Skip org policy enforcement for this invocation. Loudly logged. Does not bypass `apm audit --ci`. Env: `APM_POLICY_DISABLE=1`. With `APM_POLICY_SOURCE` set, a usage error (exit 2). |
 | `--policy SOURCE` | none | Also enforce this policy: a local path, `owner/repo`, or `https://` URL (same forms as `apm audit --policy`). It combines with any auto-discovered org policy and can only add constraints. Use it on remotes auto-discovery cannot reach (plain git) and in air-gapped installs (a local path needs no network). A source that cannot be loaded (unreachable, missing, malformed, or publishing no policy) fails the command before anything is written, whatever `policy.fetch_failure_default` says; a cached copy within the stale-cache window counts as loaded. Not valid with `--global` or `--no-policy`. See [Enforce a policy discovery cannot reach](../../../enterprise/apm-policy/#enforce-a-policy-discovery-cannot-reach). |
 | `--audit <off\|warn\|block>` | (config/policy) | Run a content audit over the files this install deploys. `warn` records findings in the summary; `block` halts the install on critical findings and restores the files it deployed to their previous bytes. Overrides your `audit-on-install` config but cannot relax an org policy floor. Requires the `external-scanners` experimental flag. |
 | `--no-audit` | off | Disable the install-time audit for this invocation (equivalent to `--audit off`). Cannot relax an org policy `block` floor. |
@@ -389,8 +389,13 @@ still cleans up its managed files, subject to the usual user-edit protections.
 - **User-scope skill paths.** Global skill installation reads the lockfile from the APM user home (`$APM_HOME`, default `~/.apm/`), separate from the skill deployment root. `HOME` or `APM_HOME` directory symlink aliases work without extra flags; package-descendant symlinks remain rejected.
 - **Dotfiles-managed links (`-g`).** At user scope, a symlink you own at or below a harness root (a linked `~/.claude` or `~/.cursor`, a linked `skills/` directory, or a linked `~/.claude/settings.json`), or your Claude config `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) is written through: files land in the link's target, the link stays a link, and the lockfile records the path you configured (`.claude/...`). Removing APM's MCP servers or hook entries rewrites the target the same way. A link that resolves nowhere (dangling or a loop), to a FIFO or device, or that lies outside those locations is refused and named. `apm.yml` is written in place through a link (the link is kept); `apm.lock.yaml` and receipts refuse a link at any scope. Project scope, including a project rooted at your home directory, keeps refusing every linked config or directory. Explicit dependency `alias:` placement is separate; unrelated user files remain protected.
 - **Hook config shared by a home-rooted project and `-g`.** A project rooted at your home directory and user scope both merge hooks into `~/.claude/settings.json`. Each scope owns its own entries: install, update, uninstall and prune in one scope change only that scope's entries, and the file is never deleted while the other scope still records a package. When both scopes install the same package, each keeps its own copy of its hooks; an inline hook copy that both scopes render alike is removed only when no scope still ships that exact event, matcher and command. If the other scope's `apm.lock.yaml` cannot be read, `apm install` and `apm update` exit 1 and change nothing, but only when the run would write the shared file (one of its targets, or a target its own lockfile records).
-- **Shared skill assets.** When dependencies deploy the same skill directory,
-  matching managed files still use last-writer behavior, but reinstalling one
+- **Shared skill assets.** When dependencies at different depths ship a skill
+  with the same name, the shallower declaration wins: a package you declare in
+  `apm.yml` is deployed in every skill folder over a transitive one, and the
+  deeper copy is not written (one warning names both). When dependencies at the
+  same depth deploy the same skill directory,
+  matching managed files still use last-writer behavior (one warning names both
+  packages and notes that this rule may change in a future release), but reinstalling one
   package preserves the other's unique assets. This applies to project and
   global installs, including shared `.agents/skills/` destinations. Ownership
   and hashes record successfully deployed files, not unrelated destination files.
@@ -425,7 +430,10 @@ still cleans up its managed files, subject to the usual user-edit protections.
   exactly the source files it can deploy for hidden Unicode, tag-character, and
   bidi-override patterns. Critical findings block the package and make install
   exit `1`; fix the reported files in the package source and reinstall. Use
-  `--force` only after reviewing the findings.
+  `--force` only after reviewing the findings. A FIFO, socket or device in an
+  installed package copy under `apm_modules/` is never read or deployed. When
+  install re-checks an unchanged copy, it names the file and exits `1` without
+  changing the project; remove it, then run `apm install` again.
 - **Diagnostic summary.** Output is grouped at the end (collisions, replacements, warnings, errors) instead of inline. Use `--verbose` to expand individual file paths.
 - **Malformed hook events.** A deployed hook config (for example `.claude/settings.json`) whose event is not a list of entries, such as `"PreToolUse": null`, is left as written. When a package must merge hooks into that event, install fails naming the file and the event; fix or remove the event, then run `apm install` again.
 - **Removed or deselected MCP servers.** APM deletes a runtime's MCP entry only when it matches what the lockfile records APM wrote. An entry you edited afterwards (an added header, a changed type) is kept byte for byte, and install exits `1` with "Preserved MCP connection(s)". A registry server installed by APM 0.25 to 0.34 has no such record: on most runtimes its first removal keeps the entry, warns that it is still configured, exits `0` and stops tracking it, so delete it by hand if you no longer want it. Claude Code, Codex and project-scope Copilot refuse it instead. Running `apm install` once while the server is still declared records the baseline.
