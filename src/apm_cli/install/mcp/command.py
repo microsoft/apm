@@ -284,13 +284,9 @@ def refuse_out_of_team_target(manifest_path: Path, requested, scope) -> None:
 
     if not requested or is_user_scope(scope) or not manifest_path.is_file():
         return
-    from apm_cli.personal.store import ProfileError, find_checkout
+    from apm_cli.install.overlay_state import in_git_checkout
 
-    try:
-        checkout = find_checkout(manifest_path.parent)
-    except ProfileError:
-        checkout = None
-    if checkout is None:
+    if not in_git_checkout(manifest_path.parent):
         return  # outside git a project is legacy: every harness is the team's (#6608)
     from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.models.apm_package import APMPackage, package_target_selection
