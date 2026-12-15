@@ -202,3 +202,44 @@ def test_json_update_reconciling_approvals_restores_no_cache(
     lock = load_yaml(project / "apm.lock.yaml")
     (row,) = lock["dependencies"]
     assert row["exec_status"] == "deployed"  # the reconciliation itself ran
+
+
+@pytest.mark.parametrize("form", [(), ("--format", "json")], ids=["text", "json"])
+def test_update_adding_an_unpinned_git_dependency_is_observed_applied(
+    tmp_path: Path, apm_binary_path: Path, form: tuple[str, ...]
+) -> None:
+    """A Git dependency added without a ref follows the remote default branch:
+    the lockfile records no ref, and JSON reports the addition as applied."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    packages = LocalPackageFactory(isolated.package_root)
+    repos = LocalGitRepositoryFactory(isolated.repository_root, env=isolated.subprocess_env())
+    source = packages.create("moving-pkg", version="1.0.0")
+    packages.add_skill(source, "moving", "---\nname: moving\ndescription: m\n---\nm\n")
+    repo = repos.create("moving-pkg", source_tree=source.root)
+    head = repos.commit(repo, message="first")
+    repos.install_url_rewrite(repo, _REMOTE)
+    project = packages.create("consumer", targets=("claude",))
+    env = isolated.subprocess_env()
+    env.update(APM_NON_INTERACTIVE="1", COLUMNS="200")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def apm(*args: str) -> CommandResult:
+        return runner.run(args, cwd=project.root, env=env, scenario_id=" ".join(args))
+
+    assert apm("install").returncode == 0
+    manifest = load_yaml(project.root / "apm.yml")
+    manifest["dependencies"] = {"apm": [{"git": _REMOTE}]}
+    dump_yaml(manifest, project.root / "apm.yml")
+
+    added = apm("update", "--yes", *form)
+
+    assert added.returncode == 0, _evidence(added)
+    lock = load_yaml(project.root / "apm.lock.yaml")
+    (row,) = [row for row in lock["dependencies"] if row.get("repo_url") == _KEY]
+    assert row["resolved_commit"] == head.sha
+    assert row.get("resolved_ref") is None
+    if form:
+        (change,) = _document(added)["data"]["plan"]["changes"]
+        assert change["action"] == "add", change
+        assert change["to"] == {"ref": None, "commit": head.sha}, change
+        assert change["observed"] == "applied", change
