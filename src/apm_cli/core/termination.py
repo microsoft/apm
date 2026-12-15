@@ -33,7 +33,7 @@ def _adopt_early_request() -> bool:
     return early
 
 
-_requested = _adopt_early_request()
+_requested = False
 _durable = False
 _deferred = False
 _held = False
@@ -121,3 +121,8 @@ def _forget_termination_request() -> None:
     _deferred = False
     _held = False
     _adopt_early_request()
+
+
+# Last, so a SIGTERM that landed at any point of this module's import is adopted (#6457).
+if _adopt_early_request():
+    _requested = True

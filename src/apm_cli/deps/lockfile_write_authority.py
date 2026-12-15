@@ -592,6 +592,7 @@ def _commit(scope: _WriteScope) -> None:
     # The marks and rendering ran; nothing is published yet: a SIGTERM dropped there stops here.
     raise_if_terminated()
     published: list[tuple[Path, bytes | None]] = []
+    batch = dict(scope.pending)  # what a retry must publish again if this commit stops
     try:
         for key, document, on_disk in rendered:
             if not isinstance(document, _Removed) and not on_disk:
@@ -615,6 +616,8 @@ def _commit(scope: _WriteScope) -> None:
             note_durable_commit()
     except BaseException as error:
         _unpublish(published, error)
+        scope.pending.clear()
+        scope.pending.update(batch)
         raise
     actions, scope.after_commit = scope.after_commit, []
     for action in actions:
