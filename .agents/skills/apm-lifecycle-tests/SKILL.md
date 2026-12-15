@@ -132,8 +132,10 @@ Start from `assets/templates.md`. Mandatory properties:
   git remotes, local marketplace or MCP registry when needed. No
   network, no credentials.
 - Real CLI (today): the packaged binary (`apm_binary_path`). The
-  engine command (`apm_engine_command`, `python -m apm_cli.cli`) only
-  for exploration or engine contracts. Never CliRunner for a lifecycle
+  engine command (`apm_engine_command`, this environment's `apm`
+  console script) only for exploration or engine contracts. Start APM
+  only through `tests/utils/apm_launcher.py`; never `python -m apm_cli.cli`
+  (it skips the entrypoint's verdict replay and record, #6295). Never CliRunner for a lifecycle
   promise.
 - Real CLI (when `tests/lifecycle/` is present): run every command
   through `driver.run(world, argv, scope=...)`; never choose the entry

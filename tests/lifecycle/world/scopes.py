@@ -10,13 +10,13 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-import sys
 import time
 from dataclasses import replace
 from pathlib import Path
 
 import yaml
 
+from tests.lifecycle.driver import driver_command, driver_env
 from tests.lifecycle.world import registry, routes
 from tests.lifecycle.world.contract import World
 from tests.lifecycle.world.services import (
@@ -124,9 +124,9 @@ STALE_POLICY_AGE_SECONDS = 2 * 3600
 def _seed_stale_policy_cache(world: World, org: str) -> None:
     """Cache *org*'s deny policy through the CLI, age it past the fresh window, take the remote down."""
     seeded = subprocess.run(
-        (sys.executable, "-m", "apm_cli.cli", "policy", "status"),
+        (*driver_command("engine"), "policy", "status"),
         cwd=world.project,
-        env=world.env,
+        env=driver_env(world.env, "engine"),
         capture_output=True,
         text=True,
         timeout=120,

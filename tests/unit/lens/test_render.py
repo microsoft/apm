@@ -12,7 +12,7 @@ from dataclasses import replace
 import pytest
 
 from apm_cli.lens import render
-from apm_cli.lens.ci_scope import is_ci
+from apm_cli.lens.ci_scope import CI_ENV_VARS, is_ci
 from apm_cli.lens.model import CoverageCell, Evidence, Inventory, Item
 
 from ._list_fixtures import (
@@ -514,6 +514,12 @@ def test_hostile_names_render_as_printable_ascii():
 )
 def test_is_ci(env, expected):
     assert is_ci(env) is expected
+
+
+@pytest.mark.parametrize("name", CI_ENV_VARS)
+def test_every_ci_env_var_makes_is_ci_true(name):
+    """is_ci reads exactly the variables CI_ENV_VARS names (one source)."""
+    assert is_ci({name: "true"}) is True
 
 
 def test_recorded_rows_apm_cannot_list_get_one_line_each_without_the_raw_path():
