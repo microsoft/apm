@@ -338,6 +338,57 @@ def test_gemini_name_mismatch_cannot_shadow_a_user_agent(tmp_path: Path) -> None
     assert "rename the source to reviewer.agent.md" in message
 
 
+@pytest.mark.parametrize(
+    "name", ["codebase_investigator", "cli_help", "generalist", "browser_agent"]
+)
+def test_gemini_builtin_agent_name_is_rejected(tmp_path: Path, name: str) -> None:
+    # Gemini v0.70.0 registers built-ins first and ignores later duplicates,
+    # so a restricted package agent with this name would run the built-in.
+    _write_agent(tmp_path, f"{name}.agent.md", "---\ndescription: d\ntools: []\n---\nB\n")
+
+    result, diagnostics = _integrate(tmp_path)
+
+    assert (result.files_integrated, result.files_skipped) == (0, 1)
+    assert not (tmp_path / ".gemini" / "agents").exists()
+    [message] = _warnings(diagnostics)
+    assert f"'{name}' is a Gemini CLI built-in agent" in message
+    assert "agent will not be deployed" in message
+
+
+def test_gemini_declared_name_of_unmanaged_agent_blocks_deploy(tmp_path: Path) -> None:
+    # Gemini keeps the first agent registered under a name, so a package
+    # a-reviewer.md could hide the user's z-custom.md that declares that name.
+    _write_agent(tmp_path, "a-reviewer.agent.md", "---\ndescription: Pkg\n---\nPkg.\n")
+    agents = tmp_path / ".gemini" / "agents"
+    agents.mkdir(parents=True)
+    user_agent = agents / "z-custom.md"
+    user_agent.write_text("---\nname: a-reviewer\ndescription: Mine\n---\nMine.\n", "utf-8")
+
+    result, diagnostics = _integrate(tmp_path, managed_files=set())
+
+    assert (result.files_integrated, result.files_skipped) == (0, 1)
+    assert sorted(p.name for p in agents.iterdir()) == ["z-custom.md"]
+    assert user_agent.read_text(encoding="utf-8").endswith("Mine.\n")
+    [message] = _warnings(diagnostics)
+    assert "'a-reviewer' is already declared by z-custom.md" in message
+
+
+def test_gemini_declared_name_ignores_files_gemini_does_not_load(tmp_path: Path) -> None:
+    _write_agent(tmp_path, "a-reviewer.agent.md", "---\ndescription: Pkg\n---\nPkg.\n")
+    agents = tmp_path / ".gemini" / "agents"
+    agents.mkdir(parents=True)
+    claim = "---\nname: a-reviewer\ndescription: Not loaded\n---\nX\n"
+    (agents / "_draft.md").write_text(claim, encoding="utf-8")
+    (agents / "notes.txt").write_text(claim, encoding="utf-8")
+    (agents / "other.md").write_text("---\nname: other\ndescription: o\n---\nO\n", "utf-8")
+
+    result, diagnostics = _integrate(tmp_path, managed_files=set())
+
+    assert result.files_integrated == 1
+    assert (agents / "a-reviewer.md").is_file()
+    assert _warnings(diagnostics) == []
+
+
 def test_gemini_huge_integer_temperature_skips_only_that_agent(tmp_path: Path) -> None:
     # 401 digits overflow a double: Gemini's js-yaml reads it as a string and
     # rejects the agent, and float() raises OverflowError instead of skipping.

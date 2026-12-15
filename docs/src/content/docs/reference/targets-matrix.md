@@ -259,7 +259,10 @@ Gemini CLI.
     session.
   - **Accepted values.** `name` defaults to the file stem; if set, it must equal
     the stem and be a lowercase slug, and the file name must not start with
-    `_`. `description` is required. `tools` must be Gemini tool names
+    `_`. `name` must not be a Gemini built-in agent (`codebase_investigator`,
+    `cli_help`, `generalist`, `browser_agent`) or a name another agent file
+    in the target directory already declares, because Gemini keeps one agent
+    per name. `description` is required. `tools` must be Gemini tool names
     ([tools reference](https://github.com/google-gemini/gemini-cli/blob/v0.70.0/docs/reference/tools.md)), `mcp_<server>_<tool>`,
     `mcp_<server>_*`, `mcp_*`, `*` or `discovered_tool_<name>`. `model` must be
     `inherit` or a `gemini-*` id. APM does not map other providers' tool or

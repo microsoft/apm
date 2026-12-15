@@ -866,6 +866,10 @@ agent with a warning (other agents still deploy) when:
 
 - `description` is missing, or `name` is not a lowercase slug equal to the
   file stem, or the file name starts with `_`;
+- `name` is a Gemini built-in agent (`codebase_investigator`, `cli_help`,
+  `generalist`, `browser_agent`), or another agent file already in the
+  target directory declares the same `name` (Gemini keeps one agent per
+  name);
 - a `tools` value is not a Gemini tool name, `mcp_<server>_<tool>`,
   `mcp_<server>_*`, `mcp_*`, `*` or `discovered_tool_<name>` (APM does not
   map Claude or Copilot names such as `Read` or `codebase`);

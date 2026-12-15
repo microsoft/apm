@@ -211,6 +211,12 @@ _GEMINI_TOOLS_HINT = (
     + "); mcp_<server>_<tool>, mcp_<server>_*, mcp_*, *, discovered_tool_<name>."
 )
 _GEMINI_AGENT_NAME_RE = re.compile(r"[a-z0-9_-]+")
+# Built-in agents register before any file agent and Gemini ignores a later
+# duplicate name (registry.ts loadBuiltInAgents/registerAgent), so a package
+# agent with one of these names would run the built-in with its tools.
+_GEMINI_BUILTIN_AGENT_NAMES: frozenset[str] = frozenset(
+    {"codebase_investigator", "cli_help", "generalist", "browser_agent"}
+)
 _GEMINI_MCP_SLUG_RE = re.compile(r"[A-Za-z0-9_.:-]+")
 _GEMINI_AGENTS_REF = (
     "Ref: https://github.com/google-gemini/gemini-cli/blob/v0.70.0/docs/core/subagents.md"
@@ -1345,6 +1351,11 @@ class AgentIntegrator(BaseIntegrator):
                 f"'name' {name!a} does not match the file name {filename!a}. "
                 f"Fix: rename the source to {name}.agent.md, or remove 'name'"
             )
+        if name in _GEMINI_BUILTIN_AGENT_NAMES:
+            return (
+                f"{name!a} is a Gemini CLI built-in agent, which Gemini would run "
+                "instead of this one. Fix: rename the source agent"
+            )
         description = fm.get("description")
         if not isinstance(description, str) or not description.strip():
             return "'description' is required. Fix: add a one-line 'description'"
@@ -1409,6 +1420,39 @@ class AgentIntegrator(BaseIntegrator):
                     return f"'{field}' must be a positive integer"
         return None
 
+    @staticmethod
+    def _gemini_name_conflict(target: Path, name: str) -> str | None:
+        """Another agent file Gemini loads from *target*'s directory under *name*.
+
+        Gemini keeps the first agent registered under a name and reads only
+        regular ``*.md`` files not starting with ``_`` (agentLoader.ts), so a
+        file there declaring *name* would hide this agent or be hidden by it.
+        APM-deployed Gemini agents declare their own stem, so only a user's
+        file can match.
+        """
+        agents_dir = target.parent
+        if not agents_dir.is_dir():
+            return None
+        for entry in sorted(agents_dir.iterdir()):
+            if (
+                entry.name == target.name
+                or entry.name.startswith("_")
+                or not entry.name.endswith(".md")
+                or entry.is_symlink()
+                or not entry.is_file()
+            ):
+                continue
+            try:
+                declared = loads_frontmatter(entry.read_text(encoding="utf-8")).metadata
+            except (OSError, UnicodeDecodeError, yaml.YAMLError):
+                continue
+            if declared.get("name") == name:
+                return (
+                    f"{name!a} is already declared by {entry.name}, and Gemini keeps one "
+                    f"agent per name. Fix: rename the source agent, or rename {entry.name}"
+                )
+        return None
+
     def _preflight_render_gemini_agent(
         self,
         source: Path,
@@ -1446,6 +1490,8 @@ class AgentIntegrator(BaseIntegrator):
             problem = "Gemini CLI ignores agent files whose name starts with '_'"
         if problem is None:
             problem = AgentIntegrator._gemini_agent_problem(fm, stem)
+        if problem is None:
+            problem = AgentIntegrator._gemini_name_conflict(target, stem)
         if problem is not None:
             if diagnostics is not None:
                 diagnostics.warn(
