@@ -186,6 +186,7 @@ Rules over MCP server references, including transitive ones declared by deep dep
 | `transport.allow`  | list or null          | `null`  | Allowed transports: `stdio`, `streamable-http`, `sse` (`http` is an alias of `streamable-http`). Checked against the effective transport APM writes, including registry servers, by install, update and `apm audit --ci`; a registry server whose transport cannot be resolved is a violation (blocked under `enforcement: block`, a warning under the default `warn`). `null` = no opinion. |
 | `self_defined`     | enum                  | `warn`  | `allow` / `warn` / `deny` -- treatment of MCP servers defined inline in `apm.yml`.   |
 | `trust_transitive` | boolean               | `false` | When `false`, transitive MCP servers must be explicitly allow-listed.                |
+| `require_pinned_version` | boolean         | `false` | When `true`, every registry MCP server the root `apm.yml` declares must name an exact version (`1.2.3`; pre-release and build parts such as `2.0.0-rc.1` are allowed). A missing or empty version, `latest`, a range (`^`, `~`, `>=`, `||`) or a wildcard (`x`, `*`) is reported as `mcp-pinned-version` and routed through `policy.enforcement` by install, update and `apm audit --ci`. Self-defined servers and servers a dependency brings in are not judged. |
 
 ## compilation
 
@@ -355,6 +356,7 @@ unmanaged-files check.
 | `dependencies.require_pinned_constraint` | Logical OR -- once a parent enables it, child cannot relax.            |
 | `mcp.self_defined`          | Stricter wins (`deny` > `warn` > `allow`).                                       |
 | `mcp.trust_transitive`      | Logical AND (`true` only if both sides true).                                    |
+| `mcp.require_pinned_version` | Logical OR -- once a parent enables it, child cannot relax.                     |
 | `manifest.scripts`          | Stricter wins (`deny` > `allow`).                                                |
 | `unmanaged_files.action`    | Stricter wins (`deny` > `warn` > `ignore`).                                      |
 | `unmanaged_files.exclude`   | Union, deduplicated; additive-only. `null` and `[]` both preserve the parent list; a child cannot clear an inherited `exclude`. |
@@ -439,6 +441,7 @@ mcp:
       - streamable-http
   self_defined: deny
   trust_transitive: false
+  require_pinned_version: true
 
 compilation:
   target:
