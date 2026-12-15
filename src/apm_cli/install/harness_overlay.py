@@ -227,10 +227,8 @@ def personal_choice(
 ) -> PersonalChoice:
     """Find this developer's harnesses, first source that names any wins.
 
-    Order: the choice saved for this clone, the ``apm config`` default, the
-    session the command runs in,
-    harness folders in the home folder, then untracked harness folders in the
-    project. A tracked project folder is the team's signal and never counts.
+    Order: the choice saved for this clone, the ``apm config`` default, then
+    what :func:`detected_choice` finds on this machine.
     """
     saved = read_saved_choice(project_root)
     if saved is not None:
@@ -238,6 +236,20 @@ def personal_choice(
     configured = configured_default()
     if configured:
         return PersonalChoice(configured, SOURCE_CONFIG)
+    return detected_choice(project_root, env=env, home=home)
+
+
+def detected_choice(
+    project_root: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> PersonalChoice:
+    """Harnesses found on this machine: the session the command runs in, harness
+    folders in the home folder, then untracked harness folders in the project.
+
+    A tracked project folder is the team's signal and never counts.
+    """
     env = os.environ if env is None else env
     home = Path.home() if home is None else home
     names = _known_harnesses()
@@ -263,6 +275,22 @@ def personal_choice(
     tracked = tracked_paths(project_root, present.values())
     untracked = tuple(name for name, folder in present.items() if folder not in tracked)
     return PersonalChoice(untracked, SOURCE_UNTRACKED)
+
+
+def new_harness_hints(
+    saved: Iterable[str], team: Iterable[str], detected: PersonalChoice
+) -> list[str]:
+    """One line per harness found here that is neither saved for this clone nor the team's.
+
+    The saved choice is never changed silently; the line says how to add it.
+    """
+    known = {*saved, *team}
+    return [
+        f"Found {name} ({detected.source}); to deploy to it too, run: "
+        f"apm targets add {name} --local"
+        for name in detected.harnesses
+        if name not in known
+    ]
 
 
 def _mode(split: TargetSplit) -> str:
@@ -694,6 +722,10 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
         return ()
     saved = read_saved_choice(ctx.project_root)
     personal = personal_targets(split, personal_choice(ctx.project_root))
+    if saved is not None and ctx.logger:
+        hints = new_harness_hints(saved, split.team, detected_choice(ctx.project_root))
+        for hint in hints:
+            ctx.logger.info(hint)
     if not personal.harnesses:
         return ()
     if saved is None and personal.source != SOURCE_FLAG:

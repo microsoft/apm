@@ -529,3 +529,14 @@ def test_the_apm_config_default_ranks_after_the_saved_choice(
     )
     overlay.save_choice(project, ["codex"])
     assert overlay.personal_choice(project, env={}, home=home).source == overlay.SOURCE_SAVED
+
+
+def test_a_newly_found_harness_is_named_with_its_add_command_never_added_silently() -> None:
+    detected = PersonalChoice(("claude", "codex", "cursor"), overlay.SOURCE_HOME)
+
+    hints = overlay.new_harness_hints(["cursor"], ["claude"], detected)
+
+    assert hints == [
+        "Found codex (installed in your home folder); to deploy to it too, run: "
+        "apm targets add codex --local"
+    ]
