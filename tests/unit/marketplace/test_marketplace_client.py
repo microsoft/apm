@@ -279,6 +279,22 @@ class TestExplicitFreshness:
         assert read.name == "Fetched"
         assert resolver.try_with_fallback.call_count == 1
 
+    def test_cached_catalog_answers_offline_from_the_scope_or_the_cache(self):
+        """The shared-source check reads catalogs with no request (#6406)."""
+        source = _make_source()
+        uncached = _make_source("uncached")
+        client_mod._write_cache(source.name, {"name": "Cached", "plugins": []})
+        fresh = _api_resolver(data={"name": "Fresh", "plugins": []})
+
+        assert client_mod.cached_catalog(source).name == "Cached"
+        with pytest.raises(MarketplaceNotCachedError):
+            client_mod.cached_catalog(uncached)
+        with client_mod.catalog_freshness_scope(require_fresh=True):
+            read = client_mod.fetch_or_cache(source, auth_resolver=fresh)
+            reused = client_mod.cached_catalog(source)
+        assert (read.name, reused.name) == ("Fresh", "Fresh")
+        assert fresh.try_with_fallback.call_count == 1  # the reuse made no request
+
     def test_required_refresh_rejects_malformed_entries(self):
         source = _make_source()
         client_mod._write_cache(source.name, {"name": "Cached", "plugins": []})

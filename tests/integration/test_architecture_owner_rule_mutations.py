@@ -446,6 +446,22 @@ def test_manifest_rewrite_cannot_drop_the_atomic_publish(replacement: str) -> No
             "    _deploy(skill_subset=package_info.dependency_ref.skill_subset)\n",
             id="aliased-deploy-call",
         ),
+        pytest.param(
+            "src/apm_cli/install/template.py",
+            "install_skill_winners(ctx, prepared, plans, pairings, subsets)",
+            "None",
+            id="skip-skill-decision",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/skill_integrator.py",
+            "source_paths=won.children,\n                # A shadowed skill still satisfies its"
+            " parent's selection.\n                available_names=frozenset(selection.children),"
+            "\n                diagnostics=",
+            "source_paths=selection.children,\n                # A shadowed skill still satisfies"
+            " its parent's selection.\n                available_names=frozenset(selection.children),"
+            "\n                diagnostics=",
+            id="use-unfiltered-children",
+        ),
     ],
 )
 def test_deploy_selection_cannot_bypass_owner(path: str, original: str, replacement: str) -> None:
@@ -458,6 +474,43 @@ def test_deploy_selection_cannot_bypass_owner(path: str, original: str, replacem
     )
     assert report.failures == ()
     assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "original", "replacement"),
+    [
+        pytest.param(
+            "src/apm_cli/security/audit_report.py",
+            '"schema_version": JSON_SCHEMA_VERSION,',
+            '"schema_version": 1,',
+            id="audit-report-hardcodes-the-version",
+        ),
+        pytest.param(
+            "src/apm_cli/commands/policy.py",
+            "json.dumps(with_schema_version(report), indent=2, sort_keys=True)",
+            'json.dumps({"schema_version": 1, **report}, indent=2, sort_keys=True)',
+            id="policy-status-hardcodes-the-version",
+        ),
+        pytest.param(
+            "src/apm_cli/commands/pack.py",
+            "from ..utils.json_output import with_schema_version\n",
+            "with_schema_version = dict\n",
+            id="pack-drops-the-owner",
+        ),
+    ],
+)
+def test_json_schema_version_cannot_bypass_its_owner(
+    path: str, original: str, replacement: str
+) -> None:
+    """JSON object emitters take schema_version from utils/json_output.py (#6310)."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "registry_delegation.output_diagnostics"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule and item.path == path for item in report.violations)
 
 
 @pytest.mark.parametrize(
@@ -2429,6 +2482,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A journal phase loses its kill point: the crash grid stops killing it (#5515).",
     ),
     MutationCase(
+        guard_id="contracts-tests-journey-oracle-owner",
+        rule_id="contracts-tests-journey-oracle-owner",
+        path="tests/lifecycle/obligation_space.py",
+        old="for oracle in sorted(obligation_oracles(journey, step))",
+        new='for oracle in step.get("oracles", ())',
+        intent="The obligation generator reads a step's hand-listed oracles again (#5510).",
+    ),
+    MutationCase(
         guard_id="contracts-tests-taxonomy-classification",
         rule_id="contracts-tests-taxonomy-classification",
         path="tests/quality/taxonomy_inventory_plugin.py",
@@ -3637,6 +3698,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A second git-remote origin read appears outside the single canonical reader.",
     ),
     MutationCase(
+        guard_id="install-deployment-policy-violation-attribution",
+        rule_id="install-deployment-policy-violation-attribution",
+        path="src/apm_cli/commands/audit.py",
+        old="                            rule_hits=check.rule_hits,\n",
+        new="",
+        intent="The enforcement: warn downgrade drops the rule hits, so warned checks lose attribution.",
+    ),
+    MutationCase(
         guard_id="install-deployment-policy-violation-subjects",
         rule_id="install-deployment-policy-violation-subjects",
         path="src/apm_cli/install/phases/policy_target_check.py",
@@ -4443,6 +4512,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A rolled-back install keeps its staged ref pins for a later commit.",
     ),
     MutationCase(
+        guard_id="marketplace-integrations-shared-source",
+        rule_id="marketplace-integrations-shared-source",
+        path="src/apm_cli/marketplace/catalog_origin.py",
+        old="                    raise MarketplaceProvenanceError(\n                        shared_source_message(",
+        new="                    raise MarketplaceProvenanceError(\n                        str(",
+        intent="Update reports a stuck shared-source project with a message the owner does not render.",
+    ),
+    MutationCase(
         guard_id="marketplace-integrations-source-admission",
         rule_id="marketplace-integrations-source-admission",
         path="src/apm_cli/marketplace/client.py",
@@ -4608,6 +4685,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="        )\n        target_decision = resolve_effective_target_decision(\n",
         new="        )\n        target_decision = _resolve_effective_target_decision_REMOVED(\n",
         intent="Install pipeline stops resolving the shared EffectiveTargetDecision.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/deps/cli.py",
+        old='source_free_message("Error listing dependencies", e)',
+        new='f"Error listing dependencies: {e}"',
+        intent="A --format json error repeats exception text that may quote MCP values.",
     ),
     MutationCase(
         guard_id="registry-delegation-lens-observation",
@@ -5261,8 +5346,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-http-session-construction",
         rule_id="transport-platform-http-session-construction",
         path="src/apm_cli/registry/client.py",
-        old="self.session = CredentialScopedSession(ambient_credentials=False)",
-        new="self.session = requests.Session()",
+        old="self._session = CredentialScopedSession(ambient_credentials=False)",
+        new="self._session = requests.Session()",
         intent="The MCP registry client builds an ad hoc session outside the credential-origin owner.",
     ),
     MutationCase(

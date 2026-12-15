@@ -91,6 +91,8 @@ APM uses a tiered approach to integration testing:
 - **Evidence**: the plugin's SessionStart hook marker, its stdio MCP server's JSON-RPC log, the skill in the `claude -p` init event or `copilot skill list`. Claude never reaches a model; Copilot sessions authenticate with the workflow's `GITHUB_TOKEN` (`copilot-requests: write`), passed only to schedule and dispatch runs on main, so those cells report BLOCKED elsewhere
 - **Verdicts**: `scripts/real_harness/expected.json` records each cell's expected verdict, known bugs included. `probe.py check` fails on any divergence except BLOCKED; a fix flips its cells
 
+The planned release-proof lanes (target acceptance, upgrade from last tag, remedy execution, evidence validity) are designed in [Release proof design](../release-proof-design/).
+
 ## Running Tests Locally
 
 ### Exact-head HOME-alias lifecycle qualification
@@ -632,7 +634,7 @@ version is already on PyPI.
 On qualifying PRs and merge groups, `Spec conformance gate` requires three
 serial pytest shards on isolated runners plus the statement check. Only the
 statement job's full collection is used to regenerate `CONFORMANCE.{json,md}`.
-On every PR, `Windows Compatibility Gate` requires three shards on parallel
+On every PR, `Windows Compatibility Gate` requires four shards on parallel
 Windows runners (units with four xdist workers, then serial `windows_compat`
 integration); `Lifecycle Smoke (Linux)` and the two
 `Build & Test` shards are split the same way. The seeds in

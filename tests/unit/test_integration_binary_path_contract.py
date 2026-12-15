@@ -152,6 +152,8 @@ def test_silent_adopt_consumer_rejects_invalid_explicit_binary(
         configured.chmod(0o644)
         env["APM_BINARY_PATH"] = str(configured)
     env["PATH"] = f"{tmp_path}{os.pathsep}{env.get('PATH', '')}"
+    inner_root = tmp_path / "inner-root"
+    inner_root.mkdir()
 
     result = subprocess.run(
         [
@@ -159,10 +161,12 @@ def test_silent_adopt_consumer_rejects_invalid_explicit_binary(
             "-m",
             "pytest",
             "--collect-only",
-            "-q",
-            _silent_adopt_test_path(),
+            f"--rootdir={inner_root}",
+            # Collection starts here, not at the repository root.
+            f"--confcutdir={_REPO_ROOT / 'tests'}",
+            str(_REPO_ROOT / _silent_adopt_test_path()),
         ],
-        cwd=_REPO_ROOT,
+        cwd=inner_root,
         env=env,
         capture_output=True,
         text=True,
@@ -170,6 +174,9 @@ def test_silent_adopt_consumer_rejects_invalid_explicit_binary(
     )
 
     combined = result.stdout + result.stderr
+    # #6514: the inner session never roots at (or scans) the repository, whose
+    # apm_modules parallel tests create and delete.
+    assert f"rootdir: {inner_root}" in result.stdout
     assert result.returncode != 0
     assert f"ERROR: {expected_error}" in combined
     assert "INTERNALERROR" not in combined

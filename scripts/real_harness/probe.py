@@ -52,7 +52,9 @@ ENVS = ("normal", "worktree", "headless")
 # project`, then the user plugin state wiped to simulate a fresh clone).
 # Worktree diagnostics: apm installs only on the worktree's branch (main checkout
 # has no .agents/plugins), or a session runs in the main checkout before the
-# first session in a worktree.
+# first session in a worktree. headless-subdir starts the session in a project
+# subdirectory: Claude Code reads .claude/settings.json only from the start
+# directory, so it loads none of the project's plugins there (#6443).
 DIAG_ENVS = (
     "tui-untrusted",
     "headless-rerun",
@@ -61,6 +63,7 @@ DIAG_ENVS = (
     "headless-native",
     "headless-wt-branch",
     "headless-wt-after-main",
+    "headless-subdir",
 )
 _AUTH_BLOCKERS = ("could not be validated", "rate limit exceeded", "No authentication")
 TOOL_PROMPT = (
@@ -393,6 +396,10 @@ class Cell:
     def run_dir(self) -> Path:
         if self.env == "worktree" or self.env.startswith("headless-wt"):
             return self.worktree
+        if self.env == "headless-subdir":
+            subdir = self.project / "src"
+            subdir.mkdir(exist_ok=True)
+            return subdir
         return self.project
 
     def marketplace(self) -> str:
@@ -676,7 +683,8 @@ class Cell:
         ):
             # A crashed or absent TUI must not pass as proof of the trust gate.
             return "ERROR", "the TUI did not launch or did not show the folder-trust prompt"
-        if self.env == "headless-untrusted" and "init" not in self.evidence:
+        # Negative cells: a session that never started must not pass as proof of the rule.
+        if self.env in ("headless-untrusted", "headless-subdir") and "init" not in self.evidence:
             return "ERROR", "claude -p emitted no init event, so the session never started"
         runtime = [sig["mcp_initialized"], sig["mcp_tools_listed"]]
         if not self.agent_plugin:

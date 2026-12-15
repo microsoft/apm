@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from apm_cli.registry.operations import MCPServerOperations
+from apm_cli.registry.operations import MCPServerOperations, is_environment_resolved_value
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I7")]
 
@@ -25,7 +25,10 @@ def _server(name: str, *variables: str) -> dict[str, Any]:
 
 
 def _collect(
-    monkeypatch, servers: dict[str, dict[str, Any]], eligible: tuple[str, ...] = ()
+    monkeypatch,
+    servers: dict[str, dict[str, Any]],
+    eligible: tuple[str, ...] = (),
+    registry_url: str = "https://api.mcp.github.com",
 ) -> dict[str, str]:
     for var in (
         "GITHUB_APM_PAT",
@@ -38,7 +41,7 @@ def _collect(
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("CI", "true")
     monkeypatch.setenv("GITHUB_TOKEN", _SENTINEL)
-    return MCPServerOperations().collect_environment_variables(
+    return MCPServerOperations(registry_url=registry_url).collect_environment_variables(
         list(servers), servers, token_eligible=frozenset(eligible)
     )
 
@@ -88,3 +91,36 @@ def test_the_github_variable_name_alone_gets_no_token(monkeypatch, servers) -> N
     values = _collect(monkeypatch, servers, eligible=tuple(servers))
 
     assert values == {_GITHUB_VAR: ""}
+
+
+def test_a_github_server_from_another_registry_renders_only_declared_values(monkeypatch) -> None:
+    values = _collect(
+        monkeypatch,
+        {_GITHUB: _server(_GITHUB, _GITHUB_VAR)},
+        eligible=(_GITHUB,),
+        registry_url="https://registry.example.invalid",
+    )
+
+    assert values == {_GITHUB_VAR: ""}
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "expected"),
+    [
+        ("ACME_API_KEY", "shared-env-value-41", True),
+        ("acme_site_key", "shared-env-value-41", True),
+        ("ACME_API_KEY", "shared-env-value-41 ", False),
+        ("ACME_API_KEY", "other-value", False),
+        ("ACME_URL", "shared-env-value-41", False),
+        ("ACME_API_KEY", "", False),
+        ("ACME_API_KEY", 41, False),
+    ],
+)
+def test_only_an_exact_environment_value_under_a_matching_name_counts(
+    monkeypatch, name: str, value: object, expected: bool
+) -> None:
+    for var in ("GITHUB_TOKEN", "GH_TOKEN", "GITHUB_COPILOT_PAT", "ADO_APM_PAT"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GITHUB_APM_PAT", "shared-env-value-41")
+
+    assert is_environment_resolved_value(name, value) is expected
