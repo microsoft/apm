@@ -504,3 +504,56 @@ def test_a_cached_first_read_still_anchors_the_run_start_view(tmp_path: Path) ->
 
     assert result.released == [stale], result
     assert skill.read_text(encoding="utf-8") == "review\n", result
+
+
+def test_an_unresolvable_lock_entry_keeps_every_other_source_protected(tmp_path: Path) -> None:
+    """One locked local dependency whose parent is missing protects what it can and
+    never drops the others: uninstalling a valid in-place source keeps it, and one
+    warning names the entry that does not resolve."""
+    from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write_scope
+
+    def row(path: str, parent: str | None):
+        return LockedDependency.from_dependency_ref(
+            DependencyReference.parse_from_dict({"path": path}),
+            resolved_commit=None,
+            depth=2 if parent else 1,
+            resolved_by=parent,
+        )
+
+    root = _project(tmp_path)
+    skill = root / ".claude" / "skills" / "review" / "SKILL.md"
+    skill.write_text("review\n", encoding="utf-8")
+    lock_path = get_lockfile_path(root)
+    orphan = row("../orphan", "acme/missing-parent")
+    committed = LockFile()
+    committed.add_dependency(row("./.claude/skills/review", None))
+    committed.add_dependency(orphan)
+    committed.save(lock_path)
+    other = root / ".agents" / "skills" / "other" / "SKILL.md"
+    other.parent.mkdir(parents=True)
+    other.write_text("other\n", encoding="utf-8")
+    diagnostics = DiagnosticCollector(verbose=False)
+    stale = ".claude/skills/review/SKILL.md"
+    unproven = ".agents/skills/other/SKILL.md"
+
+    with invocation_scope(), lockfile_write_scope(LockfileWriter.UNINSTALL):
+        LockFile.read(lock_path)
+        remaining = LockFile()
+        remaining.add_dependency(orphan)
+        remaining.save(lock_path)  # staged: uninstall drops the valid dependency
+        result = remove_stale_deployed_files(
+            [stale, unproven],
+            root,
+            dep_key="./.claude/skills/review",
+            targets=None,
+            diagnostics=diagnostics,
+            evidence=receipted_evidence(root),
+            recorded_hashes={path: compute_file_hash(root / path) for path in (stale, unproven)},
+        )
+
+    # Fails closed: nothing is provably outside the unlocatable entry's source.
+    assert sorted(result.released) == sorted([stale, unproven]), result
+    assert skill.read_text(encoding="utf-8") == "review\n", result
+    assert other.read_text(encoding="utf-8") == "other\n", result
+    warnings = [d.message for d in diagnostics._diagnostics if "../orphan" in d.message]
+    assert len(warnings) == 1, [d.message for d in diagnostics._diagnostics]
