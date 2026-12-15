@@ -248,6 +248,7 @@ def test_ado_noninteractive_credential_fill_disables_helper_ui_in_ci(
         assert event["env"]["GIT_TERMINAL_PROMPT"] == "0", event
 
 
+@pytest.mark.promise("P-LAW-auth.non_interactive_never_prompts")
 def test_ado_apm_non_interactive_disables_helper_ui_on_a_terminal(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

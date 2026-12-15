@@ -206,6 +206,7 @@ class TestResolveCredentialFromGit:
                 f"unexpected stdin: {stdin!r}"
             )
 
+    @pytest.mark.promise("P-LAW-auth.non_interactive_never_prompts")
     @pytest.mark.parametrize(
         ("non_interactive", "expected"),
         [("1", "0"), (None, None)],
