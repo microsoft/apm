@@ -1,0 +1,20 @@
+{
+  "issue": 6443,
+  "pr": 6451,
+  "fixed_in": "Unreleased",
+  "summary": "Install reported success for project-scope Claude Code plugins that load only in sessions started at the project root.",
+  "why_missed": "The engine checks files and config, never the native session that loads them.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_claude_known_marketplace_lifecycle.py::test_the_first_registering_install_names_the_project_root_rule_once",
+    "tests/integration/test_claude_known_marketplace_lifecycle.py::test_no_project_marketplace_means_no_project_root_hint",
+    "tests/integration/test_claude_known_marketplace_lifecycle.py::test_a_user_scope_plugin_install_prints_no_project_root_hint",
+    "tests/unit/scripts/test_real_harness_check.py::test_a_negative_claude_cell_without_a_started_session_is_an_error"
+  ],
+  "negative_control": "tests/integration/test_claude_known_marketplace_lifecycle.py::test_the_first_registering_install_names_the_project_root_rule_once"
+}

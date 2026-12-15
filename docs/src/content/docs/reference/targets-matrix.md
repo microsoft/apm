@@ -134,10 +134,14 @@ mode no longer gets MCP servers; use the Copilot harness.
     `~/.agents/skills/<name>/SKILL.md` at user scope
   - hooks: `.github/hooks/<name>.json`, as flat entries Copilot CLI runs: one entry per
     handler under its event (`timeout` becomes `timeoutSec`). A hook group whose matcher is
-    empty, `*` or `.*` is flattened; a group with any other matcher has no Copilot
-    equivalent, so APM skips it for Copilot only and, when it writes the hook file, prints
-    one warning naming the package, hook file, event and matcher. Claude and the other
-    targets keep it.
+    empty, `*` or `.*` is flattened. On `PreToolUse`, `PostToolUse` and
+    `PermissionRequest`, a matcher of plain tool names (`Bash`, `Edit|Write`) keeps its
+    guard: each entry gets a `matcher` of Copilot's tool names, from Copilot's
+    [Claude-name table](https://docs.github.com/en/copilot/reference/hooks-reference)
+    (`Bash` becomes `bash|powershell`). Any other matcher, such as a regex, an unknown
+    name or an `mcp__` tool, has no Copilot equivalent, so APM skips the group for Copilot
+    only and, when it writes the hook file, prints one warning naming the package, hook
+    file, event and matcher. Claude and the other targets keep it.
   - mcp: root `.mcp.json` (project, shared with Claude Code, which ignores
     Copilot `tools` allow-lists) or `~/.copilot/mcp-config.json` (user)
   - generated: `.github/copilot-instructions.md` (compile output, project scope only)
@@ -331,7 +335,9 @@ Kiro IDE and CLI V3 target layout.
     prompts; APM warns when dropping these or other unsupported fields.
     Workflow-only prompts are excluded. Relative body links are resolved
     using the source package, as for other prompt targets.
-  - hooks: one JSON file per hook action under `.kiro/hooks/`
+  - hooks: one JSON file per hook action under `.kiro/hooks/`. Kiro shows each
+    hook's `name`: `<package> <name>` when the handler sets `name`, otherwise
+    `<package> <Event> <n>`.
   - mcp: `.kiro/settings/mcp.json` (project) or `~/.kiro/settings/mcp.json` (user)
 - **MCP shape.** JSON `mcpServers` entries use `command`/`args`/`env` for stdio and `url`/`headers` for remote servers. Kiro resolves `${VAR}` placeholders at runtime, so APM preserves them rather than writing secrets to disk.
 - **Scope.** Covers the documented Kiro IDE and CLI v3 layout (unified harness). Ref: [kiro.dev/docs/cli/v3/](https://kiro.dev/docs/cli/v3/) (accessed 2026-08-03).

@@ -1,0 +1,17 @@
+{
+  "issue": 6323,
+  "pr": 6323,
+  "fixed_in": "0.41.0",
+  "summary": "audit --ci JSON reported checks downgraded by enforcement: warn as clean passes.",
+  "why_missed": "The JSON cells ran only with block enforcement.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_audit_ci_warned_json.py::test_audit_ci_json_counts_the_checks_warn_enforcement_downgraded"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_audit_ci_warned_json.py::test_audit_ci_json_counts_the_checks_warn_enforcement_downgraded"
+}

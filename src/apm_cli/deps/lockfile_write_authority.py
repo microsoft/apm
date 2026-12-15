@@ -242,6 +242,9 @@ def lockfile_write_scope(writer: LockfileWriter) -> Iterator[None]:
     if _active_writer.get() is not None:
         yield
         return
+    from ..core.termination import close_durable_window
+
+    close_durable_window()  # a previous scope's commit does not cover this one (#6457)
     for observation in _observers:
         observation.declared.append(writer)
     active = _Writer(writer)
@@ -543,33 +546,81 @@ def flush_lockfile_writes() -> None:
         _commit(scope)
 
 
+def _unpublish(published: list[tuple[Path, bytes | None]], error: BaseException) -> None:
+    """A commit stopped: put every written key back, so none of them commits.
+
+    Each restoration is attempted; one that fails is noted on *error*, which stays the
+    error the command reports.
+    """
+    for key, before in reversed(published):
+        try:
+            if before is None:
+                key.unlink(missing_ok=True)
+                forget_lockfile_read(key)
+            else:
+                restore_lockfile_bytes(key, before)
+        except OSError as exc:
+            from ..utils.console import _rich_warning
+
+            failure = f"Could not restore {key.name}: {exc.strerror or type(exc).__name__}"
+            error.add_note(failure)
+            _rich_warning(failure, symbol="warning", err=True)
+
+
 def _commit(scope: _WriteScope) -> None:
+    from ..core.termination import note_durable_commit, raise_if_terminated, termination_held
     from ..utils.atomic_io import atomic_write_text, umask_file_mode
     from .lockfile import ensure_lockfile_writable
     from .lockfile_document import holds_document, same_document
+    from .lockfile_regular import read_lockfile_bytes
 
+    # Before the journals are marked: a dropped SIGTERM interrupt stops here (#6457).
+    raise_if_terminated()
     marks, scope.before_commit = scope.before_commit, []
     if scope.pending:
         for mark in marks:
             mark()
-    while scope.pending:
-        key = next(iter(scope.pending))
-        document = scope.pending[key]
+    rendered = []
+    for key, document in scope.pending.items():
+        on_disk = True
         if isinstance(document, StagedDocument):
             on_disk = holds_document(_disk_text(key), document.document)
             document = document.text()
         elif not isinstance(document, _Removed):
             on_disk = same_document(_disk_text(key), document)
-        if not isinstance(document, _Removed) and not on_disk:
-            ensure_lockfile_writable(key)
-            try:
-                atomic_write_text(key, document, new_file_mode=umask_file_mode(key))
-            except OSError as exc:
-                raise LockfileCommitError(f"Could not generate {key.name}: {exc}") from exc
-        del scope.pending[key]
-        forget_lockfile_read(key)
-    # The lockfile is on disk: a later failing action must not undo the deploys it records.
-    scope.if_uncommitted.clear()
+        rendered.append((key, document, on_disk))
+    # The marks and rendering ran; nothing is published yet: a SIGTERM dropped there stops here.
+    raise_if_terminated()
+    published: list[tuple[Path, bytes | None]] = []
+    batch = dict(scope.pending)  # what a retry must publish again if this commit stops
+    try:
+        for key, document, on_disk in rendered:
+            if not isinstance(document, _Removed) and not on_disk:
+                ensure_lockfile_writable(key)
+                before = read_lockfile_bytes(key) if key.exists() else None
+                with termination_held():  # replaced and recorded as one step; raised below
+                    try:
+                        atomic_write_text(key, document, new_file_mode=umask_file_mode(key))
+                    except OSError as exc:
+                        raise LockfileCommitError(f"Could not generate {key.name}: {exc}") from exc
+                    published.append((key, before))
+            del scope.pending[key]
+            forget_lockfile_read(key)
+        # The handoff to durable is one step: a SIGTERM inside it only records itself.
+        with termination_held():
+            # Published, not yet durable: a SIGTERM dropped while publishing puts it all back.
+            raise_if_terminated()
+            # On disk: a later failing action must not undo the deploys it records, and a
+            # later SIGTERM lets the command finish instead of rolling it back (#6457).
+            scope.if_uncommitted.clear()
+            note_durable_commit()
+    except BaseException as error:
+        # A SIGTERM must not stop the put-back half way while abandonment still runs.
+        with termination_held():
+            _unpublish(published, error)
+            scope.pending.clear()
+            scope.pending.update(batch)
+        raise
     actions, scope.after_commit = scope.after_commit, []
     for action in actions:
         action()

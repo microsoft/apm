@@ -351,6 +351,44 @@ def stale_line(path: str) -> str:
     return f"{path}: rendered by an older apm; {_refresh().clause()}"
 
 
+def add_checks(ci_result: Any, drift_check: Any, findings: list) -> list:
+    """``apm audit --ci``: append the drift check, then a warned stale-render check.
+
+    Returns the drift findings without stale files, which never fail the run.
+    """
+    drift, stale = split_stale(findings)
+    ci_result.checks.append(drift_check)
+    if (stale_render := stale_check(stale)) is not None:
+        ci_result.checks.append(stale_render)  # warned, never failing (#6382)
+    return drift
+
+
+def warn_stale_files(findings: list) -> list:
+    """Bare ``apm audit``: name each stale file on stderr; return the drift findings."""
+    import click
+
+    from apm_cli.utils.console import STATUS_SYMBOLS
+
+    drift, stale = split_stale(findings)
+    for path in stale:
+        click.echo(f"{STATUS_SYMBOLS['warning']} {stale_line(path)}", err=True)
+    return drift
+
+
+def split_warned(checks: Iterable[Any]) -> tuple[int, int]:
+    """``(stale files, warn-mode violations)`` of a passing run; advisory checks count neither."""
+    checks = list(checks)
+    stale = sum(len(c.details) for c in checks if c.warned and c.name == STALE_CHECK)
+    warned = sum(1 for c in checks if c.warned and not c.advisory and c.name != STALE_CHECK)
+    return stale, warned
+
+
+def report_stale_files(stale: int, total: int, warn: Callable[[str], Any]) -> None:
+    """The passing run's stale-file line, through the caller's warning writer."""
+    if stale:
+        warn(f"{total} check(s) passed; {stale} stale file(s) from an older apm.")
+
+
 def stale_check(paths: list[str]) -> Any:
     """The warned ``stale-render`` check for *paths*, or ``None`` when there are none."""
     if not paths:

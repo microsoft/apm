@@ -56,13 +56,20 @@ def world_install(request):
             env["PYTHONPATH"] = str(Path(apm_cli.__file__).resolve().parents[1])
 
             def install(
-                *args: str, pythonpath: str = "", fast: str = "verdict", extra: dict | None = None
+                *args: str,
+                pythonpath: str = "",
+                fast: str = "verdict",
+                extra: dict | None = None,
+                nested: bool = False,
             ) -> tuple[int, str, str]:
                 run_env = dict(env, APM_INSTALL_FAST_PATH=fast, **(extra or {}))
                 if pythonpath:
                     run_env["PYTHONPATH"] = os.pathsep.join((pythonpath, env["PYTHONPATH"]))
+                # nested: apm run from a bash script, which moves SHLVL and _ (#6339).
+                # `; exit` keeps bash from exec-ing apm and undoing its SHLVL bump.
+                shell = ("bash", "-c", '"$@"; exit', "bash") if nested else ()
                 done = subprocess.run(
-                    [*_ENTRY, "install", *args],
+                    [*shell, *_ENTRY, "install", *args],
                     cwd=project,
                     env=run_env,
                     capture_output=True,
@@ -280,6 +287,38 @@ def test_every_fast_answer_prints_what_the_full_pipeline_prints(world_install) -
     assert full[0] == 0 and not _traces(full[2]), full[1] + full[2]
     assert _normalized(attested[1]) == _normalized(replayed[1]) == _normalized(full[1])
     assert _tree_bytes(project) == before
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="POSIX bash")
+@pytest.mark.parametrize(
+    "moved",
+    [{}, {"MY_TOOL_FLAG": "2"}],
+    ids=["only-shell-bookkeeping", "control-a-copied-variable"],
+)
+def test_a_repeat_install_from_a_nested_shell_replays(world_install, moved) -> None:
+    """#6339: the same install through `bash -c` only moves shell bookkeeping
+    (SHLVL, _), so it replays the record the direct run wrote. Control: a
+    non-bookkeeping variable the run copied that also moves still misses."""
+    install, project, _world = world_install
+    # What a login shell exports; bash sets PWD to the same cwd, so only SHLVL and _ move.
+    login = {"SHLVL": "1", "_": "/usr/local/bin/apm", "PWD": str(project), "MY_TOOL_FLAG": "1"}
+    _assert_attested(install(extra=login))
+    _assert_attested_hit(install(extra=login))
+    before = _tree_bytes(project)
+    assert "apm.lock.yaml" in before and _a_deployed_file(project) in before
+
+    nested = install(extra={**login, **moved}, nested=True)
+
+    assert nested[0] == 0, nested[1] + nested[2]
+    traces = _traces(nested[2])
+    if moved:
+        assert "hit" not in traces, nested[2]
+        missed = [t for t in traces if t.startswith("miss (inputs changed: ")]
+        assert missed and "env:MY_TOOL_FLAG" in missed[0], nested[2]
+    else:
+        assert traces[0] == "hit", nested[2]
+    assert "up to date" in nested[1], nested[1]
+    assert _tree_bytes(project) == before  # deployed files and the lock, byte for byte
 
 
 def test_a_frozen_install_that_retains_an_orphan_never_attests(world_install) -> None:
@@ -555,7 +594,7 @@ def _copilot_hook_files(project: Path) -> dict[str, bytes]:
 def _skipped_sources(stdout: str) -> list[str]:
     """The hook source each skip warning names; it deploys to ``<package>-<source>``."""
     lines = [" ".join(line.split()) for line in stdout.splitlines() if _SKIPPED in line]
-    assert all("matcher 'Write'" in line for line in lines), lines
+    assert all("matcher 'Notebook.*'" in line for line in lines), lines
     return [re.search(r"\((\S+\.json)\)", line).group(1) for line in lines]
 
 

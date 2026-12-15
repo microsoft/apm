@@ -354,6 +354,23 @@ def _reset_marketplace_registry_cache():
 
 
 @pytest.fixture(autouse=True)
+def _forget_termination_request():
+    """Clear a SIGTERM request an in-process handler recorded (#6457).
+
+    A CLI process that saw SIGTERM stops; a test worker runs on, and a left
+    request would interrupt every later install at its first phase boundary.
+    Mid-import cells re-import the owner and monkeypatch restores only its
+    ``sys.modules`` entry, so resolve it there at each use, never through the
+    package attribute, which can still name the replacement.
+    """
+    import importlib
+
+    importlib.import_module("apm_cli.core.termination")._forget_termination_request()
+    yield
+    importlib.import_module("apm_cli.core.termination")._forget_termination_request()
+
+
+@pytest.fixture(autouse=True)
 def _reset_once_per_process_warnings():
     """Forget which once-per-process CLI notices were shown (#4242, #4256).
 
