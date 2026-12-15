@@ -99,13 +99,15 @@ def _evidence(root: Path, authority: str, render_root: Path) -> DeploymentEviden
     return DeploymentEvidence.none(root)
 
 
-def _resolve_dynamic_roots(monkeypatch: pytest.MonkeyPatch, home: Path, *, cowork) -> None:
-    """Point the dynamic user roots (Copilot App, cowork) at *home*; ``cowork=None``
-    makes the cowork root resolve to nothing, as on a machine where it is unavailable."""
-    from apm_cli.integration import targets
-
-    monkeypatch.setattr(targets, "_resolve_copilot_app_root", lambda: home / ".copilot")
-    monkeypatch.setattr(targets, "_resolve_copilot_cowork_root", lambda: cowork)
+def _resolve_dynamic_roots(monkeypatch: pytest.MonkeyPatch, home: Path, *, app: bool) -> None:
+    """Point the dynamic user roots (cowork, Copilot App) under *home*; ``app=False``
+    leaves the Copilot App database missing, so its root resolves to nothing."""
+    database = home / ".copilot" / "data.db"
+    if app:
+        database.parent.mkdir(parents=True, exist_ok=True)
+        database.write_bytes(b"")
+    monkeypatch.setenv("APM_COPILOT_APP_DB", str(database))
+    monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", str(home / "cowork" / "skills"))
 
 
 def _run(caller: str, root: Path, base: str, evidence: DeploymentEvidence) -> None:
@@ -254,7 +256,7 @@ def test_a_released_source_in_any_deployment_root_survives_a_record_rebuild(
     monkeypatch.setenv("HOME", str(home))
     for variable in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME", "CODEX_HOME"):
         monkeypatch.delenv(variable, raising=False)
-    _resolve_dynamic_roots(monkeypatch, home, cowork=home / "cowork" / "skills")
+    _resolve_dynamic_roots(monkeypatch, home, app=True)
     root = home if user_scope else tmp_path / "project"
     source = root / rel
     source.mkdir(parents=True)
@@ -431,7 +433,7 @@ def test_a_fresh_clone_inherits_no_release_and_deletes_nothing_it_did_not_deploy
 def test_a_dynamic_user_root_that_resolves_to_nothing_leaves_the_record_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An unreadable user-scope record meets a dynamic user root (cowork) that resolves to
+    """An unreadable user-scope record meets a dynamic user root (Copilot App) that resolves to
     nothing: the root may still hold released sources, so the rebuild writes nothing, the
     record bytes stay as they were and no render proves a former source (#6571)."""
     from apm_cli.core.released_sources import _record_path, load_released
@@ -441,7 +443,7 @@ def test_a_dynamic_user_root_that_resolves_to_nothing_leaves_the_record_unreadab
     monkeypatch.setenv("HOME", str(home))
     for variable in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME", "CODEX_HOME"):
         monkeypatch.delenv(variable, raising=False)
-    _resolve_dynamic_roots(monkeypatch, home, cowork=None)
+    _resolve_dynamic_roots(monkeypatch, home, app=False)
     rel = ".claude/skills/bundle/inner"
     render_root = tmp_path / "render"
     _checkout_with_source(tmp_path / "unused", home, render_root, rel)

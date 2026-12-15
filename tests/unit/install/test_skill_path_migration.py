@@ -861,11 +861,11 @@ def test_an_unreadable_released_record_is_named_once_with_a_remedy_that_runs(
     assert flat.count(str(record)) == 1, output
     assert "[!]" in output, output
     assert (
-        f"{record} could not be read; running 'apm install' rebuilds it conservatively "
+        f"{record} could not be read; the next install rebuilds it conservatively "
         "(nothing is deleted)."
     ) in flat, output
 
-    # The remedy as printed: 'apm install' runs its cleanup phase, which rebuilds the record.
+    # The remedy as worded: the next install runs its cleanup phase, which rebuilds the record.
     ctx = SimpleNamespace(project_root=root, scope=None, deployment_evidence=evidence())
     with invocation_scope():
         rebuild_unreadable_released_record(ctx)

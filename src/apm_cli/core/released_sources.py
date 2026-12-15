@@ -28,6 +28,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 _VERSION = 1
+_RECOVERY = "the next install rebuilds it conservatively (nothing is deleted)."
 
 
 def _record_path(project_root: Path, user_scope: bool) -> Path:
@@ -150,7 +151,6 @@ def warn_unreadable(project_root: Path, user_scope: bool, diagnostics=None) -> N
     """Name an unreadable record and its recovery once per command (fail closed, not silent)."""
     from apm_cli.core.git_checkout import CheckoutError
     from apm_cli.core.invocation_memo import invocation_memo
-    from apm_cli.core.remediation import RELEASED_RECORD_RECOVERY
 
     try:
         path = _record_path(project_root, user_scope)
@@ -161,7 +161,7 @@ def warn_unreadable(project_root: Path, user_scope: bool, diagnostics=None) -> N
         if memo.get(("warned", str(path))):
             return
         memo[("warned", str(path))] = True
-    message = f"{path} could not be read; {RELEASED_RECORD_RECOVERY}"
+    message = f"{path} could not be read; {_RECOVERY}"
     if diagnostics is not None:
         diagnostics.warn(message)
     else:
