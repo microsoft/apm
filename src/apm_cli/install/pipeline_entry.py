@@ -169,13 +169,10 @@ def declared_policy_subjects(
         evidence = LockEvidence(Path(project_root) / APM_MODULES_DIR)
         return required_presence_graph(apm_deps, lock=lock, evidence=evidence)
 
+    from apm_cli.deps.lockfile_support import policy_source
+
     verified = verified_sources or {}
-    sources = tuple(
-        verified.get((dep.marketplace_name, dep.marketplace_plugin_name), dep)
-        if dep.is_marketplace
-        else dep
-        for dep in apm_deps
-    )
+    sources = tuple(policy_source(dep, verified) for dep in apm_deps)
     # Only allow/deny judge the verified source; the pin and require checks
     # keep judging the authored declarations.
     changed = any(source is not dep for source, dep in zip(sources, apm_deps, strict=True))
