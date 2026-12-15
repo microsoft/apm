@@ -631,7 +631,7 @@ version is already on PyPI.
 On qualifying PRs and merge groups, `Spec conformance gate` requires three
 serial pytest shards on isolated runners plus the statement check. Only the
 statement job's full collection is used to regenerate `CONFORMANCE.{json,md}`.
-On every PR, `Windows Compatibility Gate` requires three shards on parallel
+On every PR, `Windows Compatibility Gate` requires four shards on parallel
 Windows runners (units with four xdist workers, then serial `windows_compat`
 integration); `Lifecycle Smoke (Linux)` and the two
 `Build & Test` shards are split the same way. The seeds in
