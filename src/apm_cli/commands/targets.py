@@ -245,3 +245,35 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
             "or declare `targets:` in apm.yml.",
             symbol="info",
         )
+
+
+@targets.command("add", help="Add harnesses to the team's targets (apm.yml targets:).")
+@click.argument("names", nargs=-1, required=True)
+def add(names: tuple[str, ...]) -> None:
+    """Add harnesses to apm.yml ``targets:``, the team set the lockfile records."""
+    _edit_team_targets("add", names)
+
+
+@targets.command("remove", help="Remove harnesses from the team's targets (apm.yml targets:).")
+@click.argument("names", nargs=-1, required=True)
+def remove(names: tuple[str, ...]) -> None:
+    """Remove harnesses from apm.yml ``targets:``."""
+    _edit_team_targets("remove", names)
+
+
+def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.team_targets import add_team_target, remove_team_target
+    from apm_cli.utils.console import _rich_error, _rich_success
+
+    edit = add_team_target if action == "add" else remove_team_target
+    try:
+        team = edit(Path.cwd(), names)
+    except (TargetResolutionError, click.UsageError, ValueError) as exc:
+        _rich_error(str(exc))
+        raise SystemExit(2) from exc
+    except FileNotFoundError as exc:
+        _rich_error(f"{exc}. Run this in a project with an apm.yml.")
+        raise SystemExit(1) from exc
+    shown = ", ".join(team) if team else "none (the team commits no harness files)"
+    _rich_success(f"Team targets in apm.yml: {shown}")

@@ -48,6 +48,40 @@ class DirectDependencyError(RuntimeError):
     """
 
 
+class NotATeamTarget(SystemExit):
+    """A ``--target`` names a harness outside apm.yml's declared ``targets:`` (#5955).
+
+    Refused before any write with exit 2: an output the lockfile does not record
+    would be orphaned, so it is not deployed until it is a team target.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(2)
+
+
+def refuse_outside_targets(split: Any, logger: Any) -> None:
+    """Refuse a declared-mode run whose ``--target`` reaches outside the team set.
+
+    The single refusal of declared mode; *split* is a ``TargetSplit``.
+    """
+    if not split.outside:
+        return
+    from apm_cli.core.remediation import TEAM_TARGET_ADD
+
+    for name in split.outside:
+        message = (
+            f"{name} is not a team target in apm.yml. "
+            + TEAM_TARGET_ADD.bind(target=name).sentence()
+        )
+        if logger is not None:
+            logger.error(message, symbol="error")
+        else:
+            from apm_cli.utils.console import _rich_error
+
+            _rich_error(message)
+    raise NotATeamTarget
+
+
 class NoEnabledTargetRequested(SystemExit):
     """Every ``--target`` is a disabled experimental target; hints are printed.
 
@@ -93,7 +127,8 @@ def reject_manifest_before_write(
     target exits 2 (``phases.targets``); one local dependency directory declared
     twice raises :class:`DirectDependencyError`; a ``--target`` (*cli_target*) naming only
     disabled experimental targets prints the enable hints and raises
-    :class:`NoEnabledTargetRequested` (#6328).
+    :class:`NoEnabledTargetRequested` (#6328); a ``--target`` outside apm.yml's
+    declared ``targets:`` raises :class:`NotATeamTarget` (#5955).
     """
     from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
     from apm_cli.install.target_hints import only_disabled_experimental_targets
@@ -102,6 +137,12 @@ def reject_manifest_before_write(
     reject_duplicate_local_declarations(apm_package)
     if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
         raise NoEnabledTargetRequested
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.models.apm_package import package_target_selection
+
+    refuse_outside_targets(
+        split_declared_targets(package_target_selection(apm_package), cli_target), logger
+    )
 
 
 def _declared_local_refs(data: Any) -> list[Any]:

@@ -44,15 +44,6 @@ def _evidence(who: str, result) -> tuple:
     )
 
 
-_T1 = KnownFailure(
-    "#5955",
-    "a one-off --target records a personal harness in the team lockfile",
-    r"bob changed apm\.lock\.yaml",
-    kind="deferred-design",
-)
-
-
-@_T1.mark()
 def test_a_one_off_target_never_enters_the_team_lock(tmp_path: Path) -> None:
     """Declared mode: a harness outside apm.yml targets: is refused before any write,
     naming how to add it, and the team lockfile keeps its bytes (no orphaned outputs)."""

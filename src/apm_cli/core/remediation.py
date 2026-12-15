@@ -209,6 +209,10 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+# A --target outside apm.yml's declared team targets (#5955).
+TEAM_TARGET_ADD = _entry(
+    "team-target-add", "apm targets add {target}", "add it to the team's targets"
+)
 # A file an older apm rendered in a shape this release retired (#6382).
 STALE_RENDER_REFRESH = _entry(
     "stale-render-refresh", "apm install", "render it in the current shape"

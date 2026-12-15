@@ -932,6 +932,53 @@ class EffectiveTargetDecision:
         return tuple(targets)
 
 
+@dataclass(frozen=True)
+class TargetSplit:
+    """A run's target request split against the team set apm.yml declares (#5955).
+
+    ``declared`` is apm.yml ``targets:`` (``None``: not declared, legacy mode);
+    ``team`` is what the run deploys for the team and the lockfile records;
+    ``outside`` is what ``--target`` asked for beyond the declared set.
+    """
+
+    declared: tuple[str, ...] | None
+    team: tuple[str, ...]
+    outside: tuple[str, ...]
+    source: str
+
+
+def _target_tokens(value: str | Iterable[str] | None) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    parts = value.split(",") if isinstance(value, str) else [str(part) for part in value]
+    return tuple(
+        dict.fromkeys(canonical_target_token(part.strip()) for part in parts if part.strip())
+    )
+
+
+def split_declared_targets(
+    manifest_target: str | list[str] | None, explicit_target: str | list[str] | None
+) -> TargetSplit:
+    """Split *explicit_target* against the declared team set; pure, no filesystem.
+
+    Legacy mode (nothing declared) keeps the request as-is. Declared mode deploys
+    the declared set, or the requested names inside it; ``all`` asks for the set.
+    """
+    requested = _target_tokens(explicit_target)
+    if manifest_target is None:
+        return TargetSplit(None, requested, (), FLAG_TARGET_SOURCE if requested else "auto-detect")
+    declared = _target_tokens(manifest_target)
+    if not requested or "all" in requested or "all" in declared:
+        source = FLAG_TARGET_SOURCE if requested else MANIFEST_TARGET_SOURCE
+        return TargetSplit(declared, requested if "all" in declared else declared, (), source)
+    return TargetSplit(
+        declared,
+        tuple(name for name in requested if name in declared),
+        tuple(name for name in requested if name not in declared),
+        FLAG_TARGET_SOURCE,
+    )
+
+
 def resolve_effective_target_decision(
     project_root: Path,
     *,
