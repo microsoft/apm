@@ -1,5 +1,6 @@
 {
   "issue": 6634,
+  "pr": 6685,
   "fixed_in": "Unreleased",
   "summary": "A registry environment variable marked optional with the v0.1 schema's camelCase isRequired: false was treated as required: install named it as not set and wrote a ${VAR} reference for it into the target MCP config.",
   "failure_modes": [
