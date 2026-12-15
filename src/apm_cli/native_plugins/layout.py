@@ -86,12 +86,22 @@ def write_catalog(root: Path, marketplace: str, plugins: Iterable[str], *, owned
         write_attributes(root, enabled=False)
         prune_empty(root)
         return existed
-    document = catalog_document(marketplace, names)
-    if catalog.is_file() and catalog.read_bytes() == document.encode("utf-8"):
+    if catalog_settled(root, marketplace, names):
         return False
     catalog.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(catalog, document)
+    atomic_write_text(catalog, catalog_document(marketplace, names))
     return True
+
+
+def catalog_settled(root: Path, marketplace: str, plugins: Iterable[str]) -> bool:
+    """Whether the catalog already holds exactly the bytes :func:`write_catalog` writes.
+
+    The one comparison: the writer skips a settled catalog and the replay
+    check (claude_plugins/registrar.py) declines an unsettled one.
+    """
+    catalog = _checked(root, root / CATALOG_RELATIVE)
+    expected = catalog_document(marketplace, plugins).encode("utf-8")
+    return catalog.is_file() and catalog.read_bytes() == expected
 
 
 def catalog_document(marketplace: str, plugins: Iterable[str]) -> str:
@@ -305,14 +315,17 @@ class Deployment:
 
     changed: bool
     replaced: Path | None = None
+    repaired: bool = False
+    """An unchanged root whose file permissions this run tightened."""
 
 
-def _owner_only(plugin_root: Path) -> None:
-    """Strip group, other and special bits from every file (#1620).
+def _owner_only(plugin_root: Path) -> bool:
+    """Strip group, other and special bits from every file (#1620); whether any changed.
 
     The fingerprint records only the owner-execute bit, which this keeps, so
     a deployed root's fingerprint is unchanged. Symlinks are never followed.
     """
+    repaired = False
     for directory, _dirs, files in os.walk(plugin_root, followlinks=False):
         for file_name in files:
             path = Path(directory) / file_name
@@ -321,6 +334,8 @@ def _owner_only(plugin_root: Path) -> None:
             mode = stat.S_IMODE(path.stat().st_mode)
             if mode & ~0o700:
                 path.chmod(mode & 0o700)
+                repaired = True
+    return repaired
 
 
 def deploy_plugin(
@@ -343,8 +358,7 @@ def deploy_plugin(
     if destination.is_dir() and fingerprint_of(destination) == fingerprint:
         # An unchanged root still meets the permission postcondition, so an
         # upgrade from a copy deployed before #1620's guard is tightened.
-        _owner_only(destination)
-        return Deployment(False)
+        return Deployment(False, repaired=_owner_only(destination))
     root.mkdir(parents=True, exist_ok=True)
     staging = _checked(root, root / f"{_STAGING}{name}-{uuid.uuid4().hex}")
     replaced: Path | None = None

@@ -241,7 +241,7 @@ def register_project_marketplace(
     root: Path,
     logger: Any = None,
     fingerprints: Mapping[str, str] | None = None,
-) -> None:
+) -> bool:
     """List project marketplace *name* in Claude's registry at absolute *root*.
 
     Only adds an entry: one already under *name* (this checkout's, another
@@ -251,7 +251,7 @@ def register_project_marketplace(
     must be the one derived from this
     checkout's own project identity. The receipt is recorded before the
     entry is published and undone if publishing fails, so APM never leaves an
-    entry it wrote without a record of it.
+    entry it wrote without a record of it. Returns whether it wrote the entry.
     """
     location = str(Path(root).absolute())
     if not _PROJECT_MARKETPLACE.match(name):
@@ -268,7 +268,7 @@ def register_project_marketplace(
             f"checkout's own marketplace name is '{_text(derived)}'. Claude Code lists "
             "the project's marketplace itself after its first session here.",
         )
-        return
+        return False
     # The entry makes Claude Code load the plugins, so only a trusted folder gets one.
     if not claude_trusts(checkout):
         from apm_cli.core.remediation import CLAUDE_MARKETPLACE_TRUST
@@ -278,7 +278,7 @@ def register_project_marketplace(
             f"APM did not list marketplace '{_text(name)}' for Claude Code: Claude Code "
             f"does not trust {_text(checkout)} yet. {CLAUDE_MARKETPLACE_TRUST.sentence()}",
         )
-        return
+        return False
     _owned()  # an unreadable receipt refuses before anything is written
     target = _registry()
 
@@ -293,7 +293,7 @@ def register_project_marketplace(
 
     if name in _read(target)[1]:
         report_elsewhere()
-        return
+        return False
 
     def add(known: dict[str, Any]) -> bool:
         if name in known:
@@ -316,6 +316,7 @@ def register_project_marketplace(
     if not published:
         _record(key, None)  # an entry appeared meanwhile: it is not APM's
         report_elsewhere()
+    return bool(published)
 
 
 SHARED_MARKETPLACE_CHECK = "claude-shared-marketplace"
@@ -610,18 +611,19 @@ def sync_project_marketplace(
     claude_declared: bool,
     logger: Any = None,
     fingerprints: Mapping[str, str] | None = None,
-) -> None:
+) -> bool:
     """Register *name* while Claude declares project plugins from it; unregister after.
 
     Runs after the project's declaration is committed, so nothing here fails
     the command: an unusable registry, receipt or ``CLAUDE_CONFIG_DIR`` is
-    reported as a warning and left alone.
+    reported as a warning and left alone. Returns whether it listed *name*.
     """
     if user_scope:
-        return
+        return False
+    listed = False
     try:
         if claude_declared:
-            register_project_marketplace(name, root, logger, fingerprints)
+            listed = register_project_marketplace(name, root, logger, fingerprints)
         else:
             unregister_project_marketplace(name, root, logger)
     except (_Skip, OSError, ValueError) as exc:
@@ -632,3 +634,4 @@ def sync_project_marketplace(
         )
     if claude_declared and _is_linked_worktree(Path(root).parents[1]):
         _warn(logger, WORKTREE_NOTICE)
+    return listed

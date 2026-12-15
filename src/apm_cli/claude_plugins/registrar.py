@@ -33,6 +33,7 @@ from apm_cli.native_plugins.claude_marketplaces import (
 from apm_cli.native_plugins.layout import (
     NativeLayoutError,
     attributes_enabled,
+    catalog_plugins,
     deploy_plugin,
     discard_replaced,
     plugins_root,
@@ -43,6 +44,7 @@ from apm_cli.native_plugins.layout import (
     write_catalog,
 )
 from apm_cli.native_plugins.record import NativePluginRecord, lock_native_plugins
+from apm_cli.native_plugins.registration_writes import RegistrationWrites
 from apm_cli.native_plugins.scopes import (
     CLAUDE,
     COPILOT,
@@ -310,15 +312,14 @@ def reconcile_native_plugins(
     dry_run: bool = False,
     rejected: Collection[str] = (),
     retired_harnesses: Collection[str] = (),
-    changed_keys: dict[str, bool] | None = None,
+    writes: RegistrationWrites | None = None,
 ) -> dict[str, frozenset[str]]:
     """Converge deployed roots, the catalog and harness settings onto *lockfile*.
 
     Returns ``{plugin name: harnesses whose file now holds APM's true}``, for
     the caller to record as ``native_declared`` beside each lock row. When
-    given, *changed_keys* receives each declared plugin's lock key and whether
-    this run changed anything for it: its root, or the catalog, attributes or
-    settings every declared plugin shares. A converged plugin maps to False.
+    given, *writes* records, per declared plugin, every write this run made for
+    it (native_plugins/registration_writes.py), through the registry sync.
 
     *previous* is the ownership the lock recorded before this command changed
     it, or ``None`` when there was no previous lock. *prepared* holds the
@@ -411,7 +412,11 @@ def reconcile_native_plugins(
         rollback.snapshot(legacy.settings_files if legacy else ())
         if legacy is not None:
             legacy.apply()
-        changed: list[str] = []
+        writes = RegistrationWrites() if writes is None else writes
+        writes.declare({name: key for name, (key, _own, _source) in declared.items()})
+        if legacy is not None:
+            writes.every()
+        changed = 0
         restored: list[str] = []
         locked_before = {own.record.name: own.record.fingerprint for own in prior.values()}
         for name, (key, own, source) in declared.items():
@@ -428,24 +433,26 @@ def reconcile_native_plugins(
                 approved_pin=None if plan is None else plan.approved_pin,
                 pin_of=pin_native_claude_source,
             )
+            if deployment.changed or deployment.repaired:
+                writes.plugin(name)
             if deployment.changed:
-                changed.append(key)
+                changed += 1
                 if fresh:
                     rollback.created.append(name)
                 if deployment.replaced is not None:
                     rollback.replaced[name] = deployment.replaced
                     if locked_before.get(name) == own.record.fingerprint:
                         restored.append(name)
-        shared = write_catalog(root, marketplace, declared, owned=bool(prior_names))
-        shared |= write_attributes(root, enabled=bool(declared) and not user_scope)
+        listed = catalog_plugins(root, marketplace)
+        if write_catalog(root, marketplace, declared, owned=bool(prior_names)):
+            writes.catalog(listed, declared)
+        if write_attributes(root, enabled=bool(declared) and not user_scope):
+            writes.every()
         changes = {}
         for harness, target in settings_paths.items():
             changes[harness] = write_declaration(target, declarations[harness])
             _refuse_binding(changes[harness], target, marketplace)
-            shared |= changes[harness].changed
-        if changed_keys is not None:
-            shared |= legacy is not None
-            changed_keys.update({k: shared or k in changed for k, _o, _s in declared.values()})
+            writes.settings(changes[harness].added + changes[harness].removed)
     except (NativeLayoutError, NativeSettingsError, OSError) as exc:
         rollback.undo(prior_names)
         raise ClaudeNativePluginError(f"Native plugin declaration failed: {exc}") from exc
@@ -458,14 +465,15 @@ def reconcile_native_plugins(
             legacy.finish(logger)
     # Claude loads a project plugin's skills and hooks in a first session only
     # from a marketplace its user registry lists (#5176).
-    sync_project_marketplace(
+    if sync_project_marketplace(
         marketplace,
         root,
         user_scope=user_scope,
         claude_declared=any(CLAUDE in on for on in harnesses.values()),
         logger=logger,
         fingerprints={name: own.record.fingerprint for name, (_k, own, _s) in declared.items()},
-    )
+    ):
+        writes.every()  # Claude's registry now lists the marketplace
     retiring = sorted(prior_names - set(declared))
     fingerprints = {own.record.name: own.record.fingerprint for own in prior.values()}
     kept = [
@@ -785,21 +793,16 @@ def _replay_scope_refusal(
     from apm_cli.copilot_plugins.registrar import plan_legacy_copilot_retirement
     from apm_cli.native_plugins.claude_marketplaces import project_marketplace_settled
     from apm_cli.native_plugins.layout import (
-        CATALOG_RELATIVE,
         NativeLayoutError,
-        _checked,
         attributes_settled,
-        catalog_document,
+        catalog_settled,
     )
 
     marketplace, path = binding
     try:
-        catalog = _checked(root, root / CATALOG_RELATIVE)  # write_catalog's own guard
+        if not catalog_settled(root, marketplace, harnesses):  # write_catalog's own answer
+            return "native plugin catalog"
     except (NativeLayoutError, ValueError):  # a link, or a path escaping the root
-        return "native plugin catalog"
-    if not catalog.is_file() or catalog.read_bytes() != catalog_document(
-        marketplace, harnesses
-    ).encode("utf-8"):
         return "native plugin catalog"
     if not attributes_settled(root):
         return "native plugin attributes"

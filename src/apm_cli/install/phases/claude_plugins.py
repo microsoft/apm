@@ -22,6 +22,7 @@ from apm_cli.deps.lockfile_write_authority import (
     remove_lockfile,
     restore_lockfile_bytes,
 )
+from apm_cli.native_plugins.registration_writes import RegistrationWrites
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -82,14 +83,14 @@ def run(ctx: InstallContext) -> None:
         else None
     )
     retired = _retired_harnesses(ctx)
+    writes = RegistrationWrites()  # every write this run makes, per plugin (#6706)
     if ctx.claude_native_plugins or previous_owned:
-        planned = _planned_declarations(ctx, lock_path, previous_owned, retired)
+        planned = _planned_declarations(ctx, lock_path, previous_owned, retired, writes)
         if planned is not None:
             planned.write(lock_path)
         # Claude's declarations never run ahead of the lock they follow.
         flush_lockfile_writes()
     committed = LockFile.read(lock_path)
-    changed_keys: dict[str, bool] = {}
     try:
         declared = reconcile_native_plugins(
             modules_dir=ctx.apm_modules_dir,
@@ -103,7 +104,7 @@ def run(ctx: InstallContext) -> None:
             dry_run=ctx.dry_run,
             rejected=frozenset(ctx.native_rejected_names),
             retired_harnesses=retired,
-            changed_keys=changed_keys,
+            writes=writes,
         )
     except ClaudeNativePluginError:
         previous = _with_reconciled_services(ctx.existing_lockfile, committed)
@@ -126,17 +127,16 @@ def run(ctx: InstallContext) -> None:
 
     if ctx.dry_run:
         return
-    # integrate counted each native plugin as installed; one this run left untouched is not.
-    ctx.installed_count -= sum(
-        1 for key in ctx.native_install_claims if changed_keys.get(key) is False
-    )
     _note_native_route(ctx)
     _note_claude_marketplace_policy(ctx, declared)
-    if InstallService.frozen_disposition(ctx).withhold_lockfile_writes:
-        return
-    stamped = _record_declared(LockFile.read(lock_path), declared)
-    if stamped is not None:
-        stamped.write(lock_path)
+    if not InstallService.frozen_disposition(ctx).withhold_lockfile_writes:
+        stamped = _record_declared(LockFile.read(lock_path), declared, writes)
+        if stamped is not None:
+            stamped.write(lock_path)
+    # integrate counted each native plugin as installed; one this run wrote nothing for is not.
+    ctx.installed_count -= sum(
+        1 for key in ctx.native_install_claims if writes.wrote_for(key) is False
+    )
 
 
 def _rekeyed(ctx: InstallContext, original: bytes) -> bool:
@@ -189,7 +189,7 @@ def _retired_harnesses(ctx: InstallContext) -> frozenset[str]:
 
 
 def _planned_declarations(
-    ctx: InstallContext, lock_path, previous_owned, retired: frozenset[str]
+    ctx: InstallContext, lock_path, previous_owned, retired: frozenset[str], writes
 ) -> LockFile | None:
     """The lock with the planned ``native_declared``, so the flush commits once (#4329).
 
@@ -211,10 +211,10 @@ def _planned_declarations(
         run_targets=frozenset(target.name for target in ctx.targets or ()),
         retired_harnesses=retired,
     )
-    return _record_declared(staged, planned)
+    return _record_declared(staged, planned, writes)
 
 
-def _record_declared(lockfile: LockFile | None, declared) -> LockFile | None:
+def _record_declared(lockfile: LockFile | None, declared, writes) -> LockFile | None:
     """Record beside each native row which harnesses now hold APM's ``true``.
 
     It is what APM last wrote, so a later run can tell its own values from a
@@ -231,6 +231,7 @@ def _record_declared(lockfile: LockFile | None, declared) -> LockFile | None:
         harnesses = sorted(declared[record.name])
         if locked.native_declared != harnesses:
             locked.native_declared = harnesses
+            writes.plugin(record.name)  # the lock row this run rewrote
             changed = True
     return lockfile if changed else None
 

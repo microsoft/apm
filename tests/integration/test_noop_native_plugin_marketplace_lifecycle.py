@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import stat
 from pathlib import Path
 
 import pytest
@@ -42,10 +44,13 @@ def _pin(world: ReplayWorld, name: str) -> str:
     return f"test/{name}#{sha}"
 
 
-def _world(tmp_path: Path, apm_binary_path: Path) -> ReplayWorld:
+def _world(tmp_path: Path, apm_binary_path: Path, *, trusted: bool = False) -> ReplayWorld:
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     world.publish("kit", _plugin)
     world.manifest(Shape(deps=[_pin(world, "kit")], uninstall="", targets=_TARGETS))
+    if trusted:  # Claude Code trusts the folder, so install lists its marketplace
+        trust = {"projects": {str(world.project.resolve()): {"hasTrustDialogAccepted": True}}}
+        (world.isolated.home / ".claude.json").write_text(json.dumps(trust), encoding="utf-8")
     world.env = {**world.env, "APM_INSTALL_FAST_PATH": "trace", "NO_COLOR": "1"}
     first = world.apm("install")
     assert "Installed 1 APM dependency" in first.stdout, first.stdout
@@ -99,7 +104,59 @@ def test_a_real_plugin_change_still_writes_and_reports_it(
         Shape(deps=[_pin(world, "kit"), _pin(world, "kit2")], uninstall="", targets=_TARGETS)
     )
     added = world.apm("install")
-    assert "Installed" in added.stdout, added.stdout
-    assert _NO_CHANGES not in added.stdout, added.stdout
+    # Only kit2 is new: kit's own root, catalog entry and settings entry are untouched.
+    assert "Installed 1 APM dependency" in added.stdout, added.stdout
     names = [entry["name"] for entry in json.loads(catalog.read_text(encoding="utf-8"))["plugins"]]
     assert names == ["kit", "kit2"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_a_permission_repair_on_unchanged_plugin_bytes_is_reported(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The install tightens a widened mode on a deployed plugin file: that is a write."""
+    world = _world(tmp_path, apm_binary_path)
+    skill = world.project / ".agents/plugins/kit/skills/alpha/SKILL.md"
+    content = skill.read_bytes()
+    skill.chmod(0o664)
+
+    repaired = world.apm("install")
+
+    assert "Installed 1 APM dependency" in repaired.stdout, repaired.stdout
+    assert stat.S_IMODE(skill.stat().st_mode) & 0o077 == 0
+    assert skill.read_bytes() == content
+
+
+def test_a_repaired_claude_marketplace_listing_is_reported(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A trusted project's registry entry removed by hand comes back, and the summary says so."""
+    world = _world(tmp_path, apm_binary_path, trusted=True)
+    known = world.isolated.home / ".claude/plugins/known_marketplaces.json"
+    entries = json.loads(known.read_text(encoding="utf-8"))
+    (name,) = [key for key in entries if key.startswith("apm-p-")]
+    known.write_text(json.dumps({k: v for k, v in entries.items() if k != name}), "utf-8")
+
+    relisted = world.apm("install")
+
+    assert "Installed 1 APM dependency" in relisted.stdout, relisted.stdout
+    assert name in json.loads(known.read_text(encoding="utf-8"))
+    settled = world.apm("install")  # the negative control: nothing left to write
+    assert _NO_CHANGES in settled.stdout, settled.stdout
+
+
+def test_a_lock_only_declaration_stamp_repair_is_reported(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The lock row lost its native_declared stamp; the install writes it back and says so."""
+    world = _world(tmp_path, apm_binary_path)
+    lock = world.project / "apm.lock.yaml"
+    stripped = re.sub(r"(?m)^( *)native_declared:\n(?:\1- .*\n)+", "", lock.read_text("utf-8"))
+    assert "native_declared" not in stripped
+    lock.write_text(stripped, encoding="utf-8")
+
+    stamped = world.apm("install")
+
+    assert _NO_CHANGES not in stamped.stdout, stamped.stdout
+    assert "Installed 1 APM dependency" in stamped.stdout, stamped.stdout
+    assert "native_declared" in lock.read_text(encoding="utf-8")

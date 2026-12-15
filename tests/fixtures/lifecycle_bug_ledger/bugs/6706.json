@@ -13,8 +13,11 @@
   ],
   "regression_tests": [
     "tests/integration/test_noop_native_plugin_marketplace_lifecycle.py::test_a_repeat_install_of_a_native_plugin_rewrites_nothing_and_reports_no_changes",
-    "tests/integration/test_noop_native_plugin_marketplace_lifecycle.py::test_a_real_plugin_change_still_writes_and_reports_it"
+    "tests/integration/test_noop_native_plugin_marketplace_lifecycle.py::test_a_real_plugin_change_still_writes_and_reports_it",
+    "tests/integration/test_noop_native_plugin_marketplace_lifecycle.py::test_a_permission_repair_on_unchanged_plugin_bytes_is_reported",
+    "tests/integration/test_noop_native_plugin_marketplace_lifecycle.py::test_a_repaired_claude_marketplace_listing_is_reported",
+    "tests/integration/test_noop_native_plugin_marketplace_lifecycle.py::test_a_lock_only_declaration_stamp_repair_is_reported"
   ],
-  "why_missed": "the converged-install oracle compares deployed content, never write events under apm_modules/_local or the plugin marketplace, so same-bytes rewrites and a false 'Installed' summary passed",
+  "why_missed": "the converged-install oracle compares deployed content, never write events under apm_modules/_local or the plugin marketplace, so same-bytes rewrites and a false 'Installed' summary passed; and the claim was derived from partial write signals, not one owner",
   "negative_control": "test_a_real_plugin_change_still_writes_and_reports_it: a content edit still reports 'Installed 1 APM dependency' and deploys the new bytes, and adding a second plugin rewrites the catalog to list both; on main a0aff642 the no-op cell fails on the 'Installed 1' summary and the control fails on the catalog inode changing for a content-only edit"
 }
