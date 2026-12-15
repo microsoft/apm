@@ -168,6 +168,13 @@ def lock(
     # ``apm lock`` invocation runs the resolve-and-write flow.
     if ctx.invoked_subcommand is not None:
         return
+    from ._helpers import refuse_no_policy_with_selected_source
+
+    refuse_no_policy_with_selected_source(no_policy, user_scope=global_)
+    from ..policy.selected_source import bind_selected_policy_source
+
+    # Before _run_lock changes to the discovered project root.
+    bind_selected_policy_source(user_scope=global_)
     _run_lock(
         verbose=verbose,
         global_=global_,
@@ -240,6 +247,11 @@ def _run_lock(
         from apm_cli.commands.install import _install_apm_dependencies
         from apm_cli.install.service import InstallService
 
+        if not no_policy and not global_:
+            from apm_cli.install.pipeline_entry import enforce_explicit_policy_without_deps
+
+            # A named source still loads (and fails closed) with no APM dependencies.
+            enforce_explicit_policy_without_deps(project_root, apm_package, logger)
         # `apm lock --update` re-resolves like `apm update`: revalidate catalogs (#3961).
         with InstallService.catalog_freshness(update_refs=update_refs, refresh=False):
             result = _install_apm_dependencies(

@@ -182,11 +182,15 @@ def sources_scan_clean(project_root: Path, lock: Any) -> bool:
     exclude symlinks and the source-plan owner skips them with a warning, so
     only the full pipeline may judge that state. So is a recorded skill folder
     (``skill_paths``, #5990) the copy no longer holds: the pipeline refuses it.
+    A FIFO, socket or device in a copy is never read: the scan raises
+    ``NonRegularPackageFileError`` naming it (#6397).
     """
     import os
 
     from apm_cli.constants import APM_MODULES_DIR
+    from apm_cli.install.errors import NonRegularPackageFileError
     from apm_cli.security.content_scanner import ContentScanner
+    from apm_cli.utils.path_security import NotRegularFileError
 
     modules = project_root / APM_MODULES_DIR
     for key, dep in lock.dependencies.items():
@@ -200,7 +204,14 @@ def sources_scan_clean(project_root: Path, lock: Any) -> bool:
             if any(os.path.islink(os.path.join(directory, n)) for n in (*dirnames, *filenames)):
                 return False
             for name in filenames:
-                if ContentScanner.scan_file(Path(directory) / name):
+                path = Path(directory) / name
+                try:
+                    findings = ContentScanner.scan_file(path)
+                except NotRegularFileError:
+                    from apm_cli.utils.paths import portable_relpath
+
+                    raise NonRegularPackageFileError(portable_relpath(path, project_root)) from None
+                if findings:
                     return False
     return True
 

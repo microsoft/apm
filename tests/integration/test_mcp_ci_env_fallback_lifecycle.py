@@ -194,7 +194,9 @@ def test_a_dependency_declared_github_server_gets_no_token_in_ci(
     assert _SENTINEL not in result.stdout + result.stderr
 
 
-def test_a_root_declared_github_server_still_gets_the_token_in_ci(scene: HarnessScene) -> None:
+def test_a_github_server_from_a_configured_registry_renders_only_declared_values(
+    scene: HarnessScene,
+) -> None:
     scene.env["MCP_REGISTRY_URL"] = scene.start_registry(_github_document())
     _ci_with_sentinel(scene)
     scene.write_manifest([_GITHUB], user=False)
@@ -203,7 +205,8 @@ def test_a_root_declared_github_server_still_gets_the_token_in_ci(scene: Harness
 
     assert result.returncode == 0, describe(result)
     servers = scene.servers("windsurf", user=False)
-    assert servers["github-mcp-server"]["env"] == {_GITHUB_VAR: _SENTINEL}, servers
+    assert servers["github-mcp-server"].get("env", {}).get(_GITHUB_VAR, "") == "", servers
+    assert _files_holding((scene.project, scene.home), _SENTINEL) == []
 
 
 def test_a_run_without_a_terminal_outside_ci_never_fills_the_github_token(

@@ -198,6 +198,10 @@ The exception is `target: all` on its own: `apm install` and `apm compile` selec
 For project-scope commands, when both fields are omitted, APM auto-detects from the
 [documented filesystem signals](../cli/targets/#detection-signals).
 Once set, the field is authoritative.
+An org policy can require the declaration: with
+[`manifest.require_explicit_targets`](../policy-schema/#manifest), `apm audit --ci`
+fails unless `apm.yml` declares valid, non-empty targets. Install and compile still
+auto-detect.
 
 ```yaml
 # Single target
@@ -240,7 +244,7 @@ are kept.
 | `cursor` | Emits to `.cursor/rules/`, `.cursor/agents/`, and `.agents/skills/`. |
 | `opencode` | Emits `AGENTS.md`, `.opencode/agents/`, `.opencode/commands/`, and `.agents/skills/`. |
 | `codex` | Emits `AGENTS.md` and deploys skills to `.agents/skills/`, agents to `.codex/agents/`. |
-| `gemini` | Emits `GEMINI.md` and deploys to `.gemini/commands/`, `.agents/skills/`, `.gemini/settings.json`. |
+| `gemini` | Emits `GEMINI.md` and deploys to `.gemini/agents/`, `.gemini/commands/`, `.agents/skills/`, `.gemini/settings.json`. |
 | `antigravity` | Emits `AGENTS.md` and deploys rules, skills, hooks, and MCP config under `.agents/`. |
 | `windsurf` | Emits `AGENTS.md` and deploys to `.windsurf/rules/`, `.agents/skills/`, `.windsurf/workflows/`, `.windsurf/hooks.json`. |
 | `kiro` | Emits `AGENTS.md` and deploys to `.kiro/steering/`, `.kiro/skills/`, `.kiro/hooks/`, `.kiro/settings/mcp.json`. |
@@ -249,7 +253,8 @@ are kept.
 | `grok-bot` | Deploys skills to `agent-data/workflows/`. Explicit-only; see [grok-bot](../targets-matrix/#grok-bot). |
 
 :::tip[Deterministic committed output]
-Teams that commit the files `apm compile` generates face a consistency problem:
+The files `apm compile` generates are committed
+([what to commit](../../concepts/how-apm-works/#what-to-commit)), which raises a consistency problem:
 without `target:` or `targets:` set, auto-detection decides which files to produce
 based on which tool folders exist on the local machine. The committed set silently tracks
 whoever last ran `apm compile`. Setting `targets:` makes the output deterministic

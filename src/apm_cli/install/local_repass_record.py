@@ -49,8 +49,8 @@ _PREFIX = "repass-"
 _SUFFIX = ".rec"
 _GLOBAL = ("-g", "--global")
 _TARGET = ("-t", "--target")
-# Shell bookkeeping that never reaches an install verdict.
-_VOLATILE_ENV = frozenset({"_", "OLDPWD", "PWD", "SHLVL", "PS1", "TERM_SESSION_ID"})
+# Shell bookkeeping that never reaches an install verdict; the binding keys the cwd itself.
+_VOLATILE_ENV = frozenset({*vr.SHELL_BOOKKEEPING_ENV, "PWD"})
 # command_logger.install_summary: the engine found nothing to install, update or clean.
 _NOOP_SUMMARY = "No changes -- install state already up to date in "
 _ELAPSED_RE = re.compile(r"(up to date in )\d+\.\d(s\.)")

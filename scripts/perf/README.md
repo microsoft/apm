@@ -7,6 +7,12 @@ reports CPU (user + sys, including waited children), wall at a modeled RTT,
 and request, round-trip, connect and spawn counts. `bench_ci.sh fetch BRANCH`
 prints the summary.
 
+Every paired new/base ratio (CPU and wall) prints as its p50 with the 95% band
+of step 5; fewer than 6 pairs print `no CI`. Wall is `perf_counter_ns` read right
+before each `apm` spawn and right after its blocking reap, and the summary names
+the clock and its measured step. The earlier `WNOHANG` poll slept up to 100 ms
+between checks, so its wall samples moved in 100 ms steps.
+
 ## Plugin journeys (#5838)
 
 `install-g-14-plugins`, `install-g-23-plugins-repass` and `copy-14-plugins`
@@ -76,10 +82,10 @@ overhead <= 1%").
    new CPU of the same journey and fixture on the same runner, and every pair
    is pooled across runners (and across the two requests of a 30-pair rerun)
    with no grouping term. The ratio is new/base per pair. The 95% band is the
-   distribution-free order-statistic interval for the median of those n
-   ratios: sorted ratios at ranks floor(n/2 - 1.96 * sqrt(n) / 2) and
-   ceil(n/2 + 1.96 * sqrt(n) / 2) - 1 (0-based, clamped to [0, n-1]); no
-   bootstrap. To reproduce it, run `gh run download <run> --pattern
+   exact distribution-free order-statistic interval for the median of those n
+   ratios: sorted ratios at ranks k and n-k+1 (1-based) for the largest k with
+   2 * P(Binomial(n, 1/2) < k) <= 0.05; no bootstrap. Fewer than 6 ratios have
+   no such interval, and the report prints `no CI`. To reproduce it, run `gh run download <run> --pattern
    'perf-bench-shard-*'`, read `runs/<side>-<i>/*.json` in each shard (the
    first sample with returncode 0 gives `cpu_s`), pair base and new by
    (run, shard, i), and apply the ranks above. Download each run of a

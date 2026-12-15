@@ -12,7 +12,9 @@ class OutdatedRow:
     Registry ``latest`` is the highest published semver. ``wanted`` retains
     the constraint-bound result, or "-" when unavailable; None omits the
     registry-specific column for other sources. ``outside_constraint`` refers
-    to latest, not to the installed version.
+    to latest, not to the installed version. ``basis`` names what
+    ``current``/``latest`` compare: ``tag``, ``branch``, ``commit``,
+    ``version``, ``marketplace`` or ``local``; empty when unknown.
     """
 
     package: str
@@ -24,3 +26,4 @@ class OutdatedRow:
     wanted: str | None = None
     outside_constraint: bool = False
     error: str | None = None
+    basis: str = ""

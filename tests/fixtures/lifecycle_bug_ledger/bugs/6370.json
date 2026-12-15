@@ -1,0 +1,20 @@
+{
+  "issue": 6370,
+  "pr": 6370,
+  "fixed_in": "Unreleased",
+  "summary": "With no apm.yml targets, switching the saved apm config target (for example cursor to opencode) let a repeat apm install replay the previous target's deployment as a no-op: the fast path served the targets the lockfile recorded, not the ones the install would choose now, and announced them under the wrong provenance. The fast path now resolves the install's own target set and takes the full run when it differs from the recorded one.",
+  "failure_modes": [
+    "outcome",
+    "routing"
+  ],
+  "properties": [
+    "replay.equals_full_run",
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_engine_parity_subdirectory.py::test_a_switched_saved_target_is_never_replayed",
+    "tests/unit/install/test_diff_apply.py::test_a_replay_serves_only_the_target_set_the_install_would_choose"
+  ],
+  "why_missed": "replay keyed on manifest targets only; no input-mutation cell switched the saved target with an empty manifest target list",
+  "negative_control": "tests/lifecycle/scenarios/test_engine_parity_subdirectory.py::test_repeat_install_takes_the_fast_path"
+}

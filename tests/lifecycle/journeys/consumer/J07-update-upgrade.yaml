@@ -48,6 +48,7 @@ steps:
     files:
       - apm.yml
       - apm.lock.yaml
+      - .gitattributes
       - apm_modules/
       - .agents/skills/legacy/SKILL.md
       - .agents/skills/review/SKILL.md

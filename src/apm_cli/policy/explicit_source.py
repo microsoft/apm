@@ -85,11 +85,22 @@ def active_explicit_policy_source() -> str | None:
         return _active_source
 
 
-def explicit_source_needs_standalone_check(apm_package) -> bool:
-    """True when a named ``--policy`` source is active and no APM dependency
-    gate will load it (no APM dependencies): the caller must route it alone."""
-    return active_explicit_policy_source() is not None and not (
-        apm_package.has_any_apm_dependencies()
+def explicit_source_needs_standalone_check(apm_package, project_root=None) -> bool:
+    """True when a named source (``--policy`` or a selected APM_POLICY_SOURCE)
+    is active and no APM dependency gate will load it (no APM dependencies):
+    the caller must route it alone."""
+    if apm_package.has_any_apm_dependencies():
+        return False
+    if active_explicit_policy_source() is not None:
+        return True
+    from pathlib import Path
+
+    from apm_cli.core.scope import policy_discovery_uses_git_remote
+
+    from .selected_source import selected_policy_source
+
+    return selected_policy_source() is not None and (
+        project_root is None or policy_discovery_uses_git_remote(Path(project_root))
     )
 
 
@@ -147,9 +158,15 @@ def compose_explicit_policy(
             return discovered
         return _compose_one(discovered, resolve(source), f"--policy {_redact_policy_ref(source)}")
 
+    from .attribution import RuleOrigins, extend_origins
+
     chain = list(discovered.chain_sources)
     if not chain and discovered.found:
         chain.append(_redact_policy_ref(discovered.source))
+    # Attribution evidence follows the chain layer by layer (#6000).
+    origins = discovered.rule_origins if discovered.found else RuleOrigins(size=0, rules={})
+    if origins is not None and origins.size != len(chain):
+        origins = None
     for source in additive_sources:
         try:
             explicit = resolve(source)
@@ -159,8 +176,10 @@ def compose_explicit_policy(
         if not explicit.found:
             # A later layer must never mask a failed required source.
             return discovered
-        chain.extend(explicit.chain_sources or [_redact_policy_ref(explicit.source)])
-    return replace(discovered, chain_sources=chain)
+        layer = explicit.chain_sources or [_redact_policy_ref(explicit.source)]
+        chain.extend(layer)
+        origins = extend_origins(origins, explicit.rule_origins, added_size=len(layer))
+    return replace(discovered, chain_sources=chain, rule_origins=origins)
 
 
 def _compose_one(
@@ -206,6 +225,8 @@ def _compose_one(
     return replace(
         discovered,
         policy=merged,
+        # The discovered evidence does not cover the explicit source (#6000).
+        rule_origins=None,
         source=f"{discovered.source} + {explicit.source}",
         outcome=outcome,
         explicit=True,

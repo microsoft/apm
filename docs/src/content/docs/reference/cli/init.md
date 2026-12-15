@@ -144,7 +144,8 @@ the author and target harness remain responsible for compliance.
   not search the rest of the project tree, so a file such as `sub/CLAUDE.md` is
   not listed.
 - **Structured reports:** JSON and YAML reports include `scope`, `root`,
-  `manifest`, `findings`, `additions`, and `applied`. Each finding includes its
+  `manifest`, `findings`, `additions`, and `applied`; JSON also carries
+  `schema_version` (`1`). Each finding includes its
   path, kind, status, reason, and proposed dependency when applicable. Status
   values are `supported`, `already-declared`, `managed`, `unsupported`, and
   `unsafe`.

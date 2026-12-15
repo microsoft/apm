@@ -50,6 +50,9 @@ _RESTORE = (
 _LEGACY_SKILLS = "needs legacy per-client skill deployments recorded by an older APM"
 
 COMPONENT_ONLY: dict[str, str] = {
+    "package-file-not-regular": "executed as printed by "
+    "test_install_package_copy_special_file_lifecycle (remove the FIFO or socket, rerun "
+    "apm install)",
     "native-plugin-update-held": "needs a native plugin whose locked version changed while "
     "--target excludes its harness; covered by test_native_project_scope",
     "repository-not-found": "needs a direct dependency whose host answers repository-not-found; "
@@ -60,6 +63,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "codex-native-loose-files": _CODEX,
     "root-context-compile": _HINT,
     "user-root-context-compile": _HINT,
+    "user-root-context-declare": "executed as printed by journey J10 step 7 (#6572): add the "
+    "target to targets:, then apm compile -g writes ~/.codex/AGENTS.md",
     "executables-parked": "printed only by the interactive executables approval prompt",
     "local-package-unreadable": _ROOT,
     "cowork-target-user-scope": "a user-scope Cowork skill deployment to a configured "

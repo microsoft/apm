@@ -114,6 +114,8 @@ def build_kit(
         project / "apm.yml",
     )
     write(project / ".gitignore", "apm_modules/\n")
+    # The kit pins lockfile chains; .gitattributes marking has its own cells (#3207).
+    write(project / ".gitattributes", "# apm: generated-marking off\n")
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
     kit = Kit(isolated, env, runner, factory, repository, project)
     first = kit.run("install", "--no-policy")
