@@ -19,6 +19,8 @@ test_hook_target_contraction_reconciliation.py`).
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from apm_cli.install.manifest_reconcile import reconcile_dropped_merge_hook_targets
@@ -86,9 +88,16 @@ class TestReconcileDroppedMergeHookTargetsUnionRule:
             lambda self, *a, **k: called.append(1),
         )
 
-        # Every target declared; a retired hook target (Windsurf, #6694) is retired
-        # whenever it is active, so the no-op leaves it inactive.
+        # Every active target carries hooks and none is retired (Windsurf, #6694, stays
+        # declared but inactive): nothing drops, so no byte of APM's hook state changes.
         all_targets = list(KNOWN_TARGETS.values())
+        settings = tmp_path / ".claude" / "settings.json"
+        sidecar = tmp_path / ".claude" / "apm-hooks.json"
+        settings.parent.mkdir()
+        apm = {"matcher": "", "hooks": [{"type": "command", "command": "echo apm"}]}
+        settings.write_text(json.dumps({"hooks": {"PreToolUse": [apm]}}))
+        sidecar.write_text(json.dumps({"PreToolUse": [{**apm, "_apm_source": "pkg"}]}))
+        before = (settings.read_bytes(), sidecar.read_bytes())
         result = reconcile_dropped_merge_hook_targets(
             tmp_path,
             active_targets=[t for t in all_targets if not retired_hook_target(t.name)],
@@ -97,12 +106,11 @@ class TestReconcileDroppedMergeHookTargetsUnionRule:
 
         assert not called
         assert result == {"files_removed": 0, "errors": 0}
+        assert (settings.read_bytes(), sidecar.read_bytes()) == before
 
     @pytest.mark.parametrize("declared", ["all", "none"])
     def test_an_active_retired_hook_target_is_retired(self, tmp_path, declared):
         """#6694: with every target active, only the retired hook target loses APM's entries."""
-        import json
-
         apm = {"matcher": "", "hooks": [{"type": "command", "command": "echo apm"}]}
         configs = {}
         for root, name in ((".windsurf", "hooks.json"), (".claude", "settings.json")):
