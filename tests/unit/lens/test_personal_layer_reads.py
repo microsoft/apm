@@ -54,27 +54,29 @@ def _applied_project(root: Path) -> Path:
     return project
 
 
-def _personal_states(
-    project: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[int, dict[str, tuple[str, str]]]:
-    """Exit code and ``{name: (state, content)}`` of every personal row of ``apm list``."""
+def _list(project: Path, monkeypatch: pytest.MonkeyPatch):
+    """Run ``apm list -f json`` in *project* (the CLI result)."""
     monkeypatch.chdir(project)
     monkeypatch.setenv("HOME", str(project.parent / "home"))
     monkeypatch.setenv("APM_HOME", str(project.parent / "home" / ".apm"))
-    result = CliRunner().invoke(cli, ["list", "-f", "json"], catch_exceptions=False)
-    data = json.loads(result.stdout)
-    states = {
+    return CliRunner().invoke(cli, ["list", "-f", "json"], catch_exceptions=False)
+
+
+def _personal_rows(stdout: str) -> dict[str, tuple[str, str]]:
+    """``{name: (state, content)}`` of every personal row in ``apm list`` JSON."""
+    return {
         item["name"]: (item["state"], item["locations"][0]["evidence"]["content"])
-        for item in data["items"]
+        for item in json.loads(stdout)["items"]
         if item["source"]["layer"] == "apm-profile"
     }
-    return result.exit_code, states
 
 
 def test_no_fault_control_lists_matches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The same cell with no injected error: the folder matches its record."""
     project = _applied_project(tmp_path)
-    assert _personal_states(project, monkeypatch) == (0, {"my-a": ("ok", "matches")})
+    result = _list(project, monkeypatch)
+    assert result.exit_code == 0
+    assert _personal_rows(result.stdout) == {"my-a": ("ok", "matches")}
 
 
 def test_an_unreadable_subfolder_is_unverifiable_not_ok(
@@ -90,7 +92,10 @@ def test_an_unreadable_subfolder_is_unverifiable_not_ok(
         return real_scandir(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "scandir", scandir)
-    assert _personal_states(project, monkeypatch) == (0, {"my-a": ("unverifiable", "unverifiable")})
+    result = _list(project, monkeypatch)
+    assert result.exit_code == 0
+    assert "Traceback" not in result.stdout + result.stderr
+    assert _personal_rows(result.stdout) == {"my-a": ("unverifiable", "unverifiable")}
 
 
 def test_an_unreadable_recorded_file_is_unverifiable(
@@ -106,4 +111,7 @@ def test_an_unreadable_recorded_file_is_unverifiable(
         return real_open(file, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "open", guarded_open)
-    assert _personal_states(project, monkeypatch) == (0, {"my-a": ("unverifiable", "unverifiable")})
+    result = _list(project, monkeypatch)
+    assert result.exit_code == 0
+    assert "Traceback" not in result.stdout + result.stderr
+    assert _personal_rows(result.stdout) == {"my-a": ("unverifiable", "unverifiable")}
