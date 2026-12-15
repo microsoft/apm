@@ -187,6 +187,14 @@ def test_diagnostic_redacts_scp_and_spaced_userinfo(text: str, expected: str) ->
     assert redact_git_diagnostic(text) == expected
 
 
+def test_known_residual_password_with_at_host_and_space_before_an_email() -> None:
+    """Best effort: RFC 3986 userinfo cannot hold a raw '@' or space, so this
+    unencoded password reads as host 'ss.word' plus a trailing email."""
+    message = redact_git_diagnostic("fatal: https://u:pa@ss.word x@h.example failed")
+
+    assert message == "fatal: https://***@ss.word x@h.example failed"
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     (
