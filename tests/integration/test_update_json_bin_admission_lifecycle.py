@@ -49,6 +49,7 @@ def _world(tmp_path: Path) -> tuple[Path, Path, dict]:
         if not key.startswith(("GIT_", "APM_"))
         and key not in ("CI", "GITHUB_ACTIONS", "COPILOT_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR")
     }
+    tmp_path.mkdir(parents=True, exist_ok=True)
     home = tmp_path / "home"
     home.mkdir()
     env.update(
@@ -61,6 +62,9 @@ def _world(tmp_path: Path) -> tuple[Path, Path, dict]:
         GIT_CONFIG_COUNT="1",
         GIT_CONFIG_KEY_0=f"url.file://{tmp_path}/.insteadOf",
         GIT_CONFIG_VALUE_0="https://git.example.invalid/org/",
+        # Fixed dates: twin worlds get identical commits.
+        GIT_AUTHOR_DATE="2026-01-01T00:00:00Z",
+        GIT_COMMITTER_DATE="2026-01-01T00:00:00Z",
     )
     plugin = tmp_path / "tool.git"
     (plugin / ".claude-plugin").mkdir(parents=True)
@@ -171,3 +175,32 @@ def test_an_interactive_text_update_deploys_the_bin_the_oracle_watches(
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert (project / _DEPLOYED_BIN).is_file(), result.stdout + result.stderr
+
+
+def _durable_state(project: Path) -> dict[str, bytes]:
+    """Every file the project holds, with the world's own path written as <root>."""
+    root = str(project.parent).encode()
+    return {
+        path.relative_to(project).as_posix(): path.read_bytes().replace(root, b"<root>")
+        for path in sorted(project.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_text_and_json_updates_leave_identical_durable_state(tmp_path, apm_binary_path) -> None:
+    """Twin worlds: the same update as text and as --format json (stderr on a
+    terminal) leaves byte-identical deployed files, lockfile and receipts."""
+    states = {}
+    for form, tty in (("text", None), ("json", "stderr")):
+        project, plugin, env = _world(tmp_path / form)
+        installed = _run(apm_binary_path, ["install"], project, env, tty=None)
+        assert installed.returncode == 0, installed.stdout + installed.stderr
+        _bump(plugin, env)
+        args = ["update", "--yes", *(["--format", "json"] if form == "json" else [])]
+        result = _run(apm_binary_path, args, project, env, tty=tty)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not (project / _DEPLOYED_BIN).exists(), result.stdout + result.stderr
+        states[form] = _durable_state(project)
+
+    assert "apm.lock.yaml" in states["text"]
+    assert states["json"] == states["text"]

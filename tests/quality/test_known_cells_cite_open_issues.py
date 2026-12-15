@@ -22,6 +22,7 @@ import pytest
 
 from tests.lifecycle.known import TRACKING, KnownFailure
 from tests.quality.known_cell_issues import ROOT, cited_issues, known_cells, load_snapshot
+from tests.quality.test_lifecycle_bug_ledger import _FORWARD_FAMILIES
 
 RATCHET_TEST_SCOPE = "repository"
 
@@ -300,7 +301,7 @@ def test_a_forward_law_is_a_known_cell_of_its_issue() -> None:
     cells = known_cells()
     laws = {label: issue for label, issue in cells.items() if label.startswith("law:")}
     assert laws, "precondition: the ledger has a forward law"
-    assert all(label.startswith("law:list.") for label in laws), laws
+    assert all(label.removeprefix("law:").startswith(_FORWARD_FAMILIES) for label in laws), laws
 
 
 def test_check_live_fails_naming_a_forward_law_whose_issue_closed(capsys) -> None:
