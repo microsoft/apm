@@ -298,6 +298,13 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         except PathTraversalError:
             return None
 
+    def _unchecked_config(self, runtime: str) -> str | None:
+        """The selected config's path as named, for identity only, when the adapter has it."""
+        client = self._client(runtime)
+        unchecked = getattr(client, "unchecked_config_path", None)
+        path = unchecked() if unchecked is not None else None
+        return self._spelled(Path(path).absolute().as_posix()) if path else None
+
     def _lookup_config(self, runtime: str) -> str | None:
         client = self._client(runtime)
         path = client.peek_config_path() if client is not None else None  # never mkdirs
@@ -479,8 +486,9 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         A record without a config path, or naming another profile's config
         (``HERMES_HOME`` or ``XDG_CONFIG_HOME`` switched since), proves nothing
         about the selected file (#4864). A record whose selected config cannot be
-        looked up (containment refuses a looping folder, #6472) stays: its config
-        is unverifiable, which the caller reports, never a silent drop.
+        looked up (containment refuses a looping folder, #6472) stays only when it
+        names that selected config by path: its config is unverifiable, which the
+        caller reports, never a silent drop; another profile's record never stays.
         """
         from apm_cli.utils.path_security import PathTraversalError
 
@@ -491,7 +499,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
             try:
                 selected = write.config == self._lookup_config(write.runtime)
             except PathTraversalError:
-                selected = True
+                selected = write.config == self._unchecked_config(write.runtime)
             if selected:
                 written.setdefault(write.runtime, {})[write.name] = write.config
         return written

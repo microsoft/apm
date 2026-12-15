@@ -262,3 +262,61 @@ def test_audit_keeps_edit_guidance_for_an_edited_earlier_render(
     ), said
     assert "renders them differently" not in said, said
     assert generated.read_bytes() == edited
+
+
+def test_frozen_install_names_no_frozen_for_a_nested_file_an_earlier_apm_wrote(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6377: a frozen install names the one re-render step and leaves files and lock as they were."""
+    env, root = _world(tmp_path)
+    first = _install(apm_binary_path, env, root, "copilot-flat-hooks-frozen-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    generated = root / _COPILOT
+    flat_bytes = generated.read_bytes()
+    _record_as_039_render(env, root, generated)
+    earlier = generated.read_bytes()
+    lock_before = (root / "apm.lock.yaml").read_bytes()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    frozen = runner.run(("install", "--frozen"), scenario_id="frozen-earlier", cwd=root, env=env)
+
+    assert frozen.returncode == 1, frozen.stdout + frozen.stderr
+    said = " ".join((frozen.stdout + frozen.stderr).split())
+    assert (
+        "Tip: apm.lock.yaml records 1 file(s) in a rendering this APM version no longer "
+        "writes; run 'apm install --no-frozen' to adopt the new rendering (keeping --root DIR "
+        "or --global if specified), then commit the result"
+    ) in said, said
+    assert "aside" not in said, said
+    assert "were still deployed" not in said, said
+    assert generated.read_bytes() == earlier
+    assert (root / "apm.lock.yaml").read_bytes() == lock_before
+
+    adopted = runner.run(("install", "--no-frozen"), scenario_id="frozen-adopt", cwd=root, env=env)
+    assert adopted.returncode == 0, adopted.stdout + adopted.stderr
+    assert generated.read_bytes() == flat_bytes
+    again = runner.run(("install", "--frozen"), scenario_id="frozen-again", cwd=root, env=env)
+    assert again.returncode == 0, again.stdout + again.stderr
+
+
+def test_frozen_install_keeps_edit_advice_for_an_edited_earlier_render(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6377 control: under --frozen an edited 0.39.x render keeps the edited-file advice."""
+    env, root = _world(tmp_path)
+    first = _install(apm_binary_path, env, root, "copilot-flat-hooks-frozen-edit-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    generated = root / _COPILOT
+    _record_as_039_render(env, root, generated)
+    user_edit = json.loads(json.dumps(_EARLIER_NESTED))
+    user_edit["hooks"]["sessionStart"][0]["hooks"][0]["command"] = "echo edited-by-user"
+    edited = _write_earlier(generated, user_edit)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    frozen = runner.run(("install", "--frozen"), scenario_id="frozen-edited", cwd=root, env=env)
+
+    assert frozen.returncode == 1, frozen.stdout + frozen.stderr
+    said = " ".join((frozen.stdout + frozen.stderr).split())
+    assert "Move the edited files aside, then run 'apm install'" in said, said
+    assert "renders them differently" not in said, said
+    assert generated.read_bytes() == edited

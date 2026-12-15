@@ -182,12 +182,15 @@ class CheckResult:
         return (PolicySubject(ref=field_fix[0], reason=f"{reason}. {field_fix[1]}", remedy=None),)
 
 
-def _advisory_sarif_result(check: CheckResult) -> dict:
-    """One warning-level SARIF result for an advisory check, on its artifact."""
+def _advisory_sarif_result(check: CheckResult, text: str | None = None) -> dict:
+    """One warning-level SARIF result for an advisory or warned check, on its artifact.
+
+    The rule identity and artifact are the ones the check reports when it fails.
+    """
     return {
         "ruleId": check.name,
         "level": "warning",
-        "message": {"text": check.message},
+        "message": {"text": check.message if text is None else text},
         "locations": [
             {
                 "physicalLocation": {
@@ -258,8 +261,14 @@ class CIAuditResult:
             },
         }
 
-    def to_sarif(self) -> dict:
-        """Serialize to SARIF v2.1.0 format for GitHub Code Scanning."""
+    def to_sarif(self, *, include_warned: bool = False) -> dict:
+        """Serialize to SARIF v2.1.0 format for GitHub Code Scanning.
+
+        Failed and advisory checks always appear. With *include_warned*
+        (``--sarif-include-warnings``, #6463) each check passed under
+        ``enforcement: warn`` adds one ``warning``-level result; the default
+        output is unchanged.
+        """
         from apm_cli.security.audit_report import finding_to_sarif
 
         try:
@@ -273,6 +282,10 @@ class CIAuditResult:
         for check in self.checks:
             if check.advisory:
                 results.append(_advisory_sarif_result(check))
+            elif include_warned and check.warned and check.passed:
+                details = "; ".join(check.details)
+                text = f"{check.message}: {details}" if details else check.message
+                results.append(_advisory_sarif_result(check, text))
             elif not check.passed:
                 artifact = _CHECK_ARTIFACT_MAP.get(check.name, "apm.lock.yaml")
                 content_details = {
