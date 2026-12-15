@@ -18,6 +18,12 @@
 # `sudo -n install`, after asserting it is absent, and removes it at the end;
 # an always-run step removes both files again so no policy outlives the job.
 #
+# Journey J29 (#5749, tests/lifecycle/journeys/consumer/J29-upgrade-rollback.yaml):
+# Claude and Copilot jobs run the lifecycle journey that installs, updates and rolls
+# back a native plugin with a fresh harness session after each step
+# (`probe.py journey`, cell <harness>-j29-upgrade-rollback-project). The Copilot
+# journey needs a session token, so off the main-gated job it is BLOCKED.
+#
 # Candidate: `main` (the APM built from this SHA) everywhere. A dispatch on
 # main may name a microsoft/apm release tag vX.Y.Z instead; candidate.py checks
 # the input against a strict pattern before any download, fetches that
@@ -81,6 +87,8 @@ on:
       - src/apm_cli/adapters/client/**
       - src/apm_cli/compilation/**
       - src/apm_cli/codex_plugins/**
+      - tests/lifecycle/journeys/consumer/J29-upgrade-rollback.yaml
+      - tests/lifecycle/journeys/twins_consumer_a.py
       - src/apm_cli/factory.py
       - src/apm_cli/mcp_env_reference.py
 
@@ -231,6 +239,7 @@ jobs:
               --env collision-distinct --env collision-same
             python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
               --env strict
+            python3 scripts/real_harness/probe.py journey --harness "$HARNESS" --out "$RUNNER_TEMP/rh"
           fi
           if [ "$HARNESS" = claude ]; then
             python3 scripts/real_harness/probe.py run --harness claude --out "$RUNNER_TEMP/rh" \
@@ -298,7 +307,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/evidence"
           cd "$RUNNER_TEMP/rh"
           shopt -s nullglob
-          for path in */cell.json */crosscheck.json */logs */markers */home/.claude */home/.claude.json \
+          for path in */cell.json */crosscheck.json */logs */markers */record */pytest.log */receipts.log */home/.claude */home/.claude.json \
               */home/.copilot/settings.json */pi-agent/skills */pi-agent/prompts */pi-agent/mcp.json \
               */work/*/.pi */work/*/.agents/skills */work/*/.claude */work/*/.github \
               */work/*/apm.yml */work/*/apm.lock.yaml */work/*/AGENTS.md */work/*/CLAUDE.md \

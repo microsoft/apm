@@ -1419,6 +1419,26 @@ def j29_cell(harness: str) -> str:
     return f"{harness}-j29-upgrade-rollback-project"
 
 
+def _j29_receipts(harness: str, root: Path, env: dict[str, str], out: Path) -> bool | None:
+    """Require a receipt from J29's own witness, as the journeys job does for the others.
+
+    Only the base journey (Claude) carries generated obligations; a harness
+    variant has none, so its check is ``None`` (not applicable).
+    """
+    if harness != "claude":
+        return None
+    node = "tests/quality/test_promise_obligations.py::test_merged_receipts_hold_the_ratchet"
+    scope = f"tests/lifecycle/journeys/test_journeys.py::{J29_NODES['claude']}"
+    check = {**env, "APM_LIFECYCLE_RECEIPTS_REQUIRED": "1", "APM_LIFECYCLE_RECEIPTS_SCOPE": scope}
+    argv = ["uv", "run", "--frozen", "--extra", "dev", "python", "-m", "pytest"]
+    argv += ["-p", "no:cacheprovider", "-q", node]
+    proc = subprocess.run(  # noqa: S603 -- fixed argv, the repository's own test node
+        argv, cwd=root, env=check, capture_output=True, text=True, timeout=600, check=False
+    )
+    _write(out / f"{harness}-j29" / "receipts.log", proc.stdout + proc.stderr)
+    return proc.returncode == 0
+
+
 def run_j29(harness: str, out: Path) -> dict:
     """Run journey J29 for *harness* through pytest and record one cell (fail closed).
 
@@ -1443,9 +1463,14 @@ def run_j29(harness: str, out: Path) -> dict:
             "PATH": os.pathsep.join([str(root / "scripts/real_harness/bin"), os.environ["PATH"]]),
             "RH_HARNESS_BIN": str(Path(binary).parent),
             "APM_JOURNEY_RECORD_DIR": str(record),
+            "APM_LIFECYCLE_RECEIPTS_DIR": str(out / f"{harness}-j29" / "receipts"),
         }
         if env.get("APM_BINARY_PATH") and not env.get("APM_TEST_VENV"):
             env["APM_LIFECYCLE_DRIVER"] = "binary"
+        if harness == "copilot":
+            # The lifecycle world strips credential variables so APM stays hermetic;
+            # only rh-session maps this name back, for the Copilot child alone.
+            env["RH_SESSION_COPILOT_TOKEN"] = os.environ["COPILOT_GITHUB_TOKEN"]
         node = f"tests/lifecycle/journeys/test_journeys.py::{J29_NODES[harness]}"
         argv = ["uv", "run", "--frozen", "--extra", "dev", "python", "-m", "pytest"]
         argv += ["-p", "no:cacheprovider", "-q", "--strict-markers", "-n", "0", node]
@@ -1454,8 +1479,11 @@ def run_j29(harness: str, out: Path) -> dict:
         )
         tail = _tail(proc.stdout + proc.stderr, 3000)
         _write(out / f"{harness}-j29" / "pytest.log", proc.stdout + proc.stderr)
-        if proc.returncode == 0 and " passed" in tail:
+        receipts = proc.returncode == 0 and _j29_receipts(harness, root, env, out)
+        if proc.returncode == 0 and " passed" in tail and receipts is not False:
             verdict, reason = "LOADS", "J29 passed: install, update and rollback loaded as expected"
+        elif proc.returncode == 0:
+            verdict, reason = "ERROR", "J29 passed but earned no receipt for a required obligation"
         elif proc.returncode == 1:
             failed = [line for line in tail.splitlines() if line.startswith("E ")][:6]
             verdict, reason = "DOES NOT LOAD", " | ".join(failed)[:600] or "J29 failed"

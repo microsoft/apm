@@ -121,7 +121,7 @@ jobs:
           APM_LIFECYCLE_RECEIPTS_DIR: ${{ runner.temp }}/lifecycle-receipts
         run: |
           uv run --frozen --extra dev python -m pytest -p no:cacheprovider -q --strict-markers \
-            -n 2 --durations=10 -m "not live" tests/lifecycle/journeys/test_journeys.py
+            -n 2 --durations=10 -m "not live and not real_harness" tests/lifecycle/journeys/test_journeys.py
 
       # Every generated journey witness must report on Linux (#4586); the other
       # operating systems may skip platform-bound steps, so they do not require it.
@@ -130,7 +130,8 @@ jobs:
         env:
           APM_LIFECYCLE_RECEIPTS_DIR: ${{ runner.temp }}/lifecycle-receipts
           APM_LIFECYCLE_RECEIPTS_REQUIRED: "1"
-          APM_LIFECYCLE_RECEIPTS_SCOPE: tests/lifecycle/journeys/
+          # J29 needs a pinned harness CLI: the real-harness lane runs it and requires its receipts.
+          APM_LIFECYCLE_RECEIPTS_SCOPE: tests/lifecycle/journeys/,!tests/lifecycle/journeys/test_journeys.py::test_journey[J29]
         run: |
           uv run --frozen --extra dev python -m pytest -p no:cacheprovider -q \
             tests/quality/test_promise_obligations.py::test_merged_receipts_hold_the_ratchet

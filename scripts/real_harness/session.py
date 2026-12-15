@@ -35,6 +35,9 @@ import time
 from pathlib import Path
 
 BLOCKED_EXIT = 3
+# The Copilot token under a name the lifecycle world does not strip and APM never
+# reads (probe.py run_j29 sets it); only the Copilot child gets it back.
+TOKEN_ENV = "RH_SESSION_COPILOT_TOKEN"  # noqa: S105 -- a variable name, not a secret
 MARKER_ENV = "RH_J29_MARKER"
 # The folder of the pinned harness CLI. Required: a lifecycle world puts stub
 # harness executables first on PATH, so PATH would find a shim, not the harness.
@@ -46,7 +49,7 @@ SESSION_SECONDS = 60
 
 
 def _env(marker: Path) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k not in _PROXY}
+    env = {k: v for k, v in os.environ.items() if k not in _PROXY and k != TOKEN_ENV}
     env[MARKER_ENV] = str(marker)
     return env
 
@@ -69,7 +72,7 @@ def _teammate_install(home: Path, cwd: Path, harness: str) -> int:
     """
     from tests.utils.apm_launcher import apm_command
 
-    env = {k: v for k, v in os.environ.items() if k not in _HOME_ROOTS}
+    env = {k: v for k, v in os.environ.items() if k not in _HOME_ROOTS and k != TOKEN_ENV}
     env["HOME"] = str(home)
     if harness == "claude":
         _seed_claude(home, cwd)
@@ -251,11 +254,13 @@ def main(argv: list[str]) -> int:
             print(f"[i] session claude {init.get('claude_code_version')}")
             lines = _report_claude(init, args.plugin, cwd)
         else:
-            if not env.get("COPILOT_GITHUB_TOKEN"):
+            token = os.environ.get(TOKEN_ENV) or env.get("COPILOT_GITHUB_TOKEN")
+            if not token:
                 print("[!] BLOCKED: no COPILOT_GITHUB_TOKEN for a Copilot session")
                 return BLOCKED_EXIT
             _seed_copilot(home, cwd)
             env.update(COPILOT_AUTO_UPDATE="false", COPILOT_ALLOW_ALL="true")
+            env["COPILOT_GITHUB_TOKEN"] = token
             copilot = str(harness_binary("copilot", env))
             argv = [copilot, "-p", "Reply OK", "--allow-all-tools", "--no-color"]
             proc = subprocess.run(  # noqa: S603 -- fixed argv, pinned harness

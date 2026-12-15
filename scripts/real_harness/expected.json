@@ -139,6 +139,8 @@
     "claude-strict-allow-pattern-miss-vendor-user-cold": {"verdict": "LOADS", "note": "#5750 vendor positive control"},
     "claude-strict-allow-pattern-miss-vendor-user-warm": {"verdict": "LOADS", "note": "#5750 vendor positive control"},
     "claude-strict-allow-pattern-miss-vendor-project-cold": {"verdict": "LOADS", "note": "#5750 vendor positive control"},
-    "claude-strict-allow-pattern-miss-vendor-project-warm": {"verdict": "LOADS", "note": "#5750 vendor positive control"}
+    "claude-strict-allow-pattern-miss-vendor-project-warm": {"verdict": "LOADS", "note": "#5750 vendor positive control"},
+    "claude-j29-upgrade-rollback-project": {"verdict": "LOADS", "note": "#5749 journey J29: install v1, update to v2, roll back to v1, second clone; a fresh session after each step"},
+    "copilot-j29-upgrade-rollback-project": {"verdict": "LOADS", "note": "#5749 journey J29; BLOCKED (UNPROVEN) without a token until a token run on main"}
   }
 }

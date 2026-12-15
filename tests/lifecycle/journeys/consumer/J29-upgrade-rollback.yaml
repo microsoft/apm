@@ -131,6 +131,26 @@ steps:
     fresh_home: true
     note: a real second clone of the rolled-back state, on an empty package cache
   - n: 13
+    run: [rh-session --harness claude --seed-only, apm install --frozen]
+    exit: 0
+    files: [apm_modules/]
+    note: the same user's second checkout shares the first one's home and its Claude marketplace entry
+    key_lines:
+      - "[i] Deployed files verified against apm.lock.yaml."
+      - "already lists marketplace"
+    forbidden_lines: ["Parked", "[x]"]
+  - n: 14
+    run: [rh-session --harness claude --plugin rh-upgrade]
+    exit: 0
+    note: >-
+      despite step 13's warning (#6431), Claude 2.1.323 loads the plugin from this clone,
+      not from the first checkout its home also lists
+    key_lines:
+      - "[i] loaded rh-upgrade 1.0.0"
+      - "[i] rh-upgrade listed from this folder"
+      - "[i] marker RH_J29_V1"
+    forbidden_lines: ["RH_J29_V2", "not loaded", "outside this folder"]
+  - n: 15
     run: [rh-session --harness claude --fresh-home --plugin rh-upgrade]
     exit: 0
     note: >-
@@ -138,7 +158,7 @@ steps:
       neither its skill nor its hook: a listed plugin is not a loaded one
     key_lines: ["[i] listed rh-upgrade 1.0.0", "[!] rh-upgrade not loaded"]
     forbidden_lines: ["RH_J29_V1", "RH_J29_V2", "[i] skill rh-upgrade:", "[i] loaded rh-upgrade"]
-  - n: 14
+  - n: 16
     run: [rh-session --harness claude --fresh-home --install-frozen --plugin rh-upgrade]
     exit: 0
     note: the teammate's own frozen install in a new home, then a fresh session loads version 1 from this clone
@@ -179,8 +199,13 @@ harness_variants:
       key_lines: ["[i] marker RH_J29_V1", "[i] loaded rh-upgrade"]
       forbidden_lines: ["RH_J29_V2", "not loaded"]
     13:
+      key_lines: ["[i] Deployed files verified against apm.lock.yaml."]
+    14:
+      key_lines: ["[i] marker RH_J29_V1", "[i] loaded rh-upgrade"]
+      forbidden_lines: ["RH_J29_V2", "not loaded"]
+    15:
       key_lines: []
       forbidden_lines: ["RH_J29_V2"]
-    14:
+    16:
       key_lines: ["[i] teammate apm install --frozen exit 0", "[i] marker RH_J29_V1", "[i] loaded rh-upgrade"]
       forbidden_lines: ["RH_J29_V2", "not loaded"]

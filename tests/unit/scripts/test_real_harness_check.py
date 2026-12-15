@@ -149,6 +149,7 @@ def test_committed_expectations_name_only_known_cells() -> None:
     }
     known |= {cell for harness in probe.HARNESSES for cell in deploy_cells(harness)}
     known |= {cell for harness in probe.HARNESSES for cell in strict_cells(harness)}
+    known |= {probe.j29_cell(harness) for harness in probe.J29_NODES}
     assert set(expected) <= known
     assert {row["verdict"] for row in expected.values()} <= {
         "LOADS",

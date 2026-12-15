@@ -3295,6 +3295,43 @@ journeys:
     oracles:
     - O5
   - n: 13
+    cmd: rh-session --harness claude --seed-only && apm install --frozen
+    kind: apm
+    argv:
+    - - apm
+      - install
+      - --frozen
+    exit: 0
+    key_lines:
+    - '[i] Deployed files verified against apm.lock.yaml.'
+    - already lists marketplace
+    forbidden_lines:
+    - Parked
+    - '[x]'
+    files:
+    - apm_modules/
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 14
+    cmd: rh-session --harness claude --plugin rh-upgrade
+    kind: shell
+    exit: 0
+    key_lines:
+    - '[i] loaded rh-upgrade 1.0.0'
+    - '[i] rh-upgrade listed from this folder'
+    - '[i] marker RH_J29_V1'
+    forbidden_lines:
+    - RH_J29_V2
+    - not loaded
+    - outside this folder
+    files: []
+    oracles:
+    - O5
+  - n: 15
     cmd: rh-session --harness claude --fresh-home --plugin rh-upgrade
     kind: shell
     exit: 0
@@ -3309,7 +3346,7 @@ journeys:
     files: []
     oracles:
     - O5
-  - n: 14
+  - n: 16
     cmd: rh-session --harness claude --fresh-home --install-frozen --plugin rh-upgrade
     kind: shell
     exit: 0
