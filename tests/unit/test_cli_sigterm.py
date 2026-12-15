@@ -242,6 +242,39 @@ def test_a_sigterm_while_its_owner_is_still_importing_interrupts(
     assert disposition == signal.SIG_DFL  # a second SIGTERM still terminates
 
 
+def test_a_swallowed_sigterm_while_its_owner_is_importing_stops_before_the_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dropped mid-import of its owner, a SIGTERM still stops the next commit (#6457)."""
+    import importlib
+
+    from apm_cli.cli import _interrupt_on_sigterm
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        lockfile_write_scope,
+        stage_lockfile,
+    )
+
+    monkeypatch.setitem(sys.modules, "apm_cli.core.termination", None)  # import in progress
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
+            _interrupt_on_sigterm(signal.SIGTERM, None)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    monkeypatch.delitem(sys.modules, "apm_cli.core.termination")
+    importlib.import_module("apm_cli.core.termination")  # the interrupted import completes
+
+    lock, interrupted = tmp_path / "apm.lock.yaml", False
+    try:
+        with lockfile_write_scope(LockfileWriter.INSTALL):
+            stage_lockfile(lock, "lockfile_version: '1'\n")
+    except KeyboardInterrupt:
+        interrupted = True
+    assert interrupted
+    assert not lock.exists()
+
+
 def test_compile_watch_stopped_by_sigterm_exits_as_when_stopped_by_ctrl_c(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

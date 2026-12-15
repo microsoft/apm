@@ -20,7 +20,17 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-_requested = False
+
+def _adopt_early_request() -> bool:
+    """A SIGTERM that landed while this module was importing (cli._sigterm_before_owner)."""
+    entry = sys.modules.get("apm_cli.cli")
+    early = bool(getattr(entry, "_sigterm_before_owner", False))
+    if early:
+        entry._sigterm_before_owner = False
+    return early
+
+
+_requested = _adopt_early_request()
 _durable = False
 _deferred = False
 _held = False
@@ -107,3 +117,4 @@ def _forget_termination_request() -> None:
     _durable = False
     _deferred = False
     _held = False
+    _adopt_early_request()

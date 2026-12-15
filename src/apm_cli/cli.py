@@ -754,13 +754,20 @@ def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     try:
         from apm_cli.core.termination import request_termination  # loaded on the first SIGTERM
     except ImportError:  # it landed mid-import of the owner: nothing durable happened yet
+        global _sigterm_before_owner
+        _sigterm_before_owner = True  # the owner adopts it once its import completes
         raise KeyboardInterrupt from None
     request_termination()
+
+
+_sigterm_before_owner = False
 
 
 def _raise_deferred_termination() -> None:
     """Raise a SIGTERM the command deferred; a process that saw none never loads the owner."""
     termination = sys.modules.get("apm_cli.core.termination")
+    if termination is None and _sigterm_before_owner:
+        termination = importlib.import_module("apm_cli.core.termination")  # adopts it
     if termination is not None:
         termination.raise_deferred_termination()
 

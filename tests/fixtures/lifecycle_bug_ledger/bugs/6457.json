@@ -16,7 +16,9 @@
     "tests/unit/deps/test_lockfile_write_authority.py::test_a_sigterm_between_two_lockfiles_restores_the_first",
     "tests/unit/deps/test_lockfile_write_authority.py::test_a_sigterm_delivered_right_after_a_lockfile_replace_restores_it",
     "tests/unit/install/test_sigterm_after_lock_commit.py::test_a_sigterm_after_the_lockfile_commit_finishes_the_install",
-    "tests/unit/test_cli_sigterm.py::test_a_sigterm_after_the_lockfile_commit_exits_like_a_delivered_one"
+    "tests/unit/test_cli_sigterm.py::test_a_sigterm_after_the_lockfile_commit_exits_like_a_delivered_one",
+    "tests/unit/test_cli_sigterm.py::test_a_sigterm_while_its_owner_is_still_importing_interrupts",
+    "tests/unit/test_cli_sigterm.py::test_a_swallowed_sigterm_while_its_owner_is_importing_stops_before_the_commit"
   ],
   "why_missed": "transaction.failed_command_preserves_state (I7) covers only a command that fails before its commit, and no lifecycle step interrupted a command after its lockfile reached disk, so a rollback leaving apm.yml older than the committed lockfile was never observed.",
   "negative_control": "tests/unit/install/test_sigterm_after_lock_commit.py::test_the_agreement_check_catches_a_manifest_rolled_back_under_a_committed_lockfile"
