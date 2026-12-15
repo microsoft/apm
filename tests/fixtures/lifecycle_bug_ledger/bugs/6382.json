@@ -4,7 +4,8 @@
   "pr": [
     6404,
     6504,
-    6596
+    6596,
+    6680
   ],
   "summary": "apm audit --ci reports a file an older APM rendered (lock hash matches and bytes equal a retired renderer's output for the same locked inputs) as a warned stale-render check, not failing drift; every other mismatch stays drift; apm install --frozen keeps such a file unchanged with one notice and exits 0.",
   "failure_modes": [
