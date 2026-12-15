@@ -23,6 +23,7 @@ import pytest
 
 from apm_cli.adapters.client.base import MCPClientAdapter
 from apm_cli.adapters.client.opencode import OpenCodeClientAdapter
+from apm_cli.core.errors import TargetResolutionError
 from apm_cli.core.scope import InstallScope
 from apm_cli.deps.plugin_parser import normalize_plugin_directory
 from apm_cli.install.phases.finalize import _hint_project_compile_needed
@@ -164,6 +165,73 @@ def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
         "consumers built to that text (APM 0.41.0 and",
         "consumer refuses every project that depends on it. Because an empty",
     )
+
+
+_AHEAD_OF_0_1_89 = (
+    "deviation ahead of proposed amendment 0.1.89 (INT R-6613): APM accepts an empty "
+    "targets: list that OpenAPM v0.1 req-tg-008 rejects; remove this mark in the cut that "
+    "adopts 0.1.89 (req-tg-008 revised in the editor's draft)"
+)
+
+
+def _write_manifest(root: Path, body: str) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    manifest = root / "apm.yml"
+    manifest.write_text(f"name: probe\nversion: 1.0.0\n{body}", encoding="ascii")
+    return manifest
+
+
+@pytest.mark.req("req-tg-008")
+@pytest.mark.xfail(strict=True, reason=_AHEAD_OF_0_1_89)
+def test_a_project_manifest_empty_targets_list_is_rejected(tmp_path: Path) -> None:
+    """OpenAPM v0.1 req-tg-008: an empty `targets:` value is rejected. APM accepts it in a
+    project manifest ahead of amendment 0.1.89, so this v0.1 cell is a strict xfail."""
+    from apm_cli.core.target_detection import resolve_manifest_target_decision
+
+    project = tmp_path / "project"
+    manifest = _write_manifest(project, "targets: []\n")
+
+    with pytest.raises((ValueError, TargetResolutionError)):
+        resolve_manifest_target_decision(
+            project, manifest_path=manifest, explicit_target=None, create_config=False
+        )
+
+    assert manifest.read_text(encoding="ascii").endswith("targets: []\n")
+
+
+@pytest.mark.req("req-tg-008")
+@pytest.mark.xfail(strict=True, reason=_AHEAD_OF_0_1_89)
+def test_a_dependency_manifest_empty_targets_list_is_rejected(tmp_path: Path) -> None:
+    """OpenAPM v0.1 req-tg-008: a dependency package's empty `targets:` value is rejected.
+    APM accepts it (no package-side restriction) ahead of amendment 0.1.89."""
+    manifest = _write_manifest(tmp_path / "dependency", "targets: []\n")
+
+    with pytest.raises((ValueError, TargetResolutionError)):
+        APMPackage.from_apm_yml(manifest, create_config=False)
+
+    assert manifest.read_text(encoding="ascii").endswith("targets: []\n")
+
+
+@pytest.mark.req("req-tg-008")
+@pytest.mark.parametrize(
+    "body",
+    ["targets: null\n", 'targets: ""\n', "target: []\n", 'target: ""\n'],
+    ids=["null-targets", "empty-string-targets", "empty-singular-list", "empty-singular-string"],
+)
+def test_every_other_empty_target_declaration_is_still_rejected(tmp_path: Path, body: str) -> None:
+    """R-6613 pins the deviation: only an empty `targets:` list is accepted ahead of 0.1.89;
+    a null or empty-string `targets:` and an empty singular `target:` stay rejected (v0.1)."""
+    from apm_cli.core.target_detection import resolve_manifest_target_decision
+
+    project = tmp_path / "project"
+    manifest = _write_manifest(project, body)
+
+    with pytest.raises((ValueError, TargetResolutionError)):
+        resolve_manifest_target_decision(
+            project, manifest_path=manifest, explicit_target=None, create_config=False
+        )
+
+    assert manifest.read_text(encoding="ascii").endswith(body)
 
 
 @pytest.mark.req("req-tg-008")

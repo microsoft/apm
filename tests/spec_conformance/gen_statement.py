@@ -75,6 +75,13 @@ STAGED_REPLACEMENT_RECOVERY = (
 # Requirements APM implements only in part. An otherwise active requirement
 # is reported `partial` with this scope statement.
 PARTIAL_CONFORMANCE = {
+    "req-tg-008": (
+        "amendment-ahead deviation (INT R-6613): an empty `targets:` list is accepted in a "
+        "project manifest (a declared empty team) and in a dependency package's manifest (no "
+        "package-side restriction) per proposed amendment 0.1.89 (editor's draft); v0.1 "
+        "requires rejection. A null or empty-string `targets:`, an empty singular `target:` "
+        "and an empty `targets:` list in a user-scope manifest are still rejected"
+    ),
     "req-rs-001": (
         "breadth-first traversal in declaration order and fail-closed conflicts are implemented; "
         "a package reached through several constraints takes the release of its shallowest, "
