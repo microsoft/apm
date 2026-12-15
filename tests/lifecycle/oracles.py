@@ -1270,14 +1270,20 @@ def _link_targets(artifacts: ArtifactSnapshotSet) -> dict[tuple[str, str], str]:
     whose target lies inside a captured root, from the recorded readlink strings only."""
     import os
 
-    roots = [(root_id, os.path.normpath(snap.root)) for root_id, snap in artifacts.snapshots]
+    from apm_cli.utils.path_security import strip_extended_prefix_text
+
+    def canonical(path: object) -> str:
+        # Windows readlink and resolve may spell a path \\?\C:\... or \\?\UNC\...
+        return os.path.normpath(strip_extended_prefix_text(os.fspath(path)))
+
+    roots = [(root_id, canonical(snap.root)) for root_id, snap in artifacts.snapshots]
     targets: dict[tuple[str, str], str] = {}
     for root_id, snapshot in artifacts.snapshots:
         for entry in snapshot.entries:
             if entry.kind != "symlink" or not entry.fingerprint:
                 continue
-            link = os.path.join(snapshot.root, *entry.relative_path.split("/"))
-            target = os.path.normpath(os.path.join(os.path.dirname(link), entry.fingerprint))
+            link = os.path.join(canonical(snapshot.root), *entry.relative_path.split("/"))
+            target = canonical(os.path.join(os.path.dirname(link), canonical(entry.fingerprint)))
             for other_id, base in roots:
                 if target == base or target.startswith(base + os.sep):
                     rel = os.path.relpath(target, base).replace(os.sep, "/")
