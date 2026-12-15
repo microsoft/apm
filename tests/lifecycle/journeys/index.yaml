@@ -194,7 +194,7 @@ journeys:
     - O9
     - O10
   - n: 5
-    cmd: git add apm.yml apm.lock.yaml .gitignore .github .claude .agents && git commit -m 'Add agent dependencies' && git status --porcelain
+    cmd: git add apm.yml apm.lock.yaml .gitignore .gitattributes .github .claude .agents && git commit -m 'Add agent dependencies' && git status --porcelain
     kind: shell
     exit: 0
     key_lines: []
@@ -1221,6 +1221,68 @@ journeys:
     oracles:
     - O9
     - I5
+  - n: 6
+    cmd: apm install -g ~/zw-pkg --target codex (a user package whose global instruction holds U+200B)
+    argv:
+    - - apm
+      - install
+      - -g
+      - ~/zw-pkg
+      - --target
+      - codex
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 7
+    cmd: apm compile -g (step 6's printed hint, run as printed after adding codex to targets)
+    argv:
+    - - apm
+      - compile
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 8
+    cmd: apm compile -g (converged; nothing rewritten)
+    argv:
+    - - apm
+      - compile
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 9
+    cmd: apm audit --file <path> (step 7's printed hint, run as printed)
+    argv:
+    - - apm
+      - audit
+      - --file
+      - ~/.codex/AGENTS.md
+    kind: apm
+    exit: 2
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
 - id: J11
   persona: consumer
   title: Deploy a bundle
@@ -1977,6 +2039,36 @@ journeys:
     oracles:
     - O2
     - O4
+  - n: 9
+    cmd: apm init --plugin second-plugin --yes (removed in 0.37; prints the replacement)
+    argv:
+    - - apm
+      - init
+      - --plugin
+      - second-plugin
+      - --yes
+    kind: apm
+    exit: 2
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 10
+    cmd: apm plugin init <name> --yes (step 9's printed replacement, run as printed)
+    argv:
+    - - apm
+      - plugin
+      - init
+      - second-plugin
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
 - id: P04
   persona: producer
   title: Author hooks and lifecycle scripts

@@ -1,0 +1,221 @@
+"""Policy attribution owner (#6000): composed evidence joined with check hits.
+
+Covers the cases the installed-CLI suite cannot reach cheaply: tied and
+stricter scalar limits, built-in defaults and rule order within one
+violation. Cache evidence binding lives in ``test_policy_attribution_cache``.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from apm_cli.policy.attribution import (
+    attach_policy_attribution,
+    attribution_rows,
+    compose_origins,
+    report_origins,
+    single_origins,
+)
+from apm_cli.policy.inheritance import resolve_policy_chain
+from apm_cli.policy.models import CheckResult, CIAuditResult
+from apm_cli.policy.parser import load_policy
+from apm_cli.policy.policy_checks import (
+    _check_mcp_self_defined,
+    _check_required_package_version,
+    _check_transitive_depth,
+)
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-DOC-audit-ci-policy-attribution")]
+
+
+def _compose(*documents: str):
+    policies = [load_policy(document)[0] for document in documents]
+    origins = compose_origins([single_origins(policy) for policy in policies])
+    return resolve_policy_chain(policies), origins
+
+
+def _rows(check: CheckResult, origins) -> list[tuple]:
+    return [
+        (row["detail_index"], row["rule"], row["basis"], row["sources"])
+        for row in attribution_rows(check, origins)
+    ]
+
+
+def _make_dep_refs(refs: list[str]) -> list:
+    from apm_cli.models.apm_package import DependencyReference
+
+    return [DependencyReference.parse(ref) for ref in refs]
+
+
+def _make_lockfile(rows: list[dict]):
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    lock = LockFile()
+    for row in rows:
+        lock.add_dependency(LockedDependency.from_dict(row))
+    return lock
+
+
+def _deep_lock(depth: int) -> SimpleNamespace:
+    return SimpleNamespace(dependencies={"acme/deep": SimpleNamespace(depth=depth)})
+
+
+@pytest.mark.parametrize(
+    ("limits", "expected"),
+    [
+        pytest.param((3, 3, 5), [0, 1], id="tied-at-the-winning-limit"),
+        pytest.param((5, 3), [1], id="stricter-child"),
+        pytest.param((3, None), [0], id="silent-child"),
+    ],
+)
+def test_scalar_limits_name_every_author_of_the_winning_value(limits, expected) -> None:
+    documents = [
+        "name: p\n" if limit is None else f"name: p\ndependencies:\n  max_depth: {limit}\n"
+        for limit in limits
+    ]
+    merged, origins = _compose(*documents)
+
+    check = _check_transitive_depth(_deep_lock(4), merged.dependencies)
+
+    assert check.passed is False
+    assert _rows(check, origins) == [(0, "dependencies.max_depth", "direct", expected)]
+
+
+def test_built_in_default_is_default_and_an_authored_equal_value_is_direct() -> None:
+    server = [SimpleNamespace(name="local", registry=False)]
+    merged, silent = _compose("name: a\n", "name: b\nmcp:\n  self_defined: allow\n")
+    authored_merged, authored = _compose("name: a\nmcp:\n  self_defined: warn\n", "name: b\n")
+
+    defaulted = _check_mcp_self_defined(server, merged.mcp)
+    explicit = _check_mcp_self_defined(server, authored_merged.mcp)
+
+    assert defaulted.passed is True  # a native warning
+    assert _rows(defaulted, silent) == [(0, "mcp.self_defined", "default", [])]
+    assert _rows(explicit, authored) == [(0, "mcp.self_defined", "direct", [0])]
+
+
+def test_trust_transitive_turned_false_by_a_silent_policy_is_default() -> None:
+    from apm_cli.policy.policy_checks import _trust_transitive_result
+
+    merged, origins = _compose("name: a\n", "name: b\nmcp:\n  trust_transitive: true\n")
+    _authored, authored = _compose("name: a\nmcp:\n  trust_transitive: false\n", "name: b\n")
+
+    silent = _trust_transitive_result(["srv"], merged.mcp)
+    explicit = _trust_transitive_result(["srv"], _authored.mcp)
+
+    assert merged.mcp.trust_transitive is False
+    assert silent.passed is False
+    assert _rows(silent, origins) == [(0, "mcp.trust_transitive", "default", [])]
+    assert _rows(explicit, authored) == [(0, "mcp.trust_transitive", "direct", [0])]
+
+
+def test_empty_registry_require_never_rejects_alone() -> None:
+    from apm_cli.policy.registry_source_check import check_registry_source
+
+    merged, origins = _compose(
+        "name: a\nregistry_source:\n  require: [corp]\n",
+        "name: b\nregistry_source:\n  require: []\n",
+    )
+    dep = SimpleNamespace(
+        get_canonical_dependency_string=lambda: "acme/pkg", source="registry", registry_name="other"
+    )
+
+    check = check_registry_source([dep], merged.registry_source, {"corp": "https://corp"})
+
+    assert check.passed is False
+    assert _rows(check, origins) == [(0, "registry_source.require", "direct", [0])]
+
+
+def test_one_violation_lists_each_triggering_rule_in_rule_order() -> None:
+    merged, origins = _compose(
+        "name: a\ndependencies:\n  require: ['org/pkg#v1.0.0']\n",
+        "name: b\ndependencies:\n  require_resolution: block\n",
+    )
+    deps = _make_dep_refs(["org/pkg"])
+    lock = _make_lockfile([{"repo_url": "org/pkg", "resolved_ref": "v2.0.0"}])
+
+    check = _check_required_package_version(deps, lock, merged.dependencies)
+
+    assert check.passed is False
+    assert _rows(check, origins) == [
+        (0, "dependencies.require", "direct", [0]),
+        (0, "dependencies.require_resolution", "direct", [1]),
+    ]
+
+
+def test_missing_or_unproven_evidence_is_unknown_never_guessed() -> None:
+    merged, origins = _compose("name: a\ndependencies:\n  max_depth: 2\n", "name: b\n")
+    check = _check_transitive_depth(_deep_lock(3), merged.dependencies)
+    parsed_from_cache = load_policy("name: a\ndependencies:\n  max_depth: 2\n")[0]
+
+    assert _rows(check, None) == [(0, "dependencies.max_depth", "unknown", [])]
+    # A merged or cache-parsed policy proves no authorship.
+    assert single_origins(merged) is None
+    assert compose_origins([single_origins(parsed_from_cache), None]) is None
+    # Positions must index the reported chain, or a single source with none.
+    report = {"source": "org:acme/apm-policy"}
+    assert report_origins(SimpleNamespace(rule_origins=origins), report) is None
+    two = {**report, "chain": ["acme/a", "acme/b"]}
+    assert report_origins(SimpleNamespace(rule_origins=origins), two) is origins
+
+
+def test_attribution_only_adds_its_field_to_checks_with_hits() -> None:
+    merged, origins = _compose("name: a\ndependencies:\n  max_depth: 2\n")
+    violated = _check_transitive_depth(_deep_lock(3), merged.dependencies)
+    clean = CheckResult(name="lockfile-exists", passed=True, message="ok")
+    result = CIAuditResult(checks=[clean, violated])
+    payload = result.to_json()
+
+    attach_policy_attribution(payload, result.checks, origins)
+
+    assert "policy_attribution" not in payload["checks"][0]
+    rows = payload["checks"][1].pop("policy_attribution")
+    assert rows == [
+        {"detail_index": 0, "rule": "dependencies.max_depth", "basis": "direct", "sources": [0]}
+    ]
+    assert payload == result.to_json()
+
+
+def test_ignored_literal_dotted_key_never_claims_a_schema_rule() -> None:
+    server = [SimpleNamespace(name="local", registry=False)]
+    merged, origins = _compose("name: a\nmcp.self_defined: deny\n")
+
+    check = _check_mcp_self_defined(server, merged.mcp)
+
+    assert merged.mcp.self_defined == "warn"
+    assert _rows(check, origins) == [(0, "mcp.self_defined", "default", [])]
+
+
+def test_transitive_server_rejection_names_the_restricting_allow_list() -> None:
+    from apm_cli.policy.policy_checks import _check_mcp_trust_transitive
+
+    merged, origins = _compose(
+        "name: a\nmcp:\n  allow: [srv, other]\n", "name: b\nmcp:\n  allow: [other]\n"
+    )
+    servers = [SimpleNamespace(name="srv", resolved_by="acme/pkg", declared_depth=2)]
+
+    check = _check_mcp_trust_transitive(servers, merged.mcp)
+
+    assert check.passed is False
+    assert _rows(check, origins) == [
+        (0, "mcp.trust_transitive", "default", []),
+        (0, "mcp.allow", "direct", [1]),
+    ]
+
+
+def test_policy_add_layers_extend_the_evidence_after_the_base() -> None:
+    from apm_cli.policy.attribution import extend_origins
+
+    _merged, base = _compose("name: a\ndependencies:\n  deny: [x/*]\n")
+    _added, layer = _compose("name: b\ndependencies:\n  deny: [x/*, y/*]\n")
+
+    extended = extend_origins(base, layer, added_size=1)
+
+    assert extended.size == 2
+    assert extended.rules["dependencies.deny"] == ((0, ("x/*",)), (1, ("x/*", "y/*")))
+    # A layer whose evidence does not match its chain sources proves nothing.
+    assert extend_origins(base, layer, added_size=2) is None
+    assert extend_origins(None, layer, added_size=1) is None
+    assert extend_origins(base, None, added_size=1) is None

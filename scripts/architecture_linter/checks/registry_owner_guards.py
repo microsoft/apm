@@ -62,6 +62,7 @@ from scripts.architecture_linter.checks.registry_deprecation_catalog import (
     check_deprecation_catalog_text,
 )
 from scripts.architecture_linter.checks.registry_output_guards import (
+    json_schema_version_findings,
     library_output_findings,
 )
 from scripts.architecture_linter.checks.registry_shared import (
@@ -438,6 +439,10 @@ _TARGET_REWRITE_CALLS: dict[str, tuple[str, ...]] = {
     "src/apm_cli/commands/init.py": (
         "rewrite_target_names(ManifestTargetDeclaration.from_mapping(data, apm_yml_path))",
         "targets = option_target_names(target_flag)",
+    ),
+    # The compile -g hint respells a singular target: through the owner (#6572).
+    "src/apm_cli/install/phases/finalize.py": (
+        "declaration.targets_replacement(user_scope=True, adding=tuple(undeclared))",
     ),
     "src/apm_cli/install/manifest_helpers.py": (
         "return option_target_names(target)",
@@ -1019,8 +1024,9 @@ def _check_output_diagnostics(provider: FactsProvider) -> Iterable[Violation]:
     """User-facing output must route through the CommandLogger / console owner.
 
     Combines the AC12 doctor-status guard, the #3754 policy-discovery guard
-    and the #4089 library-output guard (MCP client adapters and the safe
-    installer emit through CommandLogger); all report under
+    the #4089 library-output guard (MCP client adapters and the safe
+    installer emit through CommandLogger) and the #6310 JSON schema_version
+    owner check; all report under
     ``registry_delegation.output_diagnostics``.
     """
     rule_id = "registry_delegation.output_diagnostics"
@@ -1029,6 +1035,7 @@ def _check_output_diagnostics(provider: FactsProvider) -> Iterable[Violation]:
         *_target_error_status_findings(provider, rule_id),
         *_policy_discovery_output_findings(provider, rule_id),
         *library_output_findings(provider, rule_id),
+        *json_schema_version_findings(provider, rule_id),
     )
 
 
@@ -1970,7 +1977,8 @@ RULES: tuple[Rule, ...] = (
         description=(
             "User-facing status symbols must come from utils/console.py STATUS_SYMBOLS; "
             "policy discovery returns diagnostics as data, not logger output; MCP client "
-            "adapters and the safe installer emit through CommandLogger."
+            "adapters and the safe installer emit through CommandLogger; JSON object "
+            "output takes schema_version from utils/json_output.py."
         ),
         check=_check_output_diagnostics,
     ),

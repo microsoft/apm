@@ -66,6 +66,7 @@ from .lockfile_support import (  # noqa: F401
     _normalize_exec_allowed_types,
     _normalized_mcp_provenance,
     _replay_pairing,
+    index_marketplace_labels,
     recorded_generator,
 )
 from .lockfile_version_remedy import with_version_remedy
@@ -1175,12 +1176,10 @@ class LockFile:
         These labels associate declarations with locked coordinates; they are
         not a catalog trust identity and never authorize a catalog refresh.
         """
-        index: dict[tuple[str, str], LockedDependency | None] = {}
-        for dep in self.dependencies.values():
-            if dep.discovered_via and dep.marketplace_plugin_name:
-                pair = (dep.discovered_via, dep.marketplace_plugin_name)
-                index[pair] = None if pair in index else dep
-        return index
+        return index_marketplace_labels(
+            ((dep.discovered_via, dep.marketplace_plugin_name), dep)
+            for dep in self.dependencies.values()
+        )
 
     def get_dependency_by_marketplace(
         self, marketplace_name: str, plugin_name: str

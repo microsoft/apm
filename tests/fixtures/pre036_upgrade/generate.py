@@ -38,6 +38,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT))
 
+from tests.utils.apm_launcher import apm_command, guarded_env  # noqa: E402
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment  # noqa: E402
 
 PACKAGE_FILES = {
@@ -140,9 +141,10 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as scratch:
         world = IsolatedApmEnvironment.create(Path(scratch) / "world", base_env=dict(os.environ))
-        env = world.subprocess_env()
+        env = guarded_env(world.subprocess_env())
+        command = apm_command(env={"APM_BINARY_PATH": str(args.apm)})
         version_text = subprocess.run(
-            [str(args.apm), "--version"], check=True, capture_output=True, text=True, env=env
+            [*command, "--version"], check=True, capture_output=True, text=True, env=env
         ).stdout.strip()
         match = re.search(r"version (\d+\.\d+\.\d+)", version_text)
         if match is None:
@@ -154,7 +156,7 @@ def main() -> int:
         (project / "apm.yml").write_text(manifest_text, encoding="ascii")
         for name in target_dirs:
             (project / name).mkdir()
-        subprocess.run([str(args.apm), "install", "--no-policy"], check=True, cwd=project, env=env)
+        subprocess.run([*command, "install", "--no-policy"], check=True, cwd=project, env=env)
         if args.out.exists():
             shutil.rmtree(args.out)
         (args.out / "project").mkdir(parents=True)

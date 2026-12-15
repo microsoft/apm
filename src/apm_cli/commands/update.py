@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import shlex
 import sys
 from dataclasses import dataclass
@@ -95,6 +96,7 @@ from ..install.errors import (
     RequiredIntegrationError,
     reject_manifest_before_write,
 )
+from ..install.helpers.gitattributes import keeps_generated_marking
 from ..install.locking import serialized_lifecycle
 from ..install.lsp.integration import LspPreflight
 from ..install.plan import UpdatePlan, render_plan_text
@@ -107,6 +109,8 @@ from ._helpers import (
     resolve_requested_packages,
     trust_transitive_mcp_option,
 )
+from ._update_json import FORMAT_META, json_failure_boundary
+from ._update_report import CONSENT_REQUIRED, active_observer
 
 if TYPE_CHECKING:
     from ..core.command_logger import CommandLogger
@@ -124,6 +128,10 @@ class _UpdateRunState:
     proceeded: bool = False
     revision_pins_applied: bool = False
     cache_rehydration_requested: bool = False
+    pre_update_fired: bool = False
+    # Missing or stale apm_modules copies this run must restore (#6441); the
+    # request above also lets an approval-only reconciliation proceed.
+    cache_restore_required: bool = False
     gate_retirement: bool = False
     pin_repairs: tuple[Any, ...] = ()
 
@@ -248,13 +256,14 @@ def _stdin_is_tty() -> bool:
 def _module_cache_needs_rehydration(
     lockfile: LockFile | None,
     modules_dir: Path,
+    keys: frozenset[str] | None = None,
 ) -> bool:
-    """Return whether a locked dependency tree has no materialized cache."""
+    """Return whether a locked dependency tree (or only *keys*) has no materialized cache."""
     if lockfile is None:
         return False
     has_locked_dependency = False
     for key, dependency in lockfile.dependencies.items():
-        if key == ".":
+        if key == "." or (keys is not None and key not in keys):
             continue
         has_locked_dependency = True
         install_path = dependency.to_dependency_ref().get_install_path(modules_dir)
@@ -263,8 +272,42 @@ def _module_cache_needs_rehydration(
     return has_locked_dependency
 
 
-def _locked_copy_contradicts_lock(lockfile: LockFile | None, modules_dir: Path) -> bool:
-    """Whether a materialized locked package no longer matches its ``content_hash``.
+def _missing_copy_keys(lockfile: LockFile | None, modules_dir: Path) -> frozenset[str]:
+    """The locked keys whose copy is not materialized under *modules_dir*."""
+    if lockfile is None:
+        return frozenset()
+    return frozenset(
+        key
+        for key, dependency in lockfile.dependencies.items()
+        if key != "." and not dependency.to_dependency_ref().get_install_path(modules_dir).exists()
+    )
+
+
+def _selected_copies_need_restore(
+    lockfile: LockFile | None,
+    only_packages: list[str] | None,
+    selected_keys: frozenset[str],
+    missing: frozenset[str],
+    contradicting: frozenset[str],
+) -> bool:
+    """Whether any copy this run installs was missing or stale before it ran.
+
+    *selected_keys* is install's effective selection (a named update's resolved
+    subtree, with subdirectory parents and shared children); *missing* and
+    *contradicting* were found before install, which restores copies while it
+    resolves. A named update never touches the others, so their copies stay
+    as found; an unnamed update installs them all.
+    """
+    if not only_packages:
+        return True
+    locked = lockfile.dependencies if lockfile is not None else {}
+    selected = frozenset(key for key in selected_keys if key != "." and key in locked)
+    return bool(selected & (missing | contradicting))
+
+
+def _locked_copy_contradicts_lock(lockfile: LockFile | None, modules_dir: Path) -> frozenset[str]:
+    """The locked keys whose materialized package no longer matches its
+    ``content_hash`` (empty, so falsy, when every copy matches).
 
     An update with no ref change still runs install when a copy contradicts
     the lock, so install's locked-source verdict
@@ -272,9 +315,10 @@ def _locked_copy_contradicts_lock(lockfile: LockFile | None, modules_dir: Path) 
     it or refuses, as ``apm install``, ``--frozen`` and ``audit --ci`` do (#4385).
     """
     if lockfile is None:
-        return False
+        return frozenset()
     from apm_cli.install.source_helpers import locked_content_mismatch
 
+    found: set[str] = set()
     for key, dependency in lockfile.dependencies.items():
         # Local packages re-copy from their source on every install, so their
         # copy carries no locked-source verdict (as audit's replay skips them).
@@ -284,8 +328,8 @@ def _locked_copy_contradicts_lock(lockfile: LockFile | None, modules_dir: Path) 
         if install_path.is_dir() and locked_content_mismatch(
             key, dependency, install_path, lockfile=lockfile
         ):
-            return True
-    return False
+            found.add(key)
+    return frozenset(found)
 
 
 def _executables_need_reconcile(
@@ -372,9 +416,17 @@ def _reconcile_note(exec_reconcile_required: bool, gate_retirement: bool) -> str
 
 
 def _enforce_policy_without_changes(
-    apm_package: Any, scope: InstallScope, logger: InstallLogger, dry_run: bool
+    apm_package: Any,
+    scope: InstallScope,
+    logger: InstallLogger,
+    dry_run: bool,
+    verified_sources: Any = None,
 ) -> None:
-    """Apply org policy to the declared dependencies when an update changes nothing."""
+    """Apply org policy to the declared dependencies when an update changes nothing.
+
+    A marketplace declaration is judged as the verified source its resolution
+    selected, as install judges it (#6321).
+    """
     from apm_cli.core.scope import InstallScope as _Scope
     from apm_cli.core.scope import get_deploy_root, manifest_root
     from apm_cli.install.pipeline_entry import enforce_declared_policy
@@ -387,6 +439,7 @@ def _enforce_policy_without_changes(
         list(apm_package.get_all_mcp_dependencies()) or None,
         logger,
         dry_run=dry_run,
+        verified_sources=verified_sources,
     )
 
 
@@ -591,6 +644,21 @@ def _run_mcp_lsp_integration(
     )
 
 
+def _project_manifest() -> tuple[Path | None, Path | None]:
+    """The one discovery of the project ``apm update`` acts on (walks up from cwd)."""
+    return discover_project_manifest()
+
+
+def _marking_project_root() -> Path | None:
+    """The discovered project, whose lock its .gitattributes block follows (#3207).
+
+    None without a manifest: ``apm update`` then forwards to self-update, which
+    no .gitattributes state may block.
+    """
+    manifest_path, _refused = _project_manifest()
+    return manifest_path.parent if manifest_path is not None else None
+
+
 def _resolve_only_packages(packages: tuple[str, ...], declared: list) -> list[str] | None:
     """Resolve named packages to declared keys, or refuse with exit 1."""
     try:
@@ -622,13 +690,13 @@ def _handle_service_only_update(
     """Reconcile service-only manifests and return whether update is complete."""
     if apm_package.has_any_apm_dependencies():
         return False
+    from apm_cli.core.scope import InstallScope, get_apm_dir, get_deploy_root
     from apm_cli.policy.explicit_source import explicit_source_needs_standalone_check
 
-    if explicit_source_needs_standalone_check(apm_package):
+    if explicit_source_needs_standalone_check(apm_package, get_apm_dir(scope)):
         # An update preview can stop before the dependency policy gate (#1925).
         _enforce_policy_without_changes(apm_package, scope, logger, dry_run)
 
-    from apm_cli.core.scope import InstallScope, get_apm_dir, get_deploy_root
     from apm_cli.core.target_detection import resolve_package_target_decision
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
 
@@ -847,10 +915,26 @@ def _reverified_lock(lockfile, lock_path: Path, logger, *, dry_run: bool, market
         "the shared .agents/skills/ directory. Env: APM_LEGACY_SKILL_PATHS=1."
     ),
 )
+@click.option(
+    "--format",
+    "-f",
+    "output_format",
+    type=click.Choice(["text", "json"], case_sensitive=False),
+    default="text",
+    show_default=True,
+    expose_value=False,
+    callback=lambda ctx, _param, value: ctx.meta.__setitem__(FORMAT_META, value),
+    help=(
+        "Output format; json writes one versioned document to stdout, never prompts "
+        "(applying still needs --yes) and never forwards to 'apm self-update'."
+    ),
+)
 @trust_transitive_mcp_option
 @explicit_policy_option
 @click.pass_context
+@json_failure_boundary
 @serialized_lifecycle
+@keeps_generated_marking(project_root=_marking_project_root)
 def update(
     ctx: click.Context,
     packages: tuple[str, ...],
@@ -874,6 +958,7 @@ def update(
         apm update org/pkg-a org/pkg-b  # Refresh only the named packages
         apm update -g                   # Refresh user-scope deps (~/.apm/)
         apm update --policy ./org-policy.yml  # Also enforce a vendored policy
+        apm update --dry-run -f json    # Plan as one JSON document
     """
     from apm_cli.core.scope import InstallScope, get_manifest_path
     from apm_cli.integration.targets import (
@@ -882,6 +967,28 @@ def update(
     )
 
     ctx.with_resource(user_scope_link_policy(global_))
+    manifest_path, refused = (None, None) if global_ else _project_manifest()
+    if ctx.meta.get(FORMAT_META, "text").lower() == "json":
+        from ._update_json import run_update_json
+
+        run_update_json(
+            run=_run_dep_update,
+            project_manifest=manifest_path,
+            global_=global_,
+            check_only=check_only,
+            options={
+                "packages": packages,
+                "assume_yes": assume_yes,
+                "dry_run": dry_run,
+                "verbose": verbose,
+                "force": force,
+                "parallel_downloads": parallel_downloads,
+                "target": target,
+                "legacy_skill_paths": legacy_skill_paths or should_use_legacy_skill_paths(),
+                "trust_transitive_mcp": trust_transitive_mcp,
+            },
+        )
+        return
     if global_:
         # User scope: operate on $APM_HOME/apm.yml. The cwd manifest walk and
         # the self-update back-compat shim apply only to project scope.
@@ -900,7 +1007,6 @@ def update(
         project_root = manifest_path.parent
     else:
         scope = InstallScope.PROJECT
-        manifest_path, refused = discover_project_manifest()
         if manifest_path is None and refused is not None:
             # A stray manifest at or above $HOME is not a project (#5448): no
             # self-update forward either.
@@ -1007,6 +1113,7 @@ def _handle_unchanged_plan_no_op(
     scope: Any,
     logger: Any,
     dry_run: bool,
+    verified_sources: Any = None,
 ) -> bool:
     if retained_count:
         noun = "pin" if retained_count == 1 else "pins"
@@ -1019,7 +1126,7 @@ def _handle_unchanged_plan_no_op(
             "All dependencies already at their latest matching refs.",
             symbol="check",
         )
-    _enforce_policy_without_changes(apm_package, scope, logger, dry_run)
+    _enforce_policy_without_changes(apm_package, scope, logger, dry_run, verified_sources)
     return False
 
 
@@ -1181,6 +1288,38 @@ def _refuse_manifest_then_reconcile_hooks(apm_package, scope, *, logger, dry_run
         sys.exit(1)
 
 
+def _decline_plan() -> None:
+    """A declined update applies nothing, not even the .gitattributes block (#6485)."""
+    from apm_cli.install.helpers.gitattributes import note_cancelled
+
+    note_cancelled()
+    _rich_info("No changes applied.", symbol="info")
+
+
+def _observe_plan(plan_state, revision_pin_updates) -> None:
+    """Hand the plan state to a JSON-mode observer, when one is active."""
+    observer = active_observer()
+    if observer is not None:
+        observer.state = plan_state
+        observer.revision_pin_updates = tuple(revision_pin_updates)
+
+
+def _refuse_unconfirmed() -> None:
+    """Exit 1 where consent cannot be asked: JSON output or a non-interactive shell."""
+    observer = active_observer()
+    if observer is None and _stdin_is_tty():
+        return
+    message = (
+        "Cannot prompt for confirmation in non-interactive shell. "
+        "Re-run with --yes to apply, or --dry-run to preview."
+    )
+    if observer is not None:
+        message = "JSON output never prompts. Re-run with --yes to apply."
+        observer.refusal = (CONSENT_REQUIRED, message)
+    _rich_error(message)
+    sys.exit(1)
+
+
 def _run_dep_update_locked(
     *,
     assume_yes: bool,
@@ -1287,6 +1426,7 @@ def _run_dep_update_locked(
     revision_pin_updates = revision_pin_resolution.updates
 
     plan_state = _UpdateRunState()
+    _observe_plan(plan_state, revision_pin_updates)
     # v0.39.2 root rows of legacy marketplace subdir entries, staged after the
     # lock is re-verified below; written to apm.yml only at the consent gate (#5669).
     subdir_migrations: list = []
@@ -1307,25 +1447,37 @@ def _run_dep_update_locked(
         clear_apm_yml_cache()
         plan_state.revision_pins_applied = True
 
+    from apm_cli.core.lifecycle_scripts import DeferredPreInstall, deferring_pre_install
+
+    pre_install_gate = DeferredPreInstall()
+    _fire_pre_update = functools.partial(
+        _fire_pre_update_once,
+        plan_state,
+        pre_install_gate,
+        apm_package=staged_apm_package,
+        scope=scope,
+        logger=logger,
+        verbose=verbose,
+        # A preview executes nothing.
+        enabled=bool(all_declared_deps) and not dry_run,
+    )
+
     def _confirm_plan_application() -> bool:
         """Run the single update consent gate."""
         if assume_yes:
+            _fire_pre_update()
             _apply_revision_pin_manifest_updates()
             plan_state.proceeded = True
             return True
 
-        if not _stdin_is_tty():
-            _rich_error(
-                "Cannot prompt for confirmation in non-interactive shell. "
-                "Re-run with --yes to apply, or --dry-run to preview."
-            )
-            sys.exit(1)
+        _refuse_unconfirmed()
 
         proceed = click.confirm("Apply these changes?", default=False, show_default=True)
         plan_state.proceeded = proceed
         if not proceed:
-            _rich_info("No changes applied.", symbol="info")
+            _decline_plan()
             return False
+        _fire_pre_update()
         _apply_revision_pin_manifest_updates()
         return True
 
@@ -1364,15 +1516,28 @@ def _run_dep_update_locked(
             elif (
                 not _cache_rehydration_required and not _restored_provenance and not has_pin_repairs
             ):
+                # No changes to apply: pre-update runs as it always has.
+                _fire_pre_update()
                 return _handle_unchanged_plan_no_op(
                     len(revision_pin_resolution.skips),
                     apm_package,
                     scope,
                     logger,
                     dry_run,
+                    plan.verified_sources,
                 )
             if not has_pin_repairs:
-                plan_state.cache_rehydration_requested = True
+                plan_state.cache_rehydration_requested, plan_state.cache_restore_required = (
+                    True,
+                    _cache_rehydration_required
+                    and _selected_copies_need_restore(
+                        _existing_lock,
+                        only_packages,
+                        plan.selected_keys,
+                        _missing_keys,
+                        _contradicting_keys,
+                    ),
+                )
 
         rendered_pin_repairs = _render_pin_repairs_plan(pin_repairs)
         if rendered_pin_repairs:
@@ -1395,6 +1560,8 @@ def _run_dep_update_locked(
             return False
 
         if plan_state.cache_rehydration_requested:
+            # Unchanged refs need no consent; restoring copies is not a dependency change.
+            _fire_pre_update()
             plan_state.proceeded = True
             return True
 
@@ -1437,45 +1604,46 @@ def _run_dep_update_locked(
     # A named update retires the migrated root in the same lock write (R173 F5).
     _staged_migrations = tuple(subdir_migrations)
     _retired_roots = frozenset(migration.old_key for migration in _staged_migrations)
+    # Found before install: its resolve phase restores copies before the plan callback.
+    _contradicting_keys = _locked_copy_contradicts_lock(_existing_lock, _modules_dir)
+    _missing_keys = (
+        _missing_copy_keys(_existing_lock, _modules_dir) if only_packages else frozenset()
+    )
     _cache_rehydration_required = _module_cache_needs_rehydration(
         _existing_lock,
         _modules_dir,
-    ) or _locked_copy_contradicts_lock(_existing_lock, _modules_dir)
+    ) or bool(_contradicting_keys)
     _exec_reconcile_required = not _cache_rehydration_required and _executables_need_reconcile(
         _existing_lock, _modules_dir, scope, apm_package
     )
 
     with _manifest_restored_on_failure(manifest_backup, _staged_migrations):
         try:
-            _fire_update_scripts(
-                "pre-update",
-                apm_package=staged_apm_package,
-                scope=scope,
-                logger=logger,
-                verbose=verbose,
-                # A preview executes nothing.
-                enabled=bool(all_declared_deps) and not dry_run,
-            )
-
-            result = _install_apm_dependencies(
-                staged_apm_package,
-                update_refs=True,
-                verbose=verbose,
-                scope=scope,
-                only_packages=only_packages,
-                force=force,
-                parallel_downloads=parallel_downloads,
-                logger=logger,
-                plan_callback=_plan_callback,
-                marketplace_provenance=_restored_provenance or None,
-                retired_dep_keys=_retired_roots,
-                target=target,
-                legacy_skill_paths=legacy_skill_paths,
-                lsp_preflight=LspPreflight(),
-                trust_transitive_mcp=trust_transitive_mcp,
-                post_install_after_services=True,
-                preview_plan=dry_run,
-            )
+            # pre-update, then pre-install, fire at the consent gate in
+            # _plan_callback, never before it (#6410, #6425).
+            with deferring_pre_install(pre_install_gate):
+                result = _install_apm_dependencies(
+                    staged_apm_package,
+                    update_refs=True,
+                    verbose=verbose,
+                    scope=scope,
+                    only_packages=only_packages,
+                    force=force,
+                    parallel_downloads=parallel_downloads,
+                    logger=logger,
+                    plan_callback=_plan_callback,
+                    marketplace_provenance=_restored_provenance or None,
+                    retired_dep_keys=_retired_roots,
+                    target=target,
+                    legacy_skill_paths=legacy_skill_paths,
+                    lsp_preflight=LspPreflight(),
+                    trust_transitive_mcp=trust_transitive_mcp,
+                    post_install_after_services=True,
+                    preview_plan=dry_run,
+                )
+                # Nothing reached the plan gate (nothing to resolve): no change
+                # was proposed, so the pre scripts run as they always have.
+                _fire_pre_update(unplanned_only=True)
         except FrozenInstallError as e:
             _rich_error(str(e))
             for reason in e.reasons:
@@ -1612,6 +1780,27 @@ def _run_dep_update_locked(
             verbose=verbose,
             enabled=bool(all_declared_deps),
         )
+
+
+def _fire_pre_update_once(
+    state: _UpdateRunState,
+    pre_install: Any,
+    *,
+    unplanned_only: bool = False,
+    **script_options: Any,
+) -> None:
+    """Run ``pre-update`` then the held ``pre-install`` once the update may apply.
+
+    The consent gate calls this after approval, and a run with no change to
+    apply calls it as before; a run refused or declined at the gate never does
+    (#6410, #6425). ``pre_install`` is the update's ``DeferredPreInstall``.
+    ``unplanned_only`` fires only when the plan gate was never reached.
+    """
+    if state.pre_update_fired or (unplanned_only and state.plan is not None):
+        return
+    state.pre_update_fired = True
+    _fire_update_scripts("pre-update", **script_options)
+    pre_install.fire()
 
 
 def _fire_update_scripts(

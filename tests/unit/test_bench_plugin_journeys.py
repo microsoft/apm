@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.benchmarks import ci_bench, journeys
+from tests.utils.apm_launcher import apm_command
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-PERF-count-budgets")]
 
@@ -61,7 +62,7 @@ def test_the_tree_digest_changes_with_one_deployed_byte(tmp_path) -> None:
     assert before[0] != after[0]
 
 
-_ENGINE = [sys.executable, "-m", "apm_cli.cli"]  # this tree's build, asked like a bench side
+_ENGINE = [*apm_command(instrumented=True)]  # this tree's build, asked like a bench side
 
 
 def _ctx(root: Path) -> SimpleNamespace:
@@ -280,7 +281,7 @@ class _SetupCtx(journeys.Context):
         home = self.work / "home"
         newest = max((p.stat().st_mtime for p in home.rglob("*")), default=0.0)
         self.settled_s = time.time() - newest  # how long the last setup write had settled
-        return self.timed_code, self.timed_tail, 0.0
+        return self.timed_code, self.timed_tail, 0.0, 0
 
     timed_tail = "boom"
 
@@ -370,7 +371,7 @@ def _stub_build(root: Path, deploy_root: str | None) -> tuple[list[str], Path]:
         "_USER if user_scope else _PROJECT)}\n",
         encoding="utf-8",
     )
-    return [sys.executable, "-m", "apm_cli.cli"], root / "stub"
+    return [*apm_command(instrumented=True)], root / "stub"
 
 
 @pytest.mark.parametrize(

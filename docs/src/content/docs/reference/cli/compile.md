@@ -290,8 +290,9 @@ apm compile -g
 `apm compile` generates root context files: `AGENTS.md`, `CLAUDE.md`,
 `GEMINI.md`, `.github/copilot-instructions.md` (see
 [Output layout per target](#output-layout-per-target) below for the
-full per-target breakdown). Teams that commit these files into source
-control face a consistency problem: without `target:` or `targets:` set in
+full per-target breakdown). These files are committed (see
+[What to commit](../../../concepts/how-apm-works/#what-to-commit)), which raises
+a consistency problem: without `target:` or `targets:` set in
 `apm.yml`, auto-detection decides which files to produce based on which tool
 folders exist on the current machine. A contributor with only `.claude/` locally
 produces `claude` output only; a developer who also has `.github/`
@@ -476,6 +477,11 @@ in subdirectories, this is the distributed default in effect; see
 [Where compiled context files land](../../../consumer/choose-harnesses/#compiled-outputs)
 for the rationale, or pass `--single-agents` for a single-file
 output.
+
+For placement, `applyTo: "src/*.py"` matches `src/a.py` but not
+`src/api/b.py`. Use `src/**/*.py` for both. Patterns without `/`
+still match against the relative path or the filename, so `*.py`
+matches Python files at any depth.
 
 Placement counts only authored files. `AGENTS.md`, `CLAUDE.md` and
 `GEMINI.md` files that carry the APM-generated marker header (that is,

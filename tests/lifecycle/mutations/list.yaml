@@ -111,9 +111,9 @@ mutations:
     status: planned
   - id: list-12-reads-profiles-yml
     promise: HC-LIST-12
-    owner: src/apm_cli/lens/apm_layers.py::collect
-    breaks: the source is read from the profiles.yml definition
-    red: the audit hook records an open of profiles.yml; source is not personal:NAME
+    owner: src/apm_cli/lens/personal_layer.py::read_personal_layer
+    breaks: the personal layer reads each applied profile's saved definition (<APM_HOME>/profiles/<NAME>.yml)
+    red: the open probe records an open under <APM_HOME>/profiles
     red_cells: every-applicable
     status: planned
   - id: list-13-missing-trusted-ok

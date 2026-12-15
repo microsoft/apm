@@ -20,6 +20,7 @@ from typing import Any
 import click
 
 from apm_cli.utils.console import new_table
+from apm_cli.utils.json_output import with_schema_version
 
 from ..core.command_logger import CommandLogger
 from ..policy._help_text import POLICY_SOURCE_FORMS_HELP
@@ -223,7 +224,7 @@ def _build_report(
 
 def _render_json(report: dict[str, Any]) -> None:
     """Emit the report as a single JSON object on stdout."""
-    click.echo(json.dumps(report, indent=2, sort_keys=True))
+    click.echo(json.dumps(with_schema_version(report), indent=2, sort_keys=True))
 
 
 def _render_table(report: dict[str, Any]) -> None:

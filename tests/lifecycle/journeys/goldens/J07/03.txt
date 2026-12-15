@@ -23,4 +23,5 @@ $ apm update --yes
   - .agents/skills/legacy/
 [i] New locked content for 1 dependency (see apm.lock.yaml)
 Updated 1 APM dependency and 1 revision pin in apm.yml.
+[i] Updated generated-file marking in .gitattributes
 --- stderr
