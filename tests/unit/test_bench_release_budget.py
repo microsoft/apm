@@ -600,3 +600,35 @@ def test_an_inconclusive_report_reruns_once_and_never_again(tmp_path: Path) -> N
     assert _report(first, budget) == 3
     assert _report(second, budget, first / "out.json", pairs=30) == 0
     assert _report(third, budget, second / "out.json", pairs=30) == 2
+
+
+# The trace a fresh token install prints on 0.40.3 (perf-bench run 49455270182): its
+# github-auth-first warning keeps the run from attesting, and the line still proves
+# the shipped entrypoint ran.
+_AUTH_OUTCOME = (
+    "no attestation (printed: [!] github-auth-first is enabled: git credentials will be "
+    "forwarded on the first)"
+)
+
+
+@pytest.mark.parametrize(
+    ("journey", "outcome", "verdict"),
+    [
+        ("install-cold-auth", _AUTH_OUTCOME, "VALID"),
+        ("install-cold-auth", "attested", "VALID"),
+        ("install-cold-auth", "no attestation (printed: [!] something else is wrong)", "VOID"),
+        ("install-cold-auth", None, "VOID"),
+        ("install-cold-auth", "hit", "VOID"),
+        ("install-cold-auth", "recorded", "VOID"),
+        ("install-cold-auth", "miss (expired)", "VOID"),
+        ("install-cold-auth", f"{_AUTH_OUTCOME}, hit", "VOID"),
+        ("install-cold", _AUTH_OUTCOME, "VOID"),
+        ("install-cold", "attested", "VALID"),
+    ],
+)
+def test_only_the_token_install_may_end_without_attestation(
+    journey, outcome, verdict, tmp_path
+) -> None:
+    rows = release_engagement.evaluate(_cells(journey, [outcome] * 2), tmp_path, "binary", 2)
+
+    assert [r["verdict"] for r in rows] == [verdict]

@@ -5,7 +5,10 @@ only ``apm_cli.entrypoint`` prints, with the outcome its journey must produce:
 
 - a fresh install (``install-cold``, ``install-cold-auth``, run with
   ``--trace-fresh``): ``attested``, a full install that wrote its record and did
-  not replay;
+  not replay. The token install (``install-cold-auth``) may also end with
+  ``no attestation (printed: [!] github-auth-first is enabled...)``: that
+  warning keeps the run from attesting, and the line still proves the entrypoint
+  ran. Any other ``no attestation`` reason is VOID;
 - the first unchanged re-install (``install-noop``): ``recorded``;
 - every later re-install (``install-noop-replay``): ``hit``, a replay.
 
@@ -25,14 +28,20 @@ that contributed to a release cell, or the cell is VOID.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
-# Journey -> the verdict-record outcome every timed step of it must end with.
+# The trace of a token install that printed its github-auth-first warning
+# (apm_cli.install.verdict_record._settle): byte-matched as a prefix, closed by ")".
+AUTH_FIRST_UNATTESTED = "no attestation (printed: [!] github-auth-first is enabled"
+_PREFIX_OUTCOMES = frozenset({AUTH_FIRST_UNATTESTED})
+
+# Journey -> the verdict-record outcomes one of which every timed step must end with.
 RULES = {
-    "install-cold": "attested",
-    "install-cold-auth": "attested",
-    "install-noop": "recorded",
-    "install-noop-replay": "hit",
+    "install-cold": ("attested",),
+    "install-cold-auth": ("attested", AUTH_FIRST_UNATTESTED),
+    "install-noop": ("recorded",),
+    "install-noop-replay": ("hit",),
 }
 POPULATIONS = ("sha", "pypi", "binary")
 BINARY_COUNTS = (
@@ -43,10 +52,22 @@ SIDES = ("base", "new")
 COUNTS_RUN = "counts-"
 
 
-def engaged(outcome: str | None, token: str) -> bool:
-    """Whether every step of one sample ends in *token* (steps join with "; ")."""
+def _ends_with(step: str, token: str) -> bool:
+    """Whether the last outcome of one step (outcomes join with ", ") is *token*."""
+    tail = r"[^()]*\)" if token in _PREFIX_OUTCOMES else ""
+    return re.search(rf"(?:^|, ){re.escape(token)}{tail}$", step.strip()) is not None
+
+
+def engaged(outcome: str | None, tokens: str | tuple[str, ...]) -> bool:
+    """Whether every step of one sample ends in one of *tokens* (steps join with "; ")."""
+    tokens = (tokens,) if isinstance(tokens, str) else tokens
     steps = outcome.split("; ") if outcome else []
-    return bool(steps) and all(step.split(", ")[-1].strip() == token for step in steps)
+    return bool(steps) and all(any(_ends_with(step, t) for t in tokens) for step in steps)
+
+
+def rule_text(tokens: tuple[str, ...]) -> str:
+    """The rule as the release table names it."""
+    return " or ".join(f"{t}...)" if t in _PREFIX_OUTCOMES else t for t in tokens)
 
 
 def shard_of(path: Path, root: Path) -> str:
@@ -103,13 +124,13 @@ def duplicate_labels(sides: dict) -> list[str]:
     return reasons
 
 
-def _side_void(token: str, records: list[dict], expected: int | None) -> str:
+def _side_void(token: tuple[str, ...], records: list[dict], expected: int | None) -> str:
     samples = [s for r in records if not r.get("error") for s in r.get("samples", [])]
     if not samples:
         return "no samples"
     bad = [s.get("replay") or "untraced" for s in samples if not engaged(s.get("replay"), token)]
     if bad:
-        return f"{len(bad)}/{len(samples)} samples not '{token}' (first: {bad[0]})"
+        return f"{len(bad)}/{len(samples)} samples not '{rule_text(token)}' (first: {bad[0]})"
     if expected is not None and len(samples) < expected:
         return f"{len(samples)} samples < {expected}"
     return ""
@@ -146,7 +167,7 @@ def evaluate(cells: dict, root: Path, population: str, expected: int | None) -> 
                 "fixture": key[0],
                 "journey": key[1],
                 "rtt_ms": key[2],
-                "rule": token,
+                "rule": rule_text(token),
                 "pairs": pairs,
                 "counts": counts,
                 "verdict": "VOID" if reasons else "VALID",
