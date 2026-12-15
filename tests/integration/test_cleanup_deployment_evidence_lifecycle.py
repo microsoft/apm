@@ -139,7 +139,13 @@ class _World:
         return clone
 
 
-def _world(tmp_path: Path, apm_binary_path: Path, *, dependency: str = f"{_DEP}#v0.1.0"):
+def _world(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    *,
+    dependency: str = f"{_DEP}#v0.1.0",
+    targets: tuple[str, ...] = ("copilot",),
+):
     isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
     env = isolated.subprocess_env()
     repositories = LocalGitRepositoryFactory(isolated.repository_root, env=env)
@@ -155,7 +161,7 @@ def _world(tmp_path: Path, apm_binary_path: Path, *, dependency: str = f"{_DEP}#
         {
             "name": "consumer",
             "version": "1.0.0",
-            "targets": ["copilot"],
+            "targets": list(targets),
             "dependencies": {"apm": [dependency], "mcp": []},
         },
         project / "apm.yml",
@@ -184,16 +190,16 @@ def _world(tmp_path: Path, apm_binary_path: Path, *, dependency: str = f"{_DEP}#
     return world
 
 
-def _forge_row(root: Path) -> bytes:
+def _forge_row(root: Path, relative: str = _FORGED) -> bytes:
     """Claim a committed user file in the lock with the hash of its own bytes."""
-    user = root / _FORGED
+    user = root / relative
     _write(user, "---\napplyTo: '**'\n---\n# My own notes\n")
     lock_path = root / "apm.lock.yaml"
     lock = LockFile.read(lock_path)
     assert lock is not None
     (dependency,) = lock.dependencies.values()
-    dependency.deployed_files.append(_FORGED)
-    dependency.deployed_file_hashes[_FORGED] = compute_file_hash(user)
+    dependency.deployed_files.append(relative)
+    dependency.deployed_file_hashes[relative] = compute_file_hash(user)
     DeploymentLedgerCodec.refresh_from_legacy(lock)
     lock.write(lock_path)
     return user.read_bytes()
@@ -693,3 +699,36 @@ def test_a_version_move_judges_the_claim_by_the_locked_render(
     else:
         assert _FORGED in _lock_text(clone), output
         assert _CLAIM_DROPPED not in output, output
+
+
+@pytest.mark.parametrize("install", ["narrowed", "full"])
+def test_only_a_rendered_target_disproves_its_claim(
+    tmp_path: Path, apm_binary_path: Path, install: str
+) -> None:
+    """A claim of a declared target the install does not render stays (req-lk-020 (b)).
+
+    On a receipt-less clone, ``--target copilot`` renders no claude output, so it
+    cannot disprove a claude claim; the full install renders claude and drops it.
+    """
+    world = _world(tmp_path, apm_binary_path, targets=("copilot", "claude"))
+    clone = world.clone()
+    forged = ".claude/rules/user.md"
+    user_bytes = _forge_row(clone, forged)
+    claude = [line for line in _lock_text(clone).splitlines() if ".claude/" in line]
+    assert len(claude) > 1, "premise: the lock claims the claude target's files"
+    narrowed = install == "narrowed"
+
+    output = world.apm(
+        clone, "install", *(("--target", "copilot") if narrowed else ()), "--no-policy"
+    )
+
+    assert (clone / forged).read_bytes() == user_bytes
+    dropped = f"Dropped lock claim for {forged}: APM did not write it"
+    if narrowed:
+        lock = _lock_text(clone)
+        for line in claude:
+            assert line in lock, (line, output)
+        assert "Dropped lock claim" not in output, output
+    else:
+        assert forged not in _lock_text(clone), output
+        assert output.count(dropped) == 1, output
