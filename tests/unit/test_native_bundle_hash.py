@@ -107,13 +107,14 @@ def test_a_member_directory_swapped_for_a_link_after_listing_is_never_read(
     tmp_path: Path,
 ) -> None:
     """The digest reads members only under the root: a linked ancestor raises (#6342)."""
-    from apm_cli.utils.content_hash import _hash_native_files, native_plugin_files
+    from apm_cli.utils.content_hash import _hash_native_files, _root_identity, native_plugin_files
 
     root, outside = tmp_path / "plugin", tmp_path / "outside"
     (root / "skills" / "review").mkdir(parents=True)
     (root / "skills" / "review" / "SKILL.md").write_bytes(b"inside")
     (outside / "review").mkdir(parents=True)
     (outside / "review" / "SKILL.md").write_bytes(b"outside")
+    identity = _root_identity(root)
     files = native_plugin_files(root)
     assert files == [Path("skills/review/SKILL.md")]
     (root / "skills" / "review" / "SKILL.md").unlink()
@@ -122,4 +123,66 @@ def test_a_member_directory_swapped_for_a_link_after_listing_is_never_read(
     (root / "skills").symlink_to(outside, target_is_directory=True)
 
     with pytest.raises(OSError):
-        _hash_native_files(root, files)
+        _hash_native_files(root, files, identity=identity)
+
+
+def _plugin_tree(root: Path, body: bytes) -> None:
+    (root / "skills" / "review").mkdir(parents=True)
+    (root / "skills" / "review" / "SKILL.md").write_bytes(body)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory links; Windows refuses by lstat")
+def test_a_linked_plugin_root_is_refused_and_never_read(tmp_path: Path) -> None:
+    """The root itself must not be a link: its target is outside the listed boundary (#6342)."""
+    from apm_cli.utils.content_hash import compute_native_plugin_hash
+
+    _plugin_tree(tmp_path / "outside", b"outside")
+    root = tmp_path / "plugin"
+    root.symlink_to(tmp_path / "outside", target_is_directory=True)
+
+    with pytest.raises((OSError, PathTraversalError)):
+        compute_native_plugin_hash(root)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory links; Windows refuses by lstat")
+def test_a_root_swapped_for_a_link_after_listing_is_never_read(tmp_path: Path) -> None:
+    """The root opens with O_NOFOLLOW and must be the directory that was listed."""
+    from apm_cli.utils.content_hash import _hash_native_files, _root_identity, native_plugin_files
+
+    root = tmp_path / "plugin"
+    _plugin_tree(root, b"inside")
+    _plugin_tree(tmp_path / "outside", b"outside")
+    identity = _root_identity(root)
+    files = native_plugin_files(root)
+    root.rename(tmp_path / "moved")
+    root.symlink_to(tmp_path / "outside", target_is_directory=True)
+
+    with pytest.raises(OSError):
+        _hash_native_files(root, files, identity=identity)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory links; Windows refuses by lstat")
+def test_an_ancestor_swapped_for_a_link_after_listing_is_never_read(tmp_path: Path) -> None:
+    """A directory above the root swapped after listing opens another root: fail closed."""
+    from apm_cli.utils.content_hash import _hash_native_files, _root_identity, native_plugin_files
+
+    root = tmp_path / "parent" / "plugin"
+    _plugin_tree(root, b"inside")
+    _plugin_tree(tmp_path / "outside" / "plugin", b"outside")
+    identity = _root_identity(root)
+    files = native_plugin_files(root)
+    (tmp_path / "parent").rename(tmp_path / "moved")
+    (tmp_path / "parent").symlink_to(tmp_path / "outside", target_is_directory=True)
+
+    with pytest.raises(OSError):
+        _hash_native_files(root, files, identity=identity)
+
+
+def test_a_real_plugin_root_still_hashes(tmp_path: Path) -> None:
+    from apm_cli.utils.content_hash import compute_native_plugin_hash
+
+    root = tmp_path / "plugin"
+    _plugin_tree(root, b"inside")
+
+    first = compute_native_plugin_hash(root)
+    assert first.startswith("sha256:") and compute_native_plugin_hash(root) == first

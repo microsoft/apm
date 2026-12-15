@@ -4,7 +4,7 @@ import errno
 import hashlib
 import os
 import stat
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -349,7 +349,9 @@ def compute_native_bundle_hash(package_path: Path) -> str:
     """
     if package_path.is_symlink():
         raise PathTraversalError(f"Native bundle integrity refuses symlink: {package_path}")
-    return _hash_native_files(package_path, _package_files(package_path, native=True))
+    return _listed_native_hash(
+        package_path, lambda _root: _package_files(package_path, native=True)
+    )
 
 
 # APM's own normalization output in a materialized plugin, never publisher content.
@@ -385,7 +387,7 @@ def compute_native_plugin_hash(plugin_root: Path) -> str:
     """
     if plugin_root.is_symlink():
         raise PathTraversalError(f"Native plugin integrity refuses symlink: {plugin_root}")
-    return _hash_native_files(plugin_root, native_plugin_files(plugin_root))
+    return _listed_native_hash(plugin_root, native_plugin_files)
 
 
 def compute_native_plugin_pin(plugin_root: Path) -> str:
@@ -398,7 +400,7 @@ def compute_native_plugin_pin(plugin_root: Path) -> str:
     """
     if plugin_root.is_symlink():
         raise PathTraversalError(f"Native plugin integrity refuses symlink: {plugin_root}")
-    return _hash_native_files(plugin_root, native_plugin_files(plugin_root), include_mode=False)
+    return _listed_native_hash(plugin_root, native_plugin_files, include_mode=False)
 
 
 def unpinned_apm_copy(plugin_root: Path) -> str | None:
@@ -463,36 +465,86 @@ def bounded_native_reads(max_bytes: int) -> Iterator[None]:
         _NATIVE_READ_BUDGET.reset(token)
 
 
-def _anchored_member_fd(root: Path, relative: PurePath) -> int:
+_ANCHORED_OPENS = (
+    os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
+)
+
+
+@dataclass(frozen=True)
+class _NativeRoot:
+    """A native root bound to the directory it was listed as: path, identity, open fd."""
+
+    path: Path
+    identity: tuple[int, int]
+    fd: int | None
+
+
+def _root_identity(root: Path) -> tuple[int, int]:
+    """``(st_dev, st_ino)`` of *root* as listed; a link or non-directory root is refused."""
+    info = root.lstat()
+    if is_link_stat(info) or not stat.S_ISDIR(info.st_mode):
+        raise OSError(errno.ELOOP, "native plugin root is a link or not a directory", str(root))
+    return info.st_dev, info.st_ino
+
+
+@contextmanager
+def _opened_root(path: Path, identity: tuple[int, int]) -> Iterator[_NativeRoot]:
+    """Open *path* once without following a link and require it to be the listed directory.
+
+    A root, or any directory above it, swapped after the file list was taken
+    opens a different directory (or a link), so the digest fails closed. Cost:
+    one ``lstat`` before listing and one ``fstat`` here per digest; members then
+    open relative to this one descriptor.
+    """
+    if not _ANCHORED_OPENS:
+        yield _NativeRoot(path, identity, None)
+        return
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(descriptor)
+        if (info.st_dev, info.st_ino) != identity:
+            raise OSError(errno.ESTALE, "native plugin root changed after it was listed", str(path))
+        yield _NativeRoot(path, identity, descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _anchored_member_fd(root: _NativeRoot, relative: PurePath) -> int:
     """Open ``root/relative`` read-only, following no link at any component under *root*.
 
     POSIX opens each directory relative to its verified parent descriptor
-    (``O_NOFOLLOW``), so an ancestor swapped for a link after the file list was
-    taken raises ``OSError`` instead of reading outside the plugin root. Without
-    ``dir_fd`` (Windows) each ancestor is refused by ``lstat`` before the open.
+    (``O_NOFOLLOW``), starting at the root's own descriptor. Without ``dir_fd``
+    (Windows) the root's identity and each ancestor are checked by ``lstat``.
     """
     parts = relative.parts
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    if os.open in os.supports_dir_fd and nofollow and hasattr(os, "O_DIRECTORY"):
-        parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    if root.fd is not None:
+        parent = root.fd
         try:
             for part in parts[:-1]:
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | nofollow, dir_fd=parent)
-                os.close(parent)
+                flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                child = os.open(part, flags, dir_fd=parent)
+                if parent != root.fd:
+                    os.close(parent)
                 parent = child
-            return os.open(parts[-1], os.O_RDONLY | nofollow | os.O_NONBLOCK, dir_fd=parent)
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            return os.open(parts[-1], flags, dir_fd=parent)
         finally:
-            os.close(parent)
-    ancestor = root
+            if parent != root.fd:
+                os.close(parent)
+    if _root_identity(root.path) != root.identity:
+        raise OSError(
+            errno.ESTALE, "native plugin root changed after it was listed", str(root.path)
+        )
+    ancestor = root.path
     for part in parts[:-1]:
         ancestor = ancestor / part
         if is_link_stat(ancestor.lstat()):
             raise OSError(errno.ELOOP, "native plugin member is under a link", str(ancestor))
-    with open_regular_file(root / relative) as handle:
+    with open_regular_file(root.path / relative) as handle:
         return os.dup(handle.fileno())
 
 
-def _read_native_member(root: Path, relative: PurePath) -> tuple[bytes, int]:
+def _read_native_member(root: _NativeRoot, relative: PurePath) -> tuple[bytes, int]:
     """One native plugin file and its mode, read as a regular file under *root* only.
 
     A member or any of its directories swapped for a link or a special file
@@ -501,27 +553,42 @@ def _read_native_member(root: Path, relative: PurePath) -> tuple[bytes, int]:
     """
     budget = _NATIVE_READ_BUDGET.get()
     descriptor = _anchored_member_fd(root, relative)
+    where = str(root.path / relative)
     with os.fdopen(descriptor, "rb") as handle:
         mode = os.fstat(handle.fileno()).st_mode
         if not stat.S_ISREG(mode):
-            raise NotRegularFileError(errno.EINVAL, "not a regular file", str(root / relative))
+            raise NotRegularFileError(errno.EINVAL, "not a regular file", where)
         data = handle.read() if budget is None else handle.read(budget[0] + 1)
     if budget is not None:
         budget[0] -= len(data)
         if budget[0] < 0:
-            raise OSError(
-                errno.EFBIG, "native plugin is over the read budget", str(root / relative)
-            )
+            raise OSError(errno.EFBIG, "native plugin is over the read budget", where)
     return data, mode
 
 
-def _hash_native_files(root: Path, files: list[Path], *, include_mode: bool = True) -> str:
+def _hash_native_files(
+    root_path: Path,
+    files: list[Path],
+    *,
+    identity: tuple[int, int],
+    include_mode: bool = True,
+) -> str:
+    """Digest *files* under *root_path*, bound to the directory *identity* it was listed as."""
     hasher = hashlib.sha256()
-    for relative in files:
-        data, mode = _read_native_member(root, relative)
-        flag = (b"x" if mode & stat.S_IXUSR else b"-") if include_mode else b""
-        hasher.update(_frame_entry(relative, data, flag))
+    with _opened_root(root_path, identity) as root:
+        for relative in files:
+            data, mode = _read_native_member(root, relative)
+            flag = (b"x" if mode & stat.S_IXUSR else b"-") if include_mode else b""
+            hasher.update(_frame_entry(relative, data, flag))
     return f"sha256:{hasher.hexdigest()}"
+
+
+def _listed_native_hash(
+    root: Path, list_files: Callable[[Path], list[Path]], *, include_mode: bool = True
+) -> str:
+    """Take the root's identity, list its files, then digest them bound to that identity."""
+    identity = _root_identity(root)
+    return _hash_native_files(root, list_files(root), identity=identity, include_mode=include_mode)
 
 
 def _canonical_hash_bytes(raw: bytes) -> bytes:
