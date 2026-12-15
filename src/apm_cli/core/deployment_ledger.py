@@ -96,8 +96,8 @@ def _is_mcp_entry_hash(value: object) -> bool:
 DEPLOYMENT_OWNER_REMEDIATION = DEPLOYMENT_OWNERS_INVALID.sentence()
 LOCAL_STATE_DIR = ".apm-local"
 """Per-deployment-root directory for local, never-shared APM state."""
-# Linux (btrfs subvolumes) and macOS can report a new st_dev for the same root
-# after a reboot or remount. Windows root identity is intentionally unchanged.
+# Linux (btrfs) and macOS can report a new st_dev for the same root after a remount;
+# this gates that rebind and birth time only (a new inode is proven on every OS, #6332).
 _ROOT_DEVICE_REBIND_SUPPORTED = sys.platform != "win32"
 # Receipts examined per command; collection is incremental across commands.
 _RECEIPT_COLLECTION_LIMIT = 256
