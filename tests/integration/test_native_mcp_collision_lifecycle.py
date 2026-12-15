@@ -1347,6 +1347,32 @@ def test_a_partial_install_never_retires_a_refused_deselection_s_leftover(
     assert scenario.path("codex").read_bytes() == codex_before
 
 
+def test_a_refused_deselection_retires_on_a_machine_without_its_write_receipt(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#4864: the committed lock alone lets the restored claude entry retire. On a machine
+    with no MCP write receipt (a fresh runner or another developer), the lock still
+    records claude's pending claim and the baseline APM rendered for it, so once the
+    user restores APM's render (the old URL) a complete install removes it. codex keeps
+    the new render and the result converges."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    original = _refuse_deselection(scenario, {"url": "http://127.0.0.1:9/personal"})
+    scenario.edit("claude", "notes", original)
+    codex_before = scenario.path("codex").read_bytes()
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+
+    retired = scenario.install()
+
+    _success(retired)
+    assert "notes" not in scenario.servers("claude"), scenario.servers("claude")
+    assert scenario.path("codex").read_bytes() == codex_before
+    assert scenario.lock().mcp_target_servers == {"codex": ["notes"]}
+    _success(scenario.install())
+    assert scenario.path("codex").read_bytes() == codex_before
+
+
 def test_a_lockless_restart_never_retires_a_refused_deselection_s_leftover(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
