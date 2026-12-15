@@ -13,9 +13,11 @@ import pytest
 from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.install.manifest_journal import (
     ManifestJournal,
+    publish_staged_manifest,
     replay_abandoned_manifest,
     shell_words,
 )
+from apm_cli.utils.yaml_io import sealed_bytes
 
 pytestmark = [
     pytest.mark.component,
@@ -32,6 +34,12 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root.mkdir()
     (root / "apm.yml").write_bytes(_PRIOR)
     return root
+
+
+def _served(path: Path) -> bytes:
+    """apm.yml as this command reads it: staged until the commit point (#6383), else disk."""
+    staged = sealed_bytes(path)
+    return staged if staged is not None else path.read_bytes()
 
 
 def _killed_add(workspace: Path, packages: list[str]) -> ManifestJournal:
@@ -209,6 +217,7 @@ def _other_source_record(tmp_path: Path) -> tuple[ManifestJournal, Path, Path]:
         source / "apm.yml", deploy, _PRIOR, ["./x"], (["--root", str(deploy)], [])
     )
     journal.publish(_PRIOR.decode() + "dependencies:\n  apm: [./x]\n")
+    publish_staged_manifest(journal)  # apm.yml reaches disk only at the commit point (#6383)
     return journal, source, deploy
 
 
@@ -344,7 +353,7 @@ def test_a_migration_written_under_a_live_update_is_restored_after_a_kill(
     transaction = _live_update(workspace)
     try:
         rewrite_manifest(manifest, [_subdir_migration()])
-        assert b'path: "packages/tool"' in manifest.read_bytes()
+        assert b'path: "packages/tool"' in _served(manifest)
         # killed here: the lock never committed; the next entry replays the record
         logger = MagicMock()
         replay_abandoned_manifest(workspace, logger, manifest)
@@ -352,7 +361,7 @@ def test_a_migration_written_under_a_live_update_is_restored_after_a_kill(
         # The advice repeats the interrupted update, never a blank install (#5676).
         message = logger.warning.call_args.args[0]
         assert message.startswith("An interrupted 'apm update' never locked what it changed in")
-        assert "restored to its state before that update." in message
+        assert "kept its bytes from before that update." in message  # staged, never written (#6383)
         assert message.endswith("Run 'apm update' to apply it again.")
         assert "apm install" not in message
     finally:
@@ -386,7 +395,7 @@ def test_a_failed_migrating_update_rolls_back_through_a_linked_manifest(
     transaction = _live_update(workspace)
 
     rewrite_manifest(manifest, [_subdir_migration()])
-    assert b'path: "packages/tool"' in referent.read_bytes()
+    assert b'path: "packages/tool"' in _served(referent)
     transaction.rollback()  # the pipeline's rollback, then the update's own restore
     restore_manifest(
         manifest,
@@ -426,7 +435,7 @@ def test_a_migration_is_restored_when_the_update_lock_never_commits(
     with pytest.raises((KeyboardInterrupt, OSError)), monkeypatch.context() as patched:
         with lockfile_write_scope(LockfileWriter.UPDATE):
             rewrite_manifest(manifest, [_subdir_migration()])
-            assert b'path: "packages/tool"' in manifest.read_bytes()
+            assert b'path: "packages/tool"' in _served(manifest)
             stage_lockfile(lock, "lockfile_version: '1'\n")
             transaction.commit(InstallResult())
             if abandon == "interrupt":
@@ -485,12 +494,12 @@ def test_a_pin_written_after_the_migration_is_journaled_too(workspace: Path) -> 
         apply_revision_pin_updates(
             manifest, [RevisionPinUpdate("org/pkg", old, new, "v2.0.0", "org/pkg")]
         )
-        assert new.encode() in manifest.read_bytes()
+        assert new.encode() in _served(manifest)
         # killed here: the lock never committed; the next entry replays the record
         logger = MagicMock()
         replay_abandoned_manifest(workspace, logger, manifest)
         assert manifest.read_bytes() == before
-        assert "was restored to its state before that update" in logger.warning.call_args.args[0]
+        assert "kept its bytes from before that update" in logger.warning.call_args.args[0]
     finally:
         transaction.rollback()
 

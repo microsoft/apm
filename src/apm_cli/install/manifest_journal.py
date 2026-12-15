@@ -243,10 +243,16 @@ class ManifestJournal:
         if self._record["prior"] is None:
             _write_manifest(self.manifest_path, text, exact)
             return
+        from apm_cli.deps.lockfile_write_authority import publish_with_lockfile
+
         target = _resolved(self.manifest_path)
         self.staged = (target, text, exact)
         _STAGED[target] = (text if exact else text.replace("\r\n", "\n")).encode("utf-8")
         _forget_manifest_reads()
+        publish_with_lockfile(self._publish_staged)
+
+    def _publish_staged(self) -> None:
+        publish_staged_manifest(self)
 
     def seal(self) -> None:
         """Record the manifest this attempt wrote (or staged), so replay may undo exactly it."""
@@ -265,6 +271,9 @@ class ManifestJournal:
 
     def discard(self) -> None:
         if self.staged is not None:
+            from apm_cli.deps.lockfile_write_authority import forget_lockfile_companion
+
+            forget_lockfile_companion(self._publish_staged)
             _STAGED.pop(self.staged[0], None)
             self.staged = None
             _forget_manifest_reads()
@@ -475,8 +484,19 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     fix = _interrupted(record)
     update = record["command"] == "update"
     change = "changed in" if update else "added to"
+    retry_advice = (
+        INTERRUPTED_UPDATE_RETRY.with_command(fix).sentence()
+        if update
+        else INTERRUPTED_ADD_RETRY.bind(packages=retry).sentence()
+    )
     if current == prior:
+        # The add staged apm.yml until its commit point (#6383): nothing to put back.
         _remove(path)
+        if logger is not None:
+            logger.warning(
+                f"An interrupted '{fix}' never locked what it {change} {target.name}, "
+                f"which kept its bytes from before that {record['command']}. {retry_advice}"
+            )
         return
     if current is None or _digest(current) not in record["written"]:
         _remove(path)
@@ -498,11 +518,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         logger.warning(
             f"An interrupted '{fix}' never locked what it {change} {target.name}; "
             f"{target.name} was restored to its state before that {record['command']}. "
-            + (
-                INTERRUPTED_UPDATE_RETRY.with_command(fix).sentence()
-                if update
-                else INTERRUPTED_ADD_RETRY.bind(packages=retry).sentence()
-            )
+            + retry_advice
         )
 
 

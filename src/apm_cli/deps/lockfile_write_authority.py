@@ -42,6 +42,7 @@ it reaches this module, so withheld writes are never staged or flushed.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 from collections.abc import Callable, Iterator
@@ -493,6 +494,24 @@ def after_lockfile_commit(action: Callable[[], None], *, first: bool = False) ->
         scope.after_commit.append(action)
 
 
+# Writes that reach disk with every lockfile commit, right before it (#6383): an
+# ``apm.yml`` an install staged in process. Registered when staged, so the order
+# holds even when the lockfile commits before the install transaction completes.
+_companions: list[Callable[[], None]] = []
+
+
+def publish_with_lockfile(action: Callable[[], None]) -> None:
+    """Run *action* right before the next lockfile write this process commits."""
+    if action not in _companions:
+        _companions.append(action)
+
+
+def forget_lockfile_companion(action: Callable[[], None]) -> None:
+    """Drop *action* registered by :func:`publish_with_lockfile`, if it never ran."""
+    with contextlib.suppress(ValueError):
+        _companions.remove(action)
+
+
 def before_lockfile_commit(action: Callable[[], None]) -> None:
     """Run *action* just before what this command staged is written (#4863).
 
@@ -572,6 +591,9 @@ def _commit(scope: _WriteScope) -> None:
     if scope.pending:
         for mark in marks:
             mark()
+        companions, _companions[:] = list(_companions), []
+        for companion in companions:
+            companion()
     while scope.pending:
         key = next(iter(scope.pending))
         document = scope.pending[key]

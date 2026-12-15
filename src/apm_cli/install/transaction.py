@@ -448,7 +448,6 @@ class InstallTransaction:
         """Drop the manifest record once the lockfile this attempt staged is on disk."""
         from apm_cli.deps.lockfile_write_authority import (
             after_lockfile_commit,
-            before_lockfile_commit,
             unless_lockfile_commits,
         )
         from apm_cli.install.manifest_journal import publish_staged_manifest
@@ -456,8 +455,6 @@ class InstallTransaction:
         journal = self._manifest_journal
         if journal is None:
             return
-        # The staged apm.yml reaches disk right before the lockfile, never earlier (#6383).
-        before_lockfile_commit(lambda: publish_staged_manifest(journal))
 
         def settle() -> None:  # the lock is on disk: name it, then drop the record (#6383)
             committed = _committed_lockfile(journal.workspace)
@@ -900,7 +897,17 @@ class InstallTransaction:
         return False
 
     def _restore_manifest(self) -> None:
-        """Atomically restore the byte-exact manifest snapshot when present."""
+        """Atomically restore the byte-exact manifest snapshot when present.
+
+        An apm.yml this attempt only staged (#6383) never reached disk: dropping
+        the staged bytes is its restore, reported as one.
+        """
+        journal = self._manifest_journal
+        if journal is not None and journal.staged is not None:
+            journal.discard()
+            self._manifest_journal = None
+            if self._logger is not None:
+                self._logger.progress("apm.yml restored to its previous state.")
         _maybe_rollback_manifest(
             self.manifest_path,
             self._manifest_snapshot,
