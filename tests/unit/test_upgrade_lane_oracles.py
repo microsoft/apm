@@ -409,3 +409,22 @@ def test_a_frozen_downgrade_that_exits_0_but_damages_a_deployed_file_is_a_u4a_fi
         )
         == []
     )
+
+
+def test_a_passing_downgrade_audit_that_deletes_a_skill_is_a_u4_finding() -> None:
+    """U4b credits a passing audit only when it left every durable byte."""
+    skill = "project/.github/skills/alpha/SKILL.md"
+    before = {**_STATE, skill: b"alpha\n"}
+    deleted = _step(0, after=dict(_STATE))
+    assert oracles.u4b_audit_certification(deleted, before=before) == [
+        f"U4b producer 'audit --ci' exit 0 but removed {skill}"
+    ]
+    mutated = _step(0, after={**before, skill: b"mutated\n"})
+    assert oracles.u4b_audit_certification(mutated, before=before) == [
+        f"U4b producer 'audit --ci' exit 0 but rewrote {skill}"
+    ]
+    relocked = _step(0, after={**before, "project/apm.lock.yaml": LOCK + b"extra: 1\n"})
+    assert oracles.u4b_audit_certification(relocked, before=before) == [
+        "U4b producer 'audit --ci' exit 0 but rewrote project/apm.lock.yaml"
+    ]
+    assert oracles.u4b_audit_certification(_step(0, after=dict(before)), before=before) == []

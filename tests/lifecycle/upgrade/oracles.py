@@ -320,23 +320,24 @@ def u4a_frozen_tolerance(
     before the lane restores the state, which the later audit probe never sees.
     """
     if step.returncode == 0:
-        return _frozen_writes(step, before)
+        return _durable_writes("U4a producer 'install --frozen'", step, before)
     if _format_refusal(step, before, advanced=lock_version_advanced):
         return []
     return [f"U4a producer 'install --frozen' exit {step.returncode}: {step.output[-800:]}"]
 
 
-def _frozen_writes(step: Any, before: Mapping[str, bytes] | None) -> list[str]:
-    """Every durable file a passing frozen downgrade changed, added or removed.
+def _durable_writes(label: str, step: Any, before: Mapping[str, bytes] | None) -> list[str]:
+    """Every durable file a passing downgrade probe changed, added or removed.
 
-    A frozen install on consistent state writes nothing: the lock and every
-    deployed file must keep the candidate's bytes. Records stay out (RECORDS).
+    A probe on consistent state writes nothing: the lock, the manifest and every
+    deployed file keep the candidate's bytes. Records stay out (RECORDS).
+    *step.after* is captured before the lane restores the state.
     """
     if before is None:
-        return ["U4a producer 'install --frozen' exit 0: no candidate state to compare to"]
+        return [f"{label} exit 0: no candidate state to compare to"]
     old, new = _durable(before), _durable(step.after)
     return [
-        f"U4a producer 'install --frozen' exit 0 but "
+        f"{label} exit 0 but "
         f"{'removed' if key not in new else 'added' if key not in old else 'rewrote'} {key}"
         for key in sorted(set(old) | set(new))
         if old.get(key) != new.get(key)
@@ -364,7 +365,11 @@ def u4b_audit_certification(
     reports the unsupported-version refusal instead of unknown fields; that
     documented, no-write refusal is allowed under the same condition as U4a.
     """
-    if step.returncode == 0 or _format_refusal(step, before, advanced=lock_version_advanced):
+    if step.returncode == 0:
+        # A pass is credited only when the audit left every durable byte: the
+        # later probes run on restored state and never see what it changed.
+        return [] if before is None else _durable_writes("U4b producer 'audit --ci'", step, before)
+    if _format_refusal(step, before, advanced=lock_version_advanced):
         return []
     named = refused_fields(step.output) if step.returncode == 1 else None
     if named is None:
