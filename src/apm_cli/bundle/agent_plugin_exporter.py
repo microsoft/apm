@@ -197,38 +197,44 @@ def _archive_cleanup_is_disjoint_from_sources(
 
 def _is_unchanged_agent_plugin_bundle(bundle_dir: Path) -> bool:
     """Verify the directory is an unchanged Agent Plugin export before cleanup."""
+    expected_files = _recorded_bundle_files(bundle_dir)
+    return expected_files is not None and _bundle_file_hashes(bundle_dir) == expected_files
+
+
+def _recorded_bundle_files(bundle_dir: Path) -> dict | None:
+    """The ``pack.bundle_files`` an Agent Plugin export recorded, or None when it is not one."""
     lockfile_path = bundle_dir / "apm.lock.yaml"
     if lockfile_path.is_symlink() or not lockfile_path.is_file():
-        return False
+        return None
     try:
         lockfile = load_yaml_str(read_lockfile_text(lockfile_path))
     except Exception:
-        return False
-    if not isinstance(lockfile, dict):
-        return False
-    pack = lockfile.get("pack")
+        return None
+    pack = lockfile.get("pack") if isinstance(lockfile, dict) else None
     if not isinstance(pack, dict) or pack.get("format") != BundleFormat.AGENT_PLUGIN.lock_value:
-        return False
+        return None
     expected_files = pack.get("bundle_files")
-    if not isinstance(expected_files, dict):
-        return False
+    return expected_files if isinstance(expected_files, dict) else None
 
+
+def _bundle_file_hashes(bundle_dir: Path) -> dict[str, str] | None:
+    """sha256 of every regular file but the lockfile; None on a link or special file."""
     actual_files: dict[str, str] = {}
     for path in bundle_dir.rglob("*"):
         if path.is_symlink():
-            return False
+            return None
         if path.is_dir():
             continue
         if not path.is_file():
-            return False  # a FIFO, socket or device the export never writes
+            return None  # a FIFO, socket or device the export never writes
         relative = path.relative_to(bundle_dir).as_posix()
         if relative == "apm.lock.yaml":
             continue
         try:
             actual_files[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
         except OSError:
-            return False
-    return actual_files == expected_files
+            return None
+    return actual_files
 
 
 def _agent_mcp_document(package: APMPackage, lockfile: LockFile) -> dict:
