@@ -557,6 +557,16 @@ An explicit `--policy` path, URL, or `owner/repo` that cannot be loaded
 warn-by-default behaviour. CI JSON/SARIF report `policy.enforced` so a
 wrapper can tell whether policy checks actually ran.
 
+CI JSON adds `policy_attribution` to each check with failed or warned policy
+violations: one row per violation and rule with `detail_index` (into
+`details`, `null` for check-level), `rule` (e.g. `dependencies.deny`),
+`basis` and `sources` (positions in `policy.chain`, or `[0]` for a single
+`policy.source`). `basis` is `direct` (authors of the exact entry, winning
+value, or each allow list rejecting alone), `joint` (only the allow-list
+intersection rejects), `default` (built-in) or `unknown` (unprovable, e.g. a
+chain the report does not list or an older cache entry); the last two have
+empty `sources`. Text and SARIF are unchanged.
+
 `apm install --policy <source>` and `apm update --policy <source>` add a
 policy on top of discovery (tighten-only). The named source fails closed
 the same way: if it cannot be loaded the command exits non-zero before any
