@@ -2866,6 +2866,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="apm compile persists the lockfile without opening its writer scope.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-marketplace-policy-source",
+        rule_id="contracts-tooling-marketplace-policy-source",
+        path="src/apm_cli/policy/policy_checks.py",
+        old="    deps = [policy_source(dep, verified) for dep in deps]\n",
+        new="",
+        intent="Audit judges dependencies.allow on the synthetic marketplace identity (#6611).",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-native-lifecycle-evidence",
         rule_id="contracts-tooling-native-lifecycle-evidence",
         path="scripts/check_lifecycle_evidence.py",
