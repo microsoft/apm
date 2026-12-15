@@ -599,15 +599,22 @@ _PROJECT_STATE_READERS = frozenset(
 
 
 def _journal_present(snapshots) -> bool:
-    """Whether a live install record or deploy journal exists: one scandir (#6383).
+    """Whether an install record or deploy journal exists: one scandir (#6383).
 
-    Retained copies (``retained-*``) a failed restore kept are not a journal.
+    Only a ``manifest-*.json`` record or a ``deploy-*`` store counts: never an
+    owner lock file (``*.owner``) nor the copies a failed restore retained.
     """
     try:
         with os.scandir(snapshots) as entries:
-            return any(e.name.startswith(("manifest-", "deploy-")) for e in entries)
+            return any(_is_journal(e.name) for e in entries)
     except OSError:
         return False
+
+
+def _is_journal(name: str) -> bool:
+    if name.startswith("manifest-"):
+        return name.endswith(".json")
+    return name.startswith("deploy-") and not name.endswith(".owner")
 
 
 def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None:

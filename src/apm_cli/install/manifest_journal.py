@@ -58,11 +58,16 @@ def manifest_record_path(workspace: Path) -> Path:
     return _record_path(workspace)
 
 
-def _write(path: Path, record: dict[str, Any]) -> None:
+def _write(path: Path, record: dict[str, Any], *, own: bool = False) -> None:
+    """Write *record*; *own* first takes its owner lock, so a reader sees its owner live."""
     from apm_cli.install.journal_modes import private_dir
     from apm_cli.utils.atomic_io import atomic_write_text
 
     private_dir(path.parent)
+    if own:
+        from apm_cli.install.locking import hold_record_owner
+
+        hold_record_owner(path)
     atomic_write_text(path, json.dumps(record, sort_keys=True), new_file_mode=0o600)
 
 
@@ -220,12 +225,7 @@ class ManifestJournal:
             "link": _link_text(self.manifest_path),
             "resolved": str(_resolved(self.manifest_path)),
         }
-        from apm_cli.install.journal_modes import private_dir
-        from apm_cli.install.locking import hold_record_owner
-
-        private_dir(self.path.parent)
-        hold_record_owner(self.path)  # before the record exists: a reader sees its owner live
-        _write(self.path, self._record)
+        _write(self.path, self._record, own=True)
         _ACTIVE = self
 
     def _add(self, digests: list[str]) -> None:
