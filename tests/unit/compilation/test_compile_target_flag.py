@@ -1131,10 +1131,17 @@ Use type hints in Python code.
         original_dir = os.getcwd()
         try:
             os.chdir(temp_project)
-            result = runner.invoke(cli, ["compile", "--target", "agents", "--dry-run"])
+            root = Path(temp_project)
+            before = {p: p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+            result = runner.invoke(cli, ["compile", "--target", "agents"])
 
             assert result.exit_code == 2
-            assert "'--target agents' was removed in v1.0.0" in result.output
+            assert (
+                "'--target agents' was removed in v1.0.0: it meant 'copilot' (.github/), "
+                "not '.agents/'. Use '--target copilot' for .github/ or '--target "
+                "agent-skills' for .agents/skills/."
+            ) in " ".join(result.output.split())
+            assert {p: p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()} == before
         finally:
             os.chdir(original_dir)
 

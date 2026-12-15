@@ -304,16 +304,15 @@ def set_install_target(target: str) -> str | list[str]:
         Parsed/normalized target value that was persisted.
 
     Raises:
+        UnknownTargetError: If *target* names an alias removed in v1.0.0.
         ValueError: If *target* is not a valid target expression.
     """
-    from apm_cli.core.target_catalog import (
-        removed_flag_target_alias,
-        removed_flag_target_alias_message,
+    from apm_cli.core.target_detection import (
+        parse_target_field,
+        refuse_removed_flag_target_alias,
     )
-    from apm_cli.core.target_detection import parse_target_field
 
-    if removed_flag_target_alias(target) is not None:
-        raise ValueError(removed_flag_target_alias_message(_SET_TARGET_COMMAND))
+    refuse_removed_flag_target_alias(target, flag=_SET_TARGET_COMMAND)
     parsed = parse_target_field(target)
     if parsed is None:
         raise ValueError("Invalid target: target value must not be empty")
