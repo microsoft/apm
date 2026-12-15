@@ -122,3 +122,64 @@ def test_a_reinstall_keeps_and_names_an_edited_earlier_opencode_copy(
     assert ".config/opencode/skills/p-skill" in output, output
     assert "[x]" not in output, output
     assert (world.home / _SHARED).is_file(), output
+
+
+# #6254: a user-scope local bundle (p-pack carries one skill) is a side door past
+# the install finalize phase and the regular stale cleanup.
+_BUNDLE_TARGETS = ("--target", "claude,cursor,opencode")
+_PACK_OPENCODE = ".config/opencode/skills/p-pack/SKILL.md"
+_PACK_SHARED = ".agents/skills/p-pack/SKILL.md"
+
+
+def _install_bundle(world: World, *args: str):
+    use_policy(world, "allow")
+    bundle = world.packages["p-pack:bundle"].spec
+    return _install(world, bundle, *_BUNDLE_TARGETS, *args)
+
+
+def test_a_user_bundle_install_names_a_harness_reading_a_skill_twice(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+
+    result = _install_bundle(world)
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert (world.home / _PACK_SHARED).is_file(), result.stdout
+    lines = _overlap_lines(result.stdout)
+    assert len(lines) == 1, result.stdout
+    assert "cursor (~/.agents/skills, ~/.claude/skills)" in lines[0], lines
+    assert "opencode (~/.agents/skills, ~/.claude/skills)" in lines[0], lines
+
+
+def test_a_user_bundle_reinstall_removes_an_identical_earlier_opencode_copy(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    earlier = _install_bundle(world, "--legacy-skill-paths")
+    assert earlier.returncode == 0, (earlier.stdout, earlier.stderr)
+    assert (world.home / _PACK_OPENCODE).is_file(), earlier.stdout
+
+    result = _install_bundle(world)
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert not (world.home / _PACK_OPENCODE).exists(), result.stdout
+    assert (world.home / _PACK_SHARED).is_file(), result.stdout
+    assert ".config/opencode/skills" not in _lock_text(world)
+
+
+def test_a_user_bundle_reinstall_keeps_and_names_an_edited_earlier_opencode_copy(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    earlier = _install_bundle(world, "--legacy-skill-paths")
+    assert earlier.returncode == 0, (earlier.stdout, earlier.stderr)
+    edited = (world.home / _PACK_OPENCODE).read_text(encoding="utf-8") + "\nMy own note.\n"
+    (world.home / _PACK_OPENCODE).write_text(edited, encoding="utf-8")
+
+    result = _install_bundle(world)
+
+    output = result.stdout + result.stderr
+    assert (world.home / _PACK_OPENCODE).read_text(encoding="utf-8") == edited
+    assert ".config/opencode/skills/p-pack" in output, output
+    assert (world.home / _PACK_SHARED).is_file(), output
