@@ -1,6 +1,6 @@
 {
   "issue": 6586,
-  "pr": 6586,
+  "pr": 6639,
   "fixed_in": "Unreleased",
   "summary": "The apm update report disagreed with what it did: a removed ref kept the old ref as its target, a ref-only change between refs that mask alike was observed unknown, and a restored transitive copy was reported as not restored. Each claim now matches the lock entry written and the copies restored.",
   "failure_modes": [
