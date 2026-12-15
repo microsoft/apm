@@ -513,6 +513,13 @@ def test_a_huge_command_costs_bounded_memory() -> None:
         ("$(printf tool) lowersecret123", "lowersecret123"),
         ("`printf tool` lowersecret123", "lowersecret123"),
         ('tool C:\\x "--token" lowersecret123', "lowersecret123"),
+        ("curl -H 'Authorization: Bearer' 87365421 >/dev/null", "87365421"),
+        ("tool --token${UNSET} lowersecret123", "lowersecret123"),
+        ("tool --token$(:) lowersecret123", "lowersecret123"),
+        ("tool --token`:` lowersecret123", "lowersecret123"),
+        ("tool token${UNSET} lowersecret123", "lowersecret123"),
+        ("tool token: lowersecret123", "lowersecret123"),
+        ("tool password= lowersecret123", "lowersecret123"),
     ],
     ids=[
         "fd-devnull",
@@ -547,6 +554,13 @@ def test_a_huge_command_costs_bounded_memory() -> None:
         "dynamic-program-substitution",
         "dynamic-program-backticks",
         "windows-path-non-posix",
+        "split-header-numeric-before-redirect",
+        "expansion-in-option-name",
+        "substitution-in-option-name",
+        "backticks-in-option-name",
+        "expansion-after-bare-credential-word",
+        "shell-label-colon",
+        "shell-label-equals",
     ],
 )
 def test_a_redirection_never_separates_an_option_from_its_value(command: str, value: str) -> None:
@@ -618,8 +632,17 @@ def test_a_deny_matched_secret_with_a_trailing_newline_stays_masked(secret: str)
         ["srv", "token", "hunter2pass"],
         ["srv", "--api-key", "", "hunter2pass"],
         ["srv", "password", "hunter2pass"],
+        ["srv", "token:", "hunter2pass"],
+        ["srv", "password=", "hunter2pass"],
     ],
-    ids=["bare-token-long", "bare-token-short", "empty-between", "bare-password"],
+    ids=[
+        "bare-token-long",
+        "bare-token-short",
+        "empty-between",
+        "bare-password",
+        "label-colon",
+        "label-equals",
+    ],
 )
 def test_a_credential_word_masks_its_value_across_argv_elements(argv: list[str]) -> None:
     """#6444: context spans argv elements; the joined line also passes redact_secrets."""
@@ -661,6 +684,7 @@ def test_plain_file_operands_still_show(command: str, shown: str) -> None:
         "curl -H X-Foo: pw4d9x7q https://h/x",
         "curl -H Authorization: Basic pw4d9x7q",
         "curl -H 'Authorization: SomeNewScheme' pw4d9x7q",
+        "curl -H 'Authorization: Bearer' pw4d9x7q && cat review.prompt.md",
     ],
     ids=[
         "bearer-joined",
@@ -678,6 +702,7 @@ def test_plain_file_operands_still_show(command: str, shown: str) -> None:
         "unlisted-empty-value-split",
         "basic-at-end",
         "quoted-lone-scheme",
+        "split-then-separator-masks-to-end",
     ],
 )
 def test_a_credential_header_value_is_masked_whole(command: str) -> None:

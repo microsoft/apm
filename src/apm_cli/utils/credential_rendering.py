@@ -415,6 +415,14 @@ def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool =
             if rest:
                 show(COMMAND_PLACEHOLDER)
             break
+        if _may_vanish(word) and (
+            (word.startswith("-") and len(word) > 1) or _credential_option(_literal_prefix(word))
+        ):
+            # An option, or a credential word, that an expansion completes: its value is unknown.
+            show(_command_word(word, program, header, pending))
+            if rest:
+                show(COMMAND_PLACEHOLDER)
+            break
         if not word.strip() or _may_vanish(word):
             show(
                 _command_word(word, program, header, pending)
@@ -459,11 +467,13 @@ _NAMED_FD_RE = re.compile(r"\{[A-Za-z_]\w*\}")
 def _credential_option(word: str) -> bool:
     """A bare credential word or an option naming one (``--token``, ``-Token=x``).
 
-    A ``NAME=value`` assignment holds its whole value in its own word.
+    A ``NAME=value`` assignment holds its whole value in its own word; a
+    label ending in ``:`` or ``=`` (``token:``) names the next word's value.
     """
-    if not word.startswith("-") and _COMMAND_ASSIGNMENT_RE.match(word):
+    name, equals, value = word.lstrip("-").partition("=")
+    if not word.startswith("-") and equals and value:
         return False
-    return _CREDENTIAL_WORD_RE.fullmatch(word.lstrip("-").split("=", 1)[0]) is not None
+    return _CREDENTIAL_WORD_RE.fullmatch(name.rstrip(":")) is not None
 
 
 def _secret_header(word: str, header: bool) -> bool:
@@ -482,6 +492,14 @@ def _secret_header(word: str, header: bool) -> bool:
     if _SECRET_HEADER_NAME_RE.fullmatch(name.group(1)):
         return True
     return header and not word[name.end() :].strip()
+
+
+def _literal_prefix(word: str) -> str:
+    """*word* up to its first expansion (``$``, a masked substitution, a brace or a glob)."""
+    for index, char in enumerate(word):
+        if char == _COMMAND_SUBSTITUTION or char in "${}*?[":
+            return word[:index]
+    return word
 
 
 def _may_vanish(word: str) -> bool:
