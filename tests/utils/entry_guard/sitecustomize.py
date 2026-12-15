@@ -87,8 +87,14 @@ def _receipt(entered: bool) -> None:
         "via": how,
         "package": package,
     }
-    with open(log, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(row) + "\n")
+    try:
+        with open(log, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row) + "\n")
+    except OSError as exc:
+        # Python ignores an atexit failure: without this a bypass would exit 0 unchecked.
+        sys.stderr.write(f"APM_ENTRY_GUARD: cannot write the entry receipt {log}: {exc}\n")
+        sys.stderr.flush()
+        os._exit(_EXIT)
 
 
 def _check_entry() -> None:

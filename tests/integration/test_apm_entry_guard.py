@@ -71,6 +71,17 @@ def test_a_launch_that_bypasses_the_entrypoint_exits_86(tmp_path: Path, argv: li
     assert receipts and not any(receipt["entered"] for receipt in receipts)
 
 
+def test_an_unwritable_entry_log_never_lets_a_bypass_exit_0(tmp_path: Path) -> None:
+    """Python ignores a failing atexit callback: a receipt that cannot be written must
+    still stop a bypassed launch with the guard code (#6346)."""
+    env = guarded_env({}, entry_log=tmp_path / "missing" / "entries.jsonl")
+
+    result = _run([sys.executable, "-m", _BYPASS_MODULE], tmp_path, env)
+
+    assert result.returncode == ENTRY_GUARD_EXIT, result.stderr
+    assert "cannot write the entry receipt" in result.stderr
+
+
 def test_the_launcher_command_enters_the_entrypoint(tmp_path: Path) -> None:
     log = tmp_path / "entries.jsonl"
 
