@@ -1136,7 +1136,7 @@ def test_a_reader_waiting_for_the_lock_while_the_install_dies_is_still_gated(
     import time
 
     world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
-    [record] = _stores(world, "manifest-")
+    [record] = [path for path in _stores(world, "manifest-") if path.suffix == ".json"]
     owner = _hold_owner(world, record.with_name(record.name + ".owner"), tmp_path)
     lock = subprocess.Popen(
         (
