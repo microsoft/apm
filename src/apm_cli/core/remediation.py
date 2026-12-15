@@ -173,7 +173,6 @@ KEPT_HOOK_PATH_NEXT_STEP = (
 # A kept file whose claim stays (R134): the next install finishes its cleanup.
 KEPT_CLAIM_NEXT_STEP = "Move it aside or restore it, then rerun `apm install` to finish cleanup."
 
-
 _CATALOG: dict[str, Remediation] = {}
 
 
@@ -211,6 +210,10 @@ ORPHANED_PACKAGES = _entry(
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
 TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
     "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
+)
+# A locked local dependency whose parent is missing, so cleanup fails closed (#6553).
+LOCKFILE_LOCAL_UNRESOLVED = _entry(
+    "lockfile-local-unresolved", "apm install", "re-resolve the lockfile's local dependencies"
 )
 # A file an older apm rendered in a shape this release retired (#6382).
 STALE_RENDER_REFRESH = _entry(
@@ -803,6 +806,18 @@ DRIFT_KIND_REMEDIATION: Mapping[str, Remediation | None] = MappingProxyType(
 # Advice printed by src/apm_cli/commands. Keep W1 additions inside this block.
 
 PROJECT_MANIFEST_MISSING = _entry("project-manifest-missing", "apm init --yes", "create apm.yml")
+# apm profile apply (#5757): personal skills need this checkout's current team install.
+PROFILE_TEAM_INSTALL = _entry(
+    "profile-team-install", "apm install", "install the team dependencies in this checkout first"
+)
+# apm profile apply (#5757): a profile applied with skills it no longer selects.
+PROFILE_RESET_FIRST = _entry(
+    "profile-reset-first", "apm profile reset {name}", "remove the copies it applied before"
+)
+# apm profile apply (#5757): a destination changed after planning checked it.
+PROFILE_APPLY_AGAIN = _entry(
+    "profile-apply-again", "apm profile apply {name}", "apply it once the file is as you want it"
+)
 # A folder below $HOME whose discovery refused an apm.yml at or above $HOME (#5448).
 HOME_MANIFEST_NEW_PROJECT = _entry(
     "home-manifest-new-project", "apm init --yes", "create apm.yml in this directory"
@@ -1712,11 +1727,7 @@ NATIVE_MCP_ENTRY_EDITED = _entry(
     "write each removed MCP entry again as APM recorded it",
     before="undo your edit to each entry or remove the entry",
 )
-KEPT_MCP_CLAIM_STALE = _entry(
-    "kept-mcp-claim-stale",
-    "apm install",
-    "update apm.lock.yaml",
-)
+KEPT_MCP_CLAIM_STALE = _entry("kept-mcp-claim-stale", "apm install", "update apm.lock.yaml")
 KEPT_MCP_ENTRY_UNPROVEN = _entry(
     "kept-mcp-entry-unproven",
     "apm install",
@@ -1798,11 +1809,7 @@ CACHED_CHECKOUT_TAMPERED = _entry(
     "apm install",
     "rebuild the cached copy from the locked commit",
 )
-HOOKS_UNAPPROVED = _entry(
-    "hooks-unapproved",
-    "apm approve {package}",
-    "approve its hooks",
-)
+HOOKS_UNAPPROVED = _entry("hooks-unapproved", "apm approve {package}", "approve its hooks")
 BIN_EXECUTABLES_UNAPPROVED = _entry(
     "bin-executables-unapproved",
     "apm approve {package}",
@@ -2084,7 +2091,6 @@ PACKAGE_FILE_NOT_REGULAR = _entry(
 )
 # -- end W4 phases-targets --
 # -- end install/policy (W4) ---------------------------------------------------
-
 
 __all__ = [
     "DRIFT_KIND_REMEDIATION",

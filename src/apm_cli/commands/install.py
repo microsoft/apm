@@ -1916,7 +1916,7 @@ def _install_apm_packages(ctx, outcome):
     apm_count = 0
 
     reject_manifest_before_write(  # before hooks, scripts or the lock
-        apm_package, logger, cli_target=ctx.target, create_config=ctx.create_config
+        apm_package, logger, cli_target=ctx.target, create_config=ctx.create_config, scope=ctx.scope
     )
     from apm_cli.install.local_bundle_hook_trust import reconcile_scope_bundle_hooks
 

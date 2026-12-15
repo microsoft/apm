@@ -224,3 +224,13 @@ def test_split_declared_targets_modes(manifest, flag, inferred, expected) -> Non
     split = split_declared_targets(manifest, flag, team)
 
     assert (split.team, split.outside, split.mode) == expected
+
+
+def test_a_user_scope_split_is_legacy_whatever_the_user_manifest_declares() -> None:
+    """Team targets are a project-manifest concept: -g never refuses or filters (#5955)."""
+    from apm_cli.core.target_detection import split_declared_targets
+
+    split = split_declared_targets(["copilot"], "claude", user_scope=True)
+
+    assert (split.mode, split.team, split.outside) == ("legacy", ("claude",), ())
+    assert split_declared_targets(["copilot"], "claude").outside == ("claude",)
