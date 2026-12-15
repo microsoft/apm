@@ -24,6 +24,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -336,7 +337,7 @@ def test_another_operation_holding_the_shared_locks_never_makes_a_dead_record_li
     half = _state(world)
     holder = subprocess.Popen(
         (
-            driver.driver_command("engine")[0],
+            sys.executable,  # holds a lock; runs no apm command
             "-c",
             "import sys\n"
             "from apm_cli.install.locking import acquire_lifecycle_lock\n"
