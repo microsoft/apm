@@ -528,9 +528,13 @@ def _preview_strip(
 
 def _report_passed(ci_result: "CIAuditResult", total: int) -> None:
     """Summarize a passing run; warn-mode violations are not a clean pass (#3994)."""
-    warned = sum(1 for check in ci_result.checks if check.warned)
+    # Advisory checks (generated-marking) never fail; only warn-enforced policy does.
+    warned = sum(1 for check in ci_result.checks if check.warned and not check.advisory)
+    advisory = sum(1 for check in ci_result.checks if check.advisory)
     if not warned:
         _rich_success(f"{STATUS_SYMBOLS['success']} All {total} check(s) passed")
+        if advisory:
+            _rich_warning(f"{advisory} advisory warning(s); they never fail the audit.")
         return
     _rich_warning(
         f"{total} check(s) passed; {warned} {'reports' if warned == 1 else 'report'} violations under "
@@ -1075,6 +1079,8 @@ def _audit_ci_gate(
             err=True,
         )
 
+    _add_generated_marking_check(ci_result, cfg.project_root)
+
     effective_format = _ci_report_format(cfg)
     if effective_format in ("json", "sarif"):
         import json as _json
@@ -1612,6 +1618,37 @@ def _audit_content_scan(
 # -- Command --------------------------------------------------------
 
 
+def _add_generated_marking_check(ci_result: "CIAuditResult", project_root: Path) -> None:
+    """The --ci report's one advisory check for .gitattributes block drift (#3207 GA14)."""
+    from ..core.scope import is_user_workspace
+    from ..install.helpers.gitattributes import GENERATED_MARKING_CHECK, marking_drift
+    from ..policy.models import CheckResult
+
+    reason = None if is_user_workspace(project_root) else marking_drift(project_root)
+    if reason:
+        ci_result.checks.append(
+            CheckResult(
+                name=GENERATED_MARKING_CHECK,
+                passed=True,
+                warned=True,
+                advisory=True,
+                message=reason,
+            )
+        )
+
+
+def _warn_generated_marking_drift(project_root: Path) -> None:
+    """One WARN-level check (#3207 GA14): the .gitattributes block vs the lock.
+
+    Warn only: it never changes the exit code, and stderr keeps --ci reports clean.
+    """
+    from ..install.helpers.gitattributes import GENERATED_MARKING_CHECK, marking_drift
+
+    reason = marking_drift(project_root)
+    if reason:
+        _rich_warning(f"{GENERATED_MARKING_CHECK}: {reason}", symbol="warning", err=True)
+
+
 @click.command(
     help="Scan installed primitives for hidden Unicode, drift, and lockfile/policy violations",
     short_help="Scan for hidden Unicode, drift, and policy violations",
@@ -1888,6 +1925,8 @@ def audit(  # noqa: PLR0913 -- Click handler
 
     if not file_path:
         _reject_invalid_manifest(project_root, logger)
+        if not strip and not is_user_workspace(project_root):
+            _warn_generated_marking_drift(project_root)
 
     with _json_error_envelope(output_format):
         _audit_content_scan(

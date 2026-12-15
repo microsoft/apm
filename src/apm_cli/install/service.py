@@ -165,10 +165,10 @@ class InstallService:
 
     @staticmethod
     def frozen_writes(frozen: bool) -> AbstractContextManager[list[str] | None]:
-        """Protect the complete caller lifetime with the canonical write chokepoint."""
+        """The canonical write chokepoint; notes the disposition before any branch writes."""
         from apm_cli.deps.lockfile import suppress_lockfile_writes
 
-        return suppress_lockfile_writes() if frozen else nullcontext()
+        return suppress_lockfile_writes() if verdict_record.note_frozen(frozen) else nullcontext()
 
     @staticmethod
     def catalog_freshness(

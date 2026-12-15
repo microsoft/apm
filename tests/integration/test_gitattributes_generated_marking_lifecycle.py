@@ -1,0 +1,651 @@
+"""APMLifecycle: deployed files are marked generated in .gitattributes (#3207).
+
+PROMISE: P-DOC-gitattributes-generated-marking -- project-scope install,
+uninstall and prune keep one managed block at the top of the repository-root
+``.gitattributes`` that lists exactly the files ``apm.lock.yaml`` records as
+deployed, one ``/<escaped path> linguist-generated`` line each; every byte
+outside the block survives; a damaged block or a malformed opt-out marker
+refuses and changes nothing; ``# apm: generated-marking off`` opts out
+(source: #3207 scope records 7714206072 and 7714504107, laws GA1-GA19).
+CELL: OP=install|uninstall|prune SRC=local PRIM=skill+instruction SCOPE=project TGT=claude
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
+from tests.integration._install_audit_replay_kit import (
+    NO_POLICY,
+    ReplayWorld,
+    apm_package,
+    write,
+)
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.local_package import LocalPackage, LocalPackageFactory
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-DOC-gitattributes-generated-marking"),
+    pytest.mark.promise("P-INV-I2"),
+]
+
+_TARGET = "claude"
+_ALPHA_LINES = (
+    "/.claude/rules/alpha-style.md linguist-generated",
+    "/.claude/skills/alpha-skill/SKILL.md linguist-generated",
+)
+_BETA_LINES = ("/.claude/skills/beta-skill/SKILL.md linguist-generated",)
+_OPT_OUT = "# apm: generated-marking off"
+_CHECK = "generated-marking"
+_AUDITS = {
+    "text": ("audit",),
+    "json": ("audit", "--ci", "-f", "json"),
+    "sarif": ("audit", "--ci", "-f", "sarif"),
+}
+# CI markers disable the verdict replay; the fast-path cell needs it.
+_NO_HIT = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_ID", "GITLAB_CI", "BUILDKITE")
+
+
+def _block(key: str, lines: tuple[str, ...], nl: str = "\n") -> str:
+    body = "".join(f"{line}{nl}" for line in lines)
+    return f"# BEGIN apm generated files: {key}{nl}{body}# END apm generated files: {key}{nl}"
+
+
+def _evidence(result: CommandResult) -> str:
+    return (
+        f"command={result.command!r}\nexit={result.returncode}\n"
+        f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+    )
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and ".git" not in path.relative_to(root).parts
+    }
+
+
+def _check_attr(repo: Path, path: str) -> str:
+    out = subprocess.run(
+        ["git", "check-attr", "linguist-generated", "--", path],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return out.rsplit(": ", 1)[-1].strip()
+
+
+class _World:
+    def __init__(self, tmp_path: Path, apm_binary_path: Path, *, repo_at_project: bool = True):
+        isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+        # Outside CI: a CI marker makes install --frozen, which never writes the block.
+        self.env = {k: v for k, v in isolated.subprocess_env().items() if k not in _NO_HIT}
+        self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+        self.packages = LocalPackageFactory(isolated.work_root)
+        self.alpha = self._package("alpha")
+        self.packages.add_instruction(
+            self.alpha, "alpha-style", "---\napplyTo: '**'\n---\nUse tabs.\n"
+        )
+        self.beta = self._package("beta")
+        self.project = self.packages.create("consumer", targets=(_TARGET,))
+        self.root = self.project.root
+        self.repo = self.root if repo_at_project else isolated.work_root
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        self.attributes = self.repo / ".gitattributes"
+
+    def _package(self, name: str) -> LocalPackage:
+        package = self.packages.create(name)
+        skill = f"---\nname: {name}-skill\ndescription: d\n---\nBody\n"
+        self.packages.add_skill(package, f"{name}-skill", skill)
+        return package
+
+    def depend(self, *packages: LocalPackage) -> None:
+        for package in packages:
+            self.packages.add_relative_dependency(self.project, package)
+
+    def apm(self, *args: str) -> CommandResult:
+        result = self.runner.run(args, cwd=self.root, env=self.env)
+        for stream in (result.stdout, result.stderr):
+            assert stream.isascii(), _evidence(result)
+        return result
+
+    def ok(self, *args: str) -> CommandResult:
+        result = self.apm(*args)
+        assert result.returncode == 0, _evidence(result)
+        return result
+
+
+def test_install_writes_only_the_block_and_a_repeat_is_byte_and_mtime_stable(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+
+    first = world.ok("install")
+
+    # GA1/GA3/GA13: a repository without .gitattributes gets only the block,
+    # with exact anchored file paths (no skill directory, no lockfile line).
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
+    # GA15b: the first write prints one [i] line naming the marker and the docs.
+    hint = [line for line in first.stdout.splitlines() if _OPT_OUT in line]
+    assert len(hint) == 1 and hint[0].startswith("[i] "), _evidence(first)
+    assert "install-packages/#mark-deployed-files-as-generated" in hint[0], _evidence(first)
+    assert _check_attr(world.repo, ".claude/skills/alpha-skill/SKILL.md") == "set"
+    assert _check_attr(world.repo, "apm.yml") == "unspecified"
+
+    stat_before = world.attributes.stat().st_mtime_ns
+    tree_before = _tree(world.root)
+    again = world.ok("install")
+
+    # GA4/I2: the converged repeat writes nothing and does not repeat the hint.
+    assert world.attributes.stat().st_mtime_ns == stat_before
+    assert _tree(world.root) == tree_before
+    assert _OPT_OUT not in again.stdout, _evidence(again)
+
+    # A --frozen install (CI's default) reproduces the lock and never writes the block.
+    world.attributes.write_bytes(b"*.md text\n")
+    world.ok("install", "--frozen")
+    assert world.attributes.read_bytes() == b"*.md text\n"
+    world.ok("install")
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + b"*.md text\n"
+
+    # GA17/C16: audit is unchanged by the block.
+    audit = world.apm("audit", "--ci")
+    assert audit.returncode == 0, _evidence(audit)
+
+
+@pytest.mark.parametrize(
+    ("user_bytes", "nl", "bom"),
+    [
+        pytest.param(
+            b"*.bin filter=lfs diff=lfs merge=lfs -text\n"
+            b"/.claude/rules/alpha-style.md -linguist-generated",
+            "\n",
+            b"",
+            id="lf-lfs-negation-no-final-newline",
+        ),
+        pytest.param(
+            b"\xef\xbb\xbf* text=auto\r\n/.claude/rules/alpha-style.md -linguist-generated\r\n",
+            "\r\n",
+            b"\xef\xbb\xbf",
+            id="crlf-bom-negation",
+        ),
+    ],
+)
+def test_user_bytes_survive_and_user_overrides_win(
+    tmp_path: Path, apm_binary_path: Path, user_bytes: bytes, nl: str, bom: bytes
+) -> None:
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.attributes.write_bytes(user_bytes)
+
+    world.ok("install")
+
+    # GA2/GA3/GA9: block inserted at the top (after a BOM) in the file's EOL,
+    # every user byte kept, and the user's later negation wins.
+    expected = bom + _block("/", _ALPHA_LINES, nl).encode() + user_bytes[len(bom) :]
+    assert world.attributes.read_bytes() == expected
+    assert _check_attr(world.repo, ".claude/rules/alpha-style.md") == "unset"
+    assert _check_attr(world.repo, ".claude/skills/alpha-skill/SKILL.md") == "set"
+
+    # GA7: removing the last package removes exactly the block; user bytes stay.
+    world.ok("uninstall", "../alpha")
+    assert world.attributes.read_bytes() == user_bytes
+
+
+def test_block_follows_the_lock_through_uninstall_delete_edit_and_prune(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha, world.beta)
+    world.ok("install")
+    both = tuple(sorted(_ALPHA_LINES + _BETA_LINES))
+    assert world.attributes.read_bytes() == _block("/", both).encode()
+
+    # GA5: uninstall removes exactly the departed package's lines, and says so.
+    removed = world.ok("uninstall", "../beta")
+    assert "[i] Updated generated-file marking in .gitattributes" in removed.stdout, _evidence(
+        removed
+    )
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
+
+    # GA10: a deleted block is re-created by the next install.
+    world.attributes.write_bytes(b"*.md text\n")
+    world.ok("install")
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + b"*.md text\n"
+
+    # GA10: hand edits inside the block are replaced by the canonical lines.
+    edited = _block("/", ("/README.md linguist-generated",)).encode() + b"*.md text\n"
+    world.attributes.write_bytes(edited)
+    world.ok("install")
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + b"*.md text\n"
+
+    # GA7: the last uninstall leaves only the user's bytes.
+    world.ok("uninstall", "../alpha")
+    assert world.attributes.read_bytes() == b"*.md text\n"
+
+
+def test_fast_paths_restore_a_deleted_block(tmp_path: Path, apm_binary_path: Path) -> None:
+    # Git-sourced packages: the only installs the verdict replay and fast apply serve.
+    tree = build_tree(TREE_RECIPES["tree-10"], tmp_path / "tree")
+    with serve_offline(tree, tmp_path / "world") as served:
+        project = tmp_path / "project"
+        shutil.copytree(tree.project, project)
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        env = {k: v for k, v in served.env.items() if k not in _NO_HIT}
+
+        def install(mode: str) -> CommandResult:
+            result = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=600).run(
+                ("install",), cwd=project, env={**env, "APM_INSTALL_FAST_PATH": mode}
+            )
+            assert result.returncode == 0, _evidence(result)
+            return result
+
+        install("verdict")
+        attributes = project / ".gitattributes"
+        block = attributes.read_bytes()
+        assert block.startswith(b"# BEGIN apm generated files: /\n"), block
+        assert block.count(b" linguist-generated\n") >= 10, block
+        warm = [install("verdict") for _ in range(3)]
+        assert any("verdict record: hit" in run.stderr for run in warm), [r.stderr for r in warm]
+        assert attributes.read_bytes() == block
+
+        # GA16: a deleted block is a miss for the recorded no-op and for the fast
+        # apply, never a silent replay; the fast run restores it through the owner.
+        attributes.write_bytes(b"*.md text\n")
+        restored = install("trace")
+        assert "verified-state record" not in restored.stderr, _evidence(restored)
+        assert "install fast path: no-op" in restored.stderr, _evidence(restored)
+        assert attributes.read_bytes() == block + b"*.md text\n"
+
+
+def _git(cwd: Path, *args: str) -> str:
+    identity = (
+        "-c",
+        "user.name=apm",
+        "-c",
+        "user.email=apm@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+    )
+    return subprocess.run(
+        ["git", *identity, *args], cwd=cwd, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def test_frozen_clone_stays_clean_and_audit_only_warns_on_drift(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    _git(world.root, "add", "-A")
+    _git(world.root, "commit", "-qm", "deps")
+    block = world.attributes.read_bytes()
+
+    # GA14: a fresh clone's install --frozen leaves .gitattributes and git status alone.
+    clone = world.root.parent / "clone"
+    subprocess.run(["git", "clone", "-q", str(world.root), str(clone)], check=True)
+    frozen = world.runner.run(("install", "--frozen"), cwd=clone, env=world.env)
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert (clone / ".gitattributes").read_bytes() == block
+    assert _git(clone, "status", "--porcelain") == ""
+    assert _OPT_OUT not in frozen.stdout, _evidence(frozen)
+
+    # GA14: audit names block drift as one WARN-level check and keeps its exit code,
+    # in text (one stderr line), JSON (one warned check) and SARIF (one warning).
+    baseline = {fmt: world.apm(*args) for fmt, args in _AUDITS.items()}
+    for result in baseline.values():
+        assert "generated-marking" not in result.stdout + result.stderr, _evidence(result)
+    for drifted, state in (
+        (b"*.md text\n", "has no APM block"),
+        (_block("/", ("/stale.md linguist-generated",)).encode(), "has a stale APM block"),
+    ):
+        world.attributes.write_bytes(drifted)
+        runs = {fmt: world.apm(*args) for fmt, args in _AUDITS.items()}
+        for fmt, result in runs.items():
+            assert result.returncode == baseline[fmt].returncode, _evidence(result)
+        text = [line for line in runs["text"].stderr.splitlines() if "generated-marking" in line]
+        assert len(text) == 1 and text[0].startswith("[!] generated-marking: "), text
+        assert state in text[0], text
+        checks = [c for c in json.loads(runs["json"].stdout)["checks"] if c["name"] == _CHECK]
+        assert len(checks) == 1 and checks[0]["passed"] and checks[0]["warned"], checks
+        assert state in checks[0]["message"], checks
+        sarif = json.loads(runs["sarif"].stdout)["runs"][0]["results"]
+        flagged = [r for r in sarif if r["ruleId"] == _CHECK]
+        assert [r["level"] for r in flagged] == ["warning"], sarif
+        assert world.attributes.read_bytes() == drifted
+        # An advisory warning is not a warn-enforced policy violation.
+        summary = world.apm("audit", "--ci")
+        assert "switches to block" not in summary.stdout + summary.stderr, _evidence(summary)
+
+    # An unreadable lockfile leaves its diagnosis to the lockfile checks: the
+    # structured reports still render.
+    lock = world.root / "apm.lock.yaml"
+    readable = lock.read_bytes()
+    lock.write_text(
+        readable.decode().replace("lockfile_version: '4'", "lockfile_version: '999'"),
+        encoding="utf-8",
+    )
+    for fmt in ("json", "sarif"):
+        unreadable = world.apm(*_AUDITS[fmt])
+        assert unreadable.returncode == 1, _evidence(unreadable)  # lockfile-exists fails
+        assert "not evaluated" in json.dumps(json.loads(unreadable.stdout)), _evidence(unreadable)
+    lock.write_bytes(readable)
+
+    # GA15: a repository opted out with the marker line gets no finding, in text,
+    # JSON and SARIF alike, and the exit code is unchanged.
+    world.attributes.write_bytes(f"{_OPT_OUT}\n".encode())
+    for fmt, args in _AUDITS.items():
+        result = world.apm(*args)
+        assert result.returncode == baseline[fmt].returncode, _evidence(result)
+        assert "generated-marking" not in result.stdout + result.stderr, _evidence(result)
+        assert world.attributes.read_bytes() == f"{_OPT_OUT}\n".encode()
+
+
+def test_update_from_a_subdirectory_keeps_the_project_block(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    block = world.attributes.read_bytes()
+    subdir = world.root / "src"
+    subdir.mkdir()
+
+    # apm update discovers the project above the working directory; the block
+    # follows that project's lock, not one keyed by the subdirectory.
+    world.attributes.write_bytes(b"*.md text\n")
+    result = world.runner.run(("update", "--yes"), cwd=subdir, env=world.env)
+    assert result.returncode == 0, _evidence(result)
+    assert world.attributes.read_bytes() == block + b"*.md text\n"
+    assert not (subdir / ".gitattributes").exists()
+
+
+def test_prune_matches_a_fresh_install_and_full_cleanup_deletes_an_apm_created_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha, world.beta)
+    world.ok("install")
+
+    # GA8: dropping beta from apm.yml then pruning yields the fresh-install block.
+    manifest = world.project.manifest_path
+    text = manifest.read_text(encoding="utf-8")
+    manifest.write_text(
+        "\n".join(line for line in text.splitlines() if "beta" not in line) + "\n",
+        encoding="utf-8",
+    )
+    world.ok("prune")
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
+
+    # GA7: the file APM created disappears when no deployed file remains.
+    world.ok("uninstall", "../alpha")
+    assert not world.attributes.exists()
+
+
+def test_subdirectory_project_anchors_entries_from_the_repository_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _World(tmp_path, apm_binary_path, repo_at_project=False)
+    world.depend(world.alpha)
+
+    world.ok("install")
+
+    # GA12: the repository-root file, paths prefixed by the project subpath.
+    sub = "/" + world.root.relative_to(world.repo).as_posix()
+    lines = tuple(f"{sub}{line}" for line in _ALPHA_LINES)
+    assert world.attributes.read_bytes() == _block(sub, lines).encode()
+    assert not (world.root / ".gitattributes").exists()
+    rel = world.root.relative_to(world.repo).as_posix()
+    assert _check_attr(world.repo, f"{rel}/.claude/skills/alpha-skill/SKILL.md") == "set"
+
+
+_DAMAGED = [
+    pytest.param(
+        b"# BEGIN apm generated files: /\n/x linguist-generated\n*.md text\n",
+        "marker",
+        id="begin-without-end",
+    ),
+    pytest.param(
+        b"*.md text\n<<<<<<< HEAD\n/a linguist-generated\n=======\n>>>>>>> other\n",
+        "conflict",
+        id="merge-conflict-markers",
+    ),
+    pytest.param(
+        b"# apm: generated-marking of\n*.md text\n", "generated-marking", id="bad-opt-out"
+    ),
+]
+
+
+@pytest.mark.parametrize(("damaged", "named"), _DAMAGED)
+def test_damaged_markers_refuse_and_change_nothing(
+    tmp_path: Path, apm_binary_path: Path, damaged: bytes, named: str
+) -> None:
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.attributes.write_bytes(damaged)
+    before = _tree(world.root)
+
+    result = world.apm("install")
+
+    # GA10/C13: fail closed with a named diagnostic, no partial write anywhere.
+    assert result.returncode != 0, _evidence(result)
+    assert named in (result.stdout + result.stderr).lower(), _evidence(result)
+    assert ".gitattributes" in result.stdout + result.stderr, _evidence(result)
+    assert world.attributes.read_bytes() == damaged
+    assert _tree(world.root) == before
+
+
+@pytest.mark.parametrize(("damaged", "named"), _DAMAGED)
+def test_damaged_file_warns_under_frozen_and_refuses_otherwise(
+    tmp_path: Path, apm_binary_path: Path, damaged: bytes, named: str
+) -> None:
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    world.attributes.write_bytes(damaged)
+    stat_before = world.attributes.stat().st_mtime_ns
+    tree_before = _tree(world.root)
+
+    # #3207 amendment 3: explicit --frozen and CI-implied --frozen (CI set, lock
+    # present, no flag) leave the file untouched, warn naming the problem, exit 0.
+    explicit = world.runner.run(("install", "--frozen"), cwd=world.root, env=world.env)
+    assert explicit.returncode == 0, _evidence(explicit)
+    warned = [line for line in explicit.stdout.splitlines() if ".gitattributes" in line]
+    assert warned and warned[0].startswith("[!] ") and named in warned[0].lower(), warned
+    assert world.attributes.read_bytes() == damaged
+    assert world.attributes.stat().st_mtime_ns == stat_before
+
+    implied = world.runner.run(("install",), cwd=world.root, env={**world.env, "CI": "true"})
+    assert implied.returncode == 0, _evidence(implied)
+    warned = [line for line in implied.stdout.splitlines() if ".gitattributes" in line]
+    assert warned and warned[0].startswith("[!] ") and named in warned[0].lower(), warned
+    assert world.attributes.read_bytes() == damaged
+    assert world.attributes.stat().st_mtime_ns == stat_before
+
+    # A normal install refuses with exit 1 and writes nothing.
+    normal = world.runner.run(("install",), cwd=world.root, env=world.env)
+    assert normal.returncode == 1, _evidence(normal)
+    assert named in (normal.stdout + normal.stderr).lower(), _evidence(normal)
+    assert world.attributes.read_bytes() == damaged
+    assert _tree(world.root) == tree_before
+
+
+def test_opt_out_marker_leaves_the_file_untouched(tmp_path: Path, apm_binary_path: Path) -> None:
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha, world.beta)
+    user = f"{_OPT_OUT}\n*.md text\n".encode()
+    world.attributes.write_bytes(user)
+
+    first = world.ok("install")
+    # GA15: marker present -> write nothing, no hint.
+    assert world.attributes.read_bytes() == user
+    assert _OPT_OUT not in first.stdout, _evidence(first)
+
+    # An existing block is kept as is once the repository opts out.
+    kept = _block("/", ("/old.md linguist-generated",)).encode() + user
+    world.attributes.write_bytes(kept)
+    world.ok("uninstall", "../beta")
+    assert world.attributes.read_bytes() == kept
+
+
+def test_each_project_keeps_its_own_block_and_a_new_one_goes_on_top(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """GA3/GA12: one block per project in a monorepo, each following its own lock."""
+    world = _World(tmp_path, apm_binary_path, repo_at_project=False)
+    world.depend(world.alpha)
+    second = world.packages.create("consumer2", targets=(_TARGET,))
+    world.packages.add_relative_dependency(second, world.beta)
+    third = world.packages.create("consumer3", targets=(_TARGET,))
+    world.packages.add_relative_dependency(third, world.beta)
+
+    def apm_in(project: LocalPackage, *args: str) -> None:
+        result = world.runner.run(args, cwd=project.root, env=world.env)
+        assert result.returncode == 0, _evidence(result)
+
+    def block(project: LocalPackage, lines: tuple[str, ...]) -> str:
+        key = "/" + project.root.relative_to(world.repo).as_posix()
+        return _block(key, tuple(f"{key}{line}" for line in lines))
+
+    apm_in(world.project, "install")
+    apm_in(second, "install")
+    assert world.attributes.read_text() == block(second, _BETA_LINES) + block(
+        world.project, _ALPHA_LINES
+    )
+
+    # A third project's block is inserted at the top; the others do not move.
+    apm_in(third, "install")
+    expected = (
+        block(third, _BETA_LINES) + block(second, _BETA_LINES) + block(world.project, _ALPHA_LINES)
+    )
+    assert world.attributes.read_text() == expected
+
+    # Each block follows only its own project's lock.
+    apm_in(second, "uninstall", "../beta")
+    assert world.attributes.read_text() == block(third, _BETA_LINES) + block(
+        world.project, _ALPHA_LINES
+    )
+
+
+def test_paths_git_cannot_match_exactly_are_skipped_with_a_warning(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """GA1/GA13: a path with a space or a non-ASCII character is skipped, never widened."""
+    world = _World(tmp_path, apm_binary_path)
+    skill_dir = next(world.alpha.root.rglob("alpha-skill/SKILL.md")).parent
+    (skill_dir / "my notes.md").write_text("notes\n", encoding="utf-8")
+    (skill_dir / "caf\u00e9.md").write_text("cafe\n", encoding="utf-8")
+    world.depend(world.alpha)
+
+    result = world.ok("install")
+
+    warned = sorted(line for line in result.stdout.splitlines() if "Not marked generated" in line)
+    assert warned == [
+        "[!] Not marked generated in .gitattributes: '.claude/skills/alpha-skill/caf\\xe9.md'",
+        "[!] Not marked generated in .gitattributes: '.claude/skills/alpha-skill/my notes.md'",
+    ], _evidence(result)
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
+    assert (world.root / ".claude/skills/alpha-skill/my notes.md").is_file()
+
+
+def test_an_empty_user_file_is_deleted_with_the_last_entry(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """GA7: a 0-byte .gitattributes holding only the block goes when the block goes."""
+    world = _World(tmp_path, apm_binary_path)
+    world.attributes.write_bytes(b"")
+    world.depend(world.alpha)
+    world.ok("install")
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
+
+    world.ok("uninstall", "../alpha")
+
+    assert not world.attributes.exists()
+
+
+@pytest.mark.parametrize(
+    "user_bytes",
+    [
+        pytest.param(b"\n", id="one-blank-line"),
+        pytest.param(b"# team note\n", id="one-comment-line"),
+        pytest.param(b"\xef\xbb\xbf", id="bom-only"),
+    ],
+)
+def test_a_file_with_any_other_content_is_never_deleted(
+    tmp_path: Path, apm_binary_path: Path, user_bytes: bytes
+) -> None:
+    """#3207 amendment 4: only a file holding solely APM's block may be deleted."""
+    world = _World(tmp_path, apm_binary_path)
+    world.attributes.write_bytes(user_bytes)
+    world.depend(world.alpha)
+    world.ok("install")
+    assert world.attributes.read_bytes() != user_bytes
+
+    world.ok("uninstall", "../alpha")
+
+    assert world.attributes.read_bytes() == user_bytes
+
+
+@pytest.mark.parametrize(("damaged", "named"), _DAMAGED)
+def test_a_refused_package_install_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path, damaged: bytes, named: str
+) -> None:
+    """GA10: `apm install <pkg>` can never be frozen, so it refuses before any write."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    world.attributes.write_bytes(damaged)
+    manifest = world.project.manifest_path
+    mtime = manifest.stat().st_mtime_ns
+    before = _tree(world.root)
+
+    for env in (world.env, {**world.env, "CI": "true"}):
+        refused = world.runner.run(("install", "../beta"), cwd=world.root, env=env)
+        assert refused.returncode == 1, _evidence(refused)
+        assert named in (refused.stdout + refused.stderr).lower(), _evidence(refused)
+        assert _tree(world.root) == before  # apm.yml, apm.lock.yaml and deployed files
+        assert manifest.stat().st_mtime_ns == mtime
+
+
+@pytest.mark.parametrize(("damaged", "named"), _DAMAGED)
+def test_a_refused_bundle_install_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path, damaged: bytes, named: str
+) -> None:
+    """GA10: `apm install ./bundle` refuses a damaged .gitattributes before it deploys."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    producer = world.sources / "bundler"
+    apm_package(producer, "bundler")
+    write(
+        producer / "apm.yml",
+        "name: bundler\nversion: 1.0.0\ndescription: b\nlicense: MIT\ndependencies:\n  apm: []\n",
+    )
+    world.apm("install", NO_POLICY, "--target", "claude", cwd=producer)
+    world.apm("pack", "-o", str(tmp_path / "out"), cwd=producer)
+    artifact = tmp_path / "out" / "bundler-1.0.0"
+    project = world.project
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [claude]\n")
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    (project / ".gitattributes").write_bytes(damaged)
+    mtime = (project / "apm.yml").stat().st_mtime_ns
+    before = _tree(project)
+
+    refused = world.apm("install", str(artifact), NO_POLICY, expect=1)
+
+    assert named in (refused.stdout + refused.stderr).lower(), _evidence(refused)
+    assert _tree(project) == before
+    assert not (project / "apm.lock.yaml").exists()
+    assert (project / "apm.yml").stat().st_mtime_ns == mtime

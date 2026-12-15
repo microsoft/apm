@@ -95,6 +95,7 @@ from ..install.errors import (
     RequiredIntegrationError,
     reject_manifest_before_write,
 )
+from ..install.helpers.gitattributes import keeps_generated_marking
 from ..install.locking import serialized_lifecycle
 from ..install.lsp.integration import LspPreflight
 from ..install.plan import UpdatePlan, render_plan_text
@@ -600,6 +601,17 @@ def _run_mcp_lsp_integration(
     )
 
 
+def _project_manifest() -> tuple[Path | None, Path | None]:
+    """The one discovery of the project ``apm update`` acts on (walks up from cwd)."""
+    return discover_project_manifest()
+
+
+def _marking_project_root() -> Path:
+    """The discovered project, whose lock its .gitattributes block follows (#3207)."""
+    manifest_path, _refused = _project_manifest()
+    return manifest_path.parent if manifest_path is not None else Path.cwd()
+
+
 def _resolve_only_packages(packages: tuple[str, ...], declared: list) -> list[str] | None:
     """Resolve named packages to declared keys, or refuse with exit 1."""
     try:
@@ -860,6 +872,7 @@ def _reverified_lock(lockfile, lock_path: Path, logger, *, dry_run: bool, market
 @explicit_policy_option
 @click.pass_context
 @serialized_lifecycle
+@keeps_generated_marking(project_root=_marking_project_root)
 def update(
     ctx: click.Context,
     packages: tuple[str, ...],
@@ -909,7 +922,7 @@ def update(
         project_root = manifest_path.parent
     else:
         scope = InstallScope.PROJECT
-        manifest_path, refused = discover_project_manifest()
+        manifest_path, refused = _project_manifest()
         if manifest_path is None and refused is not None:
             # A stray manifest at or above $HOME is not a project (#5448): no
             # self-update forward either.

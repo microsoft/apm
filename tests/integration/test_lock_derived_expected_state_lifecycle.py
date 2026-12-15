@@ -287,7 +287,13 @@ def test_ref_bump_on_fresh_clone_adopts_locked_output_and_fails_closed_on_edits(
         assert "Now use [tools](../beta/references/x.md)" in alpha
         assert "](../../docs/tools.md)" not in alpha
     changed = {line[3:] for line in _git(clone, bumped.env, "status", "--porcelain").splitlines()}
-    assert changed == {"apm.yml", "apm.lock.yaml", *(f"{r}/alpha/SKILL.md" for r in _ROOTS)}
+    # .gitattributes: the clone's first install adds the generated-marking block (#3207).
+    assert changed == {
+        "apm.yml",
+        "apm.lock.yaml",
+        ".gitattributes",
+        *(f"{r}/alpha/SKILL.md" for r in _ROOTS),
+    }
 
     edited = edited_clone / ".claude/skills/alpha/SKILL.md"
     edited.write_text("Local edits.\n", encoding="ascii")

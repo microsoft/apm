@@ -396,6 +396,17 @@ modify content while any owner reference is invalid. Stale owner rows never
 authorize deleting files -- only `apm prune` reconciles them, and only ever
 as metadata repair; see [`apm prune`](../prune/#canonical-deployment-ownership).
 
+### Generated-file marking
+
+In a git repository, both modes compare the APM block in the repository-root
+`.gitattributes` with the files `apm.lock.yaml` records as deployed. A missing,
+stale or damaged block is reported as one `generated-marking` warning: a `[!]`
+line in text mode, a `"warned": true` check in `--ci` JSON and a
+`warning`-level result in SARIF. It never changes the exit code. Run
+`apm install` to refresh the block; a repository whose `.gitattributes` holds
+`# apm: generated-marking off` gets no finding. See
+[Mark deployed files as generated](../../../consumer/install-packages/#mark-deployed-files-as-generated).
+
 ### CI checks (`--ci`)
 
 `--ci` runs the baseline lockfile consistency checks defined in `src/apm_cli/policy/ci_checks.py`: lockfile presence, canonical deployment-owner integrity (`deployment-ledger-owners`), ref consistency, deployed-files presence, no orphaned packages, skill-subset consistency, MCP config consistency, content integrity, and an advisory `includes` consent check. A lockfile is required when `apm.yml` declares APM or MCP dependencies. For an MCP-only project, normal [`apm install`](../install/#behavior) creates or repairs the resolved MCP lock state; frozen install fails without writing when that state is missing or stale. Content integrity scans hidden Unicode across the whole-project deployed-file scope and checks SHA-256 drift only where the lockfile provides a baseline. Drift replay runs alongside and contributes to the exit code unless `--no-drift` is set; `--no-drift` never disables hidden-Unicode scanning. On a cold cache, CI mode self-hydrates a scratch install from the lockfile pins instead of reporting a green skip, so setup-only CI can still catch stale committed deployed files without rewriting the checkout. Audit also reports `unrecorded` drift when replay produces governed files that no lockfile entry claims. Missing gitignored deployed outputs do not fail `deployed-files-present`; audit-only CI can pass without them, but lacks deployed-byte integrity and drift coverage when no outputs are committed. Use full-install CI when those outputs need to be materialized. With policy discovery active, declared policy rules are evaluated against the resolved manifest. See [Baseline CI checks](../../baseline-checks/) for the full reference.
