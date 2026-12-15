@@ -7,7 +7,7 @@ records none." (oracle ``outcome.init_asks_never_guesses``)
 ``targets:`` in apm.yml is the team set. Unattended (``--yes``, or no
 terminal to ask on), init writes no ``targets:`` key -- never ``targets: []``,
 which says the team commits none -- and prints one line naming the folders
-it found and the command to choose. A home harness (``~/.codex``) is the
+it found and where to declare them. A home harness (``~/.codex``) is the
 developer's own and never enters the team set.
 """
 
@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.commands.init import _PROMPT_TARGETS_ORDERED
+from apm_cli.core.target_detection import EXPLICIT_ONLY_TARGETS
 from apm_cli.utils.yaml_io import load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -29,6 +31,11 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.promise("P-OWN-manifest-target-declaration"),
 ]
+
+_PTY = pytest.mark.skipif(os.name == "nt", reason="drives the prompt through a POSIX pty")
+# Project name, version, description and author keep their defaults.
+_SETUP = "\n" * 4
+_OFFERED = [t for t in _PROMPT_TARGETS_ORDERED if t not in EXPLICIT_ONLY_TARGETS]
 
 _UNATTENDED = [pytest.param(("init", "--yes"), id="yes"), pytest.param(("init",), id="no-tty")]
 
@@ -78,7 +85,7 @@ def test_cell1_unattended_init_on_two_harness_folders_records_none(
 
     assert init.returncode == 0, init.stdout + init.stderr
     _no_team_targets(project)
-    named = [line for line in init.stdout.splitlines() if "apm targets add" in line]
+    named = [line for line in init.stdout.splitlines() if "'targets:' in apm.yml" in line]
     assert len(named) == 1, init.stdout
     assert named[0].startswith("[i]") and ".claude" in named[0] and ".cursor" in named[0], named
 
@@ -104,7 +111,21 @@ def test_cell6_unattended_init_never_records_a_home_harness(
 
     assert init.returncode == 0, init.stdout + init.stderr
     _no_team_targets(project)
-    assert "apm targets add codex" not in init.stdout, init.stdout
+    assert "Found harness folders" not in init.stdout and ".codex" not in init.stdout, init.stdout
+
+
+@pytest.mark.promise("P-LAW-outcome.unattended_commands_never_prompt")
+def test_init_with_no_terminal_runs_unattended_instead_of_prompting(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """No terminal and no --yes: init takes its defaults, it never fails at a prompt."""
+    project, env, runner = _repo(tmp_path, apm_binary_path)
+
+    init = runner.run(("init",), cwd=project, env=env)
+
+    assert init.returncode == 0, init.stdout + init.stderr
+    assert "Project name" not in init.stdout and "Is this OK?" not in init.stdout, init.stdout
+    assert load_yaml(project / "apm.yml")["name"] == "web"
 
 
 def test_an_explicit_target_is_the_teams_choice(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -115,3 +136,84 @@ def test_an_explicit_target_is_the_teams_choice(tmp_path: Path, apm_binary_path:
 
     assert init.returncode == 0, init.stdout + init.stderr
     assert load_yaml(project / "apm.yml").get("targets") == ["claude"]
+
+
+def _interactive(apm_binary_path: Path, project: Path, env: dict, keys: str) -> tuple[int, str]:
+    """Run ``apm init`` on a terminal and type *keys*, as a developer would."""
+    controller, child = os.openpty()
+    try:
+        proc = subprocess.Popen(
+            (str(apm_binary_path), "init"),
+            cwd=project,
+            env=env,
+            stdin=child,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        os.close(child)
+        os.write(controller, keys.encode("ascii"))
+        output, _ = proc.communicate(timeout=180)
+    finally:
+        os.close(controller)
+    return proc.returncode, output
+
+
+def _row(output: str, target: str) -> str:
+    rows = [line for line in output.splitlines() if f"] {target}" in line]
+    assert rows, output
+    return rows[-1]
+
+
+@_PTY
+def test_cell2_interactive_init_records_the_chosen_team_harness(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    project, env, _ = _repo(tmp_path, apm_binary_path, tracked=(".claude",), untracked=(".cursor",))
+    choose = f"{_OFFERED.index('claude') + 1}\n\n"
+
+    code, output = _interactive(apm_binary_path, project, env, _SETUP + choose + "\n")
+
+    assert code == 0, output
+    assert load_yaml(project / "apm.yml").get("targets") == ["claude"], output
+    assert "(found .claude/, tracked)" in output and "(found .cursor/, not tracked)" in output
+
+
+@_PTY
+def test_cell3_interactive_init_choosing_none_records_no_key(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    project, env, _ = _repo(tmp_path, apm_binary_path, tracked=(".claude",), untracked=(".cursor",))
+
+    code, output = _interactive(apm_binary_path, project, env, _SETUP + "\n\n\n")
+
+    assert code == 0, output
+    _no_team_targets(project)
+
+
+@_PTY
+def test_cell4_interactive_init_on_one_folder_still_asks_with_nothing_selected(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    project, env, _ = _repo(tmp_path, apm_binary_path, tracked=(".claude",))
+
+    code, output = _interactive(apm_binary_path, project, env, _SETUP + "\n\n\n")
+
+    assert code == 0, output
+    assert "Select targets" in output, output
+    assert "[ ] claude  (found .claude/, tracked)" in _row(output, "claude"), output
+    assert "[x]" not in output, output
+    _no_team_targets(project)
+
+
+@_PTY
+def test_cell6_interactive_init_never_offers_a_home_harness_as_the_teams(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    project, env, _ = _repo(tmp_path, apm_binary_path, home=(".codex",))
+
+    code, output = _interactive(apm_binary_path, project, env, _SETUP + "\n\n\n")
+
+    assert code == 0, output
+    assert "found" not in _row(output, "codex") and "[x]" not in output, output
+    _no_team_targets(project)
