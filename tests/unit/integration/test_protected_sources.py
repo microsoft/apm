@@ -458,8 +458,12 @@ def test_an_unresolvable_lock_entry_keeps_every_other_source_protected(tmp_path:
     committed.add_dependency(row("./.claude/skills/review", None))
     committed.add_dependency(orphan)
     committed.save(lock_path)
+    other = root / ".agents" / "skills" / "other" / "SKILL.md"
+    other.parent.mkdir(parents=True)
+    other.write_text("other\n", encoding="utf-8")
     diagnostics = DiagnosticCollector(verbose=False)
     stale = ".claude/skills/review/SKILL.md"
+    unproven = ".agents/skills/other/SKILL.md"
 
     with invocation_scope(), lockfile_write_scope(LockfileWriter.UNINSTALL):
         LockFile.read(lock_path)
@@ -467,16 +471,18 @@ def test_an_unresolvable_lock_entry_keeps_every_other_source_protected(tmp_path:
         remaining.add_dependency(orphan)
         remaining.save(lock_path)  # staged: uninstall drops the valid dependency
         result = remove_stale_deployed_files(
-            [stale],
+            [stale, unproven],
             root,
             dep_key="./.claude/skills/review",
             targets=None,
             diagnostics=diagnostics,
             evidence=receipted_evidence(root),
-            recorded_hashes={stale: compute_file_hash(skill)},
+            recorded_hashes={path: compute_file_hash(root / path) for path in (stale, unproven)},
         )
 
-    assert result.released == [stale], result
+    # Fails closed: nothing is provably outside the unlocatable entry's source.
+    assert sorted(result.released) == sorted([stale, unproven]), result
     assert skill.read_text(encoding="utf-8") == "review\n", result
+    assert other.read_text(encoding="utf-8") == "other\n", result
     warnings = [d.message for d in diagnostics._diagnostics if "../orphan" in d.message]
     assert len(warnings) == 1, [d.message for d in diagnostics._diagnostics]

@@ -79,36 +79,56 @@ def _canonical(reference, anchor: Path) -> str:
         return ""
 
 
-def _declared_source_keys(anchor: Path) -> set[str]:
-    """Each local source the lockfile or manifest at *anchor* declares, as compare keys.
+def _locked_source_keys(lockfile, anchor: Path, keys: set[str], unresolved: set[str]) -> None:
+    """Add each locked local source, resolved one entry at a time.
+
+    An entry that does not resolve keeps its lexical path when it has one; an
+    entry with no knowable location (a missing parent) is named in *unresolved*.
+    """
+    from apm_cli.deps.path_anchoring import build_local_parent_index, resolve_local_dep_dir
+
+    parent_index = build_local_parent_index(lockfile)
+    resolved_cache: dict = {}
+    for row in lockfile.get_package_dependencies():
+        if not row.is_local_source:
+            continue
+        anchored = bool(row.local_path) and (
+            not row.resolved_by or os.path.isabs(os.path.expanduser(row.local_path))
+        )
+        if anchored and row.source == "local":
+            keys.add(_lexical(anchor, row.local_path))
+        try:
+            source = resolve_local_dep_dir(
+                row, lockfile, anchor, parent_index=parent_index, resolved_cache=resolved_cache
+            )
+            keys.add(_key(str(source)))
+        except Exception:  # this entry alone is unresolvable; the others still count
+            if not anchored:
+                unresolved.add(row.local_path or row.get_unique_key())
+
+
+def _declared_source_keys(anchor: Path) -> tuple[set[str], set[str]]:
+    """Each local source the lockfile or manifest at *anchor* declares, as compare keys,
+    plus the locked entries whose source cannot be located.
 
     Locked sources come canonical from the resolver (one realpath each); every
     declared spelling is also kept lexically, so no extra filesystem call is made.
     """
     from apm_cli.core.scope import manifest_file
     from apm_cli.deps.lockfile import get_lockfile_path
-    from apm_cli.deps.path_anchoring import resolve_local_dep_dirs
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.replacement import project_manifest_dependencies
 
     keys: set[str] = set()
+    unresolved: set[str] = set()
     lock_path = get_lockfile_path(anchor)
     try:
         views = _lock_views(lock_path)
     except Exception:  # an unreadable lock protects nothing it cannot name
         views = []
     for lockfile in views:
-        try:
-            if lockfile is not None:
-                resolved = resolve_local_dep_dirs(lockfile, anchor).values()
-                keys.update(_key(str(path)) for path in resolved)
-                keys.update(
-                    _lexical(anchor, row.local_path)
-                    for row in lockfile.get_package_dependencies()
-                    if row.source == "local" and row.local_path and not row.resolved_by
-                )
-        except Exception:  # an unreadable lock protects nothing it cannot name
-            pass
+        if lockfile is not None:
+            _locked_source_keys(lockfile, anchor, keys, unresolved)
     try:
         package = APMPackage.from_apm_yml(manifest_file(anchor), create_config=False)
         for reference in project_manifest_dependencies(package):
@@ -119,11 +139,11 @@ def _declared_source_keys(anchor: Path) -> set[str]:
     except Exception:  # no or unparsable manifest: the lockfile still applies
         pass
     keys.discard("")  # an unresolvable canonical spelling names nothing
-    return keys
+    return keys, unresolved
 
 
-def _protected(project_root: Path, user_scope: bool) -> tuple[frozenset[str], str]:
-    """The declared sources and the real root, once per command (none outside one)."""
+def _protected(project_root: Path, user_scope: bool) -> tuple[frozenset[str], str, tuple[str, ...]]:
+    """The declared sources, the real root and the unlocatable entries, once per command."""
     memo = invocation_memo("protected_sources")
     cache_key = (str(project_root), user_scope)
     cached = None if memo is None else memo.get(cache_key)
@@ -131,9 +151,9 @@ def _protected(project_root: Path, user_scope: bool) -> tuple[frozenset[str], st
         from apm_cli.core.scope import InstallScope, get_apm_dir
 
         anchor = get_apm_dir(InstallScope.USER) if user_scope else project_root
-        keys = _declared_source_keys(anchor)
+        keys, unresolved = _declared_source_keys(anchor)
         real_root = _key(os.path.realpath(project_root)) if keys else ""
-        cached = (frozenset(keys), real_root)
+        cached = (frozenset(keys), real_root, tuple(sorted(unresolved)))
         if memo is not None:
             memo[cache_key] = cached
     return cached
@@ -170,29 +190,44 @@ def _cowork_target(rel_path: str) -> Path | None:
         return None
 
 
-def protected_source(project_root: Path, rel_path: str, user_scope: bool = False) -> bool:
-    """Whether *rel_path* is, or lies inside, a local source the project declares."""
-    sources, real_root = _protected(project_root, user_scope)
-    if not sources:
-        return False
+def _match(project_root: Path, rel_path: str, user_scope: bool) -> str | None:
+    """``"source"`` at or below a declared source; ``"unproven"`` when a locked entry
+    cannot be located, so no path is provably outside it; else ``None``."""
+    sources, real_root, unresolved = _protected(project_root, user_scope)
+    if not sources and not unresolved:
+        return None
     if "://" in rel_path:
         target = _cowork_target(rel_path)
         if target is None:
-            return False
+            return None
         rel_path = target.as_posix()
     rel = rel_path.replace("\\", "/").rstrip("/")
     if Path(rel).is_absolute():
         candidates = {_key(rel)}
     else:
         candidates = {_key(str(project_root / rel)), _key(f"{real_root}/{rel}")}
-    return any(_at_or_below(candidate, sources) for candidate in candidates)
+    if any(_at_or_below(candidate, sources) for candidate in candidates):
+        return "source"
+    return "unproven" if unresolved else None
 
 
-def release_sources(stale_paths, project_root: Path, evidence, result) -> list[str]:
+def protected_source(project_root: Path, rel_path: str, user_scope: bool = False) -> bool:
+    """Whether *rel_path* is, or may lie inside, a local source the project declares."""
+    return _match(project_root, rel_path, user_scope) is not None
+
+
+def release_sources(
+    stale_paths, project_root: Path, evidence, result, diagnostics=None
+) -> list[str]:
     """The stale paths left to judge once each declared source among them is released.
 
     A path the install keeps (``evidence.kept``) stays for the cleanup's kept gate.
+    A locked entry that cannot be located is named once per command.
     """
+    stale_paths = list(stale_paths)
+    unresolved = _protected(project_root, result.user_scope)[2] if stale_paths else ()
+    if unresolved and diagnostics is not None:
+        _warn_unresolved(diagnostics, project_root, result.user_scope, unresolved)
     remaining = []
     for rel_path in stale_paths:
         if not evidence.kept(rel_path) and protected_source(
@@ -204,6 +239,20 @@ def release_sources(stale_paths, project_root: Path, evidence, result) -> list[s
     return remaining
 
 
+def _warn_unresolved(diagnostics, project_root: Path, user_scope: bool, names) -> None:
+    memo = invocation_memo("protected_sources")
+    seen_key = ("warned", str(project_root), user_scope)
+    if memo is not None and memo.get(seen_key):
+        return
+    if memo is not None:
+        memo[seen_key] = True
+    diagnostics.warn(
+        f"Lockfile entry {', '.join(names)} has no resolvable source folder (its parent "
+        "is missing), so cleanup keeps any path it cannot prove lies outside a local "
+        "source. Run 'apm install' to repair the lockfile."
+    )
+
+
 def source_receipts(project_root: Path, result) -> list[Path]:
     """The declared sources a cleanup released, as paths whose receipts to retire.
 
@@ -213,5 +262,5 @@ def source_receipts(project_root: Path, result) -> list[Path]:
     return [
         _cowork_target(rel_path) or project_root / rel_path
         for rel_path in result.released
-        if protected_source(project_root, rel_path, result.user_scope)
+        if _match(project_root, rel_path, result.user_scope) == "source"
     ]

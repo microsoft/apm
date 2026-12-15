@@ -1403,7 +1403,7 @@ def remove_stale_deployed_files(
         :meth:`InstallLogger.orphan_cleanup`).
     """
     result = CleanupResult(user_scope=user_scope)
-    stale_paths = release_sources(stale_paths, project_root, evidence, result)
+    stale_paths = release_sources(stale_paths, project_root, evidence, result, diagnostics)
     # Callers may key hashes with native Windows separators; lookups are POSIX.
     recorded_hashes = {
         path.replace("\\", "/"): content_hash
