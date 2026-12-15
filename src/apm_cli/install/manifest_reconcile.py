@@ -349,9 +349,7 @@ def _declared_manifest_profiles(
     return profiles
 
 
-def declared_target_names(
-    project_root: Path, *, user_scope: bool = False, data: Any = None
-) -> list[str]:
+def declared_target_names(project_root: Path, *, user_scope: bool = False, data=None) -> list[str]:
     """Locked target names apm.yml (or pending *data*) declares; [] auto-detects (#4517)."""
     profiles = _declared_manifest_profiles(project_root, user_scope=user_scope, data=data)
     return sorted({profile.name for profile in profiles or ()})
