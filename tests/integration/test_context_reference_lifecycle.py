@@ -27,7 +27,7 @@ pytestmark = [
     pytest.mark.promise("P-INV-I9"),
 ]
 
-_STEP = "#6035: per-instruction link resolution and reclassification land in steps 2-4"
+_STEP = "#6035: the context-file deprecation warning is removed in step 4"
 
 
 def _world(tmp_path: Path) -> tuple[LocalPackageFactory, dict]:
@@ -93,7 +93,6 @@ _OUTPUTS = [
 _IDS = ["agents-root", "agents-nested", "claude-nested"]
 
 
-@pytest.mark.xfail(strict=True, reason=_STEP)
 @pytest.mark.parametrize(("target", "applies", "output"), _OUTPUTS, ids=_IDS)
 def test_each_instruction_links_the_context_file_of_its_own_package(
     tmp_path: Path, apm_binary_path: Path, target: str, applies: str, output: str

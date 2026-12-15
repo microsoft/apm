@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
-from apm_cli.utils.paths import portable_link_relpath
+from apm_cli.utils.paths import portable_link_relpath, portable_relpath
 
 # CRITICAL: Shadow Click commands to prevent namespace collision
 set = builtins.set
@@ -43,6 +43,9 @@ class LinkResolutionContext:
     # are a true 1:1 pair. Compilation must leave this False because the
     # source_file is a synthetic AGENTS.md output dir, not per-link provenance.
     enable_asset_rewrite: bool = False
+    # Compile lookup (#6035): a context link resolves from the file holding it
+    # first; the name registry is a fallback only when one package ships the name.
+    compile_lookup: bool = False
     # Source subtree copied whole to the target. Relative links whose targets
     # stay inside this subtree already resolve after copy and should remain
     # portable bundle-local links.
@@ -98,6 +101,9 @@ class UnifiedLinkResolver:
         """
         self.base_dir = Path(base_dir)
         self.context_registry: builtins.dict[str, Path] = {}
+        # Every file per bare name, and the names compile found ambiguous (#6035).
+        self.context_candidates: builtins.dict[str, builtins.list[Path]] = {}
+        self.ambiguous_links: builtins.dict[str, tuple[Path, ...]] = {}
         # Authoritative source-package root, set by integrators after
         # init_link_resolver(). Used by generalized in-package asset
         # rewriting (#1147). None for compile / legacy callers disables
@@ -117,17 +123,29 @@ class UnifiedLinkResolver:
         Args:
             primitives: Collection of discovered primitives (PrimitiveCollection)
         """
+        self.context_candidates = {}
         for context in primitives.contexts:
             filename = context.file_path.name
 
             # Register by simple filename
             self.context_registry[filename] = context.file_path
+            self._add_candidate(context.file_path)
 
             # If from dependency, also register with qualified name
             if context.source and context.source.startswith("dependency:"):
                 package = context.source.replace("dependency:", "")
                 qualified_name = f"{package}:{filename}"
                 self.context_registry[qualified_name] = context.file_path
+        # A shadowed same-name file is never the registry's answer, but it makes
+        # the bare name ambiguous for compile (#6035).
+        shadowed = getattr(primitives, "shadowed_contexts", None)
+        for context in shadowed if isinstance(shadowed, list) else ():
+            self._add_candidate(context.file_path)
+
+    def _add_candidate(self, path: Path) -> None:
+        candidates = self.context_candidates.setdefault(path.name, [])
+        if path.resolve() not in {known.resolve() for known in candidates}:
+            candidates.append(path)
 
     def resolve_links_for_installation(
         self,
@@ -214,9 +232,30 @@ class UnifiedLinkResolver:
             # would mis-resolve consumer-repo-relative links. (#1147)
             package_root=None,
             enable_asset_rewrite=False,
+            compile_lookup=True,
         )
 
         return self._rewrite_markdown_links(content, ctx)
+
+    def resolve_instruction_links(self, content: str, instruction_file: Path, output: Path) -> str:
+        """Resolve one instruction's context links for the generated *output* file (#6035).
+
+        Each link resolves from *instruction_file*, the file that holds it, so a
+        project instruction links the project's context file and a dependency's
+        instruction links its own package's copy, whatever else ships that name.
+        """
+        return self.resolve_links_for_compilation(content, instruction_file, output)
+
+    def ambiguous_link_warnings(self) -> builtins.list[str]:
+        """One warning per context file name compile could not resolve to one package."""
+        warnings = []
+        for name, candidates in sorted(self.ambiguous_links.items()):
+            shown = ", ".join(sorted(portable_relpath(path, self.base_dir) for path in candidates))
+            warnings.append(
+                f"Context link '{name}' is ambiguous: {len(candidates)} packages ship it "
+                f"({shown}); left as written. Link it by its path from the instruction."
+            )
+        return warnings
 
     def get_referenced_contexts(self, all_files_to_scan: builtins.list[Path]) -> builtins.set[Path]:
         """Scan files for context references (for reporting/validation).
@@ -332,7 +371,11 @@ class UnifiedLinkResolver:
             Resolved relative path to actual source file, or None if can't resolve
         """
         # Find the actual source file
-        actual_file = self._resolve_to_actual_file(link_path, ctx.source_file)
+        actual_file = (
+            self._resolve_compile_link(link_path, ctx.source_file)
+            if ctx.compile_lookup
+            else self._resolve_to_actual_file(link_path, ctx.source_file)
+        )
 
         if not actual_file or not actual_file.exists():
             # Can't find the file - preserve original link
@@ -398,6 +441,31 @@ class UnifiedLinkResolver:
             if deployed.is_relative_to(replay_root):
                 return live_root / deployed.relative_to(replay_root)
         return deployed
+
+    def _resolve_compile_link(self, link_path: str, source_file: Path) -> Path | None:
+        """Compile lookup (#6035): the linking file's own path wins over the name registry.
+
+        A path relative to *source_file*, then to the project root, wins. Only
+        then does the bare file name fall back to the registry, and only when
+        exactly one package ships that name; otherwise the name is recorded as
+        ambiguous and the link stays as written.
+        """
+        source_dir = source_file if source_file.is_dir() else source_file.parent
+        filename = Path(link_path).name
+        candidates = self.context_candidates.get(filename, [])
+        for root in (source_dir, self.base_dir):
+            potential_path = (root / link_path).resolve()
+            if potential_path.is_file():
+                # Keep the discovered spelling of a registered file (stable output bytes).
+                return next(
+                    (path for path in candidates if path.resolve() == potential_path),
+                    potential_path,
+                )
+        if len(candidates) == 1:
+            return candidates[0]
+        if len(candidates) > 1:
+            self.ambiguous_links[filename] = tuple(candidates)
+        return None
 
     def _resolve_to_actual_file(self, link_path: str, source_file: Path) -> Path | None:
         """Resolve a link path to the actual file on disk.

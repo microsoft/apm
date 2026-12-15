@@ -244,6 +244,7 @@ class DistributedAgentsCompiler:
 
             # Phase 0: Context Link Resolution
             # Register all context files and compile referenced ones
+            self.link_resolver.ambiguous_links.clear()
             self.link_resolver.register_contexts(primitives)
 
             # Build list of files to scan for context references
@@ -387,7 +388,9 @@ class DistributedAgentsCompiler:
                 success=len(self.errors) == 0,
                 placements=placements,
                 content_map=content_map,
-                warnings=self.warnings.copy(),
+                # A context link two packages answer stays as written; the run's
+                # summary names it once (#6035), not the placement table too.
+                warnings=[*self.warnings, *self.link_resolver.ambiguous_link_warnings()],
                 errors=self.errors.copy(),
                 stats=stats,
                 suppressed_empty_paths=suppressed_paths,
@@ -750,6 +753,8 @@ class DistributedAgentsCompiler:
                     placement.instructions,
                     placement.source_attribution,
                     self.source_dir,
+                    link_resolver=self.link_resolver,
+                    output=placement.agents_path,
                 )
             )
 
