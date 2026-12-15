@@ -12,6 +12,7 @@ the reader then reads APM home, and the next install clears it.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -36,16 +37,22 @@ def marked(workspace: Path) -> bool:
 def mark(workspace: Path) -> None:
     """Create *workspace*'s marker before any journal of it reaches APM home.
 
-    The folder entries are flushed before the journal write: the workspace's entry
-    for an ``apm_modules`` this call creates, then the file, then its entry in
-    ``apm_modules``. A crash therefore never keeps a journal and loses its marker.
-    Cost: one directory flush more on the run that creates ``apm_modules``.
+    The folder entries are flushed before the journal write: the parent's entry for
+    every folder this call creates (``apm_modules``), then the file, then its entry
+    in ``apm_modules``. A crash therefore never keeps a journal and loses its marker,
+    and a flush that fails stops the journal from being written. Cost: one directory
+    flush more per folder created (the first install), plus one per marker.
     """
     path = marker_path(workspace)
-    if not path.parent.is_dir():
+    missing, folder = [], path.parent
+    while not folder.exists():
+        missing.append(folder)
+        folder = folder.parent
+    if missing:
         path.parent.mkdir(parents=True)
         _CREATED.add(path.parent)
-        _fsync_dir(path.parent.parent)
+        for created in reversed(missing):  # each new folder's entry in its parent
+            _fsync_dir(created.parent)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
     try:
         os.fsync(fd)
@@ -72,12 +79,19 @@ def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:
             path.parent.rmdir()  # only when empty; never a folder this run did not create
 
 
+# A filesystem that cannot flush a directory says so; any other error is real.
+_UNSUPPORTED = {errno.EINVAL, getattr(errno, "ENOTSUP", errno.EINVAL)}
+_UNSUPPORTED.add(getattr(errno, "EOPNOTSUPP", errno.EINVAL))
+
+
 def _fsync_dir(folder: Path) -> None:
     if os.name == "nt":
         return  # Windows has no directory handle to flush; NTFS journals the entry
-    with contextlib.suppress(OSError):
-        fd = os.open(folder, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        if exc.errno not in _UNSUPPORTED:
+            raise
+    finally:
+        os.close(fd)

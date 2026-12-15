@@ -171,3 +171,77 @@ def test_a_fresh_apm_modules_is_flushed_before_the_record_is_written(
         "record:False",
     ], events
     assert record.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no directory handle to flush")
+def test_a_marker_that_cannot_be_flushed_stops_the_record(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An I/O error flushing the marker's folder leaves no record without a durable
+    marker: the journal is never written."""
+    import errno
+    import stat
+
+    from apm_cli.install.manifest_journal import manifest_record_path
+
+    real_fsync = os.fsync
+
+    def failing_fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(errno.EIO, "injected")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", failing_fsync)
+
+    with pytest.raises(OSError):
+        ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+
+    assert not manifest_record_path(workspace).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no directory handle to flush")
+def test_every_folder_the_marker_creates_is_flushed_in_its_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from apm_cli.install.unfinished_marker import mark
+
+    opened: dict[int, str] = {}
+    flushed: list[str] = []
+    real_open, real_fsync = os.open, os.fsync
+
+    def recording_open(path, *args, **kwargs):
+        fd = real_open(path, *args, **kwargs)
+        opened[fd] = os.path.abspath(path)
+        return fd
+
+    def recording_fsync(fd):
+        flushed.append(opened.get(fd, "?"))
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+    workspace = tmp_path / "a" / "b"
+
+    mark(workspace)
+
+    modules = workspace / "apm_modules"
+    assert flushed == [
+        str(tmp_path),
+        str(tmp_path / "a"),
+        str(workspace),
+        str(modules / MARKER),
+        str(modules),
+    ]
+
+
+def test_another_projects_abandoned_store_never_keeps_this_projects_marker(
+    workspace: Path, tmp_path: Path
+):
+    other = tmp_path / "other"
+    other.mkdir()
+    _deploy(other, tmp_path / "home")  # left behind, never settled
+
+    ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]).discard()
+
+    assert not _marker(workspace).exists()
+    assert _marker(other).is_file()

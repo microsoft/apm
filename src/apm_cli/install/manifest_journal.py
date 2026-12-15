@@ -329,12 +329,13 @@ class ManifestJournal:
 
 def _unmark(workspace: Path) -> None:
     """Unmark *workspace* once no deploy store is left either (the store may settle last)."""
-    from apm_cli.core.scope import get_apm_home
+    from apm_cli.core.scope import get_apm_home, get_workspace_deploy_root
     from apm_cli.install.deploy_snapshot import has_abandoned_journals
     from apm_cli.install.unfinished_marker import clear
 
     snapshots = get_apm_home() / "install-snapshots"
-    clear(workspace, lambda: has_abandoned_journals(snapshots, None, workspace))
+    root = get_workspace_deploy_root(workspace)  # this workspace's stores only
+    clear(workspace, lambda: has_abandoned_journals(snapshots, root, workspace))
 
 
 def settle_marker(workspace: Path, manifest: Path) -> None:
@@ -343,19 +344,20 @@ def settle_marker(workspace: Path, manifest: Path) -> None:
     A crash after both journals settled leaves a marker with nothing behind it; the
     next install entry clears it. A journal replay kept leaves it marked (#6383).
     """
-    from apm_cli.core.scope import get_apm_home
+    from apm_cli.core.scope import get_apm_home, get_workspace_deploy_root
     from apm_cli.install.deploy_snapshot import has_abandoned_journals
     from apm_cli.install.unfinished_marker import clear
 
     workspace = Path(os.path.abspath(workspace))
     manifest = Path(os.path.abspath(manifest))
     snapshots = get_apm_home() / "install-snapshots"
+    root = get_workspace_deploy_root(workspace)  # this workspace's stores only
 
     def journals_left() -> bool:
         return (
             _record_path(workspace).exists()
             or bool(workspaces_naming(manifest))
-            or has_abandoned_journals(snapshots, None, workspace)
+            or has_abandoned_journals(snapshots, root, workspace)
         )
 
     for marked in dict.fromkeys([workspace, manifest.parent]):
