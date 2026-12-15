@@ -204,6 +204,37 @@ def test_a_selected_policy_chain_is_a_live_input_of_the_record(world_install, ch
     assert _tree_bytes(project) == before
 
 
+@pytest.mark.parametrize("form", ["home-parent", "escaped-key"])
+def test_a_parent_in_any_form_the_loader_reads_is_keyed(world_install, form) -> None:
+    """#5547: a ``~/`` parent and an ``extends`` key spelled with a YAML escape are
+    ancestors the loader follows, so editing that parent misses and blocks."""
+    if form == "home-parent" and os.name == "nt":
+        pytest.skip("~ expands through USERPROFILE on Windows")
+    install, project, world = world_install
+    home = Path(world.env["HOME"])
+    parent = (home if form == "home-parent" else project.parent) / "parent-policy.yml"
+    parent.write_text(_ALLOW_POLICY.format(name="parent"), encoding="utf-8")
+    ref = "~/parent-policy.yml" if form == "home-parent" else str(parent)
+    key = '"ext\\u0065nds"' if form == "escaped-key" else "extends"
+    leaf = project.parent / "leaf-policy.yml"
+    leaf.write_text(_ALLOW_POLICY.format(name="leaf") + f"{key}: {ref}\n", encoding="utf-8")
+    selected = {"APM_POLICY_SOURCE": str(leaf)}
+    for _ in range(2):  # the full run, then the run that records its output
+        done = install(extra=selected)
+        assert done[0] == 0, done[1] + done[2]
+    warm = install(extra=selected)
+    assert any(t.endswith("hit") for t in _traces(warm[2])), warm[2]
+    parent.write_text(parent.read_text(encoding="utf-8") + _DENY_ALL, encoding="utf-8")
+    lock = (project / "apm.lock.yaml").read_bytes()
+
+    code, stdout, stderr = install(extra=selected)
+
+    assert code == 1, stdout + stderr
+    assert not [t for t in _traces(stderr) if t.endswith("hit")], stderr
+    assert "denied by pattern" in stdout + stderr, stdout + stderr
+    assert (project / "apm.lock.yaml").read_bytes() == lock
+
+
 def test_a_selected_policy_cycle_fails_every_install(world_install) -> None:
     """#5547 control: a local ``extends:`` cycle bounds the record's walk and the
     loader refuses it on every install; a failure is never replayed."""

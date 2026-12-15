@@ -605,7 +605,7 @@ def _chain_parent_file(parent_ref: str) -> bool:
 def local_ancestor_identity(leaf_ref: str, leaf_bytes: bytes) -> list[bytes]:
     """Raw-byte identity of a local policy's local ``extends:`` ancestors, in chain
     order, for the install replay record (#5547). Follows the chain the loader
-    walks: the same parser, file decision, cycle check and depth limit. A remote
+    walks: the same parser, path expansion, cycle check and depth limit. A URL
     ancestor is not keyed (as for a discovered remote policy); a missing or
     unreadable one is its own state."""
     from . import inheritance as _inheritance_mod
@@ -613,7 +613,7 @@ def local_ancestor_identity(leaf_ref: str, leaf_bytes: bytes) -> list[bytes]:
     parts: list[bytes] = []
     visited, data = [leaf_ref], leaf_bytes
     while True:
-        try:
+        try:  # decoded and parsed as _load_from_file does
             parent = load_policy(data.decode("utf-8"))[0].extends
         except Exception:  # the loader refuses it; its bytes are already keyed
             return parts
@@ -624,8 +624,8 @@ def local_ancestor_identity(leaf_ref: str, leaf_bytes: bytes) -> list[bytes]:
         if len(visited) + 1 > _inheritance_mod.MAX_CHAIN_DEPTH:
             return [*parts, b"\x00depth"]
         visited.append(parent)
-        try:
-            data = Path(parent).read_bytes() if _chain_parent_file(parent) else None
+        try:  # the path the loader reads, ``~`` expanded; over-keying only misses
+            data = _expand_policy_path(parent).read_bytes()
         except OSError:
             data = None
         if data is None:
