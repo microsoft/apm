@@ -620,7 +620,9 @@ class TestGenerateOutput(unittest.TestCase):
 
         mock_resolve.assert_not_called()
 
-    def test_resolve_links_true_calls_resolver(self) -> None:
+    def test_resolve_links_true_never_resolves_the_merged_output(self) -> None:
+        """#6035: links resolve per instruction while the template data is built,
+        so the merged output is never resolved a second time from the project root."""
         from apm_cli.compilation.template_builder import TemplateData
 
         compiler = AgentsCompiler(self.tmp)
@@ -635,8 +637,8 @@ class TestGenerateOutput(unittest.TestCase):
         ) as mock_resolve:
             result = compiler.generate_output(td, config)
 
-        mock_resolve.assert_called_once()
-        self.assertEqual(result, "resolved content")
+        mock_resolve.assert_not_called()
+        self.assertIn("## Instructions\n", result)
 
 
 # ---------------------------------------------------------------------------
