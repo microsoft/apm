@@ -157,6 +157,8 @@ KEPT_UNPROVEN_REASON = (
     "no local deployment receipt or render of the locked package version proves APM deployed it"
 )
 KEPT_DELETE_MANUALLY = "Delete it manually if you no longer need it."
+# A legacy skill folder reached through a link: APM never deletes through it (#6254).
+KEPT_LINK_REMOVE_YOURSELF = "Remove it yourself if it is APM's."
 # A hook config cleanup could not rewrite; its entries stay until it is repaired.
 KEPT_HOOK_PATH_NEXT_STEP = (
     "Repair it, or replace a linked one with a regular file, then rerun the command "

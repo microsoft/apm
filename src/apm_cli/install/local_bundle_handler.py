@@ -33,7 +33,7 @@ from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
-from .skill_path_migration import migrate_bundle_legacy_skills
+from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
 
 if TYPE_CHECKING:
@@ -310,8 +310,13 @@ def install_local_bundle(  # noqa: PLR0913
                 f"Would deploy {len(deployed) + len(staged_instructions)} file(s) from local bundle"
             )
             # IM5: list the files in default mode too, so users see WHICH would deploy.
-            for f in (*deployed, *staged_instructions, *result.get("hook_config_files", [])):
-                logger.tree_item(f)
+            _list_dry_run(
+                logger,
+                (*deployed, *staged_instructions, *result.get("hook_config_files", [])),
+                home=project_root,
+                rendered=deployed_hashes,
+                user_reach=global_ and not legacy_skill_paths,
+            )
             return
 
         if bundle_mcp_present and bundle_info.source_dir is not None:
@@ -406,6 +411,7 @@ def install_local_bundle(  # noqa: PLR0913
                     migration_diagnostics,
                     logger,
                     user_scope=global_,
+                    rendered=deployed_hashes,
                 )
             )
 
@@ -767,6 +773,14 @@ def _bootstrap_project_manifest(logger) -> None:
     project_name = resolve_bootstrap_project_name(manifest_path.parent.name)
     write_minimal_manifest(bootstrap_config(project_name), target_path=manifest_path)
     logger.success(f"Created {APM_YML_FILENAME}")
+
+
+def _list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool) -> None:
+    """A dry run's file list (each path once: targets can share .agents/skills) and,
+    under -g, the legacy skill copies the real run would remove (#6254)."""
+    for path in dict.fromkeys(paths):
+        logger.tree_item(path)
+    preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
 
 
 def _bundle_lock_root(user_scope: bool) -> Path:

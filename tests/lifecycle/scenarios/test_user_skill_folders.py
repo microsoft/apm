@@ -183,3 +183,116 @@ def test_a_user_bundle_reinstall_keeps_and_names_an_edited_earlier_opencode_copy
     assert (world.home / _PACK_OPENCODE).read_text(encoding="utf-8") == edited
     assert ".config/opencode/skills/p-pack" in output, output
     assert (world.home / _PACK_SHARED).is_file(), output
+
+
+# #6254 QL: the user-scope reach of legacy retirement removes a legacy folder only
+# when it is no link, holds only files APM wrote, each byte-identical to the
+# verified canonical copy, inside its legacy root, under -g; it names each removal
+# by absolute path, and a dry run lists them and removes nothing.
+_PACK_FOLDER = ".config/opencode/skills/p-pack"
+
+
+def _legacy_bundle(world: World) -> None:
+    earlier = _install_bundle(world, "--legacy-skill-paths")
+    assert earlier.returncode == 0, (earlier.stdout, earlier.stderr)
+    assert (world.home / _PACK_OPENCODE).is_file(), earlier.stdout
+
+
+def test_a_user_bundle_reinstall_keeps_a_legacy_folder_holding_a_user_file(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _legacy_bundle(world)
+    before = (world.home / _PACK_OPENCODE).read_bytes()
+    (world.home / _PACK_FOLDER / "my-notes.md").write_text("mine\n", encoding="utf-8")
+
+    result = _install_bundle(world)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert (world.home / _PACK_OPENCODE).read_bytes() == before, output
+    assert (world.home / _PACK_FOLDER / "my-notes.md").read_text(encoding="utf-8") == "mine\n"
+    said = " ".join(output.split())
+    assert f"Kept {world.home / _PACK_FOLDER}: it holds files APM did not write there." in said
+
+
+def test_a_user_bundle_reinstall_never_removes_through_a_linked_legacy_folder(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _legacy_bundle(world)
+    elsewhere = world.home / "my-skills" / "p-pack"
+    elsewhere.parent.mkdir()
+    (world.home / _PACK_FOLDER).rename(elsewhere)
+    (world.home / _PACK_FOLDER).symlink_to(elsewhere, target_is_directory=True)
+    before = (elsewhere / "SKILL.md").read_bytes()
+
+    result = _install_bundle(world)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert (world.home / _PACK_FOLDER).is_symlink(), output
+    assert (elsewhere / "SKILL.md").read_bytes() == before, output
+    said = " ".join(output.split())
+    assert f"Kept {world.home / _PACK_FOLDER}: it is a link to {elsewhere}." in said, output
+    assert "Remove it yourself if it is APM's." in said, output
+
+
+def test_a_same_named_skill_folder_outside_the_legacy_roots_survives(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _legacy_bundle(world)
+    planted = world.home / "other" / "skills" / "p-pack" / "SKILL.md"
+    planted.parent.mkdir(parents=True)
+    planted.write_bytes((world.home / _PACK_OPENCODE).read_bytes())
+
+    result = _install_bundle(world)
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert not (world.home / _PACK_OPENCODE).exists(), result.stdout
+    assert planted.is_file(), result.stdout
+
+
+def test_a_user_bundle_reinstall_names_each_removal_and_a_dry_run_removes_nothing(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "allow")
+    bundle = world.packages["p-pack:bundle"].spec
+    # OpenCode only: no hooked Markdown is deployed, so only the skill speaks.
+    earlier = _install(world, bundle, "--target", "opencode", "--legacy-skill-paths")
+    assert earlier.returncode == 0, (earlier.stdout, earlier.stderr)
+    assert (world.home / _PACK_OPENCODE).is_file(), earlier.stdout
+    removed = str(world.home / _PACK_OPENCODE)
+
+    preview = _install(world, bundle, "--target", "opencode", "--dry-run")
+
+    assert preview.returncode == 0, (preview.stdout, preview.stderr)
+    assert f"Would remove {removed}" in preview.stdout, preview.stdout
+    assert (world.home / _PACK_OPENCODE).is_file(), preview.stdout
+
+    result = _install(world, bundle, "--target", "opencode")
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert f"removed {removed}" in result.stdout, result.stdout
+    assert not (world.home / _PACK_OPENCODE).exists(), result.stdout
+    assert (world.home / _PACK_SHARED).is_file(), result.stdout
+
+
+def test_a_project_bundle_install_never_reaches_a_user_legacy_copy(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _legacy_bundle(world)
+    before = (world.home / _PACK_OPENCODE).read_bytes()
+
+    result = driver.run(
+        world,
+        ("install", world.packages["p-pack:bundle"].spec, *_BUNDLE_TARGETS),
+        scope="project",
+    )
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert (world.project / _PACK_SHARED).is_file(), result.stdout
+    assert (world.home / _PACK_OPENCODE).read_bytes() == before, result.stdout
