@@ -12,6 +12,7 @@
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_failure_phase.py::test_failed_install_preserves_state_and_recovers",
+    "tests/unit/deps/test_lockfile_durable_handoff.py::test_a_sigterm_delivered_at_the_durable_handoff_neither_abandons_nor_rolls_back",
     "tests/unit/deps/test_lockfile_write_authority.py::test_a_dropped_sigterm_interrupt_stops_at_the_commit_point_before_any_mark",
     "tests/unit/deps/test_lockfile_write_authority.py::test_a_sigterm_between_two_lockfiles_restores_the_first",
     "tests/unit/deps/test_lockfile_write_authority.py::test_a_sigterm_delivered_right_after_a_lockfile_replace_restores_it",

@@ -605,15 +605,17 @@ def _commit(scope: _WriteScope) -> None:
                     published.append((key, before))
             del scope.pending[key]
             forget_lockfile_read(key)
-        # Published, not yet durable: a SIGTERM dropped while publishing puts it all back.
-        raise_if_terminated()
+        # The handoff to durable is one step: a SIGTERM inside it only records itself.
+        with termination_held():
+            # Published, not yet durable: a SIGTERM dropped while publishing puts it all back.
+            raise_if_terminated()
+            # On disk: a later failing action must not undo the deploys it records, and a
+            # later SIGTERM lets the command finish instead of rolling it back (#6457).
+            scope.if_uncommitted.clear()
+            note_durable_commit()
     except BaseException as error:
         _unpublish(published, error)
         raise
-    # The lockfile is on disk: a later failing action must not undo the deploys it records,
-    # and a later SIGTERM lets the command finish instead of rolling it back (#6457).
-    scope.if_uncommitted.clear()
-    note_durable_commit()
     actions, scope.after_commit = scope.after_commit, []
     for action in actions:
         action()
