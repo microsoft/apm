@@ -443,3 +443,84 @@ def test_native_only_context_stays_in_place_through_init_discover_and_compile(
     )
     assert_snapshot_set_unchanged(applied, onboarding.artifacts())
     assert {relative: (root / relative).read_bytes() for relative in native} == native
+
+
+# -- #5755 slice 1: apply records AND pins the skills `apm list` shows as untracked --
+
+_TRIAGE = b"---\nname: triage\ndescription: Triage issues\n---\n# Triage\n"
+
+
+def _two_harness_skills(onboarding: _Onboarding) -> dict[str, Path]:
+    """One skill per harness folder, with both harnesses detected (#5755)."""
+    triage = onboarding.root / ".agents" / "skills" / "triage"
+    triage.mkdir(parents=True)
+    (triage / "SKILL.md").write_bytes(_TRIAGE)
+    # An existing Copilot instructions folder makes Copilot a detected harness.
+    instructions = onboarding.root / ".github" / "instructions"
+    instructions.mkdir(parents=True, exist_ok=True)
+    (instructions / "python.instructions.md").write_bytes(
+        b"---\napplyTo: '**/*.py'\n---\nUse ruff.\n"
+    )
+    return {"review": onboarding.source, "triage": triage}
+
+
+def _skill_rows(onboarding: _Onboarding) -> dict[str, list[str]]:
+    """``apm list -f json`` location statuses per project-scope skill name."""
+    listed = json.loads(onboarding.run(("list", "-f", "json"), "list").stdout)
+    return {
+        item["name"]: [location["status"] for location in item["locations"]]
+        for item in listed["items"]
+        if item["kind"] == "skill" and item["scope"] == "project"
+    }
+
+
+def _skill_copies(root: Path) -> set[str]:
+    return {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("SKILL.md")
+        if "apm_modules" not in path.relative_to(root).parts
+    }
+
+
+def test_apply_records_and_pins_untracked_list_skills_in_one_step(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5755 slice 1: after consent, apply pins what it records; no source byte or copy changes.
+
+    Promises 2, 3 and 5 of #5755 for skills: every recorded item appears in
+    apm.yml and apm.lock.yaml, a rerun changes nothing, and `apm list` shows
+    the items as managed instead of untracked.
+    """
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    skills = _two_harness_skills(onboarding)
+    sources = {name: ArtifactSnapshot.capture(path) for name, path in skills.items()}
+    copies = _skill_copies(onboarding.root)
+    assert set(_skill_rows(onboarding)) >= {"review", "triage"}
+    assert all(statuses == ["untracked"] for statuses in _skill_rows(onboarding).values()), (
+        _skill_rows(onboarding)
+    )
+
+    onboarding.run(_APPLY, "apply-and-pin")
+
+    assert sorted(_declared_local_paths(onboarding.root)) == [
+        "./.agents/skills/triage",
+        "./.claude/skills/review",
+    ]
+    lock_path = onboarding.root / "apm.lock.yaml"
+    assert lock_path.is_file(), "apply must pin what it records in the same step"
+    lock = LockFile.read(lock_path)
+    assert lock is not None
+    assert {dependency.local_path for dependency in lock.dependencies.values()} >= {
+        "./.agents/skills/triage",
+        "./.claude/skills/review",
+    }
+    rows = _skill_rows(onboarding)
+    assert rows["review"] and all(status != "untracked" for status in rows["review"]), rows
+    assert rows["triage"] and all(status != "untracked" for status in rows["triage"]), rows
+    for name, snapshot in sources.items():
+        assert_unchanged(snapshot, ArtifactSnapshot.capture(skills[name]))
+    assert _skill_copies(onboarding.root) == copies, "no skill is copied into another harness"
+
+    settled = onboarding.artifacts()
+    onboarding.run(_APPLY, "apply-rerun")
+    assert_snapshot_set_unchanged(settled, onboarding.artifacts())
