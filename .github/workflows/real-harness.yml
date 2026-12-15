@@ -183,7 +183,8 @@ jobs:
           # Copilot, Pi and Codex pins need no install script. Claude Code's postinstall copies
           # its platform binary out of the pinned optional dependency (no network), so
           # it keeps scripts; no job step before the probe ever holds a token.
-          if [ "$HARNESS" = claude ]; then IGNORE=; else IGNORE=--ignore-scripts; fi
+          # Claude and OpenCode link their platform binary in a postinstall script.
+          case "$HARNESS" in claude|opencode) IGNORE= ;; *) IGNORE=--ignore-scripts ;; esac
           npm ci --prefix "$PIN_DIR" --no-fund --no-audit $IGNORE
           echo "$PWD/$PIN_DIR/node_modules/.bin" >> "$GITHUB_PATH"
           "$PIN_DIR/node_modules/.bin/$HARNESS" --version
@@ -201,7 +202,8 @@ jobs:
           fi
           export COPILOT_GITHUB_TOKEN="$COPILOT_TOKEN"
           python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh"
-          if [ "$HARNESS" = codex ]; then exit 0; fi
+          # Deploy-only harnesses: their default run is the deploy cells.
+          case "$HARNESS" in codex|gemini|opencode) exit 0 ;; esac
           python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
             --env deploy
           if [ "$HARNESS" != pi ]; then

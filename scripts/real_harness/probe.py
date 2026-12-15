@@ -75,7 +75,9 @@ TOOL_PROMPT = (
     "Call the MCP tool rh_probe_tool exactly once, then reply with the exact text it returned."
 )
 SCOPES = ("user", "project")
-HARNESSES = ("claude", "copilot", "pi", "codex")
+HARNESSES = ("claude", "copilot", "pi", "codex", "gemini", "opencode")
+# Harnesses the lane runs only deploy cells for (no native plugin cells).
+DEPLOY_ONLY = ("codex", "gemini", "opencode")
 # Lane 1 (#6277): one world per (target, scope) that yields a cell per primitive
 # (scripts/real_harness/deploy.py). Codex runs only these cells.
 DEPLOY_ENV = "deploy"
@@ -1396,15 +1398,15 @@ def main() -> int:
         return 0
     if args.harness == "pi" and set(args.env or ()) - {*PI_ENVS, DEPLOY_ENV}:
         parser.error(f"--harness pi supports --env {', '.join((*PI_ENVS, DEPLOY_ENV))}")
-    if args.harness == "codex" and set(args.env or ()) - {DEPLOY_ENV}:
-        parser.error(f"--harness codex supports --env {DEPLOY_ENV}")
+    if args.harness in DEPLOY_ONLY and set(args.env or ()) - {DEPLOY_ENV}:
+        parser.error(f"--harness {args.harness} supports --env {DEPLOY_ENV}")
     try:
         apm = apm_argv()
     except LauncherError as exc:
         print(f"[x] cannot start the shipped apm command: {exc}")
         return 1
     print(f"[i] apm: {' '.join(apm)}", flush=True)
-    defaults = {"pi": PI_ENVS, "codex": (DEPLOY_ENV,)}.get(args.harness, ENVS)
+    defaults = {"pi": PI_ENVS, **dict.fromkeys(DEPLOY_ONLY, (DEPLOY_ENV,))}.get(args.harness, ENVS)
     for env in args.env or defaults:
         for scope in args.scope or SCOPES:
             if env == DEPLOY_ENV:

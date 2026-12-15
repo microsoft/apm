@@ -1,0 +1,7 @@
+{
+  "name": "real-harness-gemini-0.73.0",
+  "private": true,
+  "dependencies": {
+    "@google/gemini-cli": "0.73.0"
+  }
+}

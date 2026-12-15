@@ -17,8 +17,9 @@ Load signals (never "the file exists"):
   no hooks, so the cell cannot see a load and is not a verdict;
 * MCP server: it receives ``initialize`` and ``tools/list`` from the harness;
 * instructions: the nonce reaches the model request captured by a local stub
-  (Claude ``ANTHROPIC_BASE_URL``, a Codex and a Pi provider ``base_url``), or,
-  for Copilot, the model echoes it.
+  (Claude ``ANTHROPIC_BASE_URL``, Gemini ``GOOGLE_GEMINI_BASE_URL``, a Codex,
+  Pi and OpenCode provider ``base_url``), or, for Copilot, the model echoes it.
+  Gemini reads the compiled ``GEMINI.md``, OpenCode the compiled ``AGENTS.md``.
 
 Copilot's list commands (``copilot skill list``, ``copilot instruction list``)
 say only what is configured, so they are kept as evidence and never credit a
@@ -45,12 +46,14 @@ SKILL = "rh-deploy-skill"
 MCP = "rh-deploy-mcp"
 PRIMITIVES = ("skill", "hook", "mcp", "instructions")
 # What each target loads, per primitive and scope; anything else is not a cell.
-# Pi has no hooks; Codex and Pi read no user-scope root context file.
+# Pi and OpenCode have no hooks; Codex and Pi read no user-scope root context file.
 SUPPORTED: dict[str, dict[str, tuple[str, ...]]] = {
     "claude": dict.fromkeys(PRIMITIVES, SCOPES),
     "copilot": dict.fromkeys(PRIMITIVES, SCOPES),
     "codex": {"skill": SCOPES, "hook": SCOPES, "mcp": SCOPES, "instructions": ("project",)},
     "pi": {"skill": SCOPES, "mcp": SCOPES, "instructions": ("project",)},
+    "gemini": dict.fromkeys(PRIMITIVES, SCOPES),
+    "opencode": {"skill": SCOPES, "mcp": SCOPES, "instructions": SCOPES},
 }
 STUB_MODEL = "rh-model"
 
@@ -138,6 +141,28 @@ class DeployRun(Cell):
             env["RH_STUB_KEY"] = "rh-stub"
         elif self.harness == "pi":
             env["PI_CODING_AGENT_DIR"] = str(self.agent_dir)
+        elif self.harness == "gemini":
+            # A headless run loads project settings only in a trusted workspace.
+            env.update(
+                GEMINI_API_KEY="rh-stub",
+                GOOGLE_GEMINI_BASE_URL=self.stub_url,
+                GEMINI_CLI_TRUST_WORKSPACE="true",
+            )
+        elif self.harness == "opencode":
+            provider = {
+                "npm": "@ai-sdk/openai-compatible",
+                "name": "rh",
+                "options": {"baseURL": f"{self.stub_url}/v1", "apiKey": "rh-stub"},
+                "models": {STUB_MODEL: {"name": STUB_MODEL}},
+            }
+            env.update(
+                OPENCODE_CONFIG_CONTENT=json.dumps(
+                    {"provider": {"rh": provider}, "autoupdate": False, "share": "disabled"}
+                ),
+                OPENCODE_DISABLE_AUTOUPDATE="1",
+                OPENCODE_DISABLE_MODELS_FETCH="1",
+                OPENCODE_DISABLE_LSP_DOWNLOAD="1",
+            )
         return env
 
     # -- fixture ------------------------------------------------------------
@@ -188,6 +213,10 @@ class DeployRun(Cell):
     def seed_harness(self) -> None:
         if self.harness in ("claude", "copilot"):
             super().seed_harness()
+        elif self.harness == "gemini":
+            # Headless Gemini needs a selected auth type; the key is the stub's.
+            auth = {"security": {"auth": {"selectedType": "gemini-api-key"}}}
+            _json(self.home / ".gemini" / "settings.json", auth)
         elif self.harness == "codex":
             # Codex loads a project's .codex/ layer only for a trusted project.
             _write(
@@ -211,6 +240,15 @@ class DeployRun(Cell):
             # The other scope's hooks.json, so APM's file stays exactly as written.
             base = self.home if self.scope == "project" else self.project
             _json(base / ".codex" / "hooks.json", nested)
+        elif self.harness == "gemini":
+            # The other scope's settings.json, so APM's merged file stays as written.
+            base = self.home if self.scope == "project" else self.project
+            settings = base / ".gemini" / "settings.json"
+            data = json.loads(_read(settings) or "{}")
+            data["hooks"] = {
+                "SessionStart": [{"matcher": "startup", **nested["hooks"]["SessionStart"][0]}]
+            }
+            _json(settings, data)
 
     # -- apm ----------------------------------------------------------------
 
@@ -277,6 +315,16 @@ class DeployRun(Cell):
             f"model_providers.rh={provider}",
             "Reply OK",
         ]
+        proc = self.run("session", argv, self.project, timeout=120)
+        self.evidence["session_tail"] = _tail(proc.stdout + proc.stderr, 2000)
+
+    def gemini(self) -> None:
+        argv = ["gemini", "-p", "Reply OK", "--output-format", "text"]
+        proc = self.run("session", argv, self.project, timeout=120)
+        self.evidence["session_tail"] = _tail(proc.stdout + proc.stderr, 2000)
+
+    def opencode(self) -> None:
+        argv = ["opencode", "run", "-m", f"rh/{STUB_MODEL}", "Reply OK"]
         proc = self.run("session", argv, self.project, timeout=120)
         self.evidence["session_tail"] = _tail(proc.stdout + proc.stderr, 2000)
 

@@ -24,6 +24,18 @@
       "floor": "0.163.0",
       "latest": "0.163.0",
       "pins": ["0.163.0"]
+    },
+    "gemini": {
+      "package": "@google/gemini-cli",
+      "floor": "0.73.0",
+      "latest": "0.73.0",
+      "pins": ["0.73.0"]
+    },
+    "opencode": {
+      "package": "opencode-ai",
+      "floor": "1.19.6",
+      "latest": "1.19.6",
+      "pins": ["1.19.6"]
     }
   },
   "limits": {
@@ -35,8 +47,6 @@
     "cursor": "no vendor-published, version-pinnable package verified yet",
     "kiro": "no vendor-published, version-pinnable package verified yet",
     "grok-build": "no vendor-published, version-pinnable package verified yet",
-    "hermes": "no vendor-published, version-pinnable package verified yet",
-    "gemini": "pin pending (#6277, follow-up PR 11)",
-    "opencode": "pin pending (#6277, follow-up PR 11)"
+    "hermes": "no vendor-published, version-pinnable package verified yet"
   }
 }
