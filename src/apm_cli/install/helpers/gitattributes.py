@@ -75,11 +75,14 @@ class _Parsed:
 
 
 def find_repository_root(start: Path) -> Path | None:
-    """The nearest directory at or above *start* that holds ``.git``, without git."""
-    for directory in (start, *start.parents):
-        if (directory / ".git").exists():
-            return directory
-    return None
+    """The repository holding *start*, through the one owner of that walk.
+
+    A dotfiles repository at the home directory or above never counts, so a
+    project under ``~`` never marks ``~/.gitattributes``.
+    """
+    from ...utils.paths import repository_root
+
+    return repository_root(start)
 
 
 def outside_attributes_file(project_root: Path) -> str | None:
@@ -419,12 +422,20 @@ def _exit_refused(error: GeneratedMarkingRefused) -> None:
 # Set by verdict_record.note_frozen, which the frozen disposition's single reader
 # (InstallService.frozen_disposition) calls.
 _FROZEN_RUN: list[bool] = []
+# Set when the user declines the command's change (#6485): mark nothing.
+_CANCELLED: list[bool] = []
 # A damaged-file refusal held until the frozen disposition is known (CI may imply it).
 _PENDING_REFUSAL: list[GeneratedMarkingRefused] = []
 # Unmarked paths already reported in this process (nested wrappers sync twice).
 _WARNED_SKIPS: set[str] = set()
 # Damaged-file warnings already printed for a frozen run (nested wrappers).
 _WARNED_REFUSALS: set[str] = set()
+
+
+def note_cancelled() -> None:
+    """The user declined the change (``apm update`` at its prompt): the command
+    changed nothing, so the block is left exactly as it was (#6485)."""
+    _CANCELLED.append(True)
 
 
 def note_frozen_run(replay: bool) -> None:
@@ -520,6 +531,7 @@ def _run_marked(
 ) -> _T:
     _FROZEN_RUN.clear()
     _PENDING_REFUSAL.clear()
+    _CANCELLED.clear()
     with _serialized(locked):
         _preflight(target, defer=defer)
     lock_before = _lock_stamp(target.project_root)
@@ -561,7 +573,7 @@ def _warn_refusal(error: GeneratedMarkingRefused) -> None:
 
 
 def _finish(target: _Target, lock_before: Any, *, succeeded: bool, locked: bool) -> None:
-    if _FROZEN_RUN:
+    if _FROZEN_RUN or _CANCELLED:
         return
     if _PENDING_REFUSAL:  # no frozen decision was taken: refuse now, write nothing
         if succeeded:

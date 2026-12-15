@@ -704,3 +704,99 @@ def test_update_without_a_project_reaches_self_update_despite_a_damaged_file(
     assert "Forwarding for back-compat" in output, output
     assert "conflict markers" not in output, output
     assert (elsewhere / ".gitattributes").read_bytes() == damaged
+
+
+def _interactive_update(world: _World, answer: bytes) -> subprocess.CompletedProcess[str]:
+    """`apm update` on a terminal stdin, answering its prompt with *answer*."""
+    import pty  # noqa: F401  (POSIX only: a pseudo-terminal makes stdin a TTY)
+
+    controller, terminal = os.openpty()
+    try:
+        os.write(controller, answer + b"\n")
+        return subprocess.run(
+            [str(world.runner_binary), "update"],
+            cwd=world.root,
+            env=world.env,
+            stdin=terminal,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    finally:
+        os.close(controller)
+        os.close(terminal)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a POSIX pseudo-terminal")
+@pytest.mark.parametrize("before", [b"*.md text\n", None], ids=["stale-block", "no-file"])
+def test_a_declined_update_leaves_gitattributes_untouched(
+    tmp_path: Path, apm_binary_path: Path, before: bytes | None
+) -> None:
+    """#6485: declining an interactive `apm update` marks nothing; accepting still marks."""
+    world = _World(tmp_path, apm_binary_path)
+    world.runner_binary = apm_binary_path
+    skill = next(world.alpha.root.rglob("alpha-skill/SKILL.md"))
+    world.depend(world.alpha)
+    world.ok("install")
+    skill.write_text("---\nname: alpha-skill\ndescription: d\n---\nBody v2\n", encoding="utf-8")
+    if before is None:
+        world.attributes.unlink()
+    else:
+        world.attributes.write_bytes(before)
+    tree = _tree(world.root)
+
+    declined = _interactive_update(world, b"n")
+
+    assert declined.returncode == 0, declined.stdout + declined.stderr
+    assert "No changes applied." in declined.stdout, declined.stdout
+    assert "generated" not in declined.stdout, declined.stdout
+    assert _tree(world.root) == tree
+    if before is None:
+        assert not world.attributes.exists()
+
+    # Control: accepting the same update still marks the deployed files.
+    accepted = _interactive_update(world, b"y")
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + (before or b"")
+
+
+def test_a_dotfiles_repository_at_home_is_never_marked(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A `~/.git` dotfiles repository is not the project's repository (utils.paths owner)."""
+    world = _World(tmp_path, apm_binary_path)
+    shutil.rmtree(world.root / ".git")
+    home = world.root.parent  # the project lives under this HOME
+    subprocess.run(["git", "init", "-q", str(home)], check=True)
+    env = {**world.env, "HOME": str(home)}
+    world.depend(world.alpha)
+
+    installed = world.runner.run(("install",), cwd=world.root, env=env)
+
+    assert installed.returncode == 0, _evidence(installed)
+    assert not (home / ".gitattributes").exists()
+    assert not world.attributes.exists()
+    assert "generated" not in installed.stdout, _evidence(installed)
+
+
+def test_a_monorepo_subproject_under_home_is_still_marked(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control for the dotfiles cell: only a repository AT home or above is skipped.
+
+    ~/work is the monorepo (its own .git) and ~/work/consumer has no .git, so
+    the block lands in ~/work/.gitattributes and no other file under ~ appears.
+    """
+    world = _World(tmp_path, apm_binary_path, repo_at_project=False)
+    home = world.repo.parent
+    assert not (world.root / ".git").exists()
+    env = {**world.env, "HOME": str(home)}
+    world.depend(world.alpha)
+
+    installed = world.runner.run(("install",), cwd=world.root, env=env)
+
+    assert installed.returncode == 0, _evidence(installed)
+    sub = "/" + world.root.relative_to(world.repo).as_posix()
+    lines = tuple(f"{sub}{line}" for line in _ALPHA_LINES)
+    assert world.attributes.read_bytes() == _block(sub, lines).encode()
+    assert sorted(home.rglob(".gitattributes")) == [world.attributes]
