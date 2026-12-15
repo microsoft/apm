@@ -67,3 +67,32 @@ def test_an_unreadable_record_fails_closed(tmp_path: Path, text: str) -> None:
 
     assert released is None
     assert is_released(released, root / "any" / "path")
+
+
+def test_routine_cleanups_record_no_absent_or_ordinary_path(tmp_path: Path) -> None:
+    """Only released local sources are recorded: three routine cleanups of an already
+    absent stale path and an APM file leave no record (is_released stays bounded)."""
+    from apm_cli.integration.cleanup import remove_stale_deployed_files
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+    from tests.utils.deployment_evidence import receipted_evidence
+
+    root = tmp_path / "project"
+    (root / ".claude" / "skills").mkdir(parents=True)
+    (root / "apm.yml").write_text("name: c\nversion: 1.0.0\n", encoding="utf-8")
+    for round_ in range(3):
+        skill = root / ".claude" / "skills" / f"s{round_}" / "SKILL.md"
+        skill.parent.mkdir()
+        skill.write_text("apm\n", encoding="utf-8")
+        claims = [f".claude/skills/gone{round_}/SKILL.md", f".claude/skills/s{round_}/SKILL.md"]
+        result = remove_stale_deployed_files(
+            claims,
+            root,
+            dep_key="pkg",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(skill),
+        )
+        assert not skill.exists(), result
+
+    assert not _record_path(root, False).exists()
+    assert load_released(root, user_scope=False) == frozenset()

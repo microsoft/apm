@@ -71,6 +71,19 @@ def record_released(project_root: Path, paths: Iterable[Path], *, user_scope: bo
     )
 
 
+def rewrite_released(project_root: Path, paths: Iterable[Path], *, user_scope: bool) -> None:
+    """Replace the record with exactly *paths* (the fail-closed rebuild of an unreadable one)."""
+    from apm_cli.utils.atomic_io import atomic_write_text
+
+    target = _record_path(project_root, user_scope)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    released = sorted({Path(path).resolve().as_posix() for path in paths})
+    data = {"version": _VERSION, "released": released}
+    atomic_write_text(
+        target, json.dumps(data, indent=2, sort_keys=True) + "\n", new_file_mode=0o600
+    )
+
+
 def is_released(released: frozenset[str] | None, physical: Path) -> bool:
     """Whether *physical* lies at or below a released source (always, when unreadable)."""
     if released is None:
@@ -92,10 +105,7 @@ def warn_unreadable(project_root: Path, user_scope: bool, diagnostics=None) -> N
         if memo.get(("warned", str(path))):
             return
         memo[("warned", str(path))] = True
-    message = (
-        f"Unreadable released-source record {path}: no locked render can prove a file "
-        "APM's, so such files are kept. " + RELEASED_RECORD_RECOVERY.format(path=path)
-    )
+    message = f"{path} could not be read; {RELEASED_RECORD_RECOVERY}"
     if diagnostics is not None:
         diagnostics.warn(message)
     else:

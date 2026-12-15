@@ -797,60 +797,112 @@ def test_a_bundle_reinstall_never_migrates_a_declared_source_away(tmp_path: Path
     assert failed == []
 
 
-def test_an_unreadable_released_record_is_named_once_and_its_remedy_recovers(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A corrupted released-source record fails closed (no render proves a file APM's),
-    names itself once with a recovery that runs as printed, and that recovery restores
-    the migration (#6553)."""
-    import re
+def _legacy_bundle_world(tmp_path: Path):
+    """A legacy bundle whose SKILL.md a receipt proves and whose inner/ (a released former
+    source) no receipt proves; a render of the same bytes; a corrupted record."""
     import shutil
 
-    from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.core.released_sources import _record_path
     from apm_cli.integration.cleanup import DeploymentEvidence
-    from apm_cli.utils.diagnostics import DiagnosticCollector
+    from apm_cli.utils.content_hash import compute_file_hash
 
     root = tmp_path / "project"
     bundle = root / ".github" / "skills" / "bundle"
-    bundle.mkdir(parents=True)
+    (bundle / "inner").mkdir(parents=True)
     (bundle / "SKILL.md").write_bytes(b"---\nname: bundle\ndescription: APM's\n---\n")
+    (bundle / "inner" / "SKILL.md").write_bytes(b"---\nname: inner\ndescription: former\n---\n")
     (root / "apm.yml").write_text("name: c\nversion: 1.0.0\n", encoding="utf-8")
     render_root = tmp_path / "render"
     shutil.copytree(root / ".github", render_root / ".github")
     record = _record_path(root, False)
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text("{not json", encoding="utf-8")
-    plan = MigrationPlan(".github/skills/bundle", ".agents/skills/bundle", "", recorded=False)
+    receipts = {(bundle / "SKILL.md").resolve().as_posix(): compute_file_hash(bundle / "SKILL.md")}
 
-    def migrate() -> tuple[MigrationResult, str]:
-        diagnostics = DiagnosticCollector(verbose=False)
-        evidence = DeploymentEvidence(
+    def evidence(diagnostics=None) -> DeploymentEvidence:
+        return DeploymentEvidence(
             deploy_root=root,
-            receipts={},
+            receipts=receipts,
             render=lambda _owner: render_root,
             kept=(),
             diagnostics=diagnostics,
         )
+
+    return root, bundle, record, evidence
+
+
+def test_an_unreadable_released_record_is_named_once_with_a_remedy_that_runs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A corrupted released-source record fails closed, is named once with its recovery,
+    and that recovery, run as printed ('apm install' rebuilds it), deletes nothing (#6553)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.released_sources import load_released
+    from apm_cli.install.phases.cleanup import rebuild_unreadable_released_record
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    root, bundle, record, evidence = _legacy_bundle_world(tmp_path)
+    plan = MigrationPlan(".github/skills/bundle", ".agents/skills/bundle", "", recorded=False)
+    before = sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*"))
+
+    def migrate() -> tuple[MigrationResult, str]:
+        diagnostics = DiagnosticCollector(verbose=False)
         with invocation_scope():
-            result = execute_migration([plan], _StubLockFile(), root, evidence=evidence)
+            result = execute_migration(
+                [plan], _StubLockFile(), root, evidence=evidence(diagnostics)
+            )
             diagnostics.render_summary()
         return result, capsys.readouterr().out
 
     kept, output = migrate()
 
-    assert bundle.is_dir(), output
-    assert kept.kept == [".github/skills/bundle"], kept
-    assert kept.deleted == [], kept
-    named = [line for line in output.splitlines() if str(record) in line]
-    assert len(named) == 1, output
+    assert kept.kept == [".github/skills/bundle"] and kept.deleted == [], kept
+    flat = " ".join(output.split())
+    assert flat.count(str(record)) == 1, output
     assert "[!]" in output, output
-    remedy = re.search(r"Delete (\S+), then run 'apm install'\.", " ".join(output.split()))
-    assert remedy is not None, output
+    assert (
+        f"{record} could not be read; running 'apm install' rebuilds it conservatively "
+        "(nothing is deleted)."
+    ) in flat, output
 
-    Path(remedy.group(1)).unlink()  # the remedy, as printed; 'apm install' re-runs below
-    recovered, output = migrate()
+    # The remedy as printed: 'apm install' runs its cleanup phase, which rebuilds the record.
+    ctx = SimpleNamespace(project_root=root, scope=None, deployment_evidence=evidence())
+    with invocation_scope():
+        rebuild_unreadable_released_record(ctx)
+    rebuilt, output = migrate()
 
-    assert recovered.deleted == [".github/skills/bundle"], output
-    assert not bundle.exists(), output
+    assert load_released(root, user_scope=False) is not None
     assert str(record) not in output
+    assert rebuilt.deleted == [], rebuilt
+    assert sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*")) == before
+
+
+def test_a_rebuilt_record_keeps_an_undeclared_former_source_from_a_later_cleanup(
+    tmp_path: Path,
+) -> None:
+    """The fail-closed rebuild records every legacy file no receipt proves (the one allowed
+    over-protection), so a later migration still keeps the former source (#6553)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.released_sources import is_released, load_released
+    from apm_cli.install.phases.cleanup import rebuild_unreadable_released_record
+
+    root, bundle, _record, evidence = _legacy_bundle_world(tmp_path)
+    inner = bundle / "inner" / "SKILL.md"
+    former = inner.read_bytes()
+    ctx = SimpleNamespace(project_root=root, scope=None, deployment_evidence=evidence())
+
+    with invocation_scope():
+        rebuild_unreadable_released_record(ctx)
+    released = load_released(root, user_scope=False)
+
+    assert released is not None
+    assert is_released(released, inner)
+    assert not is_released(released, bundle / "SKILL.md")  # a receipt proves it
+    assert inner.read_bytes() == former and (bundle / "SKILL.md").is_file()
+
+    plan = MigrationPlan(".github/skills/bundle", ".agents/skills/bundle", "", recorded=False)
+    with invocation_scope():
+        result = execute_migration([plan], _StubLockFile(), root, evidence=evidence())
+
+    assert inner.read_bytes() == former, result
+    assert result.deleted == [], result

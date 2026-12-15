@@ -1453,7 +1453,10 @@ def remove_stale_deployed_files(
     # either empty (safe rmdir) or contains only verified APM-tracked
     # files (safe rmtree).
     _deferred_dirs: list[tuple[str, Path]] = []
-    absent_targets: list[Path] = source_receipts(project_root, result)  # released sources
+    # Released local sources (and nested ones keeps() notes): the only paths recorded
+    # released (#6553); every other absent target only retires its receipts.
+    released_sources: list[Path] = source_receipts(project_root, result)
+    absent_targets: list[Path] = []
     live_paths = list(live_paths)
     live_index = SpellingAliasIndex(live_paths)
     live_set = frozenset(path.replace("\\", "/").rstrip("/") for path in live_paths)
@@ -1470,7 +1473,9 @@ def remove_stale_deployed_files(
 
     def protected(rel_path: str) -> bool:
         live = rel_path in live_set or live_index.alias(rel_path, project_root) is not None
-        return live or other(rel_path) or keeps(project_root, rel_path, user_scope, absent_targets)
+        return (
+            live or other(rel_path) or keeps(project_root, rel_path, user_scope, released_sources)
+        )
 
     # Lazy-resolve cowork root at most once per invocation (same
     # pattern as sync_remove_files in base_integrator.py -- PR #926 P4).
@@ -1698,18 +1703,48 @@ def remove_stale_deployed_files(
     _name_released_links(result, diagnostics, dep_key)
     from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 
-    retired = [*result.deleted_targets, *absent_targets]
+    retired = [*result.deleted_targets, *absent_targets, *released_sources]
     if receipt_retirements is None:
         DeploymentMaterializationSession.retire_removed(
             project_root, retired, user_scope=user_scope
         )
     else:
         receipt_retirements.extend(retired)
-    if absent_targets:  # kept local sources: no later render proves them APM's (#6553)
+    if released_sources:  # kept local sources: no later render proves them APM's (#6553)
         from apm_cli.core.released_sources import record_released
 
-        record_released(project_root, absent_targets, user_scope=user_scope)
+        record_released(project_root, released_sources, user_scope=user_scope)
     return result
+
+
+def rebuild_released_record(
+    project_root: Path, evidence: DeploymentEvidence, *, user_scope: bool
+) -> None:
+    """Rebuild an unreadable released-source record fail-closed; nothing is deleted (#6553).
+
+    Every file inside a legacy skill folder that no receipt proves is recorded released,
+    so no render can prove it APM's. This over-protection is the one allowed exception to
+    recording only released sources: such files are kept, never render-cleaned.
+    """
+    from apm_cli.core.released_sources import rewrite_released
+    from apm_cli.integration.skill_layout import legacy_skill_roots
+
+    held: list[Path] = []
+    for legacy, _converged in legacy_skill_roots(user_scope=user_scope):
+        folder = project_root / legacy
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        for path in folder.rglob("*"):
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                proven = evidence._receipt_match(path) is True
+            except OSError:
+                proven = False
+            if not proven:
+                held.append(path)
+    rewrite_released(project_root, held, user_scope=user_scope)
+    evidence._released = False  # read the rebuilt record on the next render verdict
 
 
 def retire_source_receipts(project_root: Path, sources: list[Path], *, user_scope: bool) -> None:
