@@ -1,7 +1,7 @@
 """Oracles of the team world: what several developers sharing a project rely on (Refs #5955).
 
-Each oracle carries a ``team.*`` id and raises one ``AssertionError`` in the
-lifecycle shape (a ``"<id>:"`` header, one line per violation, then ``args=`` evidence),
+Each oracle carries its #5955 record id (``lock.*``, ``git.*``, ``selection.*``,
+``ci.*`` or ``team.*``) and raises one ``AssertionError`` in the lifecycle shape (a ``"<id>:"`` header, one line per violation, then ``args=`` evidence),
 so ``tests/lifecycle/known.py`` signatures match every violation line. Each has
 a negative control in ``tests/lifecycle/test_team_world.py``. A law broken on main
 is a forward property row bounded by a strict known cell (``team.harness_receives``).
@@ -15,20 +15,31 @@ import re
 from collections.abc import Iterable, Mapping
 
 from apm_cli.core.deployment_ledger import LOCAL_STATE_DIR
-from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.integration.targets import KNOWN_TARGETS, target_compile_family
+from apm_cli.lens.readers.records import READERS
 from tests.lifecycle.team_world import LOCKFILE, Dev
 from tests.utils.apm_lifecycle_runner import CommandResult
 
 Snapshot = Mapping[str, str]
 # Project-root files one harness owns beside its folders, mirroring where the client
 # adapters write (adapters/client/opencode.py: opencode.json; the vscode adapter:
-# .vscode/mcp.json; compile: CLAUDE.md, GEMINI.md). Files several harnesses read
-# (AGENTS.md, .mcp.json) belong to none, so no harness is credited or blamed for them.
+# .vscode/mcp.json; compile: CLAUDE.md, GEMINI.md).
 _ROOT_FILES = {
     "claude": ("CLAUDE.md",),
     "copilot": (".vscode/mcp.json",),
     "gemini": ("GEMINI.md",),
     "opencode": ("opencode.json", "opencode.jsonc"),
+}
+# Workspace-root files several harnesses read: no harness is credited or blamed for
+# them, but a team target that writes one may. .mcp.json is the project MCP file of
+# the claude and copilot adapters (adapters/client/claude.py, copilot_project.py);
+# AGENTS.md is the compile output of the "agents" and "vscode" families
+# (compilation/agents_compiler.py).
+_SHARED_FILES = {
+    ".mcp.json": lambda harness: harness in ("claude", "copilot"),
+    "AGENTS.md": lambda harness: (
+        target_compile_family(KNOWN_TARGETS[harness]) in ("agents", "vscode")
+    ),
 }
 # The target-selection diagnostic: "[i] Targets: claude, cursor  (source: apm.yml)".
 _SELECTION = re.compile(r"Targets:\s*(?P<names>[^(\n]*?)\s*\(source:\s*(?P<source>[^)\n]+)\)")
@@ -56,15 +67,16 @@ def _project_root(harness: str) -> str | None:
 
 
 def _roots(harnesses: Iterable[str]) -> set[str]:
-    """Project folders the harnesses read, plus the shared skill folder they deploy to."""
+    """Project folders the harnesses own: their own folder, plus only the mapped subtree
+    of a shared folder they deploy into (cursor owns .agents/skills, not .agents)."""
     roots: set[str] = set()
     for harness in harnesses:
         root = _project_root(harness)
         if root is not None:
             roots.add(root)
-        skills = KNOWN_TARGETS[harness].primitives.get("skills")
-        if skills is not None and skills.deploy_root:
-            roots.add(skills.deploy_root)
+        for primitive in KNOWN_TARGETS[harness].primitives.values():
+            if primitive.deploy_root:
+                roots.add(f"{primitive.deploy_root}/{primitive.subdir}")
     return roots
 
 
@@ -79,12 +91,25 @@ def _in(path: str, owned: tuple[set[str], set[str]]) -> bool:
     return path in files or any(_under(path, folder) for folder in folders)
 
 
-def _minus(owned, other) -> tuple[set[str], set[str]]:
-    return owned[0] - other[0], owned[1] - other[1]
+def _only(path: str, owned, other) -> bool:
+    """*path* is in *owned* and not in *other*; path-level, so overlapping roots
+    (antigravity's .agents around cursor's .agents/skills) subtract correctly."""
+    return _in(path, owned) and not _in(path, other)
 
 
 def _skill_dirs(harness: str) -> list[str]:
-    """Where *harness* reads a skill folder from, per the target catalog."""
+    """Where *harness* reads a project skill folder from: the reader catalog
+    (lens/readers/records.py), else the target catalog's deploy folder."""
+    record = READERS.get(harness)
+    read = (
+        []
+        if record is None
+        else [
+            s.path_template for s in record.sources if s.kind == "skills" and s.scope == "project"
+        ]
+    )
+    if read:
+        return read
     target = KNOWN_TARGETS[harness]
     skills = target.primitives.get("skills")
     if skills is None:
@@ -93,57 +118,64 @@ def _skill_dirs(harness: str) -> list[str]:
 
 
 def team_lock_stable(before: bytes | None, after: bytes | None, *, who: str, args) -> None:
-    """team.lock_team_stable: a developer's command leaves the team lockfile bytes unchanged."""
+    """lock.team_stable: a developer's command leaves the team lockfile bytes unchanged."""
     violations = []
     if before != after:
         violations.append(
             f"{who} changed {LOCKFILE} ({'absent' if before is None else len(before)} -> "
             f"{'absent' if after is None else len(after)} bytes)"
         )
-    _fail("team.lock_team_stable", violations, args)
+    _fail("lock.team_stable", violations, args)
 
 
 def team_locks_agree(devs: Iterable[Dev], *, args) -> None:
-    """team.lock_team_stable: every developer converged on byte-identical team lockfiles."""
+    """lock.team_stable: every developer converged on byte-identical team lockfiles."""
     seen: dict[bytes | None, list[str]] = {}
     for dev in devs:
         seen.setdefault(dev.world.lock_bytes(dev), []).append(dev.name)
     violations = [] if len(seen) <= 1 else [f"lockfiles differ across: {sorted(seen.values())}"]
-    _fail("team.lock_team_stable", violations, args)
+    _fail("lock.team_stable", violations, args)
 
 
 def no_personal_files(dev: Dev, personal: Iterable[str], *, team: Iterable[str] = (), args) -> None:
-    """team.no_personal_files: a personal harness's outputs never surface in git status.
+    """git.no_personal_files: a personal harness's outputs never surface in git status.
 
     A personal harness's folders include the shared skill folder it deploys to,
     unless a team target deploys there too (those are team outputs).
     """
-    owned = _minus(_owned(personal), _owned(team))
-    violations = [f"{dev.name}: {line}" for line in dev.status() if _in(line[3:].strip('"'), owned)]
-    _fail("team.no_personal_files", violations, args)
+    mine, shared = _owned(personal), _owned(team)
+    violations = [
+        f"{dev.name}: {line}" for line in dev.status() if _only(line[3:].strip('"'), mine, shared)
+    ]
+    _fail("git.no_personal_files", violations, args)
 
 
 def selection_names_source(result: CommandResult, targets: Iterable[str], *, args) -> None:
-    """team.selection_names_source: the target-selection line names each selected harness
+    """selection.names_source: the target-selection line names each selected harness
     (as a whole name) together with where the selection came from."""
     lines = list(_SELECTION.finditer(f"{result.stdout}\n{result.stderr}"))
     named = {n for m in lines for n in re.split(r"[,\s]+", m["names"]) if n}
     violations = [] if lines else ["no 'Targets: ... (source: ...)' line"]
     violations += [f"harness {t!r} not named" for t in targets if lines and t not in named]
-    _fail("team.selection_names_source", violations, args)
+    _fail("selection.names_source", violations, args)
 
 
 def ci_team_only(before: Snapshot, after: Snapshot, team: Iterable[str], *, args) -> None:
-    """team.ci_team_only: a CI command writes only into the team targets' folders."""
-    allowed = _owned(team)
+    """ci.team_only: a CI command writes only into the team targets' folders and
+    the shared root files a team target writes."""
+    names = list(team)
+    folders, files = _owned(names)
+    files |= {path for path, writes in _SHARED_FILES.items() if any(map(writes, names))}
     violations = [
         f"CI wrote {path}"
         for path in changed(before, after)
-        if path != LOCKFILE and not _under(path, LOCAL_STATE_DIR) and not _in(path, allowed)
+        if path != LOCKFILE
+        and not _under(path, LOCAL_STATE_DIR)
+        and not _in(path, (folders, files))
     ]
     if LOCKFILE in changed(before, after):
         violations.append(f"CI changed {LOCKFILE}")
-    _fail("team.ci_team_only", violations, args)
+    _fail("ci.team_only", violations, args)
 
 
 def no_foreign_harness_writes(
@@ -152,10 +184,9 @@ def no_foreign_harness_writes(
     """team.no_foreign_harness_writes: a command writes into a harness folder only for the
     developer's own harnesses or the team's targets."""
     selected = {*own, *team}
-    foreign = _minus(
-        _owned(name for name in KNOWN_TARGETS if name not in selected), _owned(selected)
-    )
-    violations = [f"wrote {path}" for path in changed(before, after) if _in(path, foreign)]
+    foreign = _owned(name for name in KNOWN_TARGETS if name not in selected)
+    mine = _owned(selected)
+    violations = [f"wrote {path}" for path in changed(before, after) if _only(path, foreign, mine)]
     _fail("team.no_foreign_harness_writes", violations, args)
 
 

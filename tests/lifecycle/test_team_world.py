@@ -6,6 +6,7 @@ each oracle is shown both passing on a sound state and failing on a broken one.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -51,9 +52,7 @@ def test_developers_share_one_remote_with_their_own_homes(tmp_path: Path) -> Non
 
 def test_team_lock_stable_negative_control() -> None:
     oracles.team_lock_stable(b"lock", b"lock", who="bob", args="install")
-    with pytest.raises(
-        AssertionError, match=r"team\.lock_team_stable:\n  bob changed apm\.lock\.yaml"
-    ):
+    with pytest.raises(AssertionError, match=r"lock\.team_stable:\n  bob changed apm\.lock\.yaml"):
         oracles.team_lock_stable(b"lock", b"lock2", who="bob", args="install")
 
 
@@ -64,7 +63,7 @@ def test_team_locks_agree_negative_control(tmp_path: Path) -> None:
     bob.write("apm.lock.yaml", "a\n")
     oracles.team_locks_agree([ana, bob], args="pull")
     bob.write("apm.lock.yaml", "b\n")
-    with pytest.raises(AssertionError, match=r"team\.lock_team_stable:\n  lockfiles differ"):
+    with pytest.raises(AssertionError, match=r"lock\.team_stable:\n  lockfiles differ"):
         oracles.team_locks_agree([ana, bob], args="pull")
 
 
@@ -73,12 +72,12 @@ def test_no_personal_files_negative_control(tmp_path: Path) -> None:
     bob.write(".claude/skills/review/SKILL.md", "team\n")
     oracles.no_personal_files(bob, ["cursor"], team=["claude"], args="install")
     bob.write(".agents/skills/review/SKILL.md", "personal copy\n")
-    with pytest.raises(AssertionError, match=r"team\.no_personal_files:\n  bob: \?\? \.agents/"):
+    with pytest.raises(AssertionError, match=r"git\.no_personal_files:\n  bob: \?\? \.agents/"):
         oracles.no_personal_files(bob, ["cursor"], team=["claude"], args="install")
     # A shared folder a team target also deploys to holds team outputs.
     oracles.no_personal_files(bob, ["cursor"], team=["copilot"], args="install")
     bob.write(".cursor/rules/review.mdc", "personal\n")
-    with pytest.raises(AssertionError, match=r"team\.no_personal_files:\n  bob: \?\? \.cursor/"):
+    with pytest.raises(AssertionError, match=r"git\.no_personal_files:\n  bob: \?\? \.cursor/"):
         oracles.no_personal_files(bob, ["cursor"], team=["copilot"], args="install")
 
 
@@ -86,9 +85,9 @@ def test_selection_names_source_negative_control() -> None:
     named = _result(stdout="[i] Targets: claude, cursor  (source: apm.yml)")
     oracles.selection_names_source(named, ["claude", "cursor"], args="install")
     partial = _result(stdout="[i] Targets: copilot  (source: config)\nReading apm.yml")
-    with pytest.raises(AssertionError, match=r"team\.selection_names_source:\n  harness 'pi'"):
+    with pytest.raises(AssertionError, match=r"selection\.names_source:\n  harness 'pi'"):
         oracles.selection_names_source(partial, ["pi"], args="install")
-    with pytest.raises(AssertionError, match=r"team\.selection_names_source:\n  no 'Targets"):
+    with pytest.raises(AssertionError, match=r"selection\.names_source:\n  no 'Targets"):
         oracles.selection_names_source(_result(stdout="claude from apm.yml"), [], args="install")
 
 
@@ -100,10 +99,22 @@ def test_ci_team_only_negative_control() -> None:
     # APM's per-installation bookkeeping is not a harness write.
     bookkeeping = {".apm-local/.gitignore": "1", ".apm-local/installation": "2"}
     oracles.ci_team_only(before, {**before, **bookkeeping}, ["claude"], args="ci")
-    with pytest.raises(
-        AssertionError, match=r"team\.ci_team_only:\n  CI wrote \.cursor/rules/r\.mdc"
-    ):
+    with pytest.raises(AssertionError, match=r"ci\.team_only:\n  CI wrote \.cursor/rules/r\.mdc"):
         oracles.ci_team_only(before, {**before, ".cursor/rules/r.mdc": "2"}, ["claude"], args="ci")
+
+
+def test_ci_team_only_allows_shared_root_files_a_team_target_writes() -> None:
+    """.mcp.json (claude, copilot MCP) and AGENTS.md (agents/vscode compile) are team
+    outputs only when a team target writes them."""
+    before = {"apm.yml": "1"}
+    oracles.ci_team_only(before, {**before, ".mcp.json": "2"}, ["claude"], args="ci")
+    oracles.ci_team_only(
+        before, {**before, ".mcp.json": "2", "AGENTS.md": "2"}, ["copilot"], args="ci"
+    )
+    with pytest.raises(AssertionError, match=r"ci\.team_only:\n  CI wrote \.mcp\.json"):
+        oracles.ci_team_only(before, {**before, ".mcp.json": "2"}, ["cursor"], args="ci")
+    with pytest.raises(AssertionError, match=r"ci\.team_only:\n  CI wrote AGENTS\.md"):
+        oracles.ci_team_only(before, {**before, "AGENTS.md": "2"}, ["claude"], args="ci")
 
 
 def test_no_foreign_harness_writes_negative_control() -> None:
@@ -131,6 +142,18 @@ def test_no_foreign_harness_writes_negative_control() -> None:
             team=["claude"],
             args="install",
         )
+    # A shared folder is owned only along the mapped subtree: cursor owns .agents/skills,
+    # while the rest of .agents is antigravity's.
+    oracles.no_foreign_harness_writes(
+        before, {".agents/skills/r/SKILL.md": "1"}, own=["cursor"], team=["claude"], args="x"
+    )
+    for path in (".agents/hooks.json", ".agents/rules/r.md"):
+        with pytest.raises(
+            AssertionError, match=rf"team\.no_foreign_harness_writes:\n  wrote {re.escape(path)}"
+        ):
+            oracles.no_foreign_harness_writes(
+                before, {path: "1"}, own=["cursor"], team=["claude"], args="install"
+            )
 
 
 def test_no_cross_dev_deletes_negative_control(tmp_path: Path) -> None:
@@ -151,8 +174,13 @@ def test_harness_receives_negative_control(tmp_path: Path) -> None:
         AssertionError, match=r"team\.harness_receives:\n  bob's cursor has no review"
     ):
         oracles.harness_receives(bob, "cursor", ["review"], args="install")
-    bob.write(".agents/skills/review/SKILL.md", "skill\n")
+    # The reader catalog, not the deploy folder: cursor reads .claude/skills, gemini does not.
+    bob.write(".claude/skills/review/SKILL.md", "skill\n")
     oracles.harness_receives(bob, "cursor", ["review"], args="install")
+    with pytest.raises(AssertionError, match=r"team\.harness_receives:\n  bob's gemini has no"):
+        oracles.harness_receives(bob, "gemini", ["review"], args="install")
+    bob.write(".agents/skills/review/SKILL.md", "skill\n")
+    oracles.harness_receives(bob, "gemini", ["review"], args="install")
     # The catalog's skill folder, not a guessed one: grok-bot reads agent-data/workflows.
     bob.write("agent-data/skills/review/SKILL.md", "unread\n")
     with pytest.raises(AssertionError, match=r"team\.harness_receives:\n  bob's grok-bot has no"):
@@ -189,6 +217,6 @@ def test_harness_root_files_follow_one_path_model(tmp_path: Path) -> None:
     bob = TeamWorld(tmp_path).dev("bob", harness="opencode")
     bob.write("opencode.json", "{}\n")
     with pytest.raises(
-        AssertionError, match=r"team\.no_personal_files:\n  bob: \?\? opencode\.json"
+        AssertionError, match=r"git\.no_personal_files:\n  bob: \?\? opencode\.json"
     ):
         oracles.no_personal_files(bob, ["opencode"], team=["claude"], args="install")

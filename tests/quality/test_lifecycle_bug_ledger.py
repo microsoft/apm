@@ -147,7 +147,7 @@ def test_a_forward_law_must_cite_an_issue() -> None:
 def test_a_forward_law_outside_the_list_family_fails() -> None:
     """Mutation: a forward row on another family, or without an issue, is refused."""
     assert _forward_problems([{"id": "list.read_only", "forward": "#5745"}]) == []
-    assert _forward_problems([{"id": "team.lock_team_stable", "forward": "#5955"}]) == []
+    assert _forward_problems([{"id": "team.harness_receives", "forward": "#5955"}]) == []
     assert _forward_problems([{"id": "cache.new_law", "forward": "#5745"}]) == [
         "cache.new_law: a forward law outside ('list.', 'team.') needs a ruling"
     ]
