@@ -1,0 +1,20 @@
+{
+  "issue": 6610,
+  "pr": 6693,
+  "fixed_in": "Unreleased",
+  "summary": "When two dependencies shipped an agent, prompt or instruction with the same name, the first install kept one package and reported APM's own same-run files as unmanaged, and the second install switched to the other; the shallower, then first declared, package now wins on every install, the other copy is skipped with one warning, and audit replay agrees.",
+  "why_missed": "collision cells ran one install, never a repeat install or a reversed declaration order",
+  "failure_modes": [
+    "outcome",
+    "idempotency",
+    "ownership"
+  ],
+  "properties": [
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_equal_depth_same_name_primitives_keep_one_winner",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_a_declared_package_keeps_its_same_name_primitives_over_its_dependency"
+  ],
+  "negative_control": "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_a_declared_package_keeps_its_same_name_primitives_over_its_dependency"
+}
