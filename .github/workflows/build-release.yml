@@ -1561,6 +1561,11 @@ jobs:
       needs.create-release.outputs.is_prerelease != 'true' }}
     permissions:
       contents: read
+    # The per-tag chain lock, shared with perf-budget-upload and the recovery workflow.
+    concurrency:
+      group: perf-release-budget-chain-${{ github.ref_name }}
+      cancel-in-progress: false
+      queue: max
     uses: ./.github/workflows/perf-release-budget.yml
     with:
       tag: ${{ github.ref_name }}
@@ -1574,6 +1579,10 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+    concurrency:
+      group: perf-release-budget-chain-${{ github.ref_name }}
+      cancel-in-progress: false
+      queue: max
     steps:
     # Only the validator, from this run's trusted ref; no bench runs here.
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1613,9 +1622,11 @@ jobs:
 
   perf-budget-scorecard:
     name: Update the 1.0 scorecard row (#6279)
-    needs: [perf-budget]
+    # The row shows only the asset this run published.
+    needs: [perf-budget, perf-budget-upload]
     if: >-
-      ${{ !cancelled() && needs.perf-budget.outputs.asset == 'true' }}
+      ${{ !cancelled() && needs.perf-budget.outputs.asset == 'true' &&
+      needs.perf-budget-upload.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

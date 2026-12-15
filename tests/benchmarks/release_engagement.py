@@ -28,6 +28,7 @@ that contributed to a release cell, or the cell is VOID.
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -214,14 +215,22 @@ def cell_key(fixture: str, journey: str, rtt_ms: float) -> str:
 
 def load_budget(path: Path) -> dict:
     """``{"population", "gated": {cell: T}, "reported": [cell]}``; T is a fraction (0.05)."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    return parse_budget(json.loads(path.read_text(encoding="utf-8")), str(path))
+
+
+def _finite(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def parse_budget(data: dict, source: str = "budget") -> dict:
+    """A decoded T file; a T that is not a finite number >= 0 (NaN, inf, a bool) is refused."""
     gated = data.get("gated", {})
     reported = data.get("reported", [])
     if not isinstance(gated, dict) or not isinstance(reported, list):
-        raise BudgetError(f"{path}: 'gated' must map cells to T and 'reported' list cells")
-    bad = [k for k, t in gated.items() if not isinstance(t, (int, float)) or t < 0]
+        raise BudgetError(f"{source}: 'gated' must map cells to T and 'reported' list cells")
+    bad = [k for k, t in gated.items() if not _finite(t) or t < 0]
     if bad:
-        raise BudgetError(f"{path}: T must be a number >= 0 (cells: {', '.join(bad)})")
+        raise BudgetError(f"{source}: T must be a finite number >= 0 (cells: {', '.join(bad)})")
     return {
         "population": data.get("population"),
         "gated": {k: float(t) for k, t in sorted(gated.items())},
@@ -244,8 +253,8 @@ def check_rerun(prior: dict | None, budget: dict) -> None:
 def _first_verdict(row: dict, t: float) -> tuple[str, str, bool]:
     p50, band = row.get("paired_new_over_base"), row.get("paired_band")
     bar, upper_bar = round(1 + t, 4), round(1 + t + BAND_SLACK, 4)
-    if p50 is None or not band:
-        return "VOID", "no paired ratio", False
+    if not _finite(p50) or not band or not all(_finite(b) for b in band):
+        return "VOID", "no finite paired ratio", False
     if p50 > bar:
         return "FAIL", f"p50 {p50:.4f} > {bar:.4f}", False
     if band[1] <= upper_bar:
@@ -255,7 +264,7 @@ def _first_verdict(row: dict, t: float) -> tuple[str, str, bool]:
 
 def _rerun_verdict(row: dict, t: float, earlier: dict) -> tuple[str, str, bool]:
     p50, need = row.get("paired_new_over_base"), 2 * earlier["pairs"]
-    if p50 is None or row.get("paired_n", 0) < need:
+    if not _finite(p50) or row.get("paired_n", 0) < need:
         return "VOID", f"rerun has {row.get('paired_n', 0)} pairs < {need}", False
     bar = round(1 + t, 4)
     if p50 > bar:

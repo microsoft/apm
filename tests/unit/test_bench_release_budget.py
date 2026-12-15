@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -418,3 +419,23 @@ def test_a_settled_cell_keeps_its_attempt1_verdict_and_numbers(rerun_row, rerun_
         15,
     )
     assert release_engagement.budget_exit(rerun) == 0
+
+
+# -- a non-finite T or measurement never judges a cell PASS -------------------------
+
+
+@pytest.mark.parametrize("t", ["NaN", "Infinity", "true"])
+def test_a_non_finite_or_non_numeric_t_is_refused(t) -> None:
+    data = json.loads(f'{{"population": "pypi", "gated": {{"{_KEY}": {t}}}}}')
+
+    with pytest.raises(release_engagement.BudgetError, match="finite"):
+        release_engagement.parse_budget(data)
+
+
+@pytest.mark.parametrize("p50", [float("nan"), float("inf")])
+def test_a_non_finite_measurement_is_void_on_either_attempt(p50) -> None:
+    first = _judge(p50, (1.0, 1.06))
+    rerun = _judge(p50, (1.0, 1.06), n=30, prior=_judge(1.05, (1.0, 1.07)))
+
+    assert [c["verdict"] for c in first["cells"]] == ["VOID"]
+    assert [c["verdict"] for c in rerun["cells"]] == ["VOID"]

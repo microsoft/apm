@@ -518,3 +518,33 @@ def test_a_rerun_upload_sends_only_the_missing_file_and_never_replaces_one(tmp_p
     (published / files[1].name).write_bytes(b"another measurement")
     with pytest.raises(release_budget_asset.AssetError, match="already published"):
         release_budget_asset.pending(files, published)
+
+
+# -- one per-tag lock from bench through publication --------------------------------
+
+_CHAIN = {"cancel-in-progress": False, "queue": "max"}
+
+
+def test_one_per_tag_lock_holds_the_chain_through_publication() -> None:
+    recovery, release = _load(_RECOVERY), _load(_RELEASE)
+
+    assert recovery["concurrency"] == {
+        "group": "perf-release-budget-chain-${{ inputs.tag }}",
+        **_CHAIN,
+    }
+    for name in ("perf-budget", "perf-budget-upload"):
+        assert workflow_job(release, name)["concurrency"] == {
+            "group": "perf-release-budget-chain-${{ github.ref_name }}",
+            **_CHAIN,
+        }, name
+
+
+@pytest.mark.parametrize("caller_file", sorted(_CALLERS))
+def test_the_row_only_shows_a_published_asset(caller_file) -> None:
+    _budget_job, write_jobs = _CALLERS[caller_file]
+    workflow = _load(caller_file)
+    upload = next(n for n, scope in write_jobs.items() if scope == "contents")
+    scorecard = workflow_job(workflow, next(n for n in write_jobs if n.endswith("scorecard")))
+
+    assert upload in scorecard["needs"]
+    assert f"needs.{upload}.result == 'success'" in scorecard["if"]

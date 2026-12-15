@@ -20,6 +20,14 @@ on:
 
 permissions: {}
 
+# One per-tag lock over the whole chain (bench, upload, scorecard), shared with the
+# release run's perf-budget and perf-budget-upload jobs: a dispatch for a tag whose
+# budget is still being published waits, so its preflight sees the published asset.
+concurrency:
+  group: perf-release-budget-chain-${{ inputs.tag }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   budget:
     name: Perf release budget
@@ -79,9 +87,11 @@ jobs:
 
   scorecard:
     name: Update the 1.0 scorecard row (#6279)
-    needs: [budget]
+    # The row shows only the asset this run published.
+    needs: [budget, upload]
     if: >-
-      ${{ !cancelled() && needs.budget.outputs.asset == 'true' && github.ref == 'refs/heads/main' }}
+      ${{ !cancelled() && needs.budget.outputs.asset == 'true' &&
+      needs.upload.result == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
