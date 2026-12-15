@@ -1,0 +1,9 @@
+{
+  "id": "team-t3",
+  "summary": "A clone with several harness folders stops with 'Multiple harnesses detected' instead of deploying to each.",
+  "properties": [
+    "team.many_harnesses_never_block"
+  ],
+  "bounded_by": "tests/lifecycle/scenarios/test_team_adoption_journeys.py::test_t3_several_harnesses_never_cause_an_ambiguity_error",
+  "next_decision": "Ship the team model (team set in apm.yml + lock, personal harness overlay); cell T3 then turns XPASS and this gap becomes a bugs/ row (why_missed: no lifecycle world had two developers)."
+}

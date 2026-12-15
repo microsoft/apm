@@ -1,0 +1,7 @@
+{
+  "id": "team.personal_config_stays_personal",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Personal settings (your harness, config, profiles) never change shared files or the team's rendered files, and CI never reads them.",
+  "forward": "#5955"
+}
