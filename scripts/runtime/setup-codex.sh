@@ -387,12 +387,7 @@ EOF
     
     # Test installation
     log_info "Testing Codex installation..."
-    if "$codex_binary" --version >/dev/null 2>&1; then
-        local version=$("$codex_binary" --version)
-        log_success "Codex runtime installed successfully! Version: $version"
-    else
-        log_warning "Codex binary installed but version check failed. It may still work."
-    fi
+    require_runnable "$codex_binary" "Codex runtime" "Reinstall it with 'apm runtime setup codex', or pin a known-good release with 'apm runtime setup codex --version <version>'."
     
     # Show next steps
     echo ""

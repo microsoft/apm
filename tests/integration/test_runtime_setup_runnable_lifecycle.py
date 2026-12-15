@@ -20,7 +20,7 @@ from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
-    pytest.mark.promise("P-LAW-outcome.status_matches_state"),
+    pytest.mark.promise("P-LAW-runtime.setup_success_means_runnable"),
     pytest.mark.skipif(os.name == "nt", reason="POSIX setup scripts; PowerShell runs on Windows"),
 ]
 

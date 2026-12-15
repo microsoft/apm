@@ -152,13 +152,7 @@ test_copilot_installation() {
     log_info "Testing Copilot CLI installation..."
     
     if command -v copilot >/dev/null 2>&1; then
-        if copilot --version >/dev/null 2>&1; then
-            local version=$(copilot --version)
-            log_success "Copilot CLI installed successfully! Version: $version"
-        else
-            log_warning "Copilot CLI binary found but version check failed"
-            log_info "It may still work, but there might be authentication issues"
-        fi
+        require_runnable copilot "Copilot CLI" "Reinstall it with 'npm install -g @github/copilot', or install a known-good release with 'npm install -g @github/copilot@<version>'."
     else
         log_error "Copilot CLI not found in PATH after installation"
         log_info "You may need to restart your terminal or check your npm global installation path"

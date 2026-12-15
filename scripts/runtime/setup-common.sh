@@ -33,6 +33,21 @@ log_error() {
     echo -e "${RED}[x] $1${NC}"
 }
 
+# Setup reports success only when the installed runtime runs (#6582): one
+# --version probe; a failure exits non-zero with the caller's remedy.
+require_runnable() {
+    local binary="$1" name="$2" remedy="$3"
+    local version
+    if version=$("$binary" --version 2>&1); then
+        log_success "$name installed successfully! Version: $version"
+        return 0
+    fi
+    log_error "$name was installed but its version check failed: ${version:-no output}"
+    log_info "$remedy"
+    log_info "Troubleshooting: https://microsoft.github.io/apm/reference/cli/runtime/"
+    exit 1
+}
+
 # Platform detection matching build-release.yml
 detect_platform() {
     local os=$(uname -s | tr '[:upper:]' '[:lower:]')
