@@ -1,8 +1,8 @@
-# J29 JSON update refuses --check and names its preview, nightly (#6617, #6277 lane 3).
+# J33 JSON update refuses --check and names its preview, nightly (#6617, #6277 lane 3).
 # Schema: test_journeys.py. Twins as J07: acme/release-kit has v1.0.0 (pinned
 # below by SHA) and v1.1.0, so an update is available.
 schema: 1
-id: J29
+id: J33
 persona: consumer
 title: JSON update preview after a refused --check
 docs: [consumer/update-and-refresh.mdx]

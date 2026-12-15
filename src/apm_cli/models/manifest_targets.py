@@ -498,7 +498,7 @@ def rewrite_target_names(declaration: ManifestTargetDeclaration) -> tuple[str, .
         # Rewriting away from the alias is the fix this warning asks for.
         warnings.simplefilter("ignore", AgentsTargetDeprecationWarning)
         selection = declaration.selection
-    _, vendor = _split_vendor_targets(declaration.authored_names())
+    vendor = declaration.vendor_targets  # normalized: X-Acme-Agent reads x-acme-agent
     if selection is None:
         # Vendor-only (x-acme-agent): nothing deploys, but the declaration stays.
         return tuple(dict.fromkeys(vendor)) or None

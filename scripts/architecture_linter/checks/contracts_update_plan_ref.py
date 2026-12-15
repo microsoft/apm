@@ -3,7 +3,8 @@
 ``install/plan.build_update_plan`` compares the ref the lockfile RECORDS, not
 the branch name the resolver reports. A dependency declared without a ref is
 recorded with an absent ref, so the plan must project the fresh ref through
-``_recorded_ref`` before comparing; otherwise every update reports a change.
+``_recorded_ref`` before comparing (for an existing row and a new one alike);
+otherwise every update reports a change, and a removed ref is reported as kept.
 """
 
 from __future__ import annotations
@@ -41,8 +42,16 @@ def check_update_plan_recorded_ref(provider: FactsProvider) -> tuple[Violation, 
     if plan is None or not _assigns_projection(plan):
         findings.append(_summary(RULE, OWNER, "build_update_plan must compare _recorded_ref"))
     projection = facts.tree_index.function("_recorded_ref")
-    if projection is None or "old.resolved_ref is None" not in ast.unparse(projection):
-        findings.append(_summary(RULE, OWNER, "_recorded_ref must keep an absent locked ref"))
+    # The lock records the DECLARED ref: an unpinned dependency's planned ref is
+    # absent whatever its old row held (#6586).
+    if projection is None or "getattr(dep, 'reference', None) is None" not in ast.unparse(
+        projection
+    ):
+        findings.append(
+            _summary(
+                RULE, OWNER, "_recorded_ref must plan the absent ref of an unpinned dependency"
+            )
+        )
     return tuple(findings)
 
 
