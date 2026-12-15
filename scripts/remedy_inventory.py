@@ -63,7 +63,7 @@ _PROSE = frozenset(
     {
         "does", "did", "would", "will", "is", "are", "was", "can", "cannot", "could",
         "has", "have", "needs", "should", "must", "only", "never", "always", "now",
-        "already", "also", "itself", "reads", "writes", "uses", "keeps", "treats",
+        "already", "also", "itself", "reads", "writes", "uses", "keeps", "treats", "failed",
     }
 )  # fmt: skip
 _END = ",;.:)"
@@ -158,7 +158,7 @@ def _arguments(text: str, position: int) -> tuple[list[str], int, bool]:
         word, space = token.group("word"), token.group("space")
         if len(space) > 1 or word in _STOP_WORDS or word in _SHELL or word[0] in "(#":
             break  # "  |  Approve:", " to restore", " (replace ...)", " # comment", " && ..."
-        if not words and word in _PROSE:
+        if not words and word.rstrip(_END) in _PROSE:
             return [], token.end(), True
         if word[0] not in "\"'" and word[-1] in _END:
             stripped = word.rstrip(_END)

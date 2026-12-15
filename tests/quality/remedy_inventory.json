@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 868,
+  "unmapped_ceiling": 875,
   "ceiling_history": [
     {
       "from": 848,
@@ -11,6 +11,11 @@
       "from": 862,
       "to": 868,
       "reason": "Rebase onto main df69d728 (T-042, T-043 with T-041c): #6405 (install/errors.py::NonRegularPackageFileError.__init__, apm install), #6355 (install/helpers/gitattributes.py::marking_drift, apm install), #6430 (marketplace/shared_source.py::shared_source_message, apm install and apm update) and #6087 (policy/shared_mcp_audit.py::_remedy and ::check_shared_mcp_entries, apm install) add 6 remedy sites, counted unmapped; #6344 moves the registry-source remedy to policy/registry_source_check.py (no count change). 14/882 mapped, 868 unmapped."
+    },
+    {
+      "from": 868,
+      "to": 875,
+      "reason": "Merge of main 04a22463 into #6417: main added remedy sites in native_plugins/claude_marketplaces.py (shared_marketplace_remedy: apm install; the advisory apm audit --ci), marketplace/lock_check.py (LockCheckReport.failure_message and .mismatch_message: apm install), config.py (apm config set mcp-registry-url <url>, apm config unset mcp-registry-url), install/local_edits.py::frozen_deployed_tip (apm export-patch and apm install --no-frozen, moved from install/service.py) and commands/outdated.py::_render_text (apm install, apm update, moved from ::outdated); all counted unmapped. 'failed' joins the prose words, so 'apm audit failed; ...' is not a remedy. 14/889 mapped, 875 unmapped."
     }
   ],
   "unrendered_catalog": [],
@@ -1697,7 +1702,7 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/outdated.py::outdated | apm install",
+      "id": "src/apm_cli/commands/outdated.py::_render_text | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [
@@ -1705,7 +1710,7 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/outdated.py::outdated | apm update",
+      "id": "src/apm_cli/commands/outdated.py::_render_text | apm update",
       "command": "apm update",
       "placeholders": []
     },
@@ -2599,6 +2604,18 @@
     {
       "id": "src/apm_cli/compilation/user_root_context.py::compile_user_root_contexts | apm audit",
       "command": "apm audit",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/config.py::<module> | apm config set mcp-registry-url <url>",
+      "command": "apm config set mcp-registry-url <url>",
+      "placeholders": [
+        "<url>"
+      ]
+    },
+    {
+      "id": "src/apm_cli/config.py::<module> | apm config unset mcp-registry-url",
+      "command": "apm config unset mcp-registry-url",
       "placeholders": []
     },
     {
@@ -3759,6 +3776,22 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/local_edits.py::frozen_deployed_tip | apm export-patch",
+      "command": "apm export-patch",
+      "placeholders": [],
+      "catalog": [
+        "local-edits-export"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/local_edits.py::frozen_deployed_tip | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "frozen-rendering-changed"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/local_edits.py::frozen_leftover_refusal | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -4270,14 +4303,6 @@
       "placeholders": [],
       "catalog": [
         "frozen-lockfile-withheld"
-      ]
-    },
-    {
-      "id": "src/apm_cli/install/service.py::InstallService._enforce_frozen_deployed_hashes | apm export-patch",
-      "command": "apm export-patch",
-      "placeholders": [],
-      "catalog": [
-        "local-edits-export"
       ]
     },
     {
@@ -5371,6 +5396,22 @@
       ]
     },
     {
+      "id": "src/apm_cli/marketplace/lock_check.py::LockCheckReport.failure_message | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "pack-lock-commit-unverified"
+      ]
+    },
+    {
+      "id": "src/apm_cli/marketplace/lock_check.py::LockCheckReport.mismatch_message | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "pack-lock-commit-relock"
+      ]
+    },
+    {
       "id": "src/apm_cli/marketplace/migration.py::detect_config_source | apm marketplace migrate --force",
       "command": "apm marketplace migrate --force",
       "placeholders": [],
@@ -5675,11 +5716,24 @@
       ]
     },
     {
+      "id": "src/apm_cli/native_plugins/claude_marketplaces.py::<module> | apm audit --ci",
+      "command": "apm audit --ci",
+      "placeholders": []
+    },
+    {
       "id": "src/apm_cli/native_plugins/claude_marketplaces.py::register_project_marketplace | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [
         "claude-marketplace-trust"
+      ]
+    },
+    {
+      "id": "src/apm_cli/native_plugins/claude_marketplaces.py::shared_marketplace_remedy | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "claude-shared-marketplace"
       ]
     },
     {

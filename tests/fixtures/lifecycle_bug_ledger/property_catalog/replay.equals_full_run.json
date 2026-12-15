@@ -1,0 +1,6 @@
+{
+  "id": "replay.equals_full_run",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A replayed (fast-path) command produces exactly the state and output the full run would; any input the full run reads that changed (targets, links, catalogs, sources) forces the full run."
+}
