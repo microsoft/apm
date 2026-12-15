@@ -242,3 +242,22 @@ def test_a_malformed_wildcard_or_hyphen_range_is_refused_on_every_path(spec):
     )
     with pytest.raises(InvalidSemverRangeError):
         dep.ref_kind  # noqa: B018
+
+
+@patch("apm_cli.marketplace.version_resolver.RefResolver")
+def test_a_bare_number_matching_no_ref_names_the_literal_and_the_range_forms(mock_resolver):
+    from apm_cli.marketplace.version_resolver import require_literal_ref
+
+    mock_resolver.return_value.list_remote_refs.return_value = [
+        RemoteRef(name=f"refs/tags/v{tag}", sha=str(i) * 40) for i, tag in enumerate(REPORTER_TAGS)
+    ]
+    with pytest.raises(NoMatchingVersionError) as excinfo:
+        require_literal_ref("secrets-vault", "acme/plugins", "2")
+    message = str(excinfo.value)
+    assert "literal git ref" in message
+    assert "^2" in message
+    assert "=2.0.0" in message
+    mock_resolver.return_value.list_remote_refs.return_value = [
+        RemoteRef(name="refs/tags/2", sha="a" * 40)
+    ]
+    assert require_literal_ref("secrets-vault", "acme/plugins", "2") is None
