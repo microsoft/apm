@@ -24,6 +24,7 @@ import pytest
 
 import apm_cli
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
+from tests.utils.apm_launcher import apm_command, guarded_env
 
 pytestmark = [
     pytest.mark.component,
@@ -35,9 +36,9 @@ _NO_HIT = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_ID", "GITLAB_CI", "BUILDKI
 _TRACE = "[i] verdict record: "
 
 
-# The console script's own entry (pyproject: apm = apm_cli.entrypoint:main): the
+# The console script itself (pyproject: apm = apm_cli.entrypoint:main), #6295: the
 # record wraps the CLI there; ``python -m apm_cli.cli`` would bypass it.
-_ENTRY = (sys.executable, "-c", "import sys; from apm_cli.entrypoint import main; sys.exit(main())")
+_ENTRY = apm_command(instrumented=True)
 
 
 @pytest.fixture
@@ -52,8 +53,6 @@ def world_install(request):
             shutil.copytree(tree.project, project)
             env = {k: v for k, v in world.env.items() if k not in _NO_HIT}
             env["APM_INSTALL_FAST_PATH"] = "verdict"
-            # The engine under test: the apm_cli this test imports, not another install.
-            env["PYTHONPATH"] = str(Path(apm_cli.__file__).resolve().parents[1])
 
             def install(
                 *args: str,
@@ -64,14 +63,16 @@ def world_install(request):
             ) -> tuple[int, str, str]:
                 run_env = dict(env, APM_INSTALL_FAST_PATH=fast, **(extra or {}))
                 if pythonpath:
-                    run_env["PYTHONPATH"] = os.pathsep.join((pythonpath, env["PYTHONPATH"]))
+                    run_env["PYTHONPATH"] = os.pathsep.join(
+                        filter(None, (pythonpath, env.get("PYTHONPATH")))
+                    )
                 # nested: apm run from a bash script, which moves SHLVL and _ (#6339).
                 # `; exit` keeps bash from exec-ing apm and undoing its SHLVL bump.
                 shell = ("bash", "-c", '"$@"; exit', "bash") if nested else ()
                 done = subprocess.run(
                     [*shell, *_ENTRY, "install", *args],
                     cwd=project,
-                    env=run_env,
+                    env=guarded_env(run_env),
                     capture_output=True,
                     text=True,
                     timeout=600,

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import inspect
+import logging
 import os
 import threading
+import time
 import weakref
 from collections.abc import Callable, Iterator
 from functools import wraps
@@ -23,6 +26,7 @@ _LIFECYCLE_LOCK_NAME = ".apm-lifecycle.lock"
 _locks: weakref.WeakValueDictionary[tuple[int, Path], FileLock] = weakref.WeakValueDictionary()
 _locks_guard = threading.Lock()
 _T = TypeVar("_T")
+_log = logging.getLogger(__name__)
 
 
 class LifecycleBusyError(RuntimeError):
@@ -109,6 +113,17 @@ class LifecycleLockHandle:
                 end_discovery_run()
 
 
+def _try_acquire(lock: FileLock, validate: Callable[[Path], None]) -> bool:
+    """Take *lock* if it is free now: one try, never a wait and never a print."""
+    Path(lock.lock_file).parent.mkdir(parents=True, exist_ok=True)
+    validate(Path(lock.lock_file))
+    try:
+        lock.acquire(timeout=0)
+    except Timeout:
+        return False
+    return True
+
+
 def _acquire_or_wait(
     lock: FileLock,
     timeout: float,
@@ -116,25 +131,154 @@ def _acquire_or_wait(
     *,
     hint: str = "",
 ) -> None:
-    Path(lock.lock_file).parent.mkdir(parents=True, exist_ok=True)
-    validate(Path(lock.lock_file))
-    try:
-        lock.acquire(timeout=0)
-    except Timeout:
-        from apm_cli.utils.console import _rich_info
+    if _try_acquire(lock, validate):
+        return
+    from apm_cli.utils.console import _rich_info
 
-        _rich_info(
-            f"Another APM operation is running; waiting up to {timeout:g}s.",
-            symbol="info",
-        )
-        try:
-            lock.acquire(timeout=timeout)
-        except Timeout as wait_exc:
-            raise LifecycleBusyError(
-                f"Another APM operation is still running; waited {timeout:g}s. "
-                f"Wait for it to finish or stop it, then retry.{hint} "
-                f"Lifecycle lock: {lock.lock_file}"
-            ) from wait_exc
+    _rich_info(
+        f"Another APM operation is running; waiting up to {timeout:g}s.",
+        symbol="info",
+    )
+    try:
+        lock.acquire(timeout=timeout)
+    except Timeout as wait_exc:
+        raise LifecycleBusyError(
+            f"Another APM operation is still running; waited {timeout:g}s. "
+            f"Wait for it to finish or stop it, then retry.{hint} "
+            f"Lifecycle lock: {lock.lock_file}"
+        ) from wait_exc
+
+
+_OWNER_SUFFIX = ".owner"
+_owned: dict[Path, int] = {}
+
+
+_CONTENDED = frozenset({errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK})
+
+
+def _lock_fd(fd: int) -> bool | None:
+    """Take an exclusive lock on *fd* without waiting (#6383).
+
+    ``True`` when taken; ``False`` only while another process holds it (msvcrt
+    reports that as EACCES or EDEADLK); ``None`` when this filesystem cannot
+    lock at all (NFS without lockd: ENOLCK, or EBADF, EINVAL, ...).
+    """
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    except OSError as exc:
+        return False if exc.errno in _CONTENDED else None
+    return True
+
+
+def _probe_fd(fd: int) -> bool | None:
+    """Whether *fd*'s owner lock is free, without contending with other probes (#6383).
+
+    POSIX takes a shared lock, which only an owner's exclusive lock refuses, so
+    readers probing at once never see each other as a live owner. msvcrt has no
+    shared lock: a probe is held for an instant, so a refused one is retried
+    briefly; one still refused cannot tell an owner from a slow reader, so it is
+    ``None`` and the reader fails closed (it reports the unfinished install).
+    Values as :func:`_lock_fd`.
+    """
+    if os.name == "nt":
+        for _ in range(_PROBE_TRIES):
+            taken = _lock_fd(fd)
+            if taken is not False:
+                return taken
+            time.sleep(_PROBE_PAUSE)
+        return None
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    except OSError as exc:
+        return False if exc.errno in _CONTENDED else None
+    return True
+
+
+_PROBE_TRIES = 5
+_PROBE_PAUSE = 0.005
+
+
+def _unlock_fd(fd: int) -> None:
+    with contextlib.suppress(OSError):
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def hold_record_owner(record: Path) -> None:
+    """Hold *record*'s owner lock from before its first write until it is removed (#6383).
+
+    The kernel drops the lock when this process dies, however it dies, so
+    :func:`record_owner_alive` answers for this record alone: never for another
+    project's operation that holds the lifecycle locks shared across APM homes.
+    """
+    path = record.with_name(record.name + _OWNER_SUFFIX)
+    if path in _owned:
+        return
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    taken = _lock_fd(fd)
+    if taken is None:  # no locks here: the record has no live owner, so readers fail closed
+        os.close(fd)
+        with contextlib.suppress(OSError):
+            path.unlink()  # leave no stray owner file behind
+        _log.debug("No owner lock for %s: this filesystem cannot lock files", record)
+        return
+    if not taken:
+        os.close(fd)
+        raise LifecycleBusyError(f"Another APM process owns the install record {record}")
+    _owned[path] = fd
+
+
+def release_record_owner(record: Path) -> None:
+    """Drop *record*'s owner lock (held here) and its lock file, once the record is gone."""
+    path = record.with_name(record.name + _OWNER_SUFFIX)
+    fd = _owned.pop(path, None)
+    if fd is not None:
+        _unlock_fd(fd)
+        os.close(fd)
+    with contextlib.suppress(OSError):
+        path.unlink()
+
+
+def record_owner_alive(record: Path) -> bool:
+    """Whether the process that wrote *record* still runs: one open and one lock try (#6383).
+
+    The one answer to "is the install that owns this crash record alive". A
+    record with no owner lock file (left by an older APM) has no live owner.
+    Never creates a file, never waits, prints nothing.
+    """
+    path = record.with_name(record.name + _OWNER_SUFFIX)
+    if path in _owned:
+        return True
+    try:
+        fd = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return False
+    try:
+        taken = _probe_fd(fd)
+        if taken:
+            _unlock_fd(fd)
+        return taken is False  # only an owner's lock refuses a probe; no locks here fails closed
+    finally:
+        os.close(fd)
 
 
 def acquire_lifecycle_lock(*, timeout: float = LIFECYCLE_LOCK_TIMEOUT) -> LifecycleLockHandle:

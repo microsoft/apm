@@ -98,6 +98,9 @@ class GeminiClientAdapter(CopilotClientAdapter):
     already exist), and user scope reads/writes ``~/.gemini/settings.json``.
     """
 
+    # An unset launcher variable is written empty, as v0.40.2 did (#5938, req-mf-023).
+    writes_unset_variables_empty = True
+
     remote_shape = remote_shape_row("gemini")
 
     supports_user_scope: bool = True
