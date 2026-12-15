@@ -189,6 +189,7 @@
     "P-OWN-marketplace-project-map": "root project marketplaces: map: a declared name resolves through apm.yml ahead of any registration and wins over a lock row from another catalog; a transitive name must be root-declared; a dependency map is refused; marketplace.allow judges declared and locked catalog origins",
     "P-OWN-marketplace-raw-structure-diagnostics": "architecture owner (marketplace-plugins.json): Marketplace raw-structure diagnostics",
     "P-OWN-marketplace-ref-pin-commit": "architecture owner (marketplace-plugins.json): Marketplace ref pins are trust on first use: resolution checks and stages, a contradicting ref is refused, and only a committed install records pins",
+    "P-OWN-marketplace-shared-source": "architecture owner (marketplace-plugins.json): Two root marketplace declarations resolving to one Git source: install refuses before fetching any package and update names the same cause, because apm.lock.yaml records one marketplace per Git source (#6406)",
     "P-OWN-marketplace-source-admission": "architecture owner (marketplace-plugins.json): Marketplace source admission, transport identity, and repository-relative catalog path",
     "P-OWN-marketplace-tag-pattern": "architecture owner (marketplace-plugins.json): Marketplace tag-pattern validation and expansion",
     "P-OWN-materialized-manifest-evidence": "architecture owner (install-deployment.json): Acquired manifest metadata snapshot",
