@@ -34,11 +34,25 @@ log_error() {
 }
 
 # Setup reports success only when the installed runtime runs (#6582): one
-# --version probe; a failure exits non-zero with the caller's remedy.
+# --version probe; a failure exits non-zero with the caller's remedy. With an
+# expected version, the probe must also report exactly that version as a word.
 require_runnable() {
-    local binary="$1" name="$2" remedy="$3"
-    local version
+    local binary="$1" name="$2" remedy="$3" expected="${4:-}"
+    local version word
     if version=$("$binary" --version 2>&1); then
+        if [[ -n "$expected" ]]; then
+            local found=false
+            read -ra words <<< "$version"
+            for word in "${words[@]}"; do
+                word="${word%.}"
+                [[ "${word#v}" == "$expected" ]] && found=true
+            done
+            if [[ "$found" != true ]]; then
+                log_error "$name runs but reports '$version', not the requested version $expected"
+                log_info "$remedy"
+                exit 1
+            fi
+        fi
         log_success "$name installed successfully! Version: $version"
         return 0
     fi

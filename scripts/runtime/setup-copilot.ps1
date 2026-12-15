@@ -22,6 +22,8 @@ if ($Version) {
     }
     $CopilotPackage = "$CopilotPackage@$Version"
 }
+# An exact version must be what the installed CLI reports; a dist-tag cannot be checked.
+$ExpectedVersion = if ($Version -match '^[0-9]+\.[0-9]+\.[0-9]+') { $Version } else { "" }
 $NodeMinVersion = 22
 $NpmMinVersion = 10
 
@@ -74,6 +76,8 @@ function Install-CopilotCli {
 
     try {
         npm install -g $CopilotPackage
+        # A native nonzero exit never throws: judge npm by its exit code.
+        if ($LASTEXITCODE -ne 0) { throw "npm exited with code $LASTEXITCODE" }
         Write-Success "Successfully installed $CopilotPackage"
     } catch {
         Write-ErrorText "Failed to install $CopilotPackage"
@@ -137,7 +141,7 @@ function Test-CopilotInstallation {
 
     $copilot = Get-Command copilot -ErrorAction SilentlyContinue
     if ($copilot) {
-        Assert-Runnable -Binary $copilot.Source -Name "Copilot CLI" -Remedy "Reinstall it with 'npm install -g @github/copilot', or install a known-good release with 'npm install -g @github/copilot@<version>'."
+        Assert-Runnable -Binary $copilot.Source -Name "Copilot CLI" -Expected $ExpectedVersion -Remedy "Reinstall it with 'npm install -g @github/copilot', or install a known-good release with 'npm install -g @github/copilot@<version>'."
     } else {
         Write-ErrorText "Copilot CLI not found in PATH after installation"
         Write-Info "You may need to restart your terminal or check your npm global installation path"
