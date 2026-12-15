@@ -118,11 +118,13 @@ def drop_disproved_claim(result, diagnostics, stale_path: str, dep_key: str) -> 
     """Record *stale_path* as disproved: kept on disk, named once, not re-listed.
 
     Install decides a stale claim in its cleanup phase and again when it
-    writes the lockfile; the notice is keyed per path so it prints once.
+    writes the lockfile, and several orphaned owners may share the path; the
+    notice is keyed on the path alone so it prints once per install.
     """
     result.disproved.append(stale_path)
     diagnostics.warn_once(
         disproved_claim_line(stale_path),
         package=dep_key,
         key=f"disproved-claim:{stale_path}",
+        per_package=False,
     )

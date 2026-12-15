@@ -210,3 +210,77 @@ def test_conflicting_recorded_hashes_keep_the_claim(
 
     assert (result.disproved == [_PATH]) is dropped
     assert (_PATH in result.retained) is not dropped
+
+
+def test_a_disproved_member_does_not_hold_its_stale_skill_directory(tmp_path: Path) -> None:
+    """A disproved member is user content: the directory claim goes, the member is named once."""
+    skill = ".github/skills/notes"
+    root = tmp_path / "project"
+    user = root / _MEMBER
+    user.parent.mkdir(parents=True)
+    user.write_text("# My own skill\n", encoding="utf-8")
+    render_dir = tmp_path / "render"
+    render_dir.mkdir()
+    evidence = DeploymentEvidence(
+        deploy_root=root,
+        receipts={},
+        recorded_hashes={_MEMBER: frozenset({compute_file_hash(user)})},
+        render=lambda _owner: render_dir,
+        kept=(),
+    )
+    diagnostics = DiagnosticCollector()
+
+    result = remove_stale_deployed_files(
+        [skill, _MEMBER],
+        root,
+        dep_key="owner/gone",
+        targets=None,
+        diagnostics=diagnostics,
+        evidence=evidence.dropping_disproved_claims(),
+        recorded_hashes={_MEMBER: compute_file_hash(user)},
+        failed_path_retained=False,  # orphan cleanup, as install passes it
+        receipt_retirements=[],
+    )
+
+    messages = [d.message for d in diagnostics._diagnostics]
+    assert user.read_text(encoding="utf-8") == "# My own skill\n"
+    assert result.disproved == [_MEMBER]
+    assert skill in result.released, (result.released, result.skipped_unmanaged)
+    assert skill not in result.skipped_unmanaged
+    assert sum(_MEMBER in message for message in messages) == 1, messages
+
+
+def test_two_owners_of_one_disproved_path_name_it_once(tmp_path: Path) -> None:
+    """Each orphaned owner drops its claim, but the path is named once per install."""
+    root = tmp_path / "project"
+    user = root / _PATH
+    user.parent.mkdir(parents=True)
+    user.write_text("---\napplyTo: '**'\n---\n# Shared\n", encoding="utf-8")
+    render_dir = tmp_path / "render"
+    render_dir.mkdir()
+    evidence = DeploymentEvidence(
+        deploy_root=root,
+        receipts={},
+        recorded_hashes={_PATH: frozenset({compute_file_hash(user)})},
+        render=lambda _owner: render_dir,
+        kept=(),
+    ).dropping_disproved_claims()
+    diagnostics = DiagnosticCollector()
+
+    results = [
+        remove_stale_deployed_files(
+            [_PATH],
+            root,
+            dep_key=dep_key,
+            targets=None,
+            diagnostics=diagnostics,
+            evidence=evidence,
+            recorded_hashes={_PATH: compute_file_hash(user)},
+            receipt_retirements=[],
+        )
+        for dep_key in ("owner/a", "owner/b")
+    ]
+
+    messages = [d.message for d in diagnostics._diagnostics]
+    assert all(result.disproved == [_PATH] for result in results)
+    assert messages.count(_NOTICE) == 1, messages

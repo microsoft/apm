@@ -1032,6 +1032,9 @@ def _safe_remove_skill_directory(
             if not proves_untracked_skill_member(evidence, child_rel, child):
                 blocking.append(child_rel)  # Never tracked by APM, nor rendered: user content.
                 continue
+        elif child_rel in result.disproved:
+            blocking.append(child_rel)  # Its lock claim was disproved (#5865): user content.
+            continue
         # Tracked but still present: deletion needs the member's own evidence.
         elif evidence.verdict(child_rel, child) != AUTHORIZED:
             blocking.append(child_rel)
@@ -1052,7 +1055,7 @@ def _safe_remove_skill_directory(
     if blocking:
         # Name 5 blockers (PR #1767; all under consent, #4815), none a kept line named (I9);
         # an unproven file is named once with its remedy too (R137b).
-        named = {*edited, *result.unproven}
+        named = {*edited, *result.unproven, *result.disproved}
         unnamed = [path for path in blocking if path not in named]
         cap = len(unnamed) if evidence.lockfile_consent else 5
         preview = unnamed[:cap]
