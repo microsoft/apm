@@ -1,0 +1,9 @@
+{
+  "id": "team-t4",
+  "summary": "Without targets: in apm.yml the lock's recorded targets follow whoever installed last, so a personal harness enters the team set.",
+  "properties": [
+    "team.team_harness_set_is_explicit"
+  ],
+  "bounded_by": "tests/lifecycle/scenarios/test_team_adoption_journeys.py::test_t4_a_personal_harness_never_enters_the_team_harness_set",
+  "next_decision": "Ship the team model (team set in apm.yml + lock, personal harness overlay); cell T4 then turns XPASS and this gap becomes a bugs/ row (why_missed: no lifecycle world had two developers)."
+}

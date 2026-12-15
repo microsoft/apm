@@ -1,0 +1,6 @@
+{
+  "id": "team.first_install_in_your_harness",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "On a fresh clone, `apm install` deploys the team's packages into your own harness, with no flags and no edits to shared files."
+}

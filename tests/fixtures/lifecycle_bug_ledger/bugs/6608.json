@@ -1,0 +1,19 @@
+{
+  "issue": 6608,
+  "pr": 6608,
+  "fixed_in": "Unreleased",
+  "summary": "On a fresh clone of a team project, a teammate on another harness got nothing in their own harness; the personal harness overlay now deploys the team's packages there with no flags and no shared-file edits.",
+  "failure_modes": [
+    "outcome",
+    "routing"
+  ],
+  "properties": [
+    "team.first_install_in_your_harness"
+  ],
+  "why_missed": "no lifecycle world had two developers on different harnesses sharing one repository",
+  "note": "PR-keyed; Refs #5955 team-adoption T2 (S4 personal harness overlay)",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_adoption_journeys.py::test_t2_a_fresh_clone_deploys_into_your_own_harness"
+  ],
+  "negative_control": "main before #6608: tests/lifecycle/scenarios/test_team_adoption_journeys.py::test_t2_a_fresh_clone_deploys_into_your_own_harness fails on \"bob's cursor has no review/SKILL.md\" (strict known failure until #6608)"
+}
