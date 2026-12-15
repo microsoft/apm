@@ -1204,7 +1204,7 @@ _PROPOSED_0185_TARGETS = ("kiro", "grok-build", "pi")
 def test_proposed_canonical_targets_are_accepted_and_restrict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    """Proposed 0.1.85: `targets: [<name>]` loads and narrows a dependency to exactly it."""
+    """Proposed 0.1.87: `targets: [<name>]` loads and narrows a dependency to exactly it."""
     project = tmp_path / "project"
     dependency = project / "apm_modules" / "owner" / f"{name}-pkg"
     dependency.mkdir(parents=True)
@@ -1237,7 +1237,7 @@ def test_proposed_canonical_targets_are_accepted_and_restrict(
 @pytest.mark.req("req-mf-005")
 @pytest.mark.parametrize("name", _PROPOSED_0185_TARGETS)
 def test_proposed_canonical_targets_are_accepted_under_target(name: str) -> None:
-    """Proposed 0.1.85: `target: [<name>]` is accepted; an unregistered token is named."""
+    """Proposed 0.1.87: `target: [<name>]` is accepted; an unregistered token is named."""
     from apm_cli.core.target_detection import UnknownTargetValueError
 
     declaration = ManifestTargetDeclaration.from_mapping({"target": [name]})
