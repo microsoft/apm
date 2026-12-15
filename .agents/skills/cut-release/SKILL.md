@@ -308,6 +308,10 @@ the operator's decision and lives outside this skill.
 - SKIPPED LINT. Do not skip Phase 5 even if the diff looks
   trivial. The lint mirror catches code-duplication drift on the
   merge commit, which is invisible to a local diff inspection.
+- RE-TAG FOR PERF. perf-budget red = budget gap, not a failed
+  release; never re-tag for it. The `perf-budget` job (#6279) is
+  non-gating and runs after `create-release`; a red check after
+  publish is reported on #6272, never fixed by re-tagging.
 
 ## Boundary
 

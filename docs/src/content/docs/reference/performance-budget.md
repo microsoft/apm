@@ -10,9 +10,9 @@ Each APM release is measured against the previous release tag. A fresh
 threshold that is justified by measured noise. This page states the budget,
 the benchmark set and the judging rule.
 
-**Status:** the method and the judge are fixed. Two pieces are still pending:
-the thresholds (T), which need calibration, and the release-pipeline check
-that runs the judge and publishes its numbers. Until both are in place, no
+**Status:** the method, the judge and the release-pipeline check are fixed.
+The check runs from APM 0.42. The thresholds (T) are pending calibration.
+Until they are published below, every gated cell is INCONCLUSIVE and no
 release has a budget verdict.
 
 ## What is measured
@@ -128,11 +128,20 @@ judged release. All six Linux A/A control medians fell between 1.000 and
 
 ## Where the numbers go
 
-Once wired into the release pipeline, the per-release check attaches
-`perf-budget-v<version>.md` and `perf-budget-v<version>.json` to the GitHub
-release. The files hold the paired p50, band, T, verdict, traced-sample
-counts and run ids. The same numbers feed criterion 8 of the 1.0 scorecard
-([#6272](https://github.com/microsoft/apm/issues/6272)).
+The release pipeline calls `.github/workflows/perf-release-budget.yml` after
+the GitHub release exists and the wheel is on PyPI. It benches every OS and
+install pair, judges each cell against `scripts/perf/budget/<os>-<install>.json`,
+and attaches `perf-budget-v<version>.md` and `perf-budget-v<version>.json` to the
+release. The check is non-gating: a red check is a budget gap, not a failed
+release, and a release is never re-tagged for it. A red check is also reported
+on [#6272](https://github.com/microsoft/apm/issues/6272). The files hold the
+paired p50, band, T, verdict, traced-sample counts and run ids. The same numbers
+feed criterion 8 of the 1.0 scorecard.
+
+The one rerun of an INCONCLUSIVE run is a manual dispatch of the same workflow
+with `prior_run_id` set to the first run. It uses 30 pairs, judges against the
+first attempt's attached JSON, and is attached as
+`perf-budget-v<version>-rerun.{md,json}` next to the first attempt.
 
 For v0.40.3 against v0.40.2, the binary cells are VOID by design: the v0.40.2
 binary was frozen from `cli.py`, so it cannot prove the shipped entry point

@@ -1543,3 +1543,19 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           verbose: true
+
+  # The #6279 release performance budget (.github/workflows/perf-release-budget.yml).
+  # Non-gating: no job needs it, and it never blocks or undoes a release. A red
+  # perf-budget is a budget gap, not a failed release; never re-tag for it. It waits
+  # for publish-pypi because it benches the published wheel; a recover-tag
+  # re-publish skips create-release, so it never starts a second budget run.
+  perf-budget:
+    name: Perf release budget (non-gating, #6279)
+    needs: [create-release, publish-pypi]
+    if: ${{ !cancelled() && needs.create-release.result == 'success' }}
+    permissions:
+      contents: write   # the separate upload job attaches perf-budget-<tag>.{json,md}
+      issues: write     # the notify job comments on #6272 when the budget is red
+    uses: ./.github/workflows/perf-release-budget.yml
+    with:
+      tag: ${{ github.ref_name }}
