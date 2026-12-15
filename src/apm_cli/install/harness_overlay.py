@@ -798,17 +798,22 @@ def selection_line(resolved, ctx) -> str:
 
     Same ``Targets: <names>  (source: ...)`` shape as the team-only line.
     """
-    from apm_cli.core.target_detection import format_provenance, provenance_line
+    from apm_cli.core.target_detection import TargetSplit, format_provenance, provenance_line
 
-    personal = [t for t in getattr(ctx, "personal_targets", ()) if t not in resolved.targets]
+    split = getattr(ctx, "target_split", None)
+    inferred = isinstance(split, TargetSplit) and split.mode == "inferred"
+    # An inferred run names its team from the split, not from what was detected.
+    team_set = split.team if inferred else resolved.targets
+    personal = [t for t in getattr(ctx, "personal_targets", ()) if t not in team_set]
     if not personal:
         return format_provenance(resolved)
-    team = ", ".join(resolved.targets) or "none"
+    targets = [t for t in resolved.targets if t not in personal]
+    team = ", ".join(targets) or "none"
     source = (
-        f"{team} from {resolved.source}; {', '.join(personal)} yours, "
-        f"{ctx.personal_source}, not in apm.lock.yaml"
+        f"{team} from {split.source if inferred else resolved.source}; "
+        f"{', '.join(personal)} yours, {ctx.personal_source}, not in apm.lock.yaml"
     )
-    return provenance_line([*resolved.targets, *personal], source)
+    return provenance_line([*targets, *personal], source)
 
 
 def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:

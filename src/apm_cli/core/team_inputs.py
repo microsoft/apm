@@ -74,6 +74,6 @@ def inferred_team_notice(project_root: Path, inferred: InferredTeam | None) -> s
         return None
     names = ", ".join(sorted(inferred.team)) or "none"
     return (
-        f"Team harnesses {inferred.source}: {names}. Other detected harnesses stay "
-        "personal and out of apm.lock.yaml; declare the team with apm targets add."
+        f"Team harnesses inferred from {inferred.source}: {names}. Other detected harnesses "
+        "stay personal and out of apm.lock.yaml; declare the team with apm targets add."
     )
