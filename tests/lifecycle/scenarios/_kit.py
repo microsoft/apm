@@ -325,6 +325,11 @@ _BOOKKEEPING_TREES = (
     # lifecycle cells pin its bytes (test_gitattributes_generated_marking_lifecycle).
     "project:.gitattributes",
     "home:.apm/deployment-receipts",
+    # The shipped entrypoint's install verdict store (#6295), bookkeeping as in
+    # oracles._VERDICT_STORE; its own scenarios pin its contents
+    # (test_converged_install_writes_nothing.py).
+    "home:.apm/verdicts",
+    "home:.apm/verdict.key",
     "home:.cache",
     "home:.local",
     "home:.apm-local",
