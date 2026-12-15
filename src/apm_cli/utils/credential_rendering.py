@@ -160,6 +160,10 @@ _COMMAND_TOKEN_SEGMENT = re.compile(
     r"^(?:(?=[^.]*[0-9])(?=[^.]*[A-Za-z])[^.]{20,}"
     r"|(?=.*[0-9])(?=.*[a-z])(?=.*[A-Z]).+)$"
 )
+# Harness-documented project-root variables (#6280 amendment 1), a closed list:
+# shown by name, never expanded, as a word's prefix before a plain relative path.
+PROJECT_ROOT_VARIABLES = frozenset({"CLAUDE_PROJECT_DIR"})
+_PROJECT_ROOT_RE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))(.*)", re.DOTALL)
 # A word naming a credential (``token``, ``api-key``, ``Bearer``).
 _CREDENTIAL_WORD_RE = re.compile(
     r"(?:[A-Za-z0-9]+[-_])*"
@@ -170,9 +174,37 @@ _CREDENTIAL_WORD_RE = re.compile(
 )
 
 
+def _project_root_word(word: str) -> bool:
+    """``${CLAUDE_PROJECT_DIR}`` alone or before ``/`` and a plain relative path with no ``..``.
+
+    One pair of double quotes around the whole word is allowed (APM deploys Claude
+    hook paths that way); the quoted text must itself pass, so nothing else expands.
+    """
+    if len(word) > 2 and word[0] == word[-1] == '"':
+        word = word[1:-1]
+    match = _PROJECT_ROOT_RE.fullmatch(word)
+    if match is None or (match.group(1) or match.group(2)) not in PROJECT_ROOT_VARIABLES:
+        return False
+    rest = match.group(3)
+    if not rest:
+        return True
+    path = rest[1:]
+    return (
+        rest.startswith("/")
+        and bool(path)
+        and ".." not in path.split("/")
+        and _PLAIN_OPERAND_RE.fullmatch(path) is not None
+        and not _credential_shaped(path)
+    )
+
+
 def _command_program(word: str) -> bool:
     """A program word that may show: a plain name of at most 32 characters, or a script path."""
-    if len(word) > _PLAIN_WORD_MAX or _credential_shaped(word):
+    if len(word) > _PLAIN_WORD_MAX:
+        return False
+    if _project_root_word(word):
+        return True
+    if _credential_shaped(word):
         return False
     plain_name = _COMMAND_NAME_RE.fullmatch(word) and len(word) <= _COMMAND_PROGRAM_MAX
     return bool(plain_name or _COMMAND_SCRIPT_RE.fullmatch(word))
@@ -188,11 +220,11 @@ def _credential_shaped(word: str) -> bool:
 
 
 def _plain_operand(word: str) -> bool:
-    return (
-        len(word) <= _PLAIN_WORD_MAX
-        and _PLAIN_OPERAND_RE.fullmatch(word) is not None
-        and not _credential_shaped(word)
-    )
+    if len(word) > _PLAIN_WORD_MAX:
+        return False
+    if _project_root_word(word):
+        return True
+    return _PLAIN_OPERAND_RE.fullmatch(word) is not None and not _credential_shaped(word)
 
 
 def _masked(first: str | None) -> str:

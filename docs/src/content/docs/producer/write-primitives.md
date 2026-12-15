@@ -158,7 +158,7 @@ entry as an object. Claude Code gets only the events its
 as `PreToolUseX` is skipped for Claude Code with one warning; a malformed name (control bytes,
 punctuation) fails the install before anything is written.
 APM orders its own hook entries by source; do not rely on cross-package order; your own entries never move.
-APM prints a hook command as written only when every word is a plain literal (such as `python3 hooks/check.py`); any other command prints as its program word followed by `[REDACTED]`.
+APM prints a hook command as written only when every word is a plain literal (such as `python3 hooks/check.py`); any other command prints as its program word followed by `[REDACTED]`. `${CLAUDE_PROJECT_DIR}` before a plain relative path is shown by name, never expanded.
 
 Commands (slash commands) have no folder of their own: APM builds them from your
 prompts, as described above.

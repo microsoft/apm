@@ -815,3 +815,45 @@ def test_the_last_leak_classes_show_only_the_program_word(
 )
 def test_only_an_all_literal_command_shows_as_written(command: str, shown: str) -> None:
     assert display_hook_command(command) == shown
+
+
+# #6280 amendment 1: a harness-documented project-root variable on a closed list is
+# shown by name, never expanded; any other expansion stays masked.
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        (
+            "bash ${CLAUDE_PROJECT_DIR}/.claude/hooks/x.sh",
+            "bash ${CLAUDE_PROJECT_DIR}/.claude/hooks/x.sh",
+        ),
+        ("${CLAUDE_PROJECT_DIR}/.claude/hooks/x.sh", "${CLAUDE_PROJECT_DIR}/.claude/hooks/x.sh"),
+        ("bash ${GITHUB_TOKEN}/.claude/hooks/x.sh", f"bash {R}"),
+        ("bash ${HOME}/.claude/hooks/x.sh", f"bash {R}"),
+        ("bash ${CLAUDE_PROJECT_DIR}/../../etc/x", f"bash {R}"),
+        (f"bash ${{CLAUDE_PROJECT_DIR}}/{S}", f"bash {R}"),
+        ("bash ${CLAUDE_PROJECT_DIR:-/tmp}/x.sh", f"bash {R}"),
+        (
+            'python3 "${CLAUDE_PROJECT_DIR}/.claude/hooks/x.py"',
+            'python3 "${CLAUDE_PROJECT_DIR}/.claude/hooks/x.py"',
+        ),
+        ('python3 "${CLAUDE_PROJECT_DIR}/$(id).py"', f"python3 {R}"),
+        ('python3 "${GITHUB_TOKEN}/x.py"', f"python3 {R}"),
+    ],
+    ids=[
+        "listed-root",
+        "listed-root-program",
+        "unlisted-token",
+        "unlisted-home",
+        "listed-root-escaping",
+        "listed-root-secret-path",
+        "listed-root-default-expansion",
+        "listed-root-double-quoted",
+        "listed-root-quoted-substitution",
+        "unlisted-quoted",
+    ],
+)
+def test_only_a_listed_project_root_variable_shows_unexpanded(command: str, shown: str) -> None:
+    printed = display_hook_command(command)
+
+    assert printed == shown
+    assert "/home/" not in printed and S not in printed

@@ -97,8 +97,10 @@ def test_a_deployed_script_hook_still_names_its_script(
 
     result = world.apm("install")
 
-    # An expansion is no plain literal, so only the program word shows (#6280).
-    assert "PreToolUse: runs bash [REDACTED] (s.json)" in result.stdout, result.stdout
+    # The deployed path is double-quoted; a listed project root shows as written (#6280).
+    assert (
+        'PreToolUse: runs bash "${CLAUDE_PROJECT_DIR}/.claude/hooks/s/scripts/s.sh" (s.json)'
+    ) in result.stdout, result.stdout
 
 
 def test_a_kept_hook_entry_command_is_displayed_through_the_redaction_owner(
