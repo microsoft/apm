@@ -163,9 +163,58 @@ def run_command(world: World, engine: Engine, args: Sequence[str], env: Mapping[
             snapshot(world.state_roots),
             oracle_error=text.splitlines()[1] if "\n" in text else text,
         )
+    _diag_receipt(world, engine, args, child, result)
     return Step(
         tuple(args), result.returncode, result.stdout, result.stderr, snapshot(world.state_roots)
     )
+
+
+def _diag_receipt(world, engine, args, env, result) -> None:  # DIAGNOSTIC ONLY (do not merge)
+    import hashlib
+    import json as _json
+    import sys as _sys
+
+    text = result.stdout + result.stderr
+    found = re.search(r"Invalid local materialization evidence at (.+?\.json)", text)
+    if result.returncode == 0 or found is None:
+        return
+    out = ["", "=== DIAG receipt refusal", f"engine={engine.label} args={tuple(args)} cwd={world.cwd}"]
+    out.append(f"PATH has git: {any((Path(p) / 'git.exe').exists() for p in env.get('PATH','').split(os.pathsep) if p)}")
+    out.append(f"restore_roots={[str(r) for r in world.restore_roots]}")
+    receipt = Path(found.group(1))
+    raw = receipt.read_text(encoding="utf-8", errors="replace") if receipt.is_file() else "<missing>"
+    out.append(f"receipt {receipt}:\n{raw[:20000]}")
+    try:
+        data = _json.loads(raw)
+    except ValueError:
+        data = None
+    paths = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+        elif isinstance(node, str) and ("/" in node or "\\" in node):
+            paths.add(node)
+
+    walk(data)
+    roots = [Path(r).resolve() for r in world.restore_roots]
+    for value in sorted(paths):
+        for base in (Path(value), Path(world.cwd) / value, receipt.parent.parent.parent / value):
+            if base.is_file():
+                data_bytes = base.read_bytes()
+                inside = any(base.resolve().is_relative_to(r) for r in roots)
+                out.append(
+                    f"FILE {value} -> {base} sha256={hashlib.sha256(data_bytes).hexdigest()} "
+                    f"crlf={b'\r\n' in data_bytes} len={len(data_bytes)} in_restore_roots={inside}"
+                )
+                break
+        else:
+            out.append(f"NOFILE {value}")
+    print("\n".join(out), file=_sys.stderr)
 
 
 def run_sequence(
