@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
@@ -106,8 +107,13 @@ def test_bash_check_fails_setup_when_version_fails(tmp_path: Path) -> None:
     assert "[+]" not in result.stdout
     assert "Demo runtime was installed but its version check failed: 9.9.9" in result.stdout
     assert _REMEDY in result.stdout
-    assert (
-        "Troubleshooting: https://microsoft.github.io/apm/reference/cli/runtime/" in result.stdout
+    link = re.search(r"Troubleshooting: (\S+)", result.stdout)
+    assert link is not None, result.stdout
+    url = urlparse(link.group(1))
+    assert (url.scheme, url.netloc, url.path) == (
+        "https",
+        "microsoft.github.io",
+        "/apm/reference/cli/runtime/",
     )
 
 

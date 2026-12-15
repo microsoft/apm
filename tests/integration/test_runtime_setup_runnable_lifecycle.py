@@ -9,8 +9,10 @@ remedy, and the command reports failure.
 from __future__ import annotations
 
 import os
+import re
 import stat
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
@@ -65,7 +67,14 @@ def test_setup_fails_when_the_installed_runtime_cannot_run(
     assert "[+]" not in output.split("version check failed", 1)[-1], output
     assert "version check failed" in output, output
     assert "Reinstall" in output, output
-    assert "https://microsoft.github.io/apm/" in output, output
+    link = re.search(r"Troubleshooting: (\S+)", output)
+    assert link is not None, output
+    url = urlparse(link.group(1))
+    assert (url.scheme, url.netloc, url.path) == (
+        "https",
+        "microsoft.github.io",
+        "/apm/reference/cli/runtime/",
+    ), output
 
 
 @pytest.mark.parametrize("runtime", _NPM_RUNTIMES)
