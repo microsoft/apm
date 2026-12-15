@@ -25,3 +25,9 @@ def raise_if_terminated() -> None:
     """Raise ``KeyboardInterrupt`` again once a SIGTERM was requested, even if it was dropped."""
     if _requested:
         raise KeyboardInterrupt
+
+
+def _forget_termination_request() -> None:
+    """Clear the request; one CLI process never does, a test worker runs many."""
+    global _requested
+    _requested = False

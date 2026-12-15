@@ -52,6 +52,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
+from ..core.termination import raise_if_terminated
 from .lockfile_read_memo import forget_lockfile_read
 
 _P = ParamSpec("_P")
@@ -548,6 +549,8 @@ def _commit(scope: _WriteScope) -> None:
     from .lockfile import ensure_lockfile_writable
     from .lockfile_document import holds_document, same_document
 
+    # Before the journals are marked: a dropped SIGTERM interrupt stops here (#6457).
+    raise_if_terminated()
     marks, scope.before_commit = scope.before_commit, []
     if scope.pending:
         for mark in marks:
