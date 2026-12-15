@@ -316,7 +316,9 @@ def personal_targets(split: TargetSplit, choice: PersonalChoice) -> PersonalChoi
     """
     if split.mode == "legacy":
         return PersonalChoice((), choice.source)
-    team_set = set(split.team)
+    # The whole declared team, not this run's narrowed selection: a team harness
+    # that --target skipped never turns personal (#6608 thread 8).
+    team_set = {*split.team, *(split.declared or ())}
     requested = tuple(name for name in split.outside if name not in team_set)
     if requested:
         return PersonalChoice(requested, SOURCE_FLAG)
@@ -760,6 +762,26 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
     return True
 
 
+def _team_root_owners(ctx) -> dict[str, str]:
+    """Each project folder a current team harness deploys to, and that harness."""
+    split = _run_split(ctx)
+    owners: dict[str, str] = {}
+    for name in sorted(split.team if split is not None else ()):
+        for folder in team_read_roots([name]):
+            owners.setdefault(folder, name)
+    return owners
+
+
+def _team_owner(path: str, owners: Mapping[str, str]) -> str | None:
+    return next((name for root, name in sorted(owners.items()) if _under(path, root)), None)
+
+
+def _retarget(record, harness: str):
+    from dataclasses import replace
+
+    return replace(record, locator=replace(record.locator, target=harness))
+
+
 def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
     """Move this run's personal-harness records out of the team lock into the receipt.
 
@@ -775,10 +797,19 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
 
     team: dict = {}
     produced: dict[str, ReceiptEntry] = {}
+    owners = _team_root_owners(ctx)
+    team_names = set(owners.values())
     for key, record in records.items():
         target = canonical_target_token(record.locator.target)
-        if target not in personal:
+        owner = None if target in team_names else _team_owner(record.locator.value, owners)
+        if owner is None and target not in personal:
             team[key] = record
+            continue
+        if owner is not None:
+            # P3: a path a current team harness claims (a shared root such as
+            # .agents/skills) is the team's, recorded for that team harness.
+            claimed = _retarget(record, owner)
+            team.setdefault(claimed.locator.key, claimed)
             continue
         digest = file_digest(ctx.project_root / record.locator.value)
         if digest is not None:
@@ -882,7 +913,12 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
     for record in ledger.records.values():
         target = canonical_target_token(record.locator.target)
         owners.setdefault(record.locator.value, set()).add(target)
-    mine = {path for path, targets in owners.items() if targets <= personal}
+    team_roots = _team_root_owners(ctx)
+    mine = {
+        path
+        for path, targets in owners.items()
+        if targets <= personal and _team_owner(path, team_roots) is None
+    }
     if not mine:
         return files, hashes, ledger
     produced = {
