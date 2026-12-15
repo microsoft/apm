@@ -14,11 +14,22 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 
+from apm_cli.core.deployment_ledger import LOCAL_STATE_DIR
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle.team_world import LOCKFILE, Dev
 from tests.utils.apm_lifecycle_runner import CommandResult
 
 Snapshot = Mapping[str, str]
+# Project-root files one harness owns beside its folders, mirroring where the client
+# adapters write (adapters/client/opencode.py: opencode.json; the vscode adapter:
+# .vscode/mcp.json; compile: CLAUDE.md, GEMINI.md). Files several harnesses read
+# (AGENTS.md, .mcp.json) belong to none, so no harness is credited or blamed for them.
+_ROOT_FILES = {
+    "claude": ("CLAUDE.md",),
+    "copilot": (".vscode/mcp.json",),
+    "gemini": ("GEMINI.md",),
+    "opencode": ("opencode.json", "opencode.jsonc"),
+}
 # The target-selection diagnostic: "[i] Targets: claude, cursor  (source: apm.yml)".
 _SELECTION = re.compile(r"Targets:\s*(?P<names>[^(\n]*?)\s*\(source:\s*(?P<source>[^)\n]+)\)")
 
@@ -57,6 +68,21 @@ def _roots(harnesses: Iterable[str]) -> set[str]:
     return roots
 
 
+def _owned(harnesses: Iterable[str]) -> tuple[set[str], set[str]]:
+    """The one path model of the team oracles: (folders, root files) the harnesses own."""
+    names = list(harnesses)
+    return _roots(names), {path for name in names for path in _ROOT_FILES.get(name, ())}
+
+
+def _in(path: str, owned: tuple[set[str], set[str]]) -> bool:
+    folders, files = owned
+    return path in files or any(_under(path, folder) for folder in folders)
+
+
+def _minus(owned, other) -> tuple[set[str], set[str]]:
+    return owned[0] - other[0], owned[1] - other[1]
+
+
 def _skill_dirs(harness: str) -> list[str]:
     """Where *harness* reads a skill folder from, per the target catalog."""
     target = KNOWN_TARGETS[harness]
@@ -92,12 +118,8 @@ def no_personal_files(dev: Dev, personal: Iterable[str], *, team: Iterable[str] 
     A personal harness's folders include the shared skill folder it deploys to,
     unless a team target deploys there too (those are team outputs).
     """
-    roots = _roots(personal) - _roots(team)
-    violations = [
-        f"{dev.name}: {line}"
-        for line in dev.status()
-        if any(_under(line[3:].strip('"'), root) for root in roots)
-    ]
+    owned = _minus(_owned(personal), _owned(team))
+    violations = [f"{dev.name}: {line}" for line in dev.status() if _in(line[3:].strip('"'), owned)]
     _fail("team.no_personal_files", violations, args)
 
 
@@ -113,11 +135,11 @@ def selection_names_source(result: CommandResult, targets: Iterable[str], *, arg
 
 def ci_team_only(before: Snapshot, after: Snapshot, team: Iterable[str], *, args) -> None:
     """team.ci_team_only: a CI command writes only into the team targets' folders."""
-    allowed = _roots(team)
+    allowed = _owned(team)
     violations = [
         f"CI wrote {path}"
         for path in changed(before, after)
-        if path != LOCKFILE and not any(_under(path, root) for root in allowed)
+        if path != LOCKFILE and not _under(path, LOCAL_STATE_DIR) and not _in(path, allowed)
     ]
     if LOCKFILE in changed(before, after):
         violations.append(f"CI changed {LOCKFILE}")
@@ -130,15 +152,10 @@ def no_foreign_harness_writes(
     """team.no_foreign_harness_writes: a command writes into a harness folder only for the
     developer's own harnesses or the team's targets."""
     selected = {*own, *team}
-    allowed = _roots(selected)
-    foreign = {
-        root for name in KNOWN_TARGETS if name not in selected and (root := _project_root(name))
-    } - allowed
-    violations = [
-        f"wrote {path}"
-        for path in changed(before, after)
-        if any(_under(path, root) for root in foreign)
-    ]
+    foreign = _minus(
+        _owned(name for name in KNOWN_TARGETS if name not in selected), _owned(selected)
+    )
+    violations = [f"wrote {path}" for path in changed(before, after) if _in(path, foreign)]
     _fail("team.no_foreign_harness_writes", violations, args)
 
 

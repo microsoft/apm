@@ -94,7 +94,7 @@ class Dev:
         self.env = world._env_for(self, root)
         if ci:
             self.env["CI"] = "true"
-        self.git_in(root, "clone", "--quiet", str(world.remote), str(self.project))
+        self.git_in(root, "clone", "--quiet", "--template=", str(world.remote), str(self.project))
 
     def git_in(self, cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
         result = subprocess.run(
@@ -159,10 +159,26 @@ class TeamWorld:
         self.packages = dict(base.packages) if base is not None else {}
         self.remote = self.root / "remote.git"
         self.remote.mkdir(parents=True)
+        # The host's git config, templates and hooks never reach the shared remote.
+        isolated = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(self.root),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+        }
         subprocess.run(
-            ["git", "init", "--quiet", "--bare", f"--initial-branch={BRANCH}", str(self.remote)],
+            [
+                "git",
+                "init",
+                "--quiet",
+                "--bare",
+                "--template=",
+                f"--initial-branch={BRANCH}",
+                str(self.remote),
+            ],
             check=True,
             capture_output=True,
+            env=isolated,
         )
         self.devs: dict[str, Dev] = {}
 
@@ -206,6 +222,7 @@ class TeamWorld:
             GIT_CONFIG_GLOBAL=str(git_config),
             GIT_CONFIG_NOSYSTEM="1",
         )
+        env.pop("GIT_TEMPLATE_DIR", None)
         # A harness home override exists only on a machine that has the harness.
         for variable, harness in _HOME_OVERRIDES.items():
             env.pop(variable, None)

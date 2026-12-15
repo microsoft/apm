@@ -97,6 +97,9 @@ def test_ci_team_only_negative_control() -> None:
     oracles.ci_team_only(
         before, {**before, ".claude/skills/r/SKILL.md": "2"}, ["claude"], args="ci"
     )
+    # APM's per-installation bookkeeping is not a harness write.
+    bookkeeping = {".apm-local/.gitignore": "1", ".apm-local/installation": "2"}
+    oracles.ci_team_only(before, {**before, **bookkeeping}, ["claude"], args="ci")
     with pytest.raises(
         AssertionError, match=r"team\.ci_team_only:\n  CI wrote \.cursor/rules/r\.mdc"
     ):
@@ -169,3 +172,23 @@ def test_a_base_world_lends_its_packages_and_services(tmp_path: Path, lifecycle_
     assert not [k for k, v in ana.env.items() if str(lifecycle_world.home) in v]
     inherited = Path(lifecycle_world.env["GIT_CONFIG_GLOBAL"]).read_text(encoding="utf-8")
     assert inherited in Path(ana.env["GIT_CONFIG_GLOBAL"]).read_text(encoding="utf-8")
+
+
+def test_harness_root_files_follow_one_path_model(tmp_path: Path) -> None:
+    """opencode.json is OpenCode's: a foreign write without it, a personal file with it."""
+    before: dict[str, str] = {}
+    oracles.no_foreign_harness_writes(
+        before, {"opencode.json": "1"}, own=["opencode"], team=["claude"], args="install"
+    )
+    with pytest.raises(
+        AssertionError, match=r"team\.no_foreign_harness_writes:\n  wrote opencode\.json"
+    ):
+        oracles.no_foreign_harness_writes(
+            before, {"opencode.json": "1"}, own=["cursor"], team=["claude"], args="install"
+        )
+    bob = TeamWorld(tmp_path).dev("bob", harness="opencode")
+    bob.write("opencode.json", "{}\n")
+    with pytest.raises(
+        AssertionError, match=r"team\.no_personal_files:\n  bob: \?\? opencode\.json"
+    ):
+        oracles.no_personal_files(bob, ["opencode"], team=["claude"], args="install")
