@@ -185,16 +185,17 @@ def _probe_fd(fd: int) -> bool | None:
     POSIX takes a shared lock, which only an owner's exclusive lock refuses, so
     readers probing at once never see each other as a live owner. msvcrt has no
     shared lock: a probe is held for an instant, so a refused one is retried
-    briefly and only a lock that stays held is an owner's. Values as
-    :func:`_lock_fd`.
+    briefly; one still refused cannot tell an owner from a slow reader, so it is
+    ``None`` and the reader fails closed (it reports the unfinished install).
+    Values as :func:`_lock_fd`.
     """
     if os.name == "nt":
-        for _ in range(_PROBE_TRIES - 1):
+        for _ in range(_PROBE_TRIES):
             taken = _lock_fd(fd)
             if taken is not False:
                 return taken
             time.sleep(_PROBE_PAUSE)
-        return _lock_fd(fd)
+        return None
     import fcntl
 
     try:
