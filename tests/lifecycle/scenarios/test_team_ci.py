@@ -16,8 +16,9 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import yaml
 
-from apm_cli.install.harness_overlay import load_receipt
+from apm_cli.install.harness_overlay import load_receipt, receipt_path
 from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.team_world import Dev, TeamWorld
 
@@ -100,17 +101,12 @@ def test_audit_ci_never_counts_personal_files_as_unmanaged(tmp_path: Path) -> No
     personal = sorted(load_receipt(bob.project))
     assert personal, "no personal receipt"
     roots = sorted({path.split("/", 1)[0] for path in personal})
-    policy = bob.project.parent / "apm-policy.yml"
-    policy.write_text(
-        "name: org\nversion: '1.0'\nenforcement: block\n"
-        f"unmanaged_files:\n  action: deny\n  directories: [{', '.join(roots)}]\n",
-        encoding="utf-8",
-    )
+    policy = _deny_policy(bob, roots)
 
     audit = bob.apm("audit", "--ci", "-f", "json", "--policy", str(policy))
 
     args = _args(bob, audit)
-    failed = [c["name"] for c in json.loads(audit.stdout)["checks"] if not c["passed"]]
+    failed = _failed_checks(audit)
     assert audit.returncode == 0, (failed, args)
     assert not [path for path in personal if path in audit.stdout + audit.stderr], args
     stray = f"{roots[0]}/stray-by-hand.md"
@@ -118,6 +114,86 @@ def test_audit_ci_never_counts_personal_files_as_unmanaged(tmp_path: Path) -> No
     flagged = bob.apm("audit", "--ci", "--policy", str(policy))
     assert flagged.returncode == 1, _args(bob, flagged)
     assert "stray-by-hand.md" in flagged.stdout + flagged.stderr, _args(bob, flagged)
+
+
+def _deny_policy(dev: Dev, roots: list[str]) -> Path:
+    policy = dev.project.parent / "apm-policy.yml"
+    policy.write_text(
+        "name: org\nversion: '1.0'\nenforcement: block\n"
+        f"unmanaged_files:\n  action: deny\n  directories: [{', '.join(roots)}]\n",
+        encoding="utf-8",
+    )
+    return policy
+
+
+def _failed_checks(result) -> list[str]:
+    return [c["name"] for c in json.loads(result.stdout)["checks"] if not c["passed"]]
+
+
+def test_a_forged_receipt_never_hides_a_stray_file(tmp_path: Path) -> None:
+    """A receipt whose root identity is not this worktree's is ignored: the stray still fails."""
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = _with_overlay(world)
+    personal = sorted(load_receipt(bob.project))
+    roots = sorted({path.split("/", 1)[0] for path in personal})
+    policy = _deny_policy(bob, roots)
+    stray = f"{roots[0]}/stray-by-hand.md"
+    bob.write(stray, "not APM's\n")
+    receipt = receipt_path(bob.project)
+    forged = json.loads(receipt.read_text(encoding="utf-8"))
+    forged["root_identity"] = [0, 0]
+    forged["files"][stray] = {"harness": "cursor", "sha256": "0" * 64}
+    receipt.write_text(json.dumps(forged), encoding="utf-8")
+
+    audit = bob.apm("audit", "--ci", "-f", "json", "--policy", str(policy))
+
+    args = _args(bob, audit)
+    assert audit.returncode == 1, args
+    assert "unmanaged-files" in _failed_checks(audit), args
+    assert "stray-by-hand.md" in audit.stdout, args
+
+
+def _team_files(dev: Dev) -> list[str]:
+    lock = yaml.safe_load((dev.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    return sorted(path for dep in lock["dependencies"] for path in dep.get("deployed_files", []))
+
+
+def test_audit_ci_still_fails_a_hand_edited_lock(tmp_path: Path) -> None:
+    """Negative control: the team view still bites when the committed lock is edited by hand."""
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = _with_overlay(world)
+    lock = bob.project / "apm.lock.yaml"
+    data = yaml.safe_load(lock.read_text(encoding="utf-8"))
+    record = next(record for record in data["deployments"] if record.get("content_hash"))
+    edited = record["value"]
+    record["content_hash"] = "sha256:" + "0" * 64
+    lock.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+    audit = bob.apm("audit", "--ci", "-f", "json")
+
+    args = _args(bob, audit)
+    assert audit.returncode == 1, args
+    assert "content-integrity" in _failed_checks(audit), args
+    assert edited in audit.stdout, args
+
+
+def test_audit_ci_still_fails_a_deleted_team_file(tmp_path: Path) -> None:
+    """Negative control: a team file the lock records, deleted beside an overlay, fails CI."""
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = _with_overlay(world)
+    team = [path for path in _team_files(bob) if (bob.project / path).is_file()]
+    assert team, "no team file deployed"
+    (bob.project / team[0]).unlink()
+
+    audit = bob.apm("audit", "--ci", "-f", "json")
+
+    args = _args(bob, audit)
+    assert audit.returncode == 1, args
+    assert "deployed-files-present" in _failed_checks(audit), args
+    assert team[0] in audit.stdout, args
 
 
 def test_frozen_install_passes_with_a_personal_overlay_deployed(tmp_path: Path) -> None:
