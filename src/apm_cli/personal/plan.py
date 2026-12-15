@@ -489,16 +489,18 @@ def team_skill_names(project: Path, lock) -> set[str]:
     """Skill folder names the team owns in any skills root (casefolded)."""
     from ..integration.skill_layout import recorded_deployed_paths, with_every_skill_layout
     from ..integration.targets import KNOWN_TARGETS
+    from .store import claim_key
 
     roots = set()
     for profile in with_every_skill_layout(KNOWN_TARGETS.values()):
         if "skills" in profile.primitives:
-            roots.add(profile.skills_rel_root.rstrip("/") + "/")
+            roots.add(claim_key(profile.skills_rel_root) + "/")
     names: set[str] = set()
     for claim in recorded_deployed_paths(lock):
+        key = claim_key(claim)  # the spelling reset and cleanup match on
         for root in roots:
-            if claim.startswith(root):
-                names.add(claim[len(root) :].split("/", 1)[0].casefold())
+            if key.startswith(root):
+                names.add(key[len(root) :].split("/", 1)[0])
     local = project / ".apm" / "skills"
     if local.is_dir():
         names.update(child.name.casefold() for child in local.iterdir())

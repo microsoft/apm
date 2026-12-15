@@ -196,3 +196,108 @@ def test_an_oversized_record_is_refused_before_publishing(tmp_path: Path) -> Non
         write_record(checkout, Record(profiles={"mine-a": huge}))
     assert not checkout.record_path.exists()
     assert not (git_dir / "apm").exists()
+
+
+def _git_dir_record(project: Path) -> Path:
+    return project / ".git" / "apm" / "personal-skills.json"
+
+
+def _three_members(project: Path, source: Path) -> list[Path]:
+    """Re-apply with a third file; returns the three deployed members in reset order."""
+    (source / "refs" / "more.md").write_text("more v1\n", encoding="ascii")
+    assert _apm("profile", "apply", "mine-a").exit_code == 0
+    return [
+        project / _DEST / "SKILL.md",
+        project / _DEST / "refs" / "more.md",
+        project / _DEST / "refs" / "notes.md",
+    ]
+
+
+def test_reset_preflight_keeps_an_unreadable_file_and_finishes(
+    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every member is read once before any delete; an unreadable one is kept and retried."""
+    project, source = applied
+    members = _three_members(project, source)
+    targets = {os.path.realpath(m): m for m in members}
+    events: list[tuple[str, str]] = []
+    real_open, real_unlink = os.open, os.unlink
+
+    def watching_open(path, flags, *args, **kwargs):
+        real = os.path.realpath(os.fspath(path))
+        if real in targets:
+            events.append(("open", real))
+            if real == os.path.realpath(members[1]):
+                raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    def watching_unlink(path, *args, **kwargs):
+        events.append(("unlink", os.path.realpath(os.fspath(path))))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", watching_open)
+    monkeypatch.setattr(os, "unlink", watching_unlink)
+    result = _apm("profile", "reset", "mine-a")
+    assert result.exit_code != 0
+    assert "Traceback" not in result.stdout + result.stderr
+    assert f"Kept {_DEST}/refs/more.md: cannot be read" in result.stdout
+    assert not members[0].exists() and members[1].exists() and not members[2].exists()
+    opens = [path for kind, path in events if kind == "open"]
+    assert sorted(opens) == sorted(targets)  # reads = files, not 2x files
+    first_unlink = next(i for i, (kind, _p) in enumerate(events) if kind == "unlink")
+    assert all(kind == "open" for kind, _p in events[:first_unlink])
+    assert len(opens) == first_unlink  # the preflight ran before any delete
+    monkeypatch.setattr(os, "open", real_open)
+    monkeypatch.setattr(os, "unlink", real_unlink)
+    rerun = _apm("profile", "reset", "mine-a")
+    assert rerun.exit_code == 0
+    assert not members[1].exists()
+    assert not _git_dir_record(project).exists()
+
+
+def test_reset_continues_past_a_failed_delete_and_a_rerun_finishes(
+    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delete that fails after a clean preflight is kept, reported and retried."""
+    project, source = applied
+    members = _three_members(project, source)
+    blocked = os.path.realpath(members[1])
+    real_unlink = os.unlink
+
+    def failing_unlink(path, *args, **kwargs):
+        if os.path.realpath(os.fspath(path)) == blocked:
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", failing_unlink)
+    result = _apm("profile", "reset", "mine-a")
+    assert result.exit_code != 0
+    assert "Traceback" not in result.stdout + result.stderr
+    assert f"Kept {_DEST}/refs/more.md: could not be removed" in result.stdout
+    assert not members[0].exists() and members[1].exists() and not members[2].exists()
+    monkeypatch.setattr(os, "unlink", real_unlink)
+    rerun = _apm("profile", "reset", "mine-a")
+    assert rerun.exit_code == 0
+    assert not members[1].exists()
+    assert not _git_dir_record(project).exists()
+
+
+def test_a_ci_list_opens_no_personal_record(
+    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under CI, apm list never opens the personal record (observed at os.open)."""
+    project, _source = applied
+    record = os.path.realpath(_git_dir_record(project))
+    opened: list[str] = []
+    real_open = os.open
+
+    def watching_open(path, flags, *args, **kwargs):
+        opened.append(os.path.realpath(os.fspath(path)))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setattr(os, "open", watching_open)
+    result = _apm("list", "-f", "json")
+    assert result.exit_code == 0
+    assert "personal:" not in result.stdout
+    assert record not in opened

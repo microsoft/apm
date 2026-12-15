@@ -199,6 +199,12 @@ def reset_cmd(name: str | None) -> None:
         _fail(str(exc))
     for path, reason in result.kept:
         _rich_warning(kept_note(path, reason), symbol="warning")
+    if result.incomplete:
+        _fail(
+            f"Reset {', '.join(result.profiles)} is incomplete: removed {len(result.removed)} "
+            f"file(s); {len(result.incomplete)} could not be read or removed and stay recorded. "
+            "Fix them, then run the reset again."
+        )
     _rich_success(
         f"Reset {', '.join(result.profiles)}: removed {len(result.removed)} file(s), "
         f"kept {len(result.kept)}.",

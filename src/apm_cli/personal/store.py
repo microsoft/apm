@@ -193,6 +193,16 @@ def find_checkout(project: Path) -> Checkout | None:
     return None
 
 
+def claim_key(path: str) -> str:
+    """One spelling of a project-relative claim: caseless, ``./`` and trailing ``/`` dropped."""
+    import posixpath
+
+    from ..utils.paths import spelling_key
+
+    normalized = posixpath.normpath(path.replace("\\", "/"))
+    return "" if normalized in (".", "") else spelling_key(normalized)
+
+
 def file_digest(path: Path) -> str:
     """sha256 of a regular file; a FIFO, device, folder or final link raises OSError."""
     from ..utils.path_security import open_regular_file
@@ -345,6 +355,7 @@ __all__ = [
     "ProfileError",
     "Record",
     "SavedProfile",
+    "claim_key",
     "delete_profile",
     "file_digest",
     "find_checkout",

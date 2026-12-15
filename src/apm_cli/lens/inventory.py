@@ -868,7 +868,12 @@ def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Invento
     profiles_applied: list[str] = []
     # Personal profiles apply only to a team project, so a folder without
     # apm.yml has none (and `apm list` keeps its import budget there).
-    if "project" in (ctx.get("scopes") or ()) and _has_manifest(ctx.get("cwd")):
+    # CI never reads personal state (#5757): a CI run lists no personal copies.
+    if (
+        "project" in (ctx.get("scopes") or ())
+        and not ctx.get("ci")
+        and _has_manifest(ctx.get("cwd"))
+    ):
         from .personal_layer import read_personal_layer
 
         personal, profiles_applied = read_personal_layer(ctx["cwd"])

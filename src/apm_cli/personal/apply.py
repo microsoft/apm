@@ -25,6 +25,7 @@ from .store import (
     Checkout,
     ProfileError,
     Record,
+    claim_key,
     file_digest,
     write_record,
 )
@@ -35,6 +36,7 @@ _FAULT_ENV = "APM_TEST_PERSONAL_APPLY"
 _EDITED = "edited since apply"
 _LINKED = "a link sits on its path"
 _CLAIMED = "also claimed by the team install or another profile"
+_UNREADABLE = "cannot be read, so it is not proven unchanged"
 
 
 def _baselines(previous: AppliedProfile | None) -> dict[str, list[str]]:
@@ -77,19 +79,9 @@ def claimed_by_team(project: Path) -> set[str]:
     return set(recorded_deployed_paths(lock))
 
 
-def _claim_key(path: str) -> str:
-    """One spelling of a project-relative claim: caseless, ``./`` and trailing ``/`` dropped."""
-    import posixpath
-
-    from ..utils.paths import spelling_key
-
-    normalized = posixpath.normpath(path.replace("\\", "/"))
-    return "" if normalized in (".", "") else spelling_key(normalized)
-
-
 def claim_keys(claims: set[str]) -> set[str]:
     """Normalized keys of claimed paths, file and folder claims alike."""
-    return {key for claim in claims if (key := _claim_key(claim))}
+    return {key for claim in claims if (key := claim_key(claim))}
 
 
 def is_claimed(rel: str, keys: set[str]) -> bool:
@@ -99,7 +91,7 @@ def is_claimed(rel: str, keys: set[str]) -> bool:
     only keeps a file that could have been removed, never the reverse.
     """
     parts = rel.split("/")
-    return any(_claim_key("/".join(parts[:end])) in keys for end in range(1, len(parts) + 1))
+    return any(claim_key("/".join(parts[:end])) in keys for end in range(1, len(parts) + 1))
 
 
 def _removable(project: Path, rel: str, applied: AppliedProfile, keys: set[str]) -> str | None:
@@ -113,7 +105,11 @@ def _removable(project: Path, rel: str, applied: AppliedProfile, keys: set[str])
         return _CLAIMED
     if not path.is_file():
         return "no longer the file this profile wrote"
-    if not applied.unchanged(rel, file_digest(path)):
+    try:
+        digest = file_digest(path)
+    except OSError:
+        return _UNREADABLE
+    if not applied.unchanged(rel, digest):
         return _EDITED
     return None
 
@@ -198,25 +194,61 @@ class ResetResult:
     removed: list[str] = field(default_factory=list)
     kept: list[tuple[str, str]] = field(default_factory=list)  # (path, reason)
     profiles: list[str] = field(default_factory=list)
+    incomplete: list[str] = field(default_factory=list)  # kept, still recorded, retried
+
+
+_RETRY = frozenset({_UNREADABLE})
+
+
+def _reset_decisions(
+    project: Path, names: list[str], record: Record, claimed: set[str]
+) -> list[tuple[str, list[tuple[str, str | None]]]]:
+    """Preflight: judge every recorded file of *names* before anything is removed.
+
+    Each file is read once here and never again; a file that cannot be read
+    is kept, named, and retried by the next reset.
+    """
+    others = {
+        rel for other, a in record.profiles.items() if other not in names for rel in a.paths()
+    }
+    keys = claim_keys(claimed | others)
+    return [
+        (
+            name,
+            [
+                (rel, _removable(project, rel, record.profiles[name], keys))
+                for rel in record.profiles[name].paths()
+                if os.path.lexists(project / rel)
+            ],
+        )
+        for name in names
+    ]
 
 
 def _reset_one(
-    project: Path, name: str, record: Record, claimed: set[str], result: ResetResult
+    project: Path,
+    name: str,
+    verdicts: list[tuple[str, str | None]],
+    record: Record,
+    keys: set[str],
+    result: ResetResult,
 ) -> None:
     from ..utils.path_security import has_symlink_component
 
     applied = record.profiles.pop(name)
-    others = {rel for other in record.profiles.values() for rel in other.paths()}
-    keys = claim_keys(claimed | others)
     folders: set[str] = {d for s in applied.skills.values() for d in s.dirs}
-    for rel in applied.paths():
-        if not os.path.lexists(project / rel):
-            continue
-        reason = _removable(project, rel, applied, keys)
+    retry: list[str] = []
+    for rel, reason in verdicts:
+        if reason is None:
+            try:
+                (project / rel).unlink()
+            except OSError as exc:
+                reason = f"could not be removed ({exc.strerror or exc})"
         if reason is not None:
             result.kept.append((rel, reason))
+            if reason in _RETRY or reason.startswith("could not be removed"):
+                retry.append(rel)
             continue
-        (project / rel).unlink()
         result.removed.append(rel)
         _prune_empty(project, (project / rel).parent, folders, keys)
     for rel_dir in sorted(folders):
@@ -228,16 +260,35 @@ def _reset_one(
         _prune_empty(project, folder, folders, keys)
         if folder.exists() and not any(k.startswith(rel_dir + "/") for k, _r in result.kept):
             result.kept.append((rel_dir, "holds files this profile did not write"))
+    if retry:
+        # Keep ownership of what a rerun must retry; edits are released.
+        record.profiles[name] = AppliedProfile(
+            state=applied.state,
+            skills=applied.skills,
+            files={rel: d for rel, d in applied.files.items() if rel in retry},
+            previous={rel: d for rel, d in applied.previous.items() if rel in retry},
+        )
+        result.incomplete.extend(retry)
     result.profiles.append(name)
 
 
 def reset_profiles(checkout: Checkout, record: Record, names: list[str]) -> ResetResult:
-    """Remove the unchanged copies of *names* and forget them in this checkout."""
+    """Remove the unchanged copies of *names* and forget them in this checkout.
+
+    A preflight judges every file first; then each removal that fails is kept,
+    reported and left recorded, so the reset never stops half-way and a rerun
+    retries it.
+    """
     result = ResetResult()
     claimed = claimed_by_team(checkout.project)
-    for name in names:
-        if name in record.profiles:
-            _reset_one(checkout.project, name, record, claimed, result)
+    names = [name for name in names if name in record.profiles]
+    decisions = _reset_decisions(checkout.project, names, record, claimed)
+    others = {
+        rel for other, a in record.profiles.items() if other not in names for rel in a.paths()
+    }
+    keys = claim_keys(claimed | others)
+    for name, verdicts in decisions:
+        _reset_one(checkout.project, name, verdicts, record, keys, result)
     write_record(checkout, record)
     return result
 

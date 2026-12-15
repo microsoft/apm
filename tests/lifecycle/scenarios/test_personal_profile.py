@@ -1081,3 +1081,37 @@ def test_reset_honors_a_dot_slash_team_claim(lifecycle_world: World) -> None:
     reset = _run(_offline(a), "profile", "reset", "mine-a")
     assert (a.project / ".claude/skills/my-a/SKILL.md").read_bytes() == _skill("my-a", "MINE-A")
     assert "also claimed by the team install" in reset.stdout
+
+
+def test_reapply_refuses_a_dot_slash_team_claim(lifecycle_world: World) -> None:
+    """Shadow detection matches claims the way reset does: ./ spelling included (#6500)."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    lock_path = a.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    (dep,) = lock["dependencies"]
+    dep["deployed_files"] = sorted({*(dep.get("deployed_files") or []), "./.claude/skills/my-a"})
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    team_bytes = (a.project / ".claude/skills/my-a/SKILL.md").read_bytes()
+    (pkg / ".apm" / "skills" / "my-a" / "SKILL.md").write_bytes(_skill("my-a", "MINE-A2"))
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert "would shadow a team skill" in refused.stdout + refused.stderr
+    assert (a.project / ".claude/skills/my-a/SKILL.md").read_bytes() == team_bytes
+    assert _tree(a.project) == before
+
+
+def test_a_ci_run_of_apm_list_reads_no_personal_state(lifecycle_world: World) -> None:
+    """CI never reads personal state: apm list under CI lists no personal copy."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    assert _personal_items(_offline(a)) == {"my-a": "personal:mine-a"}
+    ci = replace(_offline(a), env={**_offline(a).env, "CI": "true"})
+    listed = _run(ci, "list", "--format", "json")
+    text = _run(ci, "list").stdout
+    assert "personal:" not in listed.stdout and "personal:" not in text
