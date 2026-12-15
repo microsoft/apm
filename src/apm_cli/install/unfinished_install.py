@@ -87,8 +87,8 @@ def candidate_workspaces(
     (#6383), chosen by the command's own manifest selection. ``deploys`` is False where
     only ``apm.yml`` is read there.
 
-    - ``--root DIR`` deploys into DIR; ``install`` and ``compile`` still read
-      ``apm.yml`` from the current directory.
+    - ``--root DIR`` (the last one, relative to *cwd*) deploys into DIR; ``install``
+      and ``compile`` still read ``apm.yml`` from the current directory.
     - ``--all`` (``deps list``) reads both scopes, even with ``-g``.
     - ``-g``/``--global`` reads the user workspace: *global_scope*, as the command's
       own options parse it (``-gy`` sets it; ``-ostaging`` does not).
@@ -103,13 +103,15 @@ def candidate_workspaces(
     args = list(raw_args)
     verbs = [arg for arg in args if not arg.startswith("-")]
     verb = verbs[0] if verbs else ""
-    for i, arg in enumerate(args):
-        root = args[i + 1] if arg == "--root" and i + 1 < len(args) else None
-        if arg.startswith("--root="):
+    root = None
+    for i, arg in enumerate(args):  # Click keeps the last occurrence of a scalar option
+        if arg == "--root" and i + 1 < len(args):
+            root = args[i + 1]
+        elif arg.startswith("--root="):
             root = arg.split("=", 1)[1]
-        if root is not None:
-            source = [(InstallScope.PROJECT, cwd, False)] if verb in ("install", "compile") else []
-            return [(InstallScope.PROJECT, Path(root), True), *source]
+    if root is not None:
+        source = [(InstallScope.PROJECT, cwd, False)] if verb in ("install", "compile") else []
+        return [(InstallScope.PROJECT, cwd / root, True), *source]
     if verbs[:2] == ["deps", "list"] and "--all" in args:
         return [(InstallScope.PROJECT, None, True), (InstallScope.USER, None, True)]
     if global_scope:

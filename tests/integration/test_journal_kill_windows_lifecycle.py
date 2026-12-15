@@ -431,8 +431,19 @@ def test_audit_ci_passes_after_an_add_killed_before_its_commit(
         (("list",), True),
         (("update", "-gy", "--dry-run"), True),
         (("deps", "list", "-gf", "json"), True),
+        (("approve", "-g", "delta"), True),
+        (("deny", "-g", "delta"), True),
     ],
-    ids=["user-scope", "deps-list-all", "project-only", "other-verb", "clustered", "clustered-f"],
+    ids=[
+        "user-scope",
+        "deps-list-all",
+        "project-only",
+        "other-verb",
+        "clustered",
+        "clustered-f",
+        "approve-g",
+        "deny-g",
+    ],
 )
 def test_a_killed_user_scope_add_stops_only_readers_of_the_user_workspace(
     tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...], stops: bool
@@ -1247,3 +1258,96 @@ def test_a_reader_that_found_no_journal_checks_again_once_it_holds_the_lock(
     assert reader.returncode == 1, output
     assert retry in " ".join(output.split()), output
     assert _state(world) == half, "prune changed the half-applied project"
+
+
+def _killed_root_bootstrap(tmp_path: Path, apm_binary_path: Path) -> tuple[FaultWorld, Path]:
+    """A bootstrap ``apm install --root D <pkg>`` from S, killed after it wrote S/apm.yml."""
+    world = build_world(tmp_path / "killed", apm_binary_path, installed=False)
+    (world.project / "apm.yml").unlink()
+    delta = world.write_package("delta")
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    _install_killed(
+        world,
+        "--root",
+        str(deploy),
+        "--target",
+        "claude",
+        delta,
+        APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after",
+    )
+    assert (world.project / "apm.yml").is_file() and _records(world), "no half-applied bootstrap"
+    return world, deploy
+
+
+def test_the_last_root_given_is_the_one_the_gate_checks(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Click keeps the last ``--root``: ``compile --root CLEAN --root D`` deploys into D,
+    so the unfinished install keyed by D stops it (here run outside any project)."""
+    world, deploy = _killed_root_bootstrap(tmp_path, apm_binary_path)
+    clean, elsewhere = tmp_path / "clean", tmp_path / "elsewhere"
+    clean.mkdir()
+    elsewhere.mkdir()
+    half = _state(world)
+
+    result = world.runner.run(
+        ("compile", "--root", str(clean), "--root", str(deploy)), cwd=elsewhere, env=world.env
+    )
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert "An interrupted" in output, evidence(result)
+    assert _state(world) == half, "compile changed the half-applied project"
+    assert not any(clean.iterdir()), "compile wrote into the first root"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="renames a held journal directory")
+def test_a_compile_waiting_for_the_lock_checks_again_from_where_it_started(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``compile --root`` moves into its root before it waits for the lifecycle lock: the
+    check it runs once it holds the lock still reads the workspaces as seen from where it
+    started, a relative root included."""
+    import time
+
+    world, deploy = _killed_root_bootstrap(tmp_path, apm_binary_path)
+    snapshots = world.isolated.config_root / "install-snapshots"
+    aside = tmp_path / "snapshots-aside"
+    snapshots.rename(aside)  # no journal anywhere when compile starts
+    lock = subprocess.Popen(
+        (
+            driver.driver_command("engine")[0],
+            "-c",
+            "import sys\n"
+            "from apm_cli.install.locking import acquire_lifecycle_lock\n"
+            "held = acquire_lifecycle_lock()\n"
+            "print('held', flush=True)\n"
+            "sys.stdin.read()\n"
+            "held.release()\n",
+        ),
+        cwd=tmp_path,
+        env=world.env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert lock.stdout is not None and lock.stdout.readline().strip() == "held"
+    reader = subprocess.Popen(
+        (str(apm_binary_path), "compile", "--root", os.path.relpath(deploy, world.project)),
+        cwd=world.project,
+        env=world.env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    time.sleep(3)  # the gate found no journal; compile now waits for the lock in its root
+    aside.rename(snapshots)  # the install died, leaving its record
+    half = _state(world)
+    lock.communicate("", timeout=30)
+
+    output, _ = reader.communicate(timeout=120)
+
+    assert reader.returncode == 1, output
+    assert "An interrupted" in " ".join(output.split()), output
+    assert _state(world) == half, "compile changed the half-applied project"

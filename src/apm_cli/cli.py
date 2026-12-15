@@ -643,13 +643,14 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
     if [arg for arg in raw_args if not arg.startswith("-")][:2] == ["deps", "update"]:
         return
     stops = verb != "audit" or _audit_writes(raw_args)  # audit reports, unless it writes
+    cwd = os.getcwd()  # the workspaces this command reads, before any --root chdir
     if stops:
         # An install holding or awaiting the lifecycle lock may die while this command
         # waits for it: the lock owner runs this check again once it holds the lock.
         ctx.meta[_LIFECYCLE_RECHECK] = lambda: _stop_if_unfinished(
-            _unfinished_advice(ctx, raw_args, stops=True)
+            _unfinished_advice(ctx, raw_args, cwd, stops=True)
         )
-    advice = _unfinished_advice(ctx, raw_args, stops=stops)
+    advice = _unfinished_advice(ctx, raw_args, cwd, stops=stops)
     if advice is None:
         return
     from apm_cli.utils.console import _rich_error, _rich_info
@@ -665,7 +666,9 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
 _LIFECYCLE_RECHECK = "apm.lifecycle_recheck"
 
 
-def _unfinished_advice(ctx: click.Context, raw_args: list[str], *, stops: bool) -> str | None:
+def _unfinished_advice(
+    ctx: click.Context, raw_args: list[str], cwd: str, *, stops: bool
+) -> str | None:
     """The advice of what an interrupted install left in a workspace this command reads."""
     from apm_cli.core.scope import get_apm_home
 
@@ -681,8 +684,8 @@ def _unfinished_advice(ctx: click.Context, raw_args: list[str], *, stops: bool) 
     verb = ctx.invoked_subcommand
     candidates = candidate_workspaces(
         raw_args,
-        Path.cwd(),
-        _discovered_project(verb),
+        Path(cwd),
+        _discovered_project(verb, Path(cwd)),
         global_scope=_global_scope(ctx, raw_args),
     )
     return next(
@@ -725,7 +728,7 @@ def _global_scope(ctx: click.Context, raw_args: list[str]) -> bool:
     for param in command.params:
         if not isinstance(param, click.Option):
             continue
-        is_global = param.name in ("global_", "global")
+        is_global = param.name in ("global_", "global", "global_scope")
         for opt in param.opts:
             if opt.startswith("--"):
                 names.update({opt} if is_global else ())
@@ -747,15 +750,13 @@ def _global_scope(ctx: click.Context, raw_args: list[str]) -> bool:
     return False
 
 
-def _discovered_project(verb: str | None):
-    """The apm.yml ``lock`` and ``update`` find in the closest ancestor, else ``None``."""
+def _discovered_project(verb: str | None, cwd):
+    """The apm.yml ``lock`` and ``update`` find in the closest ancestor of *cwd*, else ``None``."""
     if verb not in ("lock", "update"):
         return None
-    from pathlib import Path
-
     from apm_cli.commands._helpers import discover_project_manifest
 
-    return discover_project_manifest(Path.cwd())[0]
+    return discover_project_manifest(cwd)[0]
 
 
 def _audit_writes(raw_args: list[str]) -> bool:
