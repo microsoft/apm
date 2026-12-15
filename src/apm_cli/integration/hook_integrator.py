@@ -407,8 +407,14 @@ _APM_HOOKS_SIDECAR = "apm-hooks.json"
 
 
 def native_hook_config(target_name: str) -> _MergeHookConfig | None:
-    """Return the canonical native container and content contract for a target."""
-    return _MERGE_HOOK_TARGETS.get(target_name)
+    """Return the canonical native container and content contract for a target.
+
+    A personal harness's entries go to its own local settings file
+    (install/harness_overlay.py, #5955).
+    """
+    from apm_cli.install.harness_overlay import local_hook_config
+
+    return local_hook_config(target_name, _MERGE_HOOK_TARGETS.get(target_name))
 
 
 class HookIntegrator(BaseIntegrator):

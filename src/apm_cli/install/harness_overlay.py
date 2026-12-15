@@ -47,6 +47,14 @@ _SESSION_MARKERS: Mapping[str, tuple[str, ...]] = {
 # Folders that are never one harness's own: shared skill roots and the GitHub folder.
 _NOT_A_HARNESS_DIR = frozenset({".agents", ".github"})
 _CHOICE_FILE = "personal-harness.json"
+# This run's personal harnesses, read by the hook owner's config accessor. A
+# process-level value, not a ContextVar: integration runs in worker threads,
+# and one CLI process runs one install; select_personal_targets resets it.
+_RUN_PERSONAL: list[frozenset[str]] = [frozenset()]
+# A harness's own per-user settings file, kept out of version control by the
+# harness itself: personal hook entries go there, never into the shared file.
+# Claude Code: .claude/settings.local.json (https://code.claude.com/docs/en/settings).
+_NATIVE_LOCAL_HOOK_FILES: Mapping[str, str] = {"claude": "settings.local.json"}
 
 # Why a personal output is not written.
 WITHHELD_TRACKED = "tracked by git"
@@ -544,6 +552,9 @@ WITHHELD_EDITED = "the file there is not one APM wrote for you"
 class ReceiptEntry:
     harness: str
     sha256: str
+    # A file APM merges entries into (it may hold the user's own): never deleted
+    # whole; its entries are removed by the owning integrator.
+    merged: bool = False
 
 
 @dataclass(frozen=True)
@@ -580,7 +591,9 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
             return {}
         files = data["files"]
         return {
-            path: ReceiptEntry(str(entry["harness"]), str(entry["sha256"]))
+            path: ReceiptEntry(
+                str(entry["harness"]), str(entry["sha256"]), bool(entry.get("merged", False))
+            )
             for path, entry in files.items()
         }
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -599,6 +612,7 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path:
         "root_identity": _root_identity(project_root),
         "files": {
             name: {"harness": entry.harness, "sha256": entry.sha256}
+            | ({"merged": True} if entry.merged else {})
             for name, entry in sorted(files.items())
         },
     }
@@ -646,7 +660,7 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     deleted: list[str] = []
     edited: list[str] = []
     for name, entry in sorted(receipt.items()):
-        if name in wanted:
+        if name in wanted or entry.merged:
             remaining[name] = entry
             continue
         path = project_root / name
@@ -729,6 +743,17 @@ def _run_split(ctx) -> TargetSplit | None:
     return split_declared_targets(package_target_selection(package), ctx.target_override)
 
 
+def local_hook_config(target_name: str, config):
+    """*config* for *target_name*, pointed at the harness's own local settings file
+    when the harness is personal this run and has one (X5); else unchanged."""
+    local = _NATIVE_LOCAL_HOOK_FILES.get(target_name)
+    if config is None or local is None or target_name not in _RUN_PERSONAL[0]:
+        return config
+    from dataclasses import replace
+
+    return replace(config, config_filename=local)
+
+
 def merged_config_files(project_root: Path, harness: str) -> list[str]:
     """Project files *harness* merges entries into (its hook settings and MCP config)."""
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
@@ -738,7 +763,8 @@ def merged_config_files(project_root: Path, harness: str) -> list[str]:
     config = _MERGE_HOOK_TARGETS.get(harness)
     target = KNOWN_TARGETS.get(harness)
     if config is not None and target is not None and target.root_dir:
-        files.append(f"{target.root_dir}/{config.config_filename}")
+        filename = _NATIVE_LOCAL_HOOK_FILES.get(harness, config.config_filename)
+        files.append(f"{target.root_dir}/{filename}")
     try:
         from apm_cli.factory import ClientFactory
 
@@ -781,7 +807,7 @@ def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]
 
 def _hook_file(name: str, registry) -> str:
     config = registry.get(name)
-    return "/" + config.config_filename if config else "\0"
+    return "/" + _NATIVE_LOCAL_HOOK_FILES.get(name, config.config_filename) if config else "\0"
 
 
 def personal_profiles(ctx, profiles: list) -> list:
@@ -825,6 +851,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     """
     ctx.personal_targets = ()
     ctx.personal_source = ""
+    _RUN_PERSONAL[0] = frozenset()
     split = _run_split(ctx)
     if user_scope or split is None or _mode(split) == "legacy":
         return ()
@@ -849,6 +876,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     personal = PersonalChoice(harnesses, personal.source)
     ctx.personal_targets = personal.harnesses
     ctx.personal_source = personal.source
+    _RUN_PERSONAL[0] = frozenset(personal.harnesses)
     return personal.harnesses
 
 
@@ -922,6 +950,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
     if not personal:
         return records
     from apm_cli.core.target_detection import canonical_target_token
+    from apm_cli.integration.targets import KNOWN_TARGETS
 
     held = set(prior_ledger.records) if prior_ledger is not None else set()
     team: dict = {}
@@ -934,6 +963,13 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
         digest = file_digest(ctx.project_root / record.locator.value)
         if digest is not None:
             produced[record.locator.value] = ReceiptEntry(target, digest)
+    for harness in personal:
+        target = KNOWN_TARGETS.get(harness)
+        sidecar = [f"{target.root_dir}/apm-hooks.json"] if target and target.root_dir else []
+        for name in [*merged_config_files(ctx.project_root, harness), *sidecar]:
+            digest = file_digest(ctx.project_root / name)
+            if digest is not None and name not in produced:
+                produced[name] = ReceiptEntry(harness, digest, merged=True)
     previous = load_receipt(ctx.project_root)
     keep = {path for path, entry in previous.items() if entry.harness not in personal}
     retire_personal(ctx.project_root, keep | set(produced))

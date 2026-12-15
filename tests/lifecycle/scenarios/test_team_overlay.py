@@ -256,3 +256,38 @@ def test_a_harness_installed_later_is_named_once_and_never_picked_up(tmp_path: P
     assert len(hints) == 1 and "apm targets add codex --local" in hints[0], args
     assert "Found codex" not in again.stdout, args
     assert not (bob.project / ".codex").exists(), args
+
+
+def test_a_personal_claude_merges_hooks_into_its_own_local_settings_file(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/gate/apm.yml", "name: gate\nversion: 1.0.0\n")
+    hook = {
+        "hooks": {
+            "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "echo gate"}]}]
+        }
+    }
+    ana.write("packages/gate/.apm/hooks/gate.json", json.dumps(hook, indent=2) + "\n")
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/gate\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    ana.write(".claude/settings.json", '{"permissions": {}}\n')
+    ana.commit_push("team setup, sharing its Claude settings")
+    bob = world.dev("bob", harness="claude")
+    before, lock_before = bob.snapshot(), world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    after = bob.snapshot()
+    assert after[".claude/settings.json"] == before[".claude/settings.json"], args
+    local = json.loads((bob.project / ".claude/settings.local.json").read_text(encoding="utf-8"))
+    assert "PreToolUse" in local.get("hooks", {}), (local, args)
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    assert bob.status() == [], args

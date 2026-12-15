@@ -368,3 +368,31 @@ def test_a_project_in_a_monorepo_subfolder_compares_and_excludes_its_own_paths(
         text=True,
     ).stdout
     assert ".cursor/a.mdc" not in status
+
+
+def test_a_personal_claude_merges_hooks_into_its_own_local_settings_file() -> None:
+    from apm_cli.integration.hook_integrator import native_hook_config
+
+    assert native_hook_config("claude").config_filename == "settings.json"
+    overlay._RUN_PERSONAL[0] = frozenset({"claude", "cursor"})
+    try:
+        assert native_hook_config("claude").config_filename == "settings.local.json"
+        assert native_hook_config("cursor").config_filename == "hooks.json"
+    finally:
+        overlay._RUN_PERSONAL[0] = frozenset()
+    assert native_hook_config("claude").config_filename == "settings.json"
+
+
+def test_retire_never_deletes_a_file_apm_merged_entries_into(tmp_path: Path, home: Path) -> None:
+    project = _repo(tmp_path / "p")
+    merged = _written(project, ".claude/settings.local.json", '{"permissions": {}, "hooks": {}}\n')
+    overlay.save_receipt(
+        project,
+        {".claude/settings.local.json": overlay.ReceiptEntry("claude", merged.sha256, merged=True)},
+    )
+
+    result = overlay.retire_personal(project, keep=[])
+
+    assert result == overlay.RetireResult()
+    assert (project / ".claude/settings.local.json").is_file()
+    assert overlay.load_receipt(project)[".claude/settings.local.json"].merged
