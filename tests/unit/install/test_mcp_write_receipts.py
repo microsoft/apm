@@ -1603,6 +1603,8 @@ def _intellij_install(project: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[A
     from apm_cli.factory import ClientFactory
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg"))
+    # Windows resolves the JetBrains config under LOCALAPPDATA, not XDG_CONFIG_HOME.
+    monkeypatch.setenv("LOCALAPPDATA", str(project.parent / "localappdata"))
     client = ClientFactory.create_client("intellij", project_root=project, user_scope=False)
     config = Path(client.get_config_path())
     config.parent.mkdir(parents=True, exist_ok=True)
