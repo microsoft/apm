@@ -148,6 +148,12 @@ def run(ctx: InstallContext) -> None:
         user_scope=is_user_scope(getattr(ctx, "scope", None)),
     )
 
+    from apm_cli.install.harness_overlay import route_personal_local
+
+    # A personal harness's local outputs go to the per-clone receipt (S4, T1).
+    _files, _hashes, _ledger = route_personal_local(
+        ctx, list(_files), dict(_hashes), _ledger, _prior_ledger
+    )
     DeploymentLedgerCodec.replace_context_local_files(ctx, sorted(_files))
     DeploymentLedgerCodec.replace_legacy_owner(
         _persist_lock,

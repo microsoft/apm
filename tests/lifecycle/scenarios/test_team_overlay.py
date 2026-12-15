@@ -316,3 +316,56 @@ def test_a_dry_run_with_a_home_harness_spawns_and_writes_nothing(tmp_path: Path)
         p.relative_to(bob.project).as_posix() for p in (bob.project / ".git").rglob("*")
     )
     assert git_after == git_before, args
+
+
+def test_a_personal_harness_never_puts_the_projects_own_outputs_in_the_team_lock(
+    tmp_path: Path,
+) -> None:
+    # T1 (#6608 review): local .apm/ outputs follow the same team/personal split.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    ana.write(".apm/skills/house-style/SKILL.md", _SKILL.replace("review", "house-style"))
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("local skill")
+    bob = world.dev("bob", harness="claude")
+    lock_before = world.lock_bytes(bob)
+    add = bob.apm("targets", "add", "cursor", "--local")
+
+    result = bob.apm("install")
+
+    args = (_args(bob, add), _args(bob, result))
+    assert add.returncode == 0 and result.returncode == 0, args
+    oracles.harness_receives(bob, "cursor", ["review", "house-style"], args=args)
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    assert bob.status() == [], args
+    lock_text = (world.lock_bytes(bob) or b"").decode("utf-8")
+    assert ".cursor/" not in lock_text, args
+
+
+def test_a_personal_target_never_adds_servers_to_a_tracked_mcp_file(tmp_path: Path) -> None:
+    # #6608 review: a withheld tracked .cursor/mcp.json keeps its bytes.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(".cursor/mcp.json", '{\n  "mcpServers": {}\n}\n')
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+        "      command: /bin/true\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup with a shared cursor mcp file")
+    bob = world.dev("bob", harness="claude")
+    shared = (bob.project / ".cursor" / "mcp.json").read_bytes()
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".cursor" / "mcp.json").read_bytes() == shared, args
+    assert " .cursor/mcp.json" not in "\n".join(bob.status()), (bob.status(), args)

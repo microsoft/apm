@@ -10,8 +10,9 @@ overlay decision:
 * the joint team + personal plan: a personal output is written only when no
   team output, tracked file or team-read folder claims it
   (:func:`plan_personal`);
-* the managed ``.git/info/exclude`` block, personal receipts and retirement
-  (later steps).
+* which personal records leave the team lock for the per-clone receipt; the
+  receipt, the managed git exclude block and retirement are kept by
+  :mod:`apm_cli.install.overlay_state`.
 
 Tracked repository folders are the team's signal, never a personal one.
 ``apm install`` never prompts.
@@ -19,14 +20,34 @@ Tracked repository folders are the team's signal, never a personal one.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
-import subprocess
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public surface)
+    BLOCK_END,
+    BLOCK_START,
+    WITHHELD_EDITED,
+    ReceiptEntry,
+    RetireResult,
+    _checkout,
+    _read_state,
+    _write_state,
+    exclude_pattern,
+    exclude_target,
+    file_digest,
+    git_dir,
+    git_run,
+    load_receipt,
+    render_exclude,
+    retire_personal,
+    save_receipt,
+    state_path,
+    sync_exclude,
+    tracked_paths,
+)
 
 if TYPE_CHECKING:
     from apm_cli.core.target_detection import TargetSplit
@@ -47,7 +68,6 @@ _SESSION_MARKERS: Mapping[str, tuple[str, ...]] = {
 }
 # Folders that are never one harness's own: shared skill roots and the GitHub folder.
 _NOT_A_HARNESS_DIR = frozenset({".agents", ".github"})
-_STATE_NAME = "harness-overlay"
 
 # Why a personal output is not written.
 WITHHELD_TRACKED = "tracked by git"
@@ -93,96 +113,6 @@ class PersonalPlan:
     write: tuple[PlannedOutput, ...] = ()
     reuse: tuple[PlannedOutput, ...] = ()
     withheld: tuple[Withheld, ...] = field(default_factory=tuple)
-
-
-def git_run(project_root: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
-    """Run git in *project_root* with inert arguments; ``None`` when git cannot run."""
-    from apm_cli.cache.cached_repo import inert_git_args
-    from apm_cli.utils.git_env import get_git_executable
-
-    try:
-        return subprocess.run(
-            [get_git_executable(), *inert_git_args(), "-C", str(project_root), *args],
-            capture_output=True,
-            check=False,
-            timeout=30,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
-def git_dir(project_root: Path) -> Path | None:
-    """This worktree's own git dir, or ``None`` outside git."""
-    done = git_run(project_root, "rev-parse", "--absolute-git-dir")
-    if done is None or done.returncode != 0:
-        return None
-    return Path(done.stdout.decode("utf-8").strip())
-
-
-def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
-    """The subset of project-relative *paths* git tracks (one batched call)."""
-    wanted = sorted(set(paths))
-    if not wanted:
-        return frozenset()
-    # Paths relative to the project, not the repository root: a project in a
-    # monorepo subfolder compares like for like.
-    done = git_run(project_root, "ls-files", "-z", "--", *wanted)
-    if done is None or done.returncode != 0:
-        return frozenset()
-    listed = {path for path in done.stdout.decode("utf-8").split("\0") if path}
-    return frozenset(
-        path
-        for path in wanted
-        if path in listed or any(item.startswith(path.rstrip("/") + "/") for item in listed)
-    )
-
-
-def state_path(project_root: Path, *, create: bool = False) -> Path | None:
-    """This clone's one overlay state file, in its own git dir (it moves with the clone).
-
-    It holds the saved choice, the once-per-clone hints and the receipt. Outside
-    git there is no personal state at all: no file and no write under APM_HOME
-    (#5955, I5).
-    """
-    from apm_cli.personal.store import checkout_state_file
-
-    checkout = _checkout(project_root)
-    return None if checkout is None else checkout_state_file(checkout, _STATE_NAME, create=create)
-
-
-def _checkout(project_root: Path):
-    """This project's checkout, read without running git; ``None`` outside git or on a link."""
-    from apm_cli.personal.store import ProfileError, find_checkout
-
-    try:
-        return find_checkout(project_root)
-    except ProfileError:
-        return None
-
-
-def _read_state(project_root: Path) -> dict:
-    path = state_path(project_root)
-    if path is None:
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _write_state(project_root: Path, key: str, value: object) -> Path | None:
-    """Set one section of the state file, keeping the others; ``None`` outside git."""
-    from apm_cli.utils.atomic_io import atomic_write_text
-
-    state = _read_state(project_root)
-    path = state_path(project_root, create=True)
-    if path is None:
-        return None
-    state["version"] = 1
-    state[key] = value
-    atomic_write_text(path, json.dumps(state, indent=2, sort_keys=True) + "\n")
-    return path
 
 
 def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
@@ -443,98 +373,6 @@ def _visible_to(harness: str, team_output: PlannedOutput) -> bool:
     return any(_under(team_output.destination, root) for root in team_read_roots([harness]))
 
 
-# --- .git/info/exclude: one APM-managed block per worktree (T5) -------------
-
-BLOCK_START = "# >>> APM-managed personal harness files: "
-BLOCK_END = "# <<< APM-managed personal harness files: "
-_PATTERN_SPECIALS = frozenset("*?[\\")
-
-
-def _rev_parse(project_root: Path, *flags: str) -> Path | None:
-    done = git_run(project_root, "rev-parse", *flags)
-    if done is None or done.returncode != 0:
-        return None
-    text = done.stdout.decode("utf-8").strip()
-    return (project_root / text).resolve() if text else None
-
-
-def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
-    """``(info/exclude path, worktree root)``, or ``None`` outside git.
-
-    The exclude file lives in the COMMON git dir, so every worktree of a
-    repository shares it; each worktree keeps its own block.
-    """
-    common = _rev_parse(project_root, "--git-common-dir")
-    top = _rev_parse(project_root, "--show-toplevel")
-    if common is None or top is None:
-        return None
-    return common / "info" / "exclude", top
-
-
-def exclude_pattern(relative: str) -> str:
-    """An exact, anchored gitignore pattern for one repository-relative file."""
-    escaped = "".join(f"\\{char}" if char in _PATTERN_SPECIALS else char for char in relative)
-    if escaped.endswith(" "):
-        escaped = escaped[:-1] + "\\ "
-    return "/" + escaped
-
-
-def _block_key(worktree: Path) -> str:
-    text = worktree.as_posix()
-    return "".join(char if " " <= char <= "~" else "?" for char in text)
-
-
-def render_exclude(existing: str, worktree: Path, files: Iterable[str]) -> str:
-    """*existing* with this worktree's block set to *files*; every other byte kept.
-
-    An empty *files* removes the block. Sibling worktrees' blocks and lines
-    APM did not write are never rewritten.
-    """
-    key = _block_key(worktree)
-    start, end = BLOCK_START + key, BLOCK_END + key
-    lines = existing.splitlines(keepends=True)
-    stripped = [line.rstrip("\r\n") for line in lines]
-    first = next((i for i, line in enumerate(stripped) if line == start), None)
-    last = (
-        next((i for i in range(first, len(stripped)) if stripped[i] == end), None)
-        if first is not None
-        else None
-    )
-    patterns = sorted({exclude_pattern(path) for path in files})
-    block = [f"{start}\n", *(f"{p}\n" for p in patterns), f"{end}\n"] if patterns else []
-    if first is not None and last is not None:
-        return "".join(lines[:first] + block + lines[last + 1 :])
-    if not block:
-        return existing
-    prefix = existing if not existing or existing.endswith("\n") else existing + "\n"
-    return prefix + "".join(block)
-
-
-def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
-    """Set this worktree's managed block to exactly *files*; ``None`` outside git.
-
-    *files* are paths relative to *project_root*; they are written relative to
-    the worktree root. The file is rewritten only when its bytes change.
-    """
-    located = exclude_target(project_root)
-    if located is None:
-        return None
-    exclude, worktree = located
-    offset = project_root.resolve().relative_to(worktree).as_posix()
-    rooted = [path if offset == "." else f"{offset}/{path}" for path in files]
-    try:
-        existing = exclude.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        existing = ""
-    updated = render_exclude(existing, worktree, rooted)
-    if updated != existing:
-        from apm_cli.utils.atomic_io import atomic_write_text
-
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(exclude, updated)
-    return exclude
-
-
 # --- What the developer is told ---------------------------------------------
 
 _WITHHELD_FIX = {
@@ -558,70 +396,6 @@ def withheld_lines(plan: PersonalPlan) -> list[str]:
         fix = _WITHHELD_FIX[reason].format(harness=harness)
         lines.append(f"Not written for your {harness}: {names} ({fix})")
     return lines
-
-
-# --- Personal receipts: what APM wrote for your harness, and nothing else (T9) --
-
-WITHHELD_EDITED = "the file there is not one APM wrote for you"
-
-
-@dataclass(frozen=True)
-class ReceiptEntry:
-    harness: str
-    sha256: str
-
-
-@dataclass(frozen=True)
-class RetireResult:
-    deleted: tuple[str, ...] = ()
-    kept_edited: tuple[str, ...] = ()
-
-
-def _root_identity(project_root: Path) -> list[int]:
-    stat = project_root.resolve().stat()
-    return [stat.st_dev, stat.st_ino]
-
-
-def file_digest(path: Path) -> str | None:
-    """sha256 of a regular file, or ``None`` when it is absent or not a regular file."""
-    if path.is_symlink() or not path.is_file():
-        return None
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
-    """The personal files APM wrote in this project, by project-relative path.
-
-    A receipt recorded for another directory (a new project at a moved
-    clone's old path) is ignored, so it can never delete that project's files.
-    """
-    data = _read_state(project_root).get("receipt")
-    try:
-        if data.get("root_identity") != _root_identity(project_root):
-            return {}
-        files = data["files"]
-        return {
-            path: ReceiptEntry(str(entry["harness"]), str(entry["sha256"]))
-            for path, entry in files.items()
-        }
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {}
-
-
-def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path | None:
-    """Record the personal files and keep the exclude block in step with them."""
-    payload = {
-        "root": project_root.resolve().as_posix(),
-        "root_identity": _root_identity(project_root),
-        "files": {
-            name: {"harness": entry.harness, "sha256": entry.sha256}
-            for name, entry in sorted(files.items())
-        },
-    }
-    path = _write_state(project_root, "receipt", payload)
-    if path is not None:
-        sync_exclude(project_root, files)
-    return path
 
 
 def reconcile_writes(
@@ -648,48 +422,6 @@ def reconcile_writes(
         else:
             withheld.append(Withheld(output, WITHHELD_EDITED))
     return tuple(write), tuple(adopt), tuple(withheld)
-
-
-def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
-    """Remove personal files no longer wanted: only bytes APM recorded writing.
-
-    A missing file just leaves the receipt. An edited file is kept, named once
-    and stays excluded from git. Folders emptied by a removal are pruned up to
-    the project root. Team files are never in this receipt, so never touched.
-    """
-    receipt = load_receipt(project_root)
-    wanted = set(keep)
-    remaining: dict[str, ReceiptEntry] = {}
-    deleted: list[str] = []
-    edited: list[str] = []
-    for name, entry in sorted(receipt.items()):
-        if name in wanted:
-            remaining[name] = entry
-            continue
-        path = project_root / name
-        current = file_digest(path)
-        if current is None:
-            continue
-        if current != entry.sha256:
-            edited.append(name)
-            remaining[name] = entry
-            continue
-        path.unlink()
-        deleted.append(name)
-        _prune_empty_parents(project_root, path.parent)
-    save_receipt(project_root, remaining)
-    return RetireResult(tuple(deleted), tuple(edited))
-
-
-def _prune_empty_parents(project_root: Path, folder: Path) -> None:
-    root = project_root.resolve()
-    current = folder
-    while current.resolve() != root and root in current.resolve().parents:
-        try:
-            current.rmdir()
-        except OSError:
-            return
-        current = current.parent
 
 
 # --- apm targets add/remove <h> --local --------------------------------------
@@ -993,8 +725,95 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
             produced[record.locator.value] = ReceiptEntry(target, digest)
     previous = load_receipt(ctx.project_root)
     keep = {path for path, entry in previous.items() if entry.harness not in personal}
+    # Local .apm/ outputs of this run are routed next (route_personal_local).
+    keep |= set(getattr(ctx, "local_deployed_files", ()) or ())
     retire_personal(ctx.project_root, keep | set(produced))
     current = load_receipt(ctx.project_root)
     current.update(produced)
     save_receipt(ctx.project_root, current)
     return team
+
+
+def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
+    """The project's own .apm/ outputs as the team lock sees them (T1).
+
+    A path only personal harnesses received this run goes to the per-clone
+    receipt (and the exclude block), never into apm.lock.yaml; a path a team
+    harness also writes, or one the prior lockfile held, stays the team's.
+    Returns ``(files, hashes, ledger)`` without the personal paths.
+    """
+    personal = set(getattr(ctx, "personal_targets", ()) or ())
+    if not personal or ledger is None:
+        return files, hashes, ledger
+    from dataclasses import replace
+
+    from apm_cli.core.target_detection import canonical_target_token
+
+    held = set(prior_ledger.records) if prior_ledger is not None else set()
+    owners: dict[str, set] = {}
+    for key, record in ledger.records.items():
+        target = None if key in held else canonical_target_token(record.locator.target)
+        owners.setdefault(record.locator.value, set()).add(target)
+    mine = {path for path, targets in owners.items() if targets <= personal}
+    if not mine:
+        return files, hashes, ledger
+    receipt = load_receipt(ctx.project_root)
+    for path in sorted(mine):
+        digest = file_digest(ctx.project_root / path)
+        if digest is not None:
+            receipt[path] = ReceiptEntry(next(iter(owners[path])), digest)
+    save_receipt(ctx.project_root, receipt)
+    records = {k: r for k, r in ledger.records.items() if r.locator.value not in mine}
+    kept = [path for path in files if path not in mine]
+    return (
+        kept,
+        {k: v for k, v in hashes.items() if k not in mine},
+        replace(ledger, records=records),
+    )
+
+
+def team_service_decision(ctx, decision, package):
+    """The MCP/LSP target decision without harnesses outside the team set.
+
+    A personal harness never gets a server in a shared MCP or LSP file, so a
+    tracked one is never edited for one developer; its own per-user MCP scope
+    comes with native local files (X5). A decision naming only harnesses
+    outside the team falls back to the team set. Read from the manifest, as
+    the service run may not carry the targets phase's context.
+    """
+    if decision is None or package is None:
+        return decision
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.core.target_detection import EffectiveTargetDecision, split_declared_targets
+    from apm_cli.models.apm_package import package_target_selection
+
+    value = decision.value
+    names = [] if value is None else ([value] if isinstance(value, str) else list(value))
+    split = split_declared_targets(
+        package_target_selection(package),
+        names or None,
+        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
+    )
+    outside = {*split.outside, *(getattr(ctx, "personal_targets", ()) or ())}
+    if split.mode == "legacy" or not outside & set(names):
+        return decision
+    kept = [name for name in names if name not in outside]
+    if kept:
+        return EffectiveTargetDecision(kept, decision.source)
+    from apm_cli.core.target_detection import resolve_package_target_decision
+
+    return resolve_package_target_decision(
+        getattr(ctx, "project_root", None) or Path.cwd(),
+        package=package,
+        explicit_target=None,
+        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
+    )
+
+
+def policy_targets(ctx, canonical: tuple[str, ...] | None) -> tuple[str, ...] | None:
+    """The targets policy judges: the team decision plus this run's personal harnesses."""
+    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
+    if not personal:
+        return canonical
+    team = tuple(canonical or ())
+    return (*team, *(name for name in personal if name not in team))

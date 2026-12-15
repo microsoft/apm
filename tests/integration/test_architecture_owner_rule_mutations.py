@@ -4724,7 +4724,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="registry-delegation-checkout-state-owner",
         rule_id="registry_delegation.checkout_state_owner",
-        path="src/apm_cli/install/harness_overlay.py",
+        path="src/apm_cli/install/overlay_state.py",
         old="    checkout = _checkout(project_root)\n    return None if checkout is None",
         new=(
             "    checkout = _checkout(project_root)\n"
