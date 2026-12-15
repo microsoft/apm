@@ -1,6 +1,6 @@
 {
   "issue": 6595,
-  "pr": 6595,
+  "pr": 6689,
   "fixed_in": "Unreleased",
   "summary": "A global MCP install or uninstall costs the same per entry however many unrelated Codex projects ~/.codex/config.toml holds: tomlkit 0.15.0 round-tripped the file in time quadratic in its table count (about 142 s at 500 entries), and the floor is now tomlkit 0.15.3, which is linear.",
   "failure_modes": [
