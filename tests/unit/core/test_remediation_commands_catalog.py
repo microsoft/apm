@@ -164,9 +164,6 @@ COMPONENT_ONLY: dict[str, str] = {
     "lockfile-unmanaged-paths": "needs a lockfile that records paths APM does not manage; test_uninstall_refusal_atomicity_lifecycle reaches the refusal",
     "uninstall-new-target-undeployed": "needs a target change between install and uninstall; "
     "the T-6a history cells test_command_after_a_target_change[*-uninstall] run it (#4636)",
-    "user-policy-source-unset": "proved end to end by "
-    "tests/lifecycle/security/test_user_scope_policy_source.py, which sets the key and "
-    "asserts -g enforces it",
 }
 
 
