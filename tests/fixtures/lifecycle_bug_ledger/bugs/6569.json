@@ -1,0 +1,18 @@
+{
+  "issue": 6569,
+  "pr": 6569,
+  "fixed_in": "Unreleased",
+  "summary": "apm view --registry reported a registry as not configured when the project apm.yml could not be read; it now reports the read failure and its fix, as install does.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "no view cell ran --registry against an apm.yml that the manifest parser refuses",
+  "note": "PR-keyed",
+  "regression_tests": [
+    "tests/unit/test_view_command.py::TestDisplayRegistryVersions::test_an_unreadable_project_registry_names_the_refusal"
+  ],
+  "negative_control": "mutation: src/apm_cli/commands/view.py _display_registry_versions 'except Exception as exc: manifest_error = exc' -> 'except Exception: pass' -> tests/unit/test_view_command.py::TestDisplayRegistryVersions::test_an_unreadable_project_registry_names_the_refusal fails on 'assert \"Failed to parse apm.yml\" in result.output'"
+}
