@@ -1,0 +1,19 @@
+{
+  "issue": 6332,
+  "pr": 6594,
+  "fixed_in": "Unreleased",
+  "summary": "On Windows, a project or user root recreated with byte-identical files (copied, moved, restored or re-cloned) keeps installing: the recreated-root proof-by-files now runs on every OS for deployment and MCP write receipts, and still refuses when a recorded file changed.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/test_deployment_materialization_receipts.py::test_a_recreated_root_with_crlf_files_is_proven_on_every_os",
+    "tests/lifecycle/upgrade/test_upgrade_lane.py::test_a_crlf_skill_the_candidate_installed_is_accepted_on_a_recreated_root",
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_recreated_root_rebinds_evidence_its_entries_prove"
+  ],
+  "why_missed": "The proof-by-files rebind (#5611) sat behind the st_dev-only platform flag (_ROOT_DEVICE_REBIND_SUPPORTED, false on win32); Linux reuses inodes so a recreated root looks unchanged, and no cell faked a Windows root identity change.",
+  "negative_control": "test_a_recreated_root_with_crlf_files_is_proven_on_every_os[edited]: one recorded file changed on a recreated root is still refused ('appears to have been recreated ... not every file it records still holds the bytes APM wrote'); restoring the win32 gate in core/receipt_root.py::rebinds turns the [identical] cell red"
+}
