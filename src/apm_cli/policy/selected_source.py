@@ -7,6 +7,7 @@ unusable selected source into a fail-closed result; discovery owns fetching.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import replace
 
@@ -18,6 +19,23 @@ POLICY_SOURCE_ENV = "APM_POLICY_SOURCE"
 def selected_policy_source() -> str | None:
     """Return the selected source from ``APM_POLICY_SOURCE``, or ``None`` when unset."""
     return os.environ.get(POLICY_SOURCE_ENV, "").strip() or None
+
+
+# The ref a command left unbound because it is no file in the caller's directory:
+# it is never re-probed as a file after the command changes directory.
+_NOT_A_CALLER_FILE: str | None = None
+
+
+def _uri_like(ref: str) -> bool:
+    """``scheme:...`` or ``git@host:path``: never a local file (a drive path is absolute)."""
+    return ":" in ref.split("/", 1)[0] and not os.path.isabs(ref)
+
+
+def _names_a_file(ref: str) -> bool:
+    """A local file-form ref, even when missing: bound to the caller's directory."""
+    if ref.startswith((".", "/", "~", "\\")) or os.path.isabs(ref):
+        return True
+    return ref.lower().endswith((".yml", ".yaml"))
 
 
 def _is_file(path) -> bool:
@@ -40,9 +58,27 @@ def bind_selected_policy_source(*, user_scope: bool = False) -> None:
     ref = selected_policy_source()
     if ref is None or user_scope or policy_disabled_by_env() or "://" in ref:
         return
-    if unsupported_selected_source(ref) is not None:
+    if _uri_like(ref) or not (_names_a_file(ref) or _is_file(_expand_policy_path(ref))):
+        global _NOT_A_CALLER_FILE
+        _NOT_A_CALLER_FILE = ref  # a URI or git-ish ref stays rejected, never a path
         return
     os.environ[POLICY_SOURCE_ENV] = str(_expand_policy_path(ref).absolute())
+
+
+def selected_file_fingerprint(ref: str) -> bytes | None:
+    """The selected local file's content identity, for the install replay record.
+
+    ``None`` for a URL, which the record keys through the policy cache like a
+    discovered policy. A missing or unreadable file is its own state, so an edit
+    or a deletion never replays a past success.
+    """
+    if "://" in ref:
+        return None
+    try:
+        data = _expand_policy_path(ref).read_bytes()
+    except OSError:
+        return b"\x00absent"
+    return b"\x01" + hashlib.sha256(data).hexdigest().encode()
 
 
 def selected_source_label(ref: str) -> str:
@@ -55,13 +91,15 @@ def unsupported_selected_source(ref: str) -> str | None:
     if ref.startswith("https://"):
         return None
     shown = _redact_policy_ref(ref)
-    if ref.startswith(("http://", "file:")) or "://" in ref:
+    if ref.startswith(("http://", "file:")) or "://" in ref or _uri_like(ref):
         return f"{POLICY_SOURCE_ENV} accepts a local policy file or an https:// URL, not {shown!r}"
     from .discovery import _is_unambiguous_local_policy_path
 
     # Only a path form or an existing file; a directory named like a ref
     # (``org``, ``owner/repo``) must never reach the repo or discovery parser.
-    if _is_unambiguous_local_policy_path(ref) or _is_file(_expand_policy_path(ref)):
+    if _is_unambiguous_local_policy_path(ref) or _names_a_file(ref):
+        return None
+    if ref != _NOT_A_CALLER_FILE and _is_file(_expand_policy_path(ref)):
         return None
     return (
         f"{POLICY_SOURCE_ENV} accepts a local policy file or an https:// URL; "

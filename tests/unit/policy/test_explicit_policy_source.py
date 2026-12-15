@@ -389,8 +389,9 @@ def test_binding_an_unreadable_selection_never_crashes_user_scope(
     monkeypatch.setenv("APM_POLICY_SOURCE", "locked/policy.yml")
     try:
         bind_selected_policy_source(user_scope=True)
+        assert os.environ["APM_POLICY_SOURCE"] == "locked/policy.yml"
         bind_selected_policy_source()
     finally:
         locked.chmod(0o700)
 
-    assert os.environ["APM_POLICY_SOURCE"] == "locked/policy.yml"
+    assert os.environ["APM_POLICY_SOURCE"] == str(Path.cwd() / "locked" / "policy.yml")

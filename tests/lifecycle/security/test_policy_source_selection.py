@@ -565,3 +565,55 @@ def test_unreadable_selection_is_ignored_when_policy_is_disabled(lifecycle_world
 
     assert result.returncode == 0, _output(result)
     assert "APM_POLICY_DISABLE" in _output(result)
+
+
+@pytest.mark.parametrize("op", ["lock", "install-root"])
+def test_a_missing_relative_selection_never_binds_to_another_directory(
+    lifecycle_world: World, op: str
+) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    caller, target = world.project / "sub", world.project
+    argv = ["lock"]
+    if op == "install-root":
+        caller, target = world.project, world.root / "deploy-root"
+        argv = ["install", "--root", str(target), world.packages[DENIED_PACKAGE].spec]
+    caller.mkdir(exist_ok=True)
+    (target / "policies").mkdir(parents=True)
+    (target / "policies" / "team.yml").write_text(yaml.safe_dump(_ALLOW), encoding="utf-8")
+    _select(world, "policies/team.yml")
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(replace(world, project=caller), argv)
+
+    assert result.returncode == 1, _output(result)
+    assert "APM_POLICY_SOURCE" in _output(result), _output(result)
+    assert "selected-allow" not in _output(result), _output(result)
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+@pytest.mark.parametrize(
+    "ref", ["contoso/.github", "git@ssh.lifecycle.test:policy-allow/policy.yml", "ssh://h/p.yml"]
+)
+def test_a_git_ish_or_uri_selection_is_rejected_never_a_path(
+    lifecycle_world: World, ref: str
+) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    (world.project / "sub").mkdir()
+    if ref == "contoso/.github":
+        (world.project / "contoso").mkdir()
+        (world.project / ref).write_text(yaml.safe_dump(_ALLOW), encoding="utf-8")
+    _select(world, ref)
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(replace(world, project=world.project / "sub"), ["lock"])
+
+    assert result.returncode == 1, _output(result)
+    assert "accepts a local policy file or an https:// URL" in _output(result), _output(result)
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())

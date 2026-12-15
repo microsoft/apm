@@ -56,9 +56,9 @@ def world_install(request):
             env["PYTHONPATH"] = str(Path(apm_cli.__file__).resolve().parents[1])
 
             def install(
-                *args: str, pythonpath: str = "", fast: str = "verdict"
+                *args: str, pythonpath: str = "", fast: str = "verdict", extra: dict | None = None
             ) -> tuple[int, str, str]:
-                run_env = dict(env, APM_INSTALL_FAST_PATH=fast)
+                run_env = dict(env, APM_INSTALL_FAST_PATH=fast, **(extra or {}))
                 if pythonpath:
                     run_env["PYTHONPATH"] = os.pathsep.join((pythonpath, env["PYTHONPATH"]))
                 done = subprocess.run(
@@ -147,6 +147,45 @@ def test_a_root_agents_md_after_a_replay_record_misses_and_the_full_run_decides(
     assert "attested hit" not in _traces(after[2]), after[2]
     assert full[0] == 0 and not _traces(full[2]), full[1] + full[2]
     assert _normalized(after[1]) == _normalized(full[1])
+    assert _tree_bytes(project) == before
+
+
+@pytest.mark.parametrize("change", ["none", "edit", "delete"])
+def test_a_selected_policy_file_is_a_live_input_of_the_record(world_install, change) -> None:
+    """#5547: the bytes of a local APM_POLICY_SOURCE file key the record, not only its
+    path. An edited policy misses and the new policy blocks; a deleted one misses and
+    fails closed; an unchanged one still answers from the record."""
+    install, project, _world = world_install
+    policy = project.parent / "selected-policy.yml"
+    policy.write_text("name: allow\nversion: '1.0'\nenforcement: block\n", encoding="utf-8")
+    selected = {"APM_POLICY_SOURCE": str(policy)}
+    for _ in range(2):  # the full run, then the run that records its output
+        done = install(extra=selected)
+        assert done[0] == 0, done[1] + done[2]
+    warm = install(extra=selected)
+    assert any(t.endswith("hit") for t in _traces(warm[2])), warm[2]
+    if change == "edit":
+        policy.write_text(
+            "name: deny\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny: ['**']\n",
+            encoding="utf-8",
+        )
+    elif change == "delete":
+        policy.unlink()
+    before = _tree_bytes(project)
+    lock = (project / "apm.lock.yaml").read_bytes()
+
+    code, stdout, stderr = install(extra=selected)
+
+    hits = [t for t in _traces(stderr) if t.endswith("hit")]
+    if change == "none":
+        assert code == 0 and hits, stdout + stderr
+        return
+    assert code == 1, stdout + stderr
+    assert hits == [], stderr
+    assert "up to date" not in stdout, stdout
+    expected = "denied by pattern" if change == "edit" else "APM_POLICY_SOURCE"
+    assert expected in stdout + stderr, stdout + stderr
+    assert (project / "apm.lock.yaml").read_bytes() == lock
     assert _tree_bytes(project) == before
 
 

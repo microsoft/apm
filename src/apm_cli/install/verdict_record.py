@@ -503,6 +503,7 @@ def _inputs(
                 name = f"{rel}/{entry.name}" if rel else entry.name
                 digest.put(f"policy-mtime:{name}", b"%d" % entry.stat().st_mtime_ns)
                 digest.file(f"policy:{name}", entry.path)
+    _key_selected_policy_file(digest)
     from apm_cli.install import verdict_inputs
 
     verdict_inputs.key_startup(digest, root, notice, surfaces)
@@ -523,6 +524,21 @@ def _inputs(
                     )
                 else:
                     digest.file(f"governed:{here}/{entry.name}", entry.path)
+
+
+def _key_selected_policy_file(digest: _Digest) -> None:
+    """A local APM_POLICY_SOURCE file is a live input (#5547); unset costs nothing.
+
+    The selected-source owner computes the content identity; this only keys it.
+    """
+    ref = (_env("APM_POLICY_SOURCE", read_by_run=True) or "").strip()
+    if not ref:
+        return
+    from apm_cli.policy.selected_source import selected_file_fingerprint
+
+    value = selected_file_fingerprint(ref)
+    if value is not None:
+        digest.put("policy-source-file", value)
 
 
 # deps/lockfile.FRAMED_CONTENT_HASH_VERSION (asserted equal in the cells): importing
