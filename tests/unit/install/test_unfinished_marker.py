@@ -7,6 +7,7 @@ journals is left.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -129,3 +130,44 @@ def test_apm_modules_the_install_filled_is_kept(workspace: Path):
 
     assert (workspace / "apm_modules" / "pkg").is_dir()
     assert not _marker(workspace).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no directory handle to flush")
+def test_a_fresh_apm_modules_is_flushed_before_the_record_is_written(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A crash keeps the record only with its marker: the workspace's entry for the new
+    apm_modules, the marker and its entry are all flushed before the record exists."""
+    from apm_cli.install.manifest_journal import manifest_record_path
+
+    record = manifest_record_path(workspace)
+    opened: dict[int, str] = {}
+    events: list[str] = []
+    real_open, real_fsync = os.open, os.fsync
+
+    def recording_open(path, *args, **kwargs):
+        fd = real_open(path, *args, **kwargs)
+        opened[fd] = os.path.abspath(path)
+        return fd
+
+    def recording_fsync(fd):
+        events.append(opened.get(fd, "?"))
+        events.append(f"record:{record.exists()}")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+
+    ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+
+    marker = _marker(workspace)
+    flushed = events[: events.index(str(marker.parent)) + 2]
+    assert flushed == [
+        str(workspace),
+        "record:False",
+        str(marker),
+        "record:False",
+        str(marker.parent),
+        "record:False",
+    ], events
+    assert record.exists()

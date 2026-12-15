@@ -36,13 +36,16 @@ def marked(workspace: Path) -> bool:
 def mark(workspace: Path) -> None:
     """Create *workspace*'s marker before any journal of it reaches APM home.
 
-    The file and its folder entry are flushed, so a crash right after the
-    journal write never leaves a journal without its marker.
+    The folder entries are flushed before the journal write: the workspace's entry
+    for an ``apm_modules`` this call creates, then the file, then its entry in
+    ``apm_modules``. A crash therefore never keeps a journal and loses its marker.
+    Cost: one directory flush more on the run that creates ``apm_modules``.
     """
     path = marker_path(workspace)
     if not path.parent.is_dir():
         path.parent.mkdir(parents=True)
         _CREATED.add(path.parent)
+        _fsync_dir(path.parent.parent)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
     try:
         os.fsync(fd)

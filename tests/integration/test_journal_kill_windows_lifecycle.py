@@ -1446,7 +1446,7 @@ def test_a_killed_root_bootstrap_marks_only_its_root_and_the_folder_of_its_apm_y
     marker behind."""
     world = build_world(tmp_path / "killed", apm_binary_path, installed=False)
     (world.project / "apm.yml").unlink()
-    delta = world.write_package("delta")
+    delta = str(world.project / world.write_package("delta"))  # not relative to --root
     deploy = tmp_path / "deploy"
     deploy.mkdir()
     args = ("--root", str(deploy), "--target", "claude", delta)
@@ -1471,7 +1471,7 @@ def test_the_next_install_clears_a_marker_a_crash_left_and_readers_ignore_it(
     before = _state(world)
     _marker(world.project).write_bytes(b"")
 
-    reader = world.apm("compile")
+    reader = world.apm("deps", "list")
     rerun = world.install()
 
     assert reader.returncode == 0, evidence(reader)
