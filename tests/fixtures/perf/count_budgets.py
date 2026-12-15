@@ -61,6 +61,9 @@ CLAUDE_JOURNEYS = (
 # A converged project whose lock records one Claude-format git plugin that no
 # target loads natively (opencode): it deploys loose and replays (#6332).
 LOOSE_PLUGIN_JOURNEYS = ("install-noop-loose-plugin",)
+# The same plugin on claude + copilot: the lock records it as a native plugin, and
+# the no-op replay serves it once the native phases are settled (#6361).
+NATIVE_JOURNEYS = ("install-noop-native-plugin",)
 JOURNEYS = (
     TREE_JOURNEYS
     + SKILL_JOURNEYS
@@ -68,6 +71,7 @@ JOURNEYS = (
     + LIST_JOURNEYS
     + CLAUDE_JOURNEYS
     + LOOSE_PLUGIN_JOURNEYS
+    + NATIVE_JOURNEYS
 )
 _FS_COUNTERS = (
     "files_written",
