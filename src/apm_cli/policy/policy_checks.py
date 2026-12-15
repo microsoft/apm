@@ -1824,9 +1824,10 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     # run MCP checks so they report "no X configured" for completeness.
     if mcp_deps is not None:
         mcp_checks = mcp_policy_checks(mcp_list, policy)
-        # Pins judge the root declarations themselves when the caller has them.
-        pinned = mcp_list if root_mcp_deps is None else list(root_mcp_deps)
-        mcp_checks.append(check_mcp_pinned_version(pinned, policy.mcp))
+        # Pins judge the root declarations themselves, never the merged set (#6590).
+        if root_mcp_deps is None:
+            raise TypeError("root_mcp_deps is required when mcp_deps is judged")
+        mcp_checks.append(check_mcp_pinned_version(list(root_mcp_deps), policy.mcp))
         remaining_checks += _with_mcp_declarers(mcp_checks, mcp_list, mcp_brought_in_by)
     # Target / compilation + manifest tail checks.
     if effective_target is not None:

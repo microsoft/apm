@@ -59,12 +59,15 @@ def admit_bundle(
     when the bundle fails it.
     """
     from ..policy.install_preflight import run_policy_preflight
+    from ..policy.mcp_version_pinning import McpPolicySubjects
     from .integrity import require_hashes_enabled
 
+    servers = list(mcp_deps)
     policy_fetch, _enforcement_active = run_policy_preflight(
         project_root=policy_root,
         apm_deps=list(apm_deps),
-        mcp_deps=mcp_deps,
+        # A bundle's MCP servers are the declarations it ships: its own roots.
+        mcp_deps=McpPolicySubjects(servers, servers),
         no_policy=no_policy,
         logger=logger,
         dry_run=dry_run,

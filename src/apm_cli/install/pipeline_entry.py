@@ -185,11 +185,15 @@ def declared_policy_subjects(
 def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
     """Preview org policy on the declared dependencies when no pipeline ran."""
     from apm_cli.policy.install_preflight import run_policy_preflight
+    from apm_cli.policy.mcp_version_pinning import McpPolicySubjects, root_mcp_policy_inputs
 
+    selected = list(plan.selected_mcp_dependencies)
     run_policy_preflight(
         project_root=ctx.project_root,
         apm_deps=declared_policy_subjects(ctx.project_root, list(plan.selected_apm_dependencies)),
-        mcp_deps=list(plan.selected_mcp_dependencies) or None,
+        mcp_deps=McpPolicySubjects(selected, root_mcp_policy_inputs(ctx.apm_package))
+        if selected
+        else None,
         no_policy=ctx.no_policy,
         logger=logger,
         dry_run=True,
@@ -203,13 +207,16 @@ def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
 def enforce_declared_policy(
     project_root: Any,
     apm_deps: list,
-    mcp_deps: list | None,
+    mcp_deps: Any,
     logger: Any,
     *,
     dry_run: bool,
     verified_sources: Any = None,
 ) -> None:
-    """Apply org policy to declared dependencies when no install pipeline runs (#4458)."""
+    """Apply org policy to declared dependencies when no install pipeline runs (#4458).
+
+    *mcp_deps* is an ``McpPolicySubjects`` (servers with their root declarations) or ``None``.
+    """
     from apm_cli.policy.install_preflight import run_policy_preflight
 
     run_policy_preflight(

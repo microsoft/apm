@@ -22,6 +22,7 @@ from apm_cli.install.commit_gate import (
 )
 from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.models.dependency.reference import DependencyReference
+from apm_cli.policy.mcp_version_pinning import McpPolicySubjects
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-install-commit-order")]
 
@@ -94,6 +95,51 @@ def test_without_active_runtimes_every_server_is_a_subject(runtimes: object) -> 
 # -- enforcing MCP policy ---------------------------------------------------------------
 
 
+def test_a_plain_mcp_list_is_refused_at_every_policy_entry(tmp_path: Path) -> None:
+    """A list without its root declarations would let the pin rule judge the merged,
+    runtime-filtered set, so a filtered-out root server escaped it (#6590)."""
+    from apm_cli.policy.install_preflight import run_policy_preflight
+    from apm_cli.policy.policy_checks import run_dependency_policy_checks
+    from apm_cli.policy.schema import ApmPolicy
+
+    with pytest.raises(TypeError, match="McpPolicySubjects"):
+        enforce_mcp_policy(
+            [_server("x")],
+            require_deps=lambda: [],
+            brought_in_by=None,
+            runtime="claude",
+            target_decision=None,
+            user_scope=False,
+            project_root=tmp_path,
+            no_policy=True,
+            logger=Mock(),
+        )
+    with pytest.raises(TypeError, match="McpPolicySubjects"):
+        run_policy_preflight(
+            project_root=tmp_path,
+            apm_deps=[],
+            mcp_deps=[_server("x")],
+            no_policy=True,
+            logger=Mock(),
+        )
+    with pytest.raises(TypeError, match="root_mcp_deps"):
+        run_dependency_policy_checks([], policy=ApmPolicy(), mcp_deps=[])
+
+
+def test_typed_mcp_subjects_pass_every_policy_entry(tmp_path: Path) -> None:
+    """The control: the same inputs as McpPolicySubjects reach a verdict."""
+    from apm_cli.policy.install_preflight import run_policy_preflight
+    from apm_cli.policy.policy_checks import run_dependency_policy_checks
+    from apm_cli.policy.schema import ApmPolicy
+
+    subjects = McpPolicySubjects([_server("x")], [_server("x")])
+    assert run_policy_preflight(
+        project_root=tmp_path, apm_deps=[], mcp_deps=subjects, no_policy=True, logger=Mock()
+    ) == (None, False)
+    result = run_dependency_policy_checks([], policy=ApmPolicy(), mcp_deps=[], root_mcp_deps=[])
+    assert "mcp-pinned-version" in {check.name for check in result.checks}
+
+
 @pytest.fixture
 def preflight(monkeypatch: pytest.MonkeyPatch) -> Mock:
     called = Mock()
@@ -103,7 +149,7 @@ def preflight(monkeypatch: pytest.MonkeyPatch) -> Mock:
 
 def test_no_subject_and_no_target_projection_skips_policy(preflight: Mock, tmp_path: Path) -> None:
     enforce_mcp_policy(
-        [_server("n", {"claude"})],
+        McpPolicySubjects([_server("n", {"claude"})], [_server("n", {"claude"})]),
         require_deps=lambda: [],
         brought_in_by=None,
         runtime="claude",
@@ -123,7 +169,7 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
     monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
     server, logger, declared = _server("x"), object(), [object()]
     enforce_mcp_policy(
-        [server],
+        McpPolicySubjects([server], [server]),
         require_deps=lambda: declared,
         brought_in_by={"x": "acme/pkg"},
         runtime="claude",
@@ -153,7 +199,7 @@ def test_a_target_projection_is_judged_even_without_servers(
     preflight: Mock, tmp_path: Path
 ) -> None:
     enforce_mcp_policy(
-        [],
+        McpPolicySubjects([], []),
         require_deps=lambda: [],
         brought_in_by=None,
         runtime=None,
@@ -584,7 +630,7 @@ def test_policy_subjects_follow_the_target_decision_for_the_scope(
     decision = Mock()
     decision.runtime_targets_for_scope.return_value = ("claude",)
     enforce_mcp_policy(
-        [native, plain],
+        McpPolicySubjects([native, plain], [native, plain]),
         require_deps=lambda: [],
         brought_in_by=None,
         runtime=None,

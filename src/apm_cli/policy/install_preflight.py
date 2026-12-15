@@ -224,6 +224,9 @@ def run_policy_preflight(
         The caller should abort the install and exit non-zero.
         ``PolicyBlockError`` is a deprecated alias for the same class.
     """
+    from apm_cli.policy.mcp_version_pinning import pin_roots
+
+    root_mcp_deps = pin_roots(mcp_deps)  # refuses a plain list before any escape hatch
     # -- Escape hatches ------------------------------------------------
     from .discovery import policy_disabled_by_env
 
@@ -282,7 +285,7 @@ def run_policy_preflight(
             policy,
             mcp_deps=mcp_deps,
             mcp_brought_in_by=mcp_brought_in_by,
-            root_mcp_deps=getattr(mcp_deps, "roots", None),
+            root_mcp_deps=root_mcp_deps,
             effective_target=effective_target,
             effective_target_source=effective_target_source,
             registries=registries,

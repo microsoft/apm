@@ -92,8 +92,8 @@
     {
       "id": "mcp-declaration-scope",
       "decision": "Root vs dependency MCP declaration scope, receipt-bound local-bundle baseline (the set audit MCP policy judges), and dependency-bound intentional omission evidence",
-      "owner": "integration/mcp_config_view.py (CurrentMcpConfigView)",
-      "selectors": ["src/apm_cli/integration/mcp_config_view.py"],
+      "owner": "integration/mcp_config_view.py (CurrentMcpConfigView); the root declarations the MCP pin rule judges come from policy/mcp_version_pinning.py (root_mcp_policy_inputs, McpPolicySubjects)",
+      "selectors": ["src/apm_cli/integration/mcp_config_view.py", "src/apm_cli/policy/mcp_version_pinning.py"],
       "guards": ["hooks-integrations-mcp-declaration-scope", "hooks-integrations-mcp-omission-evidence"]
     },
     {

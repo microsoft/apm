@@ -391,11 +391,13 @@ def _enforce_policy_without_changes(
     from apm_cli.install.pipeline_entry import enforce_declared_policy
 
     from ..models.dependency.replacement import project_manifest_dependencies
+    from ..policy.mcp_version_pinning import McpPolicySubjects, root_mcp_policy_inputs
 
+    roots = root_mcp_policy_inputs(apm_package)
     enforce_declared_policy(
         manifest_root(get_deploy_root(scope), user_scope=scope is _Scope.USER),
         list(project_manifest_dependencies(apm_package)),
-        list(apm_package.get_all_mcp_dependencies()) or None,
+        McpPolicySubjects(roots, roots) if roots else None,
         logger,
         dry_run=dry_run,
         verified_sources=verified_sources,

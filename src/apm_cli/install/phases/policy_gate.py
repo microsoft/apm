@@ -151,6 +151,7 @@ def run(ctx: InstallContext) -> None:
         lockfile=ctx.existing_lockfile,
         policy=policy,
         mcp_deps=mcp_deps,
+        root_mcp_deps=None if mcp_deps is None else direct_mcp_policy_inputs(ctx),
         effective_target=None,  # target-aware checks after targets phase
         fetch_outcome=fetch_result.outcome,
         fail_fast=(enforcement == "block"),

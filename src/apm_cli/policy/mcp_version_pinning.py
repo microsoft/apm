@@ -56,6 +56,21 @@ class McpPolicySubjects(list):
         self.roots = list(roots)
 
 
+def pin_roots(mcp_deps) -> list | None:
+    """The root declarations an MCP policy input carries; ``None`` when no MCP set is judged.
+
+    A plain list is refused: the pin rule would otherwise judge a merged,
+    runtime-filtered set, and a root server left out of it would escape (#6590).
+    """
+    if mcp_deps is None:
+        return None
+    if not isinstance(mcp_deps, McpPolicySubjects):
+        raise TypeError(
+            f"MCP policy input must be McpPolicySubjects, not {type(mcp_deps).__name__}"
+        )
+    return mcp_deps.roots
+
+
 def root_mcp_policy_inputs(apm_package, *, adding=None, adding_dev=False, brought=None) -> list:
     """The one decision on which root-manifest MCP servers an install or audit judges.
 

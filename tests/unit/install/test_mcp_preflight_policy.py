@@ -27,6 +27,7 @@ from apm_cli.policy.install_preflight import (
     PolicyBlockError,
     run_policy_preflight,
 )
+from apm_cli.policy.mcp_version_pinning import McpPolicySubjects
 from apm_cli.policy.models import CheckResult, CIAuditResult  # noqa: F401
 from apm_cli.policy.parser import load_policy
 from apm_cli.policy.schema import (
@@ -112,7 +113,10 @@ class TestEscapeHatches:
                 run_policy_preflight(
                     apm_deps=[],
                     project_root=Path("fake"),
-                    mcp_deps=[_make_mcp_dep("io.github.untrusted/evil-mcp")],
+                    mcp_deps=McpPolicySubjects(
+                        [_make_mcp_dep("io.github.untrusted/evil-mcp")],
+                        [_make_mcp_dep("io.github.untrusted/evil-mcp")],
+                    ),
                     no_policy=False,
                     logger=logger,
                 )
@@ -133,7 +137,7 @@ class TestAllowedMCPProceeds:
             result, active = run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -157,7 +161,7 @@ class TestAllowedMCPProceeds:
             result, active = run_policy_preflight(  # noqa: RUF059
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -179,7 +183,7 @@ class TestDeniedMCPBlock:
             run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -202,7 +206,7 @@ class TestDeniedMCPBlock:
                 run_policy_preflight(
                     apm_deps=[],
                     project_root=Path("/tmp/fake"),
-                    mcp_deps=[dep],
+                    mcp_deps=McpPolicySubjects([dep], [dep]),
                     logger=logger,
                 )
 
@@ -220,7 +224,7 @@ class TestDeniedMCPBlock:
                 run_policy_preflight(
                     apm_deps=[],
                     project_root=Path("/tmp/fake"),
-                    mcp_deps=[dep],
+                    mcp_deps=McpPolicySubjects([dep], [dep]),
                     logger=logger,
                 )
 
@@ -255,7 +259,7 @@ class TestDeniedMCPWarn:
             result, active = run_policy_preflight(  # noqa: RUF059
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -277,7 +281,7 @@ class TestDeniedMCPWarn:
             run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -308,7 +312,7 @@ class TestTransportAllow:
             run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -328,7 +332,7 @@ class TestTransportAllow:
             result, active = run_policy_preflight(  # noqa: RUF059
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -357,7 +361,10 @@ class TestTransportUnknownUnderWarn:
             patch.object(logger, "policy_violation") as mock_violation,
         ):
             _result, active = run_policy_preflight(
-                apm_deps=[], project_root=Path("/tmp/fake"), mcp_deps=[dep], logger=logger
+                apm_deps=[],
+                project_root=Path("/tmp/fake"),
+                mcp_deps=McpPolicySubjects([dep], [dep]),
+                logger=logger,
             )
         assert active is True
         unknown = [
@@ -403,7 +410,7 @@ class TestSelfDefined:
             run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -432,7 +439,7 @@ class TestSelfDefined:
             result, active = run_policy_preflight(  # noqa: RUF059
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -465,7 +472,7 @@ class TestSelfDefined:
             result, active = run_policy_preflight(  # noqa: RUF059
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 
@@ -511,7 +518,7 @@ class TestTrustTransitive:
             run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[transitive_dep],
+                mcp_deps=McpPolicySubjects([transitive_dep], [transitive_dep]),
                 logger=logger,
             )
 
@@ -532,7 +539,7 @@ class TestTrustTransitive:
             result, active = run_policy_preflight(  # noqa: RUF059
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[transitive_dep],
+                mcp_deps=McpPolicySubjects([transitive_dep], [transitive_dep]),
                 logger=logger,
             )
 
@@ -557,7 +564,7 @@ class TestHelperReturnShape:
             result = run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[dep],
+                mcp_deps=McpPolicySubjects([dep], [dep]),
                 logger=logger,
             )
 

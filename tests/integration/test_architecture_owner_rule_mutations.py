@@ -9271,8 +9271,8 @@ def test_each_prompting_adapter_function_asks_the_prompt_owner(path: str, old: s
     [
         pytest.param(
             "src/apm_cli/install/mcp/command.py",
-            "            enforce_mcp_policy(\n                [dependency],\n",
-            "            run_policy_preflight(\n                mcp_deps=[dependency],\n",
+            "            enforce_mcp_policy(\n",
+            "            run_policy_preflight(\n",
             id="mcp-entry-preflight-outside-commit-gate",
         ),
         pytest.param(
