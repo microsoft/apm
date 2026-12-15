@@ -700,7 +700,8 @@ class TestEnforceFrozenDeployedHashes:
         ]
         assert exc.value.tip == (
             "Tip: 1 file(s) differ from what the locked packages render; move the listed "
-            "files aside, then run 'apm install' to restore the locked content"
+            "files aside, then run 'apm install --no-frozen' to restore the locked content, "
+            "then commit the result"
         )
         assert "apm export-patch" not in exc.value.tip
 
@@ -909,3 +910,34 @@ class TestResolveFrozen:
     def test_resolve_intent_stays_non_frozen_under_ci(self, tmp_path: Path, intent: object) -> None:
         root = self._root(tmp_path, locked=True)
         assert resolve_frozen(None, intent, False, root, environ={"CI": "true"}) is False
+
+
+@pytest.mark.parametrize(
+    ("user_scope", "root", "argv"),
+    [
+        (False, None, ["apm", "install", "--no-frozen"]),
+        (True, None, ["apm", "install", "--no-frozen", "-g"]),
+        (False, "out dir", ["apm", "install", "--no-frozen", "--root", "out dir"]),
+    ],
+    ids=["project", "global", "root"],
+)
+def test_the_frozen_restore_tip_keeps_the_invocation_scope(user_scope, root, argv):
+    """RA-020: the printed restore names --no-frozen in the invocation's scope, so run as
+    printed it restores the deployment the frozen install judged (-g or --root DIR)."""
+    import re
+    import shlex
+
+    from apm_cli.install.local_edits import frozen_deployed_tip
+
+    tip = frozen_deployed_tip(
+        [object()],
+        [],
+        repair="Tip: repair.",
+        user_scope=user_scope,
+        root=Path(root) if root else None,
+    )
+
+    printed = re.search(r"then run '([^']+)' to restore the locked content", tip)
+    assert printed is not None, tip
+    assert shlex.split(printed.group(1)) == argv
+    assert tip.endswith("then commit the result")

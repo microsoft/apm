@@ -965,9 +965,13 @@ class InstallService:
         if not drifted and not unresolved:
             return
         if deployed:
+            from apm_cli.core.scope import get_source_root_override
             from apm_cli.install.local_edits import frozen_deployed_tip
 
-            tip = frozen_deployed_tip(drifted, unresolved, repair=_FROZEN_REPAIR_TIP)
+            root = lockfile_path.parent if get_source_root_override() is not None else None
+            tip = frozen_deployed_tip(
+                drifted, unresolved, repair=_FROZEN_REPAIR_TIP, user_scope=user_scope, root=root
+            )
         else:
             # Never destructive (RA-044); export-patch only for upstream edits (R191b).
             advice = frozen_file_advice(drifted, committed, user_scope)

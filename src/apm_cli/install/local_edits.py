@@ -410,7 +410,9 @@ def frozen_file_advice(drifted, lockfile, user_scope: bool) -> str:
     return either_sentence(*choices)
 
 
-def frozen_deployed_tip(drifted, unresolved, *, repair: str) -> str:
+def frozen_deployed_tip(
+    drifted, unresolved, *, repair: str, user_scope: bool = False, root: Path | None = None
+) -> str:
     """The tip when a frozen install finds locked files that differ from this APM's render.
 
     Only files that matched apm.lock.yaml before the deploy reach this check. A file
@@ -422,8 +424,24 @@ def frozen_deployed_tip(drifted, unresolved, *, repair: str) -> str:
     from apm_cli.core import remediation
 
     if drifted and not unresolved:
-        restore = remediation.RESTORE_EDITED.bind(subject="the listed files")
-        return f"Tip: {len(drifted)} file(s) differ from what the locked packages render; {restore.clause()}"
+        import dataclasses
+        import shlex
+
+        # A frozen install is the context: plain 'apm install' would re-enter frozen mode
+        # under CI and refuse the repair, so the restore runs --no-frozen in the same scope
+        # (--global or --root DIR) and the re-recorded lock is committed.
+        command = "apm install --no-frozen" + (" -g" if user_scope else "")
+        if root is not None:  # double quotes: the clause wraps the command in single quotes
+            text = str(root)
+            command += f' --root "{text}"' if shlex.quote(text) != text else f" --root {text}"
+        restore = dataclasses.replace(
+            remediation.RESTORE_EDITED.bind(subject="the listed files").with_command(command),
+            then="commit the result",
+        )
+        return (
+            f"Tip: {len(drifted)} file(s) differ from what the locked packages render; "
+            f"{restore.clause()}"
+        )
     return (
         f"{repair} To keep local edits, first "
         f"{remediation.LOCAL_EDITS_EXPORT.clause()}, or move them aside."
