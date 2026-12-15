@@ -353,7 +353,25 @@ def _persist_uninstall_lockfile(
         if integration_cleanup.materialization_session is not None:
             integration_cleanup.materialization_session.bind_committed_claims(lockfile)
         saved = True
+        _retire_personal_outputs(lockfile, lockfile_path, logger)
     return _LockPersistence(saved=saved)
+
+
+def _retire_personal_outputs(lockfile, lockfile_path, logger: CommandLogger) -> None:
+    """A removed package's personal-harness files go too (#5955 S4); edits are kept."""
+    from ...core.deployment_ledger import DeploymentLedgerCodec
+    from ...install.overlay_state import retire_uninstalled
+
+    ledger = DeploymentLedgerCodec.from_lockfile(lockfile)
+    surviving = {o for r in ledger.records.values() for o in r.owners} | {
+        name
+        for key, dep in lockfile.dependencies.items()
+        for name in (key, getattr(dep, "repo_url", None), getattr(dep, "local_path", None))
+        if name
+    }
+    result = retire_uninstalled(lockfile_path.parent, surviving)
+    for path in result.kept_edited:
+        logger.warning(f"Kept your edited personal file {path}: APM did not write its bytes")
 
 
 def _hold_native_registration(native_before, logger: CommandLogger) -> None:

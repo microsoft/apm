@@ -239,6 +239,7 @@ WITHHELD_EDITED = "the file there is not one APM wrote for you"
 class ReceiptEntry:
     harness: str
     sha256: str
+    owner: str = ""  # the package that deployed it ("." for the project's own .apm/)
 
 
 @dataclass(frozen=True)
@@ -308,7 +309,9 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
         offset = _offset(project_root)
         prefix = "" if offset == "." else offset + "/"
         return {
-            path[len(prefix) :]: ReceiptEntry(str(entry["harness"]), str(entry["sha256"]))
+            path[len(prefix) :]: ReceiptEntry(
+                str(entry["harness"]), str(entry["sha256"]), str(entry.get("owner", ""))
+            )
             for path, entry in data["files"].items()
             if entry.get("project", ".") == offset
         }
@@ -360,6 +363,7 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
             "harness": entry.harness,
             "project": offset,
             "sha256": entry.sha256,
+            **({"owner": entry.owner} if entry.owner else {}),
         }
     identity = _root_identity(project_root)
     roots = {root: ident for root, ident in roots.items() if ident != identity}
@@ -429,3 +433,14 @@ def _prune_empty_parents(project_root: Path, folder: Path) -> None:
         except OSError:
             return
         current = current.parent
+
+
+def retire_uninstalled(project_root: Path, surviving: Iterable[str]) -> RetireResult:
+    """Retire the personal files of packages no longer installed (uninstall removes
+    what install deployed, personal outputs included); edited ones are kept."""
+    alive = {*surviving, "."}
+    receipt = load_receipt(project_root)
+    keep = {path for path, entry in receipt.items() if not entry.owner or entry.owner in alive}
+    if keep == set(receipt):
+        return RetireResult()
+    return retire_personal(project_root, keep)

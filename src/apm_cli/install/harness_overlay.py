@@ -813,7 +813,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
             continue
         digest = file_digest(ctx.project_root / record.locator.value)
         if digest is not None:
-            produced[record.locator.value] = ReceiptEntry(target, digest)
+            produced[record.locator.value] = ReceiptEntry(target, digest, record.active_owner)
     root = ctx.project_root
     local = set(getattr(ctx, "local_deployed_files", ()) or ())
     _note_exclude(ctx, produced)
@@ -922,7 +922,7 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
     if not mine:
         return files, hashes, ledger
     produced = {
-        path: ReceiptEntry(next(iter(owners[path])), digest)
+        path: ReceiptEntry(next(iter(owners[path])), digest, ".")
         for path in sorted(mine)
         if (digest := file_digest(ctx.project_root / path)) is not None
     }

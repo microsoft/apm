@@ -461,3 +461,35 @@ def test_a_personal_harness_on_the_shared_skills_root_never_takes_the_teams_file
         else {}
     )
     assert not [p for p in files if p.startswith(".agents/skills/")], (files, args)
+
+
+def test_uninstall_retires_the_packages_personal_files_and_keeps_an_edited_one(
+    tmp_path: Path,
+) -> None:
+    # #6608 (C): uninstall removes what install deployed, personal outputs included.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    ana.write("packages/notes/SKILL.md", _SKILL.replace("review", "notes"))
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/notes\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("second package")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    mine = sorted(state["receipt"]["files"])
+    review = bob.project / next(p for p in mine if "/review/" in p)
+    notes_rel = next(p for p in mine if "/notes/" in p)
+    notes = bob.project / notes_rel
+    assert review.is_file() and notes.is_file(), (mine, _args(bob, first))
+    notes.write_text(notes.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+
+    result = bob.apm("uninstall", "./packages/review", "./packages/notes")
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    assert not review.exists(), args
+    assert notes.is_file() and "my edit" in notes.read_text(encoding="utf-8"), args
+    kept = [line for line in result.stdout.splitlines() if "Kept your edited personal file" in line]
+    assert len(kept) == 1 and notes_rel in kept[0], (kept, args)
