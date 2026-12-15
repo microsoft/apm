@@ -1,5 +1,5 @@
 {
-  "issue": 6609,
+  "issue": 6616,
   "pr": 6616,
   "fixed_in": "Unreleased",
   "summary": "Under the team model a shared project without apm.yml targets: had no team set, so an upgrade would have treated a teammate's lock-recorded or git-tracked harness as one developer's personal overlay and dropped it from the lock. The team set is now inferred from the committed lock plus git-tracked harness markers; untracked and home folders stay personal.",
