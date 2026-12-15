@@ -133,8 +133,9 @@ def test_apm_modules_the_install_filled_is_kept(workspace: Path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no directory handle to flush")
+@pytest.mark.parametrize("made_by", ["the-marker", "resolution"])
 def test_a_fresh_apm_modules_is_flushed_before_the_record_is_written(
-    workspace: Path, monkeypatch: pytest.MonkeyPatch
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, made_by: str
 ):
     """A crash keeps the record only with its marker: the workspace's entry for the new
     apm_modules, the marker and its entry are all flushed before the record exists."""
@@ -155,6 +156,8 @@ def test_a_fresh_apm_modules_is_flushed_before_the_record_is_written(
         events.append(f"record:{record.exists()}")
         return real_fsync(fd)
 
+    if made_by == "resolution":  # a first bare install resolves into apm_modules first
+        (workspace / "apm_modules").mkdir()
     monkeypatch.setattr(os, "open", recording_open)
     monkeypatch.setattr(os, "fsync", recording_fsync)
 

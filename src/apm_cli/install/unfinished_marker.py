@@ -53,6 +53,8 @@ def mark(workspace: Path) -> None:
         _CREATED.add(path.parent)
         for created in reversed(missing):  # each new folder's entry in its parent
             _fsync_dir(created.parent)
+    else:  # resolution may have made apm_modules earlier in this run, unflushed
+        _fsync_dir(path.parent.parent)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
     try:
         os.fsync(fd)
