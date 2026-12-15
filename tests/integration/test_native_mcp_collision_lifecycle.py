@@ -1434,7 +1434,8 @@ def test_audit_fails_an_mcp_row_no_claim_or_pending_retirement_covers(
     apm_binary_path: Path,
 ) -> None:
     """Negative control for the pending note: a claude row with no fingerprint outside
-    the claims is no pending retirement, and config-consistency fails on it."""
+    the claims is no pending retirement, config-consistency fails on it, and the
+    printed remedy converges without touching the claude entry."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     _refuse_deselection(scenario, {"url": "http://127.0.0.1:9/personal"})
     for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
@@ -1455,6 +1456,15 @@ def test_audit_fails_an_mcp_row_no_claim_or_pending_retirement_covers(
         "MCP server 'notes' (claude): apm.lock.yaml records a deployment that no claim "
         "and no pending retirement covers"
     ) in reported, reported
+    # The printed remedy converges: install rewrites the lockfile without the row.
+    rc, report = _audit_json(scenario)
+    assert rc == 1, report
+    message = _failed(report)["config-consistency"]["message"]
+    assert message.endswith("run 'apm install' to rewrite apm.lock.yaml"), report
+    claude_before = scenario.path("claude").read_bytes()
+    _success(scenario.install())
+    _success(scenario.audit())
+    assert scenario.path("claude").read_bytes() == claude_before
 
 
 def test_a_lockless_restart_never_retires_a_refused_deselection_s_leftover(

@@ -165,9 +165,10 @@ def pending_mcp_retirements(check: Callable[..., CheckResult]) -> Callable[..., 
                 passed=False,
                 message=result.message
                 if not result.passed
-                else f"{len(strays)} MCP config inconsistenc(ies) -- run 'apm install' to "
-                "rewrite apm.lock.yaml",
+                else f"{len(strays)} MCP config inconsistenc(ies) -- "
+                f"{remediation.MCP_ROW_UNCLAIMED.clause()}",
                 details=[*result.details, *strays],
+                remediations=(*result.remediations, remediation.MCP_ROW_UNCLAIMED),
             )
         return replace(result, notes=(*result.notes, *notes)) if notes else result
 
