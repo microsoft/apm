@@ -170,6 +170,23 @@ class InstallFailureAlreadyRendered(RuntimeError):
     """Signal a failed install whose user-facing diagnostics are complete."""
 
 
+class NonRegularPackageFileError(RuntimeError):
+    """A package copy holds a FIFO, socket or device; install never reads it (#6397).
+
+    Raised by the pre-deploy source scan (``install/noop_diff.py``) with the
+    file's project-relative path; the install refuses by that name.
+    """
+
+    def __init__(self, shown: str) -> None:
+        from apm_cli.core.remediation import PACKAGE_FILE_NOT_REGULAR
+
+        self.shown = shown
+        super().__init__(
+            "Refusing to read a package file that is not a regular file: "
+            f"{shown}. {PACKAGE_FILE_NOT_REGULAR.sentence()}"
+        )
+
+
 class DependencyResolutionError(RuntimeError):
     """Dependency resolution failed; *unprinted* lists the errors not yet shown (#5272).
 

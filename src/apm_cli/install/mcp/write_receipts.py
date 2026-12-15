@@ -305,7 +305,10 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
             # Adapter readers return no entries for a config they cannot parse:
             # that is not proof the entries are gone.
             jsonc = bool(getattr(client, "reads_jsonc", False))
-            if entries == {} and not _parses(self._config(runtime), jsonc=jsonc):
+            servers_key = getattr(client, "mcp_servers_key", None)
+            if entries == {} and not _parses(
+                self._config(runtime), jsonc=jsonc, servers_key=servers_key
+            ):
                 entries = None
             self._entries[runtime] = entries
         return self._entries[runtime]

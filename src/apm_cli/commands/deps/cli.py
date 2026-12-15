@@ -15,6 +15,7 @@ from apm_cli.core.remediation import (
 )
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
+from apm_cli.install.helpers.gitattributes import keeps_generated_marking
 from apm_cli.install.locking import serialized_lifecycle, serialized_lifecycle_unless
 
 # Import existing APM components
@@ -254,14 +255,17 @@ def _echo_tree_children(
 # ---------------------------------------------------------------------------
 
 
-def _resolve_scope_deps(apm_dir, logger, insecure_only=False, scope="project"):
+def _resolve_scope_deps(
+    apm_dir, logger, insecure_only=False, scope="project", inspect_failures=None
+):
     """Resolve installed packages and orphan status for a single scope.
 
     Returns ``(installed_packages, orphaned_packages)`` where
     *installed_packages* is a list of dicts and *orphaned_packages* is a
     list of name strings, or ``(None, None)`` when no ``apm_modules``
     directory exists. *scope* (``"project"`` or ``"user"``) selects which
-    recorded deployment rows feed each package's Targets column.
+    recorded deployment rows feed each package's Targets column. Packages
+    that could not be inspected are appended to *inspect_failures* when given.
     """
     from ...deps.lockfile import LockFile, get_lockfile_path
 
@@ -553,6 +557,8 @@ def _resolve_scope_deps(apm_dir, logger, insecure_only=False, scope="project"):
             logger.warning(
                 f"Failed to inspect package {display_name}. Check its package files and rerun."
             )
+            if inspect_failures is not None:
+                inspect_failures.append(display_name)
 
     if insecure_only:
         installed_packages = [pkg for pkg in installed_packages if pkg["is_insecure"]]
@@ -784,9 +790,22 @@ def _show_scope_deps(scope_label, apm_dir, logger, console, has_rich, insecure_o
     default=False,
     help="Show only installed dependencies locked to http:// sources",
 )
-def list_packages(global_, show_all, insecure_only):
+@click.option(
+    "--format",
+    "-f",
+    "output_format",
+    type=click.Choice(["text", "json"], case_sensitive=False),
+    default="text",
+    show_default=True,
+    help="Output format; json writes one versioned document to stdout.",
+)
+def list_packages(global_, show_all, insecure_only, output_format="text"):
     """Show all installed APM dependencies with context files and agent workflows."""
     logger = CommandLogger("deps-list")
+
+    if output_format.lower() == "json":
+        _list_packages_json(global_, show_all, insecure_only, logger)
+        return
 
     try:
         # Import Rich components with fallback
@@ -845,6 +864,56 @@ def list_packages(global_, show_all, insecure_only):
     except Exception as e:
         logger.error(f"Error listing dependencies: {e}")
         sys.exit(1)
+
+
+def _list_packages_json(global_, show_all, insecure_only, logger) -> None:
+    """Emit one ``deps list`` JSON document covering the selected scopes."""
+    from ...core.json_envelope import (
+        emit,
+        error_entry,
+        report,
+        reserved_stdout,
+        source_free_message,
+    )
+    from ...core.scope import InstallScope, get_apm_dir
+    from ...deps.lockfile_generator import warn_for_project
+    from ._json_report import COMMAND, SCHEMA_VERSION, build_deps_list_report, scope_entry
+
+    if show_all:
+        selected = [("project", InstallScope.PROJECT), ("user", InstallScope.USER)]
+    elif global_:
+        selected = [("user", InstallScope.USER)]
+    else:
+        selected = [("project", InstallScope.PROJECT)]
+
+    with reserved_stdout():
+        try:
+            scopes = []
+            for scope, install_scope in selected:
+                apm_dir = get_apm_dir(install_scope)
+                warn_for_project(apm_dir)
+                failures: list[str] = []
+                packages, orphaned = _resolve_scope_deps(
+                    apm_dir, logger, insecure_only, scope=scope, inspect_failures=failures
+                )
+                scopes.append(scope_entry(scope, packages, orphaned, failures))
+            doc = build_deps_list_report(scopes, insecure_only=insecure_only)
+            exit_code = 0
+        except Exception as e:
+            doc = report(
+                COMMAND,
+                ok=False,
+                errors=[
+                    error_entry(
+                        "deps-list-failed", source_free_message("Error listing dependencies", e)
+                    )
+                ],
+                schema_version=SCHEMA_VERSION,
+            )
+            exit_code = 1
+    emit(doc)
+    if exit_code:
+        sys.exit(exit_code)
 
 
 # ---------------------------------------------------------------------------
@@ -1181,6 +1250,7 @@ def clean(dry_run: bool, yes: bool):
     ),
 )
 @serialized_lifecycle
+@keeps_generated_marking
 @lockfile_writer(LockfileWriter.UPDATE)
 def update(packages, verbose, force, target, parallel_downloads, global_, legacy_skill_paths):
     """Update APM dependencies to latest git refs.

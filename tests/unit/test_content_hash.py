@@ -1,7 +1,7 @@
 """Tests for SHA-256 content integrity hashing."""
 
-import os  # noqa: F401
-from pathlib import Path  # noqa: F401
+import os
+from pathlib import Path
 
 import pytest
 
@@ -477,3 +477,117 @@ class TestFramedPackageStream:
 
         assert verify_package_hash(root, legacy, framed=False) is True
         assert verify_package_hash(root, legacy, framed=True) is False
+
+
+@pytest.mark.parametrize("framed", [True, False], ids=["framed", "legacy"])
+def test_whole_tree_verification_matches_the_package_hash(tmp_path: Path, framed: bool) -> None:
+    """The one-walk replay verifier (#6338) accepts exactly the digest the owner records."""
+    from apm_cli.utils.content_hash import compute_package_hash, verify_package_hash
+
+    (tmp_path / "skills" / "x").mkdir(parents=True)
+    (tmp_path / "apm.yml").write_bytes(b"name: p\r\n")
+    (tmp_path / "skills" / "x" / "SKILL.md").write_bytes(b"# x\n")
+    (tmp_path / "skills" / ".apm-pin").write_bytes(b"nested pins are payload\n")
+    (tmp_path / ".apm-pin").write_bytes(b"root pin is not\n")
+    (tmp_path / "LICENSE.upstream").write_bytes(b"carried copy\n")
+    exclude = {"LICENSE.upstream"}
+    expected = compute_package_hash(tmp_path, exclude=exclude, framed=framed)
+
+    assert verify_package_hash(tmp_path, expected, exclude=exclude, framed=framed, whole_tree=True)
+    assert not verify_package_hash(tmp_path, expected, framed=framed, whole_tree=True)
+    (tmp_path / ".apm-pin").write_bytes(b"a new root pin\n")
+    assert verify_package_hash(tmp_path, expected, exclude=exclude, framed=framed, whole_tree=True)
+    (tmp_path / "skills" / ".apm-pin").write_bytes(b"nested pins are payloaD\n")
+    assert not verify_package_hash(
+        tmp_path, expected, exclude=exclude, framed=framed, whole_tree=True
+    )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need a privilege on Windows")
+def test_a_directory_swapped_for_a_link_during_the_reads_fails_whole_tree_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A listed directory replaced by a link to an identical tree is not the tree verified."""
+    import shutil
+
+    from apm_cli.utils.content_hash import compute_package_hash, verify_package_hash
+
+    (tmp_path / "pkg" / "skills").mkdir(parents=True)
+    (tmp_path / "pkg" / "apm.yml").write_bytes(b"name: p\n")
+    (tmp_path / "pkg" / "skills" / "SKILL.md").write_bytes(b"# s\n")
+    expected = compute_package_hash(tmp_path / "pkg", framed=True)
+    shutil.copytree(tmp_path / "pkg" / "skills", tmp_path / "decoy")
+    (tmp_path / "decoy" / "unverified.md").write_bytes(b"# extra\n")
+    real_open = os.open
+
+    def swapping_open(path: object, *args: object, **kwargs: object) -> int:
+        skills = tmp_path / "pkg" / "skills"
+        if str(path).endswith("apm.yml") and not skills.is_symlink():
+            skills.rename(tmp_path / "moved")
+            skills.symlink_to(tmp_path / "decoy", target_is_directory=True)
+        return real_open(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", swapping_open)
+
+    verified = verify_package_hash(tmp_path / "pkg", expected, framed=True, whole_tree=True)
+
+    monkeypatch.undo()
+    assert (tmp_path / "pkg" / "skills").is_symlink()
+    assert verified is False
+
+
+def _add_link(package: Path) -> None:
+    (package / "skills" / "late.md").symlink_to(package / "apm.yml")
+
+
+def _add_excluded_dir(package: Path) -> None:
+    (package / "skills" / "__pycache__").mkdir()
+    (package / "skills" / "__pycache__" / "late.md").write_bytes(b"# late\n")
+
+
+def _replace_read_file_with_link(package: Path) -> None:
+    copy = package.parent / "apm.yml.copy"
+    copy.write_bytes((package / "apm.yml").read_bytes())
+    (package / "apm.yml").unlink()
+    (package / "apm.yml").symlink_to(copy)
+
+
+def _replace_read_file_with_a_copy(package: Path) -> None:
+    copy = package.parent / "apm.yml.new"
+    copy.write_bytes((package / "apm.yml").read_bytes())
+    os.replace(copy, package / "apm.yml")  # a new inode under the same name
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need a privilege on Windows")
+@pytest.mark.parametrize(
+    "change",
+    [_add_link, _add_excluded_dir, _replace_read_file_with_link, _replace_read_file_with_a_copy],
+    ids=["added link", "added excluded dir", "read file now a link", "read file replaced"],
+)
+def test_an_entry_added_or_replaced_during_the_reads_fails_whole_tree_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change
+) -> None:
+    """Every listing is re-taken after the reads; any added or replaced entry fails (#6338)."""
+    from apm_cli.utils.content_hash import compute_package_hash, verify_package_hash
+
+    package = tmp_path / "pkg"
+    (package / "skills").mkdir(parents=True)
+    (package / "apm.yml").write_bytes(b"name: p\n")
+    (package / "skills" / "SKILL.md").write_bytes(b"# s\n")
+    expected = compute_package_hash(package, framed=True)
+    real_open = os.open
+    changed: list[bool] = []
+
+    def changing_open(path: object, *args: object, **kwargs: object) -> int:
+        if str(path).endswith("SKILL.md") and not changed:  # apm.yml was read already
+            change(package)
+            changed.append(True)
+        return real_open(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", changing_open)
+
+    verified = verify_package_hash(package, expected, framed=True, whole_tree=True)
+
+    monkeypatch.undo()
+    assert changed == [True]
+    assert verified is False

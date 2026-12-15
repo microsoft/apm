@@ -1520,6 +1520,35 @@ def open_regular_file(path: Path, *, follow_links: bool = False) -> BinaryIO:
     link is refused by ``lstat`` first. With *follow_links* the file a link
     points at must itself be regular.
     """
+    descriptor, _size = _open_regular_descriptor(path, follow_links=follow_links)
+    try:
+        return os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def read_regular_file(path: Path, *, follow_links: bool = False) -> bytes:
+    """The bytes :func:`open_regular_file` would read, refused the same way.
+
+    Read on the judged descriptor itself: one open, as ``Path.read_bytes``
+    makes, with no second file object over it.
+    """
+    descriptor, size = _open_regular_descriptor(path, follow_links=follow_links)
+    try:
+        chunks = []
+        while chunk := os.read(descriptor, max(size + 1, 1 << 16)):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(descriptor)
+
+
+def _open_regular_descriptor(path: Path, *, follow_links: bool) -> tuple[int, int]:
+    """The non-blocking open and ``S_ISREG`` judgment behind :func:`open_regular_file`.
+
+    Returns the open descriptor and the file's size; the caller closes it.
+    """
     if not follow_links and not hasattr(os, "O_NOFOLLOW") and _existing_link(Path(path)):
         raise OSError(errno.ELOOP, "refusing to read through a link", str(path))
     nofollow = 0 if follow_links else getattr(os, "O_NOFOLLOW", 0)
@@ -1532,9 +1561,10 @@ def open_regular_file(path: Path, *, follow_links: bool = False) -> BinaryIO:
             raise NotRegularFileError(errno.EINVAL, "not a regular file", str(path)) from exc
         raise
     try:
-        if not S_ISREG(os.fstat(descriptor).st_mode):
+        status = os.fstat(descriptor)
+        if not S_ISREG(status.st_mode):
             raise NotRegularFileError(errno.EINVAL, "not a regular file", str(path))
-        return os.fdopen(descriptor, "rb")
+        return descriptor, status.st_size
     except BaseException:
         os.close(descriptor)
         raise

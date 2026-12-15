@@ -48,6 +48,7 @@ from ...deps.lockfile_write_authority import (
 )
 from ...hook_contract import HookContractError
 from ...install.errors import PolicyViolationError
+from ...install.helpers.gitattributes import keeps_generated_marking
 from ...install.locking import serialized_lifecycle
 from ...install.phases.finalize import hint_compile_after_removal, snapshot_compile_inputs
 from ...models.apm_package import APMPackage
@@ -1241,6 +1242,7 @@ def _select_packages_or_exit(packages, current_deps, lockfile, *, logger, auth_r
 )
 @click.pass_context
 @serialized_lifecycle
+@keeps_generated_marking
 @lockfile_writer(LockfileWriter.UNINSTALL)
 def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
     """Remove APM packages from apm.yml and apm_modules (like npm uninstall).

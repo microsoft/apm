@@ -318,7 +318,8 @@ def test_the_footer_words_advisory_and_policy_warnings_apart(
 
     if kind == "advisory":
         assert lines == [
-            "2 check(s) passed; 1 advisory check reports findings that never fail the run."
+            "[*] All 2 check(s) passed",
+            "1 advisory warning(s); they never fail the audit.",
         ]
     elif kind == "policy":
         assert lines == [_POLICY_LINE]
@@ -326,5 +327,5 @@ def test_the_footer_words_advisory_and_policy_warnings_apart(
         assert lines == [
             "3 check(s) passed; 1 reports violations under 'enforcement: warn' and fail "
             "once the policy switches to block.",
-            "1 advisory check reports findings that never fail the run.",
+            "1 advisory warning(s); they never fail the audit.",
         ]

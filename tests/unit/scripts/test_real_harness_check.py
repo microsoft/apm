@@ -141,3 +141,16 @@ def test_scan_finds_the_token_and_its_base64_forms(tmp_path: Path, leak: str) ->
 def test_scan_without_a_token_finds_nothing(tmp_path: Path) -> None:
     (tmp_path / "a.log").write_text("anything", encoding="utf-8")
     assert probe.scan([tmp_path], "") == []
+
+
+@pytest.mark.parametrize("env", ["headless-untrusted", "headless-subdir"])
+def test_a_negative_claude_cell_without_a_started_session_is_an_error(
+    tmp_path: Path, env: str
+) -> None:
+    """No init event means the session never started: that proves no loading rule (#6443)."""
+    cell = probe.Cell(tmp_path, "claude", env, "project")
+
+    verdict, reason = cell.verdict({})
+
+    assert verdict == "ERROR"
+    assert "no init event" in reason

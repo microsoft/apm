@@ -2,7 +2,7 @@
   "issue": 6473,
   "pr": 6526,
   "fixed_in": "Unreleased",
-  "summary": "A passing apm audit --ci run whose only warning came from the always-warn shared-mcp-entries check told the user it 'reports violations under enforcement: warn and fail once the policy switches to block', which no policy can make true. Checks that only ever warn are marked advisory, and the footer words advisory and policy warnings apart.",
+  "summary": "A passing apm audit --ci run whose only warning came from the always-warn shared-mcp-entries check told the user it 'reports violations under enforcement: warn and fail once the policy switches to block', which no policy can make true. shared-mcp-entries is now an advisory check (main's advisory field): its warning gets the advisory line, and a run with both a policy and an advisory warning names both, once each.",
   "failure_modes": [
     "observation"
   ],

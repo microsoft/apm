@@ -892,8 +892,13 @@ def test_an_advisory_shared_warning_is_never_told_it_fails_under_block(
 
     output = audit.stdout + audit.stderr
     assert audit.returncode == 0, output
-    assert [line.strip() for line in output.splitlines() if "check(s) passed" in line] == [
-        "16 check(s) passed; 1 advisory check reports findings that never fail the run."
+    assert [
+        line.strip()
+        for line in output.splitlines()
+        if "check(s) passed" in line or "advisory warning" in line
+    ] == [
+        "[*] All 16 check(s) passed",
+        "1 advisory warning(s); they never fail the audit.",
     ], output
     assert "switches to block" not in output, output
     assert "notes" not in projects.servers()

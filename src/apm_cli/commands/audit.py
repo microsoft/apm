@@ -130,7 +130,13 @@ def _scan_single_file(file_path: Path, logger) -> tuple[dict[str, list[ScanFindi
         logger.error(f"Path is a directory, not a file: {file_path}")
         sys.exit(1)
 
-    findings = ContentScanner.scan_file(file_path)
+    from apm_cli.utils.path_security import NotRegularFileError
+
+    try:
+        findings = ContentScanner.scan_file(file_path)
+    except NotRegularFileError:
+        logger.error(f"Not a regular file: {file_path}")
+        sys.exit(1)
     files_scanned = 1
     if findings:
         # Resolve to absolute so --strip can locate the file reliably
@@ -523,27 +529,50 @@ def _preview_strip(
 def _report_passed(ci_result: "CIAuditResult", total: int) -> None:
     """Summarize a passing run; warn-mode violations are not a clean pass (#3994).
 
-    Only a policy warning fails once the policy switches to block; an advisory
-    check never fails the run, so the footer words the two apart (#6473).
+    Only a warn-enforced policy check fails once the policy switches to block; an
+    advisory check never fails, and a run with both names both, once each (#6473).
     """
-    warned = [check for check in ci_result.checks if check.warned]
-    policy = sum(1 for check in warned if not check.advisory)
-    advisory = len(warned) - policy
+    # Advisory checks (generated-marking, shared-mcp-entries) never fail.
+    warned = sum(1 for check in ci_result.checks if check.warned and not check.advisory)
+    advisory = sum(1 for check in ci_result.checks if check.advisory)
     if not warned:
         _rich_success(f"{STATUS_SYMBOLS['success']} All {total} check(s) passed")
-        return
-    lead = f"{total} check(s) passed"
-    if policy:
+    else:
         _rich_warning(
-            f"{lead}; {policy} {'reports' if policy == 1 else 'report'} violations under "
-            "'enforcement: warn' and fail once the policy switches to block."
+            f"{total} check(s) passed; {warned} {'reports' if warned == 1 else 'report'} "
+            "violations under 'enforcement: warn' and fail once the policy switches to block."
         )
     if advisory:
-        clause = (
-            f"{advisory} advisory {'check reports' if advisory == 1 else 'checks report'} "
-            "findings that never fail the run."
-        )
-        _rich_warning(clause if policy else f"{lead}; {clause}")
+        _rich_warning(f"{advisory} advisory warning(s); they never fail the audit.")
+
+
+def _report_shared_marketplace(project_root: Path) -> None:
+    """Name another checkout's Claude registry entry for this project (#6431), on stderr."""
+    from ..core.scope import get_workspace_deploy_root, is_user_workspace
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..native_plugins.claude_marketplaces import (
+        SHARED_MARKETPLACE_CHECK,
+        locked_project_report,
+    )
+
+    if is_user_workspace(project_root):
+        return
+    try:
+        lockfile = LockFile.read(get_lockfile_path(project_root))
+    except Exception:
+        return  # the lockfile checks own every read failure and its remedy
+    report = (
+        locked_project_report(get_workspace_deploy_root(project_root), lockfile)
+        if lockfile is not None
+        else None
+    )
+    if report is None:
+        return
+    line = f"{SHARED_MARKETPLACE_CHECK}: {report.message}"
+    if report.level == "warning":
+        _rich_warning(line, symbol="warning", err=True)
+    else:
+        _rich_echo(line, color="blue", symbol="info", err=True)
 
 
 def _ci_report_format(cfg: _AuditConfig) -> str:
@@ -640,6 +669,36 @@ def _warn_unhashed_dependencies(project_root: Path, fetch_result) -> None:
     advisory = unhashed_dependencies_advisory(lockfile.get_package_dependencies(), integrity)
     if advisory is not None:
         _rich_warning(advisory, symbol="warning", err=True)
+
+
+def _warn_claude_marketplace_policy(project_root: Path) -> None:
+    """Name locked Claude plugins Claude Code's managed policy will not load (#6411).
+
+    Advisory on stderr: it never changes the audit verdict or exit code, and
+    says nothing when no managed settings file exists.
+    """
+    from ..claude_plugins.registrar import native_ownership
+    from ..core.scope import get_workspace_deploy_root, is_user_workspace
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..native_plugins.claude_managed_policy import marketplace_policy_warnings
+    from ..native_plugins.layout import plugins_root
+    from ..native_plugins.scopes import CLAUDE
+
+    try:
+        lockfile = LockFile.read(get_lockfile_path(project_root))
+        owned = native_ownership(lockfile) if lockfile is not None else {}
+    except Exception:
+        return  # the lockfile checks own every read failure and its remedy
+    plugins = [
+        own.record.name
+        for own in owned.values()
+        if CLAUDE in (own.harnesses if own.declared is None else own.declared)
+    ]
+    marketplace_dir = plugins_root(get_workspace_deploy_root(project_root))
+    for line in marketplace_policy_warnings(
+        marketplace_dir, plugins, user_scope=is_user_workspace(project_root)
+    ):
+        _rich_warning(line, symbol="warning", err=True)
 
 
 def _render_ci_results(ci_result: "CIAuditResult") -> None:
@@ -873,6 +932,21 @@ def _json_error_envelope(output_format: str):
         sys.exit(1)
 
 
+def _announce_replaced_selection(policy_source: str) -> None:
+    """Name both sources when ``audit --ci --policy`` replaces APM_POLICY_SOURCE (#5547)."""
+    from ..policy.discovery import _redact_policy_ref
+    from ..policy.selected_source import selected_policy_source, selected_source_label
+
+    selected = selected_policy_source()
+    if selected is None:
+        return
+    click.echo(
+        f"{STATUS_SYMBOLS['info']} --policy {_redact_policy_ref(policy_source)} replaces "
+        f"{selected_source_label(selected)} for this audit",
+        err=True,
+    )
+
+
 def _audit_ci_gate(
     cfg: _AuditConfig,
     policy_source: str | None,
@@ -993,6 +1067,9 @@ def _audit_ci_gate(
             )
             sys.exit(1)
 
+    if fetch_result is not None and policy_source:
+        _announce_replaced_selection(policy_source)
+
     if fetch_result is not None:
         fetch_result = _route_ci_policy_outcome(cfg, fetch_result, auto_discovered=auto_discovered)
 
@@ -1037,6 +1114,7 @@ def _audit_ci_gate(
                             details=check.details,
                             warned=not check.passed,
                             notes=check.notes,
+                            rule_hits=check.rule_hits,
                         )
                     )
 
@@ -1084,6 +1162,8 @@ def _audit_ci_gate(
             err=True,
         )
 
+    _add_generated_marking_check(ci_result, cfg.project_root)
+
     effective_format = _ci_report_format(cfg)
     if effective_format in ("json", "sarif"):
         import json as _json
@@ -1099,7 +1179,12 @@ def _audit_ci_gate(
             invocation = run.setdefault("invocations", [{}])[0]
             invocation.setdefault("properties", {})["policy"] = policy_report
         else:
+            from ..policy.attribution import attach_policy_attribution, report_origins
+
             payload = ci_result.to_json()
+            attach_policy_attribution(
+                payload, ci_result.checks, report_origins(fetch_result, policy_report)
+            )
             if drift_findings or not no_drift:
                 payload["drift"] = render_drift_json(drift_findings)
             payload["policy"] = policy_report
@@ -1616,6 +1701,37 @@ def _audit_content_scan(
 # -- Command --------------------------------------------------------
 
 
+def _add_generated_marking_check(ci_result: "CIAuditResult", project_root: Path) -> None:
+    """The --ci report's one advisory check for .gitattributes block drift (#3207 GA14)."""
+    from ..core.scope import is_user_workspace
+    from ..install.helpers.gitattributes import GENERATED_MARKING_CHECK, marking_drift
+    from ..policy.models import CheckResult
+
+    reason = None if is_user_workspace(project_root) else marking_drift(project_root)
+    if reason:
+        ci_result.checks.append(
+            CheckResult(
+                name=GENERATED_MARKING_CHECK,
+                passed=True,
+                warned=True,
+                advisory=True,
+                message=reason,
+            )
+        )
+
+
+def _warn_generated_marking_drift(project_root: Path) -> None:
+    """One WARN-level check (#3207 GA14): the .gitattributes block vs the lock.
+
+    Warn only: it never changes the exit code, and stderr keeps --ci reports clean.
+    """
+    from ..install.helpers.gitattributes import GENERATED_MARKING_CHECK, marking_drift
+
+    reason = marking_drift(project_root)
+    if reason:
+        _rich_warning(f"{GENERATED_MARKING_CHECK}: {reason}", symbol="warning", err=True)
+
+
 @click.command(
     help="Scan installed primitives for hidden Unicode, drift, and lockfile/policy violations",
     short_help="Scan for hidden Unicode, drift, and policy violations",
@@ -1848,6 +1964,9 @@ def audit(  # noqa: PLR0913 -- Click handler
 
     # -- CI mode: lockfile consistency gate -------------------------
     if ci:
+        from ._helpers import refuse_no_policy_with_selected_source
+
+        refuse_no_policy_with_selected_source(bool(no_policy) and not policy_source)
         if verbose:
             logger.warning("--verbose has no effect in --ci mode (output is structured)")
         if strip or dry_run or file_path or package:
@@ -1863,6 +1982,7 @@ def audit(  # noqa: PLR0913 -- Click handler
                 "Run external scanners in bare 'apm audit' mode."
             )
 
+        _warn_claude_marketplace_policy(project_root)
         with _json_error_envelope(output_format):
             _audit_ci_gate(
                 cfg, policy_source, no_cache, no_policy, no_fail_fast, no_drift, additions
@@ -1892,7 +2012,12 @@ def audit(  # noqa: PLR0913 -- Click handler
 
     if not file_path:
         _reject_invalid_manifest(project_root, logger)
+        if not strip and not is_user_workspace(project_root):
+            _warn_generated_marking_drift(project_root)
 
+    if not file_path:
+        _warn_claude_marketplace_policy(project_root)
+        _report_shared_marketplace(project_root)
     with _json_error_envelope(output_format):
         _audit_content_scan(
             cfg,
