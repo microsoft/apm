@@ -770,7 +770,7 @@ def _emit_lock_check_failure(logger, report, json_output: bool, warnings: list[s
             errors=errors, warnings=warnings, dry_run=logger.dry_run
         )
         envelope["lock_check"] = report.to_json_dict()
-        click.echo(json_mod.dumps(envelope))
+        _echo_pack_json(envelope)
         return
     logger.error(
         f"Lockfile commit check failed for {len(errors)} catalog entr"
