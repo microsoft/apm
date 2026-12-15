@@ -4565,6 +4565,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/unfinished_install.py::unfinished_install_advice | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "interrupted-add-orphaned"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/unlocked_hook_entries.py::manual_remedies | apm install",
       "command": "apm install",
       "placeholders": [],
