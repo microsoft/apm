@@ -86,9 +86,13 @@ for _user_root_variable in SCRUBBED_USER_ROOT_VARIABLES:
 # that only isolates one platform's variable writes the real one (#5594).
 for _xdg_variable in ("XDG_CONFIG_HOME", "XDG_DATA_HOME"):
     os.environ.pop(_xdg_variable, None)
+_WINDOWS_APP_ROOTS = {
+    "LOCALAPPDATA": Path("AppData", "Local"),
+    "APPDATA": Path("AppData", "Roaming"),
+}
 if os.name == "nt":
-    os.environ["LOCALAPPDATA"] = str(_TMP_HOME / "AppData" / "Local")
-    os.environ["APPDATA"] = str(_TMP_HOME / "AppData" / "Roaming")
+    for _app_root, _relative in _WINDOWS_APP_ROOTS.items():
+        os.environ[_app_root] = str(_TMP_HOME / _relative)
 # A developer's APM_HOME must not redirect user-scope metadata during tests.
 os.environ.pop("APM_HOME", None)
 # A runner's CI makes `apm install` frozen (req-lk-018); tests that need it set it.
@@ -298,9 +302,20 @@ def _isolate_apm_home(tmp_path_factory):
     home_str = str(isolated_home)
     os.environ["HOME"] = home_str
     os.environ["USERPROFILE"] = home_str
+    # Windows roots outside HOME (JetBrains config, the APM cache) move with
+    # it, or one test's writes reach the next test on the worker.
+    prev_app_roots = {name: os.environ.get(name) for name in _WINDOWS_APP_ROOTS}
+    if os.name == "nt":
+        for name, relative in _WINDOWS_APP_ROOTS.items():
+            os.environ[name] = str(isolated_home / relative)
     try:
         yield
     finally:
+        for name, previous in prev_app_roots.items():
+            if previous is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = previous
         config_vars.pop("CONFIG_DIR", None)
         config_vars.pop("CONFIG_FILE", None)
         if prev_apm_home is None:
