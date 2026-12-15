@@ -1301,6 +1301,8 @@ def removals_through_links(before: ArtifactSnapshotSet, after: ArtifactSnapshotS
             if linked is not None:
                 found.append(f"removed {root_id}:{path} at link {root_id}:{linked}")
                 continue
+            if path in links:
+                continue  # unlinking, even a link another link targets, deletes nothing
             via = next(
                 (targets[(root_id, p)] for p in ("", *chain) if (root_id, p) in targets), None
             )

@@ -30,6 +30,7 @@ def _tree(tmp_path: Path) -> Path:
     (root / "copy" / "skill").mkdir(parents=True)
     (root / "copy" / "skill" / "SKILL.md").write_text("plain\n")
     (root / "link").symlink_to(root / "real", target_is_directory=True)
+    (root / "alias").symlink_to(root / "link", target_is_directory=True)
     return root
 
 
@@ -39,6 +40,7 @@ def _tree(tmp_path: Path) -> Path:
         pytest.param("real/skill/SKILL.md", True, id="below-a-links-target"),
         pytest.param("copy/skill", False, id="plain-copy-retire"),
         pytest.param("link", False, id="the-link-itself"),
+        pytest.param("alias", False, id="a-link-to-a-link"),
     ],
 )
 def test_i10_flags_only_removal_through_a_link(tmp_path: Path, remove: str, flagged: bool) -> None:
