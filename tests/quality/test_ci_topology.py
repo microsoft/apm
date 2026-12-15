@@ -2488,6 +2488,14 @@ def _xdist_group(rest: str) -> str | None:
     return tail.rpartition("@")[2] if "@" in tail else None
 
 
+def _entry_measured(entry: str, durations: Mapping[str, float]) -> bool:
+    """Whether any measured node duration belongs to the split selector *entry*."""
+    return any(
+        node == entry or node.startswith((entry + "::", entry + "[", entry + "@"))
+        for node in durations
+    )
+
+
 def _integration_shard_loads(
     plan: ci_sharding.FilePartition,
     durations: Mapping[str, float],
@@ -2508,6 +2516,16 @@ def _integration_shard_loads(
     split = Counter(
         entry.partition("::")[0] for shard in plan.shards for entry in shard if "::" in entry
     )
+    split_entries = [entry for shard in plan.shards for entry in shard if "::" in entry]
+    residual = {
+        module: max(
+            weights.get(module, 0.0)
+            - sum(entry_totals.get(e, 0.0) for e in split_entries if e.startswith(module + "::")),
+            0.0,
+        )
+        / count
+        for module, count in split.items()
+    }
     loads = []
     for shard, seconds in zip(plan.shards, plan.seconds, strict=True):
         entries = set(shard)
@@ -2526,6 +2544,10 @@ def _integration_shard_loads(
         for entry in sorted(entries):
             module = entry.partition("::")[0]
             if module in node_measured:
+                if "::" in entry and not _entry_measured(entry, durations):
+                    # An unmeasured selector of a split, partly measured module
+                    # carries the planner's share of the unmeasured remainder.
+                    tests.append(residual[module])
                 continue
             source = sources.get(module, "")
             module_seconds = weights.get(module, entry_totals.get(module, 0.0))
@@ -5264,3 +5286,14 @@ def test_unmeasured_work_keeps_its_serial_cost(
     assert _integration_shard_loads(plan, durations, sources) == [(pole, pole)]
     with pytest.raises(AssertionError, match="integration shard 1"):
         _assert_integration_shard_budget(_integration_shard_loads(plan, durations, sources), 25)
+
+
+def test_an_unmeasured_selector_of_a_partly_measured_split_module_keeps_its_pole() -> None:
+    """A 4000s folded module total with only test_x measured: test_y holds ~2000s alone."""
+    sources = {"tests/integration/test_a.py": _TWO_TESTS}
+    durations = {"tests/integration/test_a.py": 4000.0, "tests/integration/test_a.py::test_x": 1.0}
+    plan = ci_sharding.partition_modules(sources, 1, durations)
+
+    (load,) = _integration_shard_loads(plan, durations, sources)
+
+    assert load[1] >= 2000.0, load
