@@ -90,7 +90,14 @@ def schema_violations(schema_dir: Path, published: Ledger) -> list[str]:
         if schema_id(path) != expected["$id"]:
             violations.append(f"{name}: $id changed from {expected['$id']!r}. {REMEDY}")
     owners: dict[object, list[str]] = {}
-    for path in sorted(schema_dir.glob("*.schema.json")):
+    for path in sorted(entry for entry in schema_dir.iterdir() if entry.is_file()):
+        if not path.name.endswith(".schema.json"):
+            violations.append(
+                f"{path.name}: unsupported resource name; every file under "
+                f"{SCHEMA_DIR.as_posix()}/ is a published schema named <name>.schema.json "
+                f"and listed in {LEDGER_NAME}."
+            )
+            continue
         owners.setdefault(schema_id(path), []).append(path.name)
         if path.name not in published:
             violations.append(
