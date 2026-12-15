@@ -136,26 +136,27 @@ def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     )
 
 
-def clone_state_dir(project_root: Path) -> Path:
-    """This clone's personal state: in its own git dir (it moves with the clone),
-    else under APM_HOME keyed by the project's real path."""
+def clone_state_dir(project_root: Path) -> Path | None:
+    """This clone's personal state, in its own git dir (it moves with the clone).
+
+    Outside git there is no personal state at all: no saved choice, no receipt
+    and no write under APM_HOME (#5955, I5).
+    """
     own = git_dir(project_root)
-    if own is not None:
-        return own / "apm"
-    from apm_cli.core.scope import get_apm_home
-
-    key = hashlib.sha256(project_root.resolve().as_posix().encode()).hexdigest()
-    return get_apm_home() / "projects" / key
+    return None if own is None else own / "apm"
 
 
-def choice_path(project_root: Path) -> Path:
+def choice_path(project_root: Path) -> Path | None:
     """Where this clone's personal choice is saved: per worktree, never in the project."""
-    return clone_state_dir(project_root) / _CHOICE_FILE
+    state = clone_state_dir(project_root)
+    return None if state is None else state / _CHOICE_FILE
 
 
 def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
     """The saved personal harnesses, ``()`` for a saved "none", or ``None`` when unset."""
     path = choice_path(project_root)
+    if path is None:
+        return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -171,6 +172,10 @@ def save_choice(project_root: Path, harnesses: Iterable[str]) -> Path:
     from apm_cli.utils.atomic_io import atomic_write_text
 
     path = choice_path(project_root)
+    if path is None:
+        raise ValueError(
+            "Personal harnesses are saved per git checkout; this project is not in one."
+        )
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"harnesses": sorted(dict.fromkeys(harnesses))}
     atomic_write_text(path, json.dumps(payload, indent=2) + "\n")
@@ -289,6 +294,27 @@ def detected_choice(
 _HINTED_FILE = "personal-hinted.json"
 
 
+def _read_hinted(project_root: Path) -> set[str]:
+    state = clone_state_dir(project_root)
+    if state is None:
+        return set()
+    try:
+        return set(json.loads((state / _HINTED_FILE).read_text("utf-8")))
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def _write_hinted(project_root: Path, names: set[str]) -> None:
+    from apm_cli.utils.atomic_io import atomic_write_text
+
+    state = clone_state_dir(project_root)
+    if state is None:
+        return
+    path = state / _HINTED_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, json.dumps(sorted(names)) + "\n")
+
+
 def new_harness_hints(
     project_root: Path, saved: Iterable[str], team: Iterable[str], detected: PersonalChoice
 ) -> list[str]:
@@ -297,18 +323,12 @@ def new_harness_hints(
     Each harness is named once per clone (recorded in the clone's state dir);
     it is never deployed until the developer adds it.
     """
-    from apm_cli.utils.atomic_io import atomic_write_text
 
-    path = clone_state_dir(project_root) / _HINTED_FILE
-    try:
-        hinted = set(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError, TypeError):
-        hinted = set()
+    hinted = _read_hinted(project_root)
     known = {*saved, *team, *hinted}
     new = [name for name in detected.harnesses if name not in known]
     if new:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(path, json.dumps(sorted(hinted | set(new))) + "\n")
+        _write_hinted(project_root, hinted | set(new))
     return [
         f"Found {name} ({detected.source}); to deploy to it too, run: "
         f"apm targets add {name} --local"
@@ -419,8 +439,8 @@ def _visible_to(harness: str, team_output: PlannedOutput) -> bool:
 
 # --- .git/info/exclude: one APM-managed block per worktree (T5) -------------
 
-BLOCK_START = "# >>> apm personal harness: "
-BLOCK_END = "# <<< apm personal harness: "
+BLOCK_START = "# >>> APM-managed personal harness files: "
+BLOCK_END = "# <<< APM-managed personal harness files: "
 _PATTERN_SPECIALS = frozenset("*?[\\")
 
 
@@ -552,8 +572,9 @@ class RetireResult:
     kept_edited: tuple[str, ...] = ()
 
 
-def receipt_path(project_root: Path) -> Path:
-    return clone_state_dir(project_root) / _RECEIPT_FILE
+def receipt_path(project_root: Path) -> Path | None:
+    state = clone_state_dir(project_root)
+    return None if state is None else state / _RECEIPT_FILE
 
 
 def _root_identity(project_root: Path) -> list[int]:
@@ -574,8 +595,11 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
     A receipt recorded for another directory (a new project at a moved
     clone's old path) is ignored, so it can never delete that project's files.
     """
+    path = receipt_path(project_root)
+    if path is None:
+        return {}
     try:
-        data = json.loads(receipt_path(project_root).read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
         if data.get("root_identity") != _root_identity(project_root):
             return {}
         files = data["files"]
@@ -587,11 +611,13 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
         return {}
 
 
-def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path:
+def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path | None:
     """Record the personal files and keep the exclude block in step with them."""
     from apm_cli.utils.atomic_io import atomic_write_text
 
     path = receipt_path(project_root)
+    if path is None:
+        return None
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "version": 1,
@@ -710,6 +736,8 @@ def remove_personal_target(
     unchanged = [name for name in removed if name not in current]
     updated = sorted(name for name in current if name not in removed)
     save_choice(project_root, updated)
+    # A harness the developer removed is never suggested again on this clone.
+    _write_hinted(project_root, _read_hinted(project_root) | set(removed))
     keep = [
         path for path, entry in load_receipt(project_root).items() if entry.harness not in removed
     ]
@@ -825,10 +853,15 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     """
     ctx.personal_targets = ()
     ctx.personal_source = ""
+    from apm_cli.integration.write_seam import is_previewing
+
     split = _run_split(ctx)
-    if user_scope or split is None or _mode(split) == "legacy":
+    # A dry-run preview spawns no process and writes nothing, so the overlay's
+    # git probes and per-clone saves stay out of it.
+    if user_scope or split is None or _mode(split) == "legacy" or is_previewing():
         return ()
-    if _mode(split) == "inferred" and git_dir(ctx.project_root) is None:
+    # Outside git the overlay is off: no personal state and no APM_HOME write (I5).
+    if git_dir(ctx.project_root) is None:
         return ()
     promote_personal(ctx.project_root, split.team)
     saved = read_saved_choice(ctx.project_root)

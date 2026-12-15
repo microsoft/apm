@@ -11,6 +11,7 @@ known reason and turns green when the overlay lands.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -19,11 +20,11 @@ from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
-pytestmark = [pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
+pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
 
 _SKILL = "---\nname: review\ndescription: Review\n---\nReview the change.\n"
-_BLOCK_START = "# >>> apm personal harness"
-_BLOCK_END = "# <<< apm personal harness"
+_BLOCK_START = "# >>> APM-managed personal harness files"
+_BLOCK_END = "# <<< APM-managed personal harness files"
 
 
 def _known(reason: str, match: str) -> pytest.MarkDecorator:
@@ -140,7 +141,7 @@ def test_personal_outputs_are_kept_out_of_git_by_one_managed_block(tmp_path: Pat
     args = _args(bob, result)
     assert result.returncode == 0, args
     block = _exclude_block(bob)
-    assert block is not None, f"no apm personal harness block in .git/info/exclude: {args}"
+    assert block is not None, f"no APM-managed personal harness block in .git/info/exclude: {args}"
     for line in block:
         # Exact anchored file paths, never folders or globs.
         assert line.startswith("/") and not line.endswith("/"), (line, args)
@@ -256,3 +257,61 @@ def test_a_harness_installed_later_is_named_once_and_never_picked_up(tmp_path: P
     assert len(hints) == 1 and "apm targets add codex --local" in hints[0], args
     assert "Found codex" not in again.stdout, args
     assert not (bob.project / ".codex").exists(), args
+
+
+def test_a_home_codex_with_no_saved_choice_is_a_personal_target(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="codex")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    selection = [line for line in result.stdout.splitlines() if "Targets:" in line]
+    assert len(selection) == 1 and "codex yours, installed in your home folder" in selection[0], (
+        selection,
+        args,
+    )
+    oracles.harness_receives(bob, "codex", ["review"], args=args)
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    assert bob.status() == [], args
+
+
+def test_outside_git_a_home_harness_is_no_personal_target_and_apm_home_is_untouched(
+    tmp_path: Path,
+) -> None:
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="codex")
+    shutil.rmtree(bob.project / ".git")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "yours" not in result.stdout, args
+    # I5: a project-scope install outside git keeps no per-clone state in APM home.
+    assert not (bob.home / ".apm" / "projects").exists(), args
+
+
+def test_a_dry_run_with_a_home_harness_spawns_and_writes_nothing(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="codex")
+    before = bob.snapshot()
+    git_before = sorted(
+        p.relative_to(bob.project).as_posix() for p in (bob.project / ".git").rglob("*")
+    )
+
+    result = bob.apm("install", "--dry-run")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "BUG" not in result.stdout + result.stderr, args
+    assert bob.snapshot() == before, args
+    git_after = sorted(
+        p.relative_to(bob.project).as_posix() for p in (bob.project / ".git").rglob("*")
+    )
+    assert git_after == git_before, args

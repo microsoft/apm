@@ -66,6 +66,28 @@ outside that set is refused before any write (exit 2) with
 `Run 'apm targets add <name>' ...`, so a one-off personal harness never
 enters the shared lockfile.
 
+### Personal harnesses (`--local`)
+
+A harness you use but the team does not is a personal harness. `--local`
+saves it for this clone only; `apm.yml` is not touched:
+
+```bash
+apm targets add cursor --local      # saved for this clone
+apm targets remove cursor --local   # removes its deployed files
+```
+
+- The next `apm install` deploys the team set plus your personal harnesses
+  and names each source on one `Targets:` line. Personal files are kept out
+  of git by an APM-managed block in `.git/info/exclude` and are never
+  recorded in `apm.lock.yaml`.
+- With no saved choice, install picks a personal harness from your
+  `apm config` target, the harness you run in, a harness installed in your
+  home folder, or an untracked harness folder in the project.
+- `remove --local` deletes the files APM deployed for that harness. A file
+  you edited is kept and named.
+- Outside a git checkout there are no personal harnesses, and
+  `--dry-run` previews never save a choice.
+
 ## Options
 
 | Flag | Description |

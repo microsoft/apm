@@ -8,6 +8,7 @@ persona: consumer
 title: Global (-g) setup
 docs: [consumer/installing-from-marketplaces.md, consumer/install-mcp-servers.md, reference/environment-variables.md]
 world:
+  home_harnesses: [copilot, claude, codex]  # -g steps deploy to these user roots
   setup:
     - apm marketplace add lifecycle/marketplace#v1.0.0 --name lifecycle-market
 steps:
