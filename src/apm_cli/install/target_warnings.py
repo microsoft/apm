@@ -82,6 +82,21 @@ UNSUPPORTED_PRIMITIVES_WARNING = (
 )
 
 
+# One line per install for a target APM once wrote hooks for but no longer does
+# (Windsurf, #6694), naming every package whose hooks it skips.
+RETIRED_HOOKS_WARNING = (
+    "{target} target does not run the hooks APM used to write for it, so APM writes none; "
+    "hooks from {packages} are not deployed"
+)
+
+
+def _retired_hook_target(target: Any) -> bool:
+    """A merge-hook target whose profile no longer deploys hooks (data, not a name)."""
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    return target.name in _MERGE_HOOK_TARGETS and "hooks" not in target.primitives
+
+
 def _kind_finders(
     diagnostics: DiagnosticCollector, agent_package: str
 ) -> dict[str, Callable[[Path], list[Path]]]:
@@ -150,7 +165,17 @@ def warn_unsupported_primitives(
 
     for target, kinds in gaps:
         found = [kind for kind in kinds if ships(kind)]
+        if "hooks" in found and _retired_hook_target(target):
+            found.remove("hooks")
+            diagnostics.warn_grouped(
+                f"retired-hooks:{target.name}",
+                package_label,
+                lambda packages, name=target.name: RETIRED_HOOKS_WARNING.format(
+                    target=name, packages=", ".join(packages)
+                ),
+            )
         if not found:
+            warned.add((target.name, package_label))
             continue
         diagnostics.warn(
             UNSUPPORTED_PRIMITIVES_WARNING.format(
