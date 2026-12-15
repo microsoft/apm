@@ -495,8 +495,8 @@ def _racy(now: list[int], opened: Any) -> bool:
         return True
     mtime, ctime = now[3], now[4]
     if mtime % _SECOND == 0 and ctime % _SECOND == 0:
-        return mtime > opened - _COARSE_WINDOW
-    return mtime >= opened
+        return max(mtime, ctime) > opened - _COARSE_WINDOW
+    return max(mtime, ctime) >= opened  # ctime too: a restored mtime cannot hide a rewrite
 
 
 def settles(
