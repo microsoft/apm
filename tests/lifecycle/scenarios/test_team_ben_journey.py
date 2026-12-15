@@ -22,7 +22,8 @@ team's ``apm.yml`` declares ``targets: [claude]`` and commits a hand-written
 Each printed line is asserted for its text and for the state it claims; the
 selection line in its canonical one-line form (#6608: ``Targets: claude, cursor
 (source: claude from apm.yml; cursor yours, running inside, not in
-apm.lock.yaml)``), and the cursor line names the real destinations (``KNOWN_TARGETS``: skills in
+apm.lock.yaml)``), the cursor row says ``yours, not committed`` (S7 ruling), and
+it names the real destinations (``KNOWN_TARGETS``: skills in
 ``.agents/skills/``, rules in ``.cursor/rules/``). Then Ben runs the printed fix,
 ``apm targets add cursor``: cursor joins ``targets:`` with the manifest otherwise
 byte-stable, the lock gains cursor's records and the personal ones are retired.
@@ -101,8 +102,8 @@ FIRST_RUN = (
     (r"claude\s+committed by team, up to date", "claude is the team's, unchanged"),
     (
         rf"cursor\s+6 skills, 2 rules -> {re.escape(CURSOR_SKILLS)}/, "
-        rf"{re.escape(CURSOR_RULES)}/\s+personal, not committed",
-        "cursor got 6 skills and 2 rules, personal",
+        rf"{re.escape(CURSOR_RULES)}/\s+yours, not committed",
+        "cursor got 6 skills and 2 rules, yours",
     ),
     (
         r"\[!\] \.cursor/mcp\.json is committed by the team; 1 MCP server not added for you",
@@ -194,7 +195,10 @@ def test_j_ben_first_run_on_a_claude_team_reads_as_printed(tmp_path: Path) -> No
     assert len(lines) == len(FIRST_RUN), f"ben's first install printed extra lines: {lines}"
     assert first.stderr == "", first.stderr
 
-    # Line 2: the lockfile is unchanged. Line 3: claude's committed files are untouched.
+    # Line 2: the lockfile is unchanged. Line 3: claude's files are git-tracked ("committed
+    # by team") and untouched.
+    claude_files = [f"{_primitive_dir(TEAM, 'skills')}/{name}/SKILL.md" for name in PACKAGES]
+    assert set(claude_files) <= set(team), f"claude's outputs are not committed: {sorted(team)}"
     assert (ben.project / LOCKFILE).read_bytes() == team[LOCKFILE]
     assert _committed(ben) == team, "ben's install rewrote a committed file"
     # Line 4: cursor received 6 skills and 2 rules, none of them committed.
