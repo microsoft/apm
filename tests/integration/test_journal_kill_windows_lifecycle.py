@@ -311,13 +311,23 @@ def test_a_kill_before_the_rollback_of_a_failed_lock_write_is_detected_then_repl
         output = " ".join(f"{stopped.stdout} {stopped.stderr}".split())
         assert stopped.returncode == 1, evidence(stopped)
         assert _INTERRUPTED in output and "Run 'apm install'" in output, evidence(stopped)
+        if reader[0] == "audit":  # a reporter: its own report, plus exactly one advice line
+            assert output.count(f"[i] {_INTERRUPTED}") == 1, evidence(stopped)
         assert _state(world) == half, f"{reader} changed the half-applied project"
 
-    # The gate resolves the workspace the command reads, not only the current directory.
+    # The gate reads exactly the workspace the command reads (QL C): --root, else -g,
+    # else the current directory. No ancestor walk: a clean --root inside the broken
+    # project, or a subdirectory of it, does not stop; --root naming it does.
     nested = world.project / "docs" / "notes"
     nested.mkdir(parents=True)
-    below = world.runner.run(("audit", "--ci", "--no-policy"), cwd=nested, env=world.env)
-    assert below.returncode == 1 and _INTERRUPTED in below.stdout + below.stderr, evidence(below)
+    below = world.runner.run(("install", "--dry-run", "--no-policy"), cwd=nested, env=world.env)
+    assert _INTERRUPTED not in below.stdout + below.stderr, evidence(below)
+    inside = world.runner.run(
+        ("install", "--dry-run", "--no-policy", "--root", str(nested)),
+        cwd=world.project,
+        env=world.env,
+    )
+    assert _INTERRUPTED not in inside.stdout + inside.stderr, evidence(inside)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     rooted = world.runner.run(
@@ -364,34 +374,75 @@ def test_a_journal_whose_lockfile_reached_disk_is_not_an_unfinished_install(
     world.assert_converges()
 
 
-def test_audit_ci_fails_a_half_applied_project_and_writes_nothing(
+def test_a_journal_whose_header_cannot_be_read_stops_readers_as_replay_would(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """A half-applied add keeps audit's own finding and exit code (QL B).
+    """QL D: the gate uses replay's own store filter. A header replay cannot read names
+    no identity, so replay would take the store; readers stop on it, and one install
+    entry handles it."""
+    world = _world(tmp_path / "w", apm_binary_path)
+    _install_killed(world, APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:before")
+    (store,) = _stores(world)
+    journal = store / "journal.jsonl"
+    journal.write_bytes(b"{not json\n" + journal.read_bytes().split(b"\n", 1)[1])
+    half = _state(world)
 
-    A guard: apm.yml declares what the lock lacks, so audit's ref check fails on
-    its own; the gate adds one line naming the retry and writes neither the
-    project nor the record. The bootstrap cell below is where the record is the
-    only problem.
-    """
+    listed = world.apm("list")
+    assert listed.returncode == 1, evidence(listed)
+    assert _INTERRUPTED in listed.stdout + listed.stderr, evidence(listed)
+    assert _state(world) == half, "list changed the project"
+    assert journal.is_file(), "a reader touched the journal"
+
+
+def test_audit_ci_passes_after_an_add_killed_before_its_commit(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The overlay keeps apm.yml off disk until the lockfile commits: an add killed at
+    ``publish:after`` leaves the project as it was, so audit passes with no advice."""
     world = build_world(tmp_path / "killed", apm_binary_path)
     delta = world.write_package("delta")
-    clean = world.apm("audit", "--ci", "--no-policy")
-    assert clean.returncode == 0, evidence(clean)
+    before = _state(world)
     _install_killed(world, delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after")
-    half = _state(world)
-    journal = _records(world)
-    assert journal, "the kill left no install record"
-
+    assert _state(world) == before
     audit = world.apm("audit", "--ci", "--no-policy")
-    reported = " ".join(f"{audit.stdout} {audit.stderr}".split())
-    assert audit.returncode == 1, evidence(audit)
-    assert f"{delta}: not found in lockfile" in reported, evidence(audit)
-    assert reported.count("[i] An interrupted") == 1, evidence(audit)
-    assert reported.count(f"Run 'apm install {delta}'") == 1, evidence(audit)
-    assert _state(world) == half, "audit changed the half-applied project"
-    kept = _records(world)
-    assert kept == journal, "audit wrote to the install record"
+    assert audit.returncode == 0, evidence(audit)
+    assert _INTERRUPTED not in audit.stdout + audit.stderr, evidence(audit)
+    assert _state(world) == before, "audit changed the project"
+
+
+@pytest.mark.parametrize(
+    ("reader", "stops"),
+    [
+        (("deps", "list", "-g"), True),
+        (("deps", "list", "--all"), True),
+        (("deps", "list"), False),
+        (("list",), False),
+    ],
+    ids=["user-scope", "deps-list-all", "project-only", "other-verb"],
+)
+def test_a_killed_user_scope_add_stops_only_readers_of_the_user_workspace(
+    tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...], stops: bool
+) -> None:
+    """QL C: a ``-g`` bootstrap killed after it wrote ~/.apm/apm.yml stops ``-g`` readers
+    and ``deps list --all``; a project reader of a clean project reads as always."""
+    world = build_world(tmp_path / "w", apm_binary_path)
+    package = str(world.project / world.write_package("delta"))
+    _install_killed(
+        world,
+        "-g",
+        "--target",
+        "claude",
+        package,
+        APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after",
+    )
+    assert _records(world), "the user-scope kill left no install record"
+    half = _state(world)
+    result = world.apm(*reader)
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert ("An interrupted" in output) is stops, evidence(result)
+    if stops:
+        assert result.returncode == 1, evidence(result)
+    assert _state(world) == half, f"{reader} changed the project"
 
 
 def _killed_bootstrap(root: Path, apm_binary_path: Path) -> tuple[FaultWorld, str]:

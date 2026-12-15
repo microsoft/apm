@@ -629,11 +629,16 @@ def for_destination(path: Path, mode: int | dict[str, int], copy: Path) -> int |
     }
 
 
+def store_owner(store: Path) -> Path:
+    """The record whose owner lock a deploy journal store holds: inside the store (#6383)."""
+    return store / "journal"
+
+
 def own_store(store: Path) -> None:
     """Hold *store*'s owner lock for as long as this process journals into it (#6383)."""
     from apm_cli.install.locking import hold_record_owner
 
-    hold_record_owner(store)
+    hold_record_owner(store_owner(store))
 
 
 def release_store(store: Path) -> None:
@@ -642,7 +647,7 @@ def release_store(store: Path) -> None:
     from apm_cli.utils.realpath_win import release_held
 
     release_held(store)
-    release_record_owner(store)
+    release_record_owner(store_owner(store))
 
 
 def remove_store(store: Path) -> None:

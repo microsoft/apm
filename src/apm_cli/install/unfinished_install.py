@@ -27,6 +27,7 @@ def unfinished_install_advice(
     from apm_cli.core.remediation import INTERRUPTED_ADD_ORPHANED
     from apm_cli.core.scope import get_apm_home, get_modules_dir
     from apm_cli.install.deploy_replay_state import unfinished_deploy
+    from apm_cli.install.journal_modes import store_owner
     from apm_cli.install.locking import record_owner_alive
     from apm_cli.install.manifest_journal import manifest_record_path, unfinished_manifest_advice
     from apm_cli.install.transaction import _committed_lockfile, _deploy_root_of
@@ -50,7 +51,7 @@ def unfinished_install_advice(
         workspace,
         lambda: _committed_lockfile(workspace),
     )
-    if any(not record_owner_alive(store) for store in stores):
+    if any(not record_owner_alive(store_owner(store)) for store in stores):
         return (
             "An interrupted install left deployed files its lockfile does not "
             f"record{stopped}. {INTERRUPTED_ADD_ORPHANED.sentence()}"
