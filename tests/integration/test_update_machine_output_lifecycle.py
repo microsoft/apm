@@ -288,3 +288,125 @@ def test_a_named_update_reports_no_restore_for_an_unselected_stale_copy(
 
     assert named.returncode == 0, _evidence(named)
     assert _document(named)["data"]["cache_restored"] is False, _evidence(named)
+
+
+# -- #6586: the report claims exactly what the lockfile records ----------------
+
+
+def _report_world(tmp_path: Path, apm_binary_path: Path, *, child: bool = False):
+    """moving-pkg (optionally depending on child-pkg) behind local Git rewrites."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    packages = LocalPackageFactory(isolated.package_root)
+    repos = LocalGitRepositoryFactory(isolated.repository_root, env=isolated.subprocess_env())
+    child_dep = {"git": "https://github.com/apm-fixture-org/child-pkg.git", "ref": "main"}
+    plan = [("child-pkg", ()), ("moving-pkg", (child_dep,))] if child else [("moving-pkg", ())]
+    made = {}
+    for name, deps in plan:
+        source = packages.create(name, version="1.0.0", dependencies=deps)
+        packages.add_skill(source, name, f"---\nname: {name}\ndescription: m\n---\nm\n")
+        repo = repos.create(name, source_tree=source.root)
+        first = repos.commit(repo, message="first")
+        repos.install_url_rewrite(repo, f"https://github.com/apm-fixture-org/{name}.git")
+        made[name] = (repo, first)
+    project = packages.create("consumer", targets=("claude",))
+    env = isolated.subprocess_env()
+    env.update(APM_NON_INTERACTIVE="1", COLUMNS="200")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def apm(*args: str) -> CommandResult:
+        return runner.run(args, cwd=project.root, env=env, scenario_id=" ".join(args))
+
+    return project.root, repos, made, apm
+
+
+def _declare(root: Path, ref: str | None) -> None:
+    manifest = load_yaml(root / "apm.yml")
+    entry = {"git": _REMOTE} if ref is None else {"git": _REMOTE, "ref": ref}
+    manifest["dependencies"] = {"apm": [entry]}
+    dump_yaml(manifest, root / "apm.yml")
+
+
+def _locked_row(root: Path, key: str = _KEY) -> dict:
+    lock = load_yaml(root / "apm.lock.yaml")
+    (row,) = [row for row in lock["dependencies"] if row.get("repo_url") == key]
+    return row
+
+
+def test_removing_a_locked_ref_reports_the_lock_entry_it_writes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6586 case 1: ref main locked at A, ref removed, default branch at B: the
+    report's target is the written entry (no ref, B), observed applied."""
+    root, repos, made, apm = _report_world(tmp_path, apm_binary_path)
+    repo, _first = made["moving-pkg"]
+    _declare(root, "main")
+    assert apm("install").returncode == 0
+    (repo.worktree / "NOTES.md").write_text("second\n", encoding="utf-8")
+    second = repos.commit(repo, message="second")
+    _declare(root, None)
+
+    result = apm("update", "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    row = _locked_row(root)
+    assert (row.get("resolved_ref"), row["resolved_commit"]) == (None, second.sha), row
+    (change,) = _document(result)["data"]["plan"]["changes"]
+    assert change["to"] == {"ref": None, "commit": second.sha}, change
+    assert change["observed"] == "applied", change
+
+
+def test_an_unpinned_dependency_locked_without_a_ref_stays_unchanged(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: declared and locked without a ref, same commit: no change reported."""
+    root, _repos, _made, apm = _report_world(tmp_path, apm_binary_path)
+    _declare(root, None)
+    assert apm("install").returncode == 0
+    before = (root / "apm.lock.yaml").read_bytes()
+
+    result = apm("update", "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    data = _document(result)["data"]
+    assert data["outcome"] == "no-changes" and data["plan"]["changes"] == [], data
+    assert (root / "apm.lock.yaml").read_bytes() == before
+
+
+def test_a_ref_only_update_between_masked_refs_is_observed_applied(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6586 case 2: two refs that mask alike, same commit: observed matches the
+    lockfile (applied) while the output keeps both refs masked."""
+    root, repos, made, apm = _report_world(tmp_path, apm_binary_path)
+    repo, first = made["moving-pkg"]
+    for name in ("release=2026.01", "release=2026.02"):
+        repos.tag(repo, name, first)
+    _declare(root, "release=2026.01")
+    assert apm("install").returncode == 0
+    _declare(root, "release=2026.02")
+
+    result = apm("update", "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    assert _locked_row(root)["resolved_ref"] == "release=2026.02"
+    (change,) = _document(result)["data"]["plan"]["changes"]
+    assert change["observed"] == "applied", change
+    assert "2026.0" not in result.stdout, result.stdout
+
+
+def test_a_named_update_reports_a_restored_transitive_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6586 case 3: updating the parent restores its child's stale copy, and the
+    report says so."""
+    root, _repos, _made, apm = _report_world(tmp_path, apm_binary_path, child=True)
+    _declare(root, "main")
+    assert apm("install").returncode == 0
+    stale = root / "apm_modules" / "apm-fixture-org" / "child-pkg" / "apm.yml"
+    stale.write_text(stale.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+
+    result = apm("update", _KEY, "--yes", "-f", "json")
+
+    assert result.returncode == 0, _evidence(result)
+    assert "# edited" not in stale.read_text(encoding="utf-8")
+    assert _document(result)["data"]["cache_restored"] is True, _evidence(result)
