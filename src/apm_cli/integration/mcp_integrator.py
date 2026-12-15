@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import tomlkit
+import yaml
 from tomlkit.exceptions import TOMLKitError
 
 from apm_cli.adapters.client._remote_shapes import harness_label
@@ -36,7 +37,6 @@ from apm_cli.deps.lockfile import (
 )
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
 from apm_cli.integration.mcp_config_cleanup import (
-    _clean_hermes_mcp_config,
     _cleanup_failure_message,
     _reject_symlink_config,
     _shown,
@@ -65,6 +65,7 @@ from apm_cli.utils.console import (
     _rich_warning,
 )
 from apm_cli.utils.staging_guard import assert_no_staging_paths
+from apm_cli.utils.yaml_io import load_yaml_str, yaml_to_str
 
 if TYPE_CHECKING:
     from apm_cli.core.command_logger import CommandLogger
@@ -236,6 +237,58 @@ def _clean_json_mcp_config(
     except Exception as exc:
         _log.debug("Failed to clean stale MCP servers from %s", label, exc_info=True)
         if fail_on_write_error:
+            raise RequiredIntegrationError(_cleanup_failure_message(label, exc)) from exc
+        return 0
+
+
+def _clean_hermes_mcp_config(
+    config_path: Path,
+    stale_names: builtins.set,
+    logger,
+    fail_on_write_error: bool = False,
+    verify: Callable[[str], builtins.set] | None = None,
+) -> int:
+    """Atomically remove stale servers from Hermes' YAML config.
+
+    *verify* is the ownership owner's check on the text read here (#4792).
+    """
+    label = "Hermes config.yaml"
+    if (
+        _reject_symlink_config(
+            config_path,
+            label,
+            logger,
+            fail_on_write_error=fail_on_write_error,
+        )
+        or not config_path.exists()
+    ):
+        return 0
+    try:
+        text = config_path.read_text(encoding="utf-8")
+        if verify is not None:
+            stale_names = verify(text)
+        config = load_yaml_str(text)
+        if config is None:
+            config = {}
+        if not isinstance(config, dict):
+            raise ValueError("Hermes config root must be a mapping")
+        if object_server_table(config, "mcp_servers") is None:
+            raise ValueError("Hermes mcp_servers must be a mapping")
+        servers = config.get("mcp_servers") or {}
+        removed = [name for name in stale_names if name in servers]
+        for name in removed:
+            del servers[name]
+        if removed:
+            config["mcp_servers"] = servers
+            atomic_write_text(config_path, yaml_to_str(config), new_file_mode=0o600)
+            for name in removed:
+                logger.progress(f"Removed stale MCP server '{name}' from {label}")
+        return len(removed)
+    except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError) as exc:
+        _log.debug("Failed to clean stale MCP servers from %s", label, exc_info=True)
+        if fail_on_write_error:
+            from apm_cli.install.errors import RequiredIntegrationError
+
             raise RequiredIntegrationError(_cleanup_failure_message(label, exc)) from exc
         return 0
 
