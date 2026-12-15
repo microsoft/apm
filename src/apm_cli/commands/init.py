@@ -21,7 +21,7 @@ from ..core.project_name import (
     resolve_bootstrap_project_name as _resolve_bootstrap_project_name,
 )
 from ..core.project_name import validate_project_name as _validate_project_name
-from ..core.target_catalog import AUTO_DETECT_ORDER
+from ..core.target_catalog import AUTO_DETECT_ORDER, is_vendor_target_id
 from ..core.target_detection import (
     EXPLICIT_ONLY_TARGETS,
     TargetParamType,
@@ -883,8 +883,11 @@ def _resolve_init_targets(
         # No signals, no flag -> omit targets (Tier 3 auto-detect at compile/install)
         return None
 
-    # Case 3: interactive prompt (TTY confirmed)
-    return _prompt_target_selection(prechecked, signal_hints)
+    # Case 3: interactive prompt (TTY confirmed). The menu lists handled targets
+    # only, so declared x- vendor entries are carried through it (#6588).
+    selected = _prompt_target_selection(prechecked, signal_hints)
+    carried = sorted(t for t in prechecked if is_vendor_target_id(t))
+    return [*(selected or []), *carried] if carried else selected
 
 
 def _read_existing_targets(project_root: Path) -> list[str]:
