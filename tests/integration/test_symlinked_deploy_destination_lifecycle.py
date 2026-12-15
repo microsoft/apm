@@ -194,3 +194,29 @@ def test_install_g_refuses_a_nested_skills_link_another_user_owns(
     assert inner.is_symlink() and os.readlink(inner) == pointer
     assert not any(foreign.iterdir()), "wrote through a foreign link"
     assert world.state() == before, text
+
+
+@pytest.mark.parametrize("kind", ["dangling", "outside"])
+def test_a_linked_parent_of_the_skills_folder_is_named_with_its_target(
+    kind: str, tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Codex deploys skills to .agents/skills; when .agents itself is the link, the
+    refusal names that link and where it points (#5657), once, before any write."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _skill_package(world.project / "vendor" / "e", "e")
+    _manifest(world, ["./vendor/e"], [])
+    outside = world.project.parent / "outside-agents"
+    if kind == "outside":
+        outside.mkdir()
+    (world.project / ".agents").symlink_to(outside, target_is_directory=True)
+    target = os.readlink(world.project / ".agents")
+    before = tree_digest(world.project)
+
+    result = world.apm("install", "--target", "codex", expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 1, text
+    refusal = f"Refusing deployment through a symlinked path component: .agents -> {target}. "
+    assert text.count(refusal + _REMEDY) == 1, text
+    assert tree_digest(world.project) == before, text
+    assert not outside.exists() or not any(outside.iterdir()), "wrote through the link"

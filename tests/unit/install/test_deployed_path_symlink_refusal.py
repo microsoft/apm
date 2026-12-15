@@ -104,6 +104,9 @@ def test_the_refusal_names_the_readlink_target_as_shown_text(
 ) -> None:
     """#5657: <link> -> <target>, printable ASCII, without a Windows long-path prefix."""
     monkeypatch.setattr(os, "readlink", lambda _path: pointer)
+    # Only Windows readlink adds the \\?\ prefix; on POSIX it is part of a name.
+    if os.name != "nt" and pointer.startswith("\\\\?\\"):
+        shown = pointer
     expected = (
         f"Refusing deployment through a symlinked path component: .claude/skills -> {shown}. "
         "Replace the symlink with a regular directory or remove it, then retry."
@@ -142,3 +145,15 @@ def test_a_home_link_refusal_names_a_link_whose_name_holds_the_arrow(
         f"Refusing deployment through a symlinked path component: skills -> old -> {outside}. "
     )
     assert refused_link(refused.value) == "skills -> old"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX file name may start with \\\\?\\")
+def test_a_posix_link_target_keeps_a_literal_extended_prefix(tmp_path: Path) -> None:
+    """On POSIX ``\\\\?\\C:\\x`` is a name, not a Windows prefix: it is shown as written."""
+    literal = "\\\\?\\C:\\work\\outside"
+    (tmp_path / "skills").symlink_to(literal, target_is_directory=True)
+
+    with pytest.raises(SymlinkedDeployError) as refused:
+        raise SymlinkedDeployError("skills", tmp_path)
+
+    assert f"component: skills -> {literal}. " in str(refused.value), refused.value

@@ -1036,6 +1036,11 @@ def _loops(path: Path) -> bool:
     return False
 
 
+#: Windows ``readlink`` returns an extended-length ``\\?\`` prefix a refusal strips;
+#: on POSIX the same text is a legal file name and is shown as written (#5657).
+_WINDOWS_READLINK = os.name == "nt"
+
+
 def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
     """The one refusal for a deploy reached through a linked directory (#5174, #5287).
 
@@ -1055,7 +1060,8 @@ def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
         except OSError:
             target = None
         if target is not None:
-            shown_target = strip_extended_prefix_text(target)
+            # Only Windows readlink adds the prefix; on POSIX it is part of a name.
+            shown_target = strip_extended_prefix_text(target) if _WINDOWS_READLINK else target
             shown_with_target = printable_ascii_text(f"{link} -> {shown_target}")
     remedy = "Replace the symlink with a regular directory or remove it, then retry."
     found = (
@@ -1489,6 +1495,19 @@ def _existing_link(path: Path) -> bool:
         return _is_link(path)
     except FileNotFoundError:
         return False
+
+
+def linked_component_rel(base_dir: Path, rel: Path) -> str:
+    """The linked component of *rel* a refusal names (``.agents`` for ``.agents/skills``).
+
+    The refusal shows where that link points (#5657); *rel* itself is named when
+    the walk cannot pin the link.
+    """
+    try:
+        link = first_symlink_component(base_dir, base_dir / rel)
+    except (OSError, ValueError):
+        link = None
+    return link.relative_to(base_dir).as_posix() if link is not None else rel.as_posix()
 
 
 def first_symlink_component(base_dir: Path, path: Path) -> Path | None:
