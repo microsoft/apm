@@ -360,6 +360,10 @@ def _source_files(
             skipped.add("bin")
             notes.append(f"skill '{name}': bin/ not deployed ({bin_skip})")
         dirnames[:] = [d for d in dirnames if d not in skipped]
+        if ".gitignore" in filenames:
+            # It would change the ignore rules the destination check relies on.
+            rel = (here / ".gitignore").relative_to(folder).as_posix()
+            problems.append(f"skill '{name}': ships {rel}; skills with ignore rules are refused")
         files.extend(here / f for f in filenames if f not in skipped)
     for error in errors:
         problems.append(f"skill '{name}': cannot read {error.filename} ({error.strerror})")
@@ -596,10 +600,14 @@ def _fill(
     project = plan.checkout.project
     if problems:
         return
-    bin_skips = {Path(os.path.normpath(pkg.root)): _bin_skip(pkg, policy) for pkg in packages}
+    bin_skips: dict[Path, str | None] = {}
     found: list[tuple[str, Path, str]] = []
     for pkg in packages:
-        found.extend((name, folder, pkg.source) for name, folder in _skills_of(pkg, problems))
+        decision = _bin_skip(pkg, policy)
+        for name, folder in _skills_of(pkg, problems):
+            found.append((name, folder, pkg.source))
+            # Each skill folder carries its package's executables decision.
+            bin_skips[Path(os.path.normpath(folder))] = decision
     plan.skills = _place(found, roots, problems)
     team = team_skill_names(project, lock)
     for skill in plan.skills:

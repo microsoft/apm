@@ -167,3 +167,32 @@ def test_a_junctioned_nested_folder_refuses_before_any_write(
     assert result.exit_code != 0
     assert _DEST in result.stdout + result.stderr
     assert (elsewhere / "notes.md").read_text(encoding="ascii") == "notes v1\n"
+
+
+def test_an_oversized_record_is_refused_before_publishing(tmp_path: Path) -> None:
+    """The writer holds the reader's size cap: nothing is published past it."""
+    from apm_cli.personal.store import (
+        STATE_APPLYING,
+        AppliedProfile,
+        AppliedSkill,
+        Checkout,
+        ProfileError,
+        Record,
+        write_record,
+    )
+
+    project = tmp_path / "project"
+    git_dir = project / ".git"
+    git_dir.mkdir(parents=True)
+    checkout = Checkout(project=project, git_dir=git_dir)
+    digest = "sha256:" + "0" * 64
+    files = {f"{_DEST}/refs/{index:06d}-{'x' * 40}.md": digest for index in range(40000)}
+    huge = AppliedProfile(
+        state=STATE_APPLYING,
+        skills={"my-a": AppliedSkill(source="/x/pa", dirs={_DEST: ["claude"]})},
+        files=files,
+    )
+    with pytest.raises(ProfileError, match="would exceed"):
+        write_record(checkout, Record(profiles={"mine-a": huge}))
+    assert not checkout.record_path.exists()
+    assert not (git_dir / "apm").exists()

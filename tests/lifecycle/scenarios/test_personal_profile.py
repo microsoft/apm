@@ -829,3 +829,35 @@ def test_a_linked_record_folder_never_touches_another_checkout(lifecycle_world: 
     assert "A link sits on the personal record path" in reset.stdout + reset.stderr
     assert _personal_state(b, b.project) == record_b
     assert _tree(a.project) == before
+
+
+def test_a_skill_shipping_ignore_rules_refuses_before_any_write(lifecycle_world: World) -> None:
+    """A skill-local .gitignore could re-include a private file; it is refused."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    (pkg / ".apm" / "skills" / "my-a" / ".gitignore").write_text("!SKILL.md\n", encoding="ascii")
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert "ships .gitignore" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+def test_an_authored_skill_bin_folder_follows_the_executables_policy(
+    lifecycle_world: World,
+) -> None:
+    """The package's executables decision applies to every skill folder it ships."""
+    a, _b, personal = _two_checkouts(lifecycle_world, policy="exec-deny-all")
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    tool = pkg / ".apm" / "skills" / "my-a" / "bin" / "tool"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\necho hi\n", encoding="ascii")
+    tool.chmod(0o755)
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    applied = _run(a, "profile", "apply", "mine-a")
+    assert "skill 'my-a': bin/ not deployed" in applied.stdout
+    deployed = a.project / ".claude/skills/my-a"
+    assert (deployed / "SKILL.md").is_file()
+    assert not (deployed / "bin").exists()
+    assert [p for p in deployed.rglob("*") if p.is_file() and p.stat().st_mode & 0o111] == []

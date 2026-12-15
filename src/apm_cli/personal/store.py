@@ -279,8 +279,14 @@ def write_record(checkout: Checkout, record: Record) -> None:
             for name, applied in sorted(record.profiles.items())
         },
     }
+    text = json.dumps(body, indent=2, sort_keys=False) + "\n"
+    if len(text.encode("utf-8")) > _MAX_RECORD_BYTES:
+        raise ProfileError(
+            f"The personal record would exceed {_MAX_RECORD_BYTES >> 20} MiB "
+            "(too many files); nothing was written."
+        )
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(body, indent=2, sort_keys=False) + "\n")
+    atomic_write_text(path, text)
 
 
 __all__ = [
