@@ -60,11 +60,6 @@ _SHAPES = ("plain", "edited", "symlinked", "relinked")
 _RECOVERIES = ("replay", "rollback", "update")
 _PROCESSES = ("fresh", "reused")
 
-_KEPT_LEAK = (
-    "process-global state leak (#6467 _KEPT_FOR_USER): a later invocation of the same "
-    "process skips its own apm.yml rollback because an earlier one kept a user edit"
-)
-
 
 def _in_process_cells() -> list:
     cells = []
@@ -74,12 +69,6 @@ def _in_process_cells() -> list:
                 for recovery in _RECOVERIES:
                     for process in _PROCESSES:
                         marks = []
-                        if (
-                            process == "reused"
-                            and point == "after-rename"
-                            and shape in ("edited", "relinked")
-                        ):
-                            marks.append(pytest.mark.xfail(strict=True, reason=_KEPT_LEAK))
                         cells.append(
                             pytest.param(
                                 point,
