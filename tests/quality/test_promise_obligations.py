@@ -698,6 +698,25 @@ def test_a_cell_earns_no_credit_for_a_dimension_that_did_not_vary(
     )  # an unrecorded dimension is not credit
 
 
+@pytest.mark.parametrize(
+    ("argv", "scope"),
+    [
+        (("apm", "install", "-gv"), "user"),  # grouped short switches, as Click reads them
+        (("apm", "install", "-vg"), "user"),
+        (("apm", "install", "--mcp", "x", "--", "-g"), "project"),  # forwarded after --
+        (("apm", "lock", "-g", "export"), "user"),  # a group's own scope option
+        (("apm", "approve", "--user", "p"), "user"),
+        (("python", "-m", "apm_cli.cli", "deps", "list", "--global"), "user"),
+        (("apm", "deps", "list"), "project"),
+        (("apm", "audit", "--ci"), "declared"),  # no scope option: the caller's scope
+    ],
+)
+def test_observed_scope_follows_the_clis_own_option_parsing(argv, scope: str) -> None:
+    result = CommandResult(argv, 0, "", "", Path("."))
+    observed = oracles.observed_dimensions("declared", None, result)["scope"]
+    assert observed == scope
+
+
 def test_receipts_record_the_dimensions_the_step_observed(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()

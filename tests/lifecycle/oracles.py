@@ -17,6 +17,7 @@ credit ``tests/quality/test_promise_obligations.py`` accepts.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import itertools
 import json
@@ -28,7 +29,6 @@ from typing import Protocol
 
 from apm_cli.core.remediation import ORPHANED_PACKAGES
 from apm_cli.deps.lockfile import LockFile
-from apm_cli.install.argv import _split_argv_at_double_dash
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
 from tests.lifecycle import list_oracle, receipts
@@ -442,13 +442,8 @@ def _emit_receipt(
     )
 
 
-_USER_SCOPE_FLAGS = frozenset({"--global", "-g", "--user"})
-# Commands whose scope a flag selects (tests/lifecycle/driver.py); others run at the
-# scope their caller chose (the working directory), so the declared scope stands.
-_SCOPED_COMMANDS = frozenset(
-    {"install", "update", "uninstall", "deps", "lock", "compile", "list", "outdated"}
-    | {"approve", "deny"}
-)
+# Option spellings that select user scope (``--global``/``-g``, ``approve --user``).
+_USER_SCOPE_OPTS = frozenset({"--global", "-g", "--user"})
 _FAST_PATH_TRACE = re.compile(r"^\[i\] install fast path: (.+)$", re.M)
 
 
@@ -484,13 +479,54 @@ def _observed_world(before: Observation | ArtifactSnapshotSet | None) -> str:
 
 
 def _observed_scope(declared: str, result: CommandResult | None) -> str:
+    """``user`` or ``project`` as APM's own parser reads the argv; *declared* otherwise.
+
+    The CLI's Click commands parse the arguments, so grouped short switches
+    (``-gv``) count and anything after ``--`` (a forwarded MCP command) does not.
+    A command with no scope option runs where its caller chose (*declared*).
+    """
     if result is None:
         return "unobserved"
-    # Arguments after ``--`` belong to the forwarded command (apm install --mcp x -- ...).
-    argv = set(_split_argv_at_double_dash(list(result.command))[0])
-    if argv & _USER_SCOPE_FLAGS:
-        return "user"
-    return "project" if argv & _SCOPED_COMMANDS else declared
+    return _scope_of(_apm_args(tuple(result.command))) or declared
+
+
+def _apm_args(command: tuple[str, ...]) -> tuple[str, ...]:
+    """The APM arguments of *command*, after its entry point (``python -m apm_cli.cli`` or apm)."""
+    if "apm_cli.cli" in command:
+        return command[command.index("apm_cli.cli") + 1 :]
+    return command[1:]
+
+
+@functools.lru_cache(maxsize=512)
+def _scope_of(args: tuple[str, ...]) -> str:
+    """``user``/``project`` for a command with a scope option, ``""`` without one."""
+    import click
+
+    from apm_cli.cli import cli
+
+    command: click.Command | None = cli
+    name, rest, parent, scoped = "apm", list(args), None, False
+    try:
+        while command is not None:
+            ctx = command.make_context(name, rest, parent=parent, resilient_parsing=True)
+            for param in command.params:
+                if _USER_SCOPE_OPTS & set(param.opts):
+                    scoped = True
+                    if ctx.params.get(param.name):
+                        return "user"
+            # Click 8.2 keeps a group's subcommand in _protected_args (args in Click 9).
+            remaining = [*getattr(ctx, "_protected_args", ()), *ctx.args]
+            if not isinstance(command, click.Group) or not remaining:
+                break
+            name, rest, parent = remaining[0], remaining[1:], ctx
+            # Click's own lookup: the full command (APM's get_command may swap in the
+            # option-less install fast entry and clears an in-process manifest cache).
+            command = click.Group.get_command(command, ctx, name)
+            resolved = getattr(command, "resolved", None)
+            command = resolved() if callable(resolved) else command
+    except click.ClickException:
+        return "unobserved"  # a usage error runs at no scope
+    return "project" if scoped else ""
 
 
 def _observed_served(result: CommandResult | None) -> str:
