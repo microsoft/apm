@@ -104,3 +104,50 @@ def test_i10_allows_uninstall_g_to_remove_a_lock_recorded_file_through_a_user_li
     assert bool(found) is flagged, found
     assert (dotfiles / "claude" / remove).exists() is False
     assert (home / ".claude").is_symlink()
+
+
+@pytest.mark.parametrize(
+    ("plant", "flagged"),
+    [
+        pytest.param(True, True, id="user-file-under-recorded-directory"),
+        pytest.param(False, False, id="recorded-directory-with-only-recorded-content"),
+    ],
+)
+def test_i10_x1_never_lets_a_recorded_directory_vouch_for_an_unrecorded_file(
+    tmp_path: Path, plant: bool, flagged: bool
+) -> None:
+    """I10-X1 exempts recorded paths only: a recorded directory and its recorded files
+    may go through the user's link in ``uninstall -g``, a user file planted inside it may not.
+    """
+    import shutil
+
+    from apm_cli.deps.lockfile import LockFile
+    from tests.lifecycle import oracles
+
+    home, dotfiles = _user_root_world(tmp_path)
+    if plant:
+        (dotfiles / "claude" / "skills" / "x" / "user-notes.md").write_text("mine\n")
+    lock = LockFile()
+    lock.local_deployed_file_hashes = {
+        ".claude/skills/x": "recorded",
+        ".claude/skills/x/SKILL.md": "recorded",
+    }
+
+    def observe() -> oracles.Observation:
+        artifacts = ArtifactSnapshotSet.capture({"home": home, "dotfiles": dotfiles})
+        return oracles.Observation(None, artifacts, frozenset(), home, lock, user_scope=True)
+
+    before = observe()
+    shutil.rmtree(dotfiles / "claude" / "skills" / "x")
+    after = observe()
+
+    found = oracles._CHECKS["I10"](before, after, None, None, oracles.Operation("uninstall"))
+
+    assert bool(found) is flagged, found
+    if plant:
+        assert found == [
+            oracles.Violation(
+                "I10",
+                "uninstall removed dotfiles:claude/skills/x/user-notes.md through link home:.claude",
+            )
+        ]

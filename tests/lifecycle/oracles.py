@@ -104,8 +104,9 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
     "I10": OracleLaw(
         "no removal through a link: a path present before and absent after never lies "
         "below a link or below a link's target; removing a link itself is allowed (#6453) "
-        "(I10-X1, links.scope_policy #5578: uninstall -g may remove a file the lock records "
-        "through a user-owned link in the deploy root)",
+        "(I10-X1, links.scope_policy #5578: uninstall -g may remove a path the lock records, "
+        "never an unrecorded file below a recorded directory, through a user-owned link in "
+        "the deploy root)",
         ("links.scope_policy",),
     ),
     "R": OracleLaw(
@@ -1409,8 +1410,10 @@ def removals_through_links(
 
     Removing a link itself (unlinking it) deletes nothing through it and is allowed.
     I10-X1: *proven* is ``(deploy root id, lock-recorded paths)`` for ``uninstall -g``;
-    a removal through a user-owned link in that root, of a recorded path or a path
-    below one, is the authorized #5578 cleanup and is allowed.
+    a removal through a user-owned link in that root of a recorded path, or of a
+    directory that holds recorded paths, is the authorized #5578 cleanup and is allowed.
+    A recorded directory never vouches for an unrecorded file below it: that file is
+    judged on its own and flagged.
 
     O(links) to map targets plus O(removed paths x depth); no filesystem call.
     """
@@ -1419,6 +1422,7 @@ def removals_through_links(
     for root_id, snapshot in before.snapshots:
         removed = snapshot.diff(after.snapshot(root_id)).removed
         links = {entry.relative_path for entry in snapshot.entries if entry.kind == "symlink"}
+        directories = {e.relative_path for e in snapshot.entries if e.kind == "directory"}
         for path in sorted(removed):
             if path.rsplit("/", 1)[-1] in _BOOKKEEPING_NAMES:
                 continue
@@ -1434,20 +1438,26 @@ def removals_through_links(
             if hit is None:
                 continue
             via = targets[(root_id, _fold(hit))]
-            if proven is not None and _proven_through(via, path[len(hit) :], proven):
+            tail = path[len(hit) :]
+            if proven is not None and _proven_through(via, tail, proven, path in directories):
                 continue
             found.append(f"removed {root_id}:{path} through link {via}")
     return found
 
 
-def _proven_through(via: str, tail: str, proven: tuple[str, frozenset[str]]) -> bool:
-    """Whether *tail* below link *via* ("<root id>:<link>") is a lock-recorded deploy path."""
+def _proven_through(
+    via: str, tail: str, proven: tuple[str, frozenset[str]], directory: bool
+) -> bool:
+    """Whether *tail* below link *via* ("<root id>:<link>") is a lock-recorded deploy path,
+    or, for a *directory*, holds one (the cleanup of a directory APM's records live in)."""
     link_root, _, link = via.partition(":")
     deploy_root, recorded = proven
     if link_root != deploy_root or link in recorded:
         return False  # only a user-owned link in the deploy root carries the exemption
-    parts = f"{link}/{tail.lstrip('/')}".rstrip("/").split("/")
-    return any("/".join(parts[: n + 1]) in recorded for n in range(len(parts)))
+    path = f"{link}/{tail.lstrip('/')}".rstrip("/")
+    if path in recorded:
+        return True
+    return directory and any(r.startswith(path + "/") for r in recorded)
 
 
 def _deploy_root_id(observation: Observation) -> str | None:
@@ -1472,7 +1482,7 @@ def _i10_no_removal_through_a_link(
     uninstall = (op.command or op.name.split("-", 1)[0]) == "uninstall"
     deploy_root = _deploy_root_id(before) if before.user_scope and uninstall else None
     if deploy_root is not None:
-        proven = (deploy_root, frozenset(_lock_recorded(before.lock)))
+        proven = (deploy_root, frozenset(p.rstrip("/") for p in _lock_recorded(before.lock)))
     found = removals_through_links(before.artifacts, after.artifacts, proven=proven)
     return [Violation("I10", f"{op.name} {message}") for message in found]
 
