@@ -174,6 +174,34 @@ def _formats_kept_line(node) -> bool:
     )
 
 
+# core/remediation.py is the single owner; its W4 catalog entries sit in a part
+# it imports last and re-exports, so every caller keeps remediation.NAME.
+_OWNER_PARTS = ("core/remediation.py", "core/remediation_install_policy.py")
+
+
+def test_only_the_owner_imports_its_catalog_part() -> None:
+    """The W4 part is loaded only by core/remediation.py (importing it first is circular)."""
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
+    importers = []
+    for path in sorted(src.rglob("*.py")):
+        relative = path.relative_to(src).as_posix()
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            module = node.module or "" if isinstance(node, ast.ImportFrom) else ""
+            names = (
+                [alias.name for alias in node.names]
+                if isinstance(node, (ast.Import, ast.ImportFrom))
+                else []
+            )
+            if "remediation_install_policy" in module or any(
+                name.endswith("remediation_install_policy") for name in names
+            ):
+                importers.append(relative)
+    assert importers == ["core/remediation.py"], importers
+
+
 def test_only_the_remediation_owner_formats_kept_lines() -> None:
     import ast
     from pathlib import Path
@@ -182,7 +210,7 @@ def test_only_the_remediation_owner_formats_kept_lines() -> None:
     owners = set()
     for path in sorted(src.rglob("*.py")):
         relative = path.relative_to(src).as_posix()
-        if relative == "core/remediation.py":
+        if relative in _OWNER_PARTS:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         nested = {

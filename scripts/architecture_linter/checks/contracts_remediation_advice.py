@@ -39,6 +39,8 @@ ADVICE_RULE_ID = "contracts-tooling-remediation-advice"
 DRIFT_RULE_ID = "contracts-tooling-remediation-drift-kinds"
 _SRC = "src/apm_cli/"
 _OWNER = "src/apm_cli/core/remediation.py"
+# Catalog entries the owner imports and re-exports (move-only split of the owner).
+_OWNER_PARTS = frozenset({_OWNER, "src/apm_cli/core/remediation_install_policy.py"})
 BASELINE_PATH = ".apm/architecture/remediation-advice-baseline.json"
 
 _ADVICE = re.compile(
@@ -135,7 +137,7 @@ def advice_lines(
 
 
 def _scanned(path: str) -> bool:
-    return path.startswith(_SRC) and path.endswith(".py") and path != _OWNER
+    return path.startswith(_SRC) and path.endswith(".py") and path not in _OWNER_PARTS
 
 
 def _baseline(provider: FactsProvider) -> tuple[dict[str, int] | None, list[Violation]]:
