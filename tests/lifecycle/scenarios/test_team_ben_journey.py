@@ -51,9 +51,10 @@ from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import LOCKFILE, Dev, TeamWorld
 
 pytestmark = [
+    pytest.mark.e2e,
     pytest.mark.promise(
         "P-LAW-team.first_run_names_each_target", "P-INV-I5", "P-INV-I6", "P-INV-I9"
-    )
+    ),
 ]
 
 # Today the selection line names only the team's claude: nothing deploys for

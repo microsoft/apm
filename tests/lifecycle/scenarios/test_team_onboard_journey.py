@@ -29,7 +29,10 @@ from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import BRANCH, Dev, TeamWorld
 
-pytestmark = [pytest.mark.promise("P-LAW-team.committed_files_path_independent", "P-INV-I5")]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.promise("P-LAW-team.committed_files_path_independent", "P-INV-I5"),
+]
 
 # Today a checkout lists only the name derived from its own origin, so a fork
 # refuses the name the team committed and its first session loads no plugin.
