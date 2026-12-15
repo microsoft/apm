@@ -322,9 +322,15 @@ SHARED_MARKETPLACE_CHECK = "claude-shared-marketplace"
 """``apm audit --ci`` check name for another checkout's registry entry (#6431)."""
 
 
-def _same_plugins(other: Path, fingerprints: Mapping[str, str]) -> bool:
-    """Whether *other* deploys exactly this checkout's plugins with the same bytes."""
+def _same_plugins(other: Path, here: Path, fingerprints: Mapping[str, str]) -> bool:
+    """Whether *other* advertises and deploys exactly this checkout's plugins, same bytes.
+
+    The catalog Claude Code reads (``.claude-plugin/marketplace.json``) must be
+    byte-equal to this checkout's too: matching plugin folders behind a missing
+    or different catalog do not load the same plugins.
+    """
     from apm_cli.claude_plugins.admission import fingerprint_native_claude_source
+    from apm_cli.native_plugins.layout import CATALOG_RELATIVE
 
     if not fingerprints:
         return False  # nothing to compare: never claim the same bytes
@@ -335,6 +341,8 @@ def _same_plugins(other: Path, fingerprints: Mapping[str, str]) -> bool:
             if entry.is_dir(follow_symlinks=False) and not entry.name.startswith(".")
         }
         if names != set(fingerprints):
+            return False
+        if _regular_bytes(other / CATALOG_RELATIVE) != _regular_bytes(here / CATALOG_RELATIVE):
             return False
         return all(
             fingerprint_native_claude_source(other / plugin, portable=True) == digest
@@ -407,7 +415,7 @@ def shared_marketplace_report(
         return None
     other = _shown_path(Path(existing))
     where = f"{_shown_path(registry)} lists marketplace '{_text(name)}' at {other}"
-    if _same_plugins(Path(existing), fingerprints):
+    if _same_plugins(Path(existing), Path(location), fingerprints):
         return SharedMarketplace(
             "info",
             f"{where}, another checkout of this project with the same plugins, so "
@@ -427,16 +435,18 @@ def shared_marketplace_report(
 
 def locked_project_report(project_root: Path, lockfile: Any) -> SharedMarketplace | None:
     """:func:`shared_marketplace_report` for the project marketplace *lockfile* records."""
+    from apm_cli.claude_plugins.registrar import native_ownership
     from apm_cli.native_plugins.layout import plugins_root
-    from apm_cli.native_plugins.record import lock_native_plugins
-    from apm_cli.native_plugins.scopes import PROJECT_MARKETPLACE_PATH
+    from apm_cli.native_plugins.scopes import CLAUDE, PROJECT_MARKETPLACE_PATH
 
     try:
+        # Only plugins declared to Claude Code, as install registers the entry only then.
         records = [
-            record
-            for record in lock_native_plugins(lockfile).values()
-            if record.marketplace_path == PROJECT_MARKETPLACE_PATH
-            and _PROJECT_MARKETPLACE.match(record.marketplace)
+            own.record
+            for own in native_ownership(lockfile).values()
+            if own.record.marketplace_path == PROJECT_MARKETPLACE_PATH
+            and _PROJECT_MARKETPLACE.match(own.record.marketplace)
+            and CLAUDE in (own.harnesses if own.declared is None else own.declared)
         ]
     except Exception:
         return None  # the lockfile checks own a malformed record

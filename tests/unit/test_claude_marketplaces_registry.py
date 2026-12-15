@@ -543,6 +543,11 @@ def _plugin(root: Path, name: str, body: str) -> None:
     (root / name / "README.md").write_text(body, "utf-8")
 
 
+def _catalog(root: Path, body: str = '{"name": "x"}\n') -> None:
+    (root / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+    (root / ".claude-plugin" / "marketplace.json").write_text(body, "utf-8")
+
+
 def _fingerprints(root: Path) -> dict[str, str]:
     from apm_cli.claude_plugins.admission import fingerprint_native_claude_source
 
@@ -615,6 +620,8 @@ def test_another_checkout_with_the_same_plugins_is_one_info_line(
 ) -> None:
     _plugin(env, "kit", "same\n")
     other = _other_checkout(tmp_path, "same\n")
+    _catalog(env)
+    _catalog(other)
     before = _registry(tmp_path).read_bytes()
 
     logger = _sync_with(env, monkeypatch, claude=True)
@@ -684,3 +691,52 @@ def test_the_remedy_names_the_exact_registry_file(
     assert report.message.startswith(f"{shown} lists marketplace '{_NAME}' at ")
     assert report.remedy.to_json()["before"] == f"delete the key '{_NAME}' from {registry}"
     assert registry.read_bytes() == before
+
+
+@pytest.mark.parametrize("catalog", ["missing", "different"])
+def test_same_plugin_folders_behind_another_catalog_are_not_the_same_plugins(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog: str
+) -> None:
+    """Claude loads what the catalog advertises: equal folders alone never give [i]."""
+    _plugin(env, "kit", "same\n")
+    other = _other_checkout(tmp_path, "same\n")
+    _catalog(env)
+    if catalog == "different":
+        _catalog(other, '{"name": "x", "plugins": []}\n')
+    before = _registry(tmp_path).read_bytes()
+
+    logger = _sync_with(env, monkeypatch, claude=True)
+
+    assert logger.infos == []
+    (line,) = logger.warnings
+    assert "another checkout of this project with different plugins" in line
+    assert _registry(tmp_path).read_bytes() == before
+
+
+@pytest.mark.parametrize("declared", [["copilot"], ["claude"]], ids=["copilot-only", "claude"])
+def test_audit_reports_only_plugins_declared_to_claude(
+    env: Path, tmp_path: Path, declared: list[str]
+) -> None:
+    """A Copilot-only project never gets a Claude warning it cannot act on."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.native_plugins.claude_marketplaces import locked_project_report
+    from apm_cli.native_plugins.record import NativePluginRecord
+
+    _plugin(env, "kit", "v2\n")
+    _other_checkout(tmp_path, "v1\n")
+    before = _registry(tmp_path).read_bytes()
+    lockfile = LockFile()
+    lockfile.add_dependency(
+        LockedDependency(
+            repo_url="org/kit",
+            native_plugin=NativePluginRecord(
+                "kit", _fingerprints(env)["kit"], _NAME, "./.agents/plugins"
+            ),
+            native_declared=declared,
+        )
+    )
+
+    report = locked_project_report(env.parents[1], lockfile)
+
+    assert (report is not None) is (declared == ["claude"])
+    assert _registry(tmp_path).read_bytes() == before
