@@ -1128,9 +1128,31 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
 
     owned = owned_duplicate_lines(result)
     found = [v for v in found if _duplicated_line(v.message) not in owned]
+    found = _family_cells(result, found)
     for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
         if "Traceback (most recent call last)" in text:
             found.append(Violation("I9", f"{stream} has a Python traceback"))
+    return found
+
+
+def _family_cells(result: CommandResult, found: list[Violation]) -> list[Violation]:
+    """Excuse what a STRICT family-only known cell owns; a cell that owns nothing fails."""
+    from tests.utils.lifecycle_evidence import KNOWN_OUTPUT_CELLS, apm_args
+
+    args = apm_args(result.command)
+    for cell in KNOWN_OUTPUT_CELLS:
+        if not cell.family_only or cell.law != "I9" or not cell.covers(args, "", result.stdout):
+            continue
+        mine = [v for v in found if re.search(cell.message, v.message)]
+        if not mine:
+            found.append(
+                Violation(
+                    "I9",
+                    f"known cell {cell.id} ({cell.issue}) did not fail; "
+                    "the defect now passes, so remove the cell",
+                )
+            )
+        found = [v for v in found if v not in mine]
     return found
 
 
