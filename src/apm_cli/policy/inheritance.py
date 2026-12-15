@@ -279,6 +279,7 @@ def _merge_manifest(parent: ManifestPolicy, child: ManifestPolicy) -> ManifestPo
         content_types=_merge_content_types(parent.content_types, child.content_types),
         require_explicit_includes=parent.require_explicit_includes
         or child.require_explicit_includes,
+        require_explicit_targets=parent.require_explicit_targets or child.require_explicit_targets,
     )
 
 

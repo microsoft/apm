@@ -215,6 +215,7 @@ def _is_policy_empty(policy: ApmPolicy) -> bool:
             policy.manifest.scripts != "allow",
             policy.manifest.content_types is not None,
             policy.manifest.require_explicit_includes,
+            policy.manifest.require_explicit_targets,
             policy.unmanaged_files.effective_action != "ignore",
             policy.unmanaged_files.directories is not None,
             policy.unmanaged_files.exclude is not None,

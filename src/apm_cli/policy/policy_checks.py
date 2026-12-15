@@ -1886,6 +1886,7 @@ def run_policy_checks(
     modules_root: Path | None = None,
     no_policy: bool = False,
     policy_source: str | None = None,
+    audit: bool = False,
 ) -> CIAuditResult:
     """Run the full set of policy checks against a project on disk.
 
@@ -1897,6 +1898,10 @@ def run_policy_checks(
 
     *modules_root* and *no_policy* select the same MCP view the baseline
     config-consistency check reads (the CI scratch replay, when prepared).
+
+    *audit* adds the audit-only checks (``explicit-targets``, #1882). Only
+    ``apm audit`` sets it; the install no-op fast path never does, so an
+    audit-only requirement never changes what install does.
 
     These checks are ADDED to baseline checks -- caller runs both.
     When *fail_fast* is ``True`` (default), stops after the first
@@ -2043,9 +2048,15 @@ def run_policy_checks(
     ):
         return result
 
-    # Manifest checks (14-15)
+    # Manifest checks (14-15); explicit targets is audit-only (#1882).
     if _run(_check_required_manifest_fields(raw_yml, policy.manifest)):
         return result
+    if audit:
+        # Imported here: install imports this module and has an import budget.
+        from .explicit_targets_check import check_explicit_targets
+
+        if _run(check_explicit_targets(raw_yml, policy.manifest)):
+            return result
     if lock is not None and policy.manifest.content_types is not None:
         from .content_types_check import audit_content_types
 

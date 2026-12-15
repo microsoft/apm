@@ -991,7 +991,8 @@ class TestUnmanagedNonDuplication:
 # -- Integration: run_policy_checks ---------------------------------
 class TestRunPolicyChecks:
     def test_returns_all_23_checks(self, tmp_path):
-        """Full run should produce exactly 23 checks."""
+        """Full run should produce exactly 24 checks (explicit-targets is #1882,
+        mcp-pinned-version is #5542)."""
         _write_apm_yml(
             tmp_path,
             {
@@ -1014,9 +1015,14 @@ class TestRunPolicyChecks:
         (tmp_path / ".github" / "prompts" / "x.md").write_text("ok", encoding="utf-8")
 
         policy = ApmPolicy()
-        result = run_policy_checks(tmp_path, policy)
-        assert len(result.checks) == 23
+        result = run_policy_checks(tmp_path, policy, audit=True)
+        assert len(result.checks) == 24
         assert "mcp-pinned-version" in {check.name for check in result.checks}
+        # The install no-op path runs the same checks without the audit-only ones.
+        install_view = run_policy_checks(tmp_path, policy)
+        assert [c.name for c in install_view.checks] == [
+            c.name for c in result.checks if c.name != "explicit-targets"
+        ]
         # Default policy = all checks pass
         assert result.passed
 

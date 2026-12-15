@@ -23,6 +23,7 @@ from tests.spec_conformance._helpers import (
     validate_against,
     waive,
 )
+from tests.utils.apm_launcher import apm_command
 from tests.utils.deployment_evidence import receipted_evidence
 
 V1 = ("lockfile", "v1-git-only.yml")
@@ -546,7 +547,6 @@ def test_frozen_consumer_accepts_equivalent_local_content_hash_encodings(
     """
     import os
     import shutil
-    import sys
 
     from apm_cli.install.phases.local_content import compute_local_package_hash
     from apm_cli.utils.yaml_io import dump_yaml, load_yaml
@@ -561,7 +561,7 @@ def test_frozen_consumer_accepts_equivalent_local_content_hash_encodings(
         provider, "review", "---\nname: review\ndescription: fixture\n---\nunchanged\n"
     )
     consumer = factory.create("consumer", dependencies=("../provider",), targets=("agent-skills",))
-    runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     environment = isolated.subprocess_env()
     installed = runner.run(("install", "--no-policy"), cwd=consumer.root, env=environment)
     assert installed.returncode == 0, installed.stdout + installed.stderr
@@ -694,7 +694,6 @@ def test_frozen_fails_rather_than_keep_a_stale_executables_decision(tmp_path: Pa
     """
     import json
     import os
-    import sys
 
     from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
     from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -716,7 +715,7 @@ def test_frozen_fails_rather_than_keep_a_stale_executables_decision(tmp_path: Pa
         "executables:\n  allow:\n    ../hooky: {hooks: true}\n",
         encoding="utf-8",
     )
-    runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     env = isolated.subprocess_env()
 
     def apm(*args: str) -> tuple[int, str]:
@@ -788,7 +787,6 @@ def test_frozen_install_reverifies_deployed_file_hashes_and_fails_closed(tmp_pat
     byte-identical; an unchanged replay of the same project stays green.
     """
     import os
-    import sys
 
     from apm_cli.utils.content_hash import compute_file_hash
     from apm_cli.utils.yaml_io import dump_yaml, load_yaml
@@ -801,7 +799,7 @@ def test_frozen_install_reverifies_deployed_file_hashes_and_fails_closed(tmp_pat
     provider = factory.create("provider", targets=("agent-skills",))
     factory.add_skill(provider, "review", "---\nname: review\ndescription: fixture\n---\nok\n")
     consumer = factory.create("consumer", dependencies=("../provider",), targets=("agent-skills",))
-    runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     environment = isolated.subprocess_env()
     installed = runner.run(("install", "--no-policy"), cwd=consumer.root, env=environment)
     assert installed.returncode == 0, installed.stdout + installed.stderr

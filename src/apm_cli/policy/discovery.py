@@ -1798,6 +1798,7 @@ def _policy_to_dict(policy: ApmPolicy) -> dict:
             "scripts": policy.manifest.scripts,
             "content_types": policy.manifest.content_types,
             "require_explicit_includes": policy.manifest.require_explicit_includes,
+            "require_explicit_targets": policy.manifest.require_explicit_targets,
         },
         "unmanaged_files": {
             "action": policy.unmanaged_files.action,

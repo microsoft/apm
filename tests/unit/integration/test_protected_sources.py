@@ -1,0 +1,573 @@
+"""Table test at the owner: which paths are a declared local source (#6553)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from apm_cli.core.invocation_memo import invocation_scope
+from apm_cli.deps.lockfile import LockedDependency, LockFile, get_lockfile_path
+from apm_cli.integration.cleanup import remove_stale_deployed_files
+from apm_cli.integration.protected_sources import protected_source
+from apm_cli.models.apm_package import clear_apm_yml_cache
+from apm_cli.models.dependency import DependencyReference
+from apm_cli.utils.content_hash import compute_file_hash
+from apm_cli.utils.diagnostics import DiagnosticCollector
+from tests.utils.deployment_evidence import receipted_evidence
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-LAW-ownership.preserve_unowned", "P-OWN-file-level-deploy-sync-cleanup"),
+]
+
+
+def _project(tmp_path: Path, *paths: str) -> Path:
+    root = tmp_path / "project"
+    (root / ".claude" / "skills" / "review").mkdir(parents=True)
+    entries = "".join(f"    - path: {path}\n" for path in paths)
+    (root / "apm.yml").write_text(
+        f"name: c\nversion: 1.0.0\ndependencies:\n  apm:\n{entries}", encoding="utf-8"
+    )
+    return root
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "expected"),
+    [
+        (".claude/skills/review", True),
+        (".claude/skills/review/SKILL.md", True),
+        # One folder on a case-insensitive fs; on a case-sensitive fs a case-distinct
+        # sibling also matches, so its claim is released (kept), never deleted.
+        (".Claude/Skills/Review/SKILL.md", True),
+        (".claude/skills/review-two/SKILL.md", False),
+        (".agents/skills/review/SKILL.md", False),
+        ("cowork://skills/review", False),
+    ],
+)
+def test_a_declared_harness_local_source(tmp_path: Path, rel_path: str, expected: bool) -> None:
+    root = _project(tmp_path, "./.claude/skills/review")
+    assert protected_source(root, rel_path) is expected
+
+
+def test_a_dotdot_reentry_declaration(tmp_path: Path) -> None:
+    root = _project(tmp_path, "../project/.claude/skills/review")
+    assert protected_source(root, ".claude/skills/review/SKILL.md")
+
+
+def test_an_absolute_declaration(tmp_path: Path) -> None:
+    root = _project(tmp_path, str(tmp_path / "project" / ".claude" / "skills" / "review"))
+    assert protected_source(root, ".claude/skills/review/SKILL.md")
+
+
+def test_a_link_alias_locked_source(tmp_path: Path) -> None:
+    """The resolver canonicalizes a locked `./review` link to its real folder."""
+    root = _project(tmp_path)
+    (root / "review").symlink_to(root / ".claude" / "skills" / "review")
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency.from_dependency_ref(
+            DependencyReference.parse_from_dict({"path": "./review"}),
+            resolved_commit=None,
+            depth=1,
+            resolved_by=None,
+        )
+    )
+    lock.save(get_lockfile_path(root))
+    assert protected_source(root, ".claude/skills/review/SKILL.md")
+
+
+def test_an_undeclared_project_protects_nothing(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    assert not protected_source(root, ".claude/skills/review/SKILL.md")
+
+
+def test_a_user_scope_home_relative_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """User scope: a ~/ key is expanded with both home variables set to one native path."""
+    home = tmp_path / "home"
+    (home / ".apm").mkdir(parents=True)
+    (home / ".claude" / "skills" / "review").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    (home / ".apm" / "apm.yml").write_text(
+        "name: u\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ~/.claude/skills/review\n",
+        encoding="utf-8",
+    )
+    assert protected_source(home, ".claude/skills/review/SKILL.md", True)
+
+
+def test_an_external_user_root_absolute_stale_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CLAUDE_CONFIG_DIR outside HOME records absolute stale paths; they still match."""
+    home = tmp_path / "home"
+    (home / ".apm").mkdir(parents=True)
+    external = tmp_path / "srv" / "claude" / "skills" / "review"
+    external.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    (home / ".apm" / "apm.yml").write_text(
+        f"name: u\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: {external.as_posix()}\n",
+        encoding="utf-8",
+    )
+    assert protected_source(home, (external / "SKILL.md").as_posix(), True)
+
+
+def test_a_replacement_the_manifest_introduces_before_any_lock(tmp_path: Path) -> None:
+    """A local replacement declared in this run (no lock row yet) is a source already."""
+    root = _project(tmp_path)
+    (root / "apm.yml").write_text(
+        '$schema: "https://microsoft.github.io/apm/specs/schemas/'
+        'manifest-source-replacements-v1.schema.json"\n'
+        "name: c\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/review#v1.0.0\n"
+        "replace:\n  - for: {git: https://github.com/acme/review.git}\n"
+        "    with: {path: ./.claude/skills/review}\n",
+        encoding="utf-8",
+    )
+    assert protected_source(root, ".claude/skills/review/SKILL.md")
+
+
+def test_each_invocation_reads_the_current_declarations(tmp_path: Path) -> None:
+    """The set lives for one command: the next one sees an added declaration."""
+    root = _project(tmp_path)
+    with invocation_scope():
+        assert not protected_source(root, ".claude/skills/review/SKILL.md")
+    clear_apm_yml_cache()  # each CLI command parses apm.yml afresh
+    (root / "apm.yml").write_text(
+        "name: c\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./.claude/skills/review\n",
+        encoding="utf-8",
+    )
+    with invocation_scope():
+        assert protected_source(root, ".claude/skills/review/SKILL.md")
+
+
+@pytest.mark.parametrize("member", [None, "SKILL.md"], ids=["empty-source", "receipted-member"])
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "control"])
+def test_a_stale_parent_skill_directory_keeps_a_nested_declared_source(
+    tmp_path: Path, member: str | None, declared: bool
+) -> None:
+    """A stale parent skill-directory claim never removes a declared source inside it."""
+    nested = "./.claude/skills/bundle/inner"
+    root = _project(tmp_path, *([nested] if declared else []))
+    parent = root / ".claude" / "skills" / "bundle"
+    (parent / "inner").mkdir(parents=True)
+    (parent / "SKILL.md").write_text("bundle\n", encoding="utf-8")
+    members = [".claude/skills/bundle/SKILL.md"]
+    if member:
+        (parent / "inner" / member).write_text("inner\n", encoding="utf-8")
+        members.append(f".claude/skills/bundle/inner/{member}")
+
+    result = remove_stale_deployed_files(
+        [".claude/skills/bundle/", *members],
+        root,
+        dep_key="pkg",
+        targets=None,
+        diagnostics=DiagnosticCollector(verbose=False),
+        evidence=receipted_evidence(root),
+        recorded_hashes={rel: compute_file_hash(root / rel) for rel in members},
+    )
+
+    assert (parent / "inner").is_dir() is declared, result
+    assert not (parent / "SKILL.md").exists(), result
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "control"])
+def test_a_user_scope_source_inside_the_cowork_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared: bool
+) -> None:
+    """A cowork:// claim decodes through the cowork locator: a declared source there stays."""
+    home = tmp_path / "home"
+    (home / ".apm").mkdir(parents=True)
+    cowork = tmp_path / "cowork-skills"
+    skill = cowork / "review" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("review\n", encoding="utf-8")
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", str(cowork))
+    entry = f"    - path: {skill.parent.as_posix()}\n" if declared else "    []\n"
+    (home / ".apm" / "apm.yml").write_text(
+        f"name: u\nversion: 1.0.0\ndependencies:\n  apm:\n{entry}", encoding="utf-8"
+    )
+    stale = "cowork://skills/review/SKILL.md"
+
+    result = remove_stale_deployed_files(
+        [stale],
+        home,
+        dep_key="pkg",
+        targets=None,
+        diagnostics=DiagnosticCollector(verbose=False),
+        evidence=receipted_evidence(cowork, deploy_root=home),
+        user_scope=True,
+    )
+
+    assert skill.exists() is declared, result
+    assert (stale in result.released) is declared, result
+
+
+def test_a_manifest_link_alias_resolves_to_its_real_folder(tmp_path: Path) -> None:
+    """A manifest-only `./review` link (no lock row yet) names the real folder."""
+    root = _project(tmp_path, "./review")
+    (root / "review").symlink_to(root / ".claude" / "skills" / "review")
+    assert protected_source(root, ".claude/skills/review/SKILL.md")
+
+
+def test_cowork_root_discovery_runs_once_per_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cost: one cowork root discovery per command, not one per stale cowork claim."""
+    home = tmp_path / "home"
+    (home / ".apm").mkdir(parents=True)
+    cowork = tmp_path / "cowork-skills"
+    names = ("one", "two", "three")
+    for name in names:
+        (cowork / name).mkdir(parents=True)
+        (cowork / name / "SKILL.md").write_text(f"{name}\n", encoding="utf-8")
+    for variable in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(variable, str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    entries = "".join(f"    - path: {(cowork / name).as_posix()}\n" for name in names)
+    (home / ".apm" / "apm.yml").write_text(
+        f"name: u\nversion: 1.0.0\ndependencies:\n  apm:\n{entries}", encoding="utf-8"
+    )
+    calls = []
+
+    def discover():
+        calls.append(1)
+        return cowork
+
+    monkeypatch.setattr(
+        "apm_cli.integration.copilot_cowork_paths.resolve_copilot_cowork_skills_dir", discover
+    )
+    stale = [f"cowork://skills/{name}/SKILL.md" for name in names]
+
+    with invocation_scope():
+        result = remove_stale_deployed_files(
+            stale,
+            home,
+            dep_key="pkg",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(cowork, deploy_root=home),
+            user_scope=True,
+        )
+
+    assert sorted(result.released) == sorted(stale), result
+    assert all((cowork / name / "SKILL.md").is_file() for name in names)
+    assert len(calls) == 1, calls
+
+
+def test_a_source_the_staged_lock_drops_is_released_from_the_run_start_lock(
+    tmp_path: Path,
+) -> None:
+    """Uninstall's seam: the dependency is gone from the manifest and the staged lock, yet
+    the run-start (committed) lock still names its in-place source, so the deletion owner
+    releases a path under it instead of deleting it."""
+    from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write_scope
+
+    root = _project(tmp_path)
+    skill = root / ".claude" / "skills" / "review" / "SKILL.md"
+    skill.write_text("review\n", encoding="utf-8")
+    lock_path = get_lockfile_path(root)
+    committed = LockFile()
+    committed.add_dependency(
+        LockedDependency.from_dependency_ref(
+            DependencyReference.parse_from_dict({"path": "./.claude/skills/review"}),
+            resolved_commit=None,
+            depth=1,
+            resolved_by=None,
+        )
+    )
+    committed.save(lock_path)
+    stale = ".claude/skills/review/SKILL.md"
+
+    with invocation_scope(), lockfile_write_scope(LockfileWriter.UNINSTALL):
+        LockFile().save(lock_path)  # staged: the dependency is dropped, as uninstall does
+        assert not LockFile.read(lock_path).get_package_dependencies()
+        result = remove_stale_deployed_files(
+            [stale],
+            root,
+            dep_key="./.claude/skills/review",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(root),
+            recorded_hashes={stale: compute_file_hash(skill)},
+        )
+
+    assert result.released == [stale], result
+    assert skill.read_text(encoding="utf-8") == "review\n", result
+
+
+def test_the_next_command_sees_a_lock_changed_between_commands(tmp_path: Path) -> None:
+    """The run-start lock belongs to one command: after the lock changes between two
+    in-process commands, the second one protects the source its own start names."""
+    from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write_scope
+
+    root = _project(tmp_path)
+    skill = root / ".claude" / "skills" / "review" / "SKILL.md"
+    skill.write_text("review\n", encoding="utf-8")
+    lock_path = get_lockfile_path(root)
+    LockFile().save(lock_path)
+    with invocation_scope():
+        LockFile.read(lock_path)  # the first command starts from a lock with no source
+    declared = LockFile()
+    declared.add_dependency(
+        LockedDependency.from_dependency_ref(
+            DependencyReference.parse_from_dict({"path": "./.claude/skills/review"}),
+            resolved_commit=None,
+            depth=1,
+            resolved_by=None,
+        )
+    )
+    lock_path.write_text(declared.to_yaml(), encoding="utf-8")  # changed between commands
+    stale = ".claude/skills/review/SKILL.md"
+
+    with invocation_scope(), lockfile_write_scope(LockfileWriter.UNINSTALL):
+        assert LockFile.read(lock_path).get_package_dependencies()
+        LockFile().save(lock_path)  # staged: the dependency is dropped, as uninstall does
+        result = remove_stale_deployed_files(
+            [stale],
+            root,
+            dep_key="./.claude/skills/review",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(root),
+            recorded_hashes={stale: compute_file_hash(skill)},
+        )
+
+    assert result.released == [stale], result
+    assert skill.read_text(encoding="utf-8") == "review\n", result
+
+
+def test_a_source_the_lock_drops_survives_a_flushed_write_before_cleanup(
+    tmp_path: Path,
+) -> None:
+    """Prune's seam: the command commits the lock without the removed local dependency
+    (flush) and only then sweeps receipt orphans (dep_key ""); the source it started
+    with is still released, never deleted."""
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        flush_lockfile_writes,
+        lockfile_write_scope,
+    )
+
+    root = _project(tmp_path)
+    skill = root / ".claude" / "skills" / "review" / "SKILL.md"
+    skill.write_text("review\n", encoding="utf-8")
+    lock_path = get_lockfile_path(root)
+    declared = LockFile()
+    declared.add_dependency(
+        LockedDependency.from_dependency_ref(
+            DependencyReference.parse_from_dict({"path": "./.claude/skills/review"}),
+            resolved_commit=None,
+            depth=1,
+            resolved_by=None,
+        )
+    )
+    declared.save(lock_path)
+    stale = ".claude/skills/review/SKILL.md"
+
+    with invocation_scope(), lockfile_write_scope(LockfileWriter.PRUNE):
+        assert LockFile.read(lock_path).get_package_dependencies()  # the run starts here
+        LockFile().write(lock_path)
+        flush_lockfile_writes()  # committed mid-command, as prune does
+        assert not LockFile.read(lock_path).get_package_dependencies()
+        result = remove_stale_deployed_files(
+            [stale],
+            root,
+            dep_key="",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(root),
+            recorded_hashes={stale: compute_file_hash(skill)},
+        )
+
+    assert result.released == [stale], result
+    assert skill.read_text(encoding="utf-8") == "review\n", result
+
+
+def test_a_cached_first_read_still_anchors_the_run_start_view(tmp_path: Path) -> None:
+    """A second in-process command whose first lockfile read is a cache hit (an earlier
+    command read the same bytes) still starts from that lock: after a flushed removal,
+    its receipt-orphan sweep keeps the source."""
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        flush_lockfile_writes,
+        lockfile_write_scope,
+    )
+
+    root = _project(tmp_path)
+    skill = root / ".claude" / "skills" / "review" / "SKILL.md"
+    skill.write_text("review\n", encoding="utf-8")
+    lock_path = get_lockfile_path(root)
+    declared = LockFile()
+    declared.add_dependency(
+        LockedDependency.from_dependency_ref(
+            DependencyReference.parse_from_dict({"path": "./.claude/skills/review"}),
+            resolved_commit=None,
+            depth=1,
+            resolved_by=None,
+        )
+    )
+    declared.save(lock_path)
+    with invocation_scope():
+        LockFile.read(lock_path)  # an earlier command caches these bytes
+    stale = ".claude/skills/review/SKILL.md"
+
+    with invocation_scope(), lockfile_write_scope(LockfileWriter.PRUNE):
+        assert LockFile.read(lock_path).get_package_dependencies()  # a cache hit
+        LockFile().write(lock_path)
+        flush_lockfile_writes()
+        result = remove_stale_deployed_files(
+            [stale],
+            root,
+            dep_key="",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(root),
+            recorded_hashes={stale: compute_file_hash(skill)},
+        )
+
+    assert result.released == [stale], result
+    assert skill.read_text(encoding="utf-8") == "review\n", result
+
+
+def test_an_unresolvable_lock_entry_keeps_every_other_source_protected(tmp_path: Path) -> None:
+    """One locked local dependency whose parent is missing protects what it can and
+    never drops the others: uninstalling a valid in-place source keeps it, and one
+    warning names the entry that does not resolve."""
+    from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write_scope
+
+    def row(path: str, parent: str | None):
+        return LockedDependency.from_dependency_ref(
+            DependencyReference.parse_from_dict({"path": path}),
+            resolved_commit=None,
+            depth=2 if parent else 1,
+            resolved_by=parent,
+        )
+
+    root = _project(tmp_path)
+    skill = root / ".claude" / "skills" / "review" / "SKILL.md"
+    skill.write_text("review\n", encoding="utf-8")
+    lock_path = get_lockfile_path(root)
+    orphan = row("../orphan", "acme/missing-parent")
+    committed = LockFile()
+    committed.add_dependency(row("./.claude/skills/review", None))
+    committed.add_dependency(orphan)
+    committed.save(lock_path)
+    other = root / ".agents" / "skills" / "other" / "SKILL.md"
+    other.parent.mkdir(parents=True)
+    other.write_text("other\n", encoding="utf-8")
+    diagnostics = DiagnosticCollector(verbose=False)
+    stale = ".claude/skills/review/SKILL.md"
+    unproven = ".agents/skills/other/SKILL.md"
+
+    with invocation_scope(), lockfile_write_scope(LockfileWriter.UNINSTALL):
+        LockFile.read(lock_path)
+        remaining = LockFile()
+        remaining.add_dependency(orphan)
+        remaining.save(lock_path)  # staged: uninstall drops the valid dependency
+        result = remove_stale_deployed_files(
+            [stale, unproven],
+            root,
+            dep_key="./.claude/skills/review",
+            targets=None,
+            diagnostics=diagnostics,
+            evidence=receipted_evidence(root),
+            recorded_hashes={path: compute_file_hash(root / path) for path in (stale, unproven)},
+        )
+
+    # The valid source is released; the unprovable path fails closed and is retained.
+    assert result.released == [stale], result
+    assert unproven in result.retained, result
+    assert skill.read_text(encoding="utf-8") == "review\n", result
+    assert other.read_text(encoding="utf-8") == "other\n", result
+    warnings = [d.message for d in diagnostics._diagnostics if "../orphan" in d.message]
+    assert len(warnings) == 1, [d.message for d in diagnostics._diagnostics]
+
+
+def test_a_source_declared_in_another_unicode_normalization(tmp_path: Path) -> None:
+    """NFD and NFC spellings name one folder on a normalization-insensitive volume, so a
+    stale claim in either spelling is a declared source (released, never deleted)."""
+    nfd, nfc = "./.claude/skills/cafe\u0301", ".claude/skills/caf\u00e9/SKILL.md"
+    root = _project(tmp_path, nfd)
+    assert protected_source(root, nfc)
+
+
+def test_an_absolute_alias_with_a_missing_parent_fails_closed(tmp_path: Path) -> None:
+    """A locked entry spelled as an absolute link alias whose resolved_by parent is
+    missing cannot be canonicalized: its lexical alias does not name the physical
+    folder, so cleanup fails closed instead of deleting the source behind the link."""
+    root = _project(tmp_path)
+    skill = root / ".claude" / "skills" / "review" / "SKILL.md"
+    skill.write_text("review\n", encoding="utf-8")
+    alias = tmp_path / "alias"
+    alias.symlink_to(root / ".claude" / "skills" / "review")
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency.from_dependency_ref(
+            DependencyReference.parse_from_dict({"path": alias.as_posix()}),
+            resolved_commit=None,
+            depth=2,
+            resolved_by="acme/missing-parent",
+        )
+    )
+    lock.save(get_lockfile_path(root))
+    stale = ".claude/skills/review/SKILL.md"
+
+    with invocation_scope():
+        result = remove_stale_deployed_files(
+            [stale],
+            root,
+            dep_key="",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(root),
+            recorded_hashes={stale: compute_file_hash(skill)},
+        )
+
+    assert stale in result.retained, result  # fails closed: the claim stays for retry
+    assert skill.read_text(encoding="utf-8") == "review\n", result
+
+
+def test_an_unproven_claim_is_retained_so_the_next_command_still_keeps_it(
+    tmp_path: Path,
+) -> None:
+    """An orphaned locked entry that cannot be located fails closed by RETAINING its
+    claims (the caller keeps its lock row), never releasing them: the next command
+    still sees the entry and still keeps the files."""
+    root = _project(tmp_path)
+    kept = root / ".agents" / "skills" / "orphan" / "SKILL.md"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("orphan\n", encoding="utf-8")
+    lock_path = get_lockfile_path(root)
+    orphan = LockedDependency.from_dependency_ref(
+        DependencyReference.parse_from_dict({"path": "../orphan"}),
+        resolved_commit=None,
+        depth=2,
+        resolved_by="acme/missing-parent",
+    )
+    stale = ".agents/skills/orphan/SKILL.md"
+
+    for command in ("install", "prune"):
+        lock = LockFile()
+        lock.add_dependency(orphan)
+        lock.save(lock_path)
+        with invocation_scope():
+            result = remove_stale_deployed_files(
+                [stale],
+                root,
+                dep_key="../orphan",
+                targets=None,
+                diagnostics=DiagnosticCollector(verbose=False),
+                evidence=receipted_evidence(root),
+                recorded_hashes={stale: compute_file_hash(kept)},
+                failed_path_retained=False,
+            )
+        assert stale in result.retained, (command, result)
+        assert stale not in result.released, (command, result)
+        # Retained, so the caller keeps the orphan's lock row for the next command.
+        assert kept.read_text(encoding="utf-8") == "orphan\n", (command, result)

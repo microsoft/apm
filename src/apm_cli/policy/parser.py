@@ -114,6 +114,7 @@ _BOOL_FIELDS: tuple[tuple[str, ...], ...] = (
     ("mcp", "require_pinned_version"),
     ("compilation", "source_attribution"),
     ("manifest", "require_explicit_includes"),
+    ("manifest", "require_explicit_targets"),
     ("registry_source", "allow_non_registry"),
     ("security", "audit", "fail_on_drift"),
     ("security", "integrity", "require_hashes"),
@@ -370,6 +371,7 @@ def _build_policy(data: dict) -> ApmPolicy:
         scripts=manifest_data.get("scripts", ManifestPolicy.scripts),
         content_types=manifest_data.get("content_types"),
         require_explicit_includes=bool(manifest_data.get("require_explicit_includes", False)),
+        require_explicit_targets=bool(manifest_data.get("require_explicit_targets", False)),
     )
 
     raw_uf = data.get("unmanaged_files")
