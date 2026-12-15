@@ -168,12 +168,15 @@ def reject_disabled_targets_before_entry(
 
     if not only_disabled_experimental_targets(cli_target, None):
         return
-    if packages and not manifest_path.exists():
-        only_disabled_experimental_targets(cli_target, logger)
-        raise NoEnabledTargetRequested
+    if not manifest_path.exists():
+        if packages:
+            only_disabled_experimental_targets(cli_target, logger)
+            raise NoEnabledTargetRequested
+        return  # a bare install keeps its missing-manifest error
     try:
+        # An invalid manifest raises its exit-2 UsageError here, before any probe (#5815).
         apm_package = APMPackage.from_apm_yml(manifest_path)
-    except Exception:  # the normal flow reports a missing or unparsable manifest
+    except (ValueError, OSError):  # the normal flow reports an unreadable manifest, named
         return
     reject_manifest_before_write(apm_package, logger, cli_target=cli_target)
 
