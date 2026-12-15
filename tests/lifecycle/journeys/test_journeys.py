@@ -662,6 +662,15 @@ class JourneyRun:
             line, result, self._normalize(result.stdout), self._normalize(result.stderr)
         )
 
+    def _printed(self, n: int) -> str:
+        """What step *n* printed, as a user sees it: ANSI and CRLF removed, nothing else.
+
+        A hint runs the printed command, so its paths and hashes are never
+        normalized (``<PROJECT>``, ``<SHA40>``) as the transcript is.
+        """
+        text = "\n".join(f"{c.result.stdout}\n{c.result.stderr}" for c in self.outputs.get(n, ()))
+        return norm.strip_ansi(text).replace("\r\n", "\n")
+
     def _text(self, n: int) -> str:
         return "\n".join(f"{c.stdout}\n{c.stderr}" for c in self.outputs.get(n, ()))
 
@@ -1241,7 +1250,7 @@ class JourneyRun:
         # line or a " (" aside, so 'apm install' is not the head of 'apm install
         # --no-frozen' and no trailing argument is dropped.
         regex = rf"(?<![\w./-]){regex}(?=['\"`]|[.,;)]?(?:[ \t]*$|[ \t]+\())"
-        found = re.search(regex, self._text(hint["from"]), re.M)
+        found = re.search(regex, self._printed(hint["from"]), re.M)
         if found is None:
             return None, f"step {hint['from']} does not print the advice {advice!r}"
         return _hint_filled(found.group(0), hint), ""
@@ -1939,6 +1948,26 @@ def test_an_in_place_remediation_failure_fails_the_executing_step(tmp_path: Path
     # The outcome failed on disk, and the step reports it instead of discarding it.
     assert (tmp_path / "kept.txt").read_text(encoding="ascii") == "x\n"
     assert problems == ["after 'apm install' kept.txt still exists"]
+
+
+def test_a_hint_runs_the_printed_path_not_the_normalized_transcript(tmp_path: Path) -> None:
+    """A hint slot takes what the CLI printed; ``<PROJECT>`` would run a path that does not exist."""
+    from types import SimpleNamespace
+
+    root = str(tmp_path / "work" / "project")
+    printed = f"\x1b[1m[i] Run 'apm install --root {root} --no-frozen' to re-lock.\x1b[0m\r\n"
+    command = SimpleNamespace(
+        result=SimpleNamespace(stdout=printed, stderr=""),
+        stdout=printed.replace(root, "<PROJECT>"),  # the normalized transcript
+        stderr="",
+    )
+    stub = SimpleNamespace(outputs={1: [command]})
+    stub._printed = lambda n: JourneyRun._printed(stub, n)
+    stub._text = lambda n: JourneyRun._text(stub, n)
+    hint = {"from": 1, "advice": "apm install --root <root> --no-frozen", "values": {"<root>": "x"}}
+    assert "--root <PROJECT>" in command.stdout  # what the transcript holds
+    assert f"--root {root} --no-frozen'" in command.result.stdout  # what the CLI printed
+    assert JourneyRun._hint(stub, hint) == (f"apm install --root {root} --no-frozen", "")
 
 
 @pytest.mark.parametrize("path", _params())

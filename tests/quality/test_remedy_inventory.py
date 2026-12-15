@@ -220,3 +220,33 @@ def test_root_options_quoted_arguments_and_path_placeholders_are_kept(tmp_path: 
     assert rows["apm init --target <target,...>"]["placeholders"] == ["<target,...>"]
     # A concrete execution maps the placeholder row.
     assert inventory._pattern("apm install -g <org/repo>").fullmatch("apm install -g a/b")
+
+
+def test_logging_substitutions_and_grown_argv_lists_are_placeholders(tmp_path: Path) -> None:
+    src = _package(
+        tmp_path,
+        "def warn(logger, path):\n"
+        '    logger.warning("Run apm install --file %s to retry", path)\n'
+        "def hint(name, yes, extra):\n"
+        '    args = ["apm", "init", name]\n'
+        "    if yes:\n"
+        '        args.append("--yes")\n'
+        '    args += ["--target", "claude"]\n'
+        "    args.extend(extra)\n"
+        '    return " ".join(args)\n',
+    )
+    rows = {row["command"]: row for row in inventory.collect(src, _NAMES)}
+    tail = "apm init {name} {+--yes+--target+claude+*extra}"
+    assert sorted(rows) == [tail, "apm install --file %s"]
+    assert rows["apm install --file %s"]["placeholders"] == ["%s"]
+    assert inventory._pattern("apm install --file %s").fullmatch("apm install --file /p/x")
+    # The full printed command matches, and changing an appended word changes the row.
+    assert inventory._pattern(tail).fullmatch("apm init demo --yes --target claude")
+    mutated = inventory.collect(
+        _package(
+            tmp_path / "m",
+            src.joinpath("commands/fixture.py").read_text().replace('"--yes"', '"--bogus"'),
+        ),
+        _NAMES,
+    )
+    assert tail not in {row["command"] for row in mutated}

@@ -68,7 +68,8 @@ _PROSE = frozenset(
 )  # fmt: skip
 _END = ",;.:)"
 _SHELL = frozenset({"&&", "||", ";", "|", ">", ">>"})
-_PLACEHOLDER = re.compile(r"\{[^{}]*\}|<[A-Za-z][\w./,-]*>")
+# {value}, <user-value>, and a logging substitution (%s, %(name)s, %d, %r).
+_PLACEHOLDER = re.compile(r"\{[^{}]*\}|<[A-Za-z][\w./,-]*>|%(?:\(\w+\))?[sdr]")
 # Interpolated command words the AST cannot read, resolved by reading the code.
 # Each entry is checked: an unresolved "apm {...}" fails the scan, and an entry
 # no template uses any more is stale.
@@ -176,12 +177,15 @@ class _Walker(ast.NodeVisitor):
         self.scope: list[str] = []
         self.templates: list[tuple[str, str]] = []
         self.names: list[tuple[str, str]] = []  # (qualname, referenced module-level name)
+        # An argv list later grown by append/extend/+=: its tail, by list node.
+        self.tails: dict[int, str] = {}
 
     @property
     def qualname(self) -> str:
         return ".".join(self.scope) or "<module>"
 
     def _scoped(self, node: ast.AST) -> None:
+        self.tails.update(_argv_tails(node))
         self.scope.append(node.name)  # type: ignore[attr-defined]
         body = node.body  # type: ignore[attr-defined]
         # A docstring is documentation, never output.
@@ -226,10 +230,65 @@ class _Walker(ast.NodeVisitor):
     def visit_List(self, node: ast.List) -> None:
         template = _template(node)
         if template is not None:
-            self.templates.append((self.qualname, template))
+            tail = self.tails.get(id(node))
+            self.templates.append((self.qualname, f"{template} {tail}" if tail else template))
         self.generic_visit(node)
 
     visit_Tuple = visit_List  # type: ignore[assignment]
+
+
+def _argv_tails(scope: ast.AST) -> dict[int, str]:
+    """Each ``x = ["apm", ...]`` in *scope* that is later grown, with its tail placeholder.
+
+    ``args.append("--yes")``, ``args.extend(...)`` and ``args += [...]`` print
+    more words after the literal list. The tail is one placeholder naming them
+    in source order (``{+project_name+--yes+*options}``, one token), so the row
+    matches a printed command with them and drifts when any of them changes.
+    """
+    lists: dict[str, ast.AST] = {}
+    grown: dict[str, list[str]] = {}
+    nodes = [n for n in ast.walk(scope) if hasattr(n, "lineno")]
+    for node in sorted(nodes, key=lambda n: (n.lineno, n.col_offset)):
+        if isinstance(node, ast.Assign) and _template(node.value) is not None:
+            if isinstance(node.value, ast.List):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        lists[target.id] = node.value
+        added: tuple[str, list[ast.AST]] | None = None
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            owner = node.func.value
+            if isinstance(owner, ast.Name) and node.func.attr in ("append", "extend", "insert"):
+                values = node.args[-1:] if node.func.attr != "extend" else node.args[:1]
+                spread = node.func.attr == "extend"
+                added = (owner.id, [_spread(v) if spread else v for v in values])
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            if isinstance(node.op, ast.Add):
+                added = (node.target.id, [_spread(node.value)])
+        if added:
+            grown.setdefault(added[0], []).extend(_word(v) for v in added[1])
+    return {
+        id(lists[name]): "{+" + "+".join(words) + "}"
+        for name, words in grown.items()
+        if name in lists
+    }
+
+
+def _spread(node: ast.AST) -> ast.AST:
+    """The elements an ``extend``/``+=`` adds: a literal's own words, else ``*...``."""
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return ast.Tuple(elts=list(node.elts), ctx=ast.Load())
+    return ast.Starred(value=node, ctx=ast.Load())
+
+
+def _word(node: ast.AST) -> str:
+    if isinstance(node, ast.Tuple):
+        return "+".join(_word(element) for element in node.elts)
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Starred):
+        return "*" + _word(node.value)
+    text = _expr(node)
+    return text if text != "..." else "..."
 
 
 def _is_string_statement(node: ast.stmt) -> bool:

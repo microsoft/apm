@@ -1126,9 +1126,11 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/commands/init.py::_refuse_removed_init_flags | apm plugin init",
-      "command": "apm plugin init",
-      "placeholders": []
+      "id": "src/apm_cli/commands/init.py::_refuse_removed_init_flags | apm plugin init {+project_name+--yes+--target+targets+option+value}",
+      "command": "apm plugin init {+project_name+--yes+--target+targets+option+value}",
+      "placeholders": [
+        "{+project_name+--yes+--target+targets+option+value}"
+      ]
     },
     {
       "id": "src/apm_cli/commands/init.py::_resolve_init_targets | apm init --target <target,...>",
@@ -2590,7 +2592,9 @@
     {
       "id": "src/apm_cli/compilation/user_root_context.py::_write_pending | apm audit --file %s",
       "command": "apm audit --file %s",
-      "placeholders": []
+      "placeholders": [
+        "%s"
+      ]
     },
     {
       "id": "src/apm_cli/compilation/user_root_context.py::compile_user_root_contexts | apm audit",
@@ -3967,9 +3971,10 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/outcome.py::_available_components_next_step | apm install {install_spec}",
-      "command": "apm install {install_spec}",
+      "id": "src/apm_cli/install/outcome.py::_available_components_next_step | apm install {install_spec} {+option+value+*retry_args}",
+      "command": "apm install {install_spec} {+option+value+*retry_args}",
       "placeholders": [
+        "{+option+value+*retry_args}",
         "{install_spec}"
       ],
       "step": "J04:3",
