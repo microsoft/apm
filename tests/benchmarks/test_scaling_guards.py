@@ -56,44 +56,94 @@ def _median_time(fn, *, repeats=5):
     return statistics.median(times)
 
 
+class _SeededQuadraticReplacementIndex(ReplacementIndex):
+    """The owner's lookup, then the hit re-found by a scan of every rule."""
+
+    def lookup(self, dep: DependencyReference) -> ReplacementRule | None:
+        hit = super().lookup(dep)
+        for rule in self._rules:
+            if rule is hit:
+                return rule
+        return hit
+
+
+def _replacement_inputs(n: int) -> tuple[list[ReplacementRule], list[DependencyReference]]:
+    """*n* rules and *2n* edges: half the edges hit a rule, half miss."""
+    rules = parse_replace_block(
+        [
+            {
+                "for": {"git": f"https://github.com/scaling/package-{i}"},
+                "with": {"git": f"https://github.com/forks/package-{i}", "ref": "main"},
+            }
+            for i in range(n)
+        ]
+    )
+    edges = [
+        DependencyReference.parse(f"https://github.com/scaling/package-{i}") for i in range(2 * n)
+    ]
+    return rules, edges
+
+
+def _replacement_operation_counts(index_cls) -> dict[int, int]:
+    """Count the Python lines building *index_cls* and matching every edge runs.
+
+    Every frame is traced, so a rule scan per edge shows up whether it lives
+    in the index or a helper. The count does not depend on the runner's
+    speed, unlike the wall-clock ratio this replaced (#6391).
+    """
+    counts = {}
+    for n in (50, 500):
+        rules, edges = _replacement_inputs(n)
+
+        def _match(rules=rules, edges=edges) -> int:
+            index = index_cls(rules)
+            return sum(index.lookup(dep) is not None for dep in edges)
+
+        # The first call also runs one-time imports and caches; keep them out of the count.
+        assert _match() == n
+        lines = [0]
+        previous = sys.gettrace()
+        sys.settrace(_counting_lines("", lines))
+        try:
+            matched = _match()
+        finally:
+            sys.settrace(previous)
+        assert matched == n
+        counts[n] = lines[0]
+    assert counts[50] > 0
+    return counts
+
+
+def _growth(counts: dict[int, int]) -> float:
+    """Work at the largest size over work at the smallest."""
+    return counts[max(counts)] / counts[min(counts)]
+
+
 class TestReplacementIndexScaling:
-    """Keep O(R+E) matching, with initial 50% headroom over 10x linear growth."""
+    """ReplacementIndex must stay O(R+E), counted rather than timed (#6391).
 
-    @staticmethod
-    def _inputs(n: int) -> tuple[list[ReplacementRule], list[DependencyReference]]:
-        rules = parse_replace_block(
-            [
-                {
-                    "for": {"git": f"https://github.com/scaling/package-{i}"},
-                    "with": {"git": f"https://github.com/forks/package-{i}", "ref": "main"},
-                }
-                for i in range(n)
-            ]
+    Limit: 25x growth for 10x rules and edges, the geometric midpoint of the
+    owner's 9.98x (a per-edge dict lookup) and the seeded rule scan's 65.5x:
+    sqrt(9.98 * 65.5) ~= 25.6. The owner must also stay at or below half the
+    limit, so headroom drift fails with its own message instead of a flake.
+    """
+
+    LIMIT = 25.0
+
+    def test_operation_count_grows_linearly(self) -> None:
+        counts = _replacement_operation_counts(ReplacementIndex)
+        growth = _growth(counts)
+        assert growth < self.LIMIT, (
+            f"Replacement matching ran {counts[500]} lines for 500 rules and "
+            f"{counts[50]} for 50 ({growth:.2f}x), an O(R*E) regression"
         )
-        edges = [
-            DependencyReference.parse(f"https://github.com/scaling/package-{i}")
-            for i in range(2 * n)
-        ] * 5
-        return rules, edges
-
-    @staticmethod
-    def _match(rules: list[ReplacementRule], edges: list[DependencyReference]) -> int:
-        index = ReplacementIndex(rules)
-        return sum(index.lookup(dep) is not None for dep in edges)
-
-    def test_scaling_ratio(self) -> None:
-        small = self._inputs(50)
-        large = self._inputs(500)
-        assert self._match(*small) == 250
-        assert self._match(*large) == 2500
-        t_small = _median_time(lambda: self._match(*small))
-        t_large = _median_time(lambda: self._match(*large))
-        assert t_small > 0
-        ratio = t_large / t_small
-        assert ratio < 15, (
-            f"Replacement matching ratio {ratio:.1f}x for 10x rules and edges "
-            f"suggests O(R*E) regression (t_small={t_small:.6f}s, t_large={t_large:.6f}s)"
+        assert growth <= self.LIMIT / 2, (
+            f"Replacement matching grew {growth:.2f}x, above half the {self.LIMIT}x "
+            f"limit; re-derive the limit from the new owner and seeded ratios"
         )
+        # Negative control: the same lookup with a rule scan per edge fails the guard.
+        seeded = _replacement_operation_counts(_SeededQuadraticReplacementIndex)
+        assert _growth(seeded) > self.LIMIT, seeded
 
 
 # ---------------------------------------------------------------------------
@@ -166,8 +216,10 @@ def _children_index_operation_counts(build) -> dict[int, int]:
 
 
 def _grows_linearly(counts: dict[int, int]) -> bool:
-    # Linear work gives exactly 10x for 10x input; quadratic gives ~100x.
-    return counts[500] <= 10 * counts[50]
+    # Linear work grows at most as fast as the input (10x for 50 -> 500);
+    # quadratic work grows with its square (~100x).
+    small, large = min(counts), max(counts)
+    return counts[large] * small <= counts[small] * large
 
 
 def _seeded_quadratic_children_index(lockfile):
@@ -576,41 +628,77 @@ def _make_test_tree(base: Path, depth: int) -> Path:
     return file_path
 
 
+def _should_exclude_operation_counts(exclude_fn, tmp_path: Path) -> dict[int, int]:
+    """Count the Python lines *exclude_fn* runs at path depth 5 and 50.
+
+    Every frame is traced, pathlib and fnmatch included, so the count does
+    not depend on the runner's speed or disk, unlike the wall-clock ratio
+    this replaced, whose microsecond timings let noise cross the limit (#6391).
+    """
+    from apm_cli.utils.exclude import validate_exclude_patterns
+
+    pattern = validate_exclude_patterns(["**/a/**/b/*.py"])
+    counts = {}
+    for depth in (5, 50):
+        base = tmp_path / f"depth-{depth}"
+        file_path = _make_test_tree(base, depth)
+        # The first call also fills fnmatch's pattern cache; keep it out of the count.
+        assert exclude_fn(file_path, base, pattern) is False
+        lines = [0]
+        previous = sys.gettrace()
+        sys.settrace(_counting_lines("", lines))
+        try:
+            excluded = exclude_fn(file_path, base, pattern)
+        finally:
+            sys.settrace(previous)
+        assert excluded is False
+        counts[depth] = lines[0]
+    assert counts[5] > 0
+    return counts
+
+
+def _seeded_quadratic_should_exclude(file_path: Path, base_dir: Path, patterns: list[str]) -> bool:
+    """The owner's answer after rematching every prefix of the path."""
+    from apm_cli.utils.exclude import matches_glob, should_exclude
+
+    parts = file_path.relative_to(base_dir).parts
+    for end in range(1, len(parts)):
+        for pattern in patterns:
+            matches_glob("/".join(parts[:end]), pattern)
+    return should_exclude(file_path, base_dir, patterns)
+
+
 class TestShouldExcludeScaling:
-    """should_exclude() with ** patterns must stay sub-quadratic in path depth.
+    """should_exclude() with ** patterns must stay linear in path depth, counted not timed.
 
     Both test paths are designed to NOT match the pattern, exercising the full
     backtracking path before rejection -- the worst case for recursive matchers.
+    Limit: 12x growth for 10x depth, the geometric midpoint of the owner's
+    5.3x (path resolution adds a fixed cost) and the seeded prefix rematch's
+    25.8x: sqrt(5.3 * 25.8) ~= 11.7. The owner must also stay at or below half
+    the limit, so headroom drift fails with its own message instead of a flake.
     """
 
-    def test_scaling_ratio(self, tmp_path):
-        """Depth 5 vs depth 15 with a 2-segment ** pattern.
+    LIMIT = 12.0
 
-        For a 3x depth increase, the ratio should stay < 2x (sub-quadratic).
-        A quadratic algorithm would give ~9x just from depth; < 2x confirms
-        the matcher scales well below that.
-        """
-        from apm_cli.utils.exclude import should_exclude, validate_exclude_patterns
+    def test_operation_count_grows_linearly(self, tmp_path):
+        from apm_cli.utils.exclude import should_exclude
 
-        pattern = validate_exclude_patterns(["**/a/**/b/*.py"])
-
-        shallow_file = _make_test_tree(tmp_path / "shallow", 5)
-        deep_file = _make_test_tree(tmp_path / "deep", 15)
-
-        t_shallow = _median_time(
-            lambda: should_exclude(shallow_file, tmp_path / "shallow", pattern)
+        counts = _should_exclude_operation_counts(should_exclude, tmp_path / "owner")
+        growth = _growth(counts)
+        assert growth < self.LIMIT, (
+            f"should_exclude ran {counts[50]} lines at depth 50 and "
+            f"{counts[5]} at depth 5 ({growth:.2f}x), a super-linear regression"
         )
-        t_deep = _median_time(lambda: should_exclude(deep_file, tmp_path / "deep", pattern))
-
-        if t_shallow < 1e-7:
-            pytest.skip("below measurement threshold -- too fast to measure reliably")
-
-        ratio = t_deep / t_shallow
-        assert ratio < 2, (
-            f"Scaling ratio {ratio:.1f}x for 3x depth increase suggests "
-            f"super-quadratic regression (t_shallow={t_shallow:.6f}s, "
-            f"t_deep={t_deep:.6f}s)"
+        assert growth <= self.LIMIT / 2, (
+            f"should_exclude grew {growth:.2f}x, above half the {self.LIMIT}x "
+            f"limit; re-derive the limit from the new owner and seeded ratios"
         )
+        # Negative control: the same answer after rematching every prefix fails the guard.
+        seeded = _should_exclude_operation_counts(
+            _seeded_quadratic_should_exclude, tmp_path / "seeded"
+        )
+        assert _growth(seeded) > self.LIMIT, seeded
 
 
 # ---------------------------------------------------------------------------
