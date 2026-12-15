@@ -40,7 +40,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
-from apm_cli.deps.lockfile_write_authority import put_back_lockfile
 from apm_cli.install import deploy_replay_state as _links
 from apm_cli.install import journal_modes as _modes
 from apm_cli.install.deploy_state import ABSENT as _ABSENT
@@ -129,7 +128,6 @@ class DeployJournal:
         self._units, self._links = [], []  # every unit; the symlink ones (O(1) link lookup)
         self._recorded: dict[Path, int] = {}
         self._lock = threading.Lock()
-        self.lockfile: tuple[Path, bytes | None] | None = None  # replaced lockfile, memory only
 
     @property
     def units(self) -> tuple[_Unit, ...]:
@@ -151,7 +149,7 @@ class DeployJournal:
                     "root": str(self.root),
                     "workspace": str(self.workspace),
                     "token": self.token,
-                    "lock": _links.opening_lock(self.workspace),  # replay's proof (#6383)
+                    "lock_stat": _links.lock_stat(self.workspace),  # replay's proof (#6383)
                 }
                 self._append_line(header)
         return self.store
@@ -289,16 +287,10 @@ class DeployJournal:
                 self._append_line({"commit": lockfile_identity})
 
     def restore(self) -> list[tuple[Path, str]]:
-        """Put every recorded path back, the committed lockfile first; return what could not be."""
+        """Put every recorded path back; return the paths that could not be restored."""
         issues: list[tuple[Path, str]] = []
         with self._lock:
             units = list(reversed(self._units))
-            lockfile, self.lockfile = self.lockfile, None
-        if lockfile is not None:
-            try:
-                put_back_lockfile(*lockfile)
-            except OSError as exc:
-                issues.append((lockfile[0], f"could not restore: {exc}"))
         for unit in units:
             kept = _links.repointed(unit) or (self._crosses_link(unit.path) and _CROSSES)
             if kept:  # never written through a link re-pointed since the write (#5648)

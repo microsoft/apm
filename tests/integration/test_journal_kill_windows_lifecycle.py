@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ import yaml
 
 from tests.integration._fault_injection_kit import FaultWorld, build_world, evidence
 from tests.lifecycle import driver
+from tests.utils.apm_lifecycle_runner import CommandResult
 
 pytestmark = [
     pytest.mark.integration,
@@ -69,91 +71,103 @@ def _state(world: FaultWorld) -> dict[str, object]:
     return files
 
 
-def _install_killed(world: FaultWorld, *args: str, **faults: str) -> None:
-    """Run ``apm install [args]`` on the engine with the kill seam; it must be killed."""
+def _install_faulted(world: FaultWorld, *args: str, **faults: str) -> subprocess.CompletedProcess:
+    """Run ``apm install [args]`` on the engine with the fault seam on."""
     env = {**world.env, **faults}
     env["PYTHONPATH"] = os.pathsep.join(
         part for part in (str(_KILL_HOOK), env.get("PYTHONPATH", "")) if part
     )
     command = (*driver.driver_command("engine"), "install", "--no-policy", *args)
-    result = subprocess.run(
+    return subprocess.run(
         command, cwd=world.project, env=env, capture_output=True, text=True, timeout=300
     )
-    assert result.returncode == _KILLED_EXIT, (command, result.stdout, result.stderr)
 
 
-def _law(tmp_path: Path, apm_binary_path: Path, **faults: str) -> list[str]:
-    """Problems with the crash law for one kill: empty when it holds."""
+def _install_killed(world: FaultWorld, *args: str, **faults: str) -> None:
+    """Run ``apm install [args]`` with the kill seam; it must be killed."""
+    result = _install_faulted(world, *args, **faults)
+    assert result.returncode == _KILLED_EXIT, (result.args, result.stdout, result.stderr)
+
+
+@dataclass
+class _Cell:
+    """One kill: the project before, after the kill, after one rerun, and converged."""
+
+    before: dict[str, object]
+    after: dict[str, object]
+    rerun: CommandResult
+    rerun_state: dict[str, object]
+    converged: dict[str, object]
+    lockfile_after_kill: bool
+
+
+def _cell(tmp_path: Path, apm_binary_path: Path, **faults: str) -> _Cell:
+    """Kill a first install with *faults*, then rerun it once; and an uninterrupted control."""
     control = _world(tmp_path / "control", apm_binary_path)
     finished = control.install()
     assert finished.returncode == 0, evidence(finished)
-    converged = _state(control)
-
     world = _world(tmp_path / "killed", apm_binary_path)
     before = _state(world)
     _install_killed(world, **faults)
     after = _state(world)
-    problems = []
-    if after not in (before, converged):
-        problems.append(
-            "after the kill the project is neither its pre-command nor its converged state: "
-            f"{sorted(set(after) ^ set(converged))}"
-        )
+    locked = (world.project / "apm.lock.yaml").is_file()
     rerun = world.install()
-    if rerun.returncode != 0:
-        problems.append(f"the rerun failed: {evidence(rerun)}")
-    elif (rerun_state := _state(world)) != converged:
-        differing = sorted(
-            k for k in set(rerun_state) | set(converged) if rerun_state.get(k) != converged.get(k)
-        )
-        problems.append(f"one rerun does not converge: {differing}")
-    return problems
+    return _Cell(before, after, rerun, _state(world), _state(control), locked)
 
 
 @pytest.mark.parametrize("side", ["before", "after"])
 def test_a_kill_at_the_deploy_commit_mark_leaves_the_converged_install(
     tmp_path: Path, apm_binary_path: Path, side: str
 ) -> None:
-    problems = _law(tmp_path, apm_binary_path, APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:{side}")
-    assert problems == []
+    cell = _cell(tmp_path, apm_binary_path, APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:{side}")
+    assert cell.lockfile_after_kill, "the lockfile must reach disk before the mark"
+    assert cell.after == cell.converged
+    assert cell.rerun.returncode == 0, evidence(cell.rerun)
+    assert cell.rerun_state == cell.converged
 
 
 def test_a_kill_before_the_rollback_of_a_failed_commit_leaves_the_converged_install(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    problems = _law(
+    cell = _cell(
         tmp_path,
         apm_binary_path,
         APM_TEST_RAISE_PHASE=f"{_DEPLOY}.mark_commit",
         APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
     )
-    assert problems == []
+    assert cell.lockfile_after_kill
+    assert cell.after == cell.converged
+    assert cell.rerun.returncode == 0, evidence(cell.rerun)
+    assert cell.rerun_state == cell.converged
 
 
-def test_a_failed_commit_mark_rolls_back_the_lockfile_and_the_deploy(
+def test_a_failed_commit_mark_rolls_back_the_deploy_and_the_lockfile(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """The rollback of a failure after the lockfile reached disk puts it back too."""
-    problems = _law(
-        tmp_path,
-        apm_binary_path,
-        APM_TEST_RAISE_PHASE=f"{_DEPLOY}.mark_commit",
-        APM_TEST_KILL_PHASE=f"{_DEPLOY}.discard:after",
-    )
-    assert problems == []
+    """A failure once the lockfile is on disk: the files, then the lockfile, go back."""
+    world = _world(tmp_path / "w", apm_binary_path)
+    before = _state(world)
+    failed = _install_faulted(world, APM_TEST_RAISE_PHASE=f"{_DEPLOY}.mark_commit")
+    assert failed.returncode == 1, (failed.stdout, failed.stderr)
+    assert "Some deployed files could not be restored" not in failed.stdout + failed.stderr
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert _state(world) == before
 
 
 def test_naming_the_lockfile_before_it_is_on_disk_breaks_the_law(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """Negative control: the pre-#6383 order leaves deployed files with no lockfile."""
-    problems = _law(
+    cell = _cell(
         tmp_path,
         apm_binary_path,
         APM_TEST_MARK_BEFORE_LOCK="1",
         APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:before",
     )
-    assert any(problem.startswith("after the kill") for problem in problems), problems
+    assert not cell.lockfile_after_kill
+    assert cell.after not in (cell.before, cell.converged)
+    assert cell.rerun.returncode == 0, evidence(cell.rerun)  # replay still converges
+    assert cell.rerun_state == cell.converged
 
 
 # Commands that read the project without replaying an interrupted install.
