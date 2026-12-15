@@ -683,7 +683,8 @@ class Cell:
         ):
             # A crashed or absent TUI must not pass as proof of the trust gate.
             return "ERROR", "the TUI did not launch or did not show the folder-trust prompt"
-        if self.env == "headless-untrusted" and "init" not in self.evidence:
+        # Negative cells: a session that never started must not pass as proof of the rule.
+        if self.env in ("headless-untrusted", "headless-subdir") and "init" not in self.evidence:
             return "ERROR", "claude -p emitted no init event, so the session never started"
         runtime = [sig["mcp_initialized"], sig["mcp_tools_listed"]]
         if not self.agent_plugin:
