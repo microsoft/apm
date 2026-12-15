@@ -30,3 +30,34 @@ def apply_report(report: dict[str, Any]) -> dict[str, Any]:
             )
         current["applied"] = write_manifest(manifest, root, data, current["additions"], original)
     return current
+
+
+def pin_applied(report: dict[str, Any], *, verbose: bool = False) -> None:
+    """Pin the skills a consented project apply recorded, in place, deploying nothing.
+
+    Runs the lock pipeline over exactly the recorded entries, so each gets a
+    ``local_path`` lock entry and no other declared dependency is fetched,
+    resolved or deployed (#6550). User scope is not pinned in this slice.
+    """
+    if report["scope"] != "project" or not report.get("applied"):
+        return
+    from apm_cli.cache.paths import read_only_caches
+    from apm_cli.commands.install import _install_apm_dependencies
+    from apm_cli.core.command_logger import InstallLogger
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.summary import exit_unless_install_result_allows_success
+    from apm_cli.models.apm_package import APMPackage
+
+    logger = InstallLogger(verbose=verbose)
+    package = APMPackage.from_apm_yml(Path(report["manifest"]))
+    # Local entries need no download, so no cache is created or refreshed.
+    with read_only_caches():
+        result = _install_apm_dependencies(
+            package,
+            verbose=verbose,
+            only_packages=[str(entry["path"]) for entry in report["additions"]],
+            scope=InstallScope.PROJECT,
+            logger=logger,
+            lockfile_only=True,
+        )
+    exit_unless_install_result_allows_success(logger=logger, result=result)

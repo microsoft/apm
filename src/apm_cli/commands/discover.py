@@ -50,7 +50,7 @@ def run_discover(
     import yaml
 
     from apm_cli.adopt.discovery import discover as inventory
-    from apm_cli.adopt.materialize import apply_report
+    from apm_cli.adopt.materialize import apply_report, pin_applied
     from apm_cli.adopt.render import DiscoveryLogger
     from apm_cli.core.scope import InstallScope, get_manifest_path
 
@@ -80,6 +80,8 @@ def run_discover(
                     raise click.Abort()
             report = apply_report(report)
         logger.report(report, output_format)
+        if write:
+            pin_applied(report, verbose=verbose)
     except (ValueError, OSError, yaml.YAMLError) as exc:
         logger.error(
             "Discovery refused invalid metadata or unsafe paths. Repair the input and retry."
