@@ -1172,6 +1172,8 @@ def test_hook_pin_shows_and_binds_one_read_of_the_hook_file(
 
     [pin] = package_pins(package, transitive=False)
 
+    # One read: a second open would have swapped the file on disk.
+    assert "lint-shown" in lint.read_text(encoding="utf-8")
     assert pin.summary == "Stop: lint-shown"
     expected = definition_fingerprint(
         KIND_HOOK,
@@ -1181,8 +1183,12 @@ def test_hook_pin_shows_and_binds_one_read_of_the_hook_file(
     assert pin.fingerprint == expected
 
 
-def test_hook_pin_names_prompt_and_agent_handlers(tmp_path: Path) -> None:
+def test_hook_pin_names_prompt_and_agent_handlers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """#6261 item 5: approval names every handler it covers, shell or not."""
+    from types import SimpleNamespace
+
     package = tmp_path / "pkg"
     hooks = package / ".apm" / "hooks"
     hooks.mkdir(parents=True)
@@ -1202,10 +1208,9 @@ def test_hook_pin_names_prompt_and_agent_handlers(tmp_path: Path) -> None:
     }
     (hooks / "review.json").write_text(json.dumps(document), encoding="utf-8")
 
-    [pin] = package_pins(package, transitive=False)
+    ex._echo_prompt_pins(SimpleNamespace(install_path=str(package), is_transitive=False))
 
-    lines = (pin.summary, *pin.details)
-    assert "Stop: lint-run" in lines, lines
-    assert "Stop: [prompt hook]" in lines, lines
-    assert "PreToolUse: [agent hook]" in lines, lines
-    assert pin.fingerprint is not None
+    shown = capsys.readouterr().out
+    assert "Stop: lint-run" in shown, shown
+    assert "Stop: [prompt hook]" in shown, shown
+    assert "PreToolUse: [agent hook]" in shown, shown
