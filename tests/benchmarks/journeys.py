@@ -331,19 +331,25 @@ def _wait4_with_deadline(proc: subprocess.Popen, timeout_s: float) -> tuple[int,
             if not exited.is_set():
                 expired.set()
                 # Not proc.kill(): its poll() could reap the child under our wait.
-                os.kill(proc.pid, signal.SIGKILL)
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(proc.pid, signal.SIGKILL)
 
     timer = threading.Timer(timeout_s, _expire)
     timer.daemon = True
     timer.start()
+    reaped = None
     try:
-        # WNOWAIT leaves the child a zombie, so its PID stays ours until the timer is off.
-        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+        if hasattr(os, "waitid"):
+            # WNOWAIT leaves the child a zombie: its PID stays ours until the timer is off.
+            os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+        else:
+            # macOS before Python 3.13 has no waitid: reap here, still blocking.
+            reaped = os.wait4(proc.pid, 0)
     finally:
         with lock:
             exited.set()
         timer.cancel()
-    _, status, usage = os.wait4(proc.pid, 0)
+    _, status, usage = reaped or os.wait4(proc.pid, 0)
     if expired.is_set():
         proc.returncode = os.waitstatus_to_exitcode(status)
         raise subprocess.TimeoutExpired(proc.args, timeout_s)

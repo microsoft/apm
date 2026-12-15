@@ -14,8 +14,8 @@ modeled-RTT wall (the mirror injects ``--rtt`` per round trip): evidence for
 network-bound journeys such as a fresh install, never for CPU-bound ones,
 since runners are shared VMs.
 
-Each paired ratio prints as its p50 with the 95% order-statistic band
-(``band``); one pair has no band. Wall samples are ``perf_counter_ns`` around
+Each paired ratio prints as its p50 with the exact 95% order-statistic band
+(``band``); fewer than 6 pairs have no band. Wall samples are ``perf_counter_ns`` around
 each child's spawn and blocking reap; the report names the clock and its
 measured step.
 
@@ -235,14 +235,22 @@ def _paired(sides: dict, metric) -> float | None:
 
 
 def band(ratios: list[float]) -> tuple[float, float] | None:
-    """The 95% order-statistic band of the median (scripts/perf/README.md, step 5)."""
+    """The exact 95% order-statistic band of the median (scripts/perf/README.md, step 5).
+
+    Ranks k and n-k+1 (1-based) for the largest k with 2 * P(Binomial(n, 1/2) < k)
+    <= 0.05, so the band covers the median with >= 95% probability. Fewer than 6
+    ratios have no such band: None.
+    """
     ordered = sorted(ratios)
     n = len(ordered)
-    if n == 0:
+    k = tail = 0
+    # 2 * tail / 2**n <= 0.05, in integers.
+    while 40 * (tail + math.comb(n, k)) <= 2**n:
+        tail += math.comb(n, k)
+        k += 1
+    if k == 0:
         return None
-    lo = max(0, math.floor(n / 2 - 1.96 * math.sqrt(n) / 2))
-    hi = min(n - 1, math.ceil(n / 2 + 1.96 * math.sqrt(n) / 2) - 1)
-    return round(ordered[lo], 4), round(ordered[hi], 4)
+    return round(ordered[k - 1], 4), round(ordered[n - k], 4)
 
 
 def summarize(root: Path) -> list[dict]:
@@ -331,10 +339,10 @@ def _change(before, after) -> str:
 
 
 def _paired_cell(p50: float | None, band_: tuple[float, float] | None, n: int) -> str:
-    """A paired ratio's p50 with its 95% band; one pair carries no band."""
+    """A paired ratio's p50 with its 95% band; fewer than 6 pairs carry none."""
     if p50 is None:
         return "-"
-    if n < 2 or band_ is None:
+    if band_ is None:
         return f"{p50:.3f} (n={n}, no CI)"
     return f"{p50:.3f} [{band_[0]:.3f}, {band_[1]:.3f}]"
 
@@ -432,7 +440,7 @@ def _render_instrument(result: dict | None) -> list[str]:
             "**Verdict: UNCONTROLLED (instrument)**",
         ]
     band_ = result["band"]
-    band_text = "-" if band_ is None else f"[{band_[0]:.3f}, {band_[1]:.3f}]"
+    band_text = "none (< 6 pairs)" if band_ is None else f"[{band_[0]:.3f}, {band_[1]:.3f}]"
     p50 = result["p50"]
     lo, hi = result["window"]
     lines += [

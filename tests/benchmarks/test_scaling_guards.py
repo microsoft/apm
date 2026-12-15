@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile  # noqa: F401
 import time
+import types
 from dataclasses import dataclass, field  # noqa: F401
 from pathlib import Path
 from typing import Dict, List, Optional  # noqa: F401, UP035
@@ -1168,7 +1169,7 @@ def test_bench_paired_ratio_cancels_a_slower_runner(tmp_path: Path, capsys) -> N
 
     assert _bench_report(tmp_path, shards=2, pairs=2, result=result) == 0
     (row,) = json.loads(result.read_text(encoding="utf-8"))["rows"]
-    assert "| 0.500 [0.500, 0.500] | - | - | 4->0 | - | - | 8->0 | 4/4 | 0/0 |" in (
+    assert "| 0.500 (n=4, no CI) | - | - | 4->0 | - | - | 8->0 | 4/4 | 0/0 |" in (
         capsys.readouterr().out
     )
     assert row["paired_new_over_base"] == 0.5
@@ -1209,9 +1210,9 @@ def test_bench_report_pairs_modeled_rtt_wall_and_round_trips(tmp_path: Path, cap
     assert _bench_report(tmp_path, shards=1, pairs=2, result=result) == 0
     (row,) = json.loads(result.read_text(encoding="utf-8"))["rows"]
     out = capsys.readouterr().out
-    assert "| 1.000 [1.000, 1.000] | 2.000->1.000 | 0.500 [0.500, 0.500] | 10->10 |" in out
+    assert "| 1.000 (n=2, no CI) | 2.000->1.000 | 0.500 (n=2, no CI) | 10->10 |" in out
     assert row["paired_wall_new_over_base"] == 0.5
-    assert row["paired_wall_band"] == [0.5, 0.5]
+    assert row["paired_wall_band"] is None
     assert row["paired_wall_n"] == 2
 
 
@@ -1232,7 +1233,15 @@ def test_bench_report_fails_when_a_shard_is_missing(tmp_path: Path, capsys) -> N
     assert "| 1/1 | 0/0 |" in capsys.readouterr().out
 
 
-def test_bench_timed_run_kills_a_hung_command(tmp_path: Path) -> None:
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX wait4 path")
+@pytest.mark.parametrize("has_waitid", [True, False], ids=["waitid", "no-waitid"])
+def test_bench_timed_run_kills_a_hung_command(tmp_path: Path, monkeypatch, has_waitid) -> None:
+    if not has_waitid:
+        # macOS before Python 3.13: the same os, minus waitid.
+        names = ("wait4", "kill", "waitstatus_to_exitcode")
+        monkeypatch.setattr(
+            journeys, "os", types.SimpleNamespace(**{n: getattr(os, n) for n in names})
+        )
     marker = tmp_path / "still-running"
     script = f"import time, pathlib; time.sleep(30); pathlib.Path({str(marker)!r}).touch()"
     proc = subprocess.Popen([sys.executable, "-c", script])
@@ -1243,54 +1252,76 @@ def test_bench_timed_run_kills_a_hung_command(tmp_path: Path) -> None:
     assert not marker.exists()
 
 
-def test_bench_wall_resolves_a_37ms_child_within_5ms(monkeypatch) -> None:
-    # A fake child that exits exactly 37 ms after its spawn. The old WNOHANG poll
-    # slept 5, 10, 20, 40 ms between checks and reported ~75 ms for it.
+@pytest.mark.parametrize("has_waitid", [True, False], ids=["waitid", "no-waitid"])
+def test_bench_wall_resolves_a_37ms_child_within_5ms(monkeypatch, has_waitid: bool) -> None:
+    # A fake child exits 37 ms after its spawn on a virtual clock that only the fake
+    # waits and sleeps advance, so host load cannot move the reading. The old WNOHANG
+    # poll slept 5, 10, 20, 40 ms between checks and reported 75 ms. Without waitid
+    # (macOS before Python 3.13) the harness blocks in wait4 instead.
     duration_ns = 37_000_000
-    spawned: list[int] = []
+    clock = [0]
+    children: list = []
 
     class _Usage:
         ru_utime = 0.0
         ru_stime = 0.0
 
     class _FakeChild:
-        pid = 4242
         args = ("fake",)
         returncode = None
 
+        def __init__(self) -> None:
+            self.pid = 4242 + len(children)
+            self.exit_at = clock[0] + duration_ns
+
     def fake_popen(argv, **kwargs):
-        spawned.append(time.perf_counter_ns())
-        return _FakeChild()
+        children.append(_FakeChild())
+        return children[-1]
 
     def block_until_exit() -> None:
-        exit_at = spawned[-1] + duration_ns
-        remaining = exit_at - time.perf_counter_ns()
-        if remaining > 2_000_000:
-            time.sleep((remaining - 2_000_000) / 1e9)
-        while time.perf_counter_ns() < exit_at:
-            pass
+        clock[0] = max(clock[0], children[-1].exit_at)
 
     def fake_waitid(_idtype, _pid, _options):
         block_until_exit()
 
     def fake_wait4(pid, options):
-        exited = time.perf_counter_ns() >= spawned[-1] + duration_ns
-        if options & getattr(os, "WNOHANG", 1) and not exited:
+        if options & fake_os.WNOHANG and clock[0] < children[-1].exit_at:
             return 0, 0, None
         block_until_exit()
         return pid, 0, _Usage()
 
-    monkeypatch.setattr(journeys.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(journeys.os, "wait4", fake_wait4, raising=False)
-    monkeypatch.setattr(journeys.os, "waitid", fake_waitid, raising=False)
-    for name, value in (("P_PID", 1), ("WEXITED", 4), ("WNOWAIT", 0x1000000)):
-        monkeypatch.setattr(journeys.os, name, getattr(os, name, value), raising=False)
+    def fake_sleep(seconds: float) -> None:
+        clock[0] += int(seconds * 1e9)
 
-    walls_ms = [
-        journeys._run_measured(["fake"], 30.0, platform="linux")[2] / 1e6 for _ in range(20)
-    ]
+    fake_os = types.SimpleNamespace(
+        wait4=fake_wait4,
+        kill=lambda *_args: None,
+        waitstatus_to_exitcode=lambda _status: 0,
+        P_PID=1,
+        WEXITED=4,
+        WNOWAIT=0x1000000,
+        WNOHANG=1,
+    )
+    if has_waitid:
+        fake_os.waitid = fake_waitid
+    fake_time = types.SimpleNamespace(
+        perf_counter_ns=lambda: clock[0], monotonic=lambda: clock[0] / 1e9, sleep=fake_sleep
+    )
+    fake_subprocess = types.SimpleNamespace(
+        Popen=fake_popen, TimeoutExpired=subprocess.TimeoutExpired
+    )
+    monkeypatch.setattr(journeys, "os", fake_os)
+    monkeypatch.setattr(journeys, "time", fake_time)
+    monkeypatch.setattr(journeys, "subprocess", fake_subprocess)
 
-    assert all(abs(wall - 37.0) <= 5.0 for wall in walls_ms), walls_ms
+    errors_ms = sorted(
+        abs(journeys._run_measured(["fake"], 30.0, platform="linux")[2] / 1e6 - 37.0)
+        for _ in range(20)
+    )
+
+    assert [child.returncode for child in children] == [0] * 20
+    assert statistics.median(errors_ms) <= 1.0, errors_ms
+    assert errors_ms[-1] <= 20.0, errors_ms
 
 
 def test_bench_run_measured_reports_job_cpu_and_exit_code_on_windows(monkeypatch) -> None:
