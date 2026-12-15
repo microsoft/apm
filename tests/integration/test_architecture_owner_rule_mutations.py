@@ -2566,6 +2566,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The obligation generator reads a step's hand-listed oracles again (#5510).",
     ),
     MutationCase(
+        guard_id="contracts-tests-mutating-command-owner",
+        rule_id="contracts-tests-mutating-command-owner",
+        path="tests/lifecycle/journeys/test_journeys.py",
+        old="        mutating = mutates(args)\n",
+        new="        mutating = args[0] in MUTATING_COMMANDS\n",
+        intent="The journey runner decides mutating steps apart from oracles.mutates (#5510).",
+    ),
+    MutationCase(
         guard_id="contracts-tests-shipped-entrypoint-launch",
         rule_id="contracts-tests-shipped-entrypoint-launch",
         path="tests/integration/test_tls_input_startup.py",
