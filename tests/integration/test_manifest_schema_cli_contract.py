@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.artifact_snapshot import ArtifactSnapshot
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -237,3 +237,49 @@ def test_install_unknown_nested_registry_field_by_contract(
     assert "unknown fields" not in output
     assert "apm.lock.yaml" in before.diff(after).added
     assert "future_option" in (project / "apm.yml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("identity", ["1.1.0", "v0.1.48"])
+def test_uninstall_removes_a_later_minor_dependency_with_an_unknown_field(
+    apm_binary_path: Path, tmp_path: Path, identity: str
+) -> None:
+    """#6625 review: uninstall reads declarations under the manifest's contract, as install did."""
+    document = {
+        "$schema": f"{_SCHEMAS}manifest-{identity}.schema.json",
+        "name": "uninstall-repro",
+        "version": "0.0.0",
+        "target": "copilot",
+        "dependencies": {"apm": [{"path": "./pkg", "future_field": 1}]},
+    }
+    isolated, project = _project(tmp_path, document)
+    instructions = project / "pkg" / ".apm" / "instructions"
+    instructions.mkdir(parents=True)
+    dump_yaml({"name": "pkg", "version": "1.0.0"}, project / "pkg" / "apm.yml")
+    (instructions / "pkg.instructions.md").write_text(
+        "---\napplyTo: '**'\ndescription: Local package\n---\n# Pkg\n", encoding="utf-8"
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=60)
+    env = isolated.subprocess_env()
+
+    installed = runner.run(
+        ("install",), scenario_id=f"schema-uninstall-install-{identity}", cwd=project, env=env
+    )
+    install_output = " ".join((installed.stdout + installed.stderr).split())
+    if identity == "v0.1.48":
+        assert installed.returncode == 1, install_output
+        assert "future_field" in install_output
+        return
+    assert installed.returncode == 0, install_output
+    assert (project / "apm.lock.yaml").is_file()
+
+    removed = runner.run(
+        ("uninstall", "./pkg"), scenario_id="schema-uninstall-later-minor", cwd=project, env=env
+    )
+    output = " ".join((removed.stdout + removed.stderr).split())
+
+    assert removed.returncode == 0, output
+    manifest = (project / "apm.yml").read_text(encoding="utf-8")
+    assert "future_field" not in manifest
+    assert "./pkg" not in manifest
+    locked = load_yaml(project / "apm.lock.yaml") or {}
+    assert [entry for entry in locked.get("dependencies") or [] if "pkg" in str(entry)] == []

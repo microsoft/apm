@@ -99,3 +99,36 @@ def test_a_later_minor_mcp_entry_keeps_unknown_keys_without_a_warning(
 
     assert package.get_mcp_dependencies()[0].extra == {"future_key": 1}
     assert "unknown key(s) preserved in extra" not in capsys.readouterr().out
+
+
+MARKETPLACE = {"name": "acme", "source": "acme-org/catalog", "future_option": True}
+
+
+def test_a_later_minor_ignores_an_unknown_marketplace_entry_key(tmp_path: Path) -> None:
+    manifest = _write(tmp_path, NEWER, {"marketplaces": [MARKETPLACE]})
+
+    package = APMPackage.from_apm_yml(manifest)
+
+    assert [(m.name, m.source) for m in package.marketplaces] == [("acme", "acme-org/catalog")]
+    assert "future_option" in manifest.read_text(encoding="utf-8")
+
+
+def test_the_known_version_still_rejects_an_unknown_marketplace_entry_key(tmp_path: Path) -> None:
+    manifest = _write(tmp_path, KNOWN, {"marketplaces": [MARKETPLACE]})
+
+    with pytest.raises(ValueError, match=r"unknown key\(s\) future_option"):
+        APMPackage.from_apm_yml(manifest)
+
+
+@pytest.mark.parametrize(("schema", "accepted"), [(NEWER, True), (KNOWN, False)])
+def test_the_user_manifest_reconcile_reader_follows_the_contract(
+    tmp_path: Path, schema: str, accepted: bool
+) -> None:
+    from apm_cli.marketplace.user_manifest import parse_declared_marketplaces
+
+    data = {"$schema": schema, "marketplaces": [MARKETPLACE]}
+    if accepted:
+        assert [m.name for m in parse_declared_marketplaces(data, tmp_path / "apm.yml")] == ["acme"]
+        return
+    with pytest.raises(ValueError, match=r"unknown key\(s\) future_option"):
+        parse_declared_marketplaces(data, tmp_path / "apm.yml")
