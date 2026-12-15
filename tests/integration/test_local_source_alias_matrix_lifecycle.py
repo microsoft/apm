@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.lifecycle.known import KnownFailure
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -346,10 +347,9 @@ def test_a_source_nested_in_a_stale_skill_folder_survives_switch_then_undeclare_
     assert _tree(nested) == original, _evidence(prune)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DATA LOSS, 0.42 must-fold in #6571: cleanup deletes the adopted SKILL.md",
-)
+@KnownFailure(
+    "#6571", "a target switch deletes the adopted source's SKILL.md", "ADOPTED-SOURCE-LOST"
+).mark()
 def test_an_adopted_folder_reached_through_a_new_parent_survives_a_target_switch(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -373,7 +373,7 @@ def test_an_adopted_folder_reached_through_a_new_parent_survives_a_target_switch
     parent = _parent_package(world)
     world.manifest("copilot", parent)
     switch = world.apm("install")
-    assert _tree(adopted) == original, _evidence(switch)
+    assert _tree(adopted) == original, "ADOPTED-SOURCE-LOST\n" + _evidence(switch)
 
 
 def test_a_source_inside_the_root_dir_survives_a_target_switch_under_install_root(
@@ -399,10 +399,11 @@ def test_a_source_inside_the_root_dir_survives_a_target_switch_under_install_roo
     assert _tree(source) == original, _evidence(switch)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DATA LOSS, 0.42 must-fold in #6571: uninstall deletes the source through the link",
-)
+@KnownFailure(
+    "#6571",
+    "user-scope uninstall deletes the source through a linked skills dir",
+    "USER-SOURCE-LOST",
+).mark()
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privilege on Windows")
 def test_a_user_scope_source_reached_through_a_linked_skills_dir_survives_uninstall(
     tmp_path: Path, apm_binary_path: Path
@@ -432,4 +433,4 @@ def test_a_user_scope_source_reached_through_a_linked_skills_dir_survives_uninst
     world.apm("install", "-g")
     assert _tree(source) == original
     uninstall = world.apm("uninstall", "-g", spelling)
-    assert _tree(source) == original, _evidence(uninstall)
+    assert _tree(source) == original, "USER-SOURCE-LOST\n" + _evidence(uninstall)
