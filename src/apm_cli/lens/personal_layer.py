@@ -44,14 +44,17 @@ def _folder_content(project: Path, rel_dir: str, applied) -> tuple[Content, bool
                 continue
             results.append("matches" if applied.unchanged(rel, digest) else "modified")
     extra = False
-    for dirpath, dirs, names in os.walk(folder, followlinks=False):
+    walk_errors: list[OSError] = []
+    for dirpath, dirs, names in os.walk(folder, onerror=walk_errors.append, followlinks=False):
         if any(os.path.islink(os.path.join(dirpath, d)) for d in dirs):
             results.append("unverifiable")
         for name in names:
             rel = (Path(dirpath) / name).relative_to(project).as_posix()
             if rel not in members:
                 extra = True
-    return verdict.folder_content(results, folder_present=True, extra_files=extra), True
+    # A partial walk proves nothing about extra files, as in lens/apm_layers.py.
+    extra_files = True if extra else (None if walk_errors else False)
+    return verdict.folder_content(results, folder_present=True, extra_files=extra_files), True
 
 
 def read_personal_layer(cwd: str) -> tuple[ApmLayer | None, list[str]]:
