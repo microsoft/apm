@@ -1371,41 +1371,30 @@ def test_a_compile_waiting_for_the_lock_checks_again_from_where_it_started(
         ("publish",),
         ("lifecycle", "init"),
         ("policy", "explain", "delta"),
-    ],
-    ids=["export-patch", "targets", "publish", "lifecycle-init", "policy-explain"],
-)
-def test_every_project_reader_is_gated(
-    tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...]
-) -> None:
-    """``export-patch``, ``targets`` and ``publish`` read project state without replaying:
-    an unfinished install stops them before they read or publish it."""
-    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
-    half = _state(world)
-
-    result = world.apm(*reader)
-
-    output = " ".join(f"{result.stdout} {result.stderr}".split())
-    assert result.returncode == 1, evidence(result)
-    assert retry in output, evidence(result)
-    assert _state(world) == half, f"{reader} changed the half-applied project"
-
-
-@pytest.mark.parametrize(
-    "reader",
-    [
         ("compile", "--single-agents", "--output", "-g"),
         ("run", "start", "--param", "--root=/clean"),
         ("run", "start", "--param", "--help"),
     ],
-    ids=["output-value", "param-value", "param-help"],
+    ids=[
+        "export-patch",
+        "targets",
+        "publish",
+        "lifecycle-init",
+        "policy-explain",
+        "output-value",
+        "param-value",
+        "param-help",
+    ],
 )
-def test_an_option_value_never_selects_a_workspace(
+def test_every_project_reader_is_gated(
     tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...]
 ) -> None:
-    """A value an option consumes is not a scope option: ``--output -g`` is a path and
-    ``--param --root=X`` a parameter, so these still read the project and stop."""
+    """Every command that reads project state without replaying stops on an unfinished
+    install before it reads or writes it, and leaves the install record as it was. A value
+    an option consumes is not a scope option or a help request: ``--output -g`` is a path
+    and ``--param --root=X`` or ``--param --help`` a parameter, so these read the project."""
     world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
-    half = _state(world)
+    half, journal = _state(world), _records(world)
 
     result = world.apm(*reader)
 
@@ -1413,6 +1402,7 @@ def test_an_option_value_never_selects_a_workspace(
     assert result.returncode == 1, evidence(result)
     assert retry in output, evidence(result)
     assert _state(world) == half, f"{reader} changed the half-applied project"
+    assert _records(world) == journal, f"{reader} changed the install record"
 
 
 @pytest.mark.parametrize(

@@ -122,10 +122,11 @@ def test_interrupt_restores_a_symlinked_manifest_through_its_link(
     process = _held_at_commit(
         world, apm_binary_path, tmp_path / "held", "install", "--no-policy", delta
     )
-    # Held before the lockfile commits, after the install wrote through the link.
+    # Held before the lockfile commits: apm.yml is staged until then (#6467), so the
+    # referent still holds its bytes and the link its text.
     assert world.lockfile_bytes() == lock
     assert manifest.is_symlink() and os.readlink(manifest) == link_text
-    assert shared.read_bytes() != pre_bytes and b"delta" in shared.read_bytes()
+    assert shared.read_bytes() == pre_bytes
     os.killpg(process.pid, getattr(signal, interrupt))
     output, _ = process.communicate(timeout=120)
 

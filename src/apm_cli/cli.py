@@ -770,7 +770,7 @@ def _parse_invocation(ctx: click.Context, raw_args: list[str]) -> _Invocation | 
             parent = local
     except click.ClickException:
         return None
-    if isinstance(opts.get("root"), str):
+    if isinstance(params.get("root"), str) and isinstance(opts.get("root"), str):
         # As given: the gate joins it to the directory the command started in, which
         # ``compile --root`` leaves before it takes the lock and checks again.
         params["root"] = opts["root"]
