@@ -934,12 +934,14 @@ def _i7_x3_user_write(path: str, before: Observation, after: Observation) -> boo
     """I7-X3: *path* ("project:<rel>") is a declared user write holding its declared
     bytes, or a folder above one that did not exist before (its creation)."""
     root, _, relative = path.partition(":")
-    if root != "project":
+    # Declared user writes are deploy-root relative: the same relative path under
+    # another snapshot root (HOME in a user-scope scenario) is never covered.
+    if before.artifacts.snapshot(root).root.resolve() != before.deploy_root.resolve():
         return False
     held = [rel for rel in after.user_bytes if _holds_user_bytes(after, rel)]
     if relative in held:
         return True
-    created = relative not in before.artifacts.snapshot("project").paths
+    created = relative not in before.artifacts.snapshot(root).paths
     # An exempt ancestor is a real folder the command created, never a link (#6668 review).
     folder = after.deploy_root / relative
     real = folder.is_dir() and not _crosses_link(after.deploy_root, relative)

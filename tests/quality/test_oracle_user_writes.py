@@ -487,3 +487,31 @@ def test_a_new_folder_link_holding_equal_bytes_fails_i7(tmp_path: Path) -> None:
     violations = [v.message for v in oracles._CHECKS["I7"](before, after, result, None, op)]
     assert len(violations) == 1
     assert "project:.claude/skills/my-other" in violations[0]
+
+
+def test_a_user_scope_declared_write_never_exempts_a_checkout_file(tmp_path: Path) -> None:
+    """#6668 review: user bytes are deploy-root relative; HOME never covers the checkout."""
+    project, home = tmp_path / "project", tmp_path / "home"
+    copy = ".claude/skills/my-other/SKILL.md"
+    for root in (project, home):
+        (root / copy).parent.mkdir(parents=True)
+    (home / copy).write_bytes(b"My other.\n")
+    user = {copy: hashlib.sha256(b"My other.\n").hexdigest()}
+
+    def observe() -> object:
+        return oracles.Observation(
+            LifecycleStateSnapshot.capture(project),
+            ArtifactSnapshotSet.capture({"project": project, "home": home}),
+            frozenset(),
+            home,
+            None,
+            user_bytes=user,
+        )
+
+    before = observe()
+    (project / copy).write_bytes(b"My other.\n")
+    after = observe()
+    result = SimpleNamespace(returncode=1, stdout="[x] Refused\n", stderr="", command=("install",))
+    op = oracles.operation_for(("install",))
+    violations = [v.message for v in oracles._CHECKS["I7"](before, after, result, None, op)]
+    assert violations == [f"failed install changed durable files: ['project:{copy}']"]

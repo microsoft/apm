@@ -174,3 +174,41 @@ def test_a_delta_law_still_records_on_a_killed_only_step() -> None:
     facts = _killed_step_facts()
     facts.record("O9", Evidence(expected=[], observed=[]), facts.commands[0].result)
     assert "O9" in facts.evidence
+
+
+@pytest.mark.parametrize(
+    ("args", "declared"),
+    [
+        (("profile", "apply", "mine", "--dry-run"), False),
+        (("profile", "apply", "mine"), False),
+        (("profile", "reset", "mine"), False),
+        (("profile", "save", "mine", "/src"), True),
+        (("profile", "delete", "mine"), True),
+    ],
+    ids=["apply-preview", "apply", "reset", "save-control", "delete-control"],
+)
+def test_only_profile_save_and_delete_may_write_saved_selections(tmp_path, args, declared):
+    """#6668 review: a preview or an apply stays read-only under APM_HOME (I5)."""
+    home = tmp_path / "home"
+    world = SimpleNamespace(home=home, apm_home=home / ".apm")
+    writes = JourneyRun._user_writes(SimpleNamespace(world=world), args)
+    assert writes == ((".apm/profiles",) if declared else ())
+
+
+def test_a_personal_copy_reached_through_a_link_is_not_exempt(tmp_path) -> None:
+    """#6668 review: a copy swapped for a link to identical bytes stays a lock finding."""
+    import hashlib
+
+    from tests.lifecycle.journeys.test_journeys import _personal_copies
+
+    digest = "sha256:" + hashlib.sha256(b"My notes.\n").hexdigest()
+    _applied(tmp_path, "applied", digest)
+    copy = tmp_path / ".claude/skills/my-notes/SKILL.md"
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_bytes(b"My notes.\n")
+    copy.unlink()
+    try:
+        copy.symlink_to(elsewhere)
+    except OSError:
+        pytest.skip("symlinks are not permitted here")
+    assert _personal_copies(tmp_path) == set()
