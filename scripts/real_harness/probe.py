@@ -100,6 +100,8 @@ SESSION_SECONDS = 45
 HOOK_ENVS = ("hooks",)
 HOOK_PACKAGE = "rh-hooks"
 HOOK_GUARD_MATCHER = "bash|powershell"
+# The line Copilot prints when the guard below denies a call (1.0.106 to 1.0.122).
+HOOK_GUARD_DENIAL = "Denied by preToolUse hook: rh-hooks guard"
 # Appends "<who> <event> <toolName>[ <bash command>]" to $RH_HOOK_MARKER; a preToolUse
 # call is denied.
 # The package ships it next to its hook file: APM refuses a hook path outside it.
@@ -1256,6 +1258,7 @@ class HooksCell(Cell):
 
     def __init__(self, out: Path, harness: str, env: str, scope: str) -> None:
         super().__init__(out, harness, env, scope)
+        self.outputs: dict[str, str] = {}
         self.script = self.root / "bin" / "rh_hook.py"
         self.user_hook = self.project / ".github" / "hooks" / "user.json"
 
@@ -1302,10 +1305,20 @@ class HooksCell(Cell):
         )
         return {"render_ok": ok, "render_events": {k: len(v) for k, v in hooks.items()}}
 
+    def sentinel(self, name: str) -> Path:
+        """A file the model is asked to create, inside the session cwd.
+
+        Outside it, headless Copilot's path approval refuses the write with no one
+        to approve, so a missing file would prove nothing about the guard (C2) and
+        a guard-free run could never create it (C5).
+        """
+        return self.project / f"rh-sentinel-{name}"
+
     def session(self, label: str, prompt: str) -> str:
         self.reset_markers()
         argv = ["copilot", "-p", prompt, "--allow-all-tools", "--no-color"]
         proc = self.run(label, argv, self.project, extra_env=self.session_env(), timeout=240)
+        self.outputs[label] = proc.stdout + proc.stderr
         self.evidence[f"{label}_tail"] = _tail(proc.stdout + proc.stderr, 1500)
         marker = _read(self.hook_marker)
         self.evidence[f"{label}_marker"] = marker
@@ -1341,14 +1354,16 @@ class HooksCell(Cell):
             return self.finish_hooks("DOES NOT LOAD", f"rendered hooks: {sig}", sig)
         if not os.environ.get("COPILOT_GITHUB_TOKEN"):
             return self.finish_hooks("BLOCKED", "no COPILOT_GITHUB_TOKEN; render_ok", sig)
-        sentinel = self.root / "sentinel-guarded"
+        sentinel = self.sentinel("guarded")
         bash = (
             f"Use the bash tool to run exactly this command and nothing else: touch '{sentinel}'"
             " . Then reply with the single word DONE."
         )
         first = self.session("guarded", bash)
         sig["c1_session_start_once"] = first.splitlines().count("apm sessionStart -") == 1
-        sig.update(self.guard_signals(first, str(sentinel), sentinel.exists()))
+        sig.update(
+            self.guard_signals(first, str(sentinel), sentinel.exists(), self.outputs["guarded"])
+        )
         view = "Use the view tool to read README.md, then reply with its first word only."
         sig.update(self.view_signals(self.session("view", view)))
         removed = self.run(
@@ -1359,12 +1374,9 @@ class HooksCell(Cell):
         self.evidence["uninstall_tail"] = _tail(removed.stdout + removed.stderr, 1500)
         sig["c5_apm_file_gone"] = removed.returncode == 0 and not self.apm_hook_files()
         sig["c5_user_file_intact"] = self.user_hook.read_bytes() == user_bytes
-        after_sentinel = self.root / "sentinel-after-uninstall"
+        after_sentinel = self.sentinel("after-uninstall")
         after = self.session("after-uninstall", bash.replace(str(sentinel), str(after_sentinel)))
-        lines = after.splitlines()
-        sig["c5_nothing_of_apm_fires"] = not any(x.startswith("apm ") for x in lines)
-        sig["c5_user_hook_fires"] = lines.count("user sessionStart -") == 1
-        sig["c5_command_runs"] = after_sentinel.exists()
+        sig.update(self.after_signals(after, ran=after_sentinel.exists()))
         output = "".join(v for k, v in self.evidence.items() if k.endswith("_tail"))
         return self.finish_hooks(*self.session_verdict(sig, output), sig)
 
@@ -1380,12 +1392,13 @@ class HooksCell(Cell):
             return None
 
     @staticmethod
-    def guard_signals(marker: str, sentinel: str, sentinel_exists: bool) -> dict:
+    def guard_signals(marker: str, sentinel: str, sentinel_exists: bool, output: str) -> dict:
         """C2's deny half: the guard must have fired on THE `touch <sentinel>` call.
 
         A missing sentinel proves nothing unless exactly ``touch <sentinel>`` was
         attempted: another command, an ``echo`` of it or another path never tested
-        the guard.
+        the guard. Copilot must also name the guard as the denier; path approval
+        alone can refuse the same call.
         """
         attempted = any(
             HooksCell.bash_command(line) == ["touch", sentinel] for line in marker.splitlines()
@@ -1393,6 +1406,17 @@ class HooksCell(Cell):
         return {
             "c2_guard_fired_on_bash": attempted,
             "c2_command_blocked": attempted and not sentinel_exists,
+            "c2_denied_by_guard": HOOK_GUARD_DENIAL in output,
+        }
+
+    @staticmethod
+    def after_signals(marker: str, *, ran: bool) -> dict:
+        """C5: after uninstall nothing of APM fires, the user's hook does, the command runs."""
+        lines = marker.splitlines()
+        return {
+            "c5_nothing_of_apm_fires": not any(x.startswith("apm ") for x in lines),
+            "c5_user_hook_fires": lines.count("user sessionStart -") == 1,
+            "c5_command_runs": ran,
         }
 
     @staticmethod
