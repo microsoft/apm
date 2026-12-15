@@ -1528,6 +1528,62 @@
         "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
         "pr": "#6311"
       }
+    },
+    "list-50-skills-retained-journal": {
+      "fs.files_written": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.hash_objects": {
+        "budget": 212,
+        "measured": 201,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.hashed_bytes": {
+        "budget": 10206,
+        "measured": 9720,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.lockfile_reads": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.lstat_calls": {
+        "budget": 1752,
+        "measured": 1668,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.open_reads": {
+        "budget": 532,
+        "measured": 506,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.realpath_calls": {
+        "budget": 109,
+        "measured": 103,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      },
+      "fs.scandir_calls": {
+        "budget": 213,
+        "measured": 202,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux); #6383 head lists the journal directory once (203): retained-* copies are not a journal, so the reader reads nothing else",
+        "pr": "#6398"
+      },
+      "fs.stat_calls": {
+        "budget": 1434,
+        "measured": 1365,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux)",
+        "pr": "#6398"
+      }
     }
   },
   "imports": {

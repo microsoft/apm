@@ -478,6 +478,27 @@ def put_back_lock(workspace: Any, prior: bytes | None) -> None:
     forget_lockfile_read(path)
 
 
+_SECOND = 1_000_000_000
+_COARSE_WINDOW = 2 * _SECOND  # FAT and exFAT stamp mtime in 2-second steps
+
+
+def _racy(now: list[int], opened: Any) -> bool:
+    """Whether the lockfile may have changed without its signature moving (#6383).
+
+    git's racy-index rule: a lockfile stamped as the journal opened, or later,
+    is never trusted. A filesystem whose stamps are whole seconds (mtime and
+    ctime both) truncates a later write to before the opening, so there any
+    stamp within two seconds of it is racy too. Nanosecond stamps keep the
+    strict rule.
+    """
+    if not isinstance(opened, int):
+        return True
+    mtime, ctime = now[3], now[4]
+    if mtime % _SECOND == 0 and ctime % _SECOND == 0:
+        return mtime > opened - _COARSE_WINDOW
+    return mtime >= opened
+
+
 def settles(
     header: Mapping[str, Any], marks: Mapping[str, Any], committed: Callable[[], str | None]
 ) -> bool:
@@ -498,10 +519,7 @@ def settles(
         return False  # a journal from before #6383: replay as it did
     now = lock_stat(header.get("workspace"))
     if now == header["lock_stat"]:
-        opened = header.get("opened_ns")
-        # Racy stat (git's racy-index rule): a lockfile written in the same tick
-        # the journal opened may have changed without its signature moving.
-        if now is not None and (not isinstance(opened, int) or now[3] >= opened):
+        if now is not None and _racy(now, header.get("opened_ns")):
             raise LockUnknown("the lockfile may have changed as the interrupted install began")
         return False  # the lockfile the journal opened with: this install never committed
     raise LockUnknown(

@@ -598,6 +598,18 @@ _PROJECT_STATE_READERS = frozenset(
 )
 
 
+def _journal_present(snapshots) -> bool:
+    """Whether a live install record or deploy journal exists: one scandir (#6383).
+
+    Retained copies (``retained-*``) a failed restore kept are not a journal.
+    """
+    try:
+        with os.scandir(snapshots) as entries:
+            return any(e.name.startswith(("manifest-", "deploy-")) for e in entries)
+    except OSError:
+        return False
+
+
 def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None:
     """Stop before reading a project an interrupted ``apm install <package>`` left (#6383).
 
@@ -615,7 +627,7 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
         return
     from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir
 
-    if not (get_apm_home() / "install-snapshots").is_dir():
+    if not _journal_present(get_apm_home() / "install-snapshots"):
         return  # no journal anywhere: import and read nothing (imports.list budget)
     scope = InstallScope.USER if {"-g", "--global"} & set(raw_args) else InstallScope.PROJECT
     advice = _unfinished_advice(get_modules_dir(scope).parent, stops=verb != "audit")
@@ -624,10 +636,26 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
     from apm_cli.utils.console import _rich_error, _rich_info
 
     if verb == "audit":  # audit reports what it finds; the advice is one more line
-        ctx.call_on_close(lambda: _rich_info(advice, symbol="info"))
+        ctx.call_on_close(lambda: _audit_reports_unfinished(advice, _rich_info))
         return
     _rich_error(advice)
     ctx.exit(1)
+
+
+def _audit_reports_unfinished(advice: str, info) -> None:
+    """Print the advice after audit's own report; a clean audit then exits 1 (#6383).
+
+    Runs as audit's context closes, while its exit propagates: findings keep
+    their exit code, but a half-applied project never passes.
+    """
+    info(advice, symbol="info")
+    ended = sys.exc_info()[1]
+    if isinstance(ended, SystemExit):
+        code = ended.code
+    else:
+        code = getattr(ended, "exit_code", None if ended is None else 1)
+    if code in (0, None):
+        raise SystemExit(1)
 
 
 def _unfinished_advice(workspace: os.PathLike[str], *, stops: bool) -> str | None:

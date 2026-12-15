@@ -239,6 +239,37 @@ def test_a_kill_after_apm_yml_changed_stops_every_reader_until_one_rerun(
     world.assert_converges()
 
 
+def test_audit_ci_fails_a_half_applied_project_and_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A half-applied project never passes CI (INT ruling on #6398).
+
+    A guard, not a red cell: whenever a dead record is left to act on, apm.yml
+    declares what the lock lacks, so audit's own ref check already fails. The
+    gate forces exit 1 should every other check pass (unit-tested at the gate);
+    here audit exits 1, names the retry once and writes neither the project nor
+    the record.
+    """
+    world = build_world(tmp_path / "killed", apm_binary_path)
+    delta = world.write_package("delta")
+    clean = world.apm("audit", "--ci", "--no-policy")
+    assert clean.returncode == 0, evidence(clean)
+    _install_killed(world, delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after")
+    half = _state(world)
+    journal = _records(world)
+    assert journal, "the kill left no install record"
+
+    audit = world.apm("audit", "--ci", "--no-policy")
+    reported = " ".join(f"{audit.stdout} {audit.stderr}".split())
+    assert audit.returncode == 1, evidence(audit)
+    assert f"{delta}: not found in lockfile" in reported, evidence(audit)
+    assert reported.count("[i] An interrupted") == 1, evidence(audit)
+    assert reported.count(f"Run 'apm install {delta}'") == 1, evidence(audit)
+    assert _state(world) == half, "audit changed the half-applied project"
+    kept = _records(world)
+    assert kept == journal, "audit wrote to the install record"
+
+
 def test_a_lockfile_rewritten_in_place_after_a_kill_is_never_trusted(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -306,6 +337,11 @@ def _stores(world: FaultWorld, prefix: str = "deploy-") -> list[Path]:
     """The deploy journal stores APM home holds for this world."""
     snapshots = world.isolated.config_root / "install-snapshots"
     return sorted(snapshots.glob(f"{prefix}*")) if snapshots.is_dir() else []
+
+
+def _records(world: FaultWorld) -> dict[str, bytes]:
+    """The install-record files APM home holds for this world, by name."""
+    return {path.name: path.read_bytes() for path in _stores(world, "manifest-")}
 
 
 def _drop_dependencies(world: FaultWorld) -> None:
