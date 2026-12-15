@@ -1,7 +1,8 @@
 {
   "issue": 5315,
+  "pr": 6599,
   "fixed_in": "Unreleased",
-  "summary": "Architecture-linter needle checks matched raw source text, so a required call kept only as a comment still satisfied its guard, and a forbidden name a comment or docstring mentioned was reported as a violation (#6571). For a Python file that parses, FileFacts.lines is now code only: prose comments and docstrings are blanked with line numbers kept, and *-exempt directive comments stay.",
+  "summary": "Architecture-linter needle checks matched raw source text, so a required call kept only as a comment still satisfied its guard, and a forbidden name a comment or docstring mentioned was reported as a violation (#6571). For a Python file that parses, FileFacts.lines is now code only: prose comments and docstrings are blanked with line numbers kept (a docstring leaves an empty \"\" so its body still parses), and *-exempt directive comments stay.",
   "failure_modes": [
     "outcome"
   ],
@@ -10,7 +11,8 @@
   ],
   "regression_tests": [
     "tests/integration/test_architecture_owner_rule_mutations.py::test_a_required_needle_kept_only_in_a_comment_fails_its_guard",
-    "tests/integration/test_architecture_owner_rule_mutations.py::test_a_forbidden_name_only_in_prose_is_not_flagged"
+    "tests/integration/test_architecture_owner_rule_mutations.py::test_a_forbidden_name_only_in_prose_is_not_flagged",
+    "tests/integration/test_architecture_owner_rule_mutations.py::test_a_docstring_only_body_still_parses_for_checks_that_reparse_lines"
   ],
   "why_missed": "needles matched raw text, not code: every owner-guard mutation case edits code, so none placed a needle or a forbidden name only in a comment or docstring.",
   "negative_control": "tests/integration/test_architecture_owner_rule_mutations.py::test_a_forbidden_name_in_code_is_still_flagged"

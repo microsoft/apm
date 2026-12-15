@@ -4,7 +4,8 @@ Needle checks read ``FileFacts.lines`` and match raw text. A required needle
 satisfied only by a comment let a guard pass after the code it protects was
 gone, and a forbidden name named only in a comment was flagged as a violation.
 ``code_only_lines`` blanks comments and docstrings so a needle matches code
-tokens only. Line numbers and code columns are kept, so a finding still points
+tokens only. A docstring leaves an empty ``""`` on its first row, so checks
+that rebuild and parse the source still see a valid body. Line numbers and code columns are kept, so a finding still points
 at the right place.
 
 A directive comment such as ``# architecture-authority-exempt: <reason>`` is
@@ -22,9 +23,14 @@ _DIRECTIVE_COMMENT = re.compile(r"#\s*[a-z][a-z-]*-exempt\b")
 _DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
 
-def _docstring_rows(tree: ast.AST, lines: tuple[str, ...]) -> set[int]:
-    """Return 0-based rows a docstring fills alone (no code shares the row)."""
-    rows: set[int] = set()
+def _docstring_rows(tree: ast.AST, lines: tuple[str, ...]) -> dict[int, str]:
+    """Return ``{row: replacement}`` for each docstring that fills its rows alone.
+
+    The first row keeps an empty ``""`` at the docstring's indent, so a body
+    whose only statement is its docstring still parses when a check rebuilds
+    the source from these lines; the other rows go blank.
+    """
+    rows: dict[int, str] = {}
     for node in ast.walk(tree):
         if not isinstance(node, _DOCSTRING_OWNERS) or not node.body:
             continue
@@ -43,7 +49,8 @@ def _docstring_rows(tree: ast.AST, lines: tuple[str, ...]) -> set[int]:
         tail = lines[end].encode("utf-8")[first.end_col_offset or 0 :]
         if head.strip() or (tail.strip() and not tail.strip().startswith(b"#")):
             continue
-        rows.update(range(start, end + 1))
+        rows.update(dict.fromkeys(range(start + 1, end + 1), ""))
+        rows[start] = head.decode("utf-8") + '""'
     return rows
 
 
@@ -76,8 +83,8 @@ def code_only_lines(text: str, lines: tuple[str, ...], tree: ast.AST) -> tuple[s
     if not columns and not docstrings:
         return lines
     out = list(lines)
-    for row in docstrings:
-        out[row] = ""
+    for row, replacement in docstrings.items():
+        out[row] = replacement
     for row, column in columns.items():
         if row < len(out) and row not in docstrings:
             out[row] = out[row][:column].rstrip()

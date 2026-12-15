@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 
 from scripts.architecture_linter.checks.install_deployment_shared import (
+    _count_re,
     _duplicate_definition_lines,
     _facts_for,
     _present,
@@ -47,15 +48,14 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
         "package_skills(source_root, package_info).resolve(selected)",
     ),
     "src/apm_cli/install/template.py": ("if not report_skill_discovery(",),
-    "src/apm_cli/install/resolution_staging.py": (
-        "forget_walk()  # no walk outlives a publish",
-        "forget_walk()  # restored trees are walked again",
-    ),
     "src/apm_cli/install/phases/local_content.py": (
         "or finds_skills(local)",
         "forget_walk(install_path)",
     ),
 }
+
+# Publish and restore each forget the cached walk: two code calls, not comments.
+_MIN_CALLS = {"src/apm_cli/install/resolution_staging.py": (re.compile(r"\bforget_walk\(\)"), 2)}
 
 _SECOND_OWNER = (
     re.compile(r"^\s*(?:async\s+)?def (?:discover_skills|replay_skills)\("),
@@ -70,6 +70,10 @@ def check_skill_discovery(provider: FactsProvider) -> tuple[Violation, ...]:
         facts, missing = _facts_for(provider, path, GUARD_SKILL_DISCOVERY)
         findings.extend(missing)
         if not missing and any(not _present(facts, fragment) for fragment in fragments):
+            findings.append(_summary(GUARD_SKILL_DISCOVERY, path, _MESSAGE))
+    for path, (call, minimum) in _MIN_CALLS.items():
+        facts, missing = _facts_for(provider, path, GUARD_SKILL_DISCOVERY)
+        if not missing and _count_re(facts, call) < minimum:
             findings.append(_summary(GUARD_SKILL_DISCOVERY, path, _MESSAGE))
     for pattern in _SECOND_OWNER:
         findings.extend(

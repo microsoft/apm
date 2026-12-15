@@ -448,7 +448,8 @@ def check_primitive_classification(provider: FactsProvider) -> tuple[Violation, 
         "def classify_plugin_manifest_schema(",
         "def plugin_manifest_schema_warning(",
         "def classify_agent_source_file(",
-        "Unknown ``$schema`` values are identification misses",
+        # An unknown $schema is an identification miss: classify by structure, warn (#5315).
+        "APM classified the plugin by structure instead.",
     )
     missing = [fragment for fragment in required_owner_fragments if not _present(owner, fragment)]
     if missing:

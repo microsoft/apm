@@ -708,6 +708,13 @@ def test_a_forbidden_name_only_in_prose_is_not_flagged(original: str, replacemen
     ]
 
 
+def test_a_docstring_only_body_still_parses_for_checks_that_reparse_lines() -> None:
+    """A class whose body is only its docstring keeps a parseable code-only view."""
+    report = run_selected_rules(ROOT, ("transport-platform-resolved-ref-display",))
+    assert report.failures == ()
+    assert not [item for item in report.violations if "unparsable source" in item.message]
+
+
 def test_a_forbidden_name_in_code_is_still_flagged() -> None:
     """Negative control for the prose cases: the same name in code is refused."""
     code = _needle_report(
