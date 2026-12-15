@@ -30,7 +30,7 @@ import pytest
 import yaml
 
 from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_VARIABLES
-from tests.lifecycle import harness_contract, list_oracle
+from tests.lifecycle import driver, harness_contract, list_oracle
 from tests.lifecycle.harness_ratchet import load_ratchet
 from tests.lifecycle.oracles import Evidence
 from tests.lifecycle.scenarios._list_kit import Scene, _author, _enable_flag, _installed
@@ -347,6 +347,10 @@ def test_hc_list_06(lifecycle_world: World, target, scope) -> None:
 # the record's open is the probe's positive control, so a probe that never
 # loaded can never pass.
 
+# The open probe is a sitecustomize that only the engine entry loads; a frozen binary
+# loads none, so under the binary driver these cells are not collected (a required
+# witness may not skip, and a probe that cannot load proves nothing).
+_PROBE_LOADS = driver.selected_driver() == "engine"
 _PROFILE = "hc-mine"
 _PERSONAL_SKILL = "hc-personal-skill"
 _OPEN_LOG = "APM_TEST_OPEN_LOG"
@@ -592,7 +596,7 @@ def _states(scene: Scene) -> dict:
     return out
 
 
-@pytest.mark.parametrize(("target", "scope"), _hc("HC-LIST-12"))
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-LIST-12") if _PROBE_LOADS else [])
 def test_hc_list_12(lifecycle_world: World, target, scope) -> None:
     scene = _installed(lifecycle_world, target, scope)
     _with_site_hook(scene, _OPEN_PROBE)
@@ -619,7 +623,7 @@ def test_hc_list_12(lifecycle_world: World, target, scope) -> None:
     scene.check_witness("HC-LIST-12", before, result, Evidence(json_equal={"@items": expected}))
 
 
-@pytest.mark.parametrize("read", sorted(_FAULT_READS))
+@pytest.mark.parametrize("read", sorted(_FAULT_READS) if _PROBE_LOADS else [])
 def test_hc_list_12_seeded_fault_turns_the_open_probe_red(lifecycle_world: World, read) -> None:
     """Negative control of list-12-reads-profiles-yml: a personal layer that also reads
     the saved definitions keeps list output identical, and only the open probe sees it."""
