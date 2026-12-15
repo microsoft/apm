@@ -46,6 +46,9 @@ from scripts.architecture_linter.checks.contracts_lockfile_regular_read import (
 from scripts.architecture_linter.checks.contracts_lockfile_write_authority import (
     RULES as LOCKFILE_WRITE_AUTHORITY_RULES,
 )
+from scripts.architecture_linter.checks.contracts_recreated_root_gate import (
+    RULES as RECREATED_ROOT_GATE_RULES,
+)
 from scripts.architecture_linter.checks.contracts_remediation_advice import (
     RULES as REMEDIATION_RULES,
 )
@@ -85,6 +88,7 @@ RULES = (
     *LOCK_COMMIT_BACKSTOP_RULES,
     *SHIPPED_ENTRYPOINT_LAUNCH_RULES,
     *JOURNAL_KILL_POINT_RULES,
+    *RECREATED_ROOT_GATE_RULES,
 )
 
 __all__ = ["COLLECTORS", "RULES"]

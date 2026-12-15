@@ -20,6 +20,7 @@ last tag" in ``docs/src/content/docs/contributing/release-proof-design.md``.
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -93,6 +94,7 @@ KNOWN_RED: dict[tuple[str, str], KnownFailure] = {}
 # #6332: on Windows, released producers never rebind a recreated root (the
 # proof-by-files sat behind the win32 device flag); the lane recreates the root
 # before each command, so every cell where a producer runs again is red there.
+_REFUSAL = "appears to have been recreated"
 WINDOWS_RECREATED_ROOT = KnownFailure(
     "#6332",
     "on Windows a released producer refuses its own receipt on a recreated root",
@@ -130,16 +132,37 @@ def _matrix() -> list:
     return cells
 
 
+def _without_producer_refusals(cell):
+    """*cell* minus each producer step that hit the #6332 refusal (the producer's defect).
+
+    A refused baseline step takes the candidate's own step (no parity or
+    post-state finding can come from it) and a refused downgrade probe is not
+    evaluated; every candidate, control and state check is kept.
+    """
+    baseline = {
+        args: cell.upgraded.steps.get(args, step) if _REFUSAL in step.output else step
+        for args, step in cell.baseline.steps.items()
+    }
+    back = {args: step for args, step in cell.back.items() if _REFUSAL not in step.output}
+    return replace(cell, baseline=replace(cell.baseline, steps=baseline), back=back)
+
+
 def _assert_accepted(cell) -> None:
     """The producer and the candidate both install, and no U1 to U4 finding remains.
 
-    The candidate and the fresh control are checked first, so a producer refusal
-    known on Windows (#6332) never hides a candidate failure behind its xfail.
+    The candidate, the fresh control and every U1 to U4 finding not caused by a
+    producer refusal are checked first, so the refusal known on Windows (#6332)
+    never hides a candidate failure or a state change behind its xfail.
     """
     upgraded = cell.upgraded.step("install")
     assert upgraded.returncode == 0, upgraded.output
     control = cell.control.step("install")
     assert control.returncode == 0, f"the fresh-install control failed:\n{control.output}"
+    candidate_refused = [
+        " ".join(args) for args, step in cell.upgraded.steps.items() if _REFUSAL in step.output
+    ]
+    assert not candidate_refused, f"the candidate refused a recreated root: {candidate_refused}"
+    _assert_no_findings(_without_producer_refusals(cell))
     assert cell.baseline.step("install").returncode == 0, cell.baseline.step("install").output
     _assert_no_findings(cell)
 
@@ -274,3 +297,32 @@ def test_a_crlf_skill_the_candidate_installed_is_accepted_on_a_recreated_root(
     assert again.returncode == 0, again.output
     assert "Invalid local materialization evidence" not in again.output, again.output
     assert deployed.read_bytes() == written
+
+
+# A candidate that leaves apm.yml rewritten after every command, exit 0 (#6594 review).
+APM_YML_REWRITE_FAULT = """
+import atexit
+from pathlib import Path
+
+
+def _rewrite():
+    manifest = Path.cwd() / "apm.yml"
+    if manifest.is_file():
+        manifest.write_bytes(manifest.read_bytes() + b"# rewritten by the candidate\\n")
+
+
+atexit.register(_rewrite)
+"""
+
+
+def test_a_candidate_that_rewrites_apm_yml_is_red_despite_a_producer_refusal(
+    tmp_path: Path,
+) -> None:
+    """Negative control: the #6332 projection never hides a candidate's state change."""
+    candidate = seeded(
+        candidate_engine(instrumented=True), APM_YML_REWRITE_FAULT, tmp_path / "fault"
+    )
+    cell = run_upgrade_cell(tmp_path / "cell", "home", producer_engine(N_1), candidate)
+    assert cell.upgraded.step("install").returncode == 0
+    problems = findings(_without_producer_refusals(cell))
+    assert any(problem.startswith("U1 ") and "apm.yml" in problem for problem in problems), problems
