@@ -87,6 +87,18 @@ _CATALOG: tuple[Deprecation, ...] = (
         since="0.37.0",
     ),
     Deprecation(
+        key="config-set-target",
+        surface="`apm config set target`",
+        replacement=(
+            "`apm targets add <harness> --local` (just you) or "
+            "`apm targets add <harness>` (the team)"
+        ),
+        template=(
+            "'apm config set target' is deprecated; use 'apm targets add <harness> --local' "
+            "(just you) or 'apm targets add <harness>' (the team)."
+        ),
+    ),
+    Deprecation(
         key="target-alias-vscode",
         surface="`vscode` target alias",
         replacement="`copilot`",
