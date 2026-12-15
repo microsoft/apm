@@ -23,7 +23,9 @@ MDM profiles, the Windows registry and server-managed settings are not files
 APM can read, so they stay unobserved (``lens.readers.records`` lists them).
 Matching follows the settings reference for ``strictKnownMarketplaces``: a
 ``directory`` entry admits its exact path, and a ``pathPattern`` entry admits
-every path its regex matches.
+every path its regex matches, both against the marketplace path resolved to
+an absolute path (Claude Code 2.1.323 blocks an entry with the relative
+``./.agents/plugins`` APM writes at project scope; the #5750 lane observed it).
 """
 
 from __future__ import annotations
@@ -36,8 +38,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-from apm_cli.utils.diagnostics import printable_ascii_text
 
 DOC_URL = "https://code.claude.com/docs/en/managed-settings"
 MANAGED_DIR_ENV = "APM_CLAUDE_MANAGED_SETTINGS_DIR"
@@ -153,51 +153,48 @@ def read_marketplace_policy(directory: Path | None = None) -> MarketplacePolicy 
     )
 
 
-def _candidates(directory: Path, written: Iterable[str]) -> set[str]:
-    paths = {str(directory), directory.as_posix(), *written}
-    try:
-        real = directory.resolve()
-    except OSError:
-        return paths
-    return paths | {str(real), real.as_posix()}
+def admits_directory(allowlist: Iterable[Any], candidates: Iterable[str]) -> bool:
+    """Whether an allowlist entry admits a ``directory`` marketplace at any of *candidates*.
 
-
-def admits_directory(
-    allowlist: Iterable[Any], directory: Path, written: Iterable[str] = ()
-) -> bool:
-    """Whether an allowlist entry admits the ``directory`` marketplace at *directory*.
-
-    *written* adds the path exactly as APM wrote it in a settings file (the
-    relative ``./.agents/plugins`` at project scope).
+    *candidates* are absolute source paths, resolved against the project root as
+    Claude Code resolves them (a relative entry never matches). A ``directory``
+    entry matches only the exact string (case-sensitive, no normalization); a
+    ``pathPattern`` entry matches when its regex is found in the path. No other
+    entry kind (``github``, ``git``, ``url``, ``hostPattern``, ...) can match a
+    directory source.
     """
-    candidates = _candidates(directory, written)
+    paths = [path for path in candidates if path]
     for entry in allowlist:
         if not isinstance(entry, dict):
             continue
         kind = entry.get("source")
-        if kind == "directory" and isinstance(entry.get("path"), str):
-            listed = entry["path"]
-            if listed in candidates or Path(listed).as_posix() in candidates:
-                return True
-        elif kind == "pathPattern" and isinstance(entry.get("pathPattern"), str):
+        if kind == "directory" and entry.get("path") in paths:
+            return True
+        if kind == "pathPattern" and isinstance(entry.get("pathPattern"), str):
             try:
                 pattern = re.compile(entry["pathPattern"])
             except re.error:
                 continue
-            if any(pattern.search(path) for path in candidates):
+            if any(pattern.search(path) for path in paths):
                 return True
     return False
 
 
+def _ascii(value: str) -> str:
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    return printable_ascii_text(value)
+
+
 def _names(plugins: Iterable[str]) -> str:
-    return ", ".join(sorted(printable_ascii_text(name) for name in plugins))
+    return ", ".join(sorted(_ascii(name) for name in plugins))
 
 
 def marketplace_policy_warnings(
     marketplace_dir: Path,
     plugins: Iterable[str],
     *,
-    written: Iterable[str] = (),
+    user_scope: bool,
     directory: Path | None = None,
 ) -> list[str]:
     """Warnings when Claude Code's managed policy blocks APM's marketplace, else ``[]``.
@@ -212,21 +209,39 @@ def marketplace_policy_warnings(
     if policy is None:
         return []
     names = _names(plugins)
-    shown = printable_ascii_text(marketplace_dir.as_posix())
     lines = [
-        f"Cannot tell whether Claude Code loads {names}: managed settings "
-        f"{printable_ascii_text(problem)}"
+        f"Cannot tell whether Claude Code loads {names}: managed settings {_ascii(problem)}"
         for problem in policy.problems
     ]
-    if policy.allowlist is not None and not admits_directory(
-        policy.allowlist, marketplace_dir, written
-    ):
-        sources = ", ".join(printable_ascii_text(str(path)) for path in policy.files)
-        lines.append(
-            f"Claude Code will not load {names}: its managed settings ({sources}) allow "
-            f"only listed plugin marketplaces ({STRICT_KEY}), and APM's local marketplace "
-            f"{shown} is not listed. To load them, your organization must add "
-            f'{{"source": "directory", "path": "{shown}"}} or a matching pathPattern '
-            f"entry to {STRICT_KEY}. See {DOC_URL}"
+    # Claude Code compares the source path resolved against the project root: the
+    # absolute marketplace directory at both scopes (observed on 2.1.323, #5750).
+    # APM registers a project marketplace by its real path (claude_marketplaces)
+    # and writes the user one as is, so either spelling of it is the source.
+    from apm_cli.native_plugins.scopes import PROJECT_MARKETPLACE_PATH
+
+    real = Path(os.path.realpath(marketplace_dir))
+    written = [str(marketplace_dir), str(real)]
+    if not user_scope:
+        marketplace_dir = real
+    if policy.allowlist is not None and not admits_directory(policy.allowlist, written):
+        sources = ", ".join(_ascii(str(path)) for path in policy.files)
+        shown = _ascii(str(marketplace_dir))
+        head = (
+            f"Claude Code will not load {names}: its managed settings ({sources}) allow only "
+            f"the plugin marketplaces listed in {STRICT_KEY}, and APM's local marketplace "
+            f"{shown} is not one of them."
         )
+        if user_scope:
+            entry = _ascii(json.dumps({"source": "directory", "path": str(marketplace_dir)}))
+            advice = f" To load them, your organization must add {entry} to {STRICT_KEY}."
+        else:
+            advice = (
+                f" APM suggests no allowlist entry: no pattern can tell APM's committed "
+                f"{PROJECT_MARKETPLACE_PATH} from the same folder in any other cloned "
+                f"repository, so allowing it would load every such repository's plugins. "
+                f"An administrator who trusts this checkout can allow its absolute path "
+                f'at their own risk ({{"source": "directory", "path": "{shown}"}}), never the '
+                f"relative {PROJECT_MARKETPLACE_PATH}, which Claude Code does not match."
+            )
+        lines.append(f"{head}{advice} See {DOC_URL}")
     return lines

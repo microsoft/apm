@@ -161,12 +161,11 @@ def _note_claude_marketplace_policy(ctx: InstallContext, declared) -> None:
     from apm_cli.core.scope import is_user_scope
     from apm_cli.native_plugins.claude_managed_policy import marketplace_policy_warnings
     from apm_cli.native_plugins.layout import plugins_root
-    from apm_cli.native_plugins.scopes import CLAUDE, PROJECT_MARKETPLACE_PATH
+    from apm_cli.native_plugins.scopes import CLAUDE
 
     plugins = [name for name, harnesses in (declared or {}).items() if CLAUDE in harnesses]
-    written = () if is_user_scope(ctx.scope) else (PROJECT_MARKETPLACE_PATH,)
     for line in marketplace_policy_warnings(
-        plugins_root(ctx.project_root), plugins, written=written
+        plugins_root(ctx.project_root), plugins, user_scope=is_user_scope(ctx.scope)
     ):
         ctx.diagnostics.warn(line)
 

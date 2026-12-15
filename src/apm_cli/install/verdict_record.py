@@ -65,6 +65,7 @@ ENV_ALLOWLIST = (
     "APM_ADO_HOSTS",
     "APM_BROAD_FETCH_DEPTH",
     "APM_CACHE_DIR",
+    "APM_CLAUDE_MANAGED_SETTINGS_DIR",
     "APM_COPILOT_APP_DB",
     "APM_COPILOT_COWORK_SKILLS_DIR",
     "APM_DEBUG",
@@ -116,6 +117,7 @@ ENV_ALLOWLIST = (
     "PATH",
     "PATHEXT",
     "PROGRAMDATA",
+    "PROGRAMFILES",
     "PROXY_REGISTRY_ONLY",
     "PROXY_REGISTRY_TOKEN",
     "PROXY_REGISTRY_URL",
@@ -488,6 +490,15 @@ def _inputs(
     user = Path(os.path.expanduser("~"))
     for rel in _USER_SURFACES:
         digest.file(f"user:{rel}", user / rel)
+    from apm_cli.native_plugins import claude_managed_policy
+
+    # Read-only system policy whose allowlist changes install output (#6411).
+    managed = claude_managed_policy.managed_settings_dir()
+    digest.file("claude-managed:file", managed / claude_managed_policy.MANAGED_FILE)
+    for rel, files, _dirs in _tree(str(managed / claude_managed_policy.DROP_IN_DIR)):
+        for entry in files:
+            name = f"{rel}/{entry.name}" if rel else entry.name
+            digest.file(f"claude-managed:d/{name}", entry.path)
     from apm_cli.install.locking import _LIFECYCLE_LOCK_NAME
 
     # Not verdict state: the MAC's key, and the held lifecycle lock (Windows locks it).
