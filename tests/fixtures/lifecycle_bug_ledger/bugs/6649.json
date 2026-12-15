@@ -2,19 +2,43 @@
   "issue": 6649,
   "pr": 6649,
   "fixed_in": "Unreleased",
-  "summary": "The #6383 reader gate read APM home (install-snapshots) for every project-state reader, so `apm list` in CI read an APM-home path without -g. Each install now marks its workspace before its journals reach APM home, and readers stat that project-local marker first, reading APM home only where an install left one.",
+  "summary": "The #6383 reader gate read APM home (install-snapshots) for every project-state reader, so `apm list` in CI read an APM-home path without -g. Each install now marks its workspace before its journals reach APM home, and readers stat that project-local marker first, reading APM home only where an install left one. Second case: after a kill tore an install record, readers printed \"Run 'apm install' to continue\" and apm install refused that record, so the printed remedy looped (a user-scope remedy also omitted -g); apm install now sets a torn record aside and goes on.",
   "failure_modes": [
-    "observation"
+    "observation",
+    "outcome"
   ],
   "properties": [
-    "transaction.failed_command_preserves_state"
+    "transaction.failed_command_preserves_state",
+    "outcome.printed_remedy_converges"
+  ],
+  "why_missed": "The engine had no oracle observing reader I/O against APM home under CI: #6383's gate cells observed only exit codes and project state, and list.ci_isolation's oracle arrived later with #6342.",
+  "cases": [
+    {
+      "case": "reader reads APM home only where an install marked the workspace",
+      "regression_test": "tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked"
+    },
+    {
+      "case": "printed remedy for a torn install record converges",
+      "regression_test": "tests/integration/test_pair_reader_durability_matrix.py::test_running_the_remedy_a_reader_prints_resolves_the_record",
+      "regression_tests": [
+        "tests/integration/test_pair_reader_durability_matrix.py::test_running_the_remedy_a_reader_prints_resolves_the_record",
+        "tests/unit/install/test_manifest_journal.py::test_a_record_torn_past_parsing_is_set_aside_and_the_install_goes_on",
+        "tests/unit/install/test_deploy_snapshot.py::test_a_journal_torn_past_parsing_is_set_aside_and_replay_goes_on",
+        "tests/unit/test_cli_unfinished_install_gate.py::test_the_remedy_for_an_unreadable_record_runs_in_its_scope"
+      ],
+      "why_missed": "remedy cells never ran the printed command against the installer's own refusal",
+      "negative_control": "mutation: src/apm_cli/install/manifest_journal.py replay_abandoned_manifest drops the (json.JSONDecodeError, UnicodeDecodeError) set-aside branch -> tests/unit/install/test_manifest_journal.py::test_a_record_torn_past_parsing_is_set_aside_and_the_install_goes_on[json] fails (the install refuses the record and asks for a delete); the trust refusals (test_a_record_replay_cannot_trust_stays_a_refusal) pass with and without the fix"
+    }
   ],
   "regression_tests": [
     "tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked",
     "tests/unit/install/test_unfinished_marker.py::test_the_marker_reaches_disk_before_the_install_record",
     "tests/unit/install/test_unfinished_marker.py::test_the_first_journal_to_settle_leaves_the_marker_for_the_other",
-    "tests/unit/install/test_unfinished_marker.py::test_a_settled_install_leaves_apm_modules_as_it_found_it"
+    "tests/unit/install/test_unfinished_marker.py::test_a_settled_install_leaves_apm_modules_as_it_found_it",
+    "tests/integration/test_pair_reader_durability_matrix.py::test_running_the_remedy_a_reader_prints_resolves_the_record",
+    "tests/unit/install/test_manifest_journal.py::test_a_record_torn_past_parsing_is_set_aside_and_the_install_goes_on",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_journal_torn_past_parsing_is_set_aside_and_replay_goes_on",
+    "tests/unit/test_cli_unfinished_install_gate.py::test_the_remedy_for_an_unreadable_record_runs_in_its_scope"
   ],
-  "why_missed": "The engine had no oracle observing reader I/O against APM home under CI: #6383's gate cells observed only exit codes and project state, and list.ci_isolation's oracle arrived later with #6342.",
   "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots"
 }

@@ -27,12 +27,12 @@ def unfinished_install_advice(
     ``deploys=False`` checks only the manifest record: the workspace is where the
     command reads ``apm.yml``, not where it deploys (``--root``).
     """
-    from apm_cli.core.remediation import INTERRUPTED_ADD_ORPHANED
-    from apm_cli.core.scope import get_apm_home, get_modules_dir, manifest_file
+    from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir, manifest_file
     from apm_cli.install.deploy_replay_state import unfinished_deploy
     from apm_cli.install.journal_modes import store_owner
     from apm_cli.install.locking import record_owner_alive
     from apm_cli.install.manifest_journal import (
+        continue_remedy,
         manifest_record_path,
         unfinished_manifest_advice,
         workspaces_naming,
@@ -46,18 +46,19 @@ def unfinished_install_advice(
         workspace = Path(os.path.abspath(workspace))
         modules = workspace / "apm_modules"
     stopped = ", so this command stopped without reading them" if stops else ""
+    user = scope == InstallScope.USER  # its remedy is ``apm install -g`` (#6649)
     # This workspace's own record, then any record keyed elsewhere (--root) that names
     # the apm.yml this workspace reads.
     named = workspaces_naming(manifest_file(workspace))
     for owner in dict.fromkeys([workspace, *named]):
-        manifest = unfinished_manifest_advice(owner, stops=stops)
+        manifest = unfinished_manifest_advice(owner, stops=stops, user_scope=user)
         # Only a record whose own install is dead counts: a running one owns it (#6383).
         if manifest is not None and record_owner_alive(manifest_record_path(owner)):
             manifest = None
         elif manifest is not None:
             # Its owner is dead: read the record once more, since its install may just have
             # finished and removed it between the first read and the owner check (#6502).
-            manifest = unfinished_manifest_advice(owner, stops=stops)
+            manifest = unfinished_manifest_advice(owner, stops=stops, user_scope=user)
         if manifest is not None:
             return manifest
     if not deploys:
@@ -76,7 +77,7 @@ def unfinished_install_advice(
     if any(not record_owner_alive(store_owner(store)) for store in stores):
         return (
             "An interrupted install left deployed files its lockfile does not "
-            f"record{stopped}. {INTERRUPTED_ADD_ORPHANED.sentence()}"
+            f"record{stopped}. {continue_remedy(user).sentence()}"
         )
     return None
 

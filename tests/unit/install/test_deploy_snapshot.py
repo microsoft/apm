@@ -3459,3 +3459,25 @@ def test_a_link_free_journal_never_rescans_its_units(tmp_path: Path, apm_home: P
     assert [r["base"] for r in rows if "base" in r] == ["root"] * 21 + ["link"], rows
     assert link_free and {count for count, _ in link_free} == {0}, link_free
     assert asked[-1] == (1, "link"), asked  # the target is keyed by its one journaled link
+
+
+@pytest.mark.parametrize("bytes_", [b"{not json\n", b"\xff\xfe{\n"], ids=["json", "undecodable"])
+def test_a_journal_torn_past_parsing_is_set_aside_and_replay_goes_on(
+    tmp_path: Path, apm_home: Path, bytes_: bytes
+) -> None:
+    """#6649 (b): a header that does not decode or parse is a torn write. Replay keeps the
+    store, byte for byte, names it once and lets the install go on, so the remedy a
+    reader prints (``apm install``) resolves it."""
+    project = tmp_path / "project"
+    store = _killed_journal(apm_home, project, project / "a.md")
+    journal = store / "journal.jsonl"
+    torn = bytes_ + journal.read_bytes().split(b"\n", 1)[1]
+    journal.write_bytes(torn)
+
+    outcome = _replay(apm_home, project)
+
+    (kept,) = outcome.retained
+    assert (kept / "journal.jsonl").read_bytes() == torn
+    assert [path for path, _ in outcome.kept] == [str(kept)]
+    assert (project / "a.md").read_bytes() == b"killed\n"
+    assert _replay(apm_home, project).retained == (), "a set-aside store replays again"

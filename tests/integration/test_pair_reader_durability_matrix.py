@@ -327,31 +327,12 @@ def _leave_record(world: FaultWorld, record: str, user_scope: bool) -> None:
         )
 
 
-_REMEDY_LOOPS = (
-    "printed remedy loops into a refusal: the reader says 'Run apm install to continue' for "
-    "a record APM cannot read, and apm install then refuses and asks to delete that record"
-)
-_REMEDY_SCOPE = (
-    "printed remedy omits the scope: a user-scope (-g) record names a bare 'apm install', "
-    "which never reads the user workspace, so the -g reader keeps stopping"
-)
-_REMEDY_REDS = {
-    ("unreadable-manifest-record", "project"): _REMEDY_LOOPS,
-    ("unreadable-manifest-record", "user"): _REMEDY_SCOPE,
-    ("unreadable-deploy-header", "project"): _REMEDY_LOOPS,
-    ("unreadable-deploy-header", "user"): _REMEDY_LOOPS,
-}
-
-
 def _remedy_cells() -> list:
     return [
         pytest.param(
             record,
             scope,
             id=f"{record}-{scope}",
-            marks=[pytest.mark.xfail(strict=True, reason=_REMEDY_REDS[(record, scope)])]
-            if (record, scope) in _REMEDY_REDS
-            else [],
         )
         for record in _RECORDS
         for scope in _SCOPES

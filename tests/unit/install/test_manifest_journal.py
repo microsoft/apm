@@ -943,3 +943,58 @@ def test_an_edit_while_the_publish_prepares_its_temp_file_is_kept(
     assert not list(workspace.glob("*.tmp")) and sorted(p.name for p in workspace.iterdir()) == [
         "apm.yml"
     ]
+
+
+@pytest.mark.parametrize("torn", [b"{not json\n", b"\xff\xfe{\n"], ids=["json", "undecodable"])
+def test_a_record_torn_past_parsing_is_set_aside_and_the_install_goes_on(
+    workspace: Path, torn: bytes
+) -> None:
+    """#6649 (b): a record that does not decode or parse is a torn write. Replay keeps it
+    beside, byte for byte, says once that apm.yml is used as declared, and lets the
+    install go on: the `apm install` a reader prints resolves it."""
+    from apm_cli.install.manifest_journal import manifest_record_path
+
+    record = manifest_record_path(workspace)
+    record.parent.mkdir(parents=True)
+    record.write_bytes(torn)
+    logger = MagicMock()
+
+    replay_abandoned_manifest(workspace, logger, workspace / "apm.yml")
+
+    assert not record.exists()
+    assert (record.parent / f"{record.name}.unreadable").read_bytes() == torn
+    assert (workspace / "apm.yml").read_bytes() == _PRIOR
+    assert logger.warning.call_count == 1
+    assert "apm.yml as it declares now" in logger.warning.call_args.args[0]
+
+
+@pytest.mark.parametrize("refused", ["symlink", "another-workspace", "unknown-format"])
+def test_a_record_replay_cannot_trust_stays_a_refusal(
+    workspace: Path, tmp_path: Path, refused: str
+) -> None:
+    """#6649 (b): only a torn write is set aside. A record that parses but cannot be
+    trusted still stops the install, and nothing is written or moved."""
+    from apm_cli.install.manifest_journal import manifest_record_path
+
+    record = manifest_record_path(workspace)
+    record.parent.mkdir(parents=True)
+    body = {"format": "apm-manifest-journal", "version": 1, "workspace": str(workspace)}
+    if refused == "symlink":
+        target = tmp_path / "elsewhere.json"
+        target.write_text(json.dumps(body), encoding="utf-8")
+        record.symlink_to(target)
+    elif refused == "another-workspace":
+        journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+        data = json.loads(journal.path.read_text(encoding="utf-8"))
+        data["workspace"] = str(tmp_path / "other")
+        record.write_text(json.dumps(data), encoding="utf-8")
+    else:
+        record.write_text(json.dumps({**body, "version": 99}), encoding="utf-8")
+    before = sorted(p.name for p in record.parent.iterdir())
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        replay_abandoned_manifest(workspace, MagicMock(), workspace / "apm.yml")
+
+    assert sorted(p.name for p in record.parent.iterdir()) == before
+    assert os.path.lexists(record)
+    assert (workspace / "apm.yml").read_bytes() == _PRIOR

@@ -403,12 +403,7 @@ class JournalReplayError(Exception):
     """An abandoned journal was kept: replay could not prove or finish it (#4863)."""
 
     def __init__(
-        self,
-        store: Path,
-        issues: list[tuple[str, str]],
-        *,
-        applied: bool,
-        home: Path | None = None,
+        self, store: Path, issues: list[tuple[str, str]], *, applied: bool, home: Path | None = None
     ) -> None:
         super().__init__(f"abandoned deploy journal kept at {store}")
         self.store = store
@@ -445,12 +440,13 @@ def _read_manifest(
     _modes.require_private_store(store, allow_group_home=allow_group_home)
     try:
         text = _modes.read_private_journal(store / _MANIFEST)
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ValueError(f"journal manifest unreadable: {exc}") from exc
-    try:
         lines = [json.loads(line) for line in text.splitlines() if line.strip()]
+    except OSError as exc:
+        raise ValueError(f"journal manifest unreadable: {exc}") from exc
     except RecursionError:
         raise ValueError("journal manifest is nested too deeply") from None
+    except ValueError as exc:  # undecodable bytes or JSON: a torn write (#6649)
+        raise _modes.JournalUnparsable(f"its journal cannot be parsed ({exc})") from None
     if not lines or not isinstance(lines[0], dict):
         raise ValueError("journal manifest has no header")
     header = lines[0]
@@ -829,6 +825,8 @@ def _replay_store(
         # Left as it is, never retained: it replays once the group write is removed.
         issues = [(rel, str(exc)) for rel in _deploy_paths(store)] or [(str(store), str(exc))]
         raise JournalReplayError(store, issues, applied=False, home=exc.home) from None
+    except _modes.JournalUnparsable as exc:  # set aside, never deleted; the install goes on
+        return ReplayOutcome(0, ((str(kept := _keep(store)), str(exc)),), (kept,))
     except ValueError as exc:
         raise JournalReplayError(_keep(store), [(str(store), str(exc))], applied=False) from None
     put_back, prior, abort = False, None, marks.get("abort")

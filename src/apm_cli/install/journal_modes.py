@@ -482,6 +482,14 @@ def _close_quietly(fd: int) -> None:
         os.close(fd)
 
 
+class JournalUnparsable(ValueError):
+    """A journal whose bytes do not decode or parse: a torn write, never a trust failure.
+
+    Replay sets it aside (kept, never deleted) and the install goes on (#6649); every
+    other refusal (ownership, links, format, seals) stays a refusal.
+    """
+
+
 class HomeGroupWritable(ValueError):
     """Only APM_HOME's group write fails the privacy check (#5385).
 

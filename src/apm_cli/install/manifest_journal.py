@@ -107,6 +107,43 @@ def _abandon_in_process(path: Path) -> None:
         _ACTIVE = None
 
 
+def continue_remedy(user_scope: bool) -> Any:
+    """The one remedy a reader prints for an install left unfinished: the install entry,
+    in the scope that replays it (``-g`` for the user workspace), sets it aside (#6649)."""
+    from apm_cli.core.remediation import INTERRUPTED_ADD_ORPHANED
+
+    return INTERRUPTED_ADD_ORPHANED.with_command("apm install -g" if user_scope else "apm install")
+
+
+def _refused_record(path: Path, exc: Exception) -> str:
+    """What the reader and the installer both say of a record replay refuses (#6649)."""
+    return (
+        f"An interrupted install left a manifest record APM cannot read ({exc}): {path}. "
+        f"Check that apm.yml declares what you want, delete {path}, then run the command again."
+    )
+
+
+def _set_aside(path: Path, logger: Any) -> None:
+    """Keep a record whose bytes do not decode or parse beside it, never deleted (#6649).
+
+    Only a torn write gets here; every other unreadable record stays a refusal.
+    """
+    from apm_cli.install.locking import release_record_owner
+
+    _abandon_in_process(path)
+    kept, n = path.with_name(f"{path.name}.unreadable"), 0
+    while os.path.lexists(kept):
+        n += 1
+        kept = path.with_name(f"{path.name}.unreadable-{n}")
+    os.replace(path, kept)
+    release_record_owner(path)
+    if logger is not None:
+        logger.warning(
+            f"An interrupted install left a record APM cannot parse, kept at {kept}: this "
+            "install uses apm.yml as it declares now."
+        )
+
+
 def _retire(path: Path, record: dict[str, Any]) -> None:
     """Drop a record replay settled, and unmark both folders it named (#6649): the
     workspace it is keyed by and the source folder of the apm.yml it names (--root)."""
@@ -688,13 +725,12 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         return
     try:
         record = _load(path, workspace)
-    except (OSError, ValueError, UnicodeDecodeError) as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError):  # a torn write, never a trust failure
+        _set_aside(path, logger)
+        return
+    except (OSError, ValueError) as exc:
         if logger is not None:
-            logger.error(
-                f"An interrupted install left a manifest record APM cannot read ({exc}): {path}. "
-                f"Check that apm.yml declares what you want, delete {path}, "
-                "then run the command again."
-            )
+            logger.error(_refused_record(path, exc))
         raise InstallFailureAlreadyRendered(f"unreadable manifest record {path}") from None
     target = Path(record["manifest"])
     lock = _lock_identity(workspace)
@@ -755,7 +791,9 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         )
 
 
-def unfinished_manifest_advice(workspace: Path, *, stops: bool = True) -> str | None:
+def unfinished_manifest_advice(
+    workspace: Path, *, stops: bool = True, user_scope: bool = False
+) -> str | None:
     """Why a command that reads project state must stop: a live record a kill left (#6383).
 
     An ``apm install <package>`` (or migrating ``apm update``) killed after it
@@ -768,7 +806,6 @@ def unfinished_manifest_advice(workspace: Path, *, stops: bool = True) -> str | 
     command that reports what it finds instead (``apm audit``).
     """
     from apm_cli.core.remediation import (
-        INTERRUPTED_ADD_ORPHANED,
         INTERRUPTED_ADD_RETRY,
         INTERRUPTED_UPDATE_RETRY,
     )
@@ -779,10 +816,12 @@ def unfinished_manifest_advice(workspace: Path, *, stops: bool = True) -> str | 
         return None
     try:
         record = _load(path, workspace)
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (json.JSONDecodeError, UnicodeDecodeError):  # a torn write: install sets it aside
         return f"An interrupted install left a record APM cannot read: {path}. " + (
-            INTERRUPTED_ADD_ORPHANED.sentence()
+            continue_remedy(user_scope).sentence()
         )
+    except (OSError, ValueError) as exc:  # replay refuses it too: the same words
+        return _refused_record(path, exc)
     lock, target = _lock_identity(workspace), Path(record["manifest"])
     if (record.get("commit") is not None and lock == record["commit"]) or lock != record.get(
         "lock"

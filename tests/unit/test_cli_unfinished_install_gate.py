@@ -431,3 +431,20 @@ def test_a_reader_stopped_by_an_unfinished_install_prints_an_error_line(
     assert result.exit_code == 1, result.output
     stop = next(line for line in result.output.splitlines() if "An interrupted" in line)
     assert stop.startswith("[x] "), result.output
+
+
+@pytest.mark.parametrize(("user", "remedy"), [(False, "'apm install'"), (True, "'apm install -g'")])
+def test_the_remedy_for_an_unreadable_record_runs_in_its_scope(
+    tmp_path, monkeypatch, user: bool, remedy: str
+) -> None:
+    """#6649 (b): one catalog entry, in the scope that replays the record: a user-scope
+    record's remedy is `apm install -g`, which reads the user workspace."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    workspace, _record = _unreadable_record(tmp_path, monkeypatch)
+    scope = InstallScope.USER if user else InstallScope.PROJECT
+
+    advice = unfinished_install_advice(scope, workspace, stops=True)
+
+    assert advice is not None and f"Run {remedy} to continue." in advice, advice
