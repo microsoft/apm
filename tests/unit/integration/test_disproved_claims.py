@@ -31,9 +31,13 @@ def _evidence(root: Path, render_dir: Path, case: str) -> DeploymentEvidence:
     receipts = {}
     if case == "receipt-differs":
         receipts = {user.resolve().as_posix(): "sha256:" + "0" * 64}
+    # The lock row's hash: the user's bytes (a forged row), else other bytes
+    # (a deployed file the user edited since the row was written).
+    recorded = "sha256:" + "1" * 64 if case == "edited-since-recorded" else compute_file_hash(user)
     return DeploymentEvidence(
         deploy_root=root,
         receipts=receipts,
+        recorded_hashes={_PATH: frozenset({recorded})},
         render=None if case == "render-unavailable" else (lambda _owner: render_dir),
         kept=(_PATH,) if case == "kept-value" else (),
         receipts_readable=case != "receipts-unreadable",
@@ -49,6 +53,7 @@ def _evidence(root: Path, render_dir: Path, case: str) -> DeploymentEvidence:
         ("render-unavailable", True, False),
         ("receipt-differs", True, False),
         ("kept-value", True, False),
+        ("edited-since-recorded", True, False),
     ],
 )
 def test_only_a_disproved_claim_leaves_the_lock(

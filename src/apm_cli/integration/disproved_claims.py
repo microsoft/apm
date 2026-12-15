@@ -3,11 +3,13 @@
 Install re-lists a stale path it did not delete so the next install can retry.
 A claim is dropped instead only when the evidence disproves that APM wrote the
 path: this run did not deploy it (it is stale), it is not a kept value (#4230),
-the deployment receipts were read without error and none names it, and the
+the deployment receipts were read without error and none names it, the
 render of the locked package version ran and does not produce it (the cleanup
-verdict is already ``unproven``). Unavailable or inconclusive evidence keeps
-today's retention. The file is never touched, and the decision reads only the
-receipts and renders the verdict already loaded.
+verdict is already ``unproven``), and the file was not edited since its lock
+row was written (its bytes match a hash the lock records, or it records none).
+Unavailable or inconclusive evidence keeps today's retention. The file is never
+touched; the decision reads the receipts and renders the verdict already
+loaded, and hashes the file only for a claim every other check disproves.
 """
 
 from __future__ import annotations
@@ -49,10 +51,27 @@ class DisprovedClaims:
         # one owner whose render could not run leaves it inconclusive, so it stays.
         if self._render is None:
             return False
-        if self._render_root(None) is not None:
+        if self._render_root(None) is None:
+            owners = self._default_owners_of(claim)
+            if not owners or any(self._render_root(owner) is None for owner in owners):
+                return False
+        return not self._edited_since_recorded(claim, physical)
+
+    def _edited_since_recorded(self, claim: str, physical: Path) -> bool:
+        """Whether *physical* differs from every hash the lock records for *claim*.
+
+        A deployed file the user edited keeps its claim and today's notice;
+        only a row whose bytes still match (or that records no hash) is disproved.
+        """
+        from apm_cli.utils.content_hash import compute_file_hash
+
+        recorded = self._recorded_envelopes(claim)
+        if not recorded:
+            return False
+        try:
+            return compute_file_hash(physical) not in recorded
+        except OSError:
             return True
-        owners = self._default_owners_of(claim)
-        return bool(owners) and all(self._render_root(owner) is not None for owner in owners)
 
 
 def disproved_claim_line(path: str) -> str:

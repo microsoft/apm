@@ -663,16 +663,18 @@ def test_required_user_edited_legacy_sidecar_is_preserved(
     )
     preserved = _capture_copilot(consumer)
     assert preserved.file(_FORBIDDEN_SIDECAR.as_posix()).content == user_content.encode()
-    # No receipt names the sidecar and the locked render runs without it, so
-    # its claim leaves the lock while the user's bytes stay (#5865).
-    assert original_hash, "premise: the seeded lock claims the sidecar"
+    retained_record = next(
+        record
+        for record in preserved.deployment_records
+        if record.locator.value == _FORBIDDEN_SIDECAR.as_posix()
+    )
+    assert retained_record.content_hash == original_hash
+    # Edited since its row was written: no clean disproof, so the claim and
+    # today's notice stay (#5865 drops only a claim the evidence disproves).
     output = " ".join((reinstalled.stdout + reinstalled.stderr).split())
     claim = _FORBIDDEN_SIDECAR.as_posix()
-    assert output.count(f"{claim}: APM did not write it; the file is kept.") == 1, output
-    assert not any(
-        record.locator.value == _FORBIDDEN_SIDECAR.as_posix()
-        for record in preserved.deployment_records
-    )
+    assert f"Kept {claim}: no local deployment receipt" in output, output
+    assert "Dropped lock claim" not in output, output
     _assert_scanned_json_is_hook_config(consumer)
 
 
