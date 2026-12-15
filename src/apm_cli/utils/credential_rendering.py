@@ -492,8 +492,7 @@ def schemeless_userinfo(source: str) -> str:
     end = min(found) if found else len(source)
     last_at = source.rfind("@", 0, end)
     userinfo, host = source[:last_at], source[last_at + 1 : end]
-    if any(ch.isspace() for ch in userinfo):
-        return ""
+    # Whitespace or control characters inside userinfo are still credentials.
     if ":" in userinfo or _SCHEMELESS_HOST_RE.fullmatch(host):
         return userinfo
     return ""

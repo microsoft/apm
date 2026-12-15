@@ -126,8 +126,18 @@ def test_a_ref_after_any_host_round_trips_byte_identical(
         ("//alice:SECRET@host.example/o/r#v1", "//host.example/o/r#v1", "SECRET"),
         ("https://alice:CAN[ARY@host.example/o/r#v1", "https://host.example/o/r#v1", "CAN[ARY"),
         ("https://alice:PRIVATE\tCANARY@host.example/o/r", "https://host.example/o/r", "CANARY"),
+        ("alice:PRIVATE\tCANARY@host.example/o/r#v1", "host.example/o/r#v1", "CANARY"),
+        ("alice:PRIVATE CANARY@host.example/o/r#v1", "host.example/o/r#v1", "CANARY"),
+        ("alice:PRIVATE\x07CANARY@host.example/o/r#v1", "host.example/o/r#v1", "CANARY"),
     ],
-    ids=["network-path", "unparseable-authority", "tab-in-password"],
+    ids=[
+        "network-path",
+        "unparseable-authority",
+        "tab-in-password",
+        "scheme-less-tab-in-password",
+        "scheme-less-space-in-password",
+        "scheme-less-control-in-password",
+    ],
 )
 def test_a_credential_never_reaches_the_saved_bytes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: str, kept: str, secret: str
@@ -171,7 +181,13 @@ def test_a_port_shaped_password_is_masked_on_display(given: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "given", ["ghp_PRIVATE_CANARY@host.example/o/r#v1", "alice:pa@ss@host.example/o/r#v1"]
+    "given",
+    [
+        "ghp_PRIVATE_CANARY@host.example/o/r#v1",
+        "alice:pa@ss@host.example/o/r#v1",
+        "alice:PRIVATE\tCANARY@host.example/o/r#v1",
+        "alice:PRIVATE CANARY@host.example/o/r#v1",
+    ],
 )
 def test_scheme_less_userinfo_never_reaches_display(given: str) -> None:
     from apm_cli.utils.credential_rendering import redact_url_userinfo
