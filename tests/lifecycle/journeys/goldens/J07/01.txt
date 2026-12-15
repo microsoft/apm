@@ -1,0 +1,14 @@
+# apm journey golden v1: J07 step 1
+$ apm outdated
+[exit 0]
+--- stdout
+                                             Dependency Status
++----------------------------------------------------------------------------------------------------------+
+| Package                  | Current    | Latest            | Status       | Source                        |
+|--------------------------+------------+-------------------+--------------+-------------------------------|
+| acme/live-kit            | main       | 5888c172          | up-to-date   | git branch                    |
+| acme/release-kit         | 6a2b9bdb   | v1.1.0 (c9663563) | outdated     | git tags                      |
+| p-skill@lifecycle-market | v1.0.0     | v1.0.0            | up-to-date   | marketplace: lifecycle-market |
++----------------------------------------------------------------------------------------------------------+
+[!] 1 outdated dependency found
+--- stderr

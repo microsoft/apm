@@ -37,6 +37,8 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _SUBSTITUTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     # N3: the version line carries the build commit.
     (re.compile(r"version \d+\.\d+\.\d+\S*(?: \([0-9a-f]{7,40}\))?"), "version <VER>"),
+    # N3: the running APM a self-update check names ("Current version: 0.40.4").
+    (re.compile(r"\bversion: \d+\.\d+\.\d+[^\s,;]*"), "version: <VER>"),
     # N3: the running APM a newer-writer warning names (#5549).
     (re.compile(r"this APM \d+\.\d+\.\d+[^\s.,;]*"), "this APM <VER>"),
     # N2: hex ids.
@@ -50,6 +52,8 @@ _SUBSTITUTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"=[0-9a-f]{12}(?=\.\.\.)"), "=<SHA12>"),
     # N3: durations and dates.
     (re.compile(r"\b(in|after) \d+(?:\.\d+)?s\b"), r"\1 <DUR>"),
+    # N3: the age of a cached policy ("cached, fetched 6s ago").
+    (re.compile(r"\bfetched \d+[smhd] ago\b"), "fetched <AGE> ago"),
     (
         re.compile(
             r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?"
@@ -70,6 +74,23 @@ _WINDOWS_SEPARATOR = re.compile(r"(?<=[\w.>~-])\\(?=[\w.<-])")
 
 def strip_ansi(text: str) -> str:
     return _ANSI.sub("", text)
+
+
+def unwrap_at_paths(text: str, placeholders: Iterable[str]) -> str:
+    """N4: rejoin a line break that falls just before or after a masked path.
+
+    Prose wrapped to the terminal width breaks around a long path, so where it
+    breaks depends on the temporary directory's length (xdist workers, the
+    pytest run number). On one command's normalized stream, a path starting a
+    line joins the previous line, and a path ending a line joins the next line
+    unless that one is a status line (``[``) or indented.
+    """
+    names = "|".join(re.escape(name) for name in placeholders)
+    if not names:
+        return text
+    token = rf"(?:{names})\S*"
+    text = re.sub(rf"[ \t]*\n({token})", r" \1", text)
+    return re.sub(rf"({token})[ \t]*\n(?=[^\s\[|])", r"\1 ", text)
 
 
 def normalize_text(text: str, paths: Mapping[str, Path | str]) -> str:
@@ -179,16 +200,21 @@ def golden_problems(text: str, allow: Iterable[str] = ()) -> list[str]:
     """N7: a golden must keep O3 (ASCII) and O4 (no duplicate line within one command).
 
     *allow* is the journey's ``allow_repeat`` list, the same exemption O4 applies.
+    Help output wraps prose freely, so a ``--help`` command is exempt, as in O4.
     """
     problems = []
     if not text.isascii():
         bad = sorted({hex(ord(char)) for char in text if ord(char) > 0x7E})[:5]
         problems.append(f"non-ASCII characters {bad}")
     command: list[str] = []
+    helps = False
     for line in [*text.split("\n"), "$ <end>"]:
         if line.startswith("$ "):
-            problems.extend(f"duplicate line {dup!r}" for dup in duplicate_lines(command, allow))
-            command = []
+            if not helps:
+                problems.extend(
+                    f"duplicate line {dup!r}" for dup in duplicate_lines(command, allow)
+                )
+            command, helps = [], "--help" in line.split()
         elif not line.startswith(("--- ", "[exit ", "#")):
             command.append(line)
     return problems

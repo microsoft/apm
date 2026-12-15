@@ -1,0 +1,18 @@
+# apm journey golden v1: J01 step 7
+$ apm install microsoft/apm/packages/apm-guide#<RELEASE>
+[exit 0]
+--- stdout
+[*] Validating 1 package...
+[+] microsoft/apm/packages/apm-guide#<RELEASE>
+[*] Updated apm.yml with 1 new package(s)
+[>] Installing 1 new package...
+[>] Resolving apm-apm-guide...
+[i] Targets: claude, copilot  (source: apm.yml)
+  [+] github.com/microsoft/apm/packages/apm-guide #<RELEASE> @<SHA8>
+  |-- 2 agents integrated -> .claude/agents/, .github/agents/
+  |-- 1 skill(s) integrated -> .agents/skills/, .claude/skills/
+[i] Instructions installed for claude. Run 'apm compile' to update AGENTS.md / CLAUDE.md.
+
+[*] Installed 1 APM dependency in <DUR>.
+[i] Updated generated-file marking in .gitattributes
+--- stderr

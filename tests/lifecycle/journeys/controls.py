@@ -175,6 +175,14 @@ CONTROLS: tuple[Control, ...] = (
         _golden("J01", 4),
         outputs=_golden("J01", 4, edit=("Updated apm.yml", "Wrote apm.yml")).outputs,
     ),
+    # #5510 wave 2: O1 derived on every golden command step, not only hand-listed ones.
+    _control(
+        "O1",
+        "design",
+        "one word changed in the golden of a derived (not hand-listed) O1 step",
+        _golden("J07", 6),
+        outputs=_golden("J07", 6, edit=("Checking for updates", "Checking for update")).outputs,
+    ),
     _control(
         "O2",
         "#5484",

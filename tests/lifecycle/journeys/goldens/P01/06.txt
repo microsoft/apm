@@ -1,0 +1,16 @@
+# apm journey golden v1: P01 step 6
+$ apm install you/my-skills#v1.0.0
+[exit 0]
+--- stdout
+[*] Validating 1 package...
+[+] you/my-skills#v1.0.0
+[*] Updated apm.yml with 1 new package(s)
+[>] Installing 1 new package...
+[>] Resolving you/my-skills...
+[i] Targets: copilot  (source: apm.yml)
+  [+] you/my-skills #v1.0.0 @<SHA8>
+  |-- 1 skill(s) integrated -> .agents/skills/
+[i] Added apm_modules/ to .gitignore
+
+[*] Installed 1 APM dependency in <DUR>.
+--- stderr

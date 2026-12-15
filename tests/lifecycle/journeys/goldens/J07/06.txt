@@ -1,0 +1,9 @@
+# apm journey golden v1: J07 step 6
+$ apm self-update --check
+[exit 0]
+--- stdout
+[i] Current version: <VER>
+[>] Checking for updates...
+[i] APM_RELEASE_METADATA_URL override active -- using mirrored metadata
+[+] You're already on the latest version: <VER>
+--- stderr
