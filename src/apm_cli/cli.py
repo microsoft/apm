@@ -605,6 +605,7 @@ def cli(ctx, verbose: bool) -> None:
 _PROJECT_STATE_READERS = frozenset(
     {"audit", "compile", "deps", "list", "lock", "outdated", "pack", "prune", "run"}
     | {"uninstall", "view", "info", "approve", "deny", "preview"}
+    | {"export-patch", "targets", "publish"}
 )
 
 
@@ -682,11 +683,13 @@ def _unfinished_advice(
     )
 
     verb = ctx.invoked_subcommand
+    global_scope, root = _scope_options(ctx, raw_args)
     candidates = candidate_workspaces(
         raw_args,
         Path(cwd),
         _discovered_project(verb, Path(cwd)),
-        global_scope=_global_scope(ctx, raw_args),
+        global_scope=global_scope,
+        root=root,
     )
     return next(
         (
@@ -708,46 +711,34 @@ def _stop_if_unfinished(advice: str | None) -> None:
         raise SystemExit(1)
 
 
-def _global_scope(ctx: click.Context, raw_args: list[str]) -> bool:
-    """Whether the command's own ``-g``/``--global`` flag is set, parsed as Click does (#6383).
+def _scope_options(ctx: click.Context, raw_args: list[str]) -> tuple[bool, str | None]:
+    """``(-g/--global set, --root value)`` of the command this invocation runs (#6383).
 
-    In a short-option cluster each letter is a flag until one takes a value, which
-    swallows the rest: ``-gy`` sets ``-g``, ``-ostaging`` is ``-o staging``.
+    Click itself parses *raw_args*: each group's own options, then the subcommand
+    it resolves, down to the command whose parameters it reads. Values an option
+    consumes, short-option clusters, the last ``--root`` and ``--`` behave as for
+    the command. ``(False, None)`` when Click cannot parse them (the command then
+    fails before it reads any state).
     """
     command: click.Command = ctx.command
-    argv = list(raw_args)
-    while isinstance(command, click.Group):
-        name = next((word for word in argv if not word.startswith("-")), None)
-        sub = command.get_command(ctx, name) if name else None
-        if sub is None:
-            break
-        command = sub.resolved() if isinstance(sub, _LazyCommand) else sub
-        argv = argv[argv.index(name) + 1 :]
-    flags: dict[str, bool] = {}
-    names: set[str] = set()
-    for param in command.params:
-        if not isinstance(param, click.Option):
-            continue
-        is_global = param.name in ("global_", "global", "global_scope")
-        for opt in param.opts:
-            if opt.startswith("--"):
-                names.update({opt} if is_global else ())
-            elif len(opt) == 2:
-                flags[opt[1]] = is_global if param.is_flag else False
-                if not param.is_flag:
-                    flags[opt[1] + "="] = True  # takes a value
-    for arg in argv:
-        if arg == "--":
-            break
-        if arg in names:
-            return True
-        if arg.startswith("-") and not arg.startswith("--"):
-            for letter in arg[1:]:
-                if flags.get(letter):
-                    return True
-                if flags.get(letter + "=") or letter not in flags:
-                    break
-    return False
+    args, parent, name = list(raw_args), None, ctx.info_name
+    try:
+        while isinstance(command, click.Group):
+            group = click.Context(command, info_name=name, parent=parent, resilient_parsing=True)
+            rest = click.Command.parse_args(command, group, args)  # its options; then the verb
+            if not rest:
+                return False, None
+            name, sub, args = command.resolve_command(group, rest)
+            if sub is None:
+                return False, None
+            command = sub.resolved() if isinstance(sub, _LazyCommand) else sub
+            parent = group
+        params = command.make_context(name, args, parent=parent, resilient_parsing=True).params
+    except click.ClickException:
+        return False, None
+    scope = any(params.get(flag) for flag in ("global_", "global", "global_scope"))
+    root = params.get("root")
+    return scope, root if isinstance(root, str) and root else None
 
 
 def _discovered_project(verb: str | None, cwd):

@@ -81,17 +81,22 @@ def unfinished_install_advice(
 
 
 def candidate_workspaces(
-    raw_args: list[str], cwd: Path, discovered: Path | None = None, *, global_scope: bool = False
+    raw_args: list[str],
+    cwd: Path,
+    discovered: Path | None = None,
+    *,
+    global_scope: bool = False,
+    root: str | None = None,
 ) -> list[tuple[Any, Path | None, bool]]:
     """``(scope, workspace, deploys)`` for each workspace a command with *raw_args* reads
     (#6383), chosen by the command's own manifest selection. ``deploys`` is False where
     only ``apm.yml`` is read there.
 
-    - ``--root DIR`` (the last one, relative to *cwd*) deploys into DIR; ``install``
-      and ``compile`` still read ``apm.yml`` from the current directory.
+    - ``--root DIR`` (*root*, as Click parsed it, relative to *cwd*) deploys into
+      DIR; ``install`` and ``compile`` still read ``apm.yml`` from *cwd*.
     - ``--all`` (``deps list``) reads both scopes, even with ``-g``.
-    - ``-g``/``--global`` reads the user workspace: *global_scope*, as the command's
-      own options parse it (``-gy`` sets it; ``-ostaging`` does not).
+    - ``-g``/``--global`` reads the user workspace: *global_scope*, as Click parsed
+      the command's own options (``-gy`` sets it; ``-ostaging`` does not).
     - Outside CI, ``list`` reads both scopes (``list_cmd._scopes``).
     - ``lock`` and ``update`` find the project in the closest ancestor holding an
       ``apm.yml``: *discovered*, from the one discovery owner the CLI asks.
@@ -103,13 +108,7 @@ def candidate_workspaces(
     args = list(raw_args)
     verbs = [arg for arg in args if not arg.startswith("-")]
     verb = verbs[0] if verbs else ""
-    root = None
-    for i, arg in enumerate(args):  # Click keeps the last occurrence of a scalar option
-        if arg == "--root" and i + 1 < len(args):
-            root = args[i + 1]
-        elif arg.startswith("--root="):
-            root = arg.split("=", 1)[1]
-    if root is not None:
+    if root:
         source = [(InstallScope.PROJECT, cwd, False)] if verb in ("install", "compile") else []
         return [(InstallScope.PROJECT, cwd / root, True), *source]
     if verbs[:2] == ["deps", "list"] and "--all" in args:
