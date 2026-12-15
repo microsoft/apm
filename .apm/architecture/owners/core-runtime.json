@@ -167,10 +167,13 @@
     },
     {
       "id": "process-interrupt-signals",
-      "decision": "SIGTERM takes the same interrupt (Ctrl+C) path as SIGINT; a second SIGTERM terminates; a session-isolated spawn defers both until its handle exists",
-      "owner": "cli.py (main, _route_sigterm_to_interrupt, interrupts_deferred)",
-      "selectors": ["src/apm_cli/cli.py"],
-      "guards": ["registry-delegation-process-interrupt-signals"]
+      "decision": "SIGTERM takes the same interrupt (Ctrl+C) path as SIGINT; a second SIGTERM terminates; a session-isolated spawn defers both until its handle exists; a SIGTERM interrupt Python drops in a finalizer is raised again at the next install phase boundary or lockfile commit point",
+      "owner": "cli.py (main, _route_sigterm_to_interrupt, interrupts_deferred) + core/termination.py (request_termination, raise_if_terminated)",
+      "selectors": ["src/apm_cli/cli.py", "src/apm_cli/core/termination.py"],
+      "guards": [
+        "registry-delegation-process-interrupt-signals",
+        "registry-delegation-sigterm-termination-request"
+      ]
     },
     {
       "id": "cli-startup-import-budget",

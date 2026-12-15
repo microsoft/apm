@@ -509,6 +509,34 @@ def test_a_failure_while_rendering_restores_the_pre_run_tree(
     assert "rendered before the failure" not in capsys.readouterr().out, "fallback prints once"
 
 
+def test_a_sigterm_dropped_while_rendering_restores_the_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A finalizer drops the SIGTERM during the fast apply: its journal restores (#6457)."""
+    import contextlib
+
+    from apm_cli.core.termination import request_termination
+
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    target = project / ".github" / "prompts" / "a.prompt.md"
+    session = SimpleNamespace(record=lambda *a: None, flush=lambda: None)
+    lock = project / "apm.lock.yaml"
+    lock.write_text("locked\n", encoding="utf-8")
+
+    def render() -> None:
+        with contextlib.suppress(KeyboardInterrupt):  # what Python does inside a finalizer
+            request_termination()
+
+    files = [(target, b"x\n", _digest(b"x\n"), "o/p")]
+    with pytest.raises(KeyboardInterrupt):
+        diff_apply._commit(project, None, [], files, [], session, False, render)
+    assert not target.exists()
+    assert lock.read_text(encoding="utf-8") == "locked\n"
+    assert not (project / "apm_modules").exists()
+
+
 @pytest.mark.parametrize("existed", [False, True])
 def test_an_apply_with_no_package_to_stage_leaves_apm_modules_as_it_was(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existed: bool

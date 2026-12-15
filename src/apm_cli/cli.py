@@ -17,6 +17,7 @@ import warnings
 
 import click
 
+from apm_cli.core.termination import request_termination
 from apm_cli.core.tls_trust import (
     TLSConfigurationError,
     configure_process_tls_trust,
@@ -599,15 +600,22 @@ _PROJECT_STATE_READERS = frozenset(
 
 
 def _journal_present(snapshots) -> bool:
-    """Whether a live install record or deploy journal exists: one scandir (#6383).
+    """Whether an install record or deploy journal exists: one scandir (#6383).
 
-    Retained copies (``retained-*``) a failed restore kept are not a journal.
+    Only a ``manifest-*.json`` record or a ``deploy-*`` store counts: never an
+    owner lock file (``*.owner``) nor the copies a failed restore retained.
     """
     try:
         with os.scandir(snapshots) as entries:
-            return any(e.name.startswith(("manifest-", "deploy-")) for e in entries)
+            return any(_is_journal(e.name) for e in entries)
     except OSError:
         return False
+
+
+def _is_journal(name: str) -> bool:
+    if name.startswith("manifest-"):
+        return name.endswith(".json")
+    return name.startswith("deploy-") and not name.endswith(".owner")
 
 
 def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None:
@@ -823,10 +831,12 @@ def _configure_encoding() -> None:
 def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     """Treat SIGTERM like Ctrl+C so rollback, residue reporting and reaping run.
 
-    Default handling is restored first, so a second SIGTERM terminates.
+    Default handling is restored first, so a second SIGTERM terminates. The
+    request is recorded, so install raises the interrupt again at its next safe
+    point if Python drops this one inside a finalizer (#6457).
     """
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    raise KeyboardInterrupt
+    request_termination()
 
 
 def _route_sigterm_to_interrupt() -> None:

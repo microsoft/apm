@@ -1,0 +1,11 @@
+{
+  "issue": 6457,
+  "fixed_in": "0.42.0",
+  "summary": "One SIGTERM stops apm install with the Ctrl+C rollback even when Python drops its interrupt inside a finalizer during garbage collection.",
+  "failure_modes": ["transaction"],
+  "properties": ["transaction.failed_command_preserves_state"],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_failure_phase.py::test_failed_install_preserves_state_and_recovers",
+    "tests/unit/deps/test_lockfile_write_authority.py::test_a_dropped_sigterm_interrupt_stops_at_the_commit_point_before_any_mark"
+  ]
+}

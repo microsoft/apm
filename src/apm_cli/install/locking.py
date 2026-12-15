@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import inspect
+import logging
 import os
 import threading
 import weakref
@@ -23,6 +25,7 @@ _LIFECYCLE_LOCK_NAME = ".apm-lifecycle.lock"
 _locks: weakref.WeakValueDictionary[tuple[int, Path], FileLock] = weakref.WeakValueDictionary()
 _locks_guard = threading.Lock()
 _T = TypeVar("_T")
+_log = logging.getLogger(__name__)
 
 
 class LifecycleBusyError(RuntimeError):
@@ -149,8 +152,16 @@ _OWNER_SUFFIX = ".owner"
 _owned: dict[Path, int] = {}
 
 
-def _lock_fd(fd: int) -> bool:
-    """Take an exclusive lock on *fd* without waiting; ``False`` while another process holds it."""
+_CONTENDED = frozenset({errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK})
+
+
+def _lock_fd(fd: int) -> bool | None:
+    """Take an exclusive lock on *fd* without waiting (#6383).
+
+    ``True`` when taken; ``False`` only while another process holds it (msvcrt
+    reports that as EACCES or EDEADLK); ``None`` when this filesystem cannot
+    lock at all (NFS without lockd: ENOLCK, or EBADF, EINVAL, ...).
+    """
     try:
         if os.name == "nt":
             import msvcrt
@@ -160,8 +171,10 @@ def _lock_fd(fd: int) -> bool:
             import fcntl
 
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except BlockingIOError:
         return False
+    except OSError as exc:
+        return False if exc.errno in _CONTENDED else None
     return True
 
 
@@ -188,7 +201,14 @@ def hold_record_owner(record: Path) -> None:
     if path in _owned:
         return
     fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    if not _lock_fd(fd):
+    taken = _lock_fd(fd)
+    if taken is None:  # no locks here: the record has no live owner, so readers fail closed
+        os.close(fd)
+        with contextlib.suppress(OSError):
+            path.unlink()  # leave no stray owner file behind
+        _log.debug("No owner lock for %s: this filesystem cannot lock files", record)
+        return
+    if not taken:
         os.close(fd)
         raise LifecycleBusyError(f"Another APM process owns the install record {record}")
     _owned[path] = fd
@@ -220,10 +240,10 @@ def record_owner_alive(record: Path) -> bool:
     except OSError:
         return False
     try:
-        if not _lock_fd(fd):
-            return True
-        _unlock_fd(fd)
-        return False
+        taken = _lock_fd(fd)
+        if taken:
+            _unlock_fd(fd)
+        return taken is False  # only contention is a live owner; no locks here fails closed
     finally:
         os.close(fd)
 
