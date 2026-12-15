@@ -315,3 +315,16 @@ def test_an_absent_outcome_sees_a_dangling_symlink(tmp_path: Path) -> None:
     ]
     link.unlink()
     assert _outcome_problems(world, outcome, "apm install") == []
+
+
+def test_an_unknown_command_word_fails_the_scan(tmp_path: Path) -> None:
+    """A remedy naming no command (``apm runs review``) fails closed; prose never does."""
+    src = _package(
+        tmp_path,
+        "def f():\n"
+        '    _rich_info("Repair with: apm runs review")\n'
+        '    _rich_info("Another apm is running on this project")\n',
+    )
+    rows, _unrendered, problems = inventory.scan(src, _NAMES, resolutions={})
+    assert rows == []
+    assert problems == ["unknown command word in src/apm_cli/commands/fixture.py::f: 'apm runs'"]

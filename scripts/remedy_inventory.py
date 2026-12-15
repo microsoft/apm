@@ -83,6 +83,29 @@ RESOLUTIONS: Mapping[tuple[str, str], tuple[str, ...]] = {
         "update",
     ),
 }
+# Words after "apm" that are no command, read in the code: prose that names the
+# product or a value. An unknown word fails the scan (a broken remedy such as
+# "apm runs review" must not pass) unless listed here; an unused entry is stale.
+NOT_COMMANDS: Mapping[tuple[str, str], str] = {
+    ("src/apm_cli/commands/compile/watcher.py::_watch_mode", "directory"): "the apm directory",
+    ("src/apm_cli/commands/pack.py::_render_bundle_result", "to"): "--format apm to share",
+    ("src/apm_cli/core/remediation.py::_entry", "command"): "must run an apm command",
+    ("src/apm_cli/install/diff_apply.py::try_apply", "version"): "another apm version",
+    ("src/apm_cli/install/helpers/gitattributes.py::<module>", "generated"): "apm generated files",
+    ("src/apm_cli/install/retired_renders.py::frozen_scope", "older"): "an apm older than",
+    (
+        "src/apm_cli/integration/config_file_provenance.py::_Store._merge_shard",
+        "changed",
+    ): "another apm changed the record",
+    (
+        "src/apm_cli/integration/config_file_provenance.py::_plan_write",
+        "to",
+    ): "the other apm to finish",
+    (
+        "src/apm_cli/utils/executable_exclusion.py::ProjectShadowedExecutableError.__init__",
+        "from",
+    ): "launch apm from outside it",
+}
 _STEP = re.compile(r"(?P<journey>[A-Z]\d+):(?P<n>\d+)")
 
 
@@ -132,8 +155,14 @@ def _template(node: ast.AST) -> str | None:
     return None
 
 
-def commands_in(template: str, names: frozenset[str]) -> list[str]:
-    """Every ``apm <command> ...`` the template prints, Rich markup stripped."""
+def commands_in(
+    template: str, names: frozenset[str], unknown: list[str] | None = None
+) -> list[str]:
+    """Every ``apm <command> ...`` the template prints, Rich markup stripped.
+
+    A word after ``apm`` that is no command and no prose word goes to *unknown*
+    (``apm runs review``): the scan fails on it unless NOT_COMMANDS names it.
+    """
     # A closing tag ends a styled command: "[bold]apm install[/bold] refused".
     text = _RICH_TAG.sub(lambda tag: "\n" if tag.group(0)[1] == "/" else "", template)
     found = []
@@ -144,6 +173,8 @@ def commands_in(template: str, names: frozenset[str]) -> list[str]:
         name = match.group("name")
         position = match.end()
         if name[0] != "{" and name not in names:
+            if unknown is not None and name not in _PROSE:
+                unknown.append(name)
             continue
         words, position, prose = _arguments(text, position)
         if not prose:
@@ -362,12 +393,14 @@ def scan(
     rendered: set[str] = set()
     unresolved: list[str] = []
     used: set[tuple[str, str]] = set()
+    prose: set[tuple[str, str]] = set()
     for path, tree in modules:
         walker = _Walker()
         walker.visit(tree)
         for qualname, template in walker.templates:
             site = f"{path}::{qualname}"
-            for command in commands_in(template, names):
+            unknown: list[str] = []
+            for command in commands_in(template, names, unknown):
                 word = command.split(" ", 2)[1]
                 if word[0] != "{":
                     _add(rows, site, command)
@@ -377,6 +410,11 @@ def scan(
                         _add(rows, site, command.replace(word, value, 1))
                 else:
                     unresolved.append(f"unresolved command word in {site}: {command!r}")
+            for word in unknown:
+                if (site, word) in NOT_COMMANDS:
+                    prose.add((site, word))
+                else:
+                    unresolved.append(f"unknown command word in {site}: 'apm {word}'")
         for qualname, name in walker.names:
             if name not in catalog or (path == catalog_path and qualname == "<module>"):
                 continue  # the catalog's own definitions are not render sites
@@ -389,6 +427,10 @@ def scan(
             del row["catalog"]
     unrendered = sorted({ident for held in catalog.values() for ident, _ in held} - rendered)
     unresolved += [f"stale resolution {key!r}" for key in sorted(set(resolutions) - used)]
+    if src == SRC:  # NOT_COMMANDS describes the shipped source tree only
+        unresolved += [
+            f"stale NOT_COMMANDS entry {key!r}" for key in sorted(set(NOT_COMMANDS) - prose)
+        ]
     return [rows[key] for key in sorted(rows)], unrendered, sorted(unresolved)
 
 
