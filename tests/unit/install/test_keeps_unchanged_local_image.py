@@ -107,3 +107,21 @@ def test_a_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
 
     assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
     assert ctx.kept_local_images == {}
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX permission bits")
+def test_an_image_with_an_unreadable_folder_is_recopied(tmp_path: Path) -> None:
+    """A folder the walk cannot read may hide a link; nothing proves the image, so it
+    is recopied."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    hidden = image / "skills" / "a"
+    hidden.chmod(0)
+    ctx = _ctx()
+    try:
+        kept = keeps_unchanged_local_image(ctx, _dep(), source, image)
+    finally:
+        hidden.chmod(0o755)
+
+    assert kept is False
+    assert ctx.kept_local_images == {}

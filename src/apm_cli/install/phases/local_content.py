@@ -641,22 +641,21 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
         return False
     if install_path.is_symlink() or not install_path.is_dir():
         return False
-    from apm_cli.install.source_helpers import package_digests
+    from apm_cli.deps.lockfile import records_framed_content_hashes
+    from apm_cli.utils.content_hash import scan_package_tree
 
     try:
-        entries = list(install_path.rglob("*"))
-        # The image is the copier's own output, so it is checked in place. The copier
-        # dereferences every link and never copies repository metadata (remote URLs,
-        # credentials), and the content hashes skip .git: either one in the image
-        # means it is not that output, so it is recopied.
-        if any(_not_copier_output(entry, install_path) for entry in entries):
+        # One strict walk of the image: ``regular`` is None on any link, special or
+        # hard-linked file, or unreadable folder, none of which the copier writes.
+        image = scan_package_tree(install_path, strict=True)
+        if image.regular is None or _holds_vcs_metadata(image.regular):
             return False
-        if source.is_dir() and not _copier_modes_match(source, install_path, entries):
+        if source.is_dir() and not _copier_modes_match(source, image.regular):
             return False
-        # The digests integrate records for this image, read once and handed over.
+        # The digests integrate records for this image, from the bytes just read.
         # The proof is always the framed digest: the legacy stream is ambiguous.
-        digests = package_digests(ctx, install_path)
-        unchanged = compute_local_package_hash(source, framed=True) == digests.framed
+        digests = image.digests(legacy=not records_framed_content_hashes(lockfile))
+        unchanged = _source_framed_digest(source) == digests.framed
     except (OSError, ValueError, PathTraversalError):
         return False
     if unchanged:
@@ -664,27 +663,53 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
     return unchanged
 
 
-def _not_copier_output(entry: Path, image: Path) -> bool:
-    """Whether *entry* (under *image*) is something the local copier never writes."""
-    rel = entry.relative_to(image)
-    return entry.is_symlink() or any(is_vcs_metadata_name(part) for part in rel.parts)
+def kept_local_image(ctx, dep_key: str, install_path: Path):
+    """The digests of the image resolve kept for *dep_key* this run, or None (#6704).
+
+    Integrate then keeps that image (no delete, no copy) and records these digests
+    instead of hashing it a second time.
+    """
+    kept = getattr(ctx, "kept_local_images", None)
+    if not isinstance(kept, dict) or dep_key not in kept or not install_path.is_dir():
+        return None
+    return kept[dep_key]
 
 
-def _copier_modes_match(source: Path, image: Path, entries: list[Path]) -> bool:
-    """Whether every image entry has the mode the copier gives its source entry now.
+def _holds_vcs_metadata(files: dict[str, Path]) -> bool:
+    """Repository state (remote URLs, credentials) the copier never copies."""
+    return any(is_vcs_metadata_name(part) for rel in files for part in rel.split("/"))
 
-    The copier keeps the source's mode bits (``copy2`` / ``copystat``) and grants the
-    owner write access (:func:`_copy_owner_writable`); a mode-only source change
+
+def _source_framed_digest(source: Path) -> str:
+    """The framed digest of what the copier would write from *source* now.
+
+    A folder of only regular files and no repository metadata is copied byte for
+    byte, so it is hashed in place; anything else (a link the copier
+    dereferences, ``.git`` it drops, a single-file package) is materialized first.
+    """
+    from apm_cli.utils.content_hash import scan_package_tree
+
+    if source.is_dir():
+        scan = scan_package_tree(source, strict=True)
+        if scan.regular is not None and not _holds_vcs_metadata(scan.regular):
+            return scan.digests(legacy=False).framed
+    return compute_local_package_hash(source, framed=True)
+
+
+def _copier_modes_match(source: Path, files: dict[str, Path]) -> bool:
+    """Whether every image file has the mode the copier gives its source file now.
+
+    The copier keeps the source's mode bits (``copy2``) and grants the owner read
+    and write (:func:`_copy_owner_writable`); a mode-only source change
     (``chmod +x``) is a different image even though every byte is the same.
     """
-    for entry in entries:
-        counterpart = source / entry.relative_to(image)
+    wanted = stat.S_IRUSR | stat.S_IWUSR
+    for rel, path in files.items():
         try:
-            source_mode = counterpart.stat().st_mode
+            source_mode = stat.S_IMODE((source / rel).stat().st_mode)
         except OSError:
             return False
-        wanted = stat.S_IRWXU if stat.S_ISDIR(source_mode) else stat.S_IRUSR | stat.S_IWUSR
-        if stat.S_IMODE(entry.lstat().st_mode) != stat.S_IMODE(source_mode) | wanted:
+        if stat.S_IMODE(path.lstat().st_mode) != source_mode | wanted:
             return False
     return True
 
