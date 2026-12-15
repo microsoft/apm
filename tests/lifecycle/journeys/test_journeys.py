@@ -121,13 +121,13 @@ from tests.lifecycle.journeys.effective import effective_oracles, omitted_comman
 from tests.lifecycle.journeys.twins import RELEASE_TAG, TWINS, publish_twins
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.oracles import (
-    MUTATING_COMMANDS,
     ORACLE_LAWS,
     Evidence,
     ExpectedCell,
     Observation,
     check_cross_cutting,
     check_obligation,
+    mutates,
     operation_for,
 )
 from tests.lifecycle.snapshot import LifecycleSurfaceRoots
@@ -712,8 +712,7 @@ class JourneyRun:
         """One apm command with I1-I9 (check_cross_cutting) around it."""
         scope = step.get("scope", "project")
         args = driver.command_args(_sub(line))
-        helps = "--help" in args or "--version" in args
-        mutating = args[0] in MUTATING_COMMANDS and not helps and "--dry-run" not in args
+        mutating = mutates(args)
         model = _JourneyModel(bool(step.get("converged")), cells, self.seen)
         before = self._observe(step)
         command = self._execute(line, scope=scope)

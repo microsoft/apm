@@ -22,7 +22,7 @@ import hashlib
 import itertools
 import json
 import re
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
@@ -219,6 +219,17 @@ MUTATING_COMMANDS = frozenset(
 # set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
 # is the ``run`` command, not ``list`` (the scripts_transition law).
 READ_ONLY_COMMANDS = frozenset({"list"})
+# Flags under which a mutating command writes nothing: help, version and a dry run.
+_NO_WRITE_FLAGS = frozenset({"--help", "--version", "--dry-run"})
+
+
+def mutates(args: Sequence[str]) -> bool:
+    """Whether the APM command *args* (without ``apm``) may change durable state.
+
+    The one owner: ``operation_for``, the journey runner and the journey oracle
+    predicate (``tests/lifecycle/journeys/effective.py`` ``mutating_step``) ask here.
+    """
+    return bool(args) and args[0] in MUTATING_COMMANDS and not _NO_WRITE_FLAGS & set(args)
 
 
 def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: object) -> Operation:
@@ -234,7 +245,7 @@ def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: ob
         first == "--format" and second == "json" for first, second in itertools.pairwise(args)
     )
     defaults: dict[str, object] = {
-        "mutating": command in MUTATING_COMMANDS and "DRYRUN" not in modifiers,
+        "mutating": mutates(args),
         "json_output": json_output,
     }
     if command in READ_ONLY_COMMANDS:
