@@ -100,9 +100,9 @@ _BASE_TREES = (
 )
 
 TREE_RECIPES: dict[str, TreeRecipe] = {
-    # Copilot skips a hook group whose matcher it cannot translate (#6061, #6530).
+    # Copilot skips a hook group with a specific matcher (#6061).
     "tree-10-matcher": replace(
-        _BASE_TREES[0], name="tree-10-matcher", primitives=PrimitiveMix(hook_matcher="Notebook.*")
+        _BASE_TREES[0], name="tree-10-matcher", primitives=PrimitiveMix(hook_matcher="Write")
     ),
 } | {
     recipe.name: recipe
