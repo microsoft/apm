@@ -1383,6 +1383,56 @@ def test_outdated_json_excludes_the_projects_own_deployments(tmp_path, monkeypat
     assert data["coverage"] == {"locked": 0, "compared": 0, "not_compared": 0, "complete": True}
 
 
+_PATH_SEGMENTS = ("Alice", "Smith", "Client-One", "zqtool")
+
+
+def _local_dep_world(tmp_path: Path, monkeypatch, form: str) -> None:
+    """A real lockfile whose local dependency is keyed by its bare path, spaces included."""
+    import json
+
+    home = tmp_path / "Zq Alice Smith"
+    target = home / "Client-One" / "zqtool"
+    target.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    local_path = "~/Client-One/zqtool" if form == "home" else str(target)
+    _write_lock(
+        tmp_path,
+        "lockfile_version: '1'\ndependencies:\n"
+        f"- repo_url: _local/pkg\n  source: local\n  local_path: {json.dumps(local_path)}\n",
+    )
+    monkeypatch.chdir(tmp_path)
+
+
+@pytest.mark.parametrize("form", ["absolute", "home"])
+def test_outdated_json_shows_no_segment_of_a_local_dependency_path(tmp_path, monkeypatch, form):
+    """#2070: a local dependency keyed by its bare absolute or ~ path, with spaces, is
+    reported as [local-path] in package and lock_key; no path segment reaches stdout."""
+    import json
+
+    _local_dep_world(tmp_path, monkeypatch, form)
+
+    result = CliRunner().invoke(cli, ["outdated", "--format", "json"])
+
+    assert result.exit_code == 0, result.output
+    row = json.loads(result.stdout)["data"]["packages"][0]
+    assert row["status"] == "skipped"
+    assert row["package"] == row["lock_key"] == "[local-path]", row
+    for segment in _PATH_SEGMENTS:
+        assert segment not in result.stdout, result.stdout
+
+
+def test_outdated_verbose_skip_line_shows_no_local_dependency_path(tmp_path, monkeypatch):
+    """#2070: the -v "Skipping local dep" line names the dependency through the same owner."""
+    _local_dep_world(tmp_path, monkeypatch, "absolute")
+
+    result = CliRunner().invoke(cli, ["outdated", "-v"])
+
+    output = " ".join(result.output.split())
+    assert "Skipping local dep: [local-path]" in output, output
+    for segment in _PATH_SEGMENTS:
+        assert segment not in result.output, result.output
+
+
 _MALFORMED_MANIFEST = (
     "name: demo\nversion: 1.0.0\ndependencies:\n  mcp:\n    - name: srv\n      env:\n"
     "        CUSTOM: q9McpValueInternalOnly: oops\n"

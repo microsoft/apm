@@ -6,7 +6,12 @@ re-checks a dependency or parses rendered text.
 
 from __future__ import annotations
 
-from ..core.json_envelope import error_entry, report, safe_text
+from ..core.json_envelope import (
+    dependency_key_field,
+    error_entry,
+    report,
+    safe_text,
+)
 from ..utils.credential_rendering import display_ref
 from .outdated_row import OutdatedRow
 
@@ -45,26 +50,31 @@ def _locked(dep) -> dict:
     }
 
 
+def _known(dep, row: OutdatedRow | None = None) -> tuple:
+    """The path-valued fields a row's prose may embed, replaced whole before it is shown."""
+    return (row.package if row else None, dep.get_unique_key(), getattr(dep, "local_path", None))
+
+
 def _checked_entry(dep, row: OutdatedRow) -> dict:
     return {
-        "package": safe_text(row.package),
-        "lock_key": safe_text(dep.get_unique_key()),
+        "package": dependency_key_field(row.package),
+        "lock_key": dependency_key_field(dep.get_unique_key()),
         "status": row.status,
         "basis": row.basis or None,
         "current": _value(row.current),
         "wanted": _value(row.wanted),
         "latest": _value(row.latest),
         "locked": _locked(dep),
-        "source": safe_text(row.source) or None,
+        "source": safe_text(row.source, known=_known(dep, row)) or None,
         "outside_constraint": row.outside_constraint,
         "replacement": dep.replacement is not None,
         "available_tags": [safe_text(tag) for tag in row.extra_tags],
-        "reason": safe_text(row.error) if row.error else None,
+        "reason": safe_text(row.error, known=_known(dep, row)) if row.error else None,
     }
 
 
 def _skipped_entry(dep, reason: str) -> dict:
-    key = safe_text(dep.get_unique_key())
+    key = dependency_key_field(dep.get_unique_key())
     return {
         "package": key,
         "lock_key": key,
@@ -110,10 +120,10 @@ def build_outdated_report(
     errors = [
         error_entry(
             row.status,
-            row.error or f"{row.package}: {row.status}",
-            package=row.package,
+            safe_text(row.error or f"{row.package}: {row.status}", known=_known(dep, row)),
+            package=dependency_key_field(row.package),
         )
-        for _dep, row in checked
+        for dep, row in checked
         if row.status in FAILED
     ]
     exit_code = 1 if errors else 0

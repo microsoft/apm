@@ -13,7 +13,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, redirect_stdout, suppress
 from pathlib import PurePath
 
@@ -32,6 +32,9 @@ _LOCAL_KEY_RE = re.compile(r"""\blocal:(?:~[/\\]|/|[A-Za-z]:[\\/]|\\\\)[^\s'"()<
 _FILE_URI_RE = re.compile(r"""\bfile:[^\s'"<>]*""", re.IGNORECASE)
 # A whole quoted absolute path, spaces included (POSIX, home-relative, drive or UNC).
 _QUOTED_PATH_RE = re.compile(r"""(['"])(?:~[/\\]|/|[A-Za-z]:[\\/]|\\\\)[^'"\r\n]*\1""")
+# The start of an absolute local path (POSIX, home-relative, drive or UNC).
+_ABSOLUTE_START_RE = re.compile(r"""(?:~[/\\]|/|[A-Za-z]:[\\/]|\\\\)""")
+_LOCAL_KEY_PREFIX = "local:"
 
 
 def envelope(
@@ -99,9 +102,12 @@ def source_free_message(prefix: str, exc: BaseException) -> str:
     return f"{prefix} ({type(exc).__name__}{where})"
 
 
-def safe_text(value: object) -> str | None:
+def safe_text(value: object, *, known: Iterable[object] = ()) -> str | None:
     """Printable ASCII with credentials, URL userinfo/queries and local paths removed.
 
+    *known* lists the path-valued fields (local paths, dependency keys) this
+    text may embed: each absolute one is replaced whole first, spaces and all,
+    so the shape regexes below are only a backstop for unknown paths.
     Redaction runs on the original text, before ASCII conversion can break a
     credential apart (a non-ASCII password would otherwise survive as a
     prefix), and again afterwards so conversion cannot create a new shape.
@@ -110,7 +116,51 @@ def safe_text(value: object) -> str | None:
         return None
     from ..utils.diagnostics import printable_ascii_text
 
-    return _redact(printable_ascii_text(_redact(str(value))))
+    text = _replace_known(str(value), known)
+    return _redact(printable_ascii_text(_redact(text)))
+
+
+def _is_local_absolute(path: str) -> bool:
+    """An absolute local path (POSIX, drive or UNC) or any ``~`` home path."""
+    return path.startswith("~") or _ABSOLUTE_START_RE.match(path) is not None
+
+
+def local_path_field(path: object) -> str | None:
+    """A path-valued field: an absolute local path is replaced whole."""
+    if path is None:
+        return None
+    text = str(path)
+    return LOCAL_PATH_PLACEHOLDER if _is_local_absolute(text) else safe_text(text)
+
+
+def dependency_key_field(key: object) -> str | None:
+    """A dependency key: one that is, or holds after ``local:``, an absolute local path
+    (a locked local dependency is keyed by its bare path) is replaced whole."""
+    if key is None:
+        return None
+    text = str(key)
+    if text.startswith(_LOCAL_KEY_PREFIX):
+        if _is_local_absolute(text[len(_LOCAL_KEY_PREFIX) :]):
+            return f"{_LOCAL_KEY_PREFIX}{LOCAL_PATH_PLACEHOLDER}"
+        return safe_text(text)
+    return local_path_field(text)
+
+
+def _replace_known(text: str, known: Iterable[object]) -> str:
+    """*text* with each absolute path-valued field in *known* replaced whole."""
+    whole: dict[str, str] = {}
+    for raw in known:
+        if not raw:
+            continue
+        raw = str(raw)
+        path = raw[len(_LOCAL_KEY_PREFIX) :] if raw.startswith(_LOCAL_KEY_PREFIX) else raw
+        if _is_local_absolute(path):
+            whole[path] = LOCAL_PATH_PLACEHOLDER
+            if path != raw:
+                whole[raw] = f"{_LOCAL_KEY_PREFIX}{LOCAL_PATH_PLACEHOLDER}"
+    for raw in sorted(whole, key=len, reverse=True):
+        text = text.replace(raw, whole[raw])
+    return text
 
 
 def _redact(text: str) -> str:

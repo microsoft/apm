@@ -586,6 +586,7 @@ def _run_checks(global_, verbose, parallel_checks, cmd_logger, *, show_progress=
 
     # Lazy-init downloader only when we have deps to check
     from ..core.auth import AuthResolver
+    from ..core.json_envelope import safe_text
     from ..deps.github_downloader import GitHubPackageDownloader
 
     downloader = GitHubPackageDownloader(auth_resolver=AuthResolver())
@@ -595,7 +596,8 @@ def _run_checks(global_, verbose, parallel_checks, cmd_logger, *, show_progress=
     for dep in run.locked:
         key = dep.get_unique_key()
         if dep.source == "local":
-            cmd_logger.verbose_detail(f"Skipping local dep: {key}")
+            shown = safe_text(key, known=(key, dep.local_path))
+            cmd_logger.verbose_detail(f"Skipping local dep: {shown}")
             run.skipped.append((dep, "local-source"))
             continue
         if dep.registry_prefix:
