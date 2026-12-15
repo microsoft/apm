@@ -698,12 +698,11 @@ def test_a_noop_install_writes_no_file_inside_the_project(journal_runs) -> None:
     assert sorted(c for c in changed if not c[0].startswith("apm_modules/_local/")) == []
 
 
-# A no-op install recopies every plain local package under apm_modules/_local (same
-# bytes, new inodes): pre-existing on main, fixed by its own PR (QL ruling on #6467).
+# The local package copies under apm_modules/_local: a no-op install leaves them
+# untouched since #6704 (it recopied them, same bytes and new inodes, before).
 _LOCAL_COPIES = ("apm_modules", "_local")
 
 
-@pytest.mark.xfail(strict=True, reason="#6704 local package re-materialized on a converged install")
 def test_a_noop_install_never_recopies_a_local_package(journal_runs) -> None:
     """The one write the no-op cell above leaves to this cell: the local package copies
     under ``apm_modules/_local`` are neither rewritten nor touched by a no-op install."""
