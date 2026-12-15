@@ -1242,6 +1242,57 @@ def test_unloadable_explicit_install_source_fails_closed(tmp_path, monkeypatch, 
 
 
 @pytest.mark.req("req-pl-022")
+def test_audit_additions_without_discovery_tighten_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from click.testing import CliRunner
+
+    from apm_cli.commands.audit import audit
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+    _req_pl_021_project(tmp_path)
+    first, last = tmp_path / "first.yml", tmp_path / "last.yml"
+    first.write_text(_REQ_PL_022_ORG, encoding="utf-8")
+    last.write_text(_REQ_PL_022_LOOSE, encoding="utf-8")
+    result = CliRunner().invoke(
+        audit,
+        ["--ci", "--no-drift", "--policy-add", str(first), "--policy-add", str(last), "-f", "json"],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0, result.output
+    policy = json.loads(result.stdout)["policy"]
+    assert policy["chain"] == [f"file:{first}", f"file:{last}"]
+    assert policy["enforced"] and policy["enforcement"] == "block"
+
+
+@pytest.mark.req("req-pl-022")
+def test_audit_missing_addition_blocks_even_without_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from apm_cli.commands.audit import audit
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+    _req_pl_021_project(tmp_path)
+    (tmp_path / "later.yml").write_text(_REQ_PL_022_LOOSE, encoding="utf-8")
+    result = CliRunner().invoke(
+        audit,
+        ["--ci", "--no-drift", "--policy-add", "./missing.yml", "--policy-add", "./later.yml"],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "--policy-add" in result.stderr and "missing.yml" in result.stderr
+    assert "not found" in result.stderr
+
+
+@pytest.mark.req("req-pl-022")
 def test_spec_scopes_replacement_rules_and_names_composition():
     assert_spec_contains(
         "composes it with the discovered policy under\n[req-pl-022](#req-pl-022)",
