@@ -1,0 +1,69 @@
+"""The released-source record outlives a command and fails closed (#6553, #6571)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from apm_cli.core.released_sources import (
+    _record_path,
+    is_released,
+    load_released,
+    record_released,
+)
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
+
+
+def test_a_recorded_source_is_released_with_everything_below_it(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    source = root / ".github" / "skills" / "bundle" / "inner"
+    source.mkdir(parents=True)
+    (root / "sibling").mkdir()
+
+    record_released(root, [source], user_scope=False)
+    released = load_released(root, user_scope=False)
+
+    assert released == frozenset({source.resolve().as_posix()})
+    assert is_released(released, source)
+    assert is_released(released, source / "SKILL.md")
+    assert not is_released(released, source.parent / "SKILL.md")
+    assert not is_released(released, root / "sibling")
+
+
+def test_records_accumulate_and_scopes_stay_apart(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    first, second = root / "a", root / "b"
+
+    record_released(root, [first], user_scope=False)
+    record_released(root, [second, first], user_scope=False)
+
+    assert load_released(root, user_scope=False) == frozenset(
+        {first.resolve().as_posix(), second.resolve().as_posix()}
+    )
+    assert load_released(root, user_scope=True) == frozenset()
+
+
+def test_no_record_releases_nothing(tmp_path: Path) -> None:
+    released = load_released(tmp_path / "project", user_scope=False)
+
+    assert released == frozenset()
+    assert not is_released(released, tmp_path / "project" / "anything")
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["{not json", '{"version": 2, "released": []}', '{"version": 1, "released": [1]}', "[]"],
+    ids=["corrupt", "future-version", "non-string", "not-an-object"],
+)
+def test_an_unreadable_record_fails_closed(tmp_path: Path, text: str) -> None:
+    root = tmp_path / "project"
+    path = _record_path(root, False)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+    released = load_released(root, user_scope=False)
+
+    assert released is None
+    assert is_released(released, root / "any" / "path")
