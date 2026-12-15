@@ -104,6 +104,22 @@ class TreeIndex:
         parent_position = self._parent_positions[position]
         return None if parent_position < 0 else self.nodes[parent_position]
 
+    def statement_slot(self, node: ast.AST) -> tuple[int, int] | None:
+        """Return (block identity, index) of statement `node` in its parent's body list.
+
+        ``None`` for a non-statement or the root. Two statements share a block
+        identity exactly when they sit in the same ``body``/``orelse``/... list.
+        """
+        parent = self.parent(node) if isinstance(node, ast.stmt) else None
+        if parent is None:
+            return None
+        for _field, value in ast.iter_fields(parent):
+            if isinstance(value, list):
+                for index, child in enumerate(value):
+                    if child is node:
+                        return id(value), index
+        return None
+
     def walk(self, node: ast.AST) -> Sequence[ast.AST]:
         """Return a compact pre-order view of `node` and its descendants.
 

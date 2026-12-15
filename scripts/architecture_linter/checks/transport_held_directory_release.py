@@ -347,52 +347,67 @@ def _check_release(provider: FactsProvider) -> tuple[Violation, ...]:
     return tuple(findings)
 
 
-def _statement_slots(function: ast.AST) -> tuple[dict[int, ast.AST], dict[int, tuple[int, int]]]:
-    """Parent of every node under *function*, and (block, index) of every statement."""
-    parents: dict[int, ast.AST] = {}
-    slots: dict[int, tuple[int, int]] = {}
-    for parent in ast.walk(function):
-        for _field, value in ast.iter_fields(parent):
-            children = value if isinstance(value, list) else [value]
-            for position, child in enumerate(children):
-                if not isinstance(child, ast.AST):
-                    continue
-                parents[id(child)] = parent
-                if isinstance(value, list) and isinstance(child, ast.stmt):
-                    slots[id(child)] = (id(value), position)
-    return parents, slots
-
-
-def _statement_chain(
-    node: ast.AST, function: ast.AST, parents: dict[int, ast.AST], slots: dict[int, tuple[int, int]]
-) -> list[tuple[int, int]]:
+def _statement_chain(index: TreeIndex, node: ast.AST, function: ast.AST) -> list[tuple[int, int]]:
     """(block, index) of each statement enclosing *node*, innermost first, up to *function*."""
     chain: list[tuple[int, int]] = []
     current: ast.AST | None = node
     while current is not None and current is not function:
-        slot = slots.get(id(current))
+        slot = index.statement_slot(current)
         if slot is not None:
             chain.append(slot)
-        current = parents.get(id(current))
+        current = index.parent(current)
     return chain
 
 
-def _release_dominates(index: TreeIndex, function: ast.AST, call: ast.Call) -> bool:
-    """Whether a ``release_held`` in *function*'s own scope runs on every path to *call*.
+def _copy_destination(call: ast.Call) -> ast.AST | None:
+    """The ``dst`` argument of a ``copytree`` call, positional or keyword."""
+    if len(call.args) >= 2:
+        return call.args[1]
+    return next((k.value for k in call.keywords if k.arg == "dst"), None)
 
-    The release's own statement must sit earlier in a block that also encloses
-    the call: a release in a sibling ``if``/``else``/``try`` branch, or one
-    nested under a condition, never counts.
+
+def _releases_destination(release: ast.Call, destination: ast.AST | None) -> bool:
+    """``release_held()`` (every hold), or a release of the destination or a ``/`` ancestor."""
+    if not release.args and not release.keywords:
+        return True
+    target = release.args[0] if release.args else release.keywords[0].value
+    if isinstance(target, ast.Constant) and target.value is None:
+        return True
+    if destination is None:
+        return False
+    wanted = ast.dump(target)
+    current: ast.AST = destination
+    while True:
+        if ast.dump(current) == wanted:
+            return True
+        if not (isinstance(current, ast.BinOp) and isinstance(current.op, ast.Div)):
+            return False
+        current = current.left
+
+
+def _release_dominates(index: TreeIndex, function: ast.AST, call: ast.Call) -> bool:
+    """Whether a ``release_held`` of the copy's destination runs on every path to *call*.
+
+    Only a standalone ``release_held(...)`` statement counts, never one inside an
+    expression such as ``cond and release_held(b)``. It must release the copy's
+    destination (or a ``/`` ancestor of it, or every hold) and sit earlier in a
+    block that also encloses the call: a release in a sibling ``if``/``else``/
+    ``try`` branch, or one nested under a condition, never counts.
     """
-    parents, slots = _statement_slots(function)
-    call_chain = set(_statement_chain(call, function, parents, slots))
+    call_chain = set(_statement_chain(index, call, function))
+    destination = _copy_destination(call)
     for node in index.own_scope(function):
         if not (isinstance(node, ast.Call) and _callee(node) == _RELEASE):
             continue
-        chain = _statement_chain(node, function, parents, slots)
-        if not chain:
+        statement = index.parent(node)
+        if not (isinstance(statement, ast.Expr) and statement.value is node):
             continue
-        block, position = chain[0]
+        if not _releases_destination(node, destination):
+            continue
+        slot = index.statement_slot(statement)
+        if slot is None:
+            continue
+        block, position = slot
         if any(block_id == block and position < later for block_id, later in call_chain):
             return True
     return False
@@ -419,7 +434,9 @@ def _module_link_copy_findings(
         if (path, name) in _LINK_COPY_ALLOWLIST:
             used.add((path, name))
             continue
-        if any(_release_dominates(index, function, node) for function in chain):
+        # Only the copy's own function counts: a release in an outer function runs
+        # before a nested closure is defined, not before it is called.
+        if chain and _release_dominates(index, chain[0], node):
             continue
         findings.append(
             violation(

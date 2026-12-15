@@ -167,6 +167,27 @@ _PRUNE = "src/apm_cli/commands/prune.py"
             "\n\ndef _copy(a, b):\n    from shutil import copytree as ct\n\n    ct(a, b, True)\n",
             id="aliased-positional-true",
         ),
+        pytest.param(
+            "\n\ndef _copy(a, b, cond):\n    import shutil\n\n"
+            "    cond and release_held(b)\n    shutil.copytree(a, b, symlinks=True)\n",
+            id="short-circuit-release",
+        ),
+        pytest.param(
+            "\n\ndef _copy(a, b, cond):\n    import shutil\n\n"
+            "    release_held(b) if cond else None\n    shutil.copytree(a, b, symlinks=True)\n",
+            id="conditional-expression-release",
+        ),
+        pytest.param(
+            "\n\ndef _copy(a, b):\n    import shutil\n\n"
+            "    release_held(a)\n    shutil.copytree(a, b, symlinks=True)\n",
+            id="source-only-release",
+        ),
+        pytest.param(
+            "\n\ndef _copier(a, b):\n    import shutil\n\n    release_held(b)\n\n"
+            "    def _later():\n        shutil.copytree(a, b, symlinks=True)\n\n"
+            "    return _later\n",
+            id="returned-closure",
+        ),
     ],
 )
 def test_link_copy_rule_rejects_an_undominated_release(extra: str) -> None:
@@ -181,6 +202,16 @@ def test_link_copy_rule_rejects_an_undominated_release(extra: str) -> None:
             "\n\ndef _copy(a, b):\n    import shutil\n\n"
             "    release_held(b)\n    shutil.copytree(a, b, symlinks=True)\n",
             id="dominating-release",
+        ),
+        pytest.param(
+            "\n\ndef _copy(a, b):\n    import shutil\n\n"
+            '    release_held(b)\n    shutil.copytree(a, b / "sub", symlinks=True)\n',
+            id="ancestor-release",
+        ),
+        pytest.param(
+            "\n\ndef _copy(a, b):\n    import shutil\n\n"
+            "    release_held()\n    shutil.copytree(a, dst=b, symlinks=True)\n",
+            id="release-every-hold",
         ),
         pytest.param(
             "\n\ndef _copy(a, b):\n    import shutil\n\n    shutil.copytree(a, b, False)\n",
