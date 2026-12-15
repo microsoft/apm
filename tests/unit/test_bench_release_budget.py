@@ -340,3 +340,16 @@ def test_the_report_renders_uncounted_spawns_as_not_applicable(tmp_path: Path) -
     row = next(line for line in text.splitlines() if line.startswith("| tree-10 | install-cold"))
 
     assert row.split(" | ")[-3] == "N/A"
+
+
+def test_duplicated_records_of_one_pair_do_not_count_as_more_pairs(tmp_path: Path) -> None:
+    record = {"samples": [{"replay": "attested"}]}
+    cells = {
+        ("tree-10", "install-cold", 30): {
+            side: [("shard-1/00", record)] * 3 for side in ("base", "new")
+        }
+    }
+
+    rows = release_engagement.evaluate(cells, tmp_path, "binary", 3)
+
+    assert (rows[0]["pairs"], rows[0]["verdict"]) == (1, "VOID")

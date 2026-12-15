@@ -105,7 +105,8 @@ def evaluate(cells: dict, root: Path, population: str, expected: int | None) -> 
             if why:
                 reasons.append(f"{side}: {why}")
         base_pairs = {p for p, r in sides.get("base", []) if not r.get("error")}
-        pairs = sum(1 for p, r in sides.get("new", []) if not r.get("error") and p in base_pairs)
+        # Distinct labels: a duplicated record of one pair never counts as more pairs.
+        pairs = len({p for p, r in sides.get("new", []) if not r.get("error")} & base_pairs)
         if pairs == 0 or (expected is not None and pairs < expected):
             reasons.append(f"{pairs} matched pairs < {expected or 1}")
         if population == "binary":
