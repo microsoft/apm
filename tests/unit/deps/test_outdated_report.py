@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from apm_cli.deps.lockfile import LockedDependency
@@ -80,8 +82,9 @@ def test_locked_commit_is_sanitized_like_other_pin_fields() -> None:
 class _LocalKeyDep:
     """A skipped local dependency whose canonical key is an absolute local: slot."""
 
-    def __init__(self, key: str) -> None:
+    def __init__(self, key: str, local_path: str | None = None) -> None:
         self._key = key
+        self.local_path = local_path
         self.version = None
         self.resolved_ref = None
         self.resolved_commit = None
@@ -101,3 +104,36 @@ def test_skipped_local_keys_never_expose_absolute_paths(key: str) -> None:
     )
     row = doc["data"]["packages"][0]
     assert "alice" not in row["package"] and "alice" not in row["lock_key"]
+
+
+_SPACED = ["/home/Alice Smith/Client-One/tool", "C:\\Users\\Alice Smith\\Client-One\\tool"]
+
+
+@pytest.mark.parametrize("path", _SPACED)
+def test_a_local_path_with_spaces_is_replaced_whole_in_every_field(path: str) -> None:
+    """An absolute path with spaces never leaks its suffix (``[local-path] Smith\\...``)
+    through package, lock_key, a replacement source or an error message."""
+    key = f"local:{path}"
+    replaced = _LocalKeyDep(key, local_path=path)
+    denied = _LocalKeyDep(key, local_path=path)
+    skipped = _LocalKeyDep(key, local_path=path)
+    doc, code = build_outdated_report(
+        scope="project",
+        locked=[replaced, denied, skipped],
+        skipped=[(skipped, "local-source")],
+        checked=[
+            (
+                replaced,
+                OutdatedRow(key, "local", "-", "not-comparable", source=f"replacement: {path}"),
+            ),
+            (denied, OutdatedRow(key, "-", "-", "access-denied")),
+        ],
+    )
+    text = json.dumps(doc)
+    assert code == 1
+    assert "Smith" not in text and "Client-One" not in text, text
+    for row in doc["data"]["packages"]:
+        assert row["package"] == row["lock_key"] == "local:[local-path]", row
+    assert doc["data"]["packages"][0]["source"] == "replacement: [local-path]"
+    assert doc["errors"][0]["package"] == "local:[local-path]"
+    assert doc["errors"][0]["message"] == "local:[local-path]: access-denied"
