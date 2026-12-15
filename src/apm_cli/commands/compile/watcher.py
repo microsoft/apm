@@ -187,6 +187,8 @@ class APMFileHandler:
     def _recompile(self, changed_file: str) -> None:
         """Recompile after a file change, honoring the resolved target."""
         try:
+            if self.dry_run and self.recheck is not None:
+                self.recheck()  # a dry run takes no lock, but reads only a finished install
             operation = nullcontext() if self.dry_run else lifecycle_operation(self.recheck)
             with operation:
                 self._recompile_locked(changed_file)
