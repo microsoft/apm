@@ -1,5 +1,6 @@
 {
   "issue": 6332,
+  "pr": 6594,
   "fixed_in": "Unreleased",
   "summary": "On Windows, a project or user root recreated with byte-identical files (copied, moved, restored or re-cloned) keeps installing: the recreated-root proof-by-files now runs on every OS for deployment and MCP write receipts, and still refuses when a recorded file changed.",
   "failure_modes": [
