@@ -220,3 +220,25 @@ def test_harness_root_files_follow_one_path_model(tmp_path: Path) -> None:
         AssertionError, match=r"git\.no_personal_files:\n  bob: \?\? opencode\.json"
     ):
         oracles.no_personal_files(bob, ["opencode"], team=["claude"], args="install")
+
+
+def test_a_symlink_into_another_harness_is_a_foreign_write(tmp_path: Path) -> None:
+    """The snapshot records links, not what they reach: a .windsurf/skills link to the
+    team's .claude/skills (or a broken link) is a write into a foreign harness folder."""
+    bob = TeamWorld(tmp_path).dev("bob", harness="cursor")
+    bob.write(".claude/skills/review/SKILL.md", "team\n")
+    before = bob.snapshot()
+    (bob.project / ".windsurf").mkdir()
+    (bob.project / ".windsurf" / "skills").symlink_to("../.claude/skills")
+    (bob.project / ".windsurf" / "rules.md").symlink_to("../missing.md")
+    after = bob.snapshot()
+
+    assert after[".windsurf/skills"] == "symlink:../.claude/skills", after
+    assert after[".windsurf/rules.md"] == "symlink:../missing.md", after
+    with pytest.raises(
+        AssertionError,
+        match=r"team\.no_foreign_harness_writes:\n  wrote \.windsurf/rules\.md\n  wrote \.windsurf/skills",
+    ):
+        oracles.no_foreign_harness_writes(
+            before, after, own=["cursor"], team=["claude"], args="install"
+        )
