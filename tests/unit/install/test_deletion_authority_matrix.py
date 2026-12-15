@@ -164,3 +164,49 @@ def test_no_deletion_authority_ever_deletes_declared_or_user_bytes(
     assert inner.read_bytes() == expected, f"{caller}/{authority}/{state} deleted inner"
     if state == "declared":
         assert sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*")) == whole
+
+
+_RECORD_STATES = ("ok", "corrupt-utf8", "truncated-json", "case-variant")
+
+
+@pytest.mark.parametrize("record", _RECORD_STATES)
+@pytest.mark.parametrize("caller", _CALLERS)
+def test_no_record_state_lets_a_render_delete_a_released_source(
+    tmp_path: Path, caller: str, record: str
+) -> None:
+    """The released-source record's own bytes and spelling: every caller that records a
+    release (install, bundle, update, prune) meets an unreadable record (rebuilt first,
+    never overwritten) or a case variant of the released path, and a later locked render
+    still never deletes the former source (#6553)."""
+    from apm_cli.core.released_sources import _record_path, load_released, rewrite_released
+
+    root = tmp_path / "project"
+    base = _base(caller)
+    bundle = root / base / "bundle"
+    (bundle / "inner").mkdir(parents=True)
+    (bundle / "SKILL.md").write_bytes(_BUNDLE)
+    inner = bundle / "inner" / "SKILL.md"
+    inner.write_bytes(_INNER)
+    (root / ".agents" / "skills" / "bundle").mkdir(parents=True)
+    render_root = tmp_path / "render"
+    shutil.copytree(root / base, render_root / base)
+    target = "copilot" if base.startswith(".github") else "claude"
+    seed_receipts(root, [bundle / "SKILL.md", inner], target=target, owner="acme/bundle")
+    path = _record_path(root, False)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if record == "corrupt-utf8":
+        path.write_bytes(b'{"version": 1, "released": ["\xff"]}')
+    elif record == "truncated-json":
+        path.write_text('{"version": 1, "released": [', encoding="utf-8")
+
+    _declare(root, f"{base}/bundle/inner")
+    _run(caller, root, base, _evidence(root, "locked-render", render_root))  # held, kept
+    assert inner.read_bytes() == _INNER
+    if record == "case-variant":  # the volume spells the released folder another way
+        rewrite_released(root, [bundle / "INNER"], user_scope=False)
+    _declare(root, None)
+
+    _run(caller, root, base, _evidence(root, "locked-render", render_root))
+
+    assert inner.read_bytes() == _INNER, f"{caller}/{record} deleted the former source"
+    assert load_released(root, user_scope=False) is not None

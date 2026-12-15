@@ -37,7 +37,7 @@ def load_released(project_root: Path, *, user_scope: bool) -> frozenset[str] | N
         text = _record_path(project_root, user_scope).read_text(encoding="utf-8")
     except FileNotFoundError:
         return frozenset()
-    except OSError:
+    except (OSError, ValueError):  # unreadable, or not UTF-8 (UnicodeDecodeError)
         return None
     try:
         data = json.loads(text)
@@ -60,7 +60,17 @@ def record_released(project_root: Path, paths: Iterable[Path], *, user_scope: bo
     added = {Path(path).resolve().as_posix() for path in paths}
     if not added:
         return
-    current = load_released(project_root, user_scope=user_scope) or frozenset()
+    current = load_released(project_root, user_scope=user_scope)
+    if current is None:
+        # Never overwrite an unreadable record with a partial set (it would drop every
+        # tombstone): rebuild it fail-closed first; if that fails, keep the file as it is.
+        from apm_cli.integration.cleanup import rebuild_released_record_from_receipts
+
+        if not rebuild_released_record_from_receipts(project_root, user_scope=user_scope):
+            return
+        current = load_released(project_root, user_scope=user_scope)
+        if current is None:
+            return
     if added <= current:
         return
     target = _record_path(project_root, user_scope)
@@ -90,8 +100,13 @@ def is_released(released: frozenset[str] | None, physical: Path) -> bool:
         return True
     if not released:
         return False
-    key = physical.resolve().as_posix()
-    return any(key == path or key.startswith(f"{path}/") for path in released)
+    from apm_cli.utils.paths import spelling_key
+
+    # Caseless, as one folder on a case-insensitive volume; elsewhere it only over-protects.
+    key = spelling_key(physical.resolve().as_posix())
+    return any(
+        key == (path := spelling_key(entry)) or key.startswith(f"{path}/") for entry in released
+    )
 
 
 def warn_unreadable(project_root: Path, user_scope: bool, diagnostics=None) -> None:

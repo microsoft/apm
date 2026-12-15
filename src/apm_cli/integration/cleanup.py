@@ -1747,6 +1747,26 @@ def rebuild_released_record(
     evidence._released = False  # read the rebuilt record on the next render verdict
 
 
+def rebuild_released_record_from_receipts(project_root: Path, *, user_scope: bool) -> bool:
+    """:func:`rebuild_released_record` from this installation's receipts alone; whether
+    the record was rewritten (a caller with no evidence at hand, #6553)."""
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    try:
+        evidence = DeploymentEvidence.collect(
+            project_root,
+            user_scope=user_scope,
+            lockfile=None,
+            lockfile_root=project_root,
+            diagnostics=DiagnosticCollector(verbose=False),
+            kept=(),
+        )
+        rebuild_released_record(project_root, evidence, user_scope=user_scope)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def retire_source_receipts(project_root: Path, sources: list[Path], *, user_scope: bool) -> None:
     """Retire the receipts of kept declared sources through the evidence owner, and record
     them released so no render proves them APM's in a later command (#6553)."""

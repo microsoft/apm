@@ -96,3 +96,48 @@ def test_routine_cleanups_record_no_absent_or_ordinary_path(tmp_path: Path) -> N
 
     assert not _record_path(root, False).exists()
     assert load_released(root, user_scope=False) == frozenset()
+
+
+def test_a_record_of_invalid_utf8_is_unreadable_not_a_crash(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    path = _record_path(root, False)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{"version": 1, "released": ["\xff\xfe"]}')
+
+    released = load_released(root, user_scope=False)
+
+    assert released is None
+    assert is_released(released, root / "any")
+
+
+def test_an_unreadable_record_is_rebuilt_before_a_new_release_is_added(tmp_path: Path) -> None:
+    """Writing a partial set over an unreadable record would drop every tombstone in it:
+    record_released rebuilds it fail-closed first (every legacy-folder file no receipt
+    proves), then adds the new release."""
+    root = tmp_path / "project"
+    former = root / ".github" / "skills" / "bundle" / "inner" / "SKILL.md"
+    former.parent.mkdir(parents=True)
+    former.write_text("a former source no receipt proves\n", encoding="utf-8")
+    path = _record_path(root, False)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json", encoding="utf-8")
+
+    record_released(root, [root / "new-source"], user_scope=False)
+    released = load_released(root, user_scope=False)
+
+    assert released is not None
+    assert is_released(released, former)
+    assert is_released(released, root / "new-source")
+
+
+def test_a_released_source_matches_any_case_spelling_of_its_path(tmp_path: Path) -> None:
+    """On a case-insensitive volume .github/skills/Review and .../review are one folder;
+    the match is caseless, so a render never proves a released source APM's through
+    another spelling (on a case-sensitive volume this only over-protects)."""
+    root = tmp_path / "project"
+    record_released(root, [root / ".github" / "skills" / "Review"], user_scope=False)
+    released = load_released(root, user_scope=False)
+
+    assert is_released(released, root / ".github" / "skills" / "review" / "SKILL.md")
+    assert is_released(released, root / ".GITHUB" / "Skills" / "REVIEW")
+    assert not is_released(released, root / ".github" / "skills" / "reviewer")
