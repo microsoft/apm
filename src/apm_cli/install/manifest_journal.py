@@ -337,6 +337,31 @@ def _unmark(workspace: Path) -> None:
     clear(workspace, lambda: has_abandoned_journals(snapshots, None, workspace))
 
 
+def settle_marker(workspace: Path, manifest: Path) -> None:
+    """After replay, unmark *workspace* and *manifest*'s folder once no journal is left.
+
+    A crash after both journals settled leaves a marker with nothing behind it; the
+    next install entry clears it. A journal replay kept leaves it marked (#6383).
+    """
+    from apm_cli.core.scope import get_apm_home
+    from apm_cli.install.deploy_snapshot import has_abandoned_journals
+    from apm_cli.install.unfinished_marker import clear
+
+    workspace = Path(os.path.abspath(workspace))
+    manifest = Path(os.path.abspath(manifest))
+    snapshots = get_apm_home() / "install-snapshots"
+
+    def journals_left() -> bool:
+        return (
+            _record_path(workspace).exists()
+            or bool(workspaces_naming(manifest))
+            or has_abandoned_journals(snapshots, None, workspace)
+        )
+
+    for marked in dict.fromkeys([workspace, manifest.parent]):
+        clear(marked, journals_left)
+
+
 # The apm.yml an install staged for its commit point, by path: this process reads it (#6383).
 _STAGED: dict[Path, bytes] = {}
 

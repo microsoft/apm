@@ -1430,3 +1430,52 @@ def test_audit_strip_writes_nothing_over_an_unfinished_install(
     assert retry in output, evidence(result)
     assert _state(world) == half, "audit --strip rewrote a file of the half-applied project"
     assert ("would be modified" in output) is not stops, evidence(result)
+
+
+def _marker(workspace: Path) -> Path:
+    from apm_cli.install.unfinished_marker import MARKER
+
+    return workspace / "apm_modules" / MARKER
+
+
+def test_a_killed_root_bootstrap_marks_only_its_root_and_the_folder_of_its_apm_yml(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6649: ``apm install --root D <package>`` from S marks D and S (the folder of the
+    apm.yml it named), never a parent of S; its rerun replays the record and leaves no
+    marker behind."""
+    world = build_world(tmp_path / "killed", apm_binary_path, installed=False)
+    (world.project / "apm.yml").unlink()
+    delta = world.write_package("delta")
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    args = ("--root", str(deploy), "--target", "claude", delta)
+    _install_killed(world, *args, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after")
+    marked = [_marker(deploy).is_file(), _marker(world.project).is_file()]
+    parent = _marker(world.project.parent).exists()
+
+    rerun = world.apm("install", *args)
+
+    assert marked == [True, True]
+    assert not parent, "the marker went to a parent of the apm.yml's folder"
+    assert rerun.returncode == 0, evidence(rerun)
+    assert not _marker(deploy).exists() and not _marker(world.project).exists()
+
+
+def test_the_next_install_clears_a_marker_a_crash_left_and_readers_ignore_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6649: a kill after the journals settled leaves the marker with nothing behind it.
+    A reader reads as clean, and the next install entry clears it."""
+    world = build_world(tmp_path / "w", apm_binary_path)
+    before = _state(world)
+    _marker(world.project).write_bytes(b"")
+
+    reader = world.apm("compile")
+    rerun = world.install()
+
+    assert reader.returncode == 0, evidence(reader)
+    assert "An interrupted" not in f"{reader.stdout} {reader.stderr}", evidence(reader)
+    assert rerun.returncode == 0, evidence(rerun)
+    assert not _marker(world.project).exists()
+    assert _state(world) == before

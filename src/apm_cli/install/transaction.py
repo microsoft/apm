@@ -14,7 +14,11 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
 from apm_cli.install.locking import acquire_lifecycle_lock
-from apm_cli.install.manifest_journal import manifest_link_identity, register_manifest_owner
+from apm_cli.install.manifest_journal import (
+    manifest_link_identity,
+    register_manifest_owner,
+    settle_marker,
+)
 from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
     restore_manifest_from_snapshot as _restore_manifest_from_snapshot,
 )
@@ -594,6 +598,7 @@ class InstallTransaction:
     def _replay_abandoned_deploys(self) -> None:
         """Replay the deploy journal a killed install left for this deploy root (#4863)."""
         replay_abandoned_deploys(self.apm_modules_dir, self._logger, self.manifest_path)
+        settle_marker(Path(os.path.abspath(self.apm_modules_dir)).parent, self.manifest_path)
 
     def journal_deploy_writes(self, ctx: Any = None) -> None:
         """Record, at the integrator write seam, the prior state of every path written from now on.
