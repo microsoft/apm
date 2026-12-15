@@ -1,0 +1,17 @@
+{
+  "issue": 6673,
+  "pr": 6673,
+  "fixed_in": "Unreleased",
+  "summary": "The skip warning for an MCP server whose argument variable Codex CLI or Pi cannot hold in a project file printed 'apm install -g' as the user-scope remedy; that installs only the user manifest and failed without one declaring the server. The warning now prints 'apm install -g --mcp <server> --target <harness>', which installs the server at user scope as printed.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_the_printed_user_scope_remedy_installs_the_skipped_server"
+  ],
+  "why_missed": "the notice cells asserted the remedy text only; no cell ran the printed command in the world that printed it, so a remedy that cannot reach its outcome stayed green",
+  "negative_control": "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_the_printed_user_scope_remedy_installs_the_skipped_server[codex|pi] red on main (c511c401 over 697c32e9): the printed 'apm install -g' exits 1 with 'No .../.apm/apm.yml found' and the server is never installed"
+}
