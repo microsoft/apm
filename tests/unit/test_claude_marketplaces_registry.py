@@ -1,7 +1,9 @@
 """Claude Code's marketplace registry owner: edge cases of the per-machine entry (#5176).
 
 APM only overwrites an entry it owns for this checkout: it adds an entry when
-none exists under the name and keeps every existing one byte for byte. A
+none exists under the name and keeps every existing one byte for byte. An entry
+naming another checkout is reported: ``[i]`` when that copy has the same plugin
+bytes, ``[!]`` with the remedy when it differs (#6431). A
 linked registry location, an unreadable registry or receipt, an invalid name
 or an unusable ``CLAUDE_CONFIG_DIR`` is left alone with a warning and never
 fails the command. Uninstall removes only an entry APM recorded that still
@@ -40,9 +42,13 @@ def _checkout(path: Path) -> Path:
 class _Logger:
     def __init__(self) -> None:
         self.warnings: list[str] = []
+        self.infos: list[str] = []
 
     def warning(self, message: str) -> None:
         self.warnings.append(message)
+
+    def info(self, message: str) -> None:
+        self.infos.append(message)
 
 
 def _trust(config_dir: Path, *checkouts: Path) -> None:
@@ -94,9 +100,7 @@ def test_an_entry_under_the_name_for_another_root_stays_byte_identical(
     warnings = _sync(env)
 
     assert _registry(tmp_path).read_bytes() == before
-    assert (
-        len(warnings) == 1 and "only overwrites an entry it owns for this checkout" in warnings[0]
-    )
+    assert len(warnings) == 1 and "another checkout of this project with different" in warnings[0]
     assert not _receipt(tmp_path).exists()
 
 
@@ -453,7 +457,7 @@ def test_a_conflicting_entry_added_mid_merge_is_named(
 
     assert json.loads(registry.read_text("utf-8")) == theirs
     assert not _receipt(tmp_path).exists()
-    assert len(warnings) == 1 and "only overwrites an entry it owns" in warnings[0]
+    assert len(warnings) == 1 and "another checkout of this project with different" in warnings[0]
 
 
 def test_only_the_name_derived_from_this_checkout_is_registered(env: Path, tmp_path: Path) -> None:
@@ -526,3 +530,255 @@ def test_the_receipt_is_readable_by_its_owner_only(
     assert _sync(env) == []
 
     assert stat.S_IMODE(_receipt(tmp_path).stat().st_mode) == 0o600
+
+
+# -- #6431: an entry naming another checkout of this project -------------------
+
+
+def _plugin(root: Path, name: str, body: str) -> None:
+    (root / name / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+    (root / name / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": name, "version": "1.0.0"}), "utf-8"
+    )
+    (root / name / "README.md").write_text(body, "utf-8")
+
+
+def _catalog(root: Path, body: str = '{"name": "x"}\n') -> None:
+    (root / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+    (root / ".claude-plugin" / "marketplace.json").write_text(body, "utf-8")
+
+
+def _fingerprints(root: Path) -> dict[str, str]:
+    from apm_cli.claude_plugins.admission import fingerprint_native_claude_source
+
+    return {
+        entry.name: fingerprint_native_claude_source(entry, portable=True)
+        for entry in root.iterdir()
+        if entry.is_dir() and not entry.name.startswith(".")
+    }
+
+
+def _other_checkout(tmp_path: Path, body: str) -> Path:
+    other = tmp_path / "other-clone" / ".agents" / "plugins"
+    _plugin(other, "kit", body)
+    entry = {"source": {"source": "directory", "path": str(other)}, "installLocation": str(other)}
+    _seed(_registry(tmp_path), json.dumps({_NAME: entry}, indent=2) + "\n")
+    return other
+
+
+def _sync_with(root: Path, monkeypatch: pytest.MonkeyPatch, claude: bool) -> _Logger:
+    # Claude Code's CLI on PATH, or not: the remedy names its own removal command only then.
+    bin_dir = root.parents[2] / ("bin-claude" if claude else "bin-empty")
+    bin_dir.mkdir(exist_ok=True)
+    if claude:
+        tool = bin_dir / ("claude.exe" if os.name == "nt" else "claude")
+        tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    logger = _Logger()
+    sync_project_marketplace(
+        _NAME,
+        root,
+        user_scope=False,
+        claude_declared=True,
+        logger=logger,
+        fingerprints=_fingerprints(root),
+    )
+    return logger
+
+
+@pytest.mark.parametrize("claude", [True, False], ids=["claude-on-path", "no-claude"])
+def test_another_checkout_with_different_plugins_warns_with_the_remedy(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claude: bool
+) -> None:
+    _plugin(env, "kit", "v2\n")
+    other = _other_checkout(tmp_path, "v1\n")
+    before = _registry(tmp_path).read_bytes()
+
+    logger = _sync_with(env, monkeypatch, claude)
+
+    assert logger.infos == []
+    assert len(logger.warnings) == 1, logger.warnings
+    line = logger.warnings[0]
+    assert f"lists marketplace '{_NAME}' at {other}, another checkout of this project with " in line
+    assert "Sessions started in this checkout load its own plugins." in line
+    assert f"load {other}, the last checkout a Claude Code session ran in." in line
+    remedy = (
+        f"run 'claude plugin marketplace remove {_NAME}'"
+        if claude
+        else f"delete the key '{_NAME}' from {_registry(tmp_path)}"
+    )
+    assert (
+        f"{remedy[:1].upper()}{remedy[1:]}, then run 'apm install' to have Claude Code "
+        "resolve the marketplace from this checkout." in line
+    )
+    assert line.isascii()
+    assert _registry(tmp_path).read_bytes() == before  # never edits another checkout's entry
+
+
+def test_another_checkout_with_the_same_plugins_is_one_info_line(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plugin(env, "kit", "same\n")
+    other = _other_checkout(tmp_path, "same\n")
+    _catalog(env)
+    _catalog(other)
+    before = _registry(tmp_path).read_bytes()
+
+    logger = _sync_with(env, monkeypatch, claude=True)
+
+    assert _registry(tmp_path).read_bytes() == before
+
+    assert logger.warnings == []
+    (line,) = logger.infos
+    assert (
+        f"lists marketplace '{_NAME}' at {other}, another checkout of this project with the same plugins"
+        in line
+    )
+
+
+def test_an_entry_this_checkout_owns_says_nothing(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plugin(env, "kit", "v1\n")
+    first = _sync_with(env, monkeypatch, claude=True)
+    registered = _registry(tmp_path).read_bytes()
+    again = _sync_with(env, monkeypatch, claude=True)
+    assert _registry(tmp_path).read_bytes() == registered
+    assert (first.warnings, first.infos, again.warnings, again.infos) == ([], [], [], [])
+
+
+def test_after_the_remedy_an_install_here_registers_this_checkout(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plugin(env, "kit", "v2\n")
+    _other_checkout(tmp_path, "v1\n")
+    assert _sync_with(env, monkeypatch, claude=False).warnings
+    # The printed remedy: delete the key, then run apm install here.
+    _seed(_registry(tmp_path), "{}\n")
+
+    logger = _sync_with(env, monkeypatch, claude=False)
+
+    assert (logger.warnings, logger.infos) == ([], [])
+    known = json.loads(_registry(tmp_path).read_text("utf-8"))
+    assert known[_NAME]["source"]["path"] == str(env)
+    (record,) = json.loads(_receipt(tmp_path).read_text("utf-8"))["entries"].values()
+    assert record["root"] == str(env)
+
+
+@pytest.mark.parametrize("profile", ["claud\u00e9", "{profile}"], ids=["non-ascii", "braces"])
+def test_the_remedy_names_the_exact_registry_file(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    """Without claude on PATH the key and the exact file are named, losslessly (#6431)."""
+    from apm_cli.native_plugins.claude_marketplaces import shared_marketplace_report
+
+    config = tmp_path / profile
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.setenv("PATH", str(tmp_path / "no-bin"))
+    registry = config / "plugins" / "known_marketplaces.json"
+    other = tmp_path / "other-clone" / ".agents" / "plugins"
+    _plugin(other, "kit", "v1\n")
+    _plugin(env, "kit", "v2\n")
+    entry = {"source": {"source": "directory", "path": str(other)}}
+    before = _seed(registry, json.dumps({_NAME: entry}) + "\n")
+
+    report = shared_marketplace_report(_NAME, env, _fingerprints(env))
+
+    assert report is not None and report.level == "warning"
+    assert report.message.isascii()
+    shown = json.dumps(str(registry)) if not str(registry).isascii() else str(registry)
+    assert f"Delete the key '{_NAME}' from {shown}, then run 'apm install'" in report.message
+    assert report.message.startswith(f"{shown} lists marketplace '{_NAME}' at ")
+    assert report.remedy.to_json()["before"] == f"delete the key '{_NAME}' from {registry}"
+    assert registry.read_bytes() == before
+
+
+@pytest.mark.parametrize("catalog", ["missing", "different"])
+def test_same_plugin_folders_behind_another_catalog_are_not_the_same_plugins(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog: str
+) -> None:
+    """Claude loads what the catalog advertises: equal folders alone never give [i]."""
+    _plugin(env, "kit", "same\n")
+    other = _other_checkout(tmp_path, "same\n")
+    _catalog(env)
+    if catalog == "different":
+        _catalog(other, '{"name": "x", "plugins": []}\n')
+    before = _registry(tmp_path).read_bytes()
+
+    logger = _sync_with(env, monkeypatch, claude=True)
+
+    assert logger.infos == []
+    (line,) = logger.warnings
+    assert "another checkout of this project with different plugins" in line
+    assert _registry(tmp_path).read_bytes() == before
+
+
+@pytest.mark.parametrize("declared", [["copilot"], ["claude"]], ids=["copilot-only", "claude"])
+def test_audit_reports_only_plugins_declared_to_claude(
+    env: Path, tmp_path: Path, declared: list[str]
+) -> None:
+    """A Copilot-only project never gets a Claude warning it cannot act on."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.native_plugins.claude_marketplaces import (
+        locked_project_report,
+        shared_marketplace_check,
+    )
+    from apm_cli.native_plugins.record import NativePluginRecord
+
+    _plugin(env, "kit", "v2\n")
+    _other_checkout(tmp_path, "v1\n")
+    before = _registry(tmp_path).read_bytes()
+    lockfile = LockFile()
+    lockfile.add_dependency(
+        LockedDependency(
+            repo_url="org/kit",
+            native_plugin=NativePluginRecord(
+                "kit", _fingerprints(env)["kit"], _NAME, "./.agents/plugins"
+            ),
+            native_declared=declared,
+        )
+    )
+
+    report = locked_project_report(env.parents[1], lockfile)
+    check = shared_marketplace_check(env.parents[1], lockfile)
+
+    assert (report is not None) is (declared == ["claude"])
+    assert (check is not None and check.advisory and check.passed) is (declared == ["claude"])
+    assert _registry(tmp_path).read_bytes() == before
+
+
+def test_identical_checkouts_with_a_copilot_only_plugin_stay_one_info_line(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every plugin in the shared marketplace is compared, Copilot-only ones too."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.native_plugins.claude_marketplaces import locked_project_report
+    from apm_cli.native_plugins.record import NativePluginRecord
+
+    other = _other_checkout(tmp_path, "same\n")
+    _plugin(other, "cop", "copilot only\n")
+    for root in (env, other):
+        _plugin(root, "kit", "same\n")
+        _plugin(root, "cop", "copilot only\n")
+        _catalog(root)
+    monkeypatch.setenv("PATH", str(tmp_path / "no-bin"))
+    before = _registry(tmp_path).read_bytes()
+    fingerprints = _fingerprints(env)
+    lockfile = LockFile()
+    for name, declared in (("kit", ["claude"]), ("cop", ["copilot"])):
+        lockfile.add_dependency(
+            LockedDependency(
+                repo_url=f"org/{name}",
+                native_plugin=NativePluginRecord(
+                    name, fingerprints[name], _NAME, "./.agents/plugins"
+                ),
+                native_declared=declared,
+            )
+        )
+
+    report = locked_project_report(env.parents[1], lockfile)
+
+    assert report is not None and report.level == "info"
+    assert "same plugins" in report.message and "Delete the key" not in report.message
+    assert _registry(tmp_path).read_bytes() == before
