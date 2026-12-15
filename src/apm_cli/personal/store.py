@@ -23,6 +23,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.git_checkout import CheckoutError, find_git_checkout
+from ..core.git_checkout import norm_path as _norm
+from ..core.git_checkout import read_small as _read_small
+
 PROFILES_DIRNAME = "profiles"
 RECORD_DIRNAME = "apm"
 RECORD_FILENAME = "personal-skills.json"
@@ -158,69 +162,14 @@ class Checkout:
         return self.git_dir / RECORD_DIRNAME / RECORD_FILENAME
 
 
-def _norm(path: Path) -> str:
-    return os.path.normcase(os.path.realpath(path))
-
-
-def _linked_marker(path: Path) -> bool:
-    """Whether *path* exists as a link (any name-surrogate reparse point included)."""
-    from ..utils.path_security import is_link_stat
-
-    try:
-        return is_link_stat(os.lstat(path))
-    except FileNotFoundError:
-        return False
-
-
-def _read_small(path: Path, limit: int = 1 << 16) -> str:
-    """Text of a regular file, never blocking on a FIFO or following a link."""
-    from ..utils.path_security import open_regular_file
-
-    with open_regular_file(path) as handle:
-        return handle.read(limit).decode("utf-8", errors="replace")
-
-
-def _linked_worktree(candidate: Path, marker: Path) -> Path:
-    """The Git directory a ``.git`` file names, proven to point back at *marker*."""
-    try:
-        text = _read_small(marker)
-    except OSError as exc:
-        raise ProfileError(f"The checkout marker {marker} cannot be read ({exc}).") from exc
-    line = next((ln for ln in text.splitlines() if ln.startswith("gitdir:")), "")
-    target = Path(line[len("gitdir:") :].strip()) if line else None
-    if target is None or not str(target):
-        raise ProfileError(f"The checkout marker {marker} names no Git directory.")
-    if not target.is_absolute():
-        target = candidate / target
-    if _linked_marker(target) or not target.is_dir():
-        raise ProfileError(f"The Git directory {target} of this checkout is a link or missing.")
-    try:
-        back = Path(_read_small(target / "gitdir").strip())
-    except OSError:
-        back = None
-    if back is None or _norm(back) != _norm(marker):
-        raise ProfileError(f"The Git directory {target} does not belong to this checkout.")
-    return Path(os.path.realpath(target))
-
-
 def find_checkout(project: Path) -> Checkout | None:
-    """The checkout holding *project*, read from ``.git`` without running Git.
-
-    A ``.git`` directory is the main worktree's Git directory; a ``.git`` file
-    (``gitdir: <path>``) points a linked worktree at its own one, which must
-    point back at it. A ``.git`` that is a link is refused before anything is
-    resolved, so no checkout can reach another checkout's record.
-    """
-    project = Path(os.path.realpath(project))
-    for candidate in (project, *project.parents):
-        marker = candidate / ".git"
-        if _linked_marker(marker):
-            raise ProfileError(f"The checkout marker {marker} is a link; it is not followed.")
-        if marker.is_dir():
-            return Checkout(project=project, git_dir=Path(os.path.realpath(marker)))
-        if os.path.lexists(marker):
-            return Checkout(project=project, git_dir=_linked_worktree(candidate, marker))
-    return None
+    """The checkout holding *project*, read from ``.git`` without running Git
+    (:func:`apm_cli.core.git_checkout.find_git_checkout`); a refusal is a ``ProfileError``."""
+    try:
+        found = find_git_checkout(project)
+    except CheckoutError as exc:
+        raise ProfileError(str(exc)) from exc
+    return None if found is None else Checkout(project=found.project, git_dir=found.git_dir)
 
 
 def claim_key(path: str) -> str:

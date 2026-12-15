@@ -18,6 +18,11 @@ deletion authority and every state the bytes under it can be in:
 Each cell asserts one invariant: the bytes of ``inner/SKILL.md`` (and, when the
 whole folder is declared, of the folder) survive. A cell may still delete the
 bundle's own unchanged ``SKILL.md``; that is APM's output.
+
+The released-source record has its own rows: its bytes and spelling, every
+deployment root it is rebuilt from, an incomplete rebuild (a root it cannot walk,
+or a dynamic user root that resolves to nothing), a checkout moved after a release
+and a fresh clone of it.
 """
 
 from __future__ import annotations
@@ -34,7 +39,11 @@ from apm_cli.install.skill_path_migration import (
     execute_migration,
     migrate_bundle_legacy_skills,
 )
-from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
+from apm_cli.integration.cleanup import (
+    DeploymentEvidence,
+    rebuild_released_record_from_receipts,
+    remove_stale_deployed_files,
+)
 from apm_cli.models.apm_package import clear_apm_yml_cache
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -88,6 +97,15 @@ def _evidence(root: Path, authority: str, render_root: Path) -> DeploymentEviden
             deploy_root=root, receipts={}, render=lambda _owner: render_root, kept=()
         )
     return DeploymentEvidence.none(root)
+
+
+def _resolve_dynamic_roots(monkeypatch: pytest.MonkeyPatch, home: Path, *, cowork) -> None:
+    """Point the dynamic user roots (Copilot App, cowork) at *home*; ``cowork=None``
+    makes the cowork root resolve to nothing, as on a machine where it is unavailable."""
+    from apm_cli.integration import targets
+
+    monkeypatch.setattr(targets, "_resolve_copilot_app_root", lambda: home / ".copilot")
+    monkeypatch.setattr(targets, "_resolve_copilot_cowork_root", lambda: cowork)
 
 
 def _run(caller: str, root: Path, base: str, evidence: DeploymentEvidence) -> None:
@@ -236,6 +254,7 @@ def test_a_released_source_in_any_deployment_root_survives_a_record_rebuild(
     monkeypatch.setenv("HOME", str(home))
     for variable in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME", "CODEX_HOME"):
         monkeypatch.delenv(variable, raising=False)
+    _resolve_dynamic_roots(monkeypatch, home, cowork=home / "cowork" / "skills")
     root = home if user_scope else tmp_path / "project"
     source = root / rel
     source.mkdir(parents=True)
@@ -323,3 +342,141 @@ def test_an_incomplete_rebuild_writes_nothing_and_the_run_deletes_nothing(
     output = capsys.readouterr().out
     named = [line for line in output.splitlines() if str(record) in line]
     assert len(named) == 1 and "[!]" in named[0], output
+
+
+def _render_evidence(root: Path, render_root: Path, *, user_scope: bool = False):
+    return DeploymentEvidence(
+        deploy_root=root,
+        receipts={},
+        render=lambda _owner: render_root,
+        user_scope=user_scope,
+        kept=(),
+    )
+
+
+def _checkout_with_source(work_tree: Path, project: Path, render_root: Path, rel: str) -> Path:
+    (work_tree / ".git").mkdir(parents=True)
+    source = project / rel
+    source.mkdir(parents=True)
+    (source / "SKILL.md").write_bytes(_INNER)
+    (render_root / rel).mkdir(parents=True, exist_ok=True)
+    (render_root / rel / "SKILL.md").write_bytes(_INNER)
+    return source
+
+
+@pytest.mark.parametrize("project_in", ("work-tree", "subfolder"))
+def test_a_release_survives_moving_the_checkout(tmp_path: Path, project_in: str) -> None:
+    """A source is released, then the whole checkout is moved (or renamed): the record
+    travels with the checkout's own Git directory, so a locked render at the new path
+    still never proves the former source APM's (#6571)."""
+    from apm_cli.core.released_sources import _record_path, load_released, record_released
+
+    rel = ".claude/skills/bundle/inner"
+    sub = Path("apps/web") if project_in == "subfolder" else Path()
+    work_tree = tmp_path / "before" / "checkout"
+    render_root = tmp_path / "render"
+    source = _checkout_with_source(work_tree, work_tree / sub, render_root, rel)
+    record_released(work_tree / sub, [source], user_scope=False)
+
+    moved = tmp_path / "after" / "renamed"
+    moved.parent.mkdir()
+    work_tree.rename(moved)
+    root = moved / sub
+    with invocation_scope():
+        authorized = _render_evidence(root, render_root).authorizes(rel, root / rel)
+
+    assert authorized is False, f"{project_in}: the move dropped the release"
+    assert _record_path(root, False).is_relative_to(moved / ".git")
+    assert load_released(root, user_scope=False) == {(root / rel).resolve().as_posix()}
+    assert (root / rel / "SKILL.md").read_bytes() == _INNER
+
+
+def test_a_fresh_clone_inherits_no_release_and_deletes_nothing_it_did_not_deploy(
+    tmp_path: Path,
+) -> None:
+    """Control: a fresh clone of a checkout that released a source has no record of its
+    own (no prior tombstone), the original keeps its record, and the clone's cleanup has
+    no authority over bytes it never deployed: the former source is kept (#6571)."""
+    from apm_cli.core.released_sources import load_released, record_released
+
+    rel = ".claude/skills/bundle/inner"
+    render_root = tmp_path / "render"
+    original = tmp_path / "original"
+    released = _checkout_with_source(original, original, render_root, rel)
+    record_released(original, [released], user_scope=False)
+    clone = tmp_path / "clone"
+    source = _checkout_with_source(clone, clone, render_root, rel)
+    _declare(clone, None)
+    evidence = DeploymentEvidence.collect(
+        clone, user_scope=False, lockfile=None, lockfile_root=clone, diagnostics=None, kept=()
+    )
+
+    with invocation_scope():
+        result = remove_stale_deployed_files(
+            [f"{rel}/", f"{rel}/SKILL.md"],
+            clone,
+            dep_key="acme/bundle",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=evidence,
+            recorded_hashes={f"{rel}/SKILL.md": compute_file_hash(source / "SKILL.md")},
+        )
+
+    assert load_released(clone, user_scope=False) == frozenset()
+    assert load_released(original, user_scope=False) == {released.resolve().as_posix()}
+    assert result.deleted_targets == [], result
+    assert (source / "SKILL.md").read_bytes() == _INNER
+
+
+def test_a_dynamic_user_root_that_resolves_to_nothing_leaves_the_record_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable user-scope record meets a dynamic user root (cowork) that resolves to
+    nothing: the root may still hold released sources, so the rebuild writes nothing, the
+    record bytes stay as they were and no render proves a former source (#6571)."""
+    from apm_cli.core.released_sources import _record_path, load_released
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for variable in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME", "CODEX_HOME"):
+        monkeypatch.delenv(variable, raising=False)
+    _resolve_dynamic_roots(monkeypatch, home, cowork=None)
+    rel = ".claude/skills/bundle/inner"
+    render_root = tmp_path / "render"
+    _checkout_with_source(tmp_path / "unused", home, render_root, rel)
+    record = _record_path(home, True)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_bytes(b"{not json")
+
+    with invocation_scope():
+        rebuilt = rebuild_released_record_from_receipts(home, user_scope=True)
+        authorized = _render_evidence(home, render_root, user_scope=True).authorizes(
+            rel, home / rel
+        )
+
+    assert rebuilt is False
+    assert record.read_bytes() == b"{not json"
+    assert load_released(home, user_scope=True) is None
+    assert authorized is False
+    assert (home / rel / "SKILL.md").read_bytes() == _INNER
+
+
+def test_a_checkout_marker_that_is_a_link_fails_closed(tmp_path: Path) -> None:
+    """A ``.git`` that is a link is never followed to find the record: it reads as
+    unreadable, nothing is written and no render proves a former source (#6571)."""
+    from apm_cli.core.released_sources import load_released, rewrite_released
+
+    rel = ".claude/skills/bundle/inner"
+    render_root = tmp_path / "render"
+    root = tmp_path / "project"
+    _checkout_with_source(tmp_path / "elsewhere", root, render_root, rel)
+    (root / ".git").symlink_to(tmp_path / "elsewhere" / ".git")
+
+    with invocation_scope():
+        authorized = _render_evidence(root, render_root).authorizes(rel, root / rel)
+
+    assert load_released(root, user_scope=False) is None
+    assert rewrite_released(root, [root / rel], user_scope=False) is False
+    assert not (tmp_path / "elsewhere" / ".git" / "apm").exists()
+    assert authorized is False

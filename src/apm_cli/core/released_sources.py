@@ -8,14 +8,21 @@ outlives the command: every path released this way is kept from render-based
 authorization for good (a new receipt, written when APM deploys there again,
 still proves its own bytes).
 
-The record sits beside the installation's receipt state, one JSON file per
-project and scope: ``{"version": 1, "released": [<resolved POSIX path>, ...]}``.
-An unreadable record fails closed: no render authorizes anything.
+A project's record lives in its checkout's own Git directory (the checkout owner,
+:func:`apm_cli.core.git_checkout.find_git_checkout`), one file per project folder in the
+work tree: ``<git-dir>/apm/released-sources/<key>.json``. Moving the checkout or
+cleaning ignored files keeps it; a fresh clone starts with none, so it holds no
+release it did not make. Outside Git and under ``-g`` the record sits beside the
+installation's receipt state instead. Entries inside the project are project-relative
+(POSIX), others resolved absolute: ``{"version": 1, "released": [<path>, ...]}``.
+An unreadable record, or a ``.git`` that is not followed, fails closed: no render
+authorizes anything.
 """
 
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 from collections.abc import Iterable
 from pathlib import Path
@@ -24,21 +31,33 @@ _VERSION = 1
 
 
 def _record_path(project_root: Path, user_scope: bool) -> Path:
+    """Where the record lives; raises ``CheckoutError`` for a checkout marker not followed."""
     from apm_cli.core.deployment_ledger import materialization_evidence_paths
     from apm_cli.core.scope import InstallScope
 
+    if not user_scope:
+        from apm_cli.core.git_checkout import find_git_checkout
+        from apm_cli.utils.paths import portable_relpath, spelling_key
+
+        checkout = find_git_checkout(project_root)
+        if checkout is not None:
+            folder = spelling_key(portable_relpath(checkout.project, checkout.worktree))
+            key = hashlib.sha256(folder.encode("utf-8")).hexdigest()[:24]
+            return checkout.git_dir / "apm" / "released-sources" / f"{key}.json"
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     state, _identity = materialization_evidence_paths(project_root, scope)
     return state.parent / "released" / state.name
 
 
 def load_released(project_root: Path, *, user_scope: bool) -> frozenset[str] | None:
-    """The released source paths, or ``None`` when the record cannot be read."""
+    """The released source paths (resolved absolute), or ``None`` when the record cannot be read."""
+    from apm_cli.core.git_checkout import CheckoutError
+
     try:
         text = _record_path(project_root, user_scope).read_text(encoding="utf-8")
     except FileNotFoundError:
         return frozenset()
-    except (OSError, ValueError):  # unreadable, or not UTF-8 (UnicodeDecodeError)
+    except (OSError, ValueError, CheckoutError):  # unreadable, not UTF-8, or not followed
         return None
     try:
         data = json.loads(text)
@@ -49,15 +68,33 @@ def load_released(project_root: Path, *, user_scope: bool) -> frozenset[str] | N
     released = data.get("released")
     if not isinstance(released, list):
         return None
-    if not all(isinstance(path, str) for path in released):
+    if not all(isinstance(path, str) and path for path in released):
         return None
-    return frozenset(released)
+    base = Path(project_root).resolve()
+    return frozenset((base / path).as_posix() for path in released)  # an absolute one stays
+
+
+def _write(project_root: Path, paths: Iterable[str], *, user_scope: bool) -> bool:
+    """Write the record holding exactly *paths*; ``False`` when its location is not followed."""
+    from apm_cli.core.git_checkout import CheckoutError
+    from apm_cli.utils.atomic_io import atomic_write_text
+    from apm_cli.utils.paths import portable_relpaths
+
+    try:
+        target = _record_path(project_root, user_scope)
+    except CheckoutError:
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    entries = sorted(set(portable_relpaths([Path(path) for path in paths], Path(project_root))))
+    data = {"version": _VERSION, "released": entries}
+    atomic_write_text(
+        target, json.dumps(data, indent=2, sort_keys=True) + "\n", new_file_mode=0o600
+    )
+    return True
 
 
 def record_released(project_root: Path, paths: Iterable[Path], *, user_scope: bool) -> None:
     """Add *paths* (released local sources) to the project's record."""
-    from apm_cli.utils.atomic_io import atomic_write_text
-
     added = {Path(path).resolve().as_posix() for path in paths}
     if not added:
         return
@@ -74,25 +111,13 @@ def record_released(project_root: Path, paths: Iterable[Path], *, user_scope: bo
             return
     if added <= current:
         return
-    target = _record_path(project_root, user_scope)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    data = {"version": _VERSION, "released": sorted(current | added)}
-    atomic_write_text(
-        target, json.dumps(data, indent=2, sort_keys=True) + "\n", new_file_mode=0o600
-    )
+    _write(project_root, current | added, user_scope=user_scope)
 
 
-def rewrite_released(project_root: Path, paths: Iterable[Path], *, user_scope: bool) -> None:
-    """Replace the record with exactly *paths* (the fail-closed rebuild of an unreadable one)."""
-    from apm_cli.utils.atomic_io import atomic_write_text
-
-    target = _record_path(project_root, user_scope)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    released = sorted({Path(path).resolve().as_posix() for path in paths})
-    data = {"version": _VERSION, "released": released}
-    atomic_write_text(
-        target, json.dumps(data, indent=2, sort_keys=True) + "\n", new_file_mode=0o600
-    )
+def rewrite_released(project_root: Path, paths: Iterable[Path], *, user_scope: bool) -> bool:
+    """Replace the record with exactly *paths* (the fail-closed rebuild of an unreadable one);
+    whether it was written."""
+    return _write(project_root, (str(path) for path in paths), user_scope=user_scope)
 
 
 def is_released(released: frozenset[str] | None, physical: Path) -> bool:
@@ -123,10 +148,14 @@ def _caseless(released: frozenset[str]) -> frozenset[str]:
 
 def warn_unreadable(project_root: Path, user_scope: bool, diagnostics=None) -> None:
     """Name an unreadable record and its recovery once per command (fail closed, not silent)."""
+    from apm_cli.core.git_checkout import CheckoutError
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.core.remediation import RELEASED_RECORD_RECOVERY
 
-    path = _record_path(project_root, user_scope)
+    try:
+        path = _record_path(project_root, user_scope)
+    except CheckoutError:
+        path = Path(project_root) / ".git"
     memo = invocation_memo("released_sources")
     if memo is not None:
         if memo.get(("warned", str(path))):

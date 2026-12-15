@@ -1736,7 +1736,8 @@ def _retire_cleanup_receipts(
 def _deployment_roots(project_root: Path, *, user_scope: bool) -> list[Path] | None:
     """Every deployment root at this scope, from the target table (``KNOWN_TARGETS``):
     each target's root (its resolved user root under ``-g``), every primitive's shared
-    deploy root and the legacy skill roots; ``None`` when a root cannot be resolved (#6553)."""
+    deploy root and the legacy skill roots; ``None`` when a root cannot be resolved,
+    a dynamic user root that resolves to nothing included (#6553)."""
     import contextlib
 
     from apm_cli.integration.skill_layout import legacy_skill_roots
@@ -1749,8 +1750,9 @@ def _deployment_roots(project_root: Path, *, user_scope: bool) -> list[Path] | N
                 roots.add(project_root / profile.root_dir)
             elif profile.user_root_resolver is not None:
                 resolved = profile.user_root_resolver()
-                if resolved is not None:
-                    roots.add(Path(resolved))
+                if resolved is None:  # unavailable now; files it held may still be there
+                    return None
+                roots.add(Path(resolved))
             else:
                 with contextlib.suppress(KeyError):  # no user root: nothing deploys there
                     roots.add(resolve_user_root(name))
@@ -1798,9 +1800,8 @@ def rebuild_released_record(
                         proven = False
                     if not proven:
                         held.append(path)
-    if failed:
+    if failed or not rewrite_released(project_root, held, user_scope=user_scope):
         return False
-    rewrite_released(project_root, held, user_scope=user_scope)
     evidence._released = False  # read the rebuilt record on the next render verdict
     return True
 
