@@ -86,7 +86,9 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "each command writes only its declared write set",
         ("filesystem.open_world_observation", "ownership.preserve_unowned"),
     ),
-    "I6": OracleLaw("output is ASCII; JSON mode prints valid JSON", ()),
+    "I6": OracleLaw(
+        "output is ASCII; JSON mode prints valid JSON", ("outcome.json_mode_single_document",)
+    ),
     "I7": OracleLaw(
         "no silent success; a failed command preserves durable state "
         "(I7-X1: except retiring an executable it denies or revoked; "

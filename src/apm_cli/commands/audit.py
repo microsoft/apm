@@ -882,40 +882,24 @@ def _echo_replay_summary(verbose: bool) -> None:
 _REPORTED: list[bool] = []
 
 
-class _StderrTee:
-    """Pass stderr through while keeping a copy, so an error exit can be described."""
-
-    def __init__(self, stream) -> None:
-        self.stream = stream
-        self.parts: list[str] = []
-
-    def write(self, text) -> int:
-        decoded = text.decode("utf-8", "replace") if isinstance(text, bytes) else text
-        self.parts.append(decoded)
-        return self.stream.write(text)
-
-    def __getattr__(self, name: str):
-        return getattr(self.stream, name)
+# One prefix for every JSON error message; the detail goes to stderr only (#6318).
+_JSON_ERROR_PREFIX = "apm audit failed; diagnostics were written to stderr"
 
 
-def _json_error(code: str, message: str, exit_code: int = 1) -> None:
-    """Print the JSON error document on stdout and exit with the error's own code (#6318)."""
+def _json_error(code: str, exc: BaseException, exit_code: int = 1) -> None:
+    """Print the JSON error document on stdout and exit with the error's own code (#6318).
+
+    The message names only the exception class: its text (a path, a policy
+    source, a URL) stays on stderr, as ``source_free_message`` rules.
+    """
     import json
 
+    from ..core.json_envelope import source_free_message
     from ..utils.json_output import with_schema_version
 
-    lines = [printable_ascii_text(line).strip() for line in message.splitlines()]
-    error = {"code": code, "message": " ".join(line for line in lines if line)}
+    error = {"code": code, "message": source_free_message(_JSON_ERROR_PREFIX, exc)}
     click.echo(json.dumps(with_schema_version({"ok": False, "errors": [error]}), indent=2))
     sys.exit(exit_code)
-
-
-def _exit_message(stderr: str, code: object) -> str:
-    """The error lines an exit printed: from its first ``[x]`` line, else all of them."""
-    lines = stderr.splitlines()
-    start = next((i for i, line in enumerate(lines) if line.lstrip().startswith("[x]")), 0)
-    text = "\n".join(lines[start:]).strip().removeprefix("[x]").strip()
-    return text or f"apm audit exited with status {code}"
 
 
 @contextlib.contextmanager
@@ -927,30 +911,28 @@ def _json_error_envelope(output_format: str):
     ``ClickException`` (a lockfile that is a directory) and an error exit that
     wrote no report (an explicit ``--policy`` that cannot load) all print
     ``{"ok": false, "errors": [...]}`` and keep their exit code (1, or 3 for an
-    external-scanner error). Click's usage errors, its own exits and a
-    report's own verdict exit pass through.
+    external-scanner error); their detail stays on stderr. Click's usage
+    errors, its own exits and a report's own verdict exit pass through.
     """
     if output_format != "json":
         yield
         return
     _REPORTED.clear()
-    tee = _StderrTee(sys.stderr)
-    sys.stderr = tee
     try:
         yield
     except (click.exceptions.Exit, click.UsageError, KeyboardInterrupt):
         raise
     except click.ClickException as exc:
-        _json_error(type(exc).__name__.lstrip("_"), exc.format_message(), exc.exit_code or 1)
+        exc.show()  # the detail, on stderr as in text mode
+        _json_error(type(exc).__name__.lstrip("_"), exc, exc.exit_code or 1)
     except SystemExit as exc:
         if exc.code in (0, None) or _REPORTED:
             raise
-        code = exc.code if isinstance(exc.code, int) else 1
-        _json_error("AuditError", _exit_message("".join(tee.parts), exc.code), code)
+        # The exit's own [x] lines are already on stderr.
+        _json_error("AuditError", exc, exc.code if isinstance(exc.code, int) else 1)
     except Exception as exc:
-        _json_error(type(exc).__name__, str(exc))
-    finally:
-        sys.stderr = tee.stream
+        click.echo(f"{STATUS_SYMBOLS['error']} {printable_ascii_text(str(exc))}", err=True)
+        _json_error(type(exc).__name__, exc)
 
 
 def _announce_replaced_selection(policy_source: str) -> None:
