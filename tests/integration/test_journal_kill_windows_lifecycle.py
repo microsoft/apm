@@ -630,3 +630,7 @@ def test_a_rollback_that_cannot_restore_names_each_path_and_the_kept_copies(
     assert "Deploy restore path" in output and "retained here for recovery" in output, output
     kept = list((world.isolated.config_root / "install-snapshots").glob("retained-*"))
     assert kept, "the pre-install copies were not kept"
+    # The report names absolute paths only, never file contents (QL).
+    named = re.findall(r"Deploy restore path (\S+?):", failed.stdout + failed.stderr)
+    assert named and all(Path(path).is_absolute() for path in named), named
+    assert "alpha-skill-0 body" not in output and "alpha-skill-0 reference" not in output, output
