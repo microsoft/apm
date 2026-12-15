@@ -297,3 +297,67 @@ def test_a_settled_deploy_keeps_the_marker_a_root_record_naming_the_apm_yml_need
     _deploy(workspace, tmp_path / "home").discard()
 
     assert _marker(workspace).is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no directory handle to flush")
+def test_a_removed_journal_reaches_disk_before_its_marker_goes(
+    workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """#6649 review (unfinished_marker.py:77): after a power loss the marker may be gone
+    only if the journal's removal is on disk too, so APM home's journal folder and its
+    entry are flushed after the record is unlinked and before the marker is."""
+    journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+    home, marker = tmp_path / "home", _marker(workspace)
+    opened: dict[int, str] = {}
+    events: list[tuple[str, str]] = []
+    real_open, real_fsync, real_unlink = os.open, os.fsync, os.unlink
+
+    def recording_open(path, *args, **kwargs):
+        fd = real_open(path, *args, **kwargs)
+        opened[fd] = os.path.abspath(path)
+        return fd
+
+    def recording_fsync(fd):
+        events.append(("fsync", opened.get(fd, "?")))
+        return real_fsync(fd)
+
+    def recording_unlink(path, *args, **kwargs):
+        events.append(("unlink", os.path.abspath(path)))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+    monkeypatch.setattr(os, "unlink", recording_unlink)
+
+    journal.discard()
+
+    record = events.index(("unlink", str(journal.path)))
+    gone = events.index(("unlink", str(marker)))
+    flushed = {path for kind, path in events[record:gone] if kind == "fsync"}
+    assert {str(home / "install-snapshots"), str(home)} & flushed, events
+    assert not marker.exists()
+
+
+def test_a_committed_root_record_replayed_from_its_root_unmarks_its_source(
+    workspace: Path, tmp_path: Path
+):
+    """#6649 review (transaction.py:228): ``apm install --root D`` from S committed its
+    lock and died before dropping its record. Replay from D removes the record and
+    settles both folders it named, so S's readers stop reading APM home."""
+    from unittest.mock import MagicMock
+
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest, settle_marker
+    from apm_cli.install.transaction import _committed_lockfile
+
+    deploy = tmp_path / "D"
+    deploy.mkdir()
+    killed = ManifestJournal(workspace / "apm.yml", deploy, _PRIOR, ["./x"])
+    (deploy / "apm.lock.yaml").write_bytes(b"lockfile_version: '1'\n")
+    killed.mark_commit(_committed_lockfile(deploy))  # killed before its record went
+
+    replay_abandoned_manifest(deploy, MagicMock(), deploy / "apm.yml")
+    settle_marker(deploy, deploy / "apm.yml")  # what the replay's finally runs
+
+    assert not killed.path.exists()
+    assert not _marker(deploy).exists()
+    assert not _marker(workspace).exists(), "S kept a marker with no journal behind it"
