@@ -15,6 +15,7 @@ import pytest
 from click.testing import CliRunner
 
 from apm_cli.cli import cli
+from apm_cli.lens.ci_scope import CI_ENV_VARS
 from apm_cli.personal.store import (
     STATE_APPLIED,
     AppliedProfile,
@@ -56,6 +57,10 @@ def _applied_project(root: Path) -> Path:
 def _list(project: Path, monkeypatch: pytest.MonkeyPatch):
     """Run ``apm list -f json`` in *project* (the CLI result)."""
     monkeypatch.chdir(project)
+    # These cells need personal rows, which a CI run never lists (#6500):
+    # clear the generic flag and every provider marker the CI predicate reads.
+    for variable in CI_ENV_VARS:  # from the CI predicate's owner, never a copy
+        monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("HOME", str(project.parent / "home"))
     monkeypatch.setenv("APM_HOME", str(project.parent / "home" / ".apm"))
     return CliRunner().invoke(cli, ["list", "-f", "json"], catch_exceptions=False)

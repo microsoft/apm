@@ -76,9 +76,15 @@ class Plan:
 
 @dataclass
 class _Package:
-    source: str  # what the user (or a parent manifest) named
+    source: str  # what the user (or a parent manifest) named, credentials removed
     ref: Any  # DependencyReference
     root: Path | None = None
+    label: str = ""  # store.display_source(source), computed once: the only text shown
+
+    def __post_init__(self) -> None:
+        from .store import display_source
+
+        self.label = display_source(self.source)
 
 
 # -- team install ------------------------------------------------------------------
@@ -146,9 +152,9 @@ def _parse(source: str, base: Path | None, ref=None) -> _Package:
             raise ProfileError(
                 redact_source_echo(f"Invalid package source '{source}': {exc}", source)
             ) from exc
-    from ..utils.credential_rendering import redact_url_userinfo
+    from .store import strip_userinfo
 
-    source = redact_url_userinfo(source)  # the label is shown and recorded
+    source = strip_userinfo(source)  # the label is recorded: no credentials, ref kept
     root = None
     if ref.is_local:
         local = Path(os.path.expanduser(ref.local_path or source))
@@ -211,20 +217,22 @@ class _Policy:
     """Judges each package of a selection against the project's policy."""
 
     def __init__(self, project: Path, logger) -> None:
+        self.logger = logger
         self.policy = _project_policy(project, logger)
         self.logger = logger
 
-    def unpinned(self, refs: list) -> list[str]:
+    def unpinned(self, packages: list[_Package]) -> list[str]:
         """``require_pinned_constraint`` findings on the selection's own declarations.
 
         The check install runs on direct dependencies (``_check_pinned_constraints``);
         judged before any fetch. ``warn`` reports through install's renderer.
         """
         from ..policy.policy_checks import _check_pinned_constraints
+        from ..utils.credential_rendering import redact_source_echo
 
-        if self.policy is None or self.policy.enforcement == "off" or not refs:
+        if self.policy is None or self.policy.enforcement == "off" or not packages:
             return []
-        check = _check_pinned_constraints(refs, self.policy.dependencies)
+        check = _check_pinned_constraints([p.ref for p in packages], self.policy.dependencies)
         if check.passed:
             return []
         if self.policy.enforcement == "warn":
@@ -232,7 +240,12 @@ class _Policy:
 
             emit_check_violations(self.logger, check, severity="warn", source=None)
             return []
-        return [f"blocked by project policy ({check.name}): {d}" for d in check.details]
+        found = []
+        for detail in check.details:
+            for pkg in packages:  # the finding repeats the ref: mask its values
+                detail = redact_source_echo(detail, pkg.source)
+            found.append(f"blocked by project policy ({check.name}): {detail}")
+        return found
 
     def denial(self, pkg: _Package) -> str | None:
         from ..policy.matcher import check_dependency_allowed, dependency_policy_subject
@@ -249,14 +262,27 @@ class _Policy:
 
 
 def _content_type_denials(policy: _Policy, packages: list[_Package]) -> list[str]:
-    """Blocking ``manifest.content_types`` findings, from the check install runs."""
-    from ..policy.content_types_check import check_content_types
+    """Blocking ``manifest.content_types`` findings, from the check install runs.
 
-    if policy.policy is None or policy.policy.enforcement != "block":
+    In ``warn`` mode the findings are reported the way install reports them
+    (one policy warning per package) and the apply continues.
+    """
+    from ..policy.content_types_check import check_content_types
+    from ..policy.install_preflight import emit_check_violations
+
+    if policy.policy is None or policy.policy.enforcement not in ("block", "warn"):
         return []
-    roots = {pkg.source: (pkg.root,) for pkg in packages if pkg.root is not None}
+    roots: dict[str, tuple[Path, ...]] = {}
+    for pkg in packages:  # two packages can share a label: judge every root
+        if pkg.root is not None:
+            roots[pkg.label] = (*roots.get(pkg.label, ()), pkg.root)
     check = check_content_types(roots, policy.policy.manifest)
-    return [] if check.passed else [f"blocked by project policy: {d}" for d in check.details]
+    if check.passed:
+        return []
+    if policy.policy.enforcement == "warn":
+        emit_check_violations(policy.logger, check, severity="warn", source=None)
+        return []
+    return [f"blocked by project policy: {d}" for d in check.details]
 
 
 def _fetch(pkg: _Package, staging: Path, index: int) -> Path:
@@ -266,9 +292,11 @@ def _fetch(pkg: _Package, staging: Path, index: int) -> Path:
     try:
         GitHubPackageDownloader().download_package(pkg.ref, target)
     except Exception as exc:
-        from ..utils.credential_rendering import redact_secrets
+        from ..utils.credential_rendering import redact_source_echo
 
-        raise ProfileError(redact_secrets(f"Cannot fetch {pkg.source}: {exc}")) from exc
+        raise ProfileError(
+            redact_source_echo(f"Cannot fetch {pkg.label}: {exc}", pkg.source)
+        ) from exc
     return target
 
 
@@ -294,7 +322,13 @@ def _repository(pkg: _Package) -> str | None:
     """The host-qualified repository of a remote package (subpackages share it)."""
     if pkg.root is not None:
         return None
-    return f"{pkg.ref.host or ''}/{pkg.ref.repo_url}".casefold()
+    # The dependency identity keeps the host's effective port and casing rules;
+    # only the virtual subpath is dropped, so subpackages share their repository.
+    identity = pkg.ref.get_identity()
+    subpath = pkg.ref.virtual_path if pkg.ref.is_virtual else None
+    if subpath and identity.endswith("/" + subpath):
+        identity = identity[: -len(subpath) - 1]
+    return identity
 
 
 def _seen_before(
@@ -308,9 +342,11 @@ def _seen_before(
     if repository is not None:
         earlier_ref = refs.setdefault(repository, pkg.ref.reference)
         if earlier_ref != pkg.ref.reference:
+            from ..utils.credential_rendering import display_ref
+
             problems.append(
-                f"{pkg.source}: conflicting versions '{earlier_ref}' and "
-                f"'{pkg.ref.reference}' of one repository"
+                f"{pkg.label}: conflicting versions '{display_ref(earlier_ref)}' and "
+                f"'{display_ref(pkg.ref.reference)}' of one repository"
             )
             return True
     return key in seen
@@ -320,7 +356,7 @@ def _walk_tree(
     sources: Iterable[str], policy: _Policy, problems: list[str], staging: list[Path]
 ) -> list[_Package]:
     queue: list[tuple[str, Path | None, Any]] = [(source, None, None) for source in sources]
-    problems.extend(policy.unpinned([_parse(source, None, None).ref for source in sources]))
+    problems.extend(policy.unpinned([_parse(source, None, None) for source in sources]))
     seen: dict[str, _Package] = {}
     refs: dict[str, str | None] = {}
     order: list[_Package] = []
@@ -331,7 +367,7 @@ def _walk_tree(
         if _seen_before(pkg, key, seen, refs, problems):
             continue
         if pkg.root is None and not pkg.ref.reference:
-            problems.append(f"{pkg.source}: not pinned; add '#<tag or commit>' to the source")
+            problems.append(f"{pkg.label}: not pinned; add '#<tag or commit>' to the source")
         seen[key] = pkg
         if len(seen) > MAX_PACKAGES:
             raise ProfileError(f"The selection has more than {MAX_PACKAGES} packages.")
@@ -347,14 +383,16 @@ def _walk_tree(
                 staging.append(Path(tempfile.mkdtemp(prefix="apm-personal-")))
             pkg.root = _fetch(pkg, staging[0], len(order))
         if not pkg.root.is_dir():
-            problems.append(f"{pkg.source}: no such package folder ({pkg.root})")
+            problems.append(f"{pkg.label}: no such package folder ({pkg.root})")
             continue
         children = _children(pkg.root)
-        local = [_label(dep) for dep in children if dep.is_local]
+        from .store import display_source
+
+        local = [display_source(_label(dep)) for dep in children if dep.is_local]
         if remote and local:
             # A fetched package never reaches into this machine's folders.
             problems.append(
-                f"{pkg.source}: a remote package declares local path dependencies {local}"
+                f"{pkg.label}: a remote package declares local path dependencies {local}"
             )
             continue
         queue.extend((_label(dep), pkg.root, dep) for dep in children)
@@ -380,7 +418,7 @@ def _skills_of(pkg: _Package, problems: list[str]) -> list[tuple[str, Path]]:
             package_type, _plugin = detect_package_type(root)
             paths = SkillIntegrator.skill_source_paths(root, package_type)
     except Exception as exc:
-        problems.append(f"{pkg.source}: cannot read its skills ({exc})")
+        problems.append(f"{pkg.label}: cannot read its skills ({exc})")
         return []
     skills: list[tuple[str, Path]] = []
     for name, path in sorted(paths.items()):
@@ -420,12 +458,23 @@ def _source_files(
                 rel = (here / entry).relative_to(folder).as_posix()
                 problems.append(f"skill '{name}': ships {rel}; Git control files are refused")
         skipped = set(ignore_non_content(dirpath, [*dirnames, *filenames]))
-        if here == folder and bin_skip and "bin" in dirnames:
-            skipped.add("bin")
-            notes.append(f"skill '{name}': bin/ not deployed ({bin_skip})")
-        dirnames[:] = [d for d in dirnames if d not in skipped]
+        if here == folder and bin_skip:
+            # bin/ in any letter case: one folder on a case-insensitive volume.
+            for entry in sorted(d for d in dirnames if d.casefold() == "bin"):
+                skipped.add(entry)
+                notes.append(f"skill '{name}': {entry}/ not deployed ({bin_skip})")
+        for entry in dirnames:
+            if entry not in skipped and "\\" in entry:
+                rel = (here / entry).relative_to(folder).as_posix()
+                problems.append(f"skill '{name}': {rel} has a backslash in its name; refused")
+        dirnames[:] = [d for d in dirnames if d not in skipped and "\\" not in d]
         for entry in filenames:
             if entry in skipped:
+                continue
+            if "\\" in entry:
+                # The record keeps POSIX paths; a backslash name would brick it.
+                rel = (here / entry).relative_to(folder).as_posix()
+                problems.append(f"skill '{name}': {rel} has a backslash in its name; refused")
                 continue
             if not _regular(here / entry):
                 rel = (here / entry).relative_to(folder).as_posix()
@@ -529,16 +578,18 @@ def team_skill_names(project: Path, lock) -> set[str]:
     """Skill folder names the team owns in any skills root (casefolded)."""
     from ..integration.skill_layout import recorded_deployed_paths, with_every_skill_layout
     from ..integration.targets import KNOWN_TARGETS
+    from .store import claim_key
 
     roots = set()
     for profile in with_every_skill_layout(KNOWN_TARGETS.values()):
         if "skills" in profile.primitives:
-            roots.add(profile.skills_rel_root.rstrip("/") + "/")
+            roots.add(claim_key(profile.skills_rel_root) + "/")
     names: set[str] = set()
     for claim in recorded_deployed_paths(lock):
+        key = claim_key(claim)  # the spelling reset and cleanup match on
         for root in roots:
-            if claim.startswith(root):
-                names.add(claim[len(root) :].split("/", 1)[0].casefold())
+            if key.startswith(root):
+                names.add(key[len(root) :].split("/", 1)[0])
     local = project / ".apm" / "skills"
     if local.is_dir():
         names.update(child.name.casefold() for child in local.iterdir())
@@ -681,7 +732,9 @@ def _place(
     for key in sorted(by_name):
         entries = by_name[key]
         if len(entries) > 1:
-            sources = " and ".join(sorted({e[2] for e in entries}))
+            from .store import display_source
+
+            sources = " and ".join(sorted({display_source(e[2]) for e in entries}))
             problems.append(
                 f"skill '{entries[0][0]}': provided by more than one package ({sources})"
             )

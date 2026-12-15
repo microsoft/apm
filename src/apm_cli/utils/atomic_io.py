@@ -225,6 +225,34 @@ def atomic_copy_if_unchanged(
     return True
 
 
+def unlink_if_unchanged(path: Path, expect: tuple) -> bool | None:
+    """Unlink *path* only while it is still the entry *expect* names (:func:`lstat_identity`).
+
+    Where the platform allows, the parent is opened without following a link,
+    the entry is re-checked through that descriptor and unlinked through it, so
+    a parent swapped for a link cannot redirect the delete. Returns False (and
+    keeps the entry) when it no longer matches; None where descriptors are
+    unavailable and the caller's re-checks were the guard (plain unlink).
+    """
+    # Residual window: O_NOFOLLOW covers only the parent itself. Folders above
+    # it are link-checked by the caller just before this open, so a race needs
+    # a concurrent writer with access to the checkout's own ancestor folders.
+    # Windows fallback (no dir_fd): the caller's re-lstat identity check plus
+    # link-free parents, then a plain unlink.
+    nofollow, directory = getattr(os, "O_NOFOLLOW", 0), getattr(os, "O_DIRECTORY", 0)
+    if not (nofollow and directory) or os.unlink not in os.supports_dir_fd:
+        os.unlink(path)
+        return None
+    folder_fd = os.open(path.parent, os.O_RDONLY | directory | nofollow)
+    try:
+        if _identity_at(path.name, folder_fd) != expect:
+            return False
+        os.unlink(path.name, dir_fd=folder_fd)
+    finally:
+        os.close(folder_fd)
+    return True
+
+
 def _stage_copy(source: Path, fd: int) -> None:
     """Copy *source*'s bytes into the open staging descriptor *fd*."""
     with open(source, "rb") as reader:

@@ -979,27 +979,209 @@ def test_a_linked_git_marker_never_reaches_another_checkout(lifecycle_world: Wor
     assert _tree(c_root) == before
 
 
-def test_a_content_types_policy_refuses_personal_skills(lifecycle_world: World) -> None:
-    """Every policy gate install applies also applies to apply: content_types blocks."""
-    a, _b, personal = _two_checkouts(lifecycle_world)
-    org = "ct-personal"
-    tree = a.root / "policy-src-ct-personal"
+_CT_WARNING = "org policy manifest.content_types allows only: instruction"
+
+
+def _serve_content_types_policy(world: World, org: str, enforcement: str) -> None:
+    tree = world.root / f"policy-src-{org}"
     tree.mkdir()
     document = {
         "name": "ct",
         "version": "1.0",
-        "enforcement": "block",
+        "enforcement": enforcement,
         "manifest": {"content_types": {"allow": ["instruction"]}},
     }
     (tree / "apm-policy.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
-    a.services.publish(f"{org}/.github", tree, tag=None)
-    _git(a, a.project, "remote", "set-url", "origin", f"https://github.com/{org}/consumer.git")
+    world.services.publish(f"{org}/.github", tree, tag=None)
+    _git(
+        world,
+        world.project,
+        "remote",
+        "set-url",
+        "origin",
+        f"https://github.com/{org}/consumer.git",
+    )
+
+
+def test_a_content_types_policy_refuses_personal_skills(lifecycle_world: World) -> None:
+    """Every policy gate install applies also applies to apply: content_types blocks."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    _serve_content_types_policy(a, "ct-personal", "block")
     pkg = _package(personal, "pa", {"my-a": "MINE-A"})
     _run(a, "profile", "save", "mine-a", str(pkg))
     before = _tree(a.project)
     refused = _run(a, "profile", "apply", "mine-a", ok=False)
     assert refused.returncode != 0
     assert "manifest.content_types allows only: instruction" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+def test_a_warn_content_types_policy_warns_once_and_deploys(lifecycle_world: World) -> None:
+    """Warn mode: one warning line, as install prints, and the skill deploys (#6500)."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    _serve_content_types_policy(a, "ct-personal-warn", "warn")
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    applied = _run(a, "profile", "apply", "mine-a")
+    output = applied.stdout + applied.stderr
+    warnings = [line for line in output.splitlines() if _CT_WARNING in line]
+    assert len(warnings) == 1, output
+    assert (a.project / ".claude/skills/my-a/SKILL.md").read_bytes() == _skill("my-a", "MINE-A")
+
+
+def test_a_warn_content_types_policy_warns_once_in_a_dry_run(lifecycle_world: World) -> None:
+    """A preview shows the warn-mode finding once, as install's dry run does, and writes nothing."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    _serve_content_types_policy(a, "ct-personal-warn-dry", "warn")
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    before = _tree(a.project)
+    preview = _run(a, "profile", "apply", "mine-a", "--dry-run")
+    output = preview.stdout + preview.stderr
+    warnings = [line for line in output.splitlines() if _CT_WARNING in line]
+    assert len(warnings) == 1, output
+    listing = [
+        line for line in output.splitlines() if "  .claude/skills/my-a  (skill my-a from" in line
+    ]
+    assert len(listing) == 1, output
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+def test_a_recorded_credential_from_an_earlier_build_is_never_listed(
+    lifecycle_world: World,
+) -> None:
+    """A record written before save-time redaction still prints no userinfo (#6500)."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    record = _git_dir(a, a.project) / "apm" / "personal-skills.json"
+    data = json.loads(record.read_text(encoding="utf-8"))
+    secret, token = "s3cr3t-old-record-6500", "t0k3n-fragment-6500"
+    seeded = f"https://alice:{secret}@github.com/acme/review#token={token}"
+    data["profiles"]["mine-a"]["skills"]["my-a"]["source"] = seeded
+    record.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    text = _run(_offline(a), "list").stdout
+    listed = _run(_offline(a), "list", "--format", "json").stdout
+    assert "personal:mine-a" in text
+    assert secret not in text and secret not in listed
+    assert "alice" not in text and "alice" not in listed
+    # Display masks credential-shaped values too; storage keeps them as given.
+    assert token not in text and token not in listed
+
+
+def test_reset_honors_a_dot_slash_team_claim(lifecycle_world: World) -> None:
+    """A team claim spelled ./<path> matches <path> (#6500)."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    lock_path = a.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    (dep,) = lock["dependencies"]
+    dep["deployed_files"] = sorted({*(dep.get("deployed_files") or []), "./.claude/skills/my-a"})
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    reset = _run(_offline(a), "profile", "reset", "mine-a")
+    assert (a.project / ".claude/skills/my-a/SKILL.md").read_bytes() == _skill("my-a", "MINE-A")
+    assert "also claimed by the team install" in reset.stdout
+
+
+def test_reapply_refuses_a_dot_slash_team_claim(lifecycle_world: World) -> None:
+    """Shadow detection matches claims the way reset does: ./ spelling included (#6500)."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    lock_path = a.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    (dep,) = lock["dependencies"]
+    dep["deployed_files"] = sorted({*(dep.get("deployed_files") or []), "./.claude/skills/my-a"})
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    team_bytes = (a.project / ".claude/skills/my-a/SKILL.md").read_bytes()
+    (pkg / ".apm" / "skills" / "my-a" / "SKILL.md").write_bytes(_skill("my-a", "MINE-A2"))
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert "would shadow a team skill" in refused.stdout + refused.stderr
+    assert (a.project / ".claude/skills/my-a/SKILL.md").read_bytes() == team_bytes
+    assert _tree(a.project) == before
+
+
+def test_a_ci_run_of_apm_list_reads_no_personal_state(lifecycle_world: World) -> None:
+    """CI never reads personal state: apm list under CI lists no personal copy."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    assert _personal_items(_offline(a)) == {"my-a": "personal:mine-a"}
+    ci = replace(_offline(a), env={**_offline(a).env, "CI": "true"})
+    listed = _run(ci, "list", "--format", "json")
+    text = _run(ci, "list").stdout
+    assert "personal:" not in listed.stdout and "personal:" not in text
+
+
+def test_a_backslash_skill_file_refuses_at_planning(lifecycle_world: World) -> None:
+    """A file name with a backslash is refused before any journal or copy; the record stays readable."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    good = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(good))
+    _run(a, "profile", "apply", "mine-a")
+    bad = _package(personal, "pb", {"my-b": "MINE-B"})
+    (bad / ".apm" / "skills" / "my-b" / "notes\\extra.md").write_text("x\n", encoding="ascii")
+    _run(a, "profile", "save", "mine-b", str(bad))
+    before, state = _tree(a.project), _personal_state(a, a.project)
+    refused = _run(a, "profile", "apply", "mine-b", ok=False)
+    assert refused.returncode != 0
+    assert "notes\\extra.md has a backslash in its name" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == state
+    assert _personal_items(_offline(a)) == {"my-a": "personal:mine-a"}
+
+
+def test_a_backslash_skill_folder_refuses_at_planning(lifecycle_world: World) -> None:
+    """A folder name with a backslash is refused like a file name; the record stays readable."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    good = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(good))
+    _run(a, "profile", "apply", "mine-a")
+    bad = _package(personal, "pb", {"my-b": "MINE-B"})
+    folder = bad / ".apm" / "skills" / "my-b" / "refs\\extra"
+    folder.mkdir()
+    (folder / "notes.md").write_text("x\n", encoding="ascii")
+    _run(a, "profile", "save", "mine-b", str(bad))
+    before, state = _tree(a.project), _personal_state(a, a.project)
+    refused = _run(a, "profile", "apply", "mine-b", ok=False)
+    assert refused.returncode != 0
+    assert "refs\\extra has a backslash in its name" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == state
+    assert _personal_items(_offline(a)) == {"my-a": "personal:mine-a"}
+
+
+@pytest.mark.parametrize("skill_under", ["first", "second"])
+def test_a_content_types_policy_judges_every_root_that_shares_a_label(
+    lifecycle_world: World, skill_under: str
+) -> None:
+    """Two parents naming ../common resolve to two roots; each root meets the policy."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    _serve_content_types_policy(a, f"ct-personal-shared-{skill_under}", "block")
+    first, second = personal / "first", personal / "second"
+    skilled, plain = (first, second) if skill_under == "first" else (second, first)
+    _package(skilled, "common", {"my-shared": "SKILL"})
+    instructions = plain / "common" / ".apm" / "instructions"
+    instructions.mkdir(parents=True)
+    (plain / "common" / "apm.yml").write_text("name: common\nversion: 1.0.0\n", encoding="ascii")
+    (instructions / "only.instructions.md").write_text(
+        "---\napplyTo: '**'\n---\nx\n", encoding="ascii"
+    )
+    for parent in (first, second):
+        manifest = {"name": f"p-{parent.name}", "version": "1.0.0"}
+        manifest["dependencies"] = {"apm": ["../common"]}
+        (parent / "pkg").mkdir()
+        (parent / "pkg" / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    _run(a, "profile", "save", "shared", str(first / "pkg"), str(second / "pkg"))
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "shared", ok=False)
+    assert refused.returncode != 0
+    assert "ships skill" in refused.stdout + refused.stderr
     assert _tree(a.project) == before and _personal_state(a, a.project) == {}
 
 

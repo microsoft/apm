@@ -62,18 +62,54 @@ class SavedProfile:
     sources: tuple[str, ...]
 
 
+def _private_folder(path: Path) -> None:
+    """Create *path* through the private-dir owner, then keep it owner-only (0700).
+
+    ``journal_modes.private_dir`` creates it 0700 and drops group/other
+    write; personal state also drops read and search, as it names private
+    sources. Windows has no POSIX bits: the owner's creation is the whole rule.
+    """
+    from ..install.journal_modes import private_dir
+
+    private_dir(path)
+    if os.name != "nt":
+        info = os.stat(path)
+        if info.st_mode & 0o077 and info.st_uid == os.geteuid():
+            os.chmod(path, 0o700)
+
+
+def strip_userinfo(source: str) -> str:
+    """*source* with URL userinfo REMOVED and every other byte kept (persistence).
+
+    Credentials are never stored; the ref, query and fragment are stored
+    exactly as given. The parse is the credential owner's storage parse
+    (:func:`~apm_cli.utils.credential_rendering.strip_url_userinfo_for_storage`):
+    RFC 3986 userinfo only, so an ``@`` after a valid host is kept. Display
+    masking is :func:`display_source`, never this.
+    """
+    from ..utils.credential_rendering import strip_url_userinfo_for_storage
+
+    return strip_url_userinfo_for_storage(source)
+
+
+def display_source(source: str) -> str:
+    """*source* for rendering only: credentials and credential-shaped values masked."""
+    from ..utils.credential_rendering import redact_url_userinfo
+
+    return redact_url_userinfo(strip_userinfo(source))
+
+
 def save_profile(name: str, sources: tuple[str, ...]) -> Path:
     """Write the saved selection *name*; returns its path."""
     from ..utils.atomic_io import atomic_write_text
-    from ..utils.credential_rendering import redact_url_userinfo
     from ..utils.yaml_io import yaml_to_str
 
     path = profile_path(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _private_folder(path.parent)
     # Credentials are never stored: a URL's userinfo is stripped on write.
-    clean = [redact_url_userinfo(source) for source in sources]
+    clean = [strip_userinfo(source) for source in sources]
     body = {"name": name, "packages": [{"source": source} for source in clean]}
-    atomic_write_text(path, yaml_to_str(body))
+    atomic_write_text(path, yaml_to_str(body), file_mode=0o600)
     return path
 
 
@@ -187,6 +223,16 @@ def find_checkout(project: Path) -> Checkout | None:
     return None
 
 
+def claim_key(path: str) -> str:
+    """One spelling of a project-relative claim: caseless, ``./`` and trailing ``/`` dropped."""
+    import posixpath
+
+    from ..utils.paths import spelling_key
+
+    normalized = posixpath.normpath(path.replace("\\", "/"))
+    return "" if normalized in (".", "") else spelling_key(normalized)
+
+
 def bytes_digest(data: bytes) -> str:
     """The :func:`file_digest` of a file holding exactly *data*."""
     return "sha256:" + hashlib.sha256(data).hexdigest()
@@ -250,8 +296,9 @@ class Record:
 
 def _parse_profile(raw: Any) -> AppliedProfile:
     skills = {
+        # Records from earlier builds may hold userinfo: never surface it.
         str(name): AppliedSkill(
-            source=str(entry["source"]),
+            source=strip_userinfo(str(entry["source"])),
             dirs={str(d): [str(t) for t in targets] for d, targets in entry["dirs"].items()},
         )
         for name, entry in raw["skills"].items()
@@ -338,8 +385,9 @@ def write_record(checkout: Checkout, record: Record) -> None:
             f"The personal record would exceed {_MAX_RECORD_BYTES >> 20} MiB "
             "(too many files); nothing was written."
         )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, text)
+
+    _private_folder(path.parent)
+    atomic_write_text(path, text, file_mode=0o600)
 
 
 __all__ = [
@@ -351,7 +399,9 @@ __all__ = [
     "ProfileError",
     "Record",
     "SavedProfile",
+    "claim_key",
     "delete_profile",
+    "display_source",
     "file_digest",
     "find_checkout",
     "load_profile",
@@ -359,6 +409,7 @@ __all__ = [
     "profiles_dir",
     "read_record",
     "save_profile",
+    "strip_userinfo",
     "validate_profile_name",
     "write_record",
 ]

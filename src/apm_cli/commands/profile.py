@@ -47,6 +47,12 @@ def _refuse_record_problem(checkout, record) -> None:
         )
 
 
+def _render_policy_findings(logger) -> None:
+    """Warn-mode policy findings, rendered as install renders them (apply and dry run)."""
+    if logger.diagnostics.has_diagnostics:
+        logger.render_summary()
+
+
 def _checkout():
     from ..personal.store import ProfileError, find_checkout
 
@@ -117,7 +123,7 @@ def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
     from ..core.remediation import kept_note
     from ..personal.apply import apply_plan
     from ..personal.plan import plan_apply
-    from ..personal.store import ProfileError, load_profile, read_record
+    from ..personal.store import ProfileError, display_source, load_profile, read_record
 
     checkout = _checkout()
     try:
@@ -135,8 +141,10 @@ def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
             _rich_info(f"Dry run: applying profile '{name}' would write:", symbol="info")
             for skill in plan.skills:
                 for rel_dir in skill.dirs:
-                    _rich_echo(f"  {rel_dir}  (skill {skill.name} from {skill.source})")
+                    source = display_source(skill.source)  # render-only masking
+                    _rich_echo(f"  {rel_dir}  (skill {skill.name} from {source})")
             _rich_info("Nothing was written.", symbol="info")
+            _render_policy_findings(logger)
             return
         folders, kept = apply_plan(plan, record)
     except ProfileError as exc:
@@ -152,6 +160,7 @@ def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
         symbol="check",
     )
     _rich_info(f"Undo with: apm profile reset {name}", symbol="info")
+    _render_policy_findings(logger)
 
 
 @profile.command(
@@ -191,6 +200,12 @@ def reset_cmd(name: str | None) -> None:
         _fail(str(exc))
     for path, reason in result.kept:
         _rich_warning(kept_note(path, reason), symbol="warning")
+    if result.incomplete:
+        _fail(
+            f"Reset {', '.join(result.profiles)} is incomplete: removed {len(result.removed)} "
+            f"file(s); {len(result.incomplete)} could not be read or removed and stay recorded. "
+            "Fix them, then run the reset again."
+        )
     _rich_success(
         f"Reset {', '.join(result.profiles)}: removed {len(result.removed)} file(s), "
         f"kept {len(result.kept)}.",
