@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
@@ -12,19 +11,17 @@ from pathlib import Path
 
 import pytest
 
+from tests.utils.apm_launcher import assert_entered, guarded_env, preloaded_env
+
 pytestmark = pytest.mark.windows_compat
 
 _BLOCKING_INSTALL = textwrap.dedent(
     """
     import importlib
-    import json
     import os
-    import sys
     import time
     from pathlib import Path
 
-    from click.testing import CliRunner
-    from apm_cli.cli import cli
     from apm_cli.install.transaction import InstallTransaction as BaseTransaction
 
     ready = Path(os.environ["APM_TEST_LOCK_READY"])
@@ -42,12 +39,6 @@ _BLOCKING_INSTALL = textwrap.dedent(
 
     install_module = importlib.import_module("apm_cli.commands.install")
     install_module.InstallTransaction = BlockingTransaction
-    install_args = json.loads(os.environ.get("APM_TEST_INSTALL_ARGS", '["install"]'))
-    result = CliRunner().invoke(cli, install_args)
-    sys.stdout.write(result.output)
-    if result.exception is not None and result.exit_code != 0:
-        sys.stderr.write(repr(result.exception))
-    raise SystemExit(result.exit_code)
     """
 )
 
@@ -80,6 +71,24 @@ _WATCHING_COMPILE = textwrap.dedent(
         _watch_mode("AGENTS.md", None, False, False)
     """
 )
+
+
+def _blocking_install(
+    apm_engine_command: tuple[str, ...],
+    cwd: Path,
+    environment: dict[str, str],
+    args: tuple[str, ...] = ("install",),
+) -> subprocess.Popen[str]:
+    """Pause the real install only once it has entered the transaction."""
+    env = guarded_env(environment, entry_log=cwd / "install-entry.jsonl")
+    return subprocess.Popen(
+        [*apm_engine_command, *args],
+        cwd=cwd,
+        env=preloaded_env(env, _BLOCKING_INSTALL, cwd / "blocking-install"),
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
 
 
 def _wait_for_path(path: Path, process: subprocess.Popen[str]) -> None:
@@ -179,6 +188,7 @@ def _wait_for_path(path: Path, process: subprocess.Popen[str]) -> None:
 def test_install_serializes_other_lifecycle_commands(
     tmp_path: Path,
     apm_binary_path: Path,
+    apm_engine_command: tuple[str, ...],
     install_args: tuple[str, ...],
     contender_args: tuple[str, ...],
     global_scope: bool,
@@ -217,16 +227,8 @@ def test_install_serializes_other_lifecycle_commands(
         "HOMEPATH": str(home)[len(home.drive) :],
         "APM_TEST_LOCK_READY": str(ready),
         "APM_TEST_LOCK_RELEASE": str(release),
-        "APM_TEST_INSTALL_ARGS": json.dumps(install_args),
     }
-    install = subprocess.Popen(
-        [sys.executable, "-c", _BLOCKING_INSTALL],
-        cwd=tmp_path,
-        env=environment,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    install = _blocking_install(apm_engine_command, tmp_path, environment, install_args)
     contender = None
     try:
         _wait_for_path(ready, install)
@@ -243,7 +245,7 @@ def test_install_serializes_other_lifecycle_commands(
         contender = subprocess.Popen(
             [str(apm_binary_path), *resolved_contender_args],
             cwd=contender_workspace,
-            env=environment,
+            env=guarded_env(environment),
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -264,6 +266,7 @@ def test_install_serializes_other_lifecycle_commands(
     # The fixture declares no dependency, so --frozen is a converged no-op (#4050).
     expected_install_exit = 0
     assert install.returncode == expected_install_exit, (install_stdout, install_stderr)
+    assert assert_entered(tmp_path / "install-entry.jsonl") == 1
     assert contender.returncode in {0, 1}, (contender_stdout, contender_stderr)
     if contender_args[0] in {"approve", "deny"}:
         # A decision that matches no installed package is refused and recorded
@@ -283,6 +286,7 @@ def test_install_serializes_other_lifecycle_commands(
 
 def test_compile_watch_startup_waits_for_active_lifecycle_operation(
     tmp_path: Path,
+    apm_engine_command: tuple[str, ...],
 ) -> None:
     """Watch startup must not compile until the active install releases its lock."""
     home = tmp_path / "home"
@@ -305,14 +309,7 @@ def test_compile_watch_startup_waits_for_active_lifecycle_operation(
         "APM_TEST_LOCK_RELEASE": str(release),
         "APM_TEST_WATCH_COMPILED": str(output),
     }
-    install = subprocess.Popen(
-        [sys.executable, "-c", _BLOCKING_INSTALL],
-        cwd=tmp_path,
-        env=environment,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    install = _blocking_install(apm_engine_command, tmp_path, environment)
     watcher = None
     try:
         _wait_for_path(ready, install)
@@ -344,3 +341,4 @@ def test_compile_watch_startup_waits_for_active_lifecycle_operation(
                 process.wait()
 
     assert install.returncode == 0, (install_stdout, install_stderr)
+    assert assert_entered(tmp_path / "install-entry.jsonl") == 1

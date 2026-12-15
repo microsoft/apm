@@ -684,6 +684,61 @@ def test_a_skipped_required_witness_fails_the_gate(
     result.stdout.fnmatch_lines(["*N/A: the target carries every primitive*", f"*{_CELL}*"])
 
 
+_ENGINE_ONLY_NODE = "tests/lifecycle/scenarios/test_list_conformance.py::test_hc_list_12"
+
+
+@pytest.mark.parametrize(
+    ("driver_name", "node", "reason", "allowed"),
+    [
+        ("binary", f"{_ENGINE_ONLY_NODE}[claude-project]", "allowlisted", True),
+        ("engine", f"{_ENGINE_ONLY_NODE}[claude-project]", "allowlisted", False),
+        ("binary", f"{_ENGINE_ONLY_NODE}[claude-project]", "Skipped: platform", False),
+        (
+            "binary",
+            "tests/lifecycle/scenarios/test_other.py::test_x[t-project]",
+            "allowlisted",
+            False,
+        ),
+    ],
+    ids=["binary-allowlisted", "engine-driver", "other-reason", "other-node"],
+)
+def test_only_an_allowlisted_binary_driver_skip_passes_the_no_skip_gate(
+    monkeypatch: pytest.MonkeyPatch, driver_name: str, node: str, reason: str, allowed: bool
+) -> None:
+    """Mutation: the exemption holds for the named witness, the binary driver and the exact
+    reason only; any other skip of a required cell still fails (#6389)."""
+    from tests.lifecycle.obligations import (
+        ENGINE_ONLY_PROBE,
+        Catalog,
+        Obligation,
+        skipped_witness_failure,
+    )
+
+    monkeypatch.setenv("APM_LIFECYCLE_DRIVER", driver_name)
+    cells = {_CELL: node}
+    catalog = Catalog(
+        obligations={},
+        required={},
+        baseline={},
+        lanes={},
+        raw={},
+        generated={_CELL: Obligation(_CELL, strength="e2e")},
+        generated_required=cells,
+    )
+    said = f"Skipped: {ENGINE_ONLY_PROBE}" if reason == "allowlisted" else reason
+    failure = skipped_witness_failure(catalog, node, said, set(cells))
+    assert (failure is None) is allowed, failure
+
+
+def test_every_binary_driver_skip_names_an_existing_required_witness() -> None:
+    from tests.lifecycle.obligations import BINARY_DRIVER_SKIPS
+
+    current = ratchet.load_ratchet()
+    witnesses = {node.split("[", 1)[0] for node in current.required.values()}
+    assert BINARY_DRIVER_SKIPS, "precondition: the allowlist is checked"
+    assert sorted(set(BINARY_DRIVER_SKIPS) - witnesses) == []
+
+
 @pytest.mark.parametrize("kind", ["skip", "setup", "raw", "lax", "imperative", "known"])
 def test_outcomes_of_nodes_witnessing_no_required_cell_are_untouched(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, kind: str
