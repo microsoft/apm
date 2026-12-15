@@ -268,8 +268,8 @@ def _classify_one(fetch_result: PolicyFetchResult, *, fetch_failure_default: str
     elif outcome == AMBIGUOUS_GIT_REMOTE_OUTCOME:
         reason = getattr(fetch_result, "error", None) or "several git remotes and no 'origin'"
     elif outcome == UNSUPPORTED_SCHEMA_OUTCOME:
-        error = getattr(fetch_result, "error", None) or "unsupported policy $schema"
-        reason = f"{error.rstrip('.')} (source={source})."
+        # The load owner's message already names the source and says what to do.
+        reason = getattr(fetch_result, "error", None) or f"unsupported policy $schema ({source})"
     else:
         reason = f"unrecognized policy discovery outcome {outcome!r} (source={source})"
     return DiscoveryRoute(outcome, _ALWAYS_BLOCK, None, block_reason=reason, unresolved=True)

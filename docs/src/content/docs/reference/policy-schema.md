@@ -57,6 +57,7 @@ possible.
 | Field              | Type                | Default          | Required | Notes                                                                             |
 |--------------------|---------------------|------------------|----------|-----------------------------------------------------------------------------------|
 | `$schema`          | string              | none             | no       | The published policy schema the file targets. See [Contract pin](#contract-pin-schema). |
+| `schema_required`  | bool                | `false`          | no       | Require the `$schema` minor and read the policy strictly. See [Contract pin](#contract-pin-schema). |
 | `name`             | string              | `""`             | no       | Human label. Surfaces in `apm policy status`.                                     |
 | `version`          | string              | `""`             | no       | Free-form. Useful for change tracking.                                            |
 | `extends`          | string or null      | `null`           | no       | Parent policy reference. See [Inheritance](#inheritance).                         |
@@ -74,8 +75,10 @@ possible.
 | `executables`      | object              | see section      | no       | Org ceiling for executable-primitive trust (hooks, bin, self-defined MCP, LSP, canvas). See [executables](#executables). |
 | `bin_deploy`       | object              | see section      | no       | DEPRECATED alias folded into `executables.deny` (bin-scoped). See [bin_deploy](#bin_deploy). |
 
-Unknown top-level keys produce a warning, never an error -- so newer policy
-files load on older clients. `apm policy status --json` returns these in the
+Unknown top-level keys, and unknown keys inside a known block (for example
+`mcp.transpot`), produce a warning, never an error -- so newer policy
+files load on older clients. The exception is a policy that sets
+`schema_required: true`: see [Contract pin](#contract-pin-schema). `apm policy status --json` returns these in the
 `warnings` array. Known fields with the wrong native YAML type are rejected
 instead of being silently replaced by defaults.
 
@@ -93,8 +96,20 @@ This APM reads policy major `0` (newest: `policy-v0.1`).
 |---|---|
 | absent | Same as before the field existed. |
 | `policy-v0.1` (or a patch of it) | Enforced exactly as the same file without `$schema`. |
-| a later minor of major `0`, for example `policy-v0.2` | Enforced under this APM's v0.1 rules. Unknown keys warn and are ignored. `apm policy status` warns once, naming the newer minor. |
+| a later minor of major `0`, for example `policy-v0.2` | Enforced under this APM's v0.1 rules. Unknown keys warn and are ignored. Every command that enforces policy warns once, naming the newer minor. |
 | another major, for example `policy-1.0.0`, or any value that is not a published OpenAPM policy schema URL | The policy is not loaded. Outcome `unsupported_schema` blocks every command that reads policy, whatever `policy.fetch_failure_default` says. The message names the supported major. Upgrade APM, or pin a supported schema. `--no-policy` and `APM_POLICY_DISABLE=1` still skip policy. |
+
+Set `schema_required: true` (only with `$schema`) to make the pinned minor
+required. An APM that reads an older minor then refuses the policy (outcome
+`unsupported_schema`, always blocks, no network needed) and says which APM to
+install. A required policy is also read strictly: any unknown top-level or
+nested key refuses the policy, so a typo never drops a rule. `x-` keys stay
+silent.
+
+```yaml
+$schema: https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json
+schema_required: true
+```
 
 `apm policy status` shows the pin as `Schema pin` (`schema_pin` in `--json`).
 In an `extends:` chain every file is checked, and the nearest file's pin is

@@ -344,8 +344,9 @@ def test_a_required_newer_minor_refuses_offline(lifecycle_world) -> None:
     assert "policy 'pin' requires OpenAPM policy schema 0.9; this apm reads 0.1." in text, text
     assert "Upgrade apm to a release that reads schema 0.9." in text, text
     assert world.services.egress_log() == [], world.services.egress_log()
+    # A failed APM_POLICY_SOURCE is reported as the selected-source failure it is.
     report = _status_json(world)
-    assert report["outcome"] == "unsupported_schema", report
+    assert "requires OpenAPM policy schema 0.9" in (report["error"] or ""), report
 
 
 def test_a_nested_unknown_key_warns_once_and_still_enforces(lifecycle_world) -> None:
