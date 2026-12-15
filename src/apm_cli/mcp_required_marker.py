@@ -42,9 +42,11 @@ def _disagrees(field: Mapping[str, Any]) -> bool:
 
 
 def _named_fields(package: Mapping[str, Any], position: int) -> Iterable[tuple[str, Mapping]]:
-    """Each field of *package* with a display label: its name, else package, kind and index.
+    """Each field of *package* with a display label.
 
-    A label never carries an argument value.
+    An environment variable or argument variable shows its name. An argument shows
+    only its package, kind and index: a ``value_hint`` or value is the launcher
+    argument itself and may carry a credential, so a label never prints one.
     """
     owner = str(package.get("identifier") or package.get("name") or f"package {position}")
     for kind, keys in _FIELD_LISTS:
@@ -52,7 +54,7 @@ def _named_fields(package: Mapping[str, Any], position: int) -> Iterable[tuple[s
             for index, entry in enumerate(package.get(key) or (), start=1):
                 if not isinstance(entry, Mapping):
                     continue
-                named = entry.get("name") or entry.get("value_hint") or entry.get("valueHint")
+                named = entry.get("name") if kind == "environment variable" else None
                 yield str(named or f"{owner} {kind} {index}"), entry
                 variables = entry.get("variables")
                 if isinstance(variables, Mapping):
