@@ -35,6 +35,7 @@ Journey YAML schema (``schema: 1``)
                                                # a user file, as in an outcome below)
           - {replace: <path>, old: <text>, new: <text>}
           - {serve: <owner/repo>, path: <file>, text: <text>}  # commit upstream
+          - {record: <path>}  # its current hash into apm.lock.yaml and the receipts
           - {lockfile: apm.lock.yaml, apm_version: 99.0.0, top: {k: v},
              dependencies: {k: v}, deployments: {k: v}}  # restamp / add fields to every row
           - {unreachable: <owner/repo>}  # that repo answers 503 ...
@@ -598,6 +599,9 @@ class JourneyRun:
         for edit in step.get("edit") or ():
             if "lockfile" in edit:
                 _edit_lockfile(self.world.project / edit["lockfile"], edit)
+                continue
+            if "record" in edit:
+                _record_current_hash(self.world, edit["record"])
                 continue
             if "serve" in edit:
                 self._serve(edit["serve"], edit["path"], _sub(edit["text"]), step["n"])
@@ -1192,7 +1196,9 @@ class JourneyRun:
             return ["red step names O8a but has no remediate actions"]
         copy = self.world.root / f"o8-{self.journey['id']}-{step['n']}"
         shutil.copytree(self.world.project, copy, symlinks=True)
-        probe = replace(self.world, project=copy)
+        # The advice runs where the step failed: under the step's own environment (CI=true).
+        env = {**self.world.env, **{k: str(v) for k, v in (step.get("env") or {}).items()}}
+        probe = replace(self.world, project=copy, env=env)
         try:
             found = self._remediate(probe, step["remediate"], facts.text)
             rerun = step.get("rerun") or [c.line for c in facts.apm if c.result.returncode]
@@ -1597,6 +1603,35 @@ def _edit_lockfile(path: Path, edit: Mapping) -> None:
         for row in rows:
             row.update(edit.get(section) or {})
     dump_yaml(data, path)
+
+
+def _record_current_hash(world, relative: str) -> None:
+    """Record *relative*'s current bytes as deployed: the lock and this machine's receipts
+    (a teammate committed an edited deployed file together with its lock hash)."""
+    import json
+
+    from apm_cli.utils.content_hash import compute_file_hash
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    digest = compute_file_hash(world.project / relative)
+    lock_path = world.project / "apm.lock.yaml"
+    data = load_yaml(lock_path)
+    found = 0
+    for row in data.get("dependencies") or []:
+        hashes = row.get("deployed_file_hashes") or {}
+        if relative in hashes:
+            hashes[relative], found = digest, found + 1
+    for row in data.get("deployments") or []:
+        if row.get("value") == relative:
+            row["content_hash"], found = digest, found + 1
+    assert found, f"edit: {lock_path.name} records no hash for {relative}"
+    dump_yaml(data, lock_path)
+    for receipt in Path(world.apm_home).rglob("deployment-receipts/*.json"):
+        state = json.loads(receipt.read_text(encoding="utf-8"))
+        for record in state.get("records") or []:
+            if record.get("value") == relative:
+                record["content_hash"] = digest
+        receipt.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
 # -- harness variants ----------------------------------------------------------
@@ -2074,6 +2109,54 @@ def test_an_in_place_remediation_failure_fails_the_executing_step(tmp_path: Path
     # The outcome failed on disk, and the step reports it instead of discarding it.
     assert (tmp_path / "kept.txt").read_text(encoding="ascii") == "x\n"
     assert problems == ["after 'apm install' kept.txt still exists"]
+
+
+def test_o8a_follows_the_advice_under_the_failing_steps_environment(tmp_path: Path) -> None:
+    """A CI-context remedy is credited only when it runs, and its rerun passes, under the
+    step's own environment: a frozen-context restore must observe CI=true (#6699)."""
+    from dataclasses import dataclass
+    from types import SimpleNamespace
+
+    @dataclass
+    class _World:
+        root: Path
+        project: Path
+        env: dict
+
+    project = tmp_path / "project"
+    project.mkdir()
+    ran = tmp_path / "ran.log"  # what each command observed, as durable state
+
+    def execute(line, world=None):
+        with ran.open("a", encoding="ascii") as log:
+            log.write(f"{line} CI={world.env.get('CI')}\n")
+        return SimpleNamespace(result=SimpleNamespace(returncode=0, stdout="", stderr=""))
+
+    def remediate(world, actions, text):
+        for action in actions:
+            execute(action["advice"], world)
+        return []
+
+    stub = SimpleNamespace(
+        world=_World(tmp_path, project, {"HOME": str(tmp_path)}),
+        journey={"id": "J0"},
+        _remediate=remediate,
+        _execute=execute,
+    )
+    step = {
+        "n": 1,
+        "env": {"CI": "true"},
+        "remediate": [{"advice": "apm install --no-frozen"}],
+        "rerun": ["apm install --frozen"],
+    }
+    facts = SimpleNamespace(step=step, text="", apm=[], record=lambda *_args: None)
+
+    assert JourneyRun._o8a(stub, facts) == []
+    assert ran.read_text(encoding="ascii").splitlines() == [
+        "apm install --no-frozen CI=true",
+        "apm install --frozen CI=true",
+    ]
+    assert "CI" not in stub.world.env
 
 
 def test_a_hint_runs_the_printed_path_not_the_normalized_transcript(tmp_path: Path) -> None:
