@@ -1931,14 +1931,8 @@ ROOT_CONTEXT_COMPILE = _entry("root-context-compile", "apm compile", "update {ou
 USER_ROOT_CONTEXT_COMPILE = _entry(
     "user-root-context-compile", "apm compile -g", "update root context files for {targets}"
 )
-# 'apm compile -g' writes only the targets the user manifest declares (#2772),
-# so a target installed with --target outside that set is declared first (#6572).
-USER_ROOT_CONTEXT_DECLARE = _entry(
-    "user-root-context-declare",
-    "apm compile -g",
-    "update root context files for {targets}",
-    before="{change} in {manifest}",  # add to targets:, or respell a singular target:
-)
+# compile -g writes only declared targets (#2772): {change} adds or respells one (#6572).
+USER_ROOT_CONTEXT_DECLARE = _entry("user-root-context-declare", "apm compile -g", "update root context files for {targets}", before="{change} in {manifest}")  # fmt: skip
 EXECUTABLES_PARKED = _entry(
     "executables-parked",
     "apm approve {package}",
