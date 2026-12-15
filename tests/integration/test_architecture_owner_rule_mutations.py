@@ -3864,6 +3864,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="LSP server names stop using the shared server-name rule.",
     ),
     MutationCase(
+        guard_id="install-deployment-shell-bookkeeping-env",
+        rule_id="install-deployment-shell-bookkeeping-env",
+        path="src/apm_cli/install/local_repass_record.py",
+        old='_VOLATILE_ENV = frozenset({*vr.SHELL_BOOKKEEPING_ENV, "PWD"})',
+        new='_VOLATILE_ENV = frozenset({"_", "OLDPWD", "PS1", "SHLVL", "TERM_SESSION_ID", "PWD"})',
+        intent="The re-pass record keeps a local copy of the shell bookkeeping list.",
+    ),
+    MutationCase(
         guard_id="install-deployment-single-file-materialization",
         rule_id="install-deployment-single-file-materialization",
         path="src/apm_cli/install/phases/local_content.py",
@@ -5357,6 +5365,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="self._session = CredentialScopedSession(ambient_credentials=False)",
         new="self._session = requests.Session()",
         intent="The MCP registry client builds an ad hoc session outside the credential-origin owner.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-link-copy-release",
+        rule_id="transport-platform-link-copy-release",
+        path="src/apm_cli/utils/file_ops.py",
+        old="        robust_copytree(src, dst, symlinks=True)\n",
+        new="        shutil.copytree(src, dst, symlinks=True)\n",
+        intent="A directory entry is copied with its links without dropping proofs at the destination.",
     ),
     MutationCase(
         guard_id="transport-platform-ls-remote-tag-commits",

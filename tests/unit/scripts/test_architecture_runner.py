@@ -737,6 +737,7 @@ install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
 install-deployment-replay-allowlists
+install-deployment-shell-bookkeeping-env
 install-deployment-verdict-core-owner
 install-deployment-verdict-output-judge
 install-deployment-user-scope-source-root
@@ -915,6 +916,7 @@ transport-platform-hook-command-display
 transport-platform-host-credential-resolution
 transport-platform-host-reference-coordinates
 transport-platform-http-session-construction
+transport-platform-link-copy-release
 transport-platform-ls-remote-tag-commits
 transport-platform-marketplace-catalog-credentials
 transport-platform-marketplace-package-remote
