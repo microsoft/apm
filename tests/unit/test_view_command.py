@@ -1196,6 +1196,23 @@ class TestDisplayRegistryVersions:
         assert "ViewOnlyValue1234" not in result.output, result.output
         assert "API_KEY" not in result.output, result.output
 
+    @pytest.mark.parametrize(
+        ("value", "manifest"),
+        [
+            ("Pw0q", "name: p\nversion: 0.1.0\nx: !<https://u:Pw0q@host.example/t> v\n"),
+            ("Val0qSecret", "name: p\nversion: 0.1.0\nenv:\n  API_KEY: !!int Val0qSecret\n"),
+        ],
+        ids=["tag-with-user-info", "unlocated-value-error"],
+    )
+    def test_a_yaml_error_never_prints_a_value_from_the_file(
+        self, tmp_path, monkeypatch, value: str, manifest: str
+    ) -> None:
+        result = self._view_registry(tmp_path, monkeypatch, manifest, enabled=True)
+        assert result.exit_code == 1, result.output
+        assert "Failed to parse apm.yml: invalid YAML" in result.output, result.output
+        assert value not in result.stdout, result.stdout
+        assert value not in result.stderr, result.stderr
+
     def test_no_registry_configured_exits_with_error(self, tmp_path) -> None:
         """When no registry is configured at all, _display_registry_versions exits 1."""
         from apm_cli.commands.view import _display_registry_versions

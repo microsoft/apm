@@ -410,16 +410,25 @@ def _manifest_failure(exc: Exception) -> str:
     """Why the project apm.yml could not be used, without repeating its contents.
 
     A disabled registries feature is named as such (the file is valid). A YAML
-    syntax error gives its line, column and parser reason only: the parser's
-    source excerpt can quote any value in the file.
+    error gives its line, column and parser reason only (the parser's source
+    excerpt can quote any value in the file), and a YAML error without a
+    location gives no detail at all. Every shown text renders through the
+    shared formatter.
     """
+    import yaml
+
     from ..deps.registry.feature_gate import PackageRegistryFeatureDisabledError
     from ..utils.credential_rendering import redact_embedded_urls, redact_secrets
 
+    def shown(text: str) -> str:
+        return redact_secrets(redact_embedded_urls(text))
+
     if isinstance(exc, PackageRegistryFeatureDisabledError):
-        return redact_secrets(redact_embedded_urls(str(exc)))
+        return shown(str(exc))
+    yaml_failure = False
     seen: BaseException | None = exc
     while seen is not None:
+        yaml_failure = yaml_failure or isinstance(seen, yaml.YAMLError)
         mark = getattr(seen, "context_mark", None) or getattr(seen, "problem_mark", None)
         if mark is not None:
             reason = ", ".join(
@@ -428,9 +437,11 @@ def _manifest_failure(exc: Exception) -> str:
                 if part
             )
             where = f"line {mark.line + 1}, column {mark.column + 1}"
-            return f"Failed to parse apm.yml: invalid YAML at {where}: {reason or 'malformed YAML'}"
+            return f"Failed to parse apm.yml: invalid YAML at {where}: {shown(reason or 'malformed YAML')}"
         seen = seen.__cause__ or seen.__context__
-    return f"Failed to parse apm.yml: {redact_secrets(redact_embedded_urls(str(exc)))}"
+    if yaml_failure:
+        return "Failed to parse apm.yml: invalid YAML"
+    return f"Failed to parse apm.yml: {shown(str(exc))}"
 
 
 def _display_registry_versions(
