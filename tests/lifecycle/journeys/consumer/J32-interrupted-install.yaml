@@ -63,37 +63,38 @@ steps:
     exit: 0
     files: [apm.lock.yaml, .gitattributes, apm_modules/, .claude/skills/s2/SKILL.md]
 known_cells:
-  # #6617: _stop_on_unfinished_install prints its stop as plain text (no [x]),
-  # so the exit-1 stop is unannounced to I7 and O5 (fix: the cli.py owner).
+  # #6649: _stop_on_unfinished_install prints its stop as plain text (no [x]),
+  # so the exit-1 stop is unannounced to I7 and O5; #6649 fixes it and removes the marks.
   - id: unfinished-install-stop-unmarked-i7
     law: I7
-    tracking: "#6617"
+    tracking: "#6649"
     step: 2
     match: "without announcing why"
   - id: unfinished-install-stop-unmarked-o5
     law: O5
-    tracking: "#6617"
+    tracking: "#6649"
     step: 2
     match: "without an \\[x\\] or error line"
   - id: unfinished-install-stop-unmarked-o5-step5
     law: O5
-    tracking: "#6617"
+    tracking: "#6649"
     step: 5
     match: "without an \\[x\\] or error line"
-  # #6617: the reader's 'apm install' (interrupted-add-orphaned) cannot continue:
-  # install refuses the same unreadable record and asks to delete it first.
+  # #6649: the reader's 'apm install' (interrupted-add-orphaned) cannot continue:
+  # install refuses the same unreadable record and asks to delete it first; #6649
+  # fixes the remedy and removes the marks.
   - id: orphaned-record-install-refuses-key
     law: KEY
-    tracking: "#6617"
+    tracking: "#6649"
     step: 6
     match: "after 'apm install' "
   - id: orphaned-record-install-refuses-o5
     law: O5
-    tracking: "#6617"
+    tracking: "#6649"
     step: 6
     match: "'apm install' exited 1, step expects 0"
   - id: orphaned-record-install-refuses-o9
     law: O9
-    tracking: "#6617"
+    tracking: "#6649"
     step: 6
     match: "expected change .* did not happen"
