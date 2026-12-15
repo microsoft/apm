@@ -780,6 +780,7 @@ def _handle_mcp_install(  # noqa: PLR0913
         target_decision=target_decision,
         registry=(resolved_registry_url, registry_source),
         mcp_version=mcp_version,
+        dev=dev,
     )
     from ..install.commit_gate import judge_mcp_install_files
 
@@ -2066,7 +2067,6 @@ def _install_apm_packages(ctx, outcome):
 # ---------------------------------------------------------------------------
 # Pipeline entry point -- thin re-export preserving the patch path
 # ``apm_cli.commands.install._install_apm_dependencies`` used by tests.
-#
 # The real implementation lives in ``apm_cli.install.pipeline`` (F2).
 # ---------------------------------------------------------------------------
 def _install_apm_dependencies(

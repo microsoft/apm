@@ -127,6 +127,7 @@ def run_mcp_policy_preflight(
     target_decision: EffectiveTargetDecision,
     registry: tuple[str | None, str | None] = (None, None),
     mcp_version: str | None = None,
+    dev: bool = False,
 ) -> None:
     """Judge a direct MCP install through the commit gate before any persistent write.
 
@@ -142,6 +143,7 @@ def run_mcp_policy_preflight(
     from ...models.apm_package import APMPackage
     from ...models.dependency.mcp import MCPDependency
     from ...policy.install_preflight import PolicyBlockError
+    from ...policy.mcp_version_pinning import root_mcp_policy_inputs
     from ..commit_gate import enforce_mcp_policy, mcp_gate_apm_deps, refuse_blocked_mcp
 
     resolved_transport = transport
@@ -184,6 +186,8 @@ def run_mcp_policy_preflight(
                 dry_run=logger.dry_run,
                 effective_target=target_decision.canonical_targets,
                 effective_target_source=target_decision.source,
+                # The pin rule judges this server as apm.yml will declare it (#6590).
+                root_mcp_deps=root_mcp_policy_inputs(manifest, adding=dependency, adding_dev=dev),
             )
     except PolicyBlockError as exc:
         refuse_blocked_mcp(logger, exc)

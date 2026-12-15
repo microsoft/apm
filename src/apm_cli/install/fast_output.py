@@ -361,7 +361,7 @@ def check_merged_mcp(
         mcp_gate_apm_deps,
     )
     from apm_cli.install.mcp.integration import prepare_mcp_integration
-    from apm_cli.install.phases.policy_gate import root_mcp_policy_inputs
+    from apm_cli.policy.mcp_version_pinning import root_mcp_policy_inputs
 
     prepared = prepare_mcp_integration(
         apm_package=manifest,

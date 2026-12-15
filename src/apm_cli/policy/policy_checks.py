@@ -25,7 +25,7 @@ from ..core.remediation import (
 from . import unmanaged_scan
 from .allowlist_remedy import with_allowlist_next_step as _advise
 from .attribution import RuleHit, allow_hit, entry_hit, value_hit, value_hits
-from .mcp_version_pinning import check_mcp_pinned_version
+from .mcp_version_pinning import check_mcp_pinned_version, root_mcp_policy_inputs
 from .models import (
     CheckResult,
     CIAuditResult,
@@ -1982,7 +1982,7 @@ def run_policy_checks(
         policy=policy,
         mcp_deps=mcp_deps,
         mcp_brought_in_by=mcp_brought_in_by,
-        root_mcp_deps=manifest.get_all_mcp_dependencies(),
+        root_mcp_deps=root_mcp_policy_inputs(manifest),
         # effective_target=None: the manifest target check runs below.
         fail_fast=fail_fast,
         manifest_includes=manifest.includes,

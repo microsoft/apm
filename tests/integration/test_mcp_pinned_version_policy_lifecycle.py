@@ -288,6 +288,48 @@ def test_install_mcp_judges_only_the_server_it_adds(
     assert f"{other} -- 'latest' moves ({_FIX})" in output
 
 
+def test_install_mcp_judges_the_server_as_apm_yml_will_declare_it(
+    tmp_path: Path, apm_binary_path: Path, registry: LocalMcpRegistry
+) -> None:
+    """`apm install --mcp X --mcp-version 1.2.3` must not pass a dev `latest` of X that
+    the write keeps: block refuses before any write, as audit does; without it, the
+    same command is admitted (#6590)."""
+    project = _Project(tmp_path, apm_binary_path, registry)
+    project.set_policy(_policy(require_pinned_version=True))
+    manifest = project.write_manifest(
+        [_entry(_SERVER, "1.2.3")], dev_mcp=[_entry(_SERVER, "latest")]
+    )
+    project.audit("pinned-version-prospective-seed")
+
+    refused = project.run(
+        "install",
+        "--mcp",
+        _SERVER,
+        "--mcp-version",
+        "1.2.3",
+        "--force",
+        scenario="pinned-version-prospective",
+    )
+    output = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode != 0, output
+    assert f"{_SERVER} -- 'latest' moves ({_FIX})" in output
+    assert (project.root / "apm.yml").read_bytes() == manifest
+    assert _HOST not in project.mcp_config_text()
+
+    project.write_manifest([_entry(_SERVER, "1.2.3")])
+    project.audit("pinned-version-prospective-control-seed")
+    admitted = project.run(
+        "install",
+        "--mcp",
+        _SERVER,
+        "--mcp-version",
+        "1.2.3",
+        "--force",
+        scenario="pinned-version-prospective-control",
+    )
+    assert admitted.returncode == 0, admitted.stdout + admitted.stderr
+
+
 def test_the_default_judges_nothing_and_a_child_cannot_turn_it_off(
     tmp_path: Path, apm_binary_path: Path, registry: LocalMcpRegistry
 ) -> None:

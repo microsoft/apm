@@ -566,7 +566,7 @@ def run_mcp_integration(  # noqa: PLR0913
     # before MCPIntegrator writes runtime configs.
     if should_install and not policy_enforced:
         from apm_cli.install.commit_gate import enforce_mcp_policy, mcp_gate_apm_deps
-        from apm_cli.install.phases.policy_gate import root_mcp_policy_inputs
+        from apm_cli.policy.mcp_version_pinning import root_mcp_policy_inputs
 
         enforce_mcp_policy(
             mcp_deps,

@@ -47,6 +47,26 @@ def unpinned_reason(version: object) -> str | None:
     return f"'{text}' is not an exact version ({_FIX})"
 
 
+def root_mcp_policy_inputs(apm_package, *, adding=None, adding_dev=False, brought=None) -> list:
+    """The one decision on which root-manifest MCP servers an install or audit judges.
+
+    ``apm install --mcp`` judges, before it writes, the declarations of the server
+    it is *adding* as the manifest will hold them: the new entry, plus every
+    same-name production and dev declaration except the one the write replaces
+    (the first in the section it writes, dev when *adding_dev*). A named install
+    judges the root servers its packages also declare (*brought*, #5555); every
+    other install and audit judges every root declaration, production and dev.
+    """
+    prod = list(apm_package.get_mcp_dependencies()) if apm_package is not None else []
+    dev = list(apm_package.get_dev_mcp_dependencies()) if apm_package is not None else []
+    if adding is not None:
+        written, other = (dev, prod) if adding_dev else (prod, dev)
+        kept = [s for s in written if s.name == adding.name][1:]
+        return [adding, *kept, *(s for s in other if s.name == adding.name)]
+    declared = prod + dev
+    return declared if brought is None else [s for s in declared if s.name in brought]
+
+
 def _is_root_registry_server(server: object) -> bool:
     return getattr(server, "registry", None) is not False and not getattr(
         server, "resolved_by", None
