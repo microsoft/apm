@@ -183,31 +183,25 @@ def _write_manifest(root: Path, body: str) -> Path:
 
 @pytest.mark.req("req-tg-008")
 @pytest.mark.xfail(strict=True, reason=_AHEAD_OF_0_1_89)
-def test_a_project_manifest_empty_targets_list_is_rejected(tmp_path: Path) -> None:
-    """OpenAPM v0.1 req-tg-008: an empty `targets:` value is rejected. APM accepts it in a
-    project manifest ahead of amendment 0.1.89, so this v0.1 cell is a strict xfail."""
+def test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests(
+    tmp_path: Path,
+) -> None:
+    """The ONE cell pinning the deviation (INT R-AHEAD). OpenAPM v0.1 req-tg-008: an empty
+    `targets:` value is rejected. Ahead of amendment 0.1.89 APM accepts it in a project
+    manifest (a declared empty team) and in a dependency package's manifest (no
+    package-side restriction), so this v0.1 cell is a strict xfail until the cut."""
     from apm_cli.core.target_detection import resolve_manifest_target_decision
 
     project = tmp_path / "project"
     manifest = _write_manifest(project, "targets: []\n")
+    dependency = _write_manifest(tmp_path / "dependency", "targets: []\n")
 
     with pytest.raises((ValueError, TargetResolutionError)):
         resolve_manifest_target_decision(
             project, manifest_path=manifest, explicit_target=None, create_config=False
         )
-
-    assert manifest.read_text(encoding="ascii").endswith("targets: []\n")
-
-
-@pytest.mark.req("req-tg-008")
-@pytest.mark.xfail(strict=True, reason=_AHEAD_OF_0_1_89)
-def test_a_dependency_manifest_empty_targets_list_is_rejected(tmp_path: Path) -> None:
-    """OpenAPM v0.1 req-tg-008: a dependency package's empty `targets:` value is rejected.
-    APM accepts it (no package-side restriction) ahead of amendment 0.1.89."""
-    manifest = _write_manifest(tmp_path / "dependency", "targets: []\n")
-
     with pytest.raises((ValueError, TargetResolutionError)):
-        APMPackage.from_apm_yml(manifest, create_config=False)
+        APMPackage.from_apm_yml(dependency, create_config=False)
 
     assert manifest.read_text(encoding="ascii").endswith("targets: []\n")
 

@@ -3355,8 +3355,7 @@
     },
     {
       "behavioral_tests": [
-        "tests/spec_conformance/test_manifest_reqs.py::test_a_dependency_manifest_empty_targets_list_is_rejected",
-        "tests/spec_conformance/test_manifest_reqs.py::test_a_project_manifest_empty_targets_list_is_rejected",
+        "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
         "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-singular-list]",
@@ -3377,10 +3376,9 @@
       "partial": "amendment-ahead deviation (INT R-6613): an empty `targets:` list is accepted in a project manifest (a declared empty team) and in a dependency package's manifest (no package-side restriction) per proposed amendment 0.1.89 (editor's draft); v0.1 requires rejection. A null or empty-string `targets:`, an empty singular `target:` and an empty `targets:` list in a user-scope manifest are still rejected",
       "section": "8.5.3",
       "status": "partial",
-      "test_count": 15,
+      "test_count": 14,
       "tests": [
-        "tests/spec_conformance/test_manifest_reqs.py::test_a_dependency_manifest_empty_targets_list_is_rejected",
-        "tests/spec_conformance/test_manifest_reqs.py::test_a_project_manifest_empty_targets_list_is_rejected",
+        "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
         "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-singular-list]",
