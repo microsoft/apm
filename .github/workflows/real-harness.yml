@@ -180,10 +180,11 @@ jobs:
             echo "::error::${PACKAGE}@${VERSION} integrity ${PUBLISHED} does not match the pinned ${PINNED}"
             exit 1
           fi
-          # Copilot, Pi and Codex pins need no install script. Claude Code's postinstall copies
-          # its platform binary out of the pinned optional dependency (no network), so
-          # it keeps scripts; no job step before the probe ever holds a token.
-          # Claude and OpenCode link their platform binary in a postinstall script.
+          # Install scripts run for an allowlist of two pins only, and only their own
+          # package's script: Claude Code's and OpenCode's postinstall select the
+          # platform binary out of a pinned, integrity-locked optional dependency (no
+          # network). Every other install, and every other package, runs with
+          # --ignore-scripts. This job holds no token: contents: read, no environment.
           case "$HARNESS" in claude|opencode) IGNORE= ;; *) IGNORE=--ignore-scripts ;; esac
           npm ci --prefix "$PIN_DIR" --no-fund --no-audit $IGNORE
           echo "$PWD/$PIN_DIR/node_modules/.bin" >> "$GITHUB_PATH"

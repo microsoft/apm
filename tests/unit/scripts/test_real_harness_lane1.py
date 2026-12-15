@@ -125,6 +125,24 @@ def test_every_pin_is_a_locked_npm_directory_and_the_floor_is_the_oldest(harness
         assert locked["integrity"].startswith("sha512-")
 
 
+def test_install_scripts_run_only_for_the_allowlisted_pins_own_package() -> None:
+    """npm ci keeps scripts for claude and opencode only; no other package in their tree has one."""
+    workflow = (HERE.parents[1] / ".github/workflows/real-harness.yml").read_text(encoding="utf-8")
+    assert 'case "$HARNESS" in claude|opencode) IGNORE= ;; *) IGNORE=--ignore-scripts ;; esac' in (
+        workflow
+    )
+    for harness in ("claude", "opencode"):
+        target = TARGETS["targets"][harness]
+        for version in target["pins"]:
+            lock = json.loads(
+                (HERE / "npm" / f"{harness}-{version}" / "package-lock.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            scripted = [k for k, v in lock["packages"].items() if v.get("hasInstallScript")]
+            assert scripted == [f"node_modules/{target['package']}"]
+
+
 def test_codex_floor_is_its_code_declared_minimum() -> None:
     assert TARGETS["targets"]["codex"]["floor"] == MINIMUM_CODEX_VERSION
 
