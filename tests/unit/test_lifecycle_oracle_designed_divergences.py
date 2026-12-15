@@ -1,11 +1,10 @@
-"""I3-X2 and I3-X3: the two designed install --frozen / audit --ci divergences of #5549.
+"""I3-X2: the designed install --frozen / audit --ci divergence of #5549.
 
 I3-X2 (ruling D1): ``audit --ci`` refuses lockfile fields this APM does not know,
-which ``install --frozen`` accepts. I3-X3 (promise 6): after a multi-target
-recorded-target fallback the same checkout holds both harness dirs, so a second
-``install --frozen`` is an ambiguous harness and exits 2 until apm.yml declares
-``targets:``. Both are exempt and earn no I3 receipt; these negative controls
-keep the exceptions narrow.
+which ``install --frozen`` accepts. It is exempt and earns no I3 receipt; these
+negative controls keep the exception narrow. The former I3-X3 (an ambiguous
+harness after a multi-target fallback) is gone: several harnesses now select
+their union (#5955 T3), so an ambiguity stop fails I3 like any other.
 """
 
 from __future__ import annotations
@@ -57,14 +56,10 @@ def test_another_audit_failure_still_fails_i3() -> None:
     assert messages == ["audit --ci exited 1 but install --frozen exited 0"]
 
 
-def test_ambiguous_harness_after_a_passing_audit_is_exempt_and_earns_no_receipt() -> None:
-    assert _i3(_AMBIGUOUS, _AUDIT_OK, frozen=2, audit=0) is None
-
-
-def test_ambiguous_harness_without_the_targets_remedy_fails_i3() -> None:
-    bare = "Error: Multiple harnesses detected: claude, copilot\n"
-    messages = [v.message for v in _i3(bare, _AUDIT_OK, frozen=2, audit=0)]
-    assert messages == ["ambiguous harness without the 'targets:' remedy"]
+def test_an_ambiguous_harness_stop_after_a_passing_audit_fails_i3() -> None:
+    """#5955 T3: the I3-X3 exemption is retired; an ambiguity stop is never designed."""
+    messages = [v.message for v in _i3(_AMBIGUOUS, _AUDIT_OK, frozen=2, audit=0)]
+    assert "audit --ci exited 0 but install --frozen exited 2" in messages
 
 
 def test_another_frozen_failure_after_a_passing_audit_still_fails_i3() -> None:
