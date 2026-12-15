@@ -1,9 +1,0 @@
-{
-  "id": "update-report-masked-ref-comparison",
-  "summary": "The apm update --format json report compares display-masked refs, so a ref-only update between two refs that mask alike reports observed unknown although the lockfile shows it applied (#6586).",
-  "properties": [
-    "outcome.status_matches_state"
-  ],
-  "bounded_by": "tests/unit/commands/test_update_report.py::test_ref_only_change_needs_the_new_ref",
-  "next_decision": "Compare raw refs in _update_report._target and _observed while _pin keeps the emitted fields masked (#6586)."
-}
