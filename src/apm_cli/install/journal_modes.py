@@ -673,3 +673,29 @@ def note_abort(journal: Any, prior: bytes | None) -> None:
         journal._note_abort(prior)
     except OSError as exc:
         _log.warning("Could not record the rollback in the deploy journal: %s", exc)
+
+
+def mark_workspace(journal: Any) -> None:
+    """Mark a replayable store's workspace before the store reaches APM home (#6383)."""
+    if journal.root is not None:
+        from apm_cli.install.unfinished_marker import mark
+
+        mark(journal.workspace)
+
+
+def clear_workspace(journal: Any) -> None:
+    """Unmark the workspace once neither its record nor another of its stores is left."""
+    if journal.root is None:
+        return
+    from apm_cli.install.deploy_snapshot import has_abandoned_journals
+    from apm_cli.install.manifest_journal import manifest_record_path
+    from apm_cli.install.unfinished_marker import clear
+
+    workspace = journal.workspace
+    clear(
+        workspace,
+        lambda: (
+            manifest_record_path(workspace).exists()
+            or has_abandoned_journals(journal.store_parent, journal.root, workspace)
+        ),
+    )

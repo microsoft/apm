@@ -145,6 +145,7 @@ class DeployJournal:
     def _store(self) -> Path:
         if self.store is None:
             _modes.private_dir(self.store_parent)
+            _modes.mark_workspace(self)  # before the store: a reader stats it first
             self.store = Path(tempfile.mkdtemp(prefix=_STORE_PREFIX, dir=self.store_parent))
             _modes.own_store(self.store)  # a reader asks this lock whether its install runs
             if self.root is not None:
@@ -386,6 +387,7 @@ class DeployJournal:
         with contextlib.suppress(OSError):
             release_held(store.parent)
             store.parent.rmdir()
+        _modes.clear_workspace(self)
 
 
 @dataclass(frozen=True)

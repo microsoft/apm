@@ -254,6 +254,9 @@ class ManifestJournal:
             "resolved": str(_resolved(self.manifest_path)),
         }
         self.staged: tuple[Path, str, bool] | None = None  # (path, text, exact) at the commit
+        from apm_cli.install.unfinished_marker import mark
+
+        mark(self.workspace)  # before the record: a reader stats it first (#6383)
         _write(self.path, self._record, own=True)
         _ACTIVE = self
 
@@ -319,6 +322,17 @@ class ManifestJournal:
             self.staged = None
             _forget_manifest_reads()
         _remove(self.path)
+        _unmark(self.workspace)
+
+
+def _unmark(workspace: Path) -> None:
+    """Unmark *workspace* once no deploy store is left either (the store may settle last)."""
+    from apm_cli.core.scope import get_apm_home
+    from apm_cli.install.deploy_snapshot import has_abandoned_journals
+    from apm_cli.install.unfinished_marker import clear
+
+    snapshots = get_apm_home() / "install-snapshots"
+    clear(workspace, lambda: has_abandoned_journals(snapshots, None, workspace))
 
 
 # The apm.yml an install staged for its commit point, by path: this process reads it (#6383).
