@@ -54,6 +54,42 @@ def retire_pending_mcp_rows(
     return pending
 
 
+def pending_mcp_verdicts(
+    lock: LockFile, project_root: Path, *, user_scope: bool
+) -> list[tuple[str, str, str, bool]]:
+    """Read-only: ``(runtime, name, config, proven)`` of each pending row whose entry is present.
+
+    *proven* is whether the recorded fingerprint proves the entry, so the next
+    complete install removes it; otherwise that install keeps and reports it.
+    An entry no longer in its config has nothing left to judge.
+    """
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.factory import ClientFactory
+    from apm_cli.install.mcp.ownership import _native_config_key
+    from apm_cli.install.mcp.removal_proof import _existing_servers, mcp_removal_conflicts
+
+    hashes = DeploymentLedgerCodec.mcp_native_hashes(lock)
+    verdicts: list[tuple[str, str, str, bool]] = []
+    for runtime, names in sorted(lock._pending_mcp_retirements.items()):
+        try:
+            client = ClientFactory.create_client(
+                runtime, project_root=project_root, user_scope=user_scope
+            )
+            existing = _existing_servers(client, None) if names else {}
+        except (ValueError, OSError):
+            continue
+        for name in sorted(names):
+            stored = lock.mcp_configs.get(name)
+            if _native_config_key(client, name, stored_config=stored) not in existing:
+                continue
+            conflicts = mcp_removal_conflicts(
+                client, {name}, lock.mcp_configs, {name: hashes.get(runtime, {}).get(name)}
+            )
+            display = _display(runtime, project_root, user_scope)
+            verdicts.append((runtime, name, display, not conflicts))
+    return verdicts
+
+
 def _retire(
     name: str,
     runtime: str,
