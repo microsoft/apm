@@ -737,6 +737,27 @@ CLAUDE_HOOK_EVENTS: frozenset[str] = frozenset(
     }
 )
 CLAUDE_HOOKS_DOC = "https://code.claude.com/docs/en/hooks"
+# https://geminicli.com/docs/hooks/ (the event table in Gemini CLI's docs/hooks/index.md).
+# Update this one list when Gemini CLI documents a new event (#6644). The Gemini entry of
+# _HOOK_EVENT_MAP follows Gemini CLI's own Claude migration (EVENT_MAPPING in
+# packages/cli/src/commands/hooks/migrate.ts): Claude's per-turn Stop is AfterAgent, not
+# the once-per-session SessionEnd. Any other event is skipped (representable_hooks).
+GEMINI_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "SessionStart",
+        "SessionEnd",
+        "BeforeAgent",
+        "AfterAgent",
+        "BeforeModel",
+        "AfterModel",
+        "BeforeToolSelection",
+        "BeforeTool",
+        "AfterTool",
+        "PreCompress",
+        "Notification",
+    }
+)
+GEMINI_HOOKS_DOC = "https://geminicli.com/docs/hooks/"
 # A well-formed event name; anything else (control bytes, punctuation) fails closed.
 _EVENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 
@@ -808,6 +829,18 @@ def representable_hooks(
                     warn_for,
                     f"event '{safe_event}' is not a documented Claude Code hook event "
                     f"(see {CLAUDE_HOOKS_DOC})",
+                )
+            continue
+        if target == "gemini" and event not in GEMINI_HOOK_EVENTS:
+            # Gemini CLI ignores any other key (a malformed one included), so writing it
+            # would leave a dead hook (#6644). Not kept: the next install retires an
+            # entry an older APM wrote under it, as for any event no longer produced.
+            dropped = "events"
+            if warn_for is not None:
+                _warn_unrepresentable(
+                    target,
+                    warn_for,
+                    f"event '{safe_event}' is not a Gemini CLI hook event (see {GEMINI_HOOKS_DOC})",
                 )
             continue
         if not isinstance(entries, list):
