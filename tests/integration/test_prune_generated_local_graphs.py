@@ -760,19 +760,31 @@ def test_prune_promotes_a_declared_survivor_whose_recorded_parent_it_keeps(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize(
+    ("roots", "q_spelling"),
+    [(["k", "p", "q"], "../c"), (["k", "q", "p"], "../../vendor/c")],
+    ids=["p-walked-first", "q-walked-first-respelled"],
+)
 def test_prune_draws_a_tied_child_by_the_promoted_survivors_new_key(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, roots: list[str], q_spelling: str
 ) -> None:
     """#6435: q and the promoted p both declare c at depth 1. Under p's old key
     (``local:vendor/p``) q ranks first; under the key apm.yml gives it
-    (``./vendor/p``) p does, so install records c under p, and prune must too."""
+    (``./vendor/p``) p does, so install records c under p, and prune must too,
+    also when q is walked first and spells c through another path to it."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     project = tmp_path / "proj"
     (project / ".claude").mkdir(parents=True)
     graph = _Graph(
         names=["c", "d", "k", "p", "q"],
-        edges={"c": [], "d": [], "k": [("p", "../p")], "p": [("c", "../c")], "q": [("c", "../c")]},
+        edges={
+            "c": [],
+            "d": [],
+            "k": [("p", "../p")],
+            "p": [("c", "../c")],
+            "q": [("c", q_spelling)],
+        },
         roots=["d", "k", "q"],
     )
     for name in graph.names:
@@ -781,7 +793,7 @@ def test_prune_draws_a_tied_child_by_the_promoted_survivors_new_key(
     installed = _run(project, "install")
     assert installed.exit_code == 0, installed.output
     assert _graph_rows(project)["c"]["resolved_by"] == "_local/q"
-    graph.roots = ["k", "p", "q"]  # drop d, declare p directly
+    graph.roots = roots  # drop d, declare p directly
     _write_project(project, graph)
 
     pruned = _run(project, "prune")
