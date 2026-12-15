@@ -245,3 +245,41 @@ def test_a_run_that_verified_the_projection_records_it_without_parsing_the_lock_
     capsys.readouterr()
     assert verdict_record.replay(["install"]) is True
     assert "up to date in " in capsys.readouterr().out
+
+
+def _case_sensitive(path: Path) -> bool:
+    probe = path / "CaseProbe"
+    probe.mkdir()
+    try:
+        return not (path / "caseprobe").exists()
+    finally:
+        probe.rmdir()
+
+
+def test_a_projected_hit_hashes_the_source_cased_copy(project: Path, capsys) -> None:
+    """#6360 x #6359 (red before the fold: the projection dropped
+    materialization_repo_url, so the hit looked for apm_modules/o/p and missed):
+    the projected replay hashes the copy at apm_modules/O/P, where the install placed it."""
+    modules = project / "apm_modules"
+    if not _case_sensitive(modules):
+        pytest.skip("needs a case-sensitive filesystem")
+    placed = modules / "O" / "P"
+    placed.parent.mkdir()
+    (modules / "o" / "p").rename(placed)
+    (modules / "o").rmdir()
+    lock = project / "apm.lock.yaml"
+    with lock.open("a", encoding="utf-8") as handle:
+        handle.write("  materialization_repo_url: O/P\n")
+    from apm_cli.deps.lockfile import LockFile
+
+    row = LockFile.read(lock).dependencies["o/p"]
+    assert row.to_dependency_ref().get_install_path(modules) == placed
+    _record()
+    capsys.readouterr()
+    assert _projection(project), "the hit must read the projection"
+
+    assert verdict_record.replay(["install"]) is True, "the source-cased copy was not found"
+    assert "up to date in " in capsys.readouterr().out
+    (placed / "apm.yml").write_text("name: tampered\n", encoding="utf-8")
+    assert verdict_record.replay(["install"]) is False, "the hit did not hash apm_modules/O/P"
+    assert capsys.readouterr().out == ""
