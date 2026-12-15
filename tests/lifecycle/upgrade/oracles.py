@@ -64,6 +64,42 @@ def load_allowlist(path: Path = ALLOWLIST_PATH) -> tuple[Delta, ...]:
 ALLOWLIST = load_allowlist()
 
 
+@dataclass(frozen=True)
+class Incompatibility:
+    """A documented reverse break: one producer series, world and back-step."""
+
+    producer: str
+    world: str
+    step: str
+    refusal: str
+    docs: str
+    reason: str
+    release: str
+    review: str
+    remove_when: str
+
+    def applies(self, producer: str, world: str) -> bool:
+        return producer.startswith(self.producer) and world == self.world
+
+
+def load_incompatibilities(path: Path = ALLOWLIST_PATH) -> tuple[Incompatibility, ...]:
+    data = load_yaml(path) or {}
+    return tuple(Incompatibility(**row) for row in data.get("incompatibilities") or [])
+
+
+INCOMPATIBILITIES = load_incompatibilities()
+
+
+def documented_refusal(step: Any, known: Incompatibility) -> list[str]:
+    """The documented refusal must reproduce: exit 1 with its text, never a silent pass."""
+    if step.returncode == 1 and known.refusal in step.output:
+        return []
+    return [
+        f"U4a documented incompatibility ({known.review}, {known.docs}) did not reproduce: "
+        f"'{known.step}' exit {step.returncode}: {step.output[-800:]}"
+    ]
+
+
 def _allowed_paths(allowlist: tuple[Delta, ...]) -> tuple[str, ...]:
     return tuple(delta.path for delta in allowlist if delta.path)
 

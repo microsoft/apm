@@ -103,3 +103,53 @@ def test_widening_an_existing_row_to_additive_counts_as_growth() -> None:
         "deltas[0]: review must cite '#<issue or PR>'",
         "dependencies[].x: a new delta is introduced by 0.41.0, not None",
     ]
+
+
+_DOCS = harness_ratchet.ROOT / "docs" / "src" / "content" / "docs"
+
+
+def incompatibility_problems(rows: list[dict], matrix: tuple[str, ...]) -> list[str]:
+    """Each documented reverse break is keyed, reviewed, linked and still in the matrix."""
+    problems = []
+    for index, row in enumerate(rows):
+        where = f"incompatibilities[{index}]"
+        if not all(row.get(key) for key in ("producer", "world", "step", "refusal")):
+            problems.append(f"{where}: key it by producer, world, step and refusal text")
+        if not _REVIEW.match(str(row.get("review", ""))):
+            problems.append(f"{where}: review must cite '#<issue or PR>'")
+        page, _, anchor = str(row.get("docs", "")).partition("/#")
+        doc = _DOCS / f"{page}.md"
+        heading = "## " + anchor.replace("-", " ")
+        if not doc.is_file() or heading.lower() not in doc.read_text(encoding="utf-8").lower():
+            problems.append(f"{where}: docs {row.get('docs')!r} names no heading")
+        if not any(producer.startswith(str(row.get("producer"))) for producer in matrix):
+            problems.append(f"{where}: {row.get('remove_when')}")
+    return problems
+
+
+def test_every_documented_incompatibility_is_keyed_linked_and_live() -> None:
+    rows = list(
+        (yaml.safe_load(oracles.ALLOWLIST_PATH.read_text(encoding="utf-8")) or {}).get(
+            "incompatibilities"
+        )
+        or []
+    )
+    matrix = producers.producers(producers.candidate_version())
+    assert incompatibility_problems(rows, matrix) == []
+
+
+def test_a_stale_or_unlinked_incompatibility_is_refused() -> None:
+    row = {
+        "producer": "0.38.",
+        "world": "primitives",
+        "step": "install --frozen",
+        "refusal": "x",
+        "docs": "reference/compatibility/#no-such-heading",
+        "review": "6377",
+        "remove_when": "drops when 0.38.x leaves the producer matrix",
+    }
+    assert incompatibility_problems([row], ("0.39.4", "0.40.3")) == [
+        "incompatibilities[0]: review must cite '#<issue or PR>'",
+        "incompatibilities[0]: docs 'reference/compatibility/#no-such-heading' names no heading",
+        "incompatibilities[0]: drops when 0.38.x leaves the producer matrix",
+    ]

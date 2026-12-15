@@ -6,5 +6,22 @@
 # only kind U4b lets a previous release refuse to certify).
 # tests/quality/test_upgrade_allowed_deltas.py refuses a row the base ref lacks
 # unless it is reviewed and introduced by the release being made.
+#
+# incompatibilities: documented reverse breaks, keyed by producer series, world
+# and back-step. The lane drops that one U4a finding only when the documented
+# refusal reproduces (a silent pass or another failure stays red), and the row
+# drops when its producer series leaves the matrix.
 schema_version: 1
 deltas: []
+incompatibilities:
+  - producer: "0.39."
+    world: primitives
+    step: install --frozen
+    refusal: "deployed files do not match the hashes recorded in apm.lock.yaml"
+    docs: reference/compatibility/#upgrade-order
+    reason: >-
+      After the candidate re-renders the Copilot hook (#6162), 0.39.x needs
+      0.40.3+ for install --frozen.
+    release: 0.40.4
+    review: "#6377"
+    remove_when: drops when 0.39.x leaves the producer matrix

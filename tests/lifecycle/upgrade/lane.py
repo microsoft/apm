@@ -331,11 +331,20 @@ def findings(cell: Cell) -> list[str]:
             f"U3 'install' output oracle (prep, {cell.candidate.label}): {cell.prep.oracle_error}"
         )
     if ("install", "--frozen") in cell.back:
-        out += oracles.u4a_frozen_tolerance(
-            cell.back[("install", "--frozen")],
-            lock_version_advanced=cell.lock_version_advanced,
-            before=cell.candidate_state,
-        )
+        frozen = cell.back[("install", "--frozen")]
+        known = [
+            row
+            for row in oracles.INCOMPATIBILITIES
+            if row.step == "install --frozen" and row.applies(cell.producer.label, cell.world)
+        ]
+        if known:
+            out += oracles.documented_refusal(frozen, known[0])
+        else:
+            out += oracles.u4a_frozen_tolerance(
+                frozen,
+                lock_version_advanced=cell.lock_version_advanced,
+                before=cell.candidate_state,
+            )
     if ("audit", "--ci") in cell.back:
         out += oracles.u4b_audit_certification(
             cell.back[("audit", "--ci")],

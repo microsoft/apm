@@ -268,3 +268,43 @@ def test_a_reviewed_refusal_that_writes_is_a_finding() -> None:
     assert oracles.u4b_audit_certification(rewrote, allowlist=additive, before=_STATE) == [
         "U4b producer 'audit --ci' refused on reviewed fields but changed durable state"
     ]
+
+
+_KNOWN = oracles.Incompatibility(
+    producer="0.39.",
+    world="primitives",
+    step="install --frozen",
+    refusal="deployed files do not match the hashes recorded in apm.lock.yaml",
+    docs="reference/compatibility/#upgrade-order",
+    reason="r",
+    release="0.40.4",
+    review="#6377",
+    remove_when="drops when 0.39.x leaves the producer matrix",
+)
+
+
+def test_a_documented_incompatibility_must_reproduce_its_refusal() -> None:
+    documented = _step(
+        1, "[x] --frozen: deployed files do not match the hashes recorded in apm.lock.yaml."
+    )
+    assert oracles.documented_refusal(documented, _KNOWN) == []
+    silent = oracles.documented_refusal(_step(0, "ok"), _KNOWN)
+    other = oracles.documented_refusal(_step(1, "Traceback: boom"), _KNOWN)
+    assert [line.split(":")[0] for line in silent + other] == [
+        "U4a documented incompatibility (#6377, reference/compatibility/#upgrade-order) did not reproduce",
+    ] * 2
+    assert _KNOWN.applies("0.39.4", "primitives")
+    assert not _KNOWN.applies("0.40.3", "primitives")
+    assert not _KNOWN.applies("0.39.4", "targets")
+
+
+def test_the_incompatibility_replaces_only_its_own_u4a_finding() -> None:
+    cell = _cell()
+    cell.producer = lane.Engine("0.39.4", ("apm",))
+    cell.world = "primitives"
+    cell.back = {
+        ("install", "--frozen"): lane.Step(("install", "--frozen"), 0, "", "", dict(_STATE))
+    }
+    assert [line.split(":")[0] for line in lane.findings(cell)] == [
+        "U4a documented incompatibility (#6377, reference/compatibility/#upgrade-order) did not reproduce"
+    ]
