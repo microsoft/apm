@@ -1140,7 +1140,8 @@ def test_the_replay_verifier_reads_each_package_file_once_without_stat_calls(
     }
     assert payload <= set(opened)
     assert sorted(set(opened)) == sorted(opened), "a package file was read twice"
-    assert {os.path.basename(path) for path in stated} <= {".apm-pin"}, stated
+    if hasattr(os, "O_NOFOLLOW"):  # elsewhere open_regular_file lstats each file first
+        assert {os.path.basename(path) for path in stated} <= {".apm-pin"}, stated
 
 
 def _same_size_same_mtime(path: Path) -> None:
