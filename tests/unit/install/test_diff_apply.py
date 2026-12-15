@@ -709,7 +709,10 @@ def _after_stamps_of(path: Path) -> None:
     racy (#6383): replay then keeps the journal instead of trusting the lockfile.
     """
     stamps = path.stat()
-    while time.time_ns() <= max(stamps.st_mtime_ns, stamps.st_ctime_ns):
+    stamp = max(stamps.st_mtime_ns, stamps.st_ctime_ns)
+    deadline = time.monotonic() + 2
+    while time.time_ns() <= stamp:
+        assert time.monotonic() < deadline, f"{path} is stamped ahead of the clock: {stamp}"
         time.sleep(0.001)
 
 
