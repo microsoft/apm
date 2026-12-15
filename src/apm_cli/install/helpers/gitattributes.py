@@ -762,11 +762,25 @@ def _sync(
 
 
 def _lock_stamp(project_root: Path) -> tuple[int, int, int] | None:
-    """The lockfile's identity by stat, so the check opens no file (perf budgets)."""
-    from ...deps.lockfile import get_lockfile_path
+    """The lockfile's identity by stat, so the check opens no file (perf budgets).
 
+    A project still on the legacy ``apm.lock`` has a lock too (the lock-path owner
+    names it), so install migrating it never counts as creating the first lock;
+    the rename keeps the stamp. Only a missing ``apm.lock.yaml`` asks the owner.
+    """
+    from ...deps.lockfile import get_lockfile_path, resolve_lockfile_path_for_read
+
+    path = get_lockfile_path(project_root)
     try:
-        status = get_lockfile_path(project_root).stat()
+        status = path.stat()
+    except FileNotFoundError:
+        legacy = resolve_lockfile_path_for_read(project_root, read_only=True)
+        if legacy == path:
+            return None
+        try:
+            status = legacy.stat()
+        except OSError:
+            return None
     except OSError:
         return None
     return (status.st_mtime_ns, status.st_size, status.st_ino)

@@ -1047,6 +1047,31 @@ def test_an_opted_in_project_hears_why_no_block_appears(
     assert world.attributes.read_bytes() == _OPTED_IN
 
 
+def test_a_legacy_locked_project_upgrades_without_a_block(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6621: a project on the legacy apm.lock filename already has a lock, so the
+    install that migrates it never creates a block; only the lock rename shows."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    world.attributes.unlink()
+    (world.root / "apm.lock.yaml").rename(world.root / "apm.lock")
+    _git(world.repo, "add", "-A")
+    _git(world.repo, "commit", "-qm", "a project an older APM installed")
+
+    installed = world.apm("install")
+
+    output = installed.stdout + installed.stderr
+    assert installed.returncode == 0, _evidence(installed)
+    assert not world.attributes.exists(), _evidence(installed)
+    assert "generated-marking" not in output, _evidence(installed)
+    prefix = world.root.relative_to(world.repo).as_posix().strip(".") + "/"
+    old, new = f"{prefix.lstrip('/')}apm.lock", f"{prefix.lstrip('/')}apm.lock.yaml"
+    changed = {line[3:] for line in _git(world.repo, "status", "--porcelain").splitlines()}
+    assert changed and changed <= {old, new, f"{old} -> {new}"}, changed
+
+
 def test_audit_checks_each_file_under_a_directory_only_claim(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
