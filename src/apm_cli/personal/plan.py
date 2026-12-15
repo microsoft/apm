@@ -501,10 +501,16 @@ def _selected_roots(
 
 def _skills_of(pkg: _Package, problems: list[str]) -> list[tuple[str, Path]]:
     """``(deployed name, source folder)`` of every skill an install of *pkg* deploys."""
-    from ..integration.skill_discovery import package_skills, resolved_skill_paths, walks_package
+    from ..integration.skill_discovery import (
+        package_skills,
+        resolved_skill_paths,
+        selection_ambiguities,
+        walks_package,
+    )
     from ..integration.skill_integrator import SkillIntegrator
     from ..models.dependency.subsets import merge_edge_selections
     from ..models.validation import PackageType, detect_package_type
+    from ..utils.diagnostics import printable_ascii_text
     from ..utils.path_security import has_symlink_component
 
     root = pkg.root
@@ -518,6 +524,15 @@ def _skills_of(pkg: _Package, problems: list[str]) -> list[tuple[str, Path]]:
                 # A walked bundle resolves its sources through the selection, as
                 # install does: a path selector picks that member of a same-name set.
                 subset = merge_edge_selections(pkg.edges).skill_subset
+                ambiguous = selection_ambiguities(root, subset)
+                for same in ambiguous:  # resolving would keep one of them silently
+                    shown = ", ".join(printable_ascii_text(path) for path in same)
+                    problems.append(
+                        f"{pkg.label}: skills: selects more than one skill that deploys "
+                        f"under one name ({shown}); keep one of these paths"
+                    )
+                if ambiguous:
+                    return []
                 paths = resolved_skill_paths(root, subset)
             else:
                 paths = SkillIntegrator.skill_source_paths(root, package_type)

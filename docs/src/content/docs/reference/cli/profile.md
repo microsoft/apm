@@ -86,7 +86,8 @@ dependencies:
       targets: [claude]
 ```
 
-A `skills:` entry that matches no skill of its package refuses the apply.
+A `skills:` entry that matches no skill of its package refuses the apply, and
+so does a selection that picks two skills that deploy under one name.
 
 Profiles carry skills only. A package in the selection that ships an agent,
 prompt, instruction, hook or any other primitive, or declares an MCP server,
@@ -144,8 +145,9 @@ verdict and output of `apm audit` (with or without `--ci`) never depend on
 personal state: it reads this checkout's record only to leave out exactly the
 personal copies the team lock does not record, and still scans every other
 file, hand-authored ones included. Personal copies are content-scanned when
-they are applied. The one exception: if the record cannot be read, audit
-excludes nothing and scans the personal copies like any other file.
+they are applied. The one exception: if the record or the checkout's Git
+folder cannot be read, audit excludes nothing and scans the personal copies
+like any other file (an unreadable Git folder also prints one warning).
 
 ## Related
 

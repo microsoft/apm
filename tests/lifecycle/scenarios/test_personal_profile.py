@@ -1461,6 +1461,36 @@ def test_a_path_selector_picks_the_same_bundle_member_as_a_team_install(
     assert _deployed_bytes(a.project) == _deployed_bytes(b.project)
 
 
+def test_two_selected_members_sharing_a_name_refuse_like_a_team_install(
+    lifecycle_world: World,
+) -> None:
+    """Selecting two bundle members that deploy under one name never drops one silently:
+    personal apply refuses before any write, naming both paths, as a team install does."""
+    a, b, personal = _two_checkouts(lifecycle_world)
+    bundle = personal / "bundle"
+    paths = ("skills/my-review", ".claude/skills/my-review")
+    for where in paths:
+        (bundle / where).mkdir(parents=True)
+        (bundle / where / "SKILL.md").write_bytes(_skill("my-review", where))
+    pkg = _package(
+        personal, "pa", {"my-a": "MINE-A"}, deps=[{"path": str(bundle), "skills": list(paths)}]
+    )
+    _run(a, "profile", "save", "mine", str(pkg))
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mine", ok=False)
+    output = refused.stdout + refused.stderr
+    assert refused.returncode != 0
+    assert "more than one skill that deploys under one name" in output
+    assert all(path in output for path in paths)
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+    manifest = yaml.safe_load((b.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"].append(str(pkg))
+    (b.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    team = _run(b, "install", ok=False)
+    assert team.returncode != 0
+    assert "installs under one name" in team.stdout + team.stderr
+
+
 def test_a_native_child_selected_with_every_skill_applies_like_a_team_install(
     lifecycle_world: World,
 ) -> None:
