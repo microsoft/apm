@@ -35,8 +35,17 @@ from ._update_report import (
 FORMAT_META = "apm_update_output_format"
 
 
+class JsonOutcome(Exception):
+    """The finished document and exit code, carried out to the reporting boundary."""
+
+    def __init__(self, doc: dict, exit_code: int) -> None:
+        super().__init__(exit_code)
+        self.doc = doc
+        self.exit_code = exit_code
+
+
 def _refuse(code: str, message: str) -> None:
-    _refuse_with(code, message, 1)
+    raise JsonOutcome(refusal_report(code, message), 1)
 
 
 def _resolve_scope(global_: bool, check_only: bool, project_manifest: Path | None):
@@ -83,11 +92,13 @@ def _non_interactive() -> Iterator[None]:
 
 
 def json_failure_boundary(command: Callable[..., None]) -> Callable[..., None]:
-    """Report a failure that escapes before or around the JSON run as one document.
+    """The one place a JSON ``apm update`` reserves stdout and writes its document.
 
-    Sits outside ``serialized_lifecycle`` so a busy or refused lifecycle lock,
-    acquired before ``update()`` runs, still produces ``update-failed``. Text
-    mode and click usage errors pass through unchanged.
+    Sits outside ``serialized_lifecycle``: stdout is reserved around lock
+    acquisition and the whole command, so a lock notice or any stray output
+    goes to stderr, and a busy or refused lock still produces ``update-failed``.
+    The document is written once, after stdout is restored. Text mode and click
+    usage errors pass through unchanged.
     """
 
     @wraps(command)
@@ -95,23 +106,32 @@ def json_failure_boundary(command: Callable[..., None]) -> Callable[..., None]:
         if ctx.meta.get(FORMAT_META, "text").lower() != "json":
             command(ctx, *args, **kwargs)
             return
-        try:
-            command(ctx, *args, **kwargs)
-        except click.UsageError:
-            raise
-        except click.ClickException as exc:
-            exc.show()
-            _refuse_with(UPDATE_FAILED, exc.format_message(), exc.exit_code)
-        except Exception as exc:
-            print(f"[x] {safe_text(exc)}", file=sys.stderr)
-            _refuse_with(UPDATE_FAILED, str(exc), 1)
+        with reserved_stdout():
+            outcome = _json_outcome(command, ctx, *args, **kwargs)
+        emit(outcome.doc)
+        if outcome.exit_code:
+            sys.exit(outcome.exit_code)
 
     return wrapped
 
 
-def _refuse_with(code: str, message: str, exit_code: int) -> None:
-    emit(refusal_report(code, message))
-    sys.exit(exit_code or 1)
+def _json_outcome(command: Callable[..., None], ctx: click.Context, *args, **kwargs) -> JsonOutcome:
+    try:
+        command(ctx, *args, **kwargs)
+    except JsonOutcome as outcome:
+        return outcome
+    except click.UsageError:
+        raise
+    except click.ClickException as exc:
+        exc.show()
+        return JsonOutcome(refusal_report(UPDATE_FAILED, exc.format_message()), exc.exit_code or 1)
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) and exc.code else 1
+        return JsonOutcome(refusal_report(UPDATE_FAILED, "apm update failed."), code)
+    except Exception as exc:
+        print(f"[x] {safe_text(exc)}", file=sys.stderr)
+        return JsonOutcome(refusal_report(UPDATE_FAILED, str(exc)), 1)
+    return JsonOutcome(refusal_report(UPDATE_FAILED, "apm update produced no report."), 1)
 
 
 def _read_lock_rows(project_root: Path) -> dict | None:
@@ -131,7 +151,7 @@ def run_update_json(
     check_only: bool,
     options: dict,
 ) -> None:
-    """Run the update flow once and emit its JSON report; exit as text mode would.
+    """Run the update flow once; raise its report and text-mode exit as ``JsonOutcome``.
 
     *options* are the keyword arguments of the text flow (``_run_dep_update``)
     other than scope and project root, passed through unchanged.
@@ -141,7 +161,7 @@ def run_update_json(
     token = observe(observer)
     exit_code = 0
     try:
-        with reserved_stdout(), _non_interactive():
+        with _non_interactive():
             try:
                 run(project_root=project_root, scope=scope, **options)
             except SystemExit as exc:
@@ -168,6 +188,4 @@ def run_update_json(
         exit_code=exit_code,
         lock_after=_read_lock_rows(project_root),
     )
-    emit(doc)
-    if exit_code:
-        sys.exit(exit_code)
+    raise JsonOutcome(doc, exit_code)

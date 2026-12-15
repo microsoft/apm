@@ -1923,21 +1923,53 @@ def test_json_update_reports_a_click_refusal_and_never_prompts(tmp_path, monkeyp
 
 
 def test_json_update_reports_a_busy_lifecycle_lock_as_one_document(tmp_path, monkeypatch):
-    """#2070: lock contention or refusal before update() still yields one document."""
+    """#2070: a contended lifecycle lock under -f json is one update-failed document.
+
+    The real waiting notice and busy error run; only the lock I/O times out.
+    """
     import json
 
-    from apm_cli.install.locking import LifecycleBusyError
+    import filelock
 
-    (tmp_path / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    (project / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    monkeypatch.chdir(project)
 
-    def busy(**_kwargs):
-        raise LifecycleBusyError("Another APM operation is still running. Lifecycle lock: /x/y")
+    def held(self, *args, **kwargs):
+        raise filelock.Timeout(self.lock_file)
 
-    with _patch("apm_cli.install.locking.acquire_lifecycle_lock", busy):
-        result = CliRunner().invoke(cli, ["update", "--yes", "-f", "json"])
+    monkeypatch.setattr(filelock.FileLock, "acquire", held)
+    result = CliRunner().invoke(cli, ["update", "--yes", "-f", "json"])
 
     assert result.exit_code == 1, result.output
     doc = json.loads(result.stdout)
     assert doc["ok"] is False and doc["errors"][0]["code"] == "update-failed"
     assert "still running" in doc["errors"][0]["message"]
+    assert "waiting up to" in result.stderr
+
+
+def test_json_update_keeps_stray_stdout_before_the_run_off_the_document(tmp_path, monkeypatch):
+    """#2070: anything printed before the JSON run (inside the lock) goes to stderr."""
+    import json
+
+    from apm_cli.commands import update as update_module
+
+    (tmp_path / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    discover = update_module.discover_project_manifest
+
+    def noisy_discover(*args, **kwargs):
+        print("stray notice")
+        return discover(*args, **kwargs)
+
+    monkeypatch.setattr(update_module, "discover_project_manifest", noisy_discover)
+    result = CliRunner().invoke(cli, ["update", "--dry-run", "-f", "json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["command"] == "update"
+    assert "stray notice" in result.stderr
