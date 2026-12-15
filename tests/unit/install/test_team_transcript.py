@@ -11,6 +11,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -213,3 +214,28 @@ def test_the_renderer_prints_only_documented_forms() -> None:
         up_to_date_line(1, [SimpleNamespace(harness="claude", personal=False, user=True)], 2.0),
     ):
         assert any(form.fullmatch(f"[+] {line}") for form in DOCUMENTED_SUMMARY_FORMS), line
+
+
+@pytest.mark.parametrize(
+    ("source", "label", "flagged"),
+    [
+        pytest.param("--target flag", "flag: claude", True, id="reworded-flag-label"),
+        pytest.param("apm.yml", "--target flag", False, id="flag-like-label-from-apm-yml"),
+    ],
+)
+def test_the_fast_path_decides_flag_selection_by_the_decision_not_its_label(
+    source: str, label: str, flagged: bool
+) -> None:
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+    from apm_cli.install.fast_output import record_harness_rows
+
+    logger = MagicMock()
+    resolved = SimpleNamespace(targets=["claude"], source=label)
+
+    record_harness_rows(
+        logger, EffectiveTargetDecision(["claude"], source), resolved, reported_only=True
+    )
+
+    assert logger.release_transcript.called is flagged
+    rows = logger.record_harness_rows.call_args.args[0]
+    assert [row.harness for row in rows] == ([] if flagged else ["claude"])

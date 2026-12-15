@@ -134,17 +134,11 @@ def render(
             logger.resolving_heartbeat(dep.to_dependency_ref().get_display_name())
     policy_fetch = run_policy_gate(project_root, manifest, lock, logger)
     resolved = _announce_targets(project_root, manifest, logger, targets)
-    from apm_cli.install.transcript_rows import HarnessRow
-
     # A fast apply leaves the lock as it was; with no package body it wrote nothing.
     logger.record_lock_unchanged(lock.dependencies)
-    if "--target" in str(getattr(resolved, "source", "")):
-        # Flag-selected harnesses are not the team's: full output, no ownership label.
-        logger.release_transcript()
-        logger.record_harness_rows((), reported_only=False)
-    else:
-        rows = [HarnessRow(name, False) for name in getattr(resolved, "targets", None) or ()]
-        logger.record_harness_rows(rows, reported_only=bodies is None)
+    record_harness_rows(
+        logger, target_decision(project_root, manifest), resolved, reported_only=bodies is None
+    )
     for dep in locked:
         key = dep.get_unique_key()
         _package_header(dep, logger, cached=key not in fetched)
@@ -212,23 +206,43 @@ def _frozen_preflight(project_root: Path, manifest: Any, logger: Any, *, wrote: 
     InstallService.enforce_frozen(request, allow_pending_mcp=True)  # a bare install
 
 
-def install_targets(project_root: Path, manifest: Any) -> Any:
-    """The targets the full install resolves now (install/phases/targets.py): apm.yml,
-    else the saved ``apm config target``, else detection with the recorded fallback."""
-    from apm_cli.core.target_detection import (
-        resolve_effective_target_decision,
-        resolve_targets,
-    )
-    from apm_cli.models.apm_package import package_target_declaration, package_target_selection
+def record_harness_rows(logger: Any, decision: Any, resolved: Any, *, reported_only: bool) -> None:
+    """Hand the transcript the harness rows; ``decision.from_flag`` alone decides
+    flag selection, as in ``transcript_rows.record_rows`` (never the source label)."""
+    from apm_cli.install.transcript_rows import HarnessRow
 
-    yaml_targets = package_target_declaration(manifest).restriction()
-    decision = resolve_effective_target_decision(
+    if decision.from_flag:
+        # Flag-selected harnesses are not the team's: full output, no ownership label.
+        logger.release_transcript()
+        logger.record_harness_rows((), reported_only=False)
+        return
+    rows = [HarnessRow(name, False) for name in getattr(resolved, "targets", None) or ()]
+    logger.record_harness_rows(rows, reported_only=reported_only)
+
+
+def target_decision(project_root: Path, manifest: Any) -> Any:
+    """The full install's target decision for a bare ``apm install`` (the fast path's
+    only argv, so ``explicit_target`` is None): apm.yml, else ``apm config target``."""
+    from apm_cli.core.target_detection import resolve_effective_target_decision
+    from apm_cli.models.apm_package import package_target_selection
+
+    return resolve_effective_target_decision(
         project_root,
         explicit_target=None,
         manifest_target=package_target_selection(manifest),
         auto_detect=False,
         create_config=False,  # deciding never writes APM_HOME/config.json
     )
+
+
+def install_targets(project_root: Path, manifest: Any) -> Any:
+    """The targets the full install resolves now (install/phases/targets.py): apm.yml,
+    else the saved ``apm config target``, else detection with the recorded fallback."""
+    from apm_cli.core.target_detection import resolve_targets
+    from apm_cli.models.apm_package import package_target_declaration
+
+    yaml_targets = package_target_declaration(manifest).restriction()
+    decision = target_decision(project_root, manifest)
     if yaml_targets is None and decision.value is not None:
         return resolve_targets(
             project_root, flag=list(decision.canonical_targets or ()), flag_source=decision.source
