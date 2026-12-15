@@ -88,10 +88,16 @@ function Save-File {
             if (Test-Path -LiteralPath $Output) {
                 Remove-Item -LiteralPath $Output -Force -ErrorAction SilentlyContinue
             }
-            if (-not $transient -or $attempt -eq $maxAttempts) {
+            $reason = $_.Exception.Message.TrimEnd('.')
+            if (-not $transient) {
+                Write-ErrorText "Download of $Description failed (not retried): $reason"
                 throw
             }
-            Write-Info "Download of $Description failed (attempt $attempt of $maxAttempts): $($_.Exception.Message). Retrying..."
+            if ($attempt -eq $maxAttempts) {
+                Write-ErrorText "Download of $Description failed after $maxAttempts attempts: $reason"
+                throw
+            }
+            Write-Info "Download of $Description failed (attempt $attempt of $maxAttempts): $reason. Retrying..."
             Start-Sleep -Seconds (2 * $attempt)
         }
     }
