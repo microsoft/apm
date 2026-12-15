@@ -230,3 +230,19 @@ def test_an_upper_case_bin_folder_follows_the_executables_policy(tmp_path: Path)
     assert problems == []
     assert [f.relative_to(skill).as_posix() for f in files] == ["SKILL.md"]
     assert any("BIN/ not deployed" in note for note in notes), notes
+
+
+def test_a_pinned_constraint_refusal_never_echoes_a_ref_value() -> None:
+    """The pinned-constraint finding names the branch; its values stay masked."""
+    from apm_cli.personal.plan import _Policy
+    from apm_cli.policy.schema import DependencyPolicy
+
+    policy = _Policy.__new__(_Policy)
+    policy.policy = SimpleNamespace(
+        enforcement="block", dependencies=DependencyPolicy(require_pinned_constraint=True)
+    )
+    policy.logger = None
+    problems: list[str] = []
+    resolve_tree(["acme/review#token=S3CR3T-PIN"], Path("."), policy, problems)
+    assert any("dependency-pinned-constraint" in problem for problem in problems), problems
+    assert all("S3CR3T-PIN" not in problem for problem in problems), problems

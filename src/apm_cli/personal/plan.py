@@ -221,17 +221,18 @@ class _Policy:
         self.policy = _project_policy(project, logger)
         self.logger = logger
 
-    def unpinned(self, refs: list) -> list[str]:
+    def unpinned(self, packages: list[_Package]) -> list[str]:
         """``require_pinned_constraint`` findings on the selection's own declarations.
 
         The check install runs on direct dependencies (``_check_pinned_constraints``);
         judged before any fetch. ``warn`` reports through install's renderer.
         """
         from ..policy.policy_checks import _check_pinned_constraints
+        from ..utils.credential_rendering import redact_source_echo
 
-        if self.policy is None or self.policy.enforcement == "off" or not refs:
+        if self.policy is None or self.policy.enforcement == "off" or not packages:
             return []
-        check = _check_pinned_constraints(refs, self.policy.dependencies)
+        check = _check_pinned_constraints([p.ref for p in packages], self.policy.dependencies)
         if check.passed:
             return []
         if self.policy.enforcement == "warn":
@@ -239,7 +240,12 @@ class _Policy:
 
             emit_check_violations(self.logger, check, severity="warn", source=None)
             return []
-        return [f"blocked by project policy ({check.name}): {d}" for d in check.details]
+        found = []
+        for detail in check.details:
+            for pkg in packages:  # the finding repeats the ref: mask its values
+                detail = redact_source_echo(detail, pkg.source)
+            found.append(f"blocked by project policy ({check.name}): {detail}")
+        return found
 
     def denial(self, pkg: _Package) -> str | None:
         from ..policy.matcher import check_dependency_allowed, dependency_policy_subject
@@ -350,7 +356,7 @@ def _walk_tree(
     sources: Iterable[str], policy: _Policy, problems: list[str], staging: list[Path]
 ) -> list[_Package]:
     queue: list[tuple[str, Path | None, Any]] = [(source, None, None) for source in sources]
-    problems.extend(policy.unpinned([_parse(source, None, None).ref for source in sources]))
+    problems.extend(policy.unpinned([_parse(source, None, None) for source in sources]))
     seen: dict[str, _Package] = {}
     refs: dict[str, str | None] = {}
     order: list[_Package] = []
