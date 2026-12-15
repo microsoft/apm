@@ -35,10 +35,14 @@ from tests.lifecycle.harness_ratchet import load_ratchet
 from tests.lifecycle.obligations import ENGINE_ONLY_PROBE
 from tests.lifecycle.oracles import Evidence
 from tests.lifecycle.scenarios._list_kit import (
+    COMMAND,
+    INSTRUCTION,
+    SKILL,
     Scene,
     _author,
     _enable_flag,
     _installed,
+    _real,
     as_git_checkout,
     drop_declared_targets,
 )
@@ -90,6 +94,24 @@ def test_hc_list_03_targets(lifecycle_world: World, target, scope) -> None:
     scene.check_witness(
         "HC-LIST-03.targets", before, result, Evidence(json_equal={"@apm_targets": expected})
     )
+
+
+def test_hc_list_01_a_personal_skill_lists_as_its_folder_and_files_as_files(
+    lifecycle_world: World,
+) -> None:
+    """Only a folder primitive collapses: a personal instruction or command is its file."""
+    target, scope = "claude", harness_contract.PROJECT
+    as_git_checkout(lifecycle_world, target, scope)
+    scene = _installed(lifecycle_world, target, scope)
+    assert scene.personal
+    before, result = scene.list_json()
+    root = scene.deploy_root / ".claude"
+    expected = {
+        _real(root / "skills" / SKILL): "ok",
+        _real(root / "rules" / f"{INSTRUCTION}.md"): "ok",
+        _real(root / "commands" / f"{COMMAND}.md"): "ok",
+    }
+    scene.check_witness("HC-LIST-01", before, result, Evidence(json_equal={"@apm_paths": expected}))
 
 
 # Negative control (#6608): personal rows exist only through this clone's overlay
