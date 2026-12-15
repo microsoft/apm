@@ -41,6 +41,8 @@ pytestmark = [
 ]
 
 _SKILL = b"---\nname: kit-skill\ndescription: Kit\n---\nBody\n"
+# The success line an audit scan prints; a refused option must never get there.
+_SCANNED = "file(s) scanned"
 _PROMPT = b"---\ndescription: Hello\ninterval: manual\n---\nSay hello.\n"
 # What an enabled target deploys: copilot-app writes prompts as workflows into the
 # desktop app's database; the others deploy the skill.
@@ -175,8 +177,10 @@ class _World:
         after = self.state()
         roots = [f"{root.as_posix()}/" for root in (self.project, self.home, self.cowork)]
         changed = []
-        for path, data in after.items():
-            if before.get(path, b"\0absent") == data:
+        absent = b"\0absent"
+        # The union of both snapshots: a deleted path is a change too.
+        for path in sorted(before.keys() | after.keys()):
+            if before.get(path, absent) == after.get(path, absent):
                 continue
             rel = next((path[len(r) :] for r in roots if path.startswith(r)), path)
             if rel.startswith(".apm/") and not rel.startswith(".apm/config.json"):
@@ -199,6 +203,12 @@ def test_an_experimental_surface_is_gated_until_its_flag_is_enabled(
     refused = world.apm(*row.argv)
     output = refused.stdout + refused.stderr
     assert row.hint in output, _evidence(refused)
+    if row.surface.startswith("target:"):
+        # A disabled --target is skipped with an info line and exits 0 (#6353).
+        assert refused.returncode == 0, _evidence(refused)
+    else:
+        assert refused.returncode != 0, _evidence(refused)
+        assert _SCANNED not in output and " set" not in output, _evidence(refused)
     assert world.changed(before) == [], _evidence(refused)
 
     world.flag("enable", row.flag)
@@ -264,3 +274,18 @@ def test_every_registered_experimental_surface_has_a_gate_row(
     assert listed.returncode == 0, _evidence(listed)
     flags = {entry["name"] for entry in json.loads(listed.stdout)}
     assert {row.flag for row in _ROWS} <= flags, (sorted(flags), _evidence(listed))
+
+
+def test_the_state_oracle_reports_a_deleted_native_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Negative control for ``_World.changed``: a command that deletes the seeded Copilot
+    app database is a change, never "nothing changed"."""
+    world = _World(tmp_path, apm_binary_path)
+    database = world.home / ".copilot" / "data.db"
+    before = world.state()
+
+    database.unlink()
+
+    assert not database.exists()
+    assert ".copilot/data.db" in world.changed(before)
