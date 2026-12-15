@@ -54,6 +54,8 @@ from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 TAG = "v1.0.0"
+# Every world command's console width; the I9 oracle undoes wraps at it.
+WORLD_COLUMNS = 400
 _NATIVE = frozenset(
     {"p-native-claude", "p-native-codex", "p-native-claude-bin", "p-native-claude-exec"}
 )
@@ -235,7 +237,7 @@ def build_template(base: Path) -> World:
         env.pop(host_flag, None)
     env["APM_NON_INTERACTIVE"] = "1"
     # Wide output keeps one diagnostic per line, so I9 never sees wrap artifacts.
-    env["COLUMNS"] = "400"
+    env["COLUMNS"] = str(WORLD_COLUMNS)
     env["CLAUDE_CONFIG_DIR"] = str(isolated.home / ".claude")
     env["CODEX_HOME"] = str(isolated.home / ".codex")
     env[registry.TOKEN_ENV] = registry.TOKEN

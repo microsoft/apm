@@ -22,13 +22,14 @@ import hashlib
 import itertools
 import json
 import re
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
 from apm_cli.core.remediation import ORPHANED_PACKAGES
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.install.argv import _split_argv_at_double_dash
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
 from tests.lifecycle import list_oracle, receipts
@@ -223,6 +224,24 @@ MUTATING_COMMANDS = frozenset(
 # set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
 # is the ``run`` command, not ``list`` (the scripts_transition law).
 READ_ONLY_COMMANDS = frozenset({"list"})
+# Flags under which a mutating command writes nothing: help, version and a dry run.
+_NO_WRITE_FLAGS = frozenset({"--help", "--version", "--dry-run"})
+
+
+def mutates(args: Sequence[str]) -> bool:
+    """Whether the APM command *args* (without ``apm``) may change durable state.
+
+    The one owner: ``operation_for``, the journey runner and the journey oracle
+    predicate (``tests/lifecycle/journeys/effective.py`` ``mutating_step``) ask here.
+    """
+    # Arguments after ``--`` belong to the forwarded command (apm install --mcp x -- srv --help).
+    own = _split_argv_at_double_dash(list(args))[0]
+    return bool(own) and own[0] in MUTATING_COMMANDS and not _NO_WRITE_FLAGS & set(own)
+
+
+def user_scope(args: Sequence[str]) -> bool:
+    """Whether the APM command *args* (without ``apm``) runs at user scope, as the CLI parses it."""
+    return _scope_of(tuple(args)) == "user"
 
 
 def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: object) -> Operation:
@@ -238,7 +257,7 @@ def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: ob
         first == "--format" and second == "json" for first, second in itertools.pairwise(args)
     )
     defaults: dict[str, object] = {
-        "mutating": command in MUTATING_COMMANDS and "DRYRUN" not in modifiers,
+        "mutating": mutates(args),
         "json_output": json_output,
     }
     if command in READ_ONLY_COMMANDS:
@@ -1289,12 +1308,13 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     # targets or servers share it (#6368): any repeated [!] line is noise.
     # Console wraps are undone first, so two warnings sharing a wrapped opening
     # line stay distinct.
+    from tests.lifecycle.world.builder import WORLD_COLUMNS
     from tests.utils.lifecycle_evidence import _logical_lines
 
     warnings = [
         line.strip()
         for text in (result.stdout, result.stderr)
-        for line in _logical_lines(text)
+        for line in _logical_lines(text, WORLD_COLUMNS)
         if line.lstrip().startswith("[!]")
     ]
     found.extend(
@@ -1358,12 +1378,13 @@ def _owned_by_family_cell(result: CommandResult) -> bool:
 
 def _family_cells(result: CommandResult, found: list[Violation]) -> list[Violation]:
     """Excuse what a STRICT family-only known cell owns; a cell that owns nothing fails."""
+    from tests.lifecycle.world.builder import WORLD_COLUMNS
     from tests.utils.lifecycle_evidence import _logical_lines
 
     for cell in _covering_family_cells(result):
         # The cell owns exactly its defect: one summary on each stream, both in
         # its warning form; any extra summary of any status is not owned.
-        streams = [_logical_lines(text) for text in (result.stdout, result.stderr)]
+        streams = [_logical_lines(text, WORLD_COLUMNS) for text in (result.stdout, result.stderr)]
         warned = [sum(bool(re.fullmatch(cell.output, line)) for line in lines) for lines in streams]
         printed = [
             sum(bool(re.fullmatch(cell.stdout_summary or cell.output, line)) for line in lines)

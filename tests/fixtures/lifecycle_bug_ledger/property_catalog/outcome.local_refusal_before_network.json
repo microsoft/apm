@@ -1,0 +1,6 @@
+{
+  "id": "outcome.local_refusal_before_network",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A refusal decidable from local inputs alone (the manifest, the lockfile and local sources) is reported before any network access."
+}
