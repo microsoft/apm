@@ -1408,6 +1408,64 @@ def cells_line(out: Path) -> str:
 
 
 TARGETS = Path(__file__).with_name("targets.json")
+# #5749: lifecycle journey J29 (upgrade and rollback seen by a real harness).
+J29_NODES = {
+    "claude": "test_journey[J29]",
+    "copilot": "test_journey_harness_variant[J29-copilot]",
+}
+
+
+def j29_cell(harness: str) -> str:
+    return f"{harness}-j29-upgrade-rollback-project"
+
+
+def run_j29(harness: str, out: Path) -> dict:
+    """Run journey J29 for *harness* through pytest and record one cell (fail closed).
+
+    The pinned CLI on PATH is handed to ``rh-session`` as ``RH_HARNESS_BIN``:
+    the lifecycle world puts stub harness executables first on PATH. Without a
+    Copilot token the Copilot journey is BLOCKED and does not run.
+    """
+    root = Path(__file__).resolve().parents[2]
+    cell = j29_cell(harness)
+    record = out / f"{harness}-j29" / "record"
+    record.mkdir(parents=True, exist_ok=True)
+    binary = shutil.which(harness)
+    result = {"cell": cell, "harness": harness, "env": "j29", "scope": "project"}
+    result["fixture"] = "acme/upgrade-plugin twin"
+    if binary is None:
+        verdict, reason = "ERROR", f"pinned {harness} CLI not found on PATH"
+    elif harness == "copilot" and not os.environ.get("COPILOT_GITHUB_TOKEN"):
+        verdict, reason = "BLOCKED", "no COPILOT_GITHUB_TOKEN for a Copilot session"
+    else:
+        env = {
+            **os.environ,
+            "PATH": os.pathsep.join([str(root / "scripts/real_harness/bin"), os.environ["PATH"]]),
+            "RH_HARNESS_BIN": str(Path(binary).parent),
+            "APM_JOURNEY_RECORD_DIR": str(record),
+        }
+        if env.get("APM_BINARY_PATH") and not env.get("APM_TEST_VENV"):
+            env["APM_LIFECYCLE_DRIVER"] = "binary"
+        node = f"tests/lifecycle/journeys/test_journeys.py::{J29_NODES[harness]}"
+        argv = ["uv", "run", "--frozen", "--extra", "dev", "python", "-m", "pytest"]
+        argv += ["-p", "no:cacheprovider", "-q", "--strict-markers", "-n", "0", node]
+        proc = subprocess.run(  # noqa: S603 -- fixed argv, the repository's own test node
+            argv, cwd=root, env=env, capture_output=True, text=True, timeout=1800, check=False
+        )
+        tail = _tail(proc.stdout + proc.stderr, 3000)
+        _write(out / f"{harness}-j29" / "pytest.log", proc.stdout + proc.stderr)
+        if proc.returncode == 0 and " passed" in tail:
+            verdict, reason = "LOADS", "J29 passed: install, update and rollback loaded as expected"
+        elif proc.returncode == 1:
+            failed = [line for line in tail.splitlines() if line.startswith("E ")][:6]
+            verdict, reason = "DOES NOT LOAD", " | ".join(failed)[:600] or "J29 failed"
+        else:
+            verdict, reason = "ERROR", f"pytest exit {proc.returncode}: {tail[-400:]}"
+    result.update(verdict=verdict, reason=reason, harness_version="see record")
+    _json(out / cell / "cell.json", result)
+    return result
+
+
 # Copilot pins run in their own jobs: only main-gated ones may hold a token.
 _TOKEN_JOBS = {"copilot": "copilot"}
 
@@ -1450,6 +1508,9 @@ def main() -> int:
         help="harness whose expected cells this run must hold (default: all)",
     )
     sub.add_parser("matrix", help="print the workflow matrix from targets.json")
+    jrn = sub.add_parser("journey", help="run lifecycle journey J29 for a harness (#5749)")
+    jrn.add_argument("--harness", choices=sorted(J29_NODES), required=True)
+    jrn.add_argument("--out", type=Path, required=True)
     red = sub.add_parser("known-red", help="fail if known_red.json grew over --base-ref")
     red.add_argument("--base-ref", required=True)
     ctr = sub.add_parser("pi-contract", help="Pi lists hand-placed files (no apm)")
@@ -1471,6 +1532,10 @@ def main() -> int:
             print(f"[x] {problem}")
         print(cells_line(args.out))
         return 1 if problems else 0
+    if args.command == "journey":
+        result = run_j29(args.harness, args.out)
+        print(f"{result['cell']}: {result['verdict']} ({result['reason']})", flush=True)
+        return 0
     if args.command == "known-red":
         head = json.loads(KNOWN_RED.read_text(encoding="utf-8"))["cells"]
         growth = known_red_growth(head, known_red_at(args.base_ref))

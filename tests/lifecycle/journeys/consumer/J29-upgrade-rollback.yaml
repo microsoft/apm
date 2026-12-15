@@ -149,3 +149,38 @@ steps:
       - "[i] rh-upgrade listed from this folder"
       - "[i] marker RH_J29_V1"
     forbidden_lines: ["RH_J29_V2", "rh-upgrade 2.0.0", "not loaded", "outside this folder"]
+# Copilot CLI: the same journey; it needs a token to start a session, so it runs only
+# in the real-harness lane's main-gated Copilot job (UNPROVEN until then). Its session
+# reports no plugin version or skill list: a load is the plugin's SessionStart marker.
+harness_variants:
+  targets: [copilot]
+  replace:
+    "--target claude": "--target copilot"
+    "--harness claude": "--harness copilot"
+  steps:
+    1:
+      files:
+        - apm.yml
+        - apm.lock.yaml
+        - apm_modules/
+        - .gitignore
+        - ".agents/plugins/*"
+        - .github/copilot/settings.json
+    3:
+      key_lines: ["[i] marker RH_J29_V1", "[i] loaded rh-upgrade"]
+      forbidden_lines: ["RH_J29_V2", "not loaded"]
+    5:
+      key_lines: ["[i] marker RH_J29_V2", "[i] loaded rh-upgrade"]
+      forbidden_lines: ["RH_J29_V1", "not loaded"]
+    6:
+      key_lines: ["[i] marker RH_J29_V2"]
+      forbidden_lines: ["RH_J29_V1", "not loaded"]
+    11:
+      key_lines: ["[i] marker RH_J29_V1", "[i] loaded rh-upgrade"]
+      forbidden_lines: ["RH_J29_V2", "not loaded"]
+    13:
+      key_lines: []
+      forbidden_lines: ["RH_J29_V2"]
+    14:
+      key_lines: ["[i] teammate apm install --frozen exit 0", "[i] marker RH_J29_V1", "[i] loaded rh-upgrade"]
+      forbidden_lines: ["RH_J29_V2", "not loaded"]
