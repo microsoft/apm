@@ -44,6 +44,7 @@ _CHECK_ARTIFACT_MAP: dict[str, str] = {
     "compilation-strategy": "apm.yml",
     "source-attribution": "apm.yml",
     "required-manifest-fields": "apm.yml",
+    "explicit-targets": "apm.yml",
     "scripts-policy": "apm.yml",
     "unmanaged-files": "apm.yml",
     "manifest-parse": "apm.yml",

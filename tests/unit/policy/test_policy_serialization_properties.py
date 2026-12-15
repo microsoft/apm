@@ -123,6 +123,7 @@ def enforceable_policy_data(draw: st.DrawFn) -> dict[str, Any]:
                 "allow": draw(_non_empty_unique(CONTENT_TYPE_VALUES)),
             },
             "require_explicit_includes": True,
+            "require_explicit_targets": True,
         },
         "unmanaged_files": {
             "action": draw(st.sampled_from(("deny", "warn"))),
@@ -193,6 +194,7 @@ def _enforceable_fields(policy: ApmPolicy) -> dict[str, Any]:
         "manifest.scripts": policy.manifest.scripts,
         "manifest.content_types": policy.manifest.content_types,
         "manifest.require_explicit_includes": policy.manifest.require_explicit_includes,
+        "manifest.require_explicit_targets": policy.manifest.require_explicit_targets,
         "unmanaged_files.action": policy.unmanaged_files.action,
         "unmanaged_files.directories": policy.unmanaged_files.directories,
         "unmanaged_files.exclude": policy.unmanaged_files.exclude,
@@ -300,12 +302,12 @@ def _assert_policy_ttl_refreshes(data: dict[str, Any]) -> None:
 def test_effective_policy_cache_serialization_is_lossless_and_canonical(
     data: dict[str, Any],
 ) -> None:
-    """Parse -> effective policy -> cache YAML -> parse preserves all 39 fields."""
+    """Parse -> effective policy -> cache YAML -> parse preserves all 41 fields."""
     parsed, _ = load_policy(_policy_yaml(data))
     effective = resolve_policy_chain([parsed])
 
     assert set(_enforceable_fields(effective)) == _schema_enforceable_field_paths(effective)
-    assert len(_enforceable_fields(effective)) == 40
+    assert len(_enforceable_fields(effective)) == 41
     _assert_cache_round_trip(effective)
 
 
