@@ -445,3 +445,104 @@ def test_an_enabled_experimental_target_flag_installs(
     deployed = world.deployed()
     assert any(path.endswith("kit-skill/SKILL.md") for path in deployed), deployed
     assert all((world.project / path).exists() for path in deployed), deployed
+
+
+# --- #6447: the disabled-only --target refusal also holds with no apm.yml ---
+
+
+def _no_manifest_world(tmp_path: Path, apm_binary_path: Path, target: str, scope: str) -> _World:
+    """No apm.yml in the scope; a git origin makes the contoso org policy discoverable."""
+    world = _World(tmp_path, apm_binary_path, target, scope)
+    world.manifest.unlink()
+    for argv in (
+        ("git", "init", "-q", "--initial-branch=main"),
+        ("git", "remote", "add", "origin", "https://github.com/contoso/consumer.git"),
+    ):
+        subprocess.run(argv, cwd=world.project, env=world.env, check=True)
+    # A fresh release-check stamp: the CLI's own update check stays off the wire.
+    for stamp in (
+        world.isolated.home / ".cache" / "apm" / "last_version_check",
+        world.isolated.home / "AppData" / "Local" / "apm" / "cache" / "last_version_check",
+    ):
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.touch()
+    return world
+
+
+def _served_org(world: _World) -> dict[str, object]:
+    """``contoso/pkg`` and the ``contoso/.github`` org policy, served from local repos."""
+    repositories = LocalGitRepositoryFactory(
+        world.isolated.repository_root, env=world.isolated.subprocess_env()
+    )
+    policy_source = world.isolated.package_root / "org-policy"
+    policy_source.mkdir()
+    dump_yaml(
+        {"name": "org", "version": "1.0.0", "enforcement": "warn"},
+        policy_source / "apm-policy.yml",
+    )
+    policy = repositories.create(".github", source_tree=policy_source)
+    repositories.commit(policy, message="policy")
+    package = repositories.create("pkg", source_tree=world.package)
+    repositories.tag(package, "v1.0.0", repositories.commit(package, message="pkg"))
+    return {"contoso/.github": policy, "contoso/pkg": package}
+
+
+@pytest.mark.skipif(openssl_executable() is None, reason="openssl CLI not available")
+@pytest.mark.parametrize(("target", "scope"), [("openclaw", "project"), ("copilot-app", "user")])
+def test_only_disabled_experimental_target_with_no_manifest_probes_nothing(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str
+) -> None:
+    """#6447: no apm.yml, ``install contoso/pkg --target <t>``: hint, exit 0, zero requests."""
+    world = _no_manifest_world(tmp_path, apm_binary_path, target, scope)
+    served = _served_org(world)
+    cwd = world.isolated.work_root if scope == "user" else world.project
+    root = world.project if scope == "project" else world.isolated.home
+    ignore = (*_COMMAND_INFRA, ".apm-lifecycle.lock")
+    roots = (root, world.isolated.cache_root)
+    before = [_tree(path, ignore) for path in roots]
+    argv = ("install", *(("-g",) if scope == "user" else ()), "contoso/pkg", "--target", target)
+
+    with local_github_https_fixture(tmp_path / "certs", served) as fx:
+        result = world.runner.run(argv, cwd=cwd, env=fx.child_environment(world.env))
+        requests = fx.observations
+
+    assert result.returncode == 0, _evidence(result)
+    _assert_only_hint(result, target)
+    assert requests == (), requests
+    assert not (world.isolated.cache_root / POLICY_CACHE_DIR).exists(), _evidence(result)
+    assert not world.manifest.exists(), _evidence(result)
+    assert [_tree(path, ignore) for path in roots] == before, _evidence(result)
+
+
+def test_mixed_targets_with_no_manifest_install_the_enabled_one(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6447 control: no apm.yml, ``--target claude,openclaw`` installs for claude as today."""
+    world = _no_manifest_world(tmp_path, apm_binary_path, "openclaw", "project")
+
+    result = world.apm("install", str(world.package), "--target", "claude,openclaw")
+
+    assert result.returncode == 0, _evidence(result)
+    _assert_hint(result, "openclaw")
+    assert world.manifest.is_file(), _evidence(result)
+    deployed = world.deployed()
+    assert deployed and all(path.startswith(".claude/") for path in deployed), deployed
+    assert all((world.project / path).exists() for path in deployed), deployed
+
+
+def test_an_invalid_manifest_keeps_exit_2_with_a_disabled_only_target(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6447 control: an apm.yml with an unknown target still exits 2 before the hint."""
+    world = _no_manifest_world(tmp_path, apm_binary_path, "openclaw", "project")
+    dump_yaml(
+        {"name": "consumer", "version": "1.0.0", "targets": ["no-such-target"]}, world.manifest
+    )
+    before = _tree(world.project)
+
+    result = world.apm("install", "contoso/pkg", "--target", "openclaw")
+
+    assert result.returncode == 2, _evidence(result)
+    assert _unknown_target_error("no-such-target") in result.stderr.splitlines(), _evidence(result)
+    assert "requires an experimental flag" not in result.stdout + result.stderr, _evidence(result)
+    assert _tree(world.project) == before, _evidence(result)
