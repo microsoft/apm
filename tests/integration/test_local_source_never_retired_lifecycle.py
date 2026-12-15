@@ -53,10 +53,11 @@ class _World:
         self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
         self.env = self.isolated.subprocess_env()
 
-    def manifest(self, target: str) -> None:
+    def manifest(self, target: str, *, absolute: bool = False) -> None:
+        path = (self.root / self.source_rel).as_posix() if absolute else f"./{self.source_rel}"
         (self.root / "apm.yml").write_text(
             f"name: consumer\nversion: 1.0.0\ntargets: [{target}]\n"
-            f"dependencies:\n  apm:\n    - path: ./{self.source_rel}\n",
+            f"dependencies:\n  apm:\n    - path: {path}\n",
             encoding="ascii",
         )
 
@@ -198,3 +199,20 @@ def test_a_user_scope_local_source_survives_a_switch_away(
 
     assert switched.returncode == 0, _evidence(switched)
     assert (source / "SKILL.md").read_bytes() == skill, _evidence(switched)
+
+
+def test_an_absolute_path_declaration_keeps_its_source(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """An absolute `path:` key names the same source: claude -> copilot keeps it."""
+    world = _World(tmp_path, apm_binary_path)
+    world.manifest("claude", absolute=True)
+    world.apm("install")
+    original = world.source()
+
+    world.manifest("copilot", absolute=True)
+    switched = world.apm("install")
+
+    assert switched.returncode == 0, _evidence(switched)
+    assert (world.root / _SOURCE / "SKILL.md").read_bytes() == original["SKILL.md"]
+    assert world.source() == original, _evidence(switched)

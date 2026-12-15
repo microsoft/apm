@@ -244,17 +244,24 @@ def inside_own_source(dep_key: str, project_root: Path, rel_path: str) -> bool:
     """Whether *rel_path* is, or lies inside, the source folder of local dependency *dep_key*.
 
     A local dependency is keyed by its path (``./x``, ``~/x``, an absolute path or
-    ``local:<anchored>``); any other key returns ``False``. The comparison is lexical, on normalized
-    project-relative POSIX paths, so cleanup makes no extra filesystem calls.
+    ``local:<anchored>``, absolute or not); any other key returns ``False``. The
+    comparison is lexical, on normalized project-relative POSIX paths, so cleanup
+    makes no extra filesystem calls. It is case-folded: on a case-insensitive
+    filesystem a differently cased spelling is the same folder, and a false match
+    only releases a claim, never deletes a file.
     """
+    anchored = dep_key.startswith("local:")
     raw = dep_key.removeprefix("local:").replace("\\", "/")
-    if raw == dep_key.replace("\\", "/") and not raw.startswith(("./", "../")):
-        expanded = os.path.expanduser(raw)  # user-scope keys such as ~/skills/x
-        if not Path(expanded).is_absolute():
+    expanded = os.path.expanduser(raw)  # user-scope keys such as ~/skills/x
+    if Path(expanded).is_absolute():
+        try:
+            raw = os.path.relpath(expanded, project_root).replace("\\", "/")
+        except ValueError:  # another Windows drive is never inside the project
             return False
-        raw = os.path.relpath(expanded, project_root).replace("\\", "/")
-    source = posixpath.normpath(raw)
-    path = posixpath.normpath(rel_path.replace("\\", "/").rstrip("/"))
+    elif not anchored and not raw.startswith(("./", "../")):
+        return False
+    source = posixpath.normpath(raw).casefold()
+    path = posixpath.normpath(rel_path.replace("\\", "/").rstrip("/")).casefold()
     return (
         source not in (".", "..")
         and not source.startswith("../")
