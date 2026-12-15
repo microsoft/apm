@@ -184,7 +184,7 @@ def test_removing_the_last_team_harness_is_refused_and_writes_nothing(
     assert result.exit_code == 2, result.output
     assert "A team needs at least one harness" in result.output
     assert "apm.yml targets: empty" in result.output
-    assert "apm targets add <harness>" in result.output
+    assert "apm targets remove" in result.output and "--local" in result.output
     assert (root / "apm.yml").read_bytes() == original
 
 

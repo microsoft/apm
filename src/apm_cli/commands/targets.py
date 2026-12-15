@@ -331,9 +331,10 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
         team, unchanged = edit(Path.cwd(), names)
     except LastTeamTargetError as exc:
         left = f"removing {exc} would leave" if exc.names else "this would leave"
+        local = " ".join(names) or "<harness>"
         _rich_error(
             f"A team needs at least one harness: {left} apm.yml targets: empty. "
-            f"{TEAM_TARGETS_DECLARE.sentence()}"
+            f"To stop deploying it only for yourself, run: apm targets remove {local} --local"
         )
         raise SystemExit(2) from exc
     except (TargetResolutionError, click.UsageError, ValueError) as exc:
