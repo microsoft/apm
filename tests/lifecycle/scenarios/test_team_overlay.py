@@ -428,3 +428,36 @@ def test_a_converged_install_writes_no_overlay_state(tmp_path: Path) -> None:
     args = _args(bob, again)
     assert again.returncode == 0, args
     assert [(p, p.stat().st_mtime_ns) for p, _ in stamps] == stamps, args
+
+
+@pytest.mark.parametrize("op", ["apply", "retire"])
+@pytest.mark.parametrize("personal", ["codex", "cursor", "opencode", "gemini"])
+def test_a_personal_harness_on_the_shared_skills_root_never_takes_the_teams_files(
+    tmp_path: Path, personal: str, op: str
+) -> None:
+    # #6608 (B)/P3: .agents/skills is copilot's (team) root; a personal harness that
+    # also reads it never records, retires or unlocks the team's skill there.
+    world = TeamWorld(tmp_path)
+    _team_project(world, declared=("copilot",))
+    bob = world.dev("bob", harness=personal)
+    team_skill = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    lock_before = world.lock_bytes(bob)
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    skill_before = team_skill.read_bytes()
+
+    result = (
+        bob.apm("install") if op == "apply" else bob.apm("targets", "remove", personal, "--local")
+    )
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    assert team_skill.read_bytes() == skill_before, args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    files = (
+        json.loads(state.read_text("utf-8")).get("receipt", {}).get("files", {})
+        if state.is_file()
+        else {}
+    )
+    assert not [p for p in files if p.startswith(".agents/skills/")], (files, args)
