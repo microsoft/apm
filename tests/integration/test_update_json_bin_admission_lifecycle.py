@@ -22,7 +22,7 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
     pytest.mark.e2e,
-    pytest.mark.promise("P-DOC-json-output-shapes"),
+    pytest.mark.promise("P-DOC-json-output-shapes", "P-LAW-outcome.format_is_presentation_only"),
     pytest.mark.skipif(os.name == "nt", reason="pseudo-terminals are POSIX-only"),
 ]
 

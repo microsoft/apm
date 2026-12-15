@@ -77,6 +77,7 @@
     "P-LAW-lockfile.frozen_preserves_bytes": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Frozen install preserves the committed lockfile bytes, including when deployment adds an unrecorded path and the command fails after deployment.",
     "P-LAW-lockfile.unknown_fields_preserved": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): A rewrite of a lockfile in a supported format keeps every field this APM does not know (top level, dependency rows, deployment rows) unless the row's content moved, and a newer writer only warns (#5549).",
     "P-LAW-lockfile.version_monotonic": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): A written lockfile_version is never lowered by a rewrite (req-lk-002).",
+    "P-LAW-outcome.format_is_presentation_only": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): --format json changes only how results are shown; what a command admits, writes, deploys or runs is identical to the text run.",
     "P-LAW-outcome.status_matches_state": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Exit status and diagnostics truthfully describe the durable outcome.",
     "P-LAW-ownership.preserve_unowned": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Cleanup changes only APM-owned state and preserves user and surviving-package ownership.",
     "P-LAW-portability.byte_deterministic": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Equivalent inputs produce portable paths and deterministic bytes across supported platforms.",
