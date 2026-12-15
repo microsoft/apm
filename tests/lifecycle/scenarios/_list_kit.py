@@ -65,6 +65,15 @@ def receipt_files(world: World) -> dict:
     return (data.get("receipt") or {}).get("files") or {}
 
 
+def _folder_of(rel: str) -> str:
+    """*rel*, or the folder primitive (``skills/<name>``) it is a member of."""
+    parts = rel.split("/")
+    for index, part in enumerate(parts[:-2]):
+        if part in ("skills", "canvas"):
+            return "/".join(parts[: index + 2])
+    return rel
+
+
 def as_git_checkout(world: World, target: str, scope: str) -> None:
     """A personal row needs the project to be a git checkout: the overlay receipt lives in
     its git dir (outside git there is no personal state, #5955 I5)."""
@@ -136,8 +145,14 @@ class Scene:
         row's, or for a personal harness the clone's overlay receipt (never the lock)."""
         if self.personal:
             files = receipt_files(self.world)
+            # The receipt records files only; list shows a folder primitive once,
+            # as its folder, as for a lock row (skills/<name>/...).
             mine = sorted(
-                rel for rel, entry in files.items() if entry.get("harness") == self.target
+                {
+                    _folder_of(rel)
+                    for rel, entry in files.items()
+                    if entry.get("harness") == self.target
+                }
             )
             assert mine, f"[{self.target}/{self.scope}] the overlay receipt records no path"
             return mine

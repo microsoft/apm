@@ -92,6 +92,26 @@ def test_hc_list_03_targets(lifecycle_world: World, target, scope) -> None:
     )
 
 
+# Negative control (#6608): personal rows exist only through this clone's overlay
+# receipt. The same personal install seen from outside git (its .git moved away)
+# lists no personal row and writes nothing.
+
+
+def test_hc_list_01_outside_git_lists_no_personal_row(lifecycle_world: World) -> None:
+    target, scope = "claude", harness_contract.PROJECT
+    as_git_checkout(lifecycle_world, target, scope)
+    scene = _installed(lifecycle_world, target, scope)
+    assert scene.personal
+    expected = scene.expected_paths()
+    _, inside = scene.list_json()
+    assert list_oracle.JSON_VIEWS["apm_paths"](inside) == expected
+    (lifecycle_world.project / ".git").rename(lifecycle_world.project / "moved-git")
+    before, result = scene.list_json()
+    scene.check_witness(
+        "HC-LIST-01", before, result, Evidence(json_equal={"@apm_paths": {}, "schema_version": 1})
+    )
+
+
 # Negative control (#6608, rule (e)): with no ``targets:`` key every harness is the
 # team's, so the old rows hold verbatim: the install deploys and locks.
 
