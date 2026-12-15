@@ -314,6 +314,23 @@ def test_frozen_clone_stays_clean_and_audit_only_warns_on_drift(
         flagged = [r for r in sarif if r["ruleId"] == _CHECK]
         assert [r["level"] for r in flagged] == ["warning"], sarif
         assert world.attributes.read_bytes() == drifted
+        # An advisory warning is not a warn-enforced policy violation.
+        summary = world.apm("audit", "--ci")
+        assert "switches to block" not in summary.stdout + summary.stderr, _evidence(summary)
+
+    # An unreadable lockfile leaves its diagnosis to the lockfile checks: the
+    # structured reports still render.
+    lock = world.root / "apm.lock.yaml"
+    readable = lock.read_bytes()
+    lock.write_text(
+        readable.decode().replace("lockfile_version: '4'", "lockfile_version: '999'"),
+        encoding="utf-8",
+    )
+    for fmt in ("json", "sarif"):
+        unreadable = world.apm(*_AUDITS[fmt])
+        assert unreadable.returncode == 1, _evidence(unreadable)
+        assert json.loads(unreadable.stdout), _evidence(unreadable)
+    lock.write_bytes(readable)
 
     # GA15: a repository opted out with the marker line gets no finding, in text,
     # JSON and SARIF alike, and the exit code is unchanged.

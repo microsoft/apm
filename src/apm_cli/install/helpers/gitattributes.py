@@ -314,7 +314,10 @@ def marking_drift(project_root: Path) -> str | None:
     text = target.read()
     if target.path is None or text is None:
         return None
-    lockfile = LockFile.read(get_lockfile_path(target.project_root))
+    try:
+        lockfile = LockFile.read(get_lockfile_path(target.project_root))
+    except Exception:
+        return None  # the audit's own lockfile checks report an unreadable lock
     try:
         outcome = plan(
             text,

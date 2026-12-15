@@ -514,9 +514,13 @@ def _preview_strip(
 
 def _report_passed(ci_result: "CIAuditResult", total: int) -> None:
     """Summarize a passing run; warn-mode violations are not a clean pass (#3994)."""
-    warned = sum(1 for check in ci_result.checks if check.warned)
+    # Advisory checks (generated-marking) never fail; only warn-enforced policy does.
+    warned = sum(1 for check in ci_result.checks if check.warned and not check.advisory)
+    advisory = sum(1 for check in ci_result.checks if check.advisory)
     if not warned:
         _rich_success(f"{STATUS_SYMBOLS['success']} All {total} check(s) passed")
+        if advisory:
+            _rich_warning(f"{advisory} advisory warning(s); they never fail the audit.")
         return
     _rich_warning(
         f"{total} check(s) passed; {warned} {'reports' if warned == 1 else 'report'} violations under "
