@@ -10,7 +10,10 @@ and side-effect free:
   ``canonical_target_token``, never from a re-spelled copy;
 * the owner does no I/O, so an untracked folder or a home directory can never
   reach the team set;
-* no other product module builds an ``InferredTeam``.
+* no other product module builds an ``InferredTeam``;
+* the input gatherer ``core/team_inputs.py`` runs git and keeps its per-clone
+  notice marker only through the personal overlay owner, so per-clone state
+  has one home.
 """
 
 from __future__ import annotations
@@ -35,6 +38,13 @@ _IO = re.compile(
     r"|\bopen\(|\.(read_text|read_bytes|is_dir|is_file|exists|iterdir|glob)\("
 )
 _CONSTRUCTOR = re.compile(r"\bInferredTeam\(")
+_GATHERER = "src/apm_cli/core/team_inputs.py"
+_GATHERER_REQUIRED = (
+    ("git_dir", "detect git through harness_overlay.git_dir"),
+    ("tracked_paths(", "list tracked markers through harness_overlay.tracked_paths"),
+    ("_state_dir(", "keep the notice marker in harness_overlay._state_dir"),
+)
+_RAW_GIT = re.compile(r"\bsubprocess\b|[\"']\.git[\"']|\bget_git_executable\b")
 
 
 def check_team_inference(provider: FactsProvider) -> tuple[Violation, ...]:
@@ -54,6 +64,7 @@ def check_team_inference(provider: FactsProvider) -> tuple[Violation, ...]:
         for index, line in enumerate(lines, start=1)
         if _IO.search(line)
     )
+    findings.extend(_gatherer_findings(provider, rule_id))
     for path in _python_paths(provider, "src/apm_cli/"):
         if path == _OWNER:
             continue
@@ -72,3 +83,27 @@ def check_team_inference(provider: FactsProvider) -> tuple[Violation, ...]:
             if _CONSTRUCTOR.search(line)
         )
     return tuple(findings)
+
+
+def _gatherer_findings(provider: FactsProvider, rule_id: str) -> list[Violation]:
+    """The gatherer reaches git and per-clone state only through the overlay owner."""
+    facts, failures = _facts_for(provider, _GATHERER, rule_id)
+    if failures:
+        return list(failures)
+    lines = tuple(getattr(facts, "lines", ()))
+    findings = [
+        violation(rule_id, _GATHERER, f"the team input gatherer must {purpose}")
+        for needle, purpose in _GATHERER_REQUIRED
+        if not any(needle in line for line in lines)
+    ]
+    findings.extend(
+        violation(
+            rule_id,
+            _GATHERER,
+            "run git and resolve per-clone state through install/harness_overlay.py",
+            line=index,
+        )
+        for index, line in enumerate(lines, start=1)
+        if _RAW_GIT.search(line)
+    )
+    return findings
