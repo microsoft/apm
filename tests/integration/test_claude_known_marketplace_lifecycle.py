@@ -268,7 +268,10 @@ def test_an_entry_of_the_same_name_naming_another_directory_is_kept(
     assert world.marketplace() == name
     assert world.known.read_bytes() == before
     assert not world.receipt.exists()
-    assert f"already lists marketplace '{name}'" in _text(result), _evidence(result)
+    text = _text(result)
+    assert (
+        f"[!] {world.known} lists marketplace '{name}' at {elsewhere}, another checkout" in text
+    ), _evidence(result)
 
 
 def test_two_clones_of_one_project_never_overwrite_each_other(
@@ -289,7 +292,11 @@ def test_two_clones_of_one_project_never_overwrite_each_other(
     assert world.marketplace(clone) == world.marketplace()
     assert world.known.read_bytes() == first
     assert world.receipt.read_bytes() == receipt
-    assert "already lists marketplace" in _text(result), _evidence(result)
+    # Same plugin bytes in both clones: one info line, no warning (#6431).
+    text = _text(result)
+    assert f"[i] {world.known} lists marketplace '{world.name()}' at " in text, _evidence(result)
+    assert "with the same plugins" in text and "another checkout" in text
+    assert "[!] " + str(world.known) not in text, _evidence(result)
 
 
 def test_a_relative_claude_config_dir_warns_and_the_install_succeeds(
@@ -520,3 +527,59 @@ def test_a_failed_uninstall_cleanup_converges_on_the_next_install(
     assert not world.receipt.exists() or name not in json.dumps(
         json.loads(world.receipt.read_text("utf-8"))
     )
+
+
+def test_a_clone_with_different_plugins_warns_and_audit_reports_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6431: the second clone's plugins differ; install warns, audit names one WARN check."""
+    world = _World(tmp_path, apm_binary_path)
+    world.ok("install", "--no-policy")
+    first = world.known.read_bytes()
+    clone = world.isolated.work_root / "clone"
+    (clone / ".claude").mkdir(parents=True)
+    changed = world.isolated.work_root / "packages" / "kit2"
+    shutil.copytree(world.plugin, changed)
+    (changed / "skills/alpha/SKILL.md").write_text(
+        "---\nname: alpha\ndescription: alpha\n---\nalpha body v2.\n", encoding="utf-8"
+    )
+    (clone / "apm.yml").write_text(
+        (world.project / "apm.yml")
+        .read_text("utf-8")
+        .replace(world.plugin.as_posix(), changed.as_posix()),
+        encoding="utf-8",
+    )
+    world.trust(clone)
+
+    result = world.ok("install", "--no-policy", cwd=clone)
+
+    text = _text(result)
+    other = str((world.project / ".agents/plugins").resolve())
+    assert f"[!] {world.known} lists marketplace '{world.name()}' at {other}" in text, _evidence(
+        result
+    )
+    assert "Sessions started in this checkout load its own plugins." in text
+    assert (
+        "then run 'apm install' to have Claude Code resolve the marketplace from this checkout."
+        in text
+    )
+    assert world.known.read_bytes() == first  # another checkout's entry is never edited
+
+    audit = world.run("audit", "--ci", "--no-policy", cwd=clone)
+    plain = world.run("audit", cwd=clone)
+    assert audit.returncode == 0, _evidence(audit)
+    assert "claude-shared-marketplace" in _text(audit), _evidence(audit)
+    assert "claude-shared-marketplace reports a warning." in _text(audit), _evidence(audit)
+    assert plain.returncode == 0, _evidence(plain)
+    assert f"[!] claude-shared-marketplace: {world.known} lists marketplace" in plain.stderr
+
+    # The remedy (Claude's own removal, done here by deleting the key), then install here.
+    known = json.loads(world.known.read_text("utf-8"))
+    del known[world.name()]
+    world.known.write_text(json.dumps(known) + "\n", encoding="utf-8")
+    after = world.ok("install", "--no-policy", cwd=clone)
+    assert "claude-shared-marketplace" not in _text(after)
+    entry = _known(world)[world.name()]
+    assert entry["source"]["path"] == str((clone / ".agents/plugins").resolve())
+    receipt = json.loads(world.receipt.read_text("utf-8"))["entries"]
+    assert [r["root"] for r in receipt.values()] == [str((clone / ".agents/plugins").resolve())]

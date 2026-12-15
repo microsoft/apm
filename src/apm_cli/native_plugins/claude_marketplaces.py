@@ -28,6 +28,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -285,11 +286,10 @@ def register_project_marketplace(
         report = shared_marketplace_report(name, root, fingerprints or {})
         if report is None:
             return
-        level, message = report
-        if level == "warning":
-            _warn(logger, message)
+        if report.level == "warning":
+            _warn(logger, report.message)
         elif logger is not None:
-            logger.info(message)
+            logger.info(report.message)
 
     if name in _read(target)[1]:
         report_elsewhere()
@@ -344,27 +344,41 @@ def _same_plugins(other: Path, fingerprints: Mapping[str, str]) -> bool:
         return False
 
 
-def _remove_remedy(name: str, registry: Path) -> str:
-    """Claude Code's own removal command when its CLI is on PATH, else the exact key."""
-    import shutil
+def shared_marketplace_remedy(name: str, registry: Path) -> Any:
+    """Claude Code's own removal command when its CLI is installed, else the exact key."""
+    from apm_cli.core.remediation import CLAUDE_SHARED_MARKETPLACE
+    from apm_cli.utils.git_env import trusted_executable
 
-    if shutil.which("claude"):
-        return f"run 'claude plugin marketplace remove {_text(name)}'"
-    return f"delete the key '{_text(name)}' from {_text(registry)}"
+    if trusted_executable("claude"):
+        remove = f"run 'claude plugin marketplace remove {_text(name)}'"
+    else:
+        remove = f"delete the key '{_text(name)}' from {_text(registry)}"
+    return CLAUDE_SHARED_MARKETPLACE.bind(remove=remove)
+
+
+@dataclass(frozen=True)
+class SharedMarketplace:
+    """Claude's registry lists this project's marketplace at another checkout (#6431)."""
+
+    level: str
+    """``info`` (same plugin bytes there) or ``warning`` (different bytes)."""
+    message: str
+    remedy: Any = None
+    """The catalog remediation, for a ``warning``."""
 
 
 def shared_marketplace_report(
     name: str, root: Path, fingerprints: Mapping[str, str]
-) -> tuple[str, str] | None:
-    """``(level, message)`` when Claude's registry lists *name* at another checkout (#6431).
+) -> SharedMarketplace | None:
+    """Report Claude's registry entry for *name* when it names another checkout (#6431).
 
     Claude Code rewrites the entry to the checkout that last started a session.
     Sessions started inside a checkout load its own plugins; consumers that
     resolve the marketplace by name load the registered checkout's copy. Same
-    plugin bytes there give ``("info", ...)``; different bytes give
-    ``("warning", ...)`` with the remedy. ``None`` when the entry is this
-    checkout's, absent, or the registry cannot be read. Read only: one JSON
-    read, and a fingerprint of the other copy only when the paths differ.
+    plugin bytes there give an ``info`` report; different bytes give a
+    ``warning`` with the remedy. ``None`` when the entry is this checkout's,
+    absent, or the registry cannot be read. Read only: one JSON read, and a
+    fingerprint of the other copy only when the paths differ.
     """
     location = str(Path(root).absolute())
     try:
@@ -376,23 +390,24 @@ def shared_marketplace_report(
         return None
     where = f"{_text(registry)} lists marketplace '{_text(name)}' at {_text(existing)}"
     if _same_plugins(Path(existing), fingerprints):
-        return (
+        return SharedMarketplace(
             "info",
             f"{where}, another checkout of this project with the same plugins, so "
             "Claude Code loads the same plugin bytes from either checkout.",
         )
-    return (
+    remedy = shared_marketplace_remedy(name, registry)
+    return SharedMarketplace(
         "warning",
         f"{where}, another checkout of this project with different plugins. Sessions "
         f"started in this checkout load its own plugins. Sessions that resolve "
         f"'{_text(name)}' by name (a user-scope enable, a session outside the checkout, "
         f"or 'claude plugin marketplace update') load {_text(existing)}, the last "
-        f"checkout a Claude Code session ran in. To have them resolve here, "
-        f"{_remove_remedy(name, registry)}, then run 'apm install' in this checkout.",
+        f"checkout a Claude Code session ran in. {remedy.sentence()}",
+        remedy,
     )
 
 
-def locked_project_report(project_root: Path, lockfile: Any) -> tuple[str, str] | None:
+def locked_project_report(project_root: Path, lockfile: Any) -> SharedMarketplace | None:
     """:func:`shared_marketplace_report` for the project marketplace *lockfile* records."""
     from apm_cli.native_plugins.layout import plugins_root
     from apm_cli.native_plugins.record import lock_native_plugins
@@ -428,15 +443,15 @@ def shared_marketplace_check(project_root: Path, lockfile: Any) -> Any:
         return None
     from apm_cli.policy.models import CheckResult
 
-    level, message = report
-    if level == "info":
-        return CheckResult(name=SHARED_MARKETPLACE_CHECK, passed=True, message=message)
+    if report.level == "info":
+        return CheckResult(name=SHARED_MARKETPLACE_CHECK, passed=True, message=report.message)
     return CheckResult(
         name=SHARED_MARKETPLACE_CHECK,
         passed=True,
         warned=True,
         message="Claude Code resolves this project's marketplace from another checkout",
-        details=[message],
+        details=[report.message],
+        remediations=(report.remedy,),
     )
 
 

@@ -561,9 +561,8 @@ def _report_shared_marketplace(project_root: Path) -> None:
     )
     if report is None:
         return
-    level, message = report
-    line = f"{SHARED_MARKETPLACE_CHECK}: {message}"
-    if level == "warning":
+    line = f"{SHARED_MARKETPLACE_CHECK}: {report.message}"
+    if report.level == "warning":
         _rich_warning(line, symbol="warning", err=True)
     else:
         _rich_echo(line, color="blue", symbol="info", err=True)

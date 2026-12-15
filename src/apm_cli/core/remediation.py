@@ -235,6 +235,12 @@ CLAUDE_MARKETPLACE_TRUST = _entry(
     "list the project's marketplace for Claude Code",
     before="open the folder in Claude and accept the trust prompt",
 )
+CLAUDE_SHARED_MARKETPLACE = _entry(
+    "claude-shared-marketplace",
+    "apm install",
+    "have Claude Code resolve the marketplace from this checkout",
+    before="{remove}",
+)
 RESYNC_UNRECORDED = _entry(
     "drift-unrecorded",
     "apm install",
