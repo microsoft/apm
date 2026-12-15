@@ -1130,12 +1130,13 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     unowned = [v for v in found if _duplicated_line(v.message) not in owned]
     excused = len(unowned) < len(found)
     found = _family_cells(result, unowned)
-    # An owned (known) duplicate is an expected failure, never a pass: no I9 receipt.
-    if not found and (excused or _owned_by_family_cell(result)):
-        return None
     for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
         if "Traceback (most recent call last)" in text:
             found.append(Violation("I9", f"{stream} has a Python traceback"))
+    # An owned (known) duplicate is an expected failure, never a pass: when it is
+    # the only finding, the law is withheld (no I9 receipt).
+    if not found and (excused or _owned_by_family_cell(result)):
+        return None
     return found
 
 
