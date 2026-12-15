@@ -774,7 +774,6 @@
 "tests/unit/install/test_policy_gate_phase.py": 0.88,
 "tests/unit/install/test_policy_target_check_fixtures.py": 0.07,
 "tests/unit/install/test_policy_target_check_phase.py": 0.33,
-"tests/unit/install/test_prune_oracle_negative_controls.py": 0.19,
 "tests/unit/install/test_prune_survivor_repair_guard.py": 0.02,
 "tests/unit/install/test_read_set_gates.py": 0.13,
 "tests/unit/install/test_registry_only_lockfile_conflict.py": 0.48,
