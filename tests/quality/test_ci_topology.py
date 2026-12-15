@@ -2465,6 +2465,79 @@ def test_integration_shards_preserve_selection_and_groups_at_each_planned_count(
     )
 
 
+# Merge-time integration shards (#6505): seconds measured on real shards (--cov, -n 4),
+# the step cap they must finish well inside, and the measured job overhead past the
+# pytest wall (median of 48 measured shards in the runs the measured file records).
+INTEGRATION_MEASURED_DURATIONS = ".github/ci-durations/linux-x86_64-merge-queue.json"
+INTEGRATION_CAP_FRACTION = 0.8
+INTEGRATION_WORKERS = 4
+INTEGRATION_OVERHEAD_SECONDS = 75
+
+
+def _measured_shard_load(
+    shard: Sequence[str], measured: Mapping[str, float]
+) -> tuple[float, float]:
+    """A shard's measured serial seconds and its longest serial unit (a test or an xdist group)."""
+    entries = set(shard)
+    serial = 0.0
+    tests: list[float] = []
+    groups: dict[str, float] = defaultdict(float)
+    for node, seconds in measured.items():
+        module, _, rest = node.partition("::")
+        top = re.split(r"::|\[", rest, maxsplit=1)[0]
+        if module not in entries and f"{module}::{top}" not in entries:
+            continue
+        serial += seconds
+        if "@" in rest:
+            groups[rest.rsplit("@", 1)[1]] += seconds
+        elif rest:
+            tests.append(seconds)
+    return serial, max([0.0, *tests, *groups.values()])
+
+
+def _assert_integration_shard_budget(
+    loads: Sequence[tuple[float, float]], timeout_minutes: int
+) -> None:
+    """Every shard's projected wall (pole, then the rest over its workers) fits the cap."""
+    budget = INTEGRATION_CAP_FRACTION * timeout_minutes * 60
+    walls = [
+        ci_sharding.projected_wall(serial, pole, INTEGRATION_WORKERS) + INTEGRATION_OVERHEAD_SECONDS
+        for serial, pole in loads
+    ]
+    worst = max(range(len(walls)), key=walls.__getitem__)
+    assert walls[worst] <= budget, (
+        f"integration shard {worst + 1} is expected to take {walls[worst]:.0f}s, over "
+        f"{budget:.0f}s ({INTEGRATION_CAP_FRACTION:.0%} of {timeout_minutes} minutes); "
+        f"re-measure {INTEGRATION_MEASURED_DURATIONS} or cut its slowest test's cost"
+    )
+
+
+def test_integration_shards_fit_their_timeout() -> None:
+    """#6505: the merge-time plan, weighed by measured shard seconds, fits the step cap."""
+    workflow = load_workflow(MERGE_GROUP_INTEGRATION_WORKFLOW)
+    step = workflow_step(
+        workflow_job(workflow, MERGE_GROUP_INTEGRATION_JOB), MERGE_GROUP_INTEGRATION_STEP
+    )
+    measured = ci_sharding.load_durations(REPO_ROOT / INTEGRATION_MEASURED_DURATIONS)
+    _args, shards = _job_shards("ci-integration.yml", MERGE_GROUP_INTEGRATION_JOB)
+    _assert_integration_shard_budget(
+        [_measured_shard_load(shard, measured) for shard in shards],
+        int(step["timeout-minutes"]),
+    )
+
+
+@pytest.mark.parametrize(
+    "loads",
+    [
+        [(3000.0, 100.0)] * 23 + [(5000.0, 200.0)],
+        [(2000.0, 0.0)] * 23 + [(1200.0, 1150.0)],
+    ],
+)
+def test_integration_shard_budget_overrun_fails(loads: list[tuple[float, float]]) -> None:
+    with pytest.raises(AssertionError, match="integration shard 24"):
+        _assert_integration_shard_budget(loads, 25)
+
+
 @pytest.mark.xdist_group(name="ci_topology_full_collection")
 def test_windows_unit_shard_file_lists_match_full_collection(
     full_collection: tuple[dict[str, list[str]], dict[str, str]],
