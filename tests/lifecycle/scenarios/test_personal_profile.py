@@ -682,3 +682,96 @@ def test_a_fetched_root_skill_keeps_its_repository_name(lifecycle_world: World) 
     _run(a, "profile", "apply", "root")
     assert (a.project / ".claude/skills/my-root/SKILL.md").read_bytes() == _skill("my-root", "ROOT")
     assert not list((a.project / ".claude/skills").glob("pkg-*"))
+
+
+# -- regression traps for the second review round of #6358 ----------------------
+
+
+def test_a_remote_package_cannot_reach_local_folders(lifecycle_world: World) -> None:
+    """A fetched package declaring a local path dependency is refused before any write."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    outside = _package(personal, "outside", {"my-out": "OUT"})
+    tree = a.root / "published-src" / "my-remote"
+    (tree / ".apm" / "skills" / "my-rl").mkdir(parents=True)
+    (tree / ".apm" / "skills" / "my-rl" / "SKILL.md").write_bytes(_skill("my-rl", "RL"))
+    manifest = {"name": "my-remote", "version": "1.0.0", "dependencies": {"apm": [str(outside)]}}
+    (tree / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    slug = f"{_org(a)}/my-remote"
+    a.services.publish(slug, tree)
+    _run(a, "profile", "save", "remote", f"{slug}#v1.0.0")
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "remote", ok=False)
+    assert refused.returncode != 0
+    assert "local path dependencies" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+def test_an_uninstalled_dev_dependency_is_not_a_current_install(lifecycle_world: World) -> None:
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    dev = _package(personal, "dev-tools", {"dev-lint": "DEV"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    manifest = yaml.safe_load((a.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["devDependencies"] = {"apm": [str(dev)]}
+    (a.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert "apm install" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+def test_two_refs_of_one_repository_conflict_across_subpackages(lifecycle_world: World) -> None:
+    a, _b, _personal = _two_checkouts(lifecycle_world)
+    tree = a.root / "published-src" / "my-mono"
+    for name in ("my-alpha", "my-beta"):
+        (tree / "skills" / name).mkdir(parents=True)
+        (tree / "skills" / name / "SKILL.md").write_bytes(_skill(name, name.upper()))
+    slug = f"{_org(a)}/my-mono"
+    a.services.publish(slug, tree)
+    _run(
+        a,
+        "profile",
+        "save",
+        "mono",
+        f"{slug}/skills/my-alpha#v1.0.0",
+        f"{slug}/skills/my-beta#main",
+    )
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mono", ok=False)
+    assert refused.returncode != 0
+    assert "conflicting versions" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+def test_a_linked_authored_skill_folder_is_refused(lifecycle_world: World) -> None:
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    elsewhere = personal / "elsewhere" / "my-link"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "SKILL.md").write_bytes(_skill("my-link", "PRIVATE"))
+    (pkg / ".apm" / "skills" / "my-link").symlink_to(elsewhere, target_is_directory=True)
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert "my-link" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+def test_a_file_turned_folder_refuses_before_any_write(lifecycle_world: World) -> None:
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    skill = pkg / ".apm" / "skills" / "my-a"
+    (skill / "refs").write_text("v1\n", encoding="ascii")
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    (skill / "refs").unlink()
+    (skill / "refs").mkdir()
+    (skill / "refs" / "notes.md").write_text("v2\n", encoding="ascii")
+    (skill / "SKILL.md").write_bytes(_skill("my-a", "MINE-A2"))
+    before, state = _tree(a.project), _personal_state(a, a.project)
+    refused = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert "is not a folder" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == state

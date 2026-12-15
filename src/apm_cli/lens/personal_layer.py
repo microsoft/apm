@@ -37,7 +37,12 @@ def _folder_content(project: Path, rel_dir: str, applied) -> tuple[Content, bool
         elif not path.is_file():
             results.append("missing")
         else:
-            results.append("matches" if applied.unchanged(rel, file_digest(path)) else "modified")
+            try:
+                digest = file_digest(path)
+            except OSError:
+                results.append("unverifiable")
+                continue
+            results.append("matches" if applied.unchanged(rel, digest) else "modified")
     extra = False
     for dirpath, dirs, names in os.walk(folder, followlinks=False):
         if any(os.path.islink(os.path.join(dirpath, d)) for d in dirs):

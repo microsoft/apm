@@ -91,7 +91,7 @@ def team_lockfile(project: Path):
     if lock is None:
         raise ProfileError(f"No current team install: apm.lock.yaml is missing. {hint}")
     try:
-        declared = APMPackage.from_apm_yml(manifest).get_apm_dependencies()
+        declared = APMPackage.from_apm_yml(manifest).get_all_apm_dependencies()
     except Exception as exc:
         raise ProfileError(f"apm.yml cannot be read ({exc}).") from exc
     missing = [
@@ -237,15 +237,30 @@ def resolve_tree(
     return order, (staging[0] if staging else None)
 
 
-def _seen_before(pkg: _Package, key: str, seen: dict[str, _Package], problems: list[str]) -> bool:
-    earlier = seen.get(key)
-    if earlier is None:
-        return False
-    if pkg.root is None and earlier.ref.reference != pkg.ref.reference:
-        problems.append(
-            f"{key}: conflicting versions '{earlier.ref.reference}' and '{pkg.ref.reference}'"
-        )
-    return True
+def _repository(pkg: _Package) -> str | None:
+    """The host-qualified repository of a remote package (subpackages share it)."""
+    if pkg.root is not None:
+        return None
+    return f"{pkg.ref.host or ''}/{pkg.ref.repo_url}".casefold()
+
+
+def _seen_before(
+    pkg: _Package,
+    key: str,
+    seen: dict[str, _Package],
+    refs: dict[str, str | None],
+    problems: list[str],
+) -> bool:
+    repository = _repository(pkg)
+    if repository is not None:
+        earlier_ref = refs.setdefault(repository, pkg.ref.reference)
+        if earlier_ref != pkg.ref.reference:
+            problems.append(
+                f"{pkg.source}: conflicting versions '{earlier_ref}' and "
+                f"'{pkg.ref.reference}' of one repository"
+            )
+            return True
+    return key in seen
 
 
 def _walk_tree(
@@ -253,12 +268,13 @@ def _walk_tree(
 ) -> list[_Package]:
     queue: list[tuple[str, Path | None, Any]] = [(source, None, None) for source in sources]
     seen: dict[str, _Package] = {}
+    refs: dict[str, str | None] = {}
     order: list[_Package] = []
     while queue:
         source, base, ref = queue.pop(0)
         pkg = _parse(source, base, ref)
         key = _identity(pkg)
-        if _seen_before(pkg, key, seen, problems):
+        if _seen_before(pkg, key, seen, refs, problems):
             continue
         if pkg.root is None and not pkg.ref.reference:
             problems.append(f"{source}: not pinned; add '#<tag or commit>' to the source")
@@ -271,14 +287,21 @@ def _walk_tree(
         order.append(pkg)
         if problems:
             continue
-        if pkg.root is None:
+        remote = pkg.root is None
+        if remote:
             if not staging:
                 staging.append(Path(tempfile.mkdtemp(prefix="apm-personal-")))
             pkg.root = _fetch(pkg, staging[0], len(order))
         if not pkg.root.is_dir():
             problems.append(f"{source}: no such package folder ({pkg.root})")
             continue
-        queue.extend((_label(dep), pkg.root, dep) for dep in _children(pkg.root))
+        children = _children(pkg.root)
+        local = [_label(dep) for dep in children if dep.is_local]
+        if remote and local:
+            # A fetched package never reaches into this machine's folders.
+            problems.append(f"{source}: a remote package declares local path dependencies {local}")
+            continue
+        queue.extend((_label(dep), pkg.root, dep) for dep in children)
     return order
 
 
@@ -290,18 +313,26 @@ def _skills_of(pkg: _Package, problems: list[str]) -> list[tuple[str, Path]]:
     from ..integration.skill_discovery import package_skills
     from ..integration.skill_integrator import SkillIntegrator
     from ..models.validation import detect_package_type
+    from ..utils.path_security import has_symlink_component
 
     root = pkg.root
     try:
         if (root / "SKILL.md").is_file():
             found = package_skills(root)  # a native skill deploys itself
-            return [(skill.name, (root / skill.subpath).resolve()) for skill in found.skills]
-        package_type, _plugin = detect_package_type(root)
-        paths = SkillIntegrator.skill_source_paths(root, package_type)
+            paths = {skill.name: root / skill.subpath for skill in found.skills}
+        else:
+            package_type, _plugin = detect_package_type(root)
+            paths = SkillIntegrator.skill_source_paths(root, package_type)
     except Exception as exc:
         problems.append(f"{pkg.source}: cannot read its skills ({exc})")
         return []
-    return [(name, Path(path).resolve()) for name, path in sorted(paths.items())]
+    skills: list[tuple[str, Path]] = []
+    for name, path in sorted(paths.items()):
+        if has_symlink_component(root, Path(path)):
+            problems.append(f"skill '{name}': its folder is a link; links are refused")
+            continue
+        skills.append((name, Path(os.path.normpath(path))))
+    return skills
 
 
 def _source_files(name: str, folder: Path, problems: list[str]) -> list[Path]:
@@ -344,11 +375,11 @@ def _skill_roots(project: Path, lock) -> list[tuple[str, str]]:
 
 def team_skill_names(project: Path, lock) -> set[str]:
     """Skill folder names the team owns in any skills root (casefolded)."""
-    from ..integration.skill_layout import recorded_deployed_paths
+    from ..integration.skill_layout import recorded_deployed_paths, with_every_skill_layout
     from ..integration.targets import KNOWN_TARGETS
 
     roots = set()
-    for profile in KNOWN_TARGETS.values():
+    for profile in with_every_skill_layout(KNOWN_TARGETS.values()):
         if "skills" in profile.primitives:
             roots.add(profile.skills_rel_root.rstrip("/") + "/")
     names: set[str] = set()
@@ -438,6 +469,19 @@ def _check_destination(
             problems.append(f"{rel_dir}: already exists and is not this profile's unchanged copy")
 
 
+def _check_file_shape(project: Path, rel: str, problems: list[str]) -> None:
+    """Every parent of a planned file is a folder (or absent) and the file is not a folder."""
+    parts = rel.split("/")
+    current = project
+    for part in parts[:-1]:
+        current = current / part
+        if os.path.lexists(current) and not current.is_dir():
+            problems.append(f"{rel}: '{current.relative_to(project).as_posix()}' is not a folder")
+            return
+    if (project / rel).is_dir():
+        problems.append(f"{rel}: a folder is in the way")
+
+
 def _place(
     skills: list[tuple[str, Path, str]], roots: list[tuple[str, str]], problems: list[str]
 ) -> list[PlannedSkill]:
@@ -520,6 +564,8 @@ def _fill(
                 rel = f"{rel_dir}/{src.relative_to(skill.source_dir).as_posix()}"
                 skill.files[rel] = (src, file_digest(src))
                 paths.append(rel)
+    for rel in paths:
+        _check_file_shape(project, rel, problems)
     ignored = _ignored(project, paths)
     unignored = [rel for rel in paths if rel not in ignored]
     for skill in plan.skills:
