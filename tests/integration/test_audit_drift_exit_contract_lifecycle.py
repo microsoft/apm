@@ -41,6 +41,28 @@ _ERROR_HEADER = "[x] Drift detected: 1 file(s)"
 _WARNING_HEADER = "[!] Drift detected: 1 file(s)"
 
 
+# What main printed for one drifted file under fail_on_drift (#6552): two summaries.
+_DOUBLE_PRINT = CommandResult(
+    ("apm", "audit"),
+    1,
+    "[x] Drift detected: 1 file(s)\n",
+    "[>] Diffing scratch vs working tree...\n[!] Drift detected: 1 file(s)\n",
+    Path("."),
+)
+
+
+def _drift_summaries(result: CommandResult) -> list[str]:
+    """The oracle: every drift summary line across both streams (#6552)."""
+    return [line for line in output(result).splitlines() if "Drift detected:" in line]
+
+
+def test_the_one_summary_oracle_flags_the_recorded_double_print() -> None:
+    """Negative control: the oracle counts two summaries in main's recorded run."""
+    assert _DOUBLE_PRINT.returncode == 1
+    assert len(_drift_summaries(_DOUBLE_PRINT)) == 2
+    assert "[!] Drift detected: 1 file(s)" in _DOUBLE_PRINT.stderr
+
+
 def _assert_output_oracles(result: CommandResult) -> None:
     """I6 ASCII and I9 no duplicate status lines per stream."""
     for stream in (result.stdout, result.stderr):
@@ -87,8 +109,7 @@ def test_plain_audit_drift_line_severity_matches_exit_code(
         lines = output(drifted).splitlines()
         report = drifted.stdout.splitlines()
         # One drift summary per run, across both streams (#6552).
-        summaries = [line for line in lines if "Drift detected:" in line]
-        assert len(summaries) == 1, output(drifted)
+        assert len(_drift_summaries(drifted)) == 1, output(drifted)
         assert (_ERROR_HEADER in lines) is fail_on_drift, output(drifted)
         assert (_WARNING_HEADER in report) is not fail_on_drift, output(drifted)
         assert f"    - {_DEPLOYED_SKILL}  [{package.slug}]" in lines, output(drifted)

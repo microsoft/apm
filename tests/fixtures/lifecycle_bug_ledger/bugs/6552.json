@@ -14,5 +14,5 @@
     "tests/integration/test_audit_drift_exit_contract_lifecycle.py::test_plain_audit_drift_line_severity_matches_exit_code",
     "tests/unit/install/test_drift_pure_helpers.py::test_check_logger_phases_to_stderr"
   ],
-  "negative_control": "tests/integration/test_audit_drift_exit_contract_lifecycle.py::test_plain_audit_drift_line_severity_matches_exit_code"
+  "negative_control": "tests/integration/test_audit_drift_exit_contract_lifecycle.py::test_the_one_summary_oracle_flags_the_recorded_double_print"
 }
