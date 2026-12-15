@@ -1,0 +1,199 @@
+"""Upgrade lane cells: state a previous release wrote is accepted (#5515 O17).
+
+Law ``upgrade.previous_release_state_accepted``; design: "Lane 2: upgrade from
+last tag" in ``docs/src/content/docs/contributing/release-proof-design.md``.
+
+- PR tier (``-m "upgrade_cell and not slow"`` in upgrade-lane.yml): N-1
+  writes the ``home`` world, run from ``HOME`` with no git on ``PATH``; the
+  candidate runs the frozen sequence on it, a fresh control is compared, and
+  N-1 runs ``install --frozen`` and ``audit --ci`` on the candidate's state.
+  A seeded candidate that needs git from ``HOME`` (the 0.38 -> 0.39 escape)
+  must turn that cell red.
+- Nightly (``slow``): every producer x world on Linux, macOS and Windows, plus the kept
+  expected-red pair (0.40.1 -> 0.40.2 on ``skills-repo``) and its fix (0.40.3).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.lifecycle.known import KnownFailure
+from tests.lifecycle.upgrade import producers
+from tests.lifecycle.upgrade.lane import (
+    Engine,
+    candidate_engine,
+    findings,
+    producer_engine,
+    run_command,
+    run_upgrade_cell,
+    serve,
+)
+from tests.lifecycle.upgrade.worlds import BUILDERS, PR_WORLDS
+from tests.utils.skill_selection_world import SkillSelectionWorld
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.upgrade_cell,
+    pytest.mark.promise("P-LAW-upgrade.previous_release_state_accepted"),
+]
+
+CANDIDATE = producers.candidate_version()
+N_1 = producers.previous_release(CANDIDATE)
+
+# The 0.38 -> 0.39 escape, seeded into the candidate: from HOME, a missing git
+# executable stops the command before it reads any state.
+GIT_FROM_HOME_FAULT = """
+import os, shutil, sys
+from pathlib import Path
+if Path.cwd().resolve() == Path.home().resolve() and shutil.which("git") is None:
+    sys.stderr.write("[x] git executable not found on PATH\\n")
+    sys.stderr.flush()
+    os._exit(1)
+"""
+# Load the next sitecustomize (the isolated environment's network guard).
+_CHAIN = """
+def _apm_upgrade_chain():
+    import importlib.machinery, importlib.util, os, sys
+    here = os.path.dirname(os.path.realpath(__file__))
+    rest = [p for p in sys.path if os.path.realpath(p or os.curdir) != here]
+    spec = importlib.machinery.PathFinder.find_spec("sitecustomize", rest)
+    if spec is not None and spec.loader is not None:
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+
+_apm_upgrade_chain()
+"""
+
+
+def seeded(engine: Engine, fault: str, directory: Path) -> Engine:
+    """*engine* with *fault* run at interpreter start, before APM.
+
+    Until #6346 lands this writes the ``sitecustomize`` itself; then it becomes
+    ``apm_launcher.preloaded_env`` with ``apm_command(instrumented=True)``.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "sitecustomize.py").write_text(fault + _CHAIN, encoding="utf-8")
+    return Engine(f"{engine.label}+fault", engine.command, {"PYTHONPATH": str(directory)})
+
+
+# Cells that fail on a filed product bug: strict, so a fix turns them green and
+# the entry must go.
+# Matrix cells that fail on a filed product bug. The 0.39.4 primitives cell
+# (#6377) left with 0.39.x at 0.41.0; its dedicated cell below keeps the evidence.
+KNOWN_RED: dict[tuple[str, str], KnownFailure] = {
+    # The 0.39.4 Copilot hook render is stale under #6382 (#6504's stale-render
+    # rule); until that lands, audit --ci still reports it as drift (exit 1).
+    ("0.39.4", "primitives"): KnownFailure(
+        "#6382",
+        "a file 0.39.x rendered is reported as drift, not stale",
+        r"adopt the new rendering",
+    ),
+}
+
+
+def _matrix() -> list:
+    cells = []
+    for producer in producers.producers(CANDIDATE):
+        for world in sorted(BUILDERS):
+            known = KNOWN_RED.get((producer, world))
+            marks = [known.mark()] if known else []
+            cells.append(pytest.param(producer, world, marks=marks, id=f"{producer}-{world}"))
+    return cells
+
+
+def _assert_accepted(cell) -> None:
+    """The producer and the candidate both install, and no U1 to U4 finding remains."""
+    assert cell.baseline.step("install").returncode == 0, cell.baseline.step("install").output
+    upgraded = cell.upgraded.step("install")
+    assert upgraded.returncode == 0, upgraded.output
+    control = cell.control.step("install")
+    assert control.returncode == 0, f"the fresh-install control failed:\n{control.output}"
+    _assert_no_findings(cell)
+
+
+def _assert_no_findings(cell) -> None:
+    """Report every U1 to U4 finding on its own line (the lifecycle oracle format)."""
+    problems = [problem.replace("\n", " | ") for problem in findings(cell)]
+    if problems:  # raised, not asserted: pytest would indent the evidence line
+        raise AssertionError(
+            f"upgrade {cell.producer.label} -> {cell.candidate.label}, world {cell.world}:\n"
+            + "\n".join(problems)
+            + f"\nargs={[' '.join(args) for args in cell.upgraded.steps]}"
+        )
+
+
+@pytest.mark.parametrize("world", PR_WORLDS)
+def test_previous_release_state_is_accepted_on_the_pr_tier(tmp_path: Path, world: str) -> None:
+    _assert_accepted(run_upgrade_cell(tmp_path, world, producer_engine(N_1), candidate_engine()))
+
+
+def test_a_candidate_that_needs_git_from_home_turns_the_home_cell_red(tmp_path: Path) -> None:
+    """Negative control: the seeded 0.38 -> 0.39 escape must not pass the PR tier."""
+    # A Python candidate even when APM_BINARY_PATH names a packaged binary.
+    candidate = seeded(candidate_engine(instrumented=True), GIT_FROM_HOME_FAULT, tmp_path / "fault")
+    cell = run_upgrade_cell(tmp_path / "cell", "home", producer_engine(N_1), candidate)
+    upgraded = cell.upgraded.step("install")
+    assert upgraded.returncode == 1
+    assert "git executable not found" in upgraded.stderr
+    problems = findings(cell)
+    assert any(problem.startswith("U3 'install' exit 1") for problem in problems), problems
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("producer", "world"), _matrix())
+def test_every_producer_and_world_is_accepted(tmp_path: Path, producer: str, world: str) -> None:
+    _assert_accepted(
+        run_upgrade_cell(tmp_path, world, producer_engine(producer), candidate_engine())
+    )
+
+
+@pytest.mark.slow
+def test_the_0_40_2_skills_change_is_red_and_its_fix_is_green(tmp_path: Path) -> None:
+    """Kept expected-red pair: 0.40.2 diverges from a fresh install; 0.40.3 does not."""
+    producer = producer_engine("0.40.1")
+    red = run_upgrade_cell(tmp_path / "red", "skills-repo", producer, producer_engine("0.40.2"))
+    assert red.upgraded.step("install").returncode == 0
+    assert red.control.step("install").returncode == 0
+    problems = findings(red)
+    assert any(problem.startswith("U2 ") for problem in problems), problems
+    _assert_accepted(
+        run_upgrade_cell(tmp_path / "green", "skills-repo", producer, producer_engine("0.40.3"))
+    )
+
+
+@pytest.mark.slow
+@KNOWN_RED[("0.39.4", "primitives")].mark()
+def test_a_0_39_copilot_hook_upgrade_prints_one_command_and_keeps_edits_guided(
+    tmp_path: Path,
+) -> None:
+    """#6377 (#6384): the re-render hint names `apm install`; edited files keep their guidance."""
+    producer, candidate = producer_engine("0.39.4"), candidate_engine()
+    sel = SkillSelectionWorld.create(tmp_path / "w", producer.command)
+    world = BUILDERS["primitives"](sel)
+    hook = world.cwd / ".github" / "hooks" / "prims-check.json"
+    with serve(world) as env:
+        assert run_command(world, producer, ("install",), env).returncode == 0
+        stale = run_command(world, candidate, ("audit", "--ci"), env)
+        # #6382: the file 0.39.4 rendered is stale, not drift; the outcome of #6504's
+        # red-first cell test_a_retired_copilot_hook_render_is_stale_not_drift.
+        stale_line = (
+            f"{hook.relative_to(world.cwd).as_posix()}: rendered by an older apm; "
+            "run 'apm install' to render it in the current shape"
+        )
+        assert stale.returncode == 0, stale.output
+        assert stale.output.count(stale_line) == 1, stale.output
+        assert "aside" not in stale.output, stale.output
+        assert run_command(world, candidate, ("install",), env).returncode == 0
+        assert run_command(world, candidate, ("audit", "--ci"), env).returncode == 0
+        # Documented reverse break (reference/compatibility/#upgrade-order): after the
+        # re-render 0.39.x refuses install --frozen; it must reproduce, never pass silently.
+        frozen = run_command(world, producer, ("install", "--frozen"), env)
+        assert frozen.returncode == 1, frozen.output
+        assert "deployed files do not match the hashes recorded in apm.lock.yaml" in frozen.output
+        hook.write_text(hook.read_text(encoding="utf-8").replace("echo ok", "echo edited"))
+        edited = run_command(world, candidate, ("audit", "--ci"), env)
+    assert edited.returncode == 1, edited.output
+    assert "Move the edited files aside, then run 'apm install' to restore" in edited.output
