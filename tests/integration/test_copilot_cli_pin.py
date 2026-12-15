@@ -65,16 +65,8 @@ def _stub(bin_dir: Path, name: str, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
-@pytest.mark.parametrize(
-    ("args", "installed"),
-    [
-        (["1.0.122", "--vanilla"], "@github/copilot@1.0.122"),
-        (["--vanilla"], "@github/copilot"),
-    ],
-)
-def test_runtime_setup_installs_the_requested_copilot_version(
-    tmp_path: Path, args: list[str], installed: str
-) -> None:
+def _setup(tmp_path: Path, args: list[str]) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run setup-copilot.sh with stub node/npm/copilot; return the npm install log path."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     record = tmp_path / "npm-install.txt"
@@ -90,7 +82,6 @@ def test_runtime_setup_installs_the_requested_copilot_version(
         "HOME": str(tmp_path),
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
     }
-
     result = subprocess.run(
         ["bash", str(SETUP), *args],
         capture_output=True,
@@ -98,6 +89,37 @@ def test_runtime_setup_installs_the_requested_copilot_version(
         env=env,
         check=False,
     )
+    return result, record
+
+
+@pytest.mark.parametrize(
+    ("args", "installed"),
+    [
+        (["1.0.122", "--vanilla"], "@github/copilot@1.0.122"),
+        (["1.0.114-0", "--vanilla"], "@github/copilot@1.0.114-0"),
+        (["latest", "--vanilla"], "@github/copilot@latest"),
+        # Negative control: no --version keeps the user default, npm latest.
+        (["--vanilla"], "@github/copilot"),
+    ],
+)
+def test_runtime_setup_installs_the_requested_copilot_version(
+    tmp_path: Path, args: list[str], installed: str
+) -> None:
+    result, record = _setup(tmp_path, args)
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert record.read_text(encoding="utf-8").split() == ["install", "-g", installed]
+
+
+@pytest.mark.parametrize(
+    "version",
+    ["npm:other-pkg", "file:../evil", "git+https://example.com/x.git", "../path", "1.0.122;id"],
+)
+def test_runtime_setup_refuses_a_version_that_is_not_a_version(
+    tmp_path: Path, version: str
+) -> None:
+    result, record = _setup(tmp_path, [version, "--vanilla"])
+
+    assert result.returncode == 1
+    assert "Invalid Copilot CLI version" in result.stdout + result.stderr
+    assert not record.exists()

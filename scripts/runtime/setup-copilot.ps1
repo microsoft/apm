@@ -13,7 +13,15 @@ $ErrorActionPreference = "Stop"
 
 # Configuration
 $CopilotPackage = "@github/copilot"
-if ($Version) { $CopilotPackage = "$CopilotPackage@$Version" }
+if ($Version) {
+    # A version is a semver or a dist-tag. Anything else (npm:, file:, git+,
+    # URLs, paths) would install a different package under the copilot name.
+    if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$' -and $Version -notmatch '^[A-Za-z][A-Za-z0-9-]*$') {
+        Write-ErrorText "Invalid Copilot CLI version '$Version': use a version such as 1.0.122 or a dist-tag such as latest"
+        exit 1
+    }
+    $CopilotPackage = "$CopilotPackage@$Version"
+}
 $NodeMinVersion = 22
 $NpmMinVersion = 10
 

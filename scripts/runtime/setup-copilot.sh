@@ -82,6 +82,14 @@ check_npm_version() {
 install_copilot_cli() {
     log_info "Installing GitHub Copilot CLI..."
     
+    # A version is a semver or a dist-tag. Anything else (npm:, file:, git+,
+    # URLs, paths) would install a different package under the copilot name.
+    if [[ -n "$COPILOT_VERSION" ]] \
+        && ! [[ "$COPILOT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]] \
+        && ! [[ "$COPILOT_VERSION" =~ ^[A-Za-z][A-Za-z0-9-]*$ ]]; then
+        log_error "Invalid Copilot CLI version '$COPILOT_VERSION': use a version such as 1.0.122 or a dist-tag such as latest"
+        exit 1
+    fi
     local package="$COPILOT_PACKAGE${COPILOT_VERSION:+@$COPILOT_VERSION}"
 
     # Install globally from public npm registry
