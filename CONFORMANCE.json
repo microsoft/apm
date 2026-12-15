@@ -1146,20 +1146,21 @@
     },
     {
       "behavioral_tests": [
-        "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path"
+        "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path",
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_local_path_behaviour_pinned_ahead_of_amendment",
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries"
       ],
       "conformance_class": "consumer",
       "id": "req-mf-016",
       "keyword": "MUST",
+      "partial": "amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path anchored on its declaring manifest is admitted even outside the project root, where the v0.1 text refuses it; unanchored user-scope input and remote, symlink and destination escapes are still refused",
       "section": "4.3.5",
-      "status": "active",
-      "test_count": 2,
+      "status": "partial",
+      "test_count": 3,
       "tests": [
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path",
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_rejects_absolute_paths_in_apm_source"
-      ],
-      "waivers": [
-        "Path-shape negative test requires apm_cli's path-policy loader to be invokable from the test harness; the JSON Schema currently models `path` as a free-form string. Tracked as a follow-up: tighten the schema to forbid leading `/` and document the absolute-path rejection in the schema additionalProperties."
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_local_path_behaviour_pinned_ahead_of_amendment",
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries"
       ]
     },
     {
@@ -3604,8 +3605,8 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 110,
-      "partial": 3,
+      "active": 109,
+      "partial": 4,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,

@@ -234,6 +234,30 @@ def test_consumer_recognises_local_path_entries(tmp_path):
 
 
 @pytest.mark.req("req-mf-016")
+def test_consumer_local_path_behaviour_pinned_ahead_of_amendment(tmp_path, monkeypatch, capsys):
+    """req-mf-016 is partial, amendment-ahead of proposed 0.1.93 (#2818).
+
+    The shipped consumer admits a trusted-local sibling outside the project
+    root, which the v0.1 text would refuse, and still refuses unanchored
+    user-scope input and every remote, symlink and destination escape.
+    """
+    cells = (
+        (test_consumer_admits_anchored_sibling_outside_project_root, {}),
+        (
+            test_consumer_refuses_unanchored_relative_entry_at_user_scope,
+            {"monkeypatch": monkeypatch},
+        ),
+        (test_consumer_contains_remote_declared_paths_in_repository, {"capsys": capsys}),
+        (test_consumer_contains_symlinks_within_local_package, {}),
+        (test_consumer_derives_local_destination_inside_dependency_directory, {}),
+    )
+    for index, (cell, fixtures) in enumerate(cells):
+        root = tmp_path / f"clause-{index}"
+        root.mkdir()
+        assert cell(root, **fixtures) is None
+
+
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
 def test_consumer_admits_anchored_sibling_outside_project_root(tmp_path):
     """Clauses (b) and (c): anchors are the declaring manifest, not the root."""
     from apm_cli.install.phases.local_content import copy_local_dependency
@@ -281,7 +305,7 @@ def test_consumer_admits_anchored_sibling_outside_project_root(tmp_path):
     assert failure is not None and "../missing" in failure
 
 
-@pytest.mark.req("req-mf-016")
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
 def test_consumer_refuses_unanchored_relative_entry_at_user_scope(tmp_path, monkeypatch):
     """Clause (d): no implicit anchor at user scope; absolute stays admitted."""
     from apm_cli.deps.path_anchoring import USER_SCOPE_RELATIVE_PATH_ERROR
@@ -309,7 +333,7 @@ def test_consumer_refuses_unanchored_relative_entry_at_user_scope(tmp_path, monk
     )
 
 
-@pytest.mark.req("req-mf-016")
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
 def test_consumer_contains_remote_declared_paths_in_repository(tmp_path, capsys):
     """Clause (e): same-repo paths expand remotely; other paths are refused."""
     from apm_cli.deps.apm_resolver import APMDependencyResolver
@@ -344,7 +368,7 @@ def test_consumer_contains_remote_declared_paths_in_repository(tmp_path, capsys)
         assert f"'{escaping}'" in diagnostic and "'frontend'" in diagnostic, diagnostic
 
 
-@pytest.mark.req("req-mf-016")
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
 def test_consumer_contains_symlinks_within_local_package(tmp_path):
     """Clause (f): in-package links copy as content; escaping links fail clean."""
     import os
@@ -385,7 +409,7 @@ def test_consumer_contains_symlinks_within_local_package(tmp_path):
         materialize_local_package(single, tmp_path / "apm_modules" / "single", tmp_path)
 
 
-@pytest.mark.req("req-mf-016")
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
 def test_consumer_derives_local_destination_inside_dependency_directory(tmp_path):
     """Clause (g): the destination ignores the source location and stays contained."""
     from apm_cli.models.dependency.reference import DependencyReference
