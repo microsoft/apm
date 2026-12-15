@@ -589,7 +589,10 @@ def restore_manifest(
     the lock holds (C1). Returns whether apm.yml was restored.
     """
     from ..deps.lockfile import LockFile
+    from ..install.manifest_journal import user_edit_kept
 
+    if user_edit_kept(manifest_path):
+        return False  # the commit point kept the user's edit of apm.yml (#6467)
     if lock_bytes(lock_path) != lock_before:
         try:
             lock = LockFile.read(lock_path)
