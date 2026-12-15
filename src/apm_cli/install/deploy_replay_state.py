@@ -341,16 +341,18 @@ def settle_link(path: Path, line: Mapping[str, Any], metadata: bool) -> None:
         raise LinkSettled
 
 
-def opening_lock(workspace: Path) -> str | None:
-    """The identity of the lockfile on disk as a deploy journal opens (#6383)."""
+def lock_stat(workspace: Any) -> list[int] | None:
+    """The lockfile's ``[size, mtime_ns, inode]`` as a deploy journal opens: one stat, no read.
+
+    A commit replaces the file (a new inode), so replay can tell it changed (#6383).
+    """
     from apm_cli.deps.lockfile import get_lockfile_path
-    from apm_cli.deps.lockfile_regular import read_lockfile_text
-    from apm_cli.install.deploy_snapshot import lockfile_identity
 
     try:
-        return lockfile_identity(read_lockfile_text(get_lockfile_path(workspace)))
-    except (OSError, UnicodeDecodeError):
+        found = os.stat(get_lockfile_path(Path(workspace)))
+    except (OSError, TypeError, ValueError):
         return None
+    return [found.st_size, found.st_mtime_ns, found.st_ino]
 
 
 def committed_unmarked(
@@ -363,18 +365,20 @@ def committed_unmarked(
     """Whether a journal was killed after its lockfile reached disk, before naming it (#6383).
 
     The lockfile is written before the journal's commit mark. True only when the
-    lockfile on disk is not the one the journal opened with and records, with its
-    hash, the bytes now at every journaled deploy-root file it claims (and at least
-    one): that lockfile then committed this deployment, so replay settles it.
+    lockfile on disk is not the one the journal opened with (its stat signature
+    changed) and records, with its hash, the bytes now at every journaled
+    deploy-root file it claims (and at least one): that lockfile then committed
+    this deployment, so replay settles it.
     """
     from apm_cli.install.deploy_snapshot import _inside
     from apm_cli.install.deploy_state import tree_hashes
     from apm_cli.utils.content_hash import compute_file_hash
     from apm_cli.utils.path_security import has_symlink_component
 
-    opened, now = header.get("lock", False), committed()
-    if opened is False or now is None or now == opened:
-        return False
+    if "lock_stat" not in header or committed() is None:
+        return False  # an older journal, or no lockfile on disk
+    if lock_stat(header.get("workspace")) == header["lock_stat"]:
+        return False  # the lockfile the journal opened with: this install never committed
     vouched = False
     for line in units:
         rel = line.get("path") if isinstance(line, dict) and line.get("base") == "root" else None

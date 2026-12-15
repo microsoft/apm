@@ -122,6 +122,9 @@ class _WriteScope:
     # False while only provisional corrections are staged: a failure then
     # commits nothing, because the command has not changed state yet.
     changed_state: bool = False
+    # The text each committed write replaced (None: no lockfile was there), read
+    # once by the commit itself to compare, so a later failure can put it back (#6383).
+    replaced: dict[Path, str | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -418,13 +421,23 @@ def restore_lockfile_bytes(path: Path, data: bytes) -> None:
     forget_lockfile_read(path)
 
 
-def put_back_lockfile(path: Path, data: bytes | None) -> None:
-    """Put the lockfile a committed write replaced back: *data*, or no lockfile (#6383)."""
-    if data is not None:
-        restore_lockfile_bytes(path, data)
-        return
-    path.unlink(missing_ok=True)
-    forget_lockfile_read(path)
+def put_back_replaced_lockfile(path: Path) -> bool:
+    """Put back the lockfile this command's commit replaced at *path* (#6383).
+
+    The bytes are the ones the commit read to compare before it wrote; nothing
+    is read again. ``False`` when this command's commit did not write *path*.
+    """
+    scope = _scope()
+    key = _key(path)
+    if scope is None or key not in scope.replaced:
+        return False
+    prior = scope.replaced.pop(key)
+    if prior is not None:
+        restore_lockfile_bytes(path, prior.encode("utf-8"))
+    else:
+        path.unlink(missing_ok=True)
+        forget_lockfile_read(path)
+    return True
 
 
 @contextmanager
@@ -483,9 +496,7 @@ def after_lockfile_commit(action: Callable[[], None], *, first: bool = False) ->
 def before_lockfile_commit(action: Callable[[], None]) -> None:
     """Run *action* just before what this command staged is written (#4863).
 
-    The deploy journal keeps, in memory, the lockfile the write replaces, so a
-    failure after the commit can put it back (#6383). With nothing staged,
-    nothing is about to be written.
+    With nothing staged, nothing is about to be written.
     """
     scope = _scope()
     if scope is not None and scope.pending:
@@ -564,17 +575,21 @@ def _commit(scope: _WriteScope) -> None:
     while scope.pending:
         key = next(iter(scope.pending))
         document = scope.pending[key]
+        prior = None
         if isinstance(document, StagedDocument):
-            on_disk = holds_document(_disk_text(key), document.document)
+            prior = _disk_text(key)
+            on_disk = holds_document(prior, document.document)
             document = document.text()
         elif not isinstance(document, _Removed):
-            on_disk = same_document(_disk_text(key), document)
+            prior = _disk_text(key)
+            on_disk = same_document(prior, document)
         if not isinstance(document, _Removed) and not on_disk:
             ensure_lockfile_writable(key)
             try:
                 atomic_write_text(key, document, new_file_mode=umask_file_mode(key))
             except OSError as exc:
                 raise LockfileCommitError(f"Could not generate {key.name}: {exc}") from exc
+            scope.replaced[key] = prior
         del scope.pending[key]
         forget_lockfile_read(key)
     # The lockfile is on disk: a later failing action must not undo the deploys it records.

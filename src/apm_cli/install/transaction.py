@@ -639,18 +639,6 @@ class InstallTransaction:
             token = self._deploy_journal.token
             write_seam.listen(self._record_deploy_write, self._seal_deploy_write, journal=token)
 
-    def _keep_replaced_lockfile(self) -> None:
-        """Hold the lockfile the commit is about to replace, in memory only (#6383)."""
-        from apm_cli.deps.lockfile import get_lockfile_path
-        from apm_cli.deps.lockfile_regular import read_lockfile_bytes
-
-        journal, path = self._deploy_journal, get_lockfile_path(self.apm_modules_dir.parent)
-        if journal is not None:
-            try:
-                journal.lockfile = (path, read_lockfile_bytes(path))
-            except FileNotFoundError:
-                journal.lockfile = (path, None)
-
     def _record_deploy_write(
         self, path: Path, contents: bool, expected: str | None = None, size: int | None = None
     ) -> None:
@@ -772,7 +760,6 @@ class InstallTransaction:
         """Every gate that scans deployed bytes passed: keep the journal until the lock commits."""
         from apm_cli.deps.lockfile_write_authority import (
             after_lockfile_commit,
-            before_lockfile_commit,
         )
 
         with self._lock:
@@ -781,8 +768,7 @@ class InstallTransaction:
             self._journal_released = True
             if self._journal_held_until_commit:
                 return
-        # Keep the lockfile the commit replaces; the journal is marked once it is on disk (#6383).
-        before_lockfile_commit(self._keep_replaced_lockfile)
+        # The journal is marked once the lockfile is on disk (#6383).
         # Settle at the durable commit, before any fallible post-commit action.
         after_lockfile_commit(self._settle_deploy_journal, first=True)
 
@@ -822,8 +808,9 @@ class InstallTransaction:
         """The lockfile records what was written: drop the pre-write copies.
 
         The journal first names the lockfile on disk, so a kill before the
-        copies are gone settles it too (#4863). A mark that fails puts the
-        lockfile and every journaled path back, as a failed commit does (#6383).
+        copies are gone settles it too (#4863). A mark that fails puts every
+        journaled path back, then the lockfile owner puts back the lockfile its
+        commit replaced, as a failed commit leaves both (#6383).
         """
         journal = self._take_deploy_journal()
         if journal is None:
@@ -834,7 +821,11 @@ class InstallTransaction:
                 try:
                     journal.mark_commit(committed)
                 except BaseException:
+                    from apm_cli.deps.lockfile import get_lockfile_path
+                    from apm_cli.deps.lockfile_write_authority import put_back_replaced_lockfile
+
                     journal.restore()
+                    put_back_replaced_lockfile(get_lockfile_path(self.apm_modules_dir.parent))
                     raise
         journal.discard()
 
