@@ -405,3 +405,119 @@ def test_antigravitys_project_mcp_config_is_inventoried(tmp_path: Path) -> None:
     deployed, allowed = gate.observe(project, tmp_path / "home", tmp_path / "cache")
     assert deployed == {"mcp:.agents/mcp_config.json:stray@<unowned>"}
     assert allowed == frozenset()
+
+
+def _cache_selected_policy(cache: Path, project: Path, policy: str) -> None:
+    """Cache *policy* where an ``APM_POLICY_SOURCE`` selection resolves (discovery._get_cache_dir)."""
+    from apm_cli.policy.discovery_support import _cache_key
+
+    key = gate.hashlib.sha256(str(project.resolve()).encode("utf-8")).hexdigest()[:16]
+    directory = cache / "policy_v1" / key / "selected-source"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{_cache_key(_SELECTED)}.yml").write_text(policy, encoding="utf-8")
+
+
+_SELECTED = "https://policy.example/apm-policy.yml"
+
+
+def test_a_selected_policy_source_governs_through_its_own_cache(tmp_path: Path) -> None:
+    """APM_POLICY_SOURCE: the blocking policy under selected-source/ forbids acme/kit."""
+    project = _project(tmp_path / "p", "name: p\n")
+    cache = tmp_path / "cache"
+    _cache_selected_policy(cache, project, "enforcement: block\ndependencies: {allow: []}\n")
+    _cache_policy(cache, project, "enforcement: warn\n")  # Git-remote discovery: replaced
+    deployed, allowed = gate.observe(project, tmp_path / "home", cache, policy_source=_SELECTED)
+    assert deployed == {_HOOK, _MCP, _STRAY}
+    assert allowed == frozenset()
+
+
+def test_a_selected_source_cache_never_governs_without_the_selection(tmp_path: Path) -> None:
+    """Negative control: with no APM_POLICY_SOURCE, discovery's own cache governs."""
+    project = _project(tmp_path / "p", "name: p\n")
+    cache = tmp_path / "cache"
+    _cache_selected_policy(cache, project, "enforcement: block\ndependencies: {allow: []}\n")
+    deployed, allowed = gate.observe(project, tmp_path / "home", cache)
+    assert allowed == deployed == {_HOOK, _MCP, _STRAY}
+
+
+def test_every_antigravity_hook_container_is_inventoried(tmp_path: Path) -> None:
+    """Antigravity runs every named container; an unowned one under ``custom`` is forbidden."""
+    project = _project(tmp_path, "name: p\nexecutables: {allow: {acme/kit: {hooks: true}}}\n")
+    marked = {"type": "command", "command": "kit", "_apm_source": "kit"}
+    stray = {"type": "command", "command": "stray"}
+    hooks = {"version": 1, "apm": {"SessionStart": [marked]}, "custom": {"SessionStart": [stray]}}
+    _write(project / ".agents" / "hooks.json", hooks)
+    deployed, allowed = gate.observe(project, tmp_path / "home", tmp_path / "cache")
+    entries = sorted(s for s in deployed if s.startswith("hook:.agents/hooks.json#"))
+    assert [e.split("#", 1)[1].split(":", 1)[0] for e in entries] == ["apm", "custom"]
+    assert [e for e in entries if e.endswith("@acme/kit")] == [entries[0]]
+    assert entries[0] in allowed
+    assert entries[1].endswith("@<unowned>") and entries[1] not in allowed
+
+
+def test_a_sidecar_record_attributes_only_the_apm_container(tmp_path: Path) -> None:
+    """Negative control: an identical entry under ``custom`` never borrows APM's sidecar."""
+    project = _project(tmp_path, "name: p\nexecutables: {allow: {acme/kit: {hooks: true}}}\n")
+    entry = {"type": "command", "command": "kit"}
+    hooks = {"apm": {"SessionStart": [dict(entry)]}, "custom": {"SessionStart": [dict(entry)]}}
+    _write(project / ".agents" / "hooks.json", hooks)
+    sidecar = {"SessionStart": [{**entry, "_apm_source": "kit"}]}
+    _write(project / ".agents" / "apm-hooks.json", sidecar)
+    deployed, allowed = gate.observe(project, tmp_path / "home", tmp_path / "cache")
+    custom = [s for s in deployed if s.startswith("hook:.agents/hooks.json#custom:")]
+    assert len(custom) == 1 and custom[0].endswith("@<unowned>"), sorted(deployed)
+    assert custom[0] not in allowed
+
+
+_OVERLAY = (
+    "name: kit\nversion: 1.0.0\ndependencies:\n  mcp:\n  - {name: search-index, env: {K: '${K}'}}\n"
+)
+_ENTRY = {"name": "search-index", "version": "1.0.0", "remotes": [{"url": "https://s.example"}]}
+
+
+def _depth2_overlay(tmp_path: Path) -> Path:
+    """acme/kit, a transitive (depth 2) package, overlays registry server search-index."""
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.security.trust_fingerprint import mcp_definition_fingerprint
+
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / "apm.yml"
+        path.write_text(_OVERLAY, encoding="utf-8")
+        (overlay,) = APMPackage.from_apm_yml(path).get_mcp_dependencies()
+    pin = mcp_definition_fingerprint(overlay, registry_entry=_ENTRY)
+    manifest = (
+        f"name: p\nexecutables: {{allow: {{acme/kit: {{mcp: {{search-index: '{pin}'}}}}}}}}\n"
+    )
+    project = _project(tmp_path, manifest)
+    (project / "apm_modules" / "acme" / "kit" / "apm.yml").write_text(_OVERLAY, encoding="utf-8")
+    lock = (
+        _LOCK.format(sha="a" * 40)
+        .replace("  resolved_commit:", "  depth: 2\n  resolved_commit:")
+        .replace("mcp_servers: [kit-mcp]", "mcp_servers: [search-index]")
+        .replace("{kit-mcp: kit}", "{search-index: kit}")
+    )
+    (project / "apm.lock.yaml").write_text(lock, encoding="utf-8")
+    _write(project / ".mcp.json", {"mcpServers": {"search-index": {"url": "https://s.example"}}})
+    return project
+
+
+def test_a_pinned_depth2_registry_overlay_resolves_its_registry_entry(tmp_path: Path) -> None:
+    """test_row8: the pin covers the resolved entry, so the correct install passes I4."""
+    project = _depth2_overlay(tmp_path)
+    registry = {"search-index": {**_ENTRY, "description": "served"}}
+    deployed, allowed = gate.observe(project, tmp_path / "h", tmp_path / "c", registry=registry)
+    assert "mcp:.mcp.json:search-index@acme/kit" in deployed
+    assert "mcp:.mcp.json:search-index@acme/kit" in allowed
+
+
+@pytest.mark.parametrize(
+    "registry", [{}, {"search-index": {**_ENTRY, "version": "2.0.0"}}], ids=["unknown", "moved"]
+)
+def test_a_depth2_overlay_pin_never_admits_an_unknown_or_moved_entry(
+    tmp_path: Path, registry: dict
+) -> None:
+    """Negative control (test_row8): no entry, or a moved one, is definition-changed."""
+    project = _depth2_overlay(tmp_path)
+    deployed, allowed = gate.observe(project, tmp_path / "h", tmp_path / "c", registry=registry)
+    assert "mcp:.mcp.json:search-index@acme/kit" in deployed
+    assert "mcp:.mcp.json:search-index@acme/kit" not in allowed
