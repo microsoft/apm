@@ -63,15 +63,18 @@ def test_an_unreadable_checkout_excludes_nothing_and_warns(
 ) -> None:
     """A Git folder audit cannot examine never aborts audit: nothing is excluded, one [!]."""
     from apm_cli.lens.ci_scope import CI_ENV_VARS
-    from apm_cli.personal import store
     from apm_cli.security.file_scanner import _personal_copies
 
     project = _recorded(tmp_path)
+    marker = os.path.realpath(project / ".git")
+    real_lstat = os.lstat
 
-    def denied(_marker: Path) -> bool:
-        raise PermissionError(13, "Permission denied")
+    def lstat(path, *args, **kwargs):  # the I/O boundary: examining the marker is denied
+        if os.fspath(path) == marker:
+            raise PermissionError(13, "Permission denied", marker)
+        return real_lstat(path, *args, **kwargs)
 
-    monkeypatch.setattr(store, "_linked_marker", denied)
+    monkeypatch.setattr(os, "lstat", lstat)
     for name in CI_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
     result = audit_exclusions(project, set())
