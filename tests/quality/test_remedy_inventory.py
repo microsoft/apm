@@ -120,7 +120,9 @@ def test_catalog_ids_sharing_a_command_at_one_site_are_one_row(tmp_path: Path) -
         "def other():\n"
         "    return r.HOOKS.clause()\n"
         "def by_op(op):\n"
-        "    return r.BY_OP[op].clause()\n",
+        "    return r.BY_OP[op].clause()\n"
+        "def then():\n"
+        "    return r.THEN.clause()\n",
     )
     (src / "core").mkdir()
     (src / "core" / "remediation.py").write_text(
@@ -128,7 +130,8 @@ def test_catalog_ids_sharing_a_command_at_one_site_are_one_row(tmp_path: Path) -
         'MCP = _entry("mcp-refused", "apm install", "retry")\n'
         'UNUSED = _entry("unused", "apm install", "retry")\n'
         'BY_OP = {"lock": _entry("by-op-lock", "apm run --list", "x"), '
-        '"add": _entry("by-op-add", "apm approve", "y")}\n',
+        '"add": _entry("by-op-add", "apm approve", "y")}\n'
+        'THEN = _entry("then-id", "apm approve", "z", then="run \'apm run --list\' again")\n',
         encoding="utf-8",
     )
     rows, unrendered, _ = inventory.scan(src, _NAMES)
@@ -137,6 +140,9 @@ def test_catalog_ids_sharing_a_command_at_one_site_are_one_row(tmp_path: Path) -
         ("src/apm_cli/commands/fixture.py::by_op | apm run --list", ["by-op-lock"]),
         ("src/apm_cli/commands/fixture.py::other | apm install", ["hooks-refused"]),
         ("src/apm_cli/commands/fixture.py::refuse | apm install", ["hooks-refused", "mcp-refused"]),
+        # A follow-up step's command is printed where the entry is rendered.
+        ("src/apm_cli/commands/fixture.py::then | apm approve", ["then-id"]),
+        ("src/apm_cli/commands/fixture.py::then | apm run --list", ["then-id"]),
     ]
     assert unrendered == ["unused"]
 

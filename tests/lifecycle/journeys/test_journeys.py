@@ -551,7 +551,8 @@ class JourneyRun:
             nested.outputs[step["n"]] = commands
             nested._finish(step)
 
-    def _prepare(self, step: dict) -> None:
+    def _prepare(self, step: dict) -> list[str]:
+        """Apply the step's edits and any in-place remediation; return its problems."""
         if step.get("cold_cache"):
             cache = Path(self.world.env["APM_CACHE_DIR"])
             remove_tree(cache)
@@ -584,7 +585,8 @@ class JourneyRun:
         if step.get("remediate_from"):
             source = step["remediate_from"]
             spec = next(s for s in self.journey["steps"] if s["n"] == source)
-            self._remediate(self.world, spec["remediate"], self._text(source))
+            return self._remediate(self.world, spec["remediate"], self._text(source))
+        return []
 
     def _serve(self, slug: str, relative: str, text: str, n: int) -> None:
         """Commit *text* as *relative* to the served repository *slug* (an upstream change)."""
@@ -663,16 +665,16 @@ class JourneyRun:
         saved = dict(self.world.env)
         self.world.env.update({k: str(v) for k, v in (step.get("env") or {}).items()})
         try:
-            self._prepare(step)
+            # An in-place remediation (remediate_from) fails this step when it fails.
+            hinted = [("KEY", problem) for problem in self._prepare(step)]
             # After a chdir the delta is the new project's: snapshot it (maybe absent) first.
             moved = (self.world.project / step["chdir"]).resolve() if step.get("chdir") else None
             start = self._roots(moved)
             commands: list[_Command] = []
             exits: list[tuple[_Command, int]] = []
-            hinted: list[tuple[str, str]] = []
             if step.get("hint"):
                 printed, missing = self._hint(step["hint"])
-                hinted = [("KEY", missing)] if missing else []
+                hinted += [("KEY", missing)] if missing else []
                 step = {**step, "run": [printed or step["run"][0], *step["run"][1:]]}
             for line, code in zip(step["run"], _exits(step), strict=True):
                 if line.split()[0] != "apm":
@@ -1902,6 +1904,32 @@ def test_o8b_no_write_check_sees_an_empty_durable_root_created(lifecycle_world) 
 
     changes = _raw_changes(before, after)
     assert any(path.endswith(":<root created>") for path in changes), changes
+
+
+def test_an_in_place_remediation_failure_fails_the_executing_step(tmp_path: Path) -> None:
+    """remediate_from runs the source step's advice in place; its failed outcome is reported."""
+    from types import SimpleNamespace
+
+    (tmp_path / "kept.txt").write_text("x\n", encoding="ascii")
+    ran = SimpleNamespace(result=SimpleNamespace(returncode=0, stdout="", stderr=""))
+    stub = SimpleNamespace(
+        world=SimpleNamespace(project=tmp_path, apm_home=tmp_path / "apm-home", env={}),
+        journey={
+            "steps": [
+                {
+                    "n": 1,
+                    "remediate": [{"advice": "apm install", "outcome": {"absent": ["kept.txt"]}}],
+                }
+            ]
+        },
+        _text=lambda n: "run 'apm install' to restore it",
+        _execute=lambda line, world=None: ran,
+    )
+    stub._remediate = lambda world, actions, text: JourneyRun._remediate(stub, world, actions, text)
+    problems = JourneyRun._prepare(stub, {"n": 2, "remediate_from": 1})
+    # The outcome failed on disk, and the step reports it instead of discarding it.
+    assert (tmp_path / "kept.txt").read_text(encoding="ascii") == "x\n"
+    assert problems == ["after 'apm install' kept.txt still exists"]
 
 
 @pytest.mark.parametrize("path", _params())

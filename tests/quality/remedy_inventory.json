@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 854,
+  "unmapped_ceiling": 862,
   "ceiling_history": [
     {
       "from": 848,
-      "to": 854,
-      "reason": "QL ruling on #6417 at 76d7238a (threads PRRT_kwDOPyZEpc7EKjry, PRRT_kwDOPyZEpc7EKjsB, PRRT_kwDOPyZEpc7EKjsV, PRRT_kwDOPyZEpc7EKjsn, PRRT_kwDOPyZEpc7EKjs4): the scan now reads root options, quoted arguments, path placeholders and resolved command words, so remedies it missed before are counted; shrink-only from here"
+      "to": 862,
+      "reason": "The one net raise in #6417 (the base ref holds no inventory; 848 was this PR's first recorded start). QL round 2 at 76d7238a, threads PRRT_kwDOPyZEpc7EKjry, PRRT_kwDOPyZEpc7EKjsB, PRRT_kwDOPyZEpc7EKjsV, PRRT_kwDOPyZEpc7EKjsn, PRRT_kwDOPyZEpc7EKjs4: the scan missed root options, quoted arguments, path placeholders and interpolated command words (862 -> 868 sites, ceiling 848 -> 854). Round 3, PRRT_kwDOPyZEpc7EK9FP: catalog before/then follow-ups count at each render site (+24 per-site rows, -17 definition-only rows: 868 -> 876 sites); PRRT_kwDOPyZEpc7EK9Fi: in-place remediation failures fail the executing step (no credit change). Result: 14/876 mapped, 862 unmapped. Shrink-only from here."
     }
   ],
   "unrendered_catalog": [],
@@ -429,6 +429,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/_helpers.py::refuse_home_manifest | apm lock -g",
+      "command": "apm lock -g",
+      "placeholders": [],
+      "catalog": [
+        "home-manifest-user-scope-lock"
+      ]
+    },
+    {
       "id": "src/apm_cli/commands/_helpers.py::refuse_home_manifest | apm lock export",
       "command": "apm lock export",
       "placeholders": [],
@@ -437,11 +445,27 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/_helpers.py::refuse_home_manifest | apm lock export -g",
+      "command": "apm lock export -g",
+      "placeholders": [],
+      "catalog": [
+        "home-manifest-user-scope-lock-export"
+      ]
+    },
+    {
       "id": "src/apm_cli/commands/_helpers.py::refuse_home_manifest | apm update",
       "command": "apm update",
       "placeholders": [],
       "catalog": [
         "home-manifest-from-its-directory-update"
+      ]
+    },
+    {
+      "id": "src/apm_cli/commands/_helpers.py::refuse_home_manifest | apm update -g",
+      "command": "apm update -g",
+      "placeholders": [],
+      "catalog": [
+        "home-manifest-user-scope-update"
       ]
     },
     {
@@ -666,8 +690,24 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/commands/compile/cli.py::_dependency_policy_allows | apm compile",
+      "command": "apm compile",
+      "placeholders": [],
+      "catalog": [
+        "compile-dependency-denied"
+      ]
+    },
+    {
       "id": "src/apm_cli/commands/compile/cli.py::_dependency_policy_allows | apm install",
       "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "compile-dependency-denied"
+      ]
+    },
+    {
+      "id": "src/apm_cli/commands/compile/cli.py::_dependency_policy_allows | apm policy status",
+      "command": "apm policy status",
       "placeholders": [],
       "catalog": [
         "compile-dependency-denied"
@@ -1147,6 +1187,14 @@
       "id": "src/apm_cli/commands/install.py::install | apm install",
       "command": "apm install",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/commands/install.py::install | apm install --frozen",
+      "command": "apm install --frozen",
+      "placeholders": [],
+      "catalog": [
+        "frozen-update-conflict"
+      ]
     },
     {
       "id": "src/apm_cli/commands/install.py::install | apm install -g <org/repo>",
@@ -1770,6 +1818,14 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/commands/prune.py::_apply_ledger_and_rekey.move_failed | apm audit",
+      "command": "apm audit",
+      "placeholders": [],
+      "catalog": [
+        "prune-partial"
+      ]
+    },
+    {
       "id": "src/apm_cli/commands/prune.py::_apply_ledger_and_rekey.move_failed | apm prune",
       "command": "apm prune",
       "placeholders": [],
@@ -1794,11 +1850,27 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/prune.py::_refuse_lock_graph | apm prune",
+      "command": "apm prune",
+      "placeholders": [],
+      "catalog": [
+        "prune-replaced-parent"
+      ]
+    },
+    {
       "id": "src/apm_cli/commands/prune.py::_refuse_unreadable_pruned_hooks | apm prune",
       "command": "apm prune",
       "placeholders": [],
       "catalog": [
         "prune-hook-config-refused"
+      ]
+    },
+    {
+      "id": "src/apm_cli/commands/prune.py::prune | apm audit",
+      "command": "apm audit",
+      "placeholders": [],
+      "catalog": [
+        "prune-partial"
       ]
     },
     {
@@ -2304,6 +2376,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/update.py::_write_subdir_migrations | apm uninstall {plugin}",
+      "command": "apm uninstall {plugin}",
+      "placeholders": [
+        "{plugin}"
+      ],
+      "catalog": [
+        "marketplace-root-switch"
+      ]
+    },
+    {
       "id": "src/apm_cli/commands/update.py::update | apm config set target",
       "command": "apm config set target",
       "placeholders": []
@@ -2636,6 +2718,14 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/core/deployment_ledger.py::<module> | apm audit",
+      "command": "apm audit",
+      "placeholders": [],
+      "catalog": [
+        "deployment-owners-invalid"
+      ]
+    },
+    {
       "id": "src/apm_cli/core/deployment_ledger.py::<module> | apm prune",
       "command": "apm prune",
       "placeholders": [],
@@ -2918,6 +3008,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/core/plugin_manifest.py::_warn_unknown_mcp_ownership | apm pack",
+      "command": "apm pack",
+      "placeholders": [],
+      "catalog": [
+        "plugin-mcp-ownership-unknown"
+      ]
+    },
+    {
       "id": "src/apm_cli/core/plugin_manifest.py::collect_mcp_servers | apm install",
       "command": "apm install",
       "placeholders": []
@@ -2931,101 +3029,29 @@
       ]
     },
     {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm audit",
-      "command": "apm audit",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm compile",
-      "command": "apm compile",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/core/remediation.py::<module> | apm install",
       "command": "apm install",
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm install --frozen",
-      "command": "apm install --frozen",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm install --global {package}",
+      "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm install --global {package}",
       "command": "apm install --global {package}",
       "placeholders": [
         "{package}"
+      ],
+      "catalog": [
+        "claude-native-switch-loose-hooks"
       ]
     },
     {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm install {package}",
+      "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm install {package}",
       "command": "apm install {package}",
       "placeholders": [
         "{package}"
+      ],
+      "catalog": [
+        "claude-native-switch-loose-hooks-project"
       ]
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm lock -g",
-      "command": "apm lock -g",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm lock export -g",
-      "command": "apm lock export -g",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm marketplace remove {name} --yes",
-      "command": "apm marketplace remove {name} --yes",
-      "placeholders": [
-        "{name}"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm pack",
-      "command": "apm pack",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm policy explain {package}",
-      "command": "apm policy explain {package}",
-      "placeholders": [
-        "{package}"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm policy explain {target}",
-      "command": "apm policy explain {target}",
-      "placeholders": [
-        "{target}"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm policy status",
-      "command": "apm policy status",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm prune",
-      "command": "apm prune",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm uninstall {plugin}",
-      "command": "apm uninstall {plugin}",
-      "placeholders": [
-        "{plugin}"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::<module> | apm update -g",
-      "command": "apm update -g",
-      "placeholders": []
     },
     {
       "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm uninstall --global {package}",
@@ -3098,6 +3124,14 @@
     {
       "id": "src/apm_cli/core/script_runner.py::ScriptRunner._require_dependency_policy | apm install",
       "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "run-dependency-denied"
+      ]
+    },
+    {
+      "id": "src/apm_cli/core/script_runner.py::ScriptRunner._require_dependency_policy | apm policy status",
+      "command": "apm policy status",
       "placeholders": [],
       "catalog": [
         "run-dependency-denied"
@@ -3414,6 +3448,14 @@
         "bin-executables-unapproved",
         "canvas-skipped-unapproved",
         "hooks-unapproved"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/exec_skip_reasons.py::withheld_executable_reason | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "canvas-skipped-unapproved"
       ]
     },
     {
@@ -4042,7 +4084,8 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
-        "executables-approved"
+        "executables-approved",
+        "executables-parked"
       ]
     },
     {
@@ -4353,6 +4396,14 @@
       "outcome": "apm.yml records the approval and the following apm install deploys .github/hooks/p-exec-session.json and .mcp.json"
     },
     {
+      "id": "src/apm_cli/install/target_warnings.py::log_hooks_skip | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "hooks-skipped-unapproved"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/template.py::agent_plugin_target_skip_message | apm install {...} --target {...}",
       "command": "apm install {...} --target {...}",
       "placeholders": [
@@ -4493,6 +4544,14 @@
       "placeholders": [
         "{package}"
       ],
+      "catalog": [
+        "canvas-extensions-blocked"
+      ]
+    },
+    {
+      "id": "src/apm_cli/integration/canvas_integrator.py::CanvasIntegrator._emit_trust_block | apm install",
+      "command": "apm install",
+      "placeholders": [],
       "catalog": [
         "canvas-extensions-blocked"
       ]
@@ -4716,6 +4775,17 @@
       "id": "src/apm_cli/integration/mcp_config_view.py::CurrentMcpConfigView.consent_problems | apm install",
       "command": "apm install",
       "placeholders": [],
+      "catalog": [
+        "mcp-admitted-denied",
+        "mcp-admitted-unapproved"
+      ]
+    },
+    {
+      "id": "src/apm_cli/integration/mcp_config_view.py::CurrentMcpConfigView.consent_problems | apm policy explain {target}",
+      "command": "apm policy explain {target}",
+      "placeholders": [
+        "{target}"
+      ],
       "catalog": [
         "mcp-admitted-denied"
       ]
@@ -5224,6 +5294,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/marketplace/errors.py::MarketplaceOriginConflictError.__init__ | apm marketplace remove {name} --yes",
+      "command": "apm marketplace remove {name} --yes",
+      "placeholders": [
+        "{name}"
+      ],
+      "catalog": [
+        "marketplace-origin-restore"
+      ]
+    },
+    {
       "id": "src/apm_cli/marketplace/errors.py::PluginNotFoundError.__init__ | apm marketplace browse {marketplace_name}",
       "command": "apm marketplace browse {marketplace_name}",
       "placeholders": [
@@ -5294,6 +5374,14 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/marketplace/reconcile.py::_report_conflict | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "catalog": [
+        "marketplace-manual-kept"
+      ]
+    },
+    {
       "id": "src/apm_cli/marketplace/reconcile.py::_report_conflict | apm marketplace add",
       "command": "apm marketplace add",
       "placeholders": []
@@ -5355,6 +5443,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/marketplace/subdir_migration.py::_kept_line | apm uninstall {plugin}",
+      "command": "apm uninstall {plugin}",
+      "placeholders": [
+        "{plugin}"
+      ],
+      "catalog": [
+        "marketplace-root-switch"
+      ]
+    },
+    {
       "id": "src/apm_cli/marketplace/subdir_migration.py::_refusal | apm uninstall {plugin}",
       "command": "apm uninstall {plugin}",
       "placeholders": [
@@ -5367,6 +5465,16 @@
     {
       "id": "src/apm_cli/marketplace/subdir_migration.py::_replaced_line | apm install --refresh {plugin}",
       "command": "apm install --refresh {plugin}",
+      "placeholders": [
+        "{plugin}"
+      ],
+      "catalog": [
+        "marketplace-root-switch"
+      ]
+    },
+    {
+      "id": "src/apm_cli/marketplace/subdir_migration.py::_replaced_line | apm uninstall {plugin}",
+      "command": "apm uninstall {plugin}",
       "placeholders": [
         "{plugin}"
       ],
@@ -5915,6 +6023,16 @@
       "command": "apm policy explain {owner}",
       "placeholders": [
         "{owner}"
+      ]
+    },
+    {
+      "id": "src/apm_cli/security/executables.py::_filter_declared_services | apm policy explain {package}",
+      "command": "apm policy explain {package}",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "mcp-executables-untrusted"
       ]
     },
     {

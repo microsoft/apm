@@ -200,10 +200,9 @@ class _Walker(ast.NodeVisitor):
             self.visit(child)
 
     def visit_Call(self, node: ast.Call) -> None:
-        # The catalog's own entries are catalog rows, not emit sites.
+        # The catalog's own entries, their before/then steps included, are
+        # recorded at each site that renders them, not where they are defined.
         if isinstance(node.func, ast.Name) and node.func.id == "_entry":
-            for keyword in node.keywords:
-                self.visit(keyword.value)
             return
         self.generic_visit(node)
 
@@ -241,12 +240,13 @@ def _is_string_statement(node: ast.stmt) -> bool:
     )
 
 
-def _catalog(tree: ast.Module) -> dict[str, list[tuple[str, str]]]:
+def _catalog(tree: ast.Module, names: frozenset[str]) -> dict[str, list[tuple[str, str]]]:
     """Module constant name -> (catalog id, command) of every ``_entry(...)`` it holds.
 
     A constant may hold one entry or several (a dict of entries keyed by
     command, as ``HOME_MANIFEST_USER_SCOPE``); a site that renders the
-    constant renders any of them.
+    constant renders any of them. An entry renders its command and every
+    command in its ``before`` and ``then`` steps ("then run 'apm install'").
     """
     entries: dict[str, list[tuple[str, str]]] = {}
     for node in tree.body:
@@ -264,6 +264,11 @@ def _catalog(tree: ast.Module) -> dict[str, list[tuple[str, str]]]:
                 ident, command = (_template(arg) for arg in call.args[:2])
                 if ident and command:
                     held.append((ident, command))
+                    for keyword in call.keywords:
+                        step = (
+                            _template(keyword.value) if keyword.arg in ("before", "then") else None
+                        )
+                        held += [(ident, extra) for extra in commands_in(step or "", names)]
         for target in targets:
             if isinstance(target, ast.Name) and held:
                 entries[target.id] = held
@@ -293,7 +298,7 @@ def scan(
     names = names if names is not None else command_names()
     modules = list(_modules(src))
     catalog_path = f"{src.parent.name}/{src.name}/{CATALOG_MODULE}"
-    catalog = next((_catalog(tree) for path, tree in modules if path == catalog_path), {})
+    catalog = next((_catalog(tree, names) for path, tree in modules if path == catalog_path), {})
     rows: dict[str, dict] = {}
     rendered: set[str] = set()
     unresolved: list[str] = []
