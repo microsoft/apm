@@ -112,6 +112,7 @@ from __future__ import annotations
 import contextlib
 import difflib
 import fnmatch
+import hashlib
 import importlib
 import json
 import os
@@ -533,6 +534,29 @@ class _JourneyModel:
         self.seen.add(cell_id)
 
 
+def _personal_copies(project: Path) -> set[str]:
+    """Checkout-only copies an applied profile recorded in .git/apm (I1 owner: the record).
+
+    A copy counts only while it holds exactly the recorded bytes, so a lock
+    regression that leaves an APM-managed file unrecorded is still caught.
+    """
+    record = project / ".git" / "apm" / "personal-skills.json"
+    if not record.is_file():
+        return set()
+    copies: set[str] = set()
+    for applied in json.loads(record.read_text(encoding="utf-8"))["profiles"].values():
+        if applied.get("state") != "applied":
+            continue
+        for relative, digest in applied.get("files", {}).items():
+            path = project / relative
+            if (
+                path.is_file()
+                and digest == "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+            ):
+                copies.add(relative)
+    return copies
+
+
 @dataclass
 class JourneyRun:
     world: object
@@ -840,6 +864,7 @@ class JourneyRun:
                     for p in (project / root).rglob("*")
                     if p.is_file()
                 )
+        managed -= _personal_copies(project)
         cache = Path(self.world.env["APM_CACHE_DIR"])
         return Observation(
             state=LifecycleStateSnapshot.capture(

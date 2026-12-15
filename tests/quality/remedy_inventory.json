@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 889,
+  "unmapped_ceiling": 884,
   "ceiling_history": [
     {
       "from": 848,
@@ -1861,21 +1861,27 @@
       "command": "apm profile reset {name}",
       "placeholders": [
         "{name}"
-      ]
+      ],
+      "step": "J28:5",
+      "outcome": "the applied personal copy .claude/skills/my-notes is removed and the team skill .claude/skills/team-review stays"
     },
     {
       "id": "src/apm_cli/commands/profile.py::delete_cmd | apm profile reset {name}",
       "command": "apm profile reset {name}",
       "placeholders": [
         "{name}"
-      ]
+      ],
+      "step": "J28:7",
+      "outcome": "after the saved selection is deleted, the reset still removes its applied copy .claude/skills/my-notes"
     },
     {
       "id": "src/apm_cli/commands/profile.py::save_cmd | apm profile apply {name} --dry-run",
       "command": "apm profile apply {name} --dry-run",
       "placeholders": [
         "{name}"
-      ]
+      ],
+      "step": "J28:3",
+      "outcome": "the preview names the .claude/skills/my-notes folder and writes nothing: the folder stays absent"
     },
     {
       "id": "src/apm_cli/commands/prune.py::_apply_ledger_and_rekey.move_failed | apm audit",
@@ -5898,7 +5904,9 @@
       ],
       "catalog": [
         "profile-reset-first"
-      ]
+      ],
+      "step": "J28:9",
+      "outcome": "the copy of the dropped skill .claude/skills/my-notes is removed, so the replaced selection applies"
     },
     {
       "id": "src/apm_cli/personal/plan.py::team_lockfile | apm install",
@@ -5906,7 +5914,9 @@
       "placeholders": [],
       "catalog": [
         "profile-team-install"
-      ]
+      ],
+      "step": "J28:11",
+      "outcome": "the declared team package is installed as locked: .claude/skills/team-two/SKILL.md is deployed and apm.lock.yaml records team-two"
     },
     {
       "id": "src/apm_cli/personal/store.py::load_profile | apm profile save {name}",

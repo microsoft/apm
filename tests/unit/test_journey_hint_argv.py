@@ -48,3 +48,42 @@ def test_a_hint_takes_a_quoted_printed_path_without_its_quotes(printed: str, pat
     line, missing = JourneyRun._hint(stub, hint)
     assert missing == ""
     assert driver.command_args(line) == ("audit", "--file", path)
+
+
+def _applied(tmp_path, state: str, digest: str) -> None:
+    import json
+
+    copy = tmp_path / ".claude/skills/my-notes/SKILL.md"
+    copy.parent.mkdir(parents=True)
+    copy.write_text("My notes.\n", encoding="utf-8")
+    record = tmp_path / ".git/apm/personal-skills.json"
+    record.parent.mkdir(parents=True)
+    files = {".claude/skills/my-notes/SKILL.md": digest}
+    body = {"profiles": {"mine": {"state": state, "files": files}}}
+    record.write_text(json.dumps(body), encoding="utf-8")
+
+
+def test_a_recorded_personal_copy_is_not_a_lock_finding(tmp_path) -> None:
+    """J28: an applied profile copy is the personal record's, not the lock's (I1)."""
+    import hashlib
+
+    from tests.lifecycle.journeys.test_journeys import _personal_copies
+
+    digest = "sha256:" + hashlib.sha256(b"My notes.\n").hexdigest()
+    _applied(tmp_path, "applied", digest)
+    assert _personal_copies(tmp_path) == {".claude/skills/my-notes/SKILL.md"}
+
+
+@pytest.mark.parametrize(
+    ("state", "digest"),
+    [("applied", "sha256:" + "0" * 64), ("applying", None)],
+    ids=["changed-bytes", "unfinished-apply"],
+)
+def test_an_unproven_personal_copy_stays_a_lock_finding(tmp_path, state, digest) -> None:
+    """Negative control: other bytes or an unfinished apply earn no I1 exemption."""
+    import hashlib
+
+    from tests.lifecycle.journeys.test_journeys import _personal_copies
+
+    _applied(tmp_path, state, digest or "sha256:" + hashlib.sha256(b"My notes.\n").hexdigest())
+    assert _personal_copies(tmp_path) == set()
