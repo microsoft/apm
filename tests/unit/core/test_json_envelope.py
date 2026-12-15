@@ -112,3 +112,18 @@ def test_outdated_json_error_never_echoes_a_credential(tmp_path, monkeypatch) ->
     assert json.loads(result.stdout)["errors"][0]["code"] == "outdated-failed"
     for fragment in ("canary", "kensecret"):
         assert fragment not in result.stdout and fragment not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("raw", "leak"),
+    [
+        ("local:/home/alice/private/tool", "alice"),
+        ("local:C:/Users/alice/private/tool", "alice"),
+        ("local:C:\\Users\\alice\\private\\tool", "alice"),
+    ],
+    ids=["posix", "windows-forward", "windows-back"],
+)
+def test_safe_text_redacts_canonical_local_keys(raw: str, leak: str) -> None:
+    shown = json_envelope.safe_text(raw)
+    assert leak not in shown
+    assert shown.startswith("local:")

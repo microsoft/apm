@@ -75,3 +75,29 @@ def test_locked_commit_is_sanitized_like_other_pin_fields() -> None:
         checked=[(dep, OutdatedRow("acme/a", "main", "-", "unknown"))],
     )
     assert "tok" not in doc["data"]["packages"][0]["locked"]["commit"]
+
+
+class _LocalKeyDep:
+    """A skipped local dependency whose canonical key is an absolute local: slot."""
+
+    def __init__(self, key: str) -> None:
+        self._key = key
+        self.version = None
+        self.resolved_ref = None
+        self.resolved_commit = None
+        self.replacement = None
+
+    def get_unique_key(self) -> str:
+        return self._key
+
+
+@pytest.mark.parametrize(
+    "key", ["local:/home/alice/private/tool", "local:C:/Users/alice/private/tool"]
+)
+def test_skipped_local_keys_never_expose_absolute_paths(key: str) -> None:
+    dep = _LocalKeyDep(key)
+    doc, _ = build_outdated_report(
+        scope="project", locked=[dep], skipped=[(dep, "local-source")], checked=[]
+    )
+    row = doc["data"]["packages"][0]
+    assert "alice" not in row["package"] and "alice" not in row["lock_key"]

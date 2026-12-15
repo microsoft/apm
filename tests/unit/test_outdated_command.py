@@ -1381,3 +1381,36 @@ def test_outdated_json_excludes_the_projects_own_deployments(tmp_path, monkeypat
     data = json.loads(result.stdout)["data"]
     assert data["packages"] == []
     assert data["coverage"] == {"locked": 0, "compared": 0, "not_compared": 0, "complete": True}
+
+
+_MALFORMED_MANIFEST = (
+    "name: demo\nversion: 1.0.0\ndependencies:\n  mcp:\n    - name: srv\n      env:\n"
+    "        CUSTOM: q9McpValueInternalOnly: oops\n"
+)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "- repo_url: acme/tool\n  resolved_ref: main\n  resolved_commit: " + "a" * 40 + "\n",
+        "- repo_url: acme/tool\n  source: registry\n  version: 1.0.0\n",
+    ],
+    ids=["git-dependency", "registry-dependency"],
+)
+def test_outdated_json_parse_errors_never_echo_manifest_source(tmp_path, monkeypatch, row):
+    """#2070: a malformed apm.yml is reported by class, file and line, never by excerpt."""
+    import json
+
+    (tmp_path / "apm.yml").write_text(_MALFORMED_MANIFEST, encoding="utf-8")
+    (tmp_path / "apm.lock.yaml").write_text(
+        "lockfile_version: '1'\ndependencies:\n" + row, encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, ["outdated", "--format", "json"])
+
+    assert result.exit_code == 1, result.output
+    doc = json.loads(result.stdout)
+    assert doc["ok"] is False
+    assert "q9McpValueInternalOnly" not in result.stdout
+    assert "CUSTOM" not in result.stdout
