@@ -32,7 +32,12 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
-    pytest.mark.promise("P-OWN-manifest-target-declaration", "P-INV-I7", "P-INV-I8"),
+    pytest.mark.promise(
+        "P-OWN-manifest-target-declaration",
+        "P-INV-I7",
+        "P-INV-I8",
+        "P-LAW-transaction.failed_command_preserves_state",
+    ),
 ]
 
 
@@ -514,6 +519,23 @@ def test_only_disabled_experimental_target_with_no_manifest_probes_nothing(
     assert [_tree(path, ignore) for path in roots] == before, _evidence(result)
 
 
+@pytest.mark.skipif(openssl_executable() is None, reason="openssl CLI not available")
+def test_an_enabled_target_with_no_manifest_does_probe_the_package(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Negative control for the zero-request oracle: an enabled target probes contoso/pkg."""
+    world = _no_manifest_world(tmp_path, apm_binary_path, "openclaw", "project")
+    served = _served_org(world)
+
+    with local_github_https_fixture(tmp_path / "certs", served) as fx:
+        argv = ("install", "contoso/pkg", "--target", "claude", "--dry-run")
+        result = world.runner.run(argv, cwd=world.project, env=fx.child_environment(world.env))
+        requests = fx.observations
+
+    assert "requires an experimental flag" not in result.stdout + result.stderr, _evidence(result)
+    assert any("/contoso/pkg" in seen.path for seen in requests), (requests, _evidence(result))
+
+
 def test_mixed_targets_with_no_manifest_install_the_enabled_one(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -530,21 +552,30 @@ def test_mixed_targets_with_no_manifest_install_the_enabled_one(
     assert all((world.project / path).exists() for path in deployed), deployed
 
 
+@pytest.mark.skipif(openssl_executable() is None, reason="openssl CLI not available")
 def test_an_invalid_manifest_keeps_exit_2_with_a_disabled_only_target(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#6447 control: an apm.yml with an unknown target still exits 2 before the hint."""
+    """#6447 control: an unknown apm.yml target exits 2 before any package probe or hint."""
     world = _no_manifest_world(tmp_path, apm_binary_path, "openclaw", "project")
+    served = _served_org(world)
     dump_yaml(
         {"name": "consumer", "version": "1.0.0", "targets": ["no-such-target"]}, world.manifest
     )
     before = _tree(world.project)
 
-    result = world.apm("install", "contoso/pkg", "--target", "openclaw")
+    with local_github_https_fixture(tmp_path / "certs", served) as fx:
+        argv = ("install", "contoso/pkg", "--target", "openclaw")
+        result = world.runner.run(argv, cwd=world.project, env=fx.child_environment(world.env))
+        requests = fx.observations
 
     assert result.returncode == 2, _evidence(result)
     assert _unknown_target_error("no-such-target") in result.stderr.splitlines(), _evidence(result)
-    assert "requires an experimental flag" not in result.stdout + result.stderr, _evidence(result)
+    output = result.stdout + result.stderr
+    assert "requires an experimental flag" not in output, _evidence(result)
+    # Manifest validation precedes any network probe (#5815 precedence).
+    assert requests == (), requests
+    assert "Validating" not in output, _evidence(result)
     assert _tree(world.project) == before, _evidence(result)
 
 
