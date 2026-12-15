@@ -78,35 +78,17 @@ def _private_folder(path: Path) -> None:
             os.chmod(path, 0o700)
 
 
-def _first_separator(text: str, start: int) -> int:
-    found = [i for i in (text.find(c, start) for c in "/?#") if i != -1]
-    return min(found) if found else len(text)
-
-
 def strip_userinfo(source: str) -> str:
     """*source* with URL userinfo REMOVED and every other byte kept (persistence).
 
     Credentials are never stored; the ref, query and fragment are stored
-    exactly as given. Userinfo ends at the last ``@`` before the first ``/``,
-    ``?`` or ``#`` that follows the first ``@``, so a password holding ``/`` or
-    ``#`` never survives. Display masking is :func:`display_source`, never this.
+    exactly as given. The parse is the shared credential owner's
+    (:func:`~apm_cli.utils.credential_rendering.strip_url_userinfo`). Display
+    masking is :func:`display_source`, never this.
     """
-    scheme_end = source.find("://")
-    if scheme_end == -1:
-        from ..utils.credential_rendering import schemeless_userinfo
+    from ..utils.credential_rendering import strip_url_userinfo
 
-        userinfo = schemeless_userinfo(source)
-        return source[len(userinfo) + 1 :] if userinfo else source
-    start = scheme_end + 3
-    head = source[start : _first_separator(source, start)]
-    _host, colon, port = head.partition(":")
-    credential_form = "@" in head or (colon and not port.isdigit())
-    first_at = source.find("@", start)
-    if not credential_form or first_at == -1:
-        return source
-    end = _first_separator(source, first_at)
-    last_at = source.rfind("@", start, end)
-    return source[:start] + source[last_at + 1 :]
+    return strip_url_userinfo(source)
 
 
 def display_source(source: str) -> str:

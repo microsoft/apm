@@ -28,9 +28,9 @@ def _folder_content(project: Path, rel_dir: str, applied) -> tuple[Content, bool
         return "missing", False
     if has_symlink_component(project, folder) or not folder.is_dir():
         return "unverifiable", True
-    members = [rel for rel in applied.paths() if rel.startswith(rel_dir + "/")]
+    members = {rel for rel in applied.paths() if rel.startswith(rel_dir + "/")}
     results: list[Content] = []
-    for rel in members:
+    for rel in sorted(members):
         path = project / rel
         if has_symlink_component(project, path):
             results.append("unverifiable")

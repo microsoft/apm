@@ -52,19 +52,43 @@ def _baselines(previous: AppliedProfile | None) -> dict[str, list[str]]:
     return merged
 
 
+@dataclass
+class _Retained:
+    """Stale copies not proven gone, each with every digest the profile accepted for it."""
+
+    digests: dict[str, list[str]]
+    previous: AppliedProfile | None
+
+
+def _accepted_digests(previous: AppliedProfile, rel: str) -> list[str]:
+    """Every digest *previous* accepts for *rel*: its file entry and its baselines."""
+    digests = [previous.files[rel]] if rel in previous.files else []
+    return digests + [d for d in previous.previous.get(rel, ()) if d not in digests]
+
+
 def _journal(
     plan: Plan,
     record: Record,
     state: str,
     baselines: dict[str, list[str]],
-    retained: dict[str, str] | None = None,
+    retained: _Retained | None = None,
 ) -> None:
+    skills = {s.name: AppliedSkill(source=s.source, dirs=dict(s.dirs)) for s in plan.skills}
     files = {rel: digest for rel, (_src, digest) in plan.files().items()}
+    kept = {rel: d for rel, d in (retained.digests if retained else {}).items() if rel not in files}
+    if retained is not None and retained.previous is not None:
+        # A retained copy keeps the folder it lives in, so reset can retry and prune it.
+        for name, entry in retained.previous.skills.items():
+            for rel_dir, targets in entry.dirs.items():
+                if name in skills and any(rel.startswith(rel_dir + "/") for rel in kept):
+                    skills[name].dirs.setdefault(rel_dir, targets)
     record.profiles[plan.profile] = AppliedProfile(
         state=state,
-        skills={s.name: AppliedSkill(source=s.source, dirs=dict(s.dirs)) for s in plan.skills},
-        files={**(retained or {}), **files},
-        previous=baselines if state == STATE_APPLYING else {},
+        skills=skills,
+        files={**{rel: d[0] for rel, d in kept.items()}, **files},
+        previous=baselines
+        if state == STATE_APPLYING
+        else {r: d for r, d in kept.items() if len(d) > 1},
     )
     write_record(plan.checkout, record)
 
@@ -183,9 +207,14 @@ def apply_plan(plan: Plan, record: Record) -> tuple[list[str], list[tuple[str, s
     keys = claim_keys(claimed | others)
     tops = {d for s in previous.skills.values() for d in s.dirs} if previous else set()
     spellings = SpellingAliasIndex(plan.files())
-    retained: dict[str, str] = {}  # stale copies not proven gone: kept recorded for a retry
+    retained: dict[str, list[str]] = {}  # stale copies not proven gone: recorded for a retry
     for rel in stale:
-        if not os.path.lexists(project / rel):
+        presence = _presence(project / rel)
+        if presence == "absent":
+            continue
+        if presence == "unknown":
+            kept.append((rel, _UNREADABLE))
+            retained[rel] = _accepted_digests(previous, rel)
             continue
         alias = spellings.alias(rel, project)
         if alias is not None:
@@ -199,10 +228,10 @@ def apply_plan(plan: Plan, record: Record) -> tuple[list[str], list[tuple[str, s
         if reason is not None:
             kept.append((rel, reason))
             if _retried(reason):
-                retained[rel] = previous.files[rel]
+                retained[rel] = _accepted_digests(previous, rel)
             continue
         _prune_empty(project, (project / rel).parent, tops, keys)
-    _journal(plan, record, STATE_APPLIED, {}, retained)
+    _journal(plan, record, STATE_APPLIED, {}, _Retained(retained, previous))
     return [d for s in plan.skills for d in s.dirs], kept
 
 

@@ -9,6 +9,7 @@ of a source member keeps the member on a case-insensitive filesystem
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -53,6 +54,12 @@ def _apm(*args: str):
 @pytest.fixture
 def applied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     """A team-installed git checkout with profile mine-a applied; (project, source skill)."""
+    return _applied_to(tmp_path, monkeypatch, ["claude"])
+
+
+def _applied_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, targets: list[str]
+) -> tuple[Path, Path]:
     home = tmp_path / "home"
     home.mkdir()
     for key, value in {
@@ -67,10 +74,11 @@ def applied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path
     mine = _package(tmp_path, "pa", "my-a", refs=True)
     project = tmp_path / "project"
     project.mkdir()
-    manifest = {"name": "proj", "version": "1.0.0", "targets": ["claude"]}
+    manifest = {"name": "proj", "version": "1.0.0", "targets": targets}
     manifest["dependencies"] = {"apm": [str(team)]}
     (project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
-    (project / ".gitignore").write_text("apm_modules/\n.claude/skills/my-*/\n", encoding="ascii")
+    ignore = "apm_modules/\n.claude/skills/my-*/\n.github/skills/my-*/\n.agents/skills/my-*/\n"
+    (project / ".gitignore").write_text(ignore, encoding="ascii")
     subprocess.run(["git", "init", "-q", str(project)], check=True)
     monkeypatch.chdir(project)
     assert _apm("install").exit_code == 0
@@ -198,18 +206,38 @@ def test_an_oversized_record_is_refused_before_publishing(tmp_path: Path) -> Non
     assert not (git_dir / "apm").exists()
 
 
+# Folder descriptors the code under test opened, by number: the path each names.
+# Tracked by the tests' own ``os.open`` wrapper (no /proc, which macOS lacks).
+_FOLDER_FDS: dict[int, str] = {}
+
+
 def _unlink_target(path, kwargs) -> str:
     """The real path an ``os.unlink`` call removes, also when made through ``dir_fd``."""
     fd = kwargs.get("dir_fd")
     if fd is not None:
-        base = os.readlink(f"/proc/self/fd/{fd}")
-        return os.path.realpath(os.path.join(base, os.fspath(path)))
+        return os.path.realpath(os.path.join(_FOLDER_FDS[fd], os.fspath(path)))
     return os.path.realpath(os.fspath(path))
+
+
+def _track_folder_fds(monkeypatch: pytest.MonkeyPatch) -> None:
+    inner = os.open
+    folder_flag = getattr(os, "O_DIRECTORY", 0)
+
+    def tracking_open(path, flags, *args, **kwargs):
+        fd = inner(path, flags, *args, **kwargs)
+        if folder_flag and flags & folder_flag:
+            base = kwargs.get("dir_fd")
+            where = os.fspath(path) if base is None else os.path.join(_FOLDER_FDS[base], path)
+            _FOLDER_FDS[fd] = os.path.realpath(where)
+        return fd
+
+    monkeypatch.setattr(os, "open", tracking_open)
 
 
 def _patch_unlink(monkeypatch: pytest.MonkeyPatch, wrapper) -> None:
     """Replace ``os.unlink`` and keep its ``dir_fd`` capability, so descriptor paths still run."""
     supported = os.unlink in os.supports_dir_fd
+    _track_folder_fds(monkeypatch)
     monkeypatch.setattr(os, "unlink", wrapper)
     if supported:
         monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {wrapper})
@@ -636,3 +664,83 @@ def test_reapply_never_deletes_a_stale_copy_through_a_parent_swapped_after_hashi
     assert f"{_DEST}/refs/notes.md" in result.output
     # Not proven gone: still recorded, so the next apply or reset retries it.
     assert f"{_DEST}/refs/notes.md" in _git_dir_record(project).read_text(encoding="utf-8")
+
+
+def _record_text(project: Path) -> str:
+    return _git_dir_record(project).read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+def test_reapply_keeps_ownership_of_a_retired_folder_it_cannot_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retired target folder without search permission: its copies stay owned and retried."""
+    project, _source = _applied_to(tmp_path, monkeypatch, ["claude", "copilot"])
+    record = json.loads(_record_text(project))["profiles"]["mine-a"]
+    retired = sorted(
+        {rel.rsplit("/SKILL.md", 1)[0] for rel in record["files"] if not rel.startswith(".claude/")}
+    )
+    assert retired, record
+    manifest = yaml.safe_load((project / "apm.yml").read_text(encoding="ascii"))
+    manifest["targets"] = ["claude"]
+    (project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    assert _apm("install").exit_code == 0
+    folder = project / retired[0]
+    blocked = os.path.abspath(folder) + os.sep
+    real_lstat = os.lstat
+    denying = [True]
+
+    def searchless_lstat(path, *args, **kwargs):
+        # As root chmod 000 does not deny search; refuse it the way the kernel would.
+        if denying[0] and kwargs.get("dir_fd") is None:
+            if os.path.abspath(os.fspath(path)).startswith(blocked):
+                raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_lstat(path, *args, **kwargs)
+
+    os.chmod(folder, 0)
+    try:
+        if os.geteuid() == 0:
+            monkeypatch.setattr(os, "lstat", searchless_lstat)
+        result = _apm("profile", "apply", "mine-a")
+    finally:
+        denying[0] = False
+        os.chmod(folder, 0o700)
+    assert result.exit_code == 0, result.output
+    assert f"{retired[0]}/SKILL.md" in result.output
+    owned = json.loads(_record_text(project))["profiles"]["mine-a"]
+    assert f"{retired[0]}/SKILL.md" in {*owned["files"], *owned.get("previous", {})}
+    again = _apm("profile", "reset", "mine-a")
+    assert again.exit_code == 0, again.output
+    assert not (folder / "SKILL.md").exists()
+    assert not folder.exists()
+
+
+def test_an_interrupted_reapply_keeps_a_stale_member_whose_delete_fails(
+    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale member known only from the interrupted run's baselines stays recorded."""
+    project, source = applied
+    stale = f"{_DEST}/refs/notes.md"
+    body = json.loads(_record_text(project))
+    entry = body["profiles"]["mine-a"]
+    digest = entry["files"].pop(stale)
+    entry["state"] = "applying"  # what a reapply killed after its journal leaves
+    entry["previous"] = {stale: [digest]}
+    _git_dir_record(project).write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+    (source / "refs" / "notes.md").unlink()
+    blocked = os.path.realpath(project / stale)
+    real_unlink = os.unlink
+
+    def failing_unlink(path, *args, **kwargs):
+        if _unlink_target(path, kwargs) == blocked:
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_unlink(path, *args, **kwargs)
+
+    _patch_unlink(monkeypatch, failing_unlink)
+    result = _apm("profile", "apply", "mine-a")
+    assert "Traceback" not in result.output
+    assert result.exit_code == 0, result.output
+    assert stale in result.output
+    owned = json.loads(_record_text(project))["profiles"]["mine-a"]
+    assert owned["state"] == "applied"
+    assert digest in [owned["files"].get(stale), *owned.get("previous", {}).get(stale, [])]

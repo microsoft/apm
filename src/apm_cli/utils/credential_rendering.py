@@ -574,6 +574,32 @@ def authority_problem(label: str, url: object) -> str | None:
     return None
 
 
+def strip_url_userinfo(url: str) -> str:
+    """*url* with its userinfo REMOVED and every other byte kept (persistence).
+
+    The same userinfo parse as :func:`redact_url_userinfo`, without masking:
+    scheme-less userinfo via :func:`schemeless_userinfo`, a userinfo hiding a
+    ``/``, ``?`` or ``#`` via :func:`_hidden_userinfo`, otherwise the netloc up
+    to its last ``@``. The ref, query and fragment are kept exactly.
+    """
+    if "://" not in url:
+        userinfo = schemeless_userinfo(url)
+        return url[len(userinfo) + 1 :] if userinfo else url
+    hidden = _hidden_userinfo(url)
+    if hidden is not None:
+        scheme, rest = hidden
+        return f"{scheme}{rest}"
+    start = url.index("://") + 3
+    try:
+        netloc = urlsplit(url).netloc
+    except ValueError:
+        return url
+    at = netloc.rfind("@")
+    if at == -1 or not url.startswith(netloc, start):
+        return url
+    return url[:start] + url[start + at + 1 :]
+
+
 def redact_url_userinfo(url: object, *, drop_query: bool = False) -> str:
     """Return *url* for display without credentials.
 
