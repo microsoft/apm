@@ -498,8 +498,10 @@ def rewrite_target_names(declaration: ManifestTargetDeclaration) -> tuple[str, .
         # Rewriting away from the alias is the fix this warning asks for.
         warnings.simplefilter("ignore", AgentsTargetDeprecationWarning)
         selection = declaration.selection
+    _, vendor = _split_vendor_targets(declaration.authored_names())
     if selection is None:
-        return None
+        # Vendor-only (x-acme-agent): nothing deploys, but the declaration stays.
+        return tuple(dict.fromkeys(vendor)) or None
     # The decision owner expands ``all`` and keeps each runtime spelling.
     legacy = EffectiveTargetDecision(selection, "apm.yml")
     targets = tuple(legacy.runtime_targets or ())
@@ -519,7 +521,6 @@ def rewrite_target_names(declaration: ManifestTargetDeclaration) -> tuple[str, .
         )
     # x-<vendor> entries deploy nothing (no handler), so the decision drops them;
     # the rewrite keeps each one the user declared (#6588 review).
-    _, vendor = _split_vendor_targets(declaration.authored_names())
     return tuple(dict.fromkeys([*targets, *vendor]))
 
 

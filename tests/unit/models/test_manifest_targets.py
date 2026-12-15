@@ -213,8 +213,10 @@ def test_rewrite_refuses_a_declaration_install_rejects(fields, error, message):
         (["copilot", "x-acme-agent"], ("copilot", "x-acme-agent")),
         ("claude,x-acme-agent", ("claude", "x-acme-agent")),
         (["copilot", "claude"], ("copilot", "claude")),  # negative control: handled only
+        ("x-acme-agent", ("x-acme-agent",)),
+        (["x-acme-agent"], ("x-acme-agent",)),
     ],
-    ids=["list", "csv", "handled-only"],
+    ids=["list", "csv", "handled-only", "vendor-only", "vendor-only-list"],
 )
 def test_the_target_rewrite_keeps_every_declared_vendor_entry(target, expected):
     """#6588: the deprecation hint and re-init never drop an x- vendor target the user wrote."""
