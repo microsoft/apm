@@ -477,10 +477,14 @@ def test_damaged_file_warns_under_frozen_and_refuses_otherwise(
     assert world.attributes.read_bytes() == damaged
     assert world.attributes.stat().st_mtime_ns == stat_before
 
-    # A normal install refuses with exit 1 and writes nothing.
+    # A normal install refuses with exit 1 on an [x] line (#6415 N2), writes nothing.
     normal = world.runner.run(("install",), cwd=world.root, env=world.env)
     assert normal.returncode == 1, _evidence(normal)
-    assert named in (normal.stdout + normal.stderr).lower(), _evidence(normal)
+    refusal = [
+        line for line in (normal.stdout + normal.stderr).splitlines() if ".gitattributes" in line
+    ]
+    assert refusal and refusal[0].startswith("[x] "), _evidence(normal)
+    assert named in refusal[0].lower(), _evidence(normal)
     assert world.attributes.read_bytes() == damaged
     assert _tree(world.root) == tree_before
 
