@@ -1746,7 +1746,7 @@ class HookIntegrator(BaseIntegrator):
                 source_plan=source_plan,
             )
 
-        config = _MERGE_HOOK_TARGETS.get(target.name)
+        config = native_hook_config(target.name)
         if config is not None:
             return self._integrate_merged_hooks(
                 config,
