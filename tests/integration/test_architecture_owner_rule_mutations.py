@@ -5548,6 +5548,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="sourceBase parsing skips containment-checked URL path decoding.",
     ),
     MutationCase(
+        guard_id="transport-platform-userinfo-redaction-owner",
+        rule_id="transport-platform-userinfo-redaction-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old="    scrubbed = mask_text_userinfo(text, _REDACTED)",
+        new='    scrubbed = re.sub(r"(://)[^/@\\s]+@", rf"\\1{_REDACTED}@", text)',
+        intent="The .mcp.json value scrubber regrows its own first-'@' user-info regex.",
+    ),
+    MutationCase(
         guard_id="transport-platform-windows-stable-path",
         rule_id="transport-platform-windows-stable-path",
         path="install.ps1",
