@@ -418,7 +418,7 @@ class LockfileBuilder:
                 active_targets=self.ctx.targets,
                 declared_targets=declared,
                 diagnostics=diagnostics,
-                evidence=deployment_evidence(self.ctx),
+                evidence=deployment_evidence(self.ctx).dropping_disproved_claims(),  # #5865
                 on_ghost_drop=None if lockfile_only else _log_ghost_drop,
                 prior_ledger=prior_ledger,
                 cleanup_retained_hashes=retained_hashes,

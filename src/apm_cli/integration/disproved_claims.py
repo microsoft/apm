@@ -50,6 +50,14 @@ class DisprovedClaims:
 
 
 def drop_disproved_claim(result, diagnostics, stale_path: str, dep_key: str) -> None:
-    """Record *stale_path* as disproved: kept on disk, named once, not re-listed."""
+    """Record *stale_path* as disproved: kept on disk, named once, not re-listed.
+
+    Install decides a stale claim in its cleanup phase and again when it
+    writes the lockfile; the notice is keyed per path so it prints once.
+    """
     result.disproved.append(stale_path)
-    diagnostics.warn(f"lock entry for {stale_path} not proven; dropped", package=dep_key)
+    diagnostics.warn_once(
+        f"lock entry for {stale_path} not proven; dropped",
+        package=dep_key,
+        key=f"disproved-claim:{stale_path}",
+    )

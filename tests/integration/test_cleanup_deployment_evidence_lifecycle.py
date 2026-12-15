@@ -605,8 +605,9 @@ def test_install_drops_a_disproved_claim_and_keeps_the_file(
     assert (clone / _FORGED).read_bytes() == user_bytes
     for relative in _DEPLOYED:
         assert relative in _lock_text(clone), relative
+    # The forged file is the one file no lock row claims any more.
     audit = _audit_unmanaged(world, clone)
-    assert _FORGED in audit, audit
+    assert "1 unmanaged file(s) found (warn)" in audit, audit
     uninstall = world.apm(clone, "uninstall", _DEP)
     assert (clone / _FORGED).read_bytes() == user_bytes, uninstall
     for relative in _DEPLOYED:
