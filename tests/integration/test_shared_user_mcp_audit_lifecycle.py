@@ -143,9 +143,10 @@ def test_a_project_audit_reports_an_unusable_shared_config(
     assert projects.shared.read_bytes() == before
 
 
+@pytest.mark.parametrize("project", ["alpha", "beta"])
 @pytest.mark.parametrize("shared", ["absent", "another-project"])
 def test_a_fresh_home_never_reports_entries_this_machine_never_wrote(
-    tmp_path: Path, apm_binary_path: Path, shared: str
+    tmp_path: Path, apm_binary_path: Path, shared: str, project: str
 ) -> None:
     """A teammate's clone or a cold CI runner audits the committed lockfile under a HOME
     where this project was never installed: its shared entries are not missing there."""
@@ -161,7 +162,7 @@ def test_a_fresh_home_never_reports_entries_this_machine_never_wrote(
 
     audit = projects.runner.run(
         ("audit", "--ci", "--no-policy", "--no-fail-fast"),
-        cwd=projects.project("alpha"),
+        cwd=projects.project(project),
         env=fresh.subprocess_env(),
         scenario_id="shared-user-mcp-audit-fresh-home",
     )
@@ -763,3 +764,145 @@ def test_a_bundle_owned_shared_entry_is_not_judged(tmp_path: Path, apm_binary_pa
     assert audit.returncode == 0, output
     assert "shared-mcp-entries" not in output, output
     assert (consumer / "apm.lock.yaml").read_bytes() == lock_before
+# -- adopted entries (#6408) ----------------------------------------------------------
+#
+# beta installs after alpha and finds alpha's identical ``notes`` entry in the shared
+# file, so beta writes nothing: it adopts the entry. That adoption is recorded on this
+# machine only, never as a write, so it gives beta no authority to remove the entry.
+
+
+def _audit(projects: _Projects, name: str) -> tuple[CommandResult, str]:
+    audit = projects.run(name, "audit", "--ci", "--no-policy", "--no-fail-fast")
+    return audit, " ".join((audit.stdout + audit.stderr).split())
+
+
+def _alpha_removes_notes(projects: _Projects) -> None:
+    """alpha, which wrote ``notes``, stops declaring it; its install removes the entry."""
+    projects.undeclare("alpha")
+    removed = projects.run("alpha", "install", "--no-policy")
+    assert removed.returncode == 0, removed.stdout + removed.stderr
+    assert "notes" not in projects.servers()
+
+
+def _evidence(projects: _Projects, name: str) -> dict:
+    """This machine's MCP evidence for project *name* (empty when none is recorded)."""
+    root = os.path.realpath(projects.project(name))
+    for path in sorted((projects.isolated.config_root / "deployment-receipts").rglob("*.json")):
+        if path.parent.name != "mcp":
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if os.path.realpath(data.get("root", "")) == root:
+            return data
+    return {}
+
+
+def _named(rows: list | None) -> set[str]:
+    return {row["name"] for row in rows or ()}
+
+
+def test_a_project_audit_warns_once_on_its_adopted_entry_removed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """beta adopted alpha's ``notes``; alpha removes it. beta's audit warns once, names
+    the server and file but no value, and exits 0. beta's next install writes the entry
+    as its own, drops the adoption, and the audit is clean again."""
+    projects = _projects(tmp_path, apm_binary_path)
+    adopted = _evidence(projects, "beta")
+    _alpha_removes_notes(projects)
+
+    audit, output = _audit(projects, "beta")
+
+    assert audit.returncode == 0, output
+    assert "[!] | shared-mcp-entries" in output, output
+    assert output.count("MCP server 'notes'") == 1, output
+    assert "missing from" in output, output
+    assert "mcp_config.json" in output, output
+    assert _SERVER["url"] not in output, output
+    output.encode("ascii")
+    # Machine-local evidence only, never a write record.
+    assert "notes" in _named(adopted.get("adopted")), adopted
+    assert "notes" not in _named(adopted.get("writes")), adopted
+
+    restored = projects.run("beta", "install", "--no-policy")
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert "notes" in projects.servers()
+    evidence = _evidence(projects, "beta")
+    assert "notes" in _named(evidence.get("writes")), evidence
+    assert "notes" not in _named(evidence.get("adopted")), evidence
+    clean, output = _audit(projects, "beta")
+    assert clean.returncode == 0, output
+    assert "missing from" not in output, output
+
+
+@pytest.mark.parametrize("change", ["unchanged", "edited"])
+def test_an_adopted_entry_still_present_is_never_reported(
+    tmp_path: Path, apm_binary_path: Path, change: str
+) -> None:
+    """An adopted entry that is still in the shared file, as written or edited by hand,
+    is not missing: beta's audit says nothing about it."""
+    projects = _projects(tmp_path, apm_binary_path)
+    if change == "edited":
+        data = json.loads(projects.shared.read_text(encoding="utf-8"))
+        data["mcpServers"]["notes"]["url"] = _PERSONAL
+        projects.shared.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    audit, output = _audit(projects, "beta")
+
+    # An edited entry fails native-mcp-ownership on its own; only the shared check is ours.
+    assert audit.returncode == (0 if change == "unchanged" else 1), output
+    assert "shared-mcp-entries" not in output, output
+    assert "missing from" not in output, output
+
+
+def test_a_project_that_never_declared_the_entry_is_never_reported(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """gamma shares the file but never declared ``notes``: alpha removing it is not
+    gamma's concern."""
+    projects = _projects(tmp_path, apm_binary_path)
+    gamma = projects.project("gamma")
+    projects.undeclare("gamma")
+    installed = projects.run("gamma", "install", "--no-policy")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    _alpha_removes_notes(projects)
+
+    audit, output = _audit(projects, "gamma")
+
+    assert audit.returncode == 0, output
+    assert "missing from" not in output, output
+    assert _evidence(projects, "gamma").get("adopted") in (None, []), gamma
+
+
+def test_a_withheld_declaration_adopts_nothing(tmp_path: Path, apm_binary_path: Path) -> None:
+    """delta declares ``notes`` with another URL: install keeps alpha's entry and writes
+    nothing for delta, so delta adopted nothing and alpha's removal is not delta's."""
+    projects = _projects(tmp_path, apm_binary_path)
+    projects.project("delta")
+    manifest = load_yaml(projects.project("delta") / "apm.yml")
+    manifest["dependencies"]["mcp"] = [{**_SERVER, "url": _PERSONAL}]
+    dump_yaml(manifest, projects.project("delta") / "apm.yml")
+    projects.run("delta", "install", "--no-policy")
+    assert "notes" not in _named(_evidence(projects, "delta").get("adopted"))
+    _alpha_removes_notes(projects)
+
+    _, output = _audit(projects, "delta")
+
+    assert "missing from" not in output, output
+
+
+@pytest.mark.parametrize("lock", ["kept", "deleted"])
+def test_an_adopted_entry_is_never_removed_by_the_project_that_adopted_it(
+    tmp_path: Path, apm_binary_path: Path, lock: str
+) -> None:
+    """beta stops declaring ``notes`` (with its lockfile, or without one so install
+    retires on write evidence alone): the entry is alpha's, so it stays."""
+    projects = _projects(tmp_path, apm_binary_path)
+    before = projects.servers()["notes"]
+    projects.undeclare("beta")
+    if lock == "deleted":
+        (projects.project("beta") / "apm.lock.yaml").unlink()
+
+    again = projects.run("beta", "install", "--no-policy")
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert projects.servers().get("notes") == before
