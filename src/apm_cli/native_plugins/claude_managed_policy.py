@@ -39,19 +39,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from apm_cli.native_plugins import CLAUDE_MANAGED_ROOTS as MANAGED_ROOTS
+
 DOC_URL = "https://code.claude.com/docs/en/managed-settings"
 STRICT_KEY = "strictKnownMarketplaces"
 STRICT_ALIAS = "allowedMarketplaces"
 MANAGED_FILE = "managed-settings.json"
 DROP_IN_DIR = "managed-settings.d"
 
-# (os, directory template) per platform: the one list of Claude managed roots,
-# shared with the reader inventory (lens.readers.records).
-MANAGED_ROOTS: tuple[tuple[str, str], ...] = (
-    ("macos", "/Library/Application Support/ClaudeCode"),
-    ("linux", "/etc/claude-code"),
-    ("windows", "%ProgramFiles%/ClaudeCode"),
-)
 _MAX_BYTES = 1 << 20
 
 

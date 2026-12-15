@@ -9,8 +9,8 @@ is unchanged (source: the #6411 scope record).
 CELL: OP=install,reinstall,audit,audit-ci SRC=local PRIM=plugin(skills) TGT=claude
 SCOPE=project,user POLICY=absent|no-key|remote-only|allows-absolute
 
-In process: the owner's location resolver (``managed_settings_dir``) is
-patched to a fixture directory under tmp_path, so the real system directory is
+In process: the managed-settings location table the owner imports
+(``MANAGED_ROOTS``) points at a fixture directory under tmp_path, so the real system directory is
 never read. The installed-CLI proof against root-owned managed files is the
 real-harness strict lane (#5750).
 """
@@ -21,6 +21,7 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
@@ -78,18 +79,23 @@ class _World:
         directory.mkdir()
         if payload is not None:
             (directory / "managed-settings.json").write_text(json.dumps(payload), "utf-8")
-        self.monkeypatch.setattr(claude_managed_policy, "managed_settings_dir", lambda: directory)
+        # The OS table is the location boundary: every OS points at the fixture.
+        roots = tuple((os_name, str(directory)) for os_name in ("macos", "linux", "windows"))
+        self.monkeypatch.setattr(claude_managed_policy, "MANAGED_ROOTS", roots)
         return directory
 
-    def run(self, *args: str) -> tuple[int, str, str]:
+    def run(self, *args: str) -> Any:
         from apm_cli.cli import cli
 
-        result = CliRunner().invoke(cli, list(args), catch_exceptions=False)
-        return result.exit_code, _scrub(result.stdout), _scrub(result.stderr)
+        return CliRunner().invoke(cli, list(args), catch_exceptions=False)
 
 
 def _scrub(text: str) -> str:
     return re.sub(r"\d+(\.\d+)?s\b", "<T>", text)
+
+
+def _seen(result: Any) -> tuple[int, str, str]:
+    return result.exit_code, _scrub(result.stdout), _scrub(result.stderr)
 
 
 def _blocked(stdout: str, stderr: str) -> list[str]:
@@ -107,9 +113,9 @@ def test_install_and_audit_report_the_block_with_exit_codes_unchanged(
     managed = world.use(_REMOTE_ONLY)
     before = {p.name: p.read_bytes() for p in managed.iterdir()}
 
-    code, out, err = world.run("install", "--no-policy")  # cold
-    assert code == 0, out + err
-    (line,) = _blocked(out, err)
+    cold = world.run("install", "--no-policy")
+    assert cold.exit_code == 0, cold.stdout + cold.stderr
+    (line,) = _blocked(cold.stdout, cold.stderr)
     assert "APM suggests no allowlist entry" in line
     assert "pathPattern" not in line
     real = os.path.realpath(world.project / ".agents" / "plugins")
@@ -117,10 +123,11 @@ def test_install_and_audit_report_the_block_with_exit_codes_unchanged(
 
     for argv in (("install", "--no-policy"), ("audit",), ("audit", "--ci", "--no-policy")):
         world.use(None)
-        want = world.run(*argv)
+        want = _seen(world.run(*argv))
         world.use(_REMOTE_ONLY)
-        got = world.run(*argv)
-        assert got[0] == want[0], argv
+        result = world.run(*argv)
+        got = _seen(result)
+        assert result.exit_code == want[0], argv
         assert len(_blocked(got[1], got[2])) == 1, argv
         assert not _blocked(want[1], want[2]), argv
         assert _without_report(got[1]) == _without_report(want[1]), argv
@@ -147,7 +154,12 @@ def test_without_a_blocking_allowlist_the_output_is_unchanged(
         world.use(None)
         want = world.run(*argv)
         world.use(payload)
-        assert world.run(*argv) == want, argv
+        got = world.run(*argv)
+        assert got.exit_code == want.exit_code, argv
+        assert (_scrub(got.stdout), _scrub(got.stderr)) == (
+            _scrub(want.stdout),
+            _scrub(want.stderr),
+        ), argv
 
 
 def test_user_scope_reports_the_exact_directory_entry(
@@ -159,7 +171,7 @@ def test_user_scope_reports_the_exact_directory_entry(
     entry = json.dumps({"source": "directory", "path": str(world.home / ".agents" / "plugins")})
 
     for label in ("cold", "warm"):
-        code, out, err = world.run(*argv)
-        assert code == 0, (label, out, err)
-        (line,) = _blocked(out, err)
+        result = world.run(*argv)
+        assert result.exit_code == 0, (label, result.stdout, result.stderr)
+        (line,) = _blocked(result.stdout, result.stderr)
         assert f"your organization must add {entry} to strictKnownMarketplaces." in line

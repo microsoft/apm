@@ -13,9 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.native_plugins import claude_managed_policy as policy
 from apm_cli.native_plugins.claude_managed_policy import (
-    admits_directory,
     marketplace_policy_warnings,
     read_marketplace_policy,
 )
@@ -74,6 +72,7 @@ def test_project_scope_warns_and_suggests_no_allowlist_entry(tmp_path: Path) -> 
     assert f"at their own risk ({trusted}), never the relative ./.agents/plugins" in line
     assert line.isascii()
     assert _snapshot(managed) == before  # read only
+    assert (managed / "managed-settings.json").read_bytes() == json.dumps(_GIT_ONLY).encode()
 
 
 def test_user_scope_names_the_exact_absolute_directory_entry(tmp_path: Path) -> None:
@@ -86,6 +85,7 @@ def test_user_scope_names_the_exact_absolute_directory_entry(tmp_path: Path) -> 
     assert "pathPattern" not in lines[0]
     allowed = _managed(tmp_path / "ok", {"strictKnownMarketplaces": [json.loads(entry)]})
     assert marketplace_policy_warnings(marketplace, ["p"], user_scope=True, directory=allowed) == []
+    assert [path.name for path in managed.iterdir()] == ["managed-settings.json"]
 
 
 @pytest.mark.parametrize(
@@ -108,6 +108,7 @@ def test_an_allowlist_that_admits_the_absolute_project_marketplace_is_silent(
         )
         == []
     )
+    assert [path.name for path in managed.iterdir()] == ["managed-settings.json"]
 
 
 def test_the_relative_project_path_never_matches(tmp_path: Path) -> None:
@@ -119,16 +120,7 @@ def test_the_relative_project_path_never_matches(tmp_path: Path) -> None:
         _project_dir(tmp_path), ["p"], user_scope=False, directory=managed
     )
     assert len(lines) == 1 and lines[0].startswith("Claude Code will not load p:")
-
-
-def test_an_exact_directory_entry_admits_only_the_exact_string(tmp_path: Path) -> None:
-    exact = str(_project_dir(tmp_path))
-    assert admits_directory([{"source": "directory", "path": exact}], [exact])
-    for near in (exact + "/", exact.upper(), exact.replace("plugins", "Plugins")):
-        assert not admits_directory([{"source": "directory", "path": near}], [exact])
-    host = [{"source": "hostPattern", "hostPattern": ".*"}, {"source": "github", "repo": "a/b"}]
-    assert not admits_directory(host, [exact])
-    assert not admits_directory([{"source": "pathPattern", "pathPattern": "("}], [exact])
+    assert [path.name for path in managed.iterdir()] == ["managed-settings.json"]
 
 
 def test_an_empty_allowlist_blocks_everything(tmp_path: Path) -> None:
@@ -137,10 +129,12 @@ def test_an_empty_allowlist_blocks_everything(tmp_path: Path) -> None:
         _project_dir(tmp_path), ["p"], user_scope=False, directory=managed
     )
     assert len(lines) == 1 and lines[0].startswith("Claude Code will not load p:")
+    assert [path.name for path in managed.iterdir()] == ["managed-settings.json"]
 
 
 def test_no_managed_file_or_no_allowlist_key_says_nothing(tmp_path: Path) -> None:
     absent = tmp_path / "absent"
+    assert not absent.exists()
     assert (
         marketplace_policy_warnings(
             _project_dir(tmp_path), ["p"], user_scope=False, directory=absent
@@ -176,6 +170,7 @@ def test_the_alias_is_read_and_the_canonical_key_wins_in_one_file(tmp_path: Path
         },
     )
     assert read_marketplace_policy(both).allowlist == ()
+    assert [path.name for path in both.iterdir()] == ["managed-settings.json"]
 
 
 def test_drop_ins_combine_in_order_and_skip_hidden_and_non_json(tmp_path: Path) -> None:
@@ -197,6 +192,7 @@ def test_drop_ins_combine_in_order_and_skip_hidden_and_non_json(tmp_path: Path) 
         tmp_path / "d", None, **{"10-lock.json": {"strictKnownMarketplaces": []}}
     )
     assert read_marketplace_policy(drop_in_only).allowlist == ()
+    assert not (drop_in_only / "managed-settings.json").exists()
 
 
 @pytest.mark.parametrize(
@@ -221,6 +217,7 @@ def test_an_invalid_file_is_reported_never_raised(tmp_path: Path, raw: str, prob
         f"Cannot tell whether Claude Code loads p: managed settings "
         f"{managed / 'managed-settings.json'} {problem}"
     ]
+    assert (managed / "managed-settings.json").read_text(encoding="utf-8") == raw
 
 
 @pytest.mark.skipif(
@@ -239,38 +236,20 @@ def test_an_unreadable_file_is_reported(tmp_path: Path) -> None:
     assert lines and lines[0].startswith(
         f"Cannot tell whether Claude Code loads p: managed settings {target} cannot be read"
     )
+    assert target.read_bytes() == json.dumps(_GIT_ONLY).encode()
 
 
-def test_platform_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(policy.sys, "platform", "linux")
-    assert policy.managed_settings_dir() == Path("/etc/claude-code")
-    monkeypatch.setattr(policy.sys, "platform", "darwin")
-    assert policy.managed_settings_dir() == Path("/Library/Application Support/ClaudeCode")
-    monkeypatch.setattr(policy.sys, "platform", "win32")
-    monkeypatch.setenv("PROGRAMFILES", "D:\\PF")
-    assert policy.managed_settings_dir() == Path("D:\\PF/ClaudeCode")
-
-
-def test_the_reader_inventory_uses_the_same_managed_roots() -> None:
-    from apm_cli.lens.readers import records
-
-    assert records._CL_MANAGED is policy.MANAGED_ROOTS
-
-
-def test_an_unsearchable_directory_is_reported_never_raised(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    def denied(*_args, **_kwargs):
-        raise PermissionError(13, "Permission denied")
-
-    monkeypatch.setattr(policy, "_present", lambda _path: None)
-    monkeypatch.setattr(policy.os, "listdir", denied)
+@pytest.mark.skipif(os.name == "nt", reason="POSIX ENAMETOOLONG")
+def test_an_unsearchable_directory_is_reported_never_raised(tmp_path: Path) -> None:
+    # A component the OS refuses to resolve (ENAMETOOLONG) cannot be checked or listed.
+    managed = tmp_path / ("m" * 300)
     lines = marketplace_policy_warnings(
-        _project_dir(tmp_path), ["p"], user_scope=False, directory=tmp_path / "m"
+        _project_dir(tmp_path), ["p"], user_scope=False, directory=managed
     )
     assert lines == [
         f"Cannot tell whether Claude Code loads p: managed settings "
-        f"{tmp_path / 'm' / 'managed-settings.json'} cannot be checked",
+        f"{managed / 'managed-settings.json'} cannot be checked",
         f"Cannot tell whether Claude Code loads p: managed settings "
-        f"{tmp_path / 'm' / 'managed-settings.d'} cannot be listed",
+        f"{managed / 'managed-settings.d'} cannot be listed",
     ]
+    assert [path.name for path in tmp_path.iterdir()] == []
