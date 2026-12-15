@@ -390,6 +390,28 @@ def test_a_link_alias_declaration_keeps_its_source(tmp_path: Path, apm_binary_pa
     assert world.source() == original, _evidence(switched)
 
 
+def test_a_link_alias_introduced_with_the_switch_keeps_its_source(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """packages/review deploys to .claude/skills/review; the user then declares ./review, a
+    link to that folder, and switches claude -> copilot in one edit. The old lock names
+    only packages/review."""
+    world = _World(tmp_path, apm_binary_path, source_rel="packages/review")
+    world.manifest("claude")
+    world.apm("install")
+    deployed = world.root / _SOURCE
+    original = _tree(deployed)
+    assert original, "packages/review must be deployed before the alias is declared"
+
+    (world.root / "review").symlink_to(deployed)
+    world.manifest("copilot", path="./review")
+    switched = world.apm("install")
+
+    assert switched.returncode == 0, _evidence(switched)
+    assert (deployed / "SKILL.md").read_bytes() == original["SKILL.md"], _evidence(switched)
+    assert _tree(deployed) == original, _evidence(switched)
+
+
 def test_uninstalling_an_in_place_local_dependency_keeps_its_source(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

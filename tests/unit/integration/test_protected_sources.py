@@ -206,3 +206,55 @@ def test_a_user_scope_source_inside_the_cowork_root(
 
     assert skill.exists() is declared, result
     assert (stale in result.released) is declared, result
+
+
+def test_a_manifest_link_alias_resolves_to_its_real_folder(tmp_path: Path) -> None:
+    """A manifest-only `./review` link (no lock row yet) names the real folder."""
+    root = _project(tmp_path, "./review")
+    (root / "review").symlink_to(root / ".claude" / "skills" / "review")
+    assert protected_source(root, ".claude/skills/review/SKILL.md")
+
+
+def test_cowork_root_discovery_runs_once_per_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cost: one cowork root discovery per command, not one per stale cowork claim."""
+    from apm_cli.integration import copilot_cowork_paths
+
+    home = tmp_path / "home"
+    (home / ".apm").mkdir(parents=True)
+    cowork = tmp_path / "cowork-skills"
+    names = ("one", "two", "three")
+    for name in names:
+        (cowork / name).mkdir(parents=True)
+        (cowork / name / "SKILL.md").write_text(f"{name}\n", encoding="utf-8")
+    for variable in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(variable, str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    entries = "".join(f"    - path: {(cowork / name).as_posix()}\n" for name in names)
+    (home / ".apm" / "apm.yml").write_text(
+        f"name: u\nversion: 1.0.0\ndependencies:\n  apm:\n{entries}", encoding="utf-8"
+    )
+    calls = []
+
+    def discover():
+        calls.append(1)
+        return cowork
+
+    monkeypatch.setattr(copilot_cowork_paths, "resolve_copilot_cowork_skills_dir", discover)
+    stale = [f"cowork://skills/{name}/SKILL.md" for name in names]
+
+    with invocation_scope():
+        result = remove_stale_deployed_files(
+            stale,
+            home,
+            dep_key="pkg",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(cowork, deploy_root=home),
+            user_scope=True,
+        )
+
+    assert sorted(result.released) == sorted(stale), result
+    assert all((cowork / name / "SKILL.md").is_file() for name in names)
+    assert len(calls) == 1, calls
