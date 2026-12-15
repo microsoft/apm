@@ -1032,13 +1032,10 @@ def _safe_remove_skill_directory(
             if not proves_untracked_skill_member(evidence, child_rel, child):
                 blocking.append(child_rel)  # Never tracked by APM, nor rendered: user content.
                 continue
-        elif child_rel in result.disproved:
-            blocking.append(child_rel)  # Its lock claim was disproved (#5865): user content.
-            continue
-        # Tracked but still present: deletion needs the member's own evidence.
-        elif evidence.verdict(child_rel, child) != AUTHORIZED:
+        # Tracked but present: deletion needs evidence; a disproved one is user content (#5865).
+        elif child_rel in result.disproved or evidence.verdict(child_rel, child) != AUTHORIZED:
             blocking.append(child_rel)
-            user_content_only = False
+            user_content_only = user_content_only and child_rel in result.disproved
             continue
         proven.append((child_rel, child))
 
@@ -1049,9 +1046,11 @@ def _safe_remove_skill_directory(
             )
         result.released.append(rel_path)
         return
-    if blocking and evidence.lockfile_consent:
-        # Consent decides per file (#4295): proven members go, the rest stay named.
-        _remove_proven_members(skill_dir, proven, evidence, result, diagnostics, dep_key, path_gate)
+    if blocking and (evidence.lockfile_consent or (user_content_only and not failed_path_retained)):
+        # Consent decides per file (#4295); a release first removes APM's proven files (#5865).
+        user_content_only &= _remove_proven_members(
+            skill_dir, proven, evidence, result, diagnostics, dep_key, path_gate
+        )
     if blocking:
         # Name 5 blockers (PR #1767; all under consent, #4815), none a kept line named (I9);
         # an unproven file is named once with its remedy too (R137b).

@@ -303,3 +303,45 @@ def test_two_owners_of_one_disproved_path_name_it_once(
     assert user.read_bytes() == before
     assert all(result.disproved == [_PATH] for result in results)
     assert printed.count(f"Dropped lock claim for {_PATH}") == 1, printed
+
+
+def test_a_released_skill_directory_leaves_no_apm_file_unclaimed(tmp_path: Path) -> None:
+    """Before releasing the directory, its render-proven APM members are removed (#5865)."""
+    skill = ".github/skills/notes"
+    sibling = f"{skill}/helper.md"
+    root = tmp_path / "project"
+    user = root / _MEMBER
+    user.parent.mkdir(parents=True)
+    user.write_text("# My own skill\n", encoding="utf-8")
+    before = user.read_bytes()
+    (root / sibling).write_text("# Deployed helper\n", encoding="utf-8")
+    render_dir = tmp_path / "render"
+    (render_dir / sibling).parent.mkdir(parents=True)
+    (render_dir / sibling).write_text("# Deployed helper\n", encoding="utf-8")
+    evidence = DeploymentEvidence(
+        deploy_root=root,
+        receipts={},
+        recorded_hashes={_MEMBER: frozenset({compute_file_hash(user)})},
+        render=lambda _owner: render_dir,
+        kept=(),
+    )
+
+    result = remove_stale_deployed_files(
+        [skill, _MEMBER],
+        root,
+        dep_key="owner/gone",
+        targets=None,
+        diagnostics=DiagnosticCollector(),
+        evidence=evidence.dropping_disproved_claims(),
+        recorded_hashes={_MEMBER: compute_file_hash(user)},
+        failed_path_retained=False,  # orphan cleanup, as install passes it
+        receipt_retirements=[],
+    )
+
+    # The user's member stays byte-identical; APM's proven sibling is gone, so a
+    # released directory leaves nothing APM deployed on disk without a claim.
+    assert user.read_bytes() == before
+    assert not (root / sibling).exists()
+    assert (root / skill).is_dir()
+    assert skill in result.released, (result.released, result.skipped_unmanaged)
+    assert skill not in result.retained and _MEMBER not in result.retained
