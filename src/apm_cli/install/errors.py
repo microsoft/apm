@@ -48,6 +48,18 @@ class DirectDependencyError(RuntimeError):
     """
 
 
+class NoEnabledTargetRequested(SystemExit):
+    """Every ``--target`` is a disabled experimental target; hints are printed.
+
+    ``install`` exits 0 without writing anything (#6328). A ``SystemExit`` so
+    the install teardown treats it as an early exit and discards a ``--root``
+    it created.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(0)
+
+
 def _reject_duplicate_local_refs(refs: list[Any]) -> None:
     from apm_cli.deps.local_identity import find_duplicate_local_declarations
 
@@ -67,18 +79,29 @@ def reject_duplicate_local_declarations(apm_package: Any) -> None:
     )
 
 
-def reject_manifest_before_write(apm_package: Any, logger: Any) -> None:
+def reject_manifest_before_write(
+    apm_package: Any,
+    logger: Any,
+    *,
+    cli_target: str | list[str] | None = None,
+    create_config: bool = True,
+) -> None:
     """Refuse a manifest install cannot honour, before the command writes anything.
 
     The one pre-write manifest check of ``install`` and ``update``, called
     before any hook, script, marketplace or lock write. An undeployable manifest
     target exits 2 (``phases.targets``); one local dependency directory declared
-    twice raises :class:`DirectDependencyError`.
+    twice raises :class:`DirectDependencyError`; a ``--target`` (*cli_target*) naming only
+    disabled experimental targets prints the enable hints and raises
+    :class:`NoEnabledTargetRequested` (#6328).
     """
     from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
+    from apm_cli.install.target_hints import only_disabled_experimental_targets
 
     reject_undeployable_manifest_targets(apm_package, logger)
     reject_duplicate_local_declarations(apm_package)
+    if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
+        raise NoEnabledTargetRequested
 
 
 def _declared_local_refs(data: Any) -> list[Any]:
@@ -97,6 +120,26 @@ def _declared_local_refs(data: Any) -> list[Any]:
                 elif isinstance(entry, dict):
                     refs.append(DependencyReference.parse_from_dict(entry))
     return refs
+
+
+def reject_disabled_targets_before_entry(manifest_path: Path, cli_target: Any, logger: Any) -> None:
+    """:func:`reject_manifest_before_write` on the manifest file, for a disabled-only ``--target``.
+
+    Runs at install entry, before policy discovery, marketplace reconcile and
+    positional package probes, so the refusal needs no network and the
+    manifest checks keep their precedence (#6328). Any other ``--target``
+    costs no manifest read.
+    """
+    from apm_cli.install.target_hints import only_disabled_experimental_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    if not only_disabled_experimental_targets(cli_target, None):
+        return
+    try:
+        apm_package = APMPackage.from_apm_yml(manifest_path)
+    except Exception:  # the normal flow reports a missing or unparsable manifest
+        return
+    reject_manifest_before_write(apm_package, logger, cli_target=cli_target)
 
 
 def reject_manifest_file_before_write(manifest_path: Path, scope: Any) -> None:
