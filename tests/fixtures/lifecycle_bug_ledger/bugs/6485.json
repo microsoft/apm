@@ -16,5 +16,5 @@
     "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_a_declined_update_leaves_gitattributes_untouched",
     "tests/integration/test_gitattributes_block_owner.py::test_escaped_entries_match_only_their_exact_path_in_git"
   ],
-  "negative_control": "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_update_from_a_subdirectory_keeps_the_project_block"
+  "negative_control": "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_a_declined_update_leaves_gitattributes_untouched"
 }

@@ -180,6 +180,43 @@ def test_legacy_records_cannot_disappear(
         candidate_contract(tmp_path, "a" * 40, command_inventory())
 
 
+def _legacy_bug_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit: dict[str, object]
+) -> None:
+    original = read_ledger(gate.ROOT)
+    base = copy.deepcopy(original)
+    for row in base["bugs"]:
+        for field in ("pr", "why_missed", "negative_control"):
+            row.pop(field, None)
+    current = copy.deepcopy(base)
+    current["bugs"][0].update(edit)
+    write_ledger(tmp_path, current)
+    monkeypatch.setattr("scripts.lifecycle_contracts.read_ledger_at", lambda *_: base)
+    candidate_contract(tmp_path, "a" * 40, command_inventory())
+
+
+def test_a_legacy_bug_record_may_gain_annotation_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _legacy_bug_edit(
+        tmp_path,
+        monkeypatch,
+        {"pr": 1, "why_missed": "no cell", "negative_control": "tests/a.py::test_a"},
+    )
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [{"summary": "rewritten"}, {"pr": 1, "fixed_in": "0.0.0"}, {"owner": "x"}],
+    ids=["changed-value", "annotation-plus-changed-value", "unknown-new-field"],
+)
+def test_a_legacy_bug_record_cannot_change_an_existing_field(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit: dict[str, object]
+) -> None:
+    with pytest.raises(EvidenceError, match="legacy bugs"):
+        _legacy_bug_edit(tmp_path, monkeypatch, edit)
+
+
 @pytest.mark.parametrize(
     "mutation",
     [
