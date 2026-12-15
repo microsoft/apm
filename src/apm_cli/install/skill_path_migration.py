@@ -648,23 +648,30 @@ def linked_user_legacy_folders(home: Path, paths: Iterable[str]) -> dict[str, st
     Each is kept and named once with its link target: neither the stale-file
     cleanup nor the migration ever deletes through it. Returns ``folder -> reason``.
     """
+    from apm_cli.core.invocation_memo import invocation_memo
+
     roots = legacy_skill_roots(user_scope=True)
-    verdicts: dict[str, str | None] = {}
+    # One walk per folder per command: the cleanup phase and the migration both ask.
+    memo = invocation_memo("user-legacy-link-verdicts")
+    verdicts: dict[str, str | None] = {} if memo is None else memo
+    asked: set[str] = set()
     for path in paths:
         if legacy_skill_split(path, roots) is None:
             continue
         folder = _legacy_folder(path, roots)
+        asked.add(folder)
         if folder in verdicts:
             continue
-        folder_abs = home / folder
         try:
-            reason = _link_reason(home, folder_abs) if os.path.lexists(folder_abs) else None
+            reason = _link_reason(home, home / folder)
+        except FileNotFoundError:
+            reason = None  # nothing on disk to delete through
         except OSError as exc:  # unreadable: keep and name it, never fail the install
             reason = f"APM could not read it ({exc.strerror or type(exc).__name__})"
         verdicts[folder] = reason
         if reason is not None:
             _name_linked_user_folder(home, folder, reason)
-    return {folder: reason for folder, reason in verdicts.items() if reason is not None}
+    return {folder: verdicts[folder] for folder in asked if verdicts[folder] is not None}
 
 
 def _files_below(folder: Path, home: Path) -> set[str]:
