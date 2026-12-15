@@ -381,23 +381,26 @@ def _wheel_source_hash() -> str:
 
 
 @pytest.fixture(scope="session")
-def apm_wheel_binary() -> Path:
+def apm_wheel_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The installed ``apm`` of a wheel built from this tree, cached by its source hash.
 
     Its dependencies are pinned to uv.lock (the counters never drift with an
     upstream release), resolved offline when the uv cache already holds them.
-    The venv sits at a fixed depth below the temp root, not below pytest's
-    basetemp (xdist adds a worker folder), because the interpreter's own path
-    calls are counted and grow with depth; one lock serializes the build.
+    The venv sits in pytest's per-user temp root (the ``pytest-of-*`` ancestor
+    of the basetemp), not in the basetemp itself: xdist adds a worker folder
+    there, and the interpreter's own path calls are counted and grow with
+    depth. One lock serializes the build across workers.
     """
-    import tempfile
-
     from filelock import FileLock
 
     uv = shutil.which("uv")
     if uv is None:
         pytest.skip("building the wheel needs uv")
-    root = Path(os.path.realpath(tempfile.gettempdir())) / f"apm-wheel-{_wheel_source_hash()}"
+    basetemp = tmp_path_factory.getbasetemp()
+    user_root = next(
+        (p for p in (basetemp, *basetemp.parents) if p.name.startswith("pytest-of-")), basetemp
+    )
+    root = Path(os.path.realpath(user_root)) / f"apm-wheel-{_wheel_source_hash()}"
     venv = root / "venv"
     script = venv / "bin" / "apm"
     with FileLock(f"{root}.lock"):
