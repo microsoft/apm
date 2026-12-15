@@ -823,6 +823,34 @@ class TestInitTargetPrompt:
             assert "claude" in data["targets"]
             assert "cursor" in data["targets"]
 
+    @pytest.mark.parametrize(
+        ("declared", "expected"),
+        [
+            ("[copilot, x-acme-agent]", ["copilot", "x-acme-agent"]),
+            ("[copilot, claude]", ["claude", "copilot"]),  # negative control: handled only
+        ],
+        ids=["vendor", "handled-only"],
+    )
+    def test_init_reinit_of_a_singular_target_keeps_every_declared_target(self, declared, expected):
+        """#6588: re-init rewrites target: to targets: without dropping an x- vendor entry."""
+        with self.runner.isolated_filesystem():
+            Path("apm.yml").write_text(
+                "name: test\nversion: 1.0.0\ndescription: test\n"
+                f"author: test\ntarget: {declared}\n"
+                "dependencies:\n  apm: []\n  mcp: []\n",
+                encoding="utf-8",
+            )
+            result = self.runner.invoke(
+                cli,
+                ["init"],
+                input="y\nmy-project\n1.0.0\n\n\n\ny\n",
+                catch_exceptions=False,
+            )
+            assert result.exit_code == 0, result.output
+            data = yaml.safe_load(Path("apm.yml").read_text(encoding="utf-8"))
+            assert "target" not in data
+            assert data["targets"] == expected
+
     def test_init_non_tty_skips_prompt(self):
         """Non-TTY: --yes auto-detects targets without showing prompt."""
         with self.runner.isolated_filesystem():
