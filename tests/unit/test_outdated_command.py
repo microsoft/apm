@@ -1383,7 +1383,7 @@ def test_outdated_json_excludes_the_projects_own_deployments(tmp_path, monkeypat
     assert data["coverage"] == {"locked": 0, "compared": 0, "not_compared": 0, "complete": True}
 
 
-_PATH_SEGMENTS = ("Alice", "Smith", "Client-One", "zqtool")
+_PATH_SEGMENTS = ("Alice", "Smith", "Qx", "zqtool")
 
 
 def _local_dep_world(tmp_path: Path, monkeypatch, form: str) -> None:
@@ -1391,10 +1391,10 @@ def _local_dep_world(tmp_path: Path, monkeypatch, form: str) -> None:
     import json
 
     home = tmp_path / "Zq Alice Smith"
-    target = home / "Client-One" / "zqtool"
+    target = home / "Client Qx" / "zqtool"
     target.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
-    local_path = "~/Client-One/zqtool" if form == "home" else str(target)
+    local_path = "~/Client Qx/zqtool" if form == "home" else str(target)
     _write_lock(
         tmp_path,
         "lockfile_version: '1'\ndependencies:\n"
@@ -1431,6 +1431,48 @@ def test_outdated_verbose_skip_line_shows_no_local_dependency_path(tmp_path, mon
     assert "Skipping local dep: [local-path]" in output, output
     for segment in _PATH_SEGMENTS:
         assert segment not in result.output, result.output
+
+
+def test_outdated_json_shows_no_segment_of_a_replacement_path(tmp_path, monkeypatch):
+    """#2070: a remote dependency replaced with a local path under a spaced home is
+    reported with ``replacement: [local-path]``; no path segment reaches the JSON."""
+    import json
+
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.models.dependency.replacement import (
+        ReplacementBinding,
+        parse_replace_block,
+        project_effective_reference,
+    )
+
+    target = tmp_path / "Zq Alice Smith" / "Client Qx" / "zqtool"
+    target.mkdir(parents=True)
+    (target / "apm.yml").write_text("name: zqtool\nversion: 1.0.0\n", encoding="utf-8")
+    block = [{"for": {"git": "https://github.com/acme/base"}, "with": {"path": str(target)}}]
+    original = DependencyReference(repo_url="acme/base", host="github.com", reference="v1")
+    rule = parse_replace_block(block)[0]
+    binding = ReplacementBinding(original, rule)
+    binding.record(original, None, False)
+    effective = project_effective_reference(original, rule)
+    effective.replacement = binding
+    lockfile = LockFile()
+    lockfile.replacements = block
+    lockfile.add_dependency(
+        LockedDependency.from_dependency_ref(
+            dep_ref=effective, resolved_commit=None, depth=1, resolved_by=None
+        )
+    )
+    _write_lock(tmp_path, lockfile.to_yaml())
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, ["outdated", "--format", "json"])
+
+    assert result.exit_code == 0, result.output
+    row = json.loads(result.stdout)["data"]["packages"][0]
+    assert row["source"] == "replacement: [local-path]", row
+    for segment in _PATH_SEGMENTS:
+        assert segment not in result.stdout, result.stdout
 
 
 _MALFORMED_MANIFEST = (
