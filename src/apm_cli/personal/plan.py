@@ -134,9 +134,9 @@ def _parse(source: str, base: Path | None, ref=None) -> _Package:
             raise ProfileError(
                 redact_source_echo(f"Invalid package source '{source}': {exc}", source)
             ) from exc
-    from ..utils.credential_rendering import redact_url_userinfo
+    from .store import safe_source
 
-    source = redact_url_userinfo(source)  # the label is shown and recorded
+    source = safe_source(source)  # the label is shown and recorded
     root = None
     if ref.is_local:
         local = Path(os.path.expanduser(ref.local_path or source))
@@ -199,6 +199,7 @@ class _Policy:
     """Judges each package of a selection against the project's policy."""
 
     def __init__(self, project: Path, logger) -> None:
+        self.logger = logger
         self.policy = _project_policy(project, logger)
 
     def denial(self, pkg: _Package) -> str | None:
@@ -216,14 +217,24 @@ class _Policy:
 
 
 def _content_type_denials(policy: _Policy, packages: list[_Package]) -> list[str]:
-    """Blocking ``manifest.content_types`` findings, from the check install runs."""
-    from ..policy.content_types_check import check_content_types
+    """Blocking ``manifest.content_types`` findings, from the check install runs.
 
-    if policy.policy is None or policy.policy.enforcement != "block":
+    In ``warn`` mode the findings are reported the way install reports them
+    (one policy warning per package) and the apply continues.
+    """
+    from ..policy.content_types_check import check_content_types
+    from ..policy.install_preflight import emit_check_violations
+
+    if policy.policy is None or policy.policy.enforcement not in ("block", "warn"):
         return []
     roots = {pkg.source: (pkg.root,) for pkg in packages if pkg.root is not None}
     check = check_content_types(roots, policy.policy.manifest)
-    return [] if check.passed else [f"blocked by project policy: {d}" for d in check.details]
+    if check.passed:
+        return []
+    if policy.policy.enforcement == "warn":
+        emit_check_violations(policy.logger, check, severity="warn", source=None)
+        return []
+    return [f"blocked by project policy: {d}" for d in check.details]
 
 
 def _fetch(pkg: _Package, staging: Path, index: int) -> Path:

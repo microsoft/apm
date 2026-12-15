@@ -77,11 +77,19 @@ def claimed_by_team(project: Path) -> set[str]:
     return set(recorded_deployed_paths(lock))
 
 
-def claim_keys(claims: set[str]) -> set[str]:
-    """Caseless keys of claimed paths, file and folder claims alike (trailing ``/`` dropped)."""
+def _claim_key(path: str) -> str:
+    """One spelling of a project-relative claim: caseless, ``./`` and trailing ``/`` dropped."""
+    import posixpath
+
     from ..utils.paths import spelling_key
 
-    return {spelling_key(claim.rstrip("/")) for claim in claims if claim.rstrip("/")}
+    normalized = posixpath.normpath(path.replace("\\", "/"))
+    return "" if normalized in (".", "") else spelling_key(normalized)
+
+
+def claim_keys(claims: set[str]) -> set[str]:
+    """Normalized keys of claimed paths, file and folder claims alike."""
+    return {key for claim in claims if (key := _claim_key(claim))}
 
 
 def is_claimed(rel: str, keys: set[str]) -> bool:
@@ -90,10 +98,8 @@ def is_claimed(rel: str, keys: set[str]) -> bool:
     Caseless on every volume: on a case-sensitive one a case-variant claim
     only keeps a file that could have been removed, never the reverse.
     """
-    from ..utils.paths import spelling_key
-
     parts = rel.split("/")
-    return any(spelling_key("/".join(parts[:end])) in keys for end in range(1, len(parts) + 1))
+    return any(_claim_key("/".join(parts[:end])) in keys for end in range(1, len(parts) + 1))
 
 
 def _removable(project: Path, rel: str, applied: AppliedProfile, keys: set[str]) -> str | None:

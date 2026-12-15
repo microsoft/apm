@@ -73,8 +73,12 @@ never deployed, and each is named in the output.
 A package is applied whole: every skill it installs by default goes to every
 skill target of this checkout. A dependency's `skills:` or `targets:`
 selection in a personal package's `apm.yml` is not honored yet (see #6490).
-Credentials in a source URL are never stored: `save` strips them, so use
+Credentials in a source URL are never stored or shown: `save` strips them,
+and `apm list` hides any a record from an earlier build still holds. Use
 `apm auth` for private hosts.
+
+A project policy in `warn` mode reports its findings the way `apm install`
+does and the apply continues; in `block` mode the apply is refused.
 
 APM never writes ignore rules. Ignore the destinations yourself, for example
 in `.git/info/exclude` or your global excludes file:

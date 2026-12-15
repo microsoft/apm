@@ -152,6 +152,8 @@ def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
         symbol="check",
     )
     _rich_info(f"Undo with: apm profile reset {name}", symbol="info")
+    if logger.diagnostics.has_diagnostics:
+        logger.render_summary()  # warn-mode policy findings, as install reports them
 
 
 @profile.command(

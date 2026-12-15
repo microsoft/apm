@@ -62,16 +62,22 @@ class SavedProfile:
     sources: tuple[str, ...]
 
 
+def safe_source(source: str) -> str:
+    """*source* without URL userinfo: the one redaction for every save and read."""
+    from ..utils.credential_rendering import redact_url_userinfo
+
+    return redact_url_userinfo(source)
+
+
 def save_profile(name: str, sources: tuple[str, ...]) -> Path:
     """Write the saved selection *name*; returns its path."""
     from ..utils.atomic_io import atomic_write_text
-    from ..utils.credential_rendering import redact_url_userinfo
     from ..utils.yaml_io import yaml_to_str
 
     path = profile_path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Credentials are never stored: a URL's userinfo is stripped on write.
-    clean = [redact_url_userinfo(source) for source in sources]
+    clean = [safe_source(source) for source in sources]
     body = {"name": name, "packages": [{"source": source} for source in clean]}
     atomic_write_text(path, yaml_to_str(body))
     return path
@@ -237,8 +243,9 @@ class Record:
 
 def _parse_profile(raw: Any) -> AppliedProfile:
     skills = {
+        # Records from earlier builds may hold userinfo: never surface it.
         str(name): AppliedSkill(
-            source=str(entry["source"]),
+            source=safe_source(str(entry["source"])),
             dirs={str(d): [str(t) for t in targets] for d, targets in entry["dirs"].items()},
         )
         for name, entry in raw["skills"].items()
