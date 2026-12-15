@@ -107,6 +107,7 @@ from ._helpers import (
     resolve_requested_packages,
     trust_transitive_mcp_option,
 )
+from ._update_json import FORMAT_META, json_failure_boundary
 from ._update_report import CONSENT_REQUIRED, active_observer
 
 if TYPE_CHECKING:
@@ -765,9 +766,6 @@ def _reverified_lock(lockfile, lock_path: Path, logger, *, dry_run: bool, market
     }
 
 
-_FORMAT_META = "apm_update_output_format"
-
-
 @click.command(
     name="update",
     help="Refresh APM dependencies to the latest matching refs",
@@ -859,7 +857,7 @@ _FORMAT_META = "apm_update_output_format"
     default="text",
     show_default=True,
     expose_value=False,
-    callback=lambda ctx, _param, value: ctx.meta.__setitem__(_FORMAT_META, value),
+    callback=lambda ctx, _param, value: ctx.meta.__setitem__(FORMAT_META, value),
     help=(
         "Output format; json writes one versioned document to stdout, never prompts "
         "(applying still needs --yes) and never forwards to 'apm self-update'."
@@ -868,6 +866,7 @@ _FORMAT_META = "apm_update_output_format"
 @trust_transitive_mcp_option
 @explicit_policy_option
 @click.pass_context
+@json_failure_boundary
 @serialized_lifecycle
 def update(
     ctx: click.Context,
@@ -902,7 +901,7 @@ def update(
 
     ctx.with_resource(user_scope_link_policy(global_))
     manifest_path, refused = (None, None) if global_ else discover_project_manifest()
-    if ctx.meta.get(_FORMAT_META, "text").lower() == "json":
+    if ctx.meta.get(FORMAT_META, "text").lower() == "json":
         from ._update_json import run_update_json
 
         run_update_json(

@@ -12,6 +12,7 @@ import os
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 
 import click
@@ -30,10 +31,12 @@ from ._update_report import (
     release,
 )
 
+# ``ctx.meta`` key holding ``apm update --format`` (the option is not a parameter).
+FORMAT_META = "apm_update_output_format"
+
 
 def _refuse(code: str, message: str) -> None:
-    emit(refusal_report(code, message))
-    sys.exit(1)
+    _refuse_with(code, message, 1)
 
 
 def _resolve_scope(global_: bool, check_only: bool, project_manifest: Path | None):
@@ -77,6 +80,38 @@ def _non_interactive() -> Iterator[None]:
             os.environ.pop("APM_NON_INTERACTIVE", None)
         else:
             os.environ["APM_NON_INTERACTIVE"] = previous
+
+
+def json_failure_boundary(command: Callable[..., None]) -> Callable[..., None]:
+    """Report a failure that escapes before or around the JSON run as one document.
+
+    Sits outside ``serialized_lifecycle`` so a busy or refused lifecycle lock,
+    acquired before ``update()`` runs, still produces ``update-failed``. Text
+    mode and click usage errors pass through unchanged.
+    """
+
+    @wraps(command)
+    def wrapped(ctx: click.Context, *args, **kwargs) -> None:
+        if ctx.meta.get(FORMAT_META, "text").lower() != "json":
+            command(ctx, *args, **kwargs)
+            return
+        try:
+            command(ctx, *args, **kwargs)
+        except click.UsageError:
+            raise
+        except click.ClickException as exc:
+            exc.show()
+            _refuse_with(UPDATE_FAILED, exc.format_message(), exc.exit_code)
+        except Exception as exc:
+            print(f"[x] {safe_text(exc)}", file=sys.stderr)
+            _refuse_with(UPDATE_FAILED, str(exc), 1)
+
+    return wrapped
+
+
+def _refuse_with(code: str, message: str, exit_code: int) -> None:
+    emit(refusal_report(code, message))
+    sys.exit(exit_code or 1)
 
 
 def _read_lock_rows(project_root: Path) -> dict | None:

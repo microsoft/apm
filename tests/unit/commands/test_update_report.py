@@ -171,3 +171,11 @@ def test_json_update_run_never_allows_an_env_prompt_on_a_terminal(monkeypatch) -
     with reserved_stdout(), _non_interactive():
         assert env_prompts_allowed(require_stdout_tty=True) is False
         assert env_prompts_allowed() is False
+
+
+def test_target_equal_to_before_row_is_never_reported_applied() -> None:
+    """A source-only replacement keeps ref and SHA: an unchanged row proves nothing."""
+    entry = PlanEntry("acme/x", "update", "acme/x", "main", A, None, "main", A)
+    row = {"acme/x": ("main", A, None)}
+    failed = _single(entry, row, dict(row), exit_code=1)
+    assert failed["data"]["plan"]["changes"][0]["observed"] == "unknown"

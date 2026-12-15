@@ -1920,3 +1920,24 @@ def test_json_update_reports_a_click_refusal_and_never_prompts(tmp_path, monkeyp
     assert "merge conflicts" in doc["errors"][0]["message"]
     assert seen["non_interactive"] == "1"
     assert "APM_NON_INTERACTIVE" not in os.environ
+
+
+def test_json_update_reports_a_busy_lifecycle_lock_as_one_document(tmp_path, monkeypatch):
+    """#2070: lock contention or refusal before update() still yields one document."""
+    import json
+
+    from apm_cli.install.locking import LifecycleBusyError
+
+    (tmp_path / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    def busy(**_kwargs):
+        raise LifecycleBusyError("Another APM operation is still running. Lifecycle lock: /x/y")
+
+    with _patch("apm_cli.install.locking.acquire_lifecycle_lock", busy):
+        result = CliRunner().invoke(cli, ["update", "--yes", "-f", "json"])
+
+    assert result.exit_code == 1, result.output
+    doc = json.loads(result.stdout)
+    assert doc["ok"] is False and doc["errors"][0]["code"] == "update-failed"
+    assert "still running" in doc["errors"][0]["message"]

@@ -101,7 +101,15 @@ def _observed(action: str, key: str, target: tuple, before: dict, after) -> str:
         return NOT_APPLIED if after.get(key) == before.get(key) else UNKNOWN
     row = after.get(key)
     planned = [(index, value) for index, value in enumerate(target) if value]
-    if row is not None and planned and all(row[index] == value for index, value in planned):
+
+    def matches(snapshot) -> bool:
+        return snapshot is not None and all(snapshot[index] == value for index, value in planned)
+
+    if planned and matches(before.get(key)):
+        # The planned fields did not move (for example a source-only
+        # replacement), so the lockfile cannot tell whether it applied.
+        return UNKNOWN
+    if planned and matches(row):
         return APPLIED
     if row == before.get(key):
         return NOT_APPLIED
