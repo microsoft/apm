@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -262,6 +263,9 @@ _ALL_READERS = (
     ("prune",),
     ("uninstall", "./packages/alpha"),
     ("install", "--dry-run", "--no-policy"),
+    ("approve", "alpha"),
+    ("deny", "alpha"),
+    ("preview", "alpha"),
 )
 _FAILED_LOCK_WRITE = "apm_cli.deps.lockfile_write_authority:_commit"
 _INTERRUPTED = "An interrupted install"
@@ -298,6 +302,24 @@ def test_a_kill_before_the_rollback_of_a_failed_lock_write_is_detected_then_repl
         assert stopped.returncode == 1, evidence(stopped)
         assert _INTERRUPTED in output and "Run 'apm install'" in output, evidence(stopped)
         assert _state(world) == half, f"{reader} changed the half-applied project"
+
+    # The gate resolves the workspace the command reads, not only the current directory.
+    nested = world.project / "docs" / "notes"
+    nested.mkdir(parents=True)
+    below = world.runner.run(("audit", "--ci", "--no-policy"), cwd=nested, env=world.env)
+    assert below.returncode == 1 and _INTERRUPTED in below.stdout + below.stderr, evidence(below)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    rooted = world.runner.run(
+        ("install", "--dry-run", "--no-policy", "--root", str(world.project)),
+        cwd=elsewhere,
+        env=world.env,
+    )
+    assert rooted.returncode == 1 and _INTERRUPTED in rooted.stdout + rooted.stderr, evidence(
+        rooted
+    )
+    assert _state(world) == half
+    shutil.rmtree(world.project / "docs")
 
     replayed = world.apm(*rerun)
     output = " ".join(f"{replayed.stdout} {replayed.stderr}".split())

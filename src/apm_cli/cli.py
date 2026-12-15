@@ -594,7 +594,7 @@ def cli(ctx, verbose: bool) -> None:
 # Verbs that read project state without replaying an interrupted install (#6383).
 _PROJECT_STATE_READERS = frozenset(
     {"audit", "compile", "deps", "list", "lock", "outdated", "pack", "prune", "run"}
-    | {"uninstall", "view", "info"}
+    | {"uninstall", "view", "info", "approve", "deny", "preview"}
 )
 
 
@@ -611,14 +611,25 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
         return
     if verb == "deps" and "update" in raw_args:
         return
-    from apm_cli.core.scope import InstallScope, get_apm_home
+    from apm_cli.core.scope import get_apm_home
 
     if not (get_apm_home() / "install-snapshots").is_dir():
         return  # no journal anywhere: import and read nothing (imports.list budget)
-    from apm_cli.install.unfinished_install import unfinished_install_advice
+    from pathlib import Path
 
-    scope = InstallScope.USER if {"-g", "--global"} & set(raw_args) else InstallScope.PROJECT
-    advice = unfinished_install_advice(scope)
+    from apm_cli.install.unfinished_install import (
+        candidate_workspaces,
+        unfinished_install_advice,
+    )
+
+    advice = next(
+        (
+            found
+            for scope, workspace in candidate_workspaces(raw_args, Path.cwd())
+            if (found := unfinished_install_advice(scope, workspace)) is not None
+        ),
+        None,
+    )
     if advice is not None:
         from apm_cli.utils.console import _rich_error
 
