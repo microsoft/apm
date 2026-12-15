@@ -8191,8 +8191,8 @@ def test_install_layering_guard_rejects_bypasses(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/install/phases/policy_target_check.py",
-            "    target_decision = ctx.target_decision\n",
-            "    target_decision = ctx.target_decision\n"
+            "    target_decision = policy_decision(ctx, ctx.target_decision)\n",
+            "    target_decision = policy_decision(ctx, ctx.target_decision)\n"
             '    config_target = getattr(ctx.apm_package, "target", None)\n',
             id="install-gate-getattr",
         ),
