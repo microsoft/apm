@@ -21,10 +21,10 @@ from dataclasses import dataclass
 from apm_cli.core.deployment_state import DeploymentRecord
 from apm_cli.core.target_catalog import canonical_target_token
 
-INFERRED_FROM_LOCK = "inferred from apm.lock.yaml"
+INFERRED_FROM_LOCK = "apm.lock.yaml (team)"
 """Provenance when the committed lock alone names the team."""
 
-INFERRED_FROM_LOCK_AND_MARKERS = "inferred from apm.lock.yaml and git-tracked harness markers"
+INFERRED_FROM_LOCK_AND_MARKERS = "apm.lock.yaml and git-tracked harness markers (team)"
 """Provenance when a git-tracked root marker added a harness the lock lacks."""
 
 _PROJECT_SCOPE = "project"

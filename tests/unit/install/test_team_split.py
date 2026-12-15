@@ -61,3 +61,41 @@ def test_the_split_is_memoized_for_the_run(tmp_path: Path) -> None:
     ctx.target_override = "cursor"
 
     assert team_split(ctx) is first
+
+
+def _inferred_ctx(personal: tuple[str, ...]) -> SimpleNamespace:
+    from apm_cli.core.target_detection import TargetSplit
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK
+    from apm_cli.install.harness_overlay import SOURCE_UNTRACKED
+
+    split = TargetSplit(None, ("claude",), (), INFERRED_FROM_LOCK, "inferred")
+    return SimpleNamespace(
+        target_split=split, personal_targets=personal, personal_source=SOURCE_UNTRACKED
+    )
+
+
+def test_an_inferred_run_names_the_team_and_yours_apart() -> None:
+    from apm_cli.core.target_detection import ResolvedTargets
+    from apm_cli.install.harness_overlay import selection_line
+
+    resolved = ResolvedTargets(
+        ["claude", "cursor"], "auto-detect from claude (.claude/), cursor (.cursor/)", True
+    )
+
+    line = selection_line(resolved, _inferred_ctx(("cursor",)))
+
+    assert line == (
+        "Targets: claude, cursor  (source: claude from apm.lock.yaml (team); "
+        "cursor yours, untracked project folder, not in apm.lock.yaml)"
+    )
+
+
+def test_an_inferred_team_only_run_keeps_todays_line() -> None:
+    from apm_cli.core.target_detection import ResolvedTargets
+    from apm_cli.install.harness_overlay import selection_line
+
+    resolved = ResolvedTargets(["claude"], "auto-detect from .claude/", True)
+
+    line = selection_line(resolved, _inferred_ctx(()))
+
+    assert line == "Targets: claude  (source: auto-detect from .claude/)"
