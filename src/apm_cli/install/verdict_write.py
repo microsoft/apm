@@ -284,7 +284,7 @@ def _write(
         from apm_cli.install import verdict_git, verdict_policy
 
         git_system = verdict_git._git_system()
-        digest = vr._Digest(key)
+        digest = vr._Digest(key, tagged=True)
         vr._inputs(digest, root, argv, lock_text, run_env, surfaces, git_system, deployed, notice)
         if kind == ATTESTED:
             if not vr._RUN_FROZEN:

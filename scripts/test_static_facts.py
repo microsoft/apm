@@ -62,6 +62,8 @@ DRIVER_NAMES = frozenset(
     {
         "apm_binary",
         "apm_binary_path",
+        # The apm script of a wheel built from the tree (tests/integration/conftest.py).
+        "apm_wheel_binary",
         "apm_engine_command",
         "ApmLifecycleRunner",
         "driver",

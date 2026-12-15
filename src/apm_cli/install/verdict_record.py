@@ -713,20 +713,26 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
     lock = _replay_lock(record, key, lock_tag, lock_text)
     if not isinstance(lock, dict):
         raise _Miss("lock")
-    digest = _Digest(key)
     rels = _deployed_rels(lock)
     keyed = _keyed_argv(record, argv) if attested else argv
-    _inputs(digest, root, keyed, lock_text, run_env, surfaces, git_system, rels, notice)
-    if attested:
-        digest.put("disposition", str(record.get("disposition")).encode())
-    _body(digest, record)
+
+    def live(tagged: bool) -> Any:
+        digest = _Digest(key, tagged=tagged)
+        _inputs(digest, root, keyed, lock_text, run_env, surfaces, git_system, rels, notice)
+        if attested:
+            digest.put("disposition", str(record.get("disposition")).encode())
+        _body(digest, record)
+        return digest
+
+    digest = live(tagged=False)
     now = time.time()
     issued, expires = float(record.get("issued_at", 0)), float(record.get("expires_at", 0))
     if now > expires or now < issued - _CLOCK_SKEW:
         raise _Miss("expired")
     if not hmac.compare_digest(digest.hexdigest(), str(record.get("mac", ""))):
         old = dict(record.get("tags") or [])
-        changed = sorted(t for t, h in digest.tags if old.get(t) != h)
+        # Only a miss re-reads its inputs to name the ones that changed (#6578).
+        changed = sorted(t for t, h in live(tagged=True).tags if old.get(t) != h)
         raise _Miss(f"inputs changed: {', '.join(changed[:6])}")
     if not _deployed_intact(root, lock):
         raise _Miss("deployed bytes")

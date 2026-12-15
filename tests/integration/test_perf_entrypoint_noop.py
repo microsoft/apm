@@ -17,10 +17,8 @@ path and the offline world's ``SSL_CERT_DIR`` stay set, as a user's would.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -34,14 +32,13 @@ from tests.fixtures.perf.counters import run_counted
 from tests.integration.test_perf_count_budgets import _assert_within_budget, _claude_plugin_tree
 
 pytestmark = [
-    pytest.mark.component,
+    pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.xdist_group("perf-count-budgets"),
     pytest.mark.promise("P-PERF-count-budgets", "P-LAW-replay.equals_full_run"),
     pytest.mark.skipif(sys.platform != "linux", reason="budgets are measured on Linux"),
 ]
 
-_ROOT = Path(__file__).resolve().parents[2]
 _FIXED_ROOT = os.path.realpath("/tmp")
 _HIT = "install fast path: no-op (verified-state record)"
 # Every counter the full path records; a record hit must not exceed any of them (QL D1).
@@ -63,38 +60,6 @@ _COMPARED = frozenset(
 )
 
 
-def _source_hash() -> str:
-    digest = hashlib.sha256()
-    for base in ("src", "pyproject.toml"):
-        path = _ROOT / base
-        files = [path] if path.is_file() else sorted(path.rglob("*"))
-        for file in files:
-            if file.is_file() and "__pycache__" not in file.parts:
-                digest.update(file.relative_to(_ROOT).as_posix().encode() + b"\0")
-                digest.update(file.read_bytes())
-    return digest.hexdigest()[:16]
-
-
-@pytest.fixture(scope="session")
-def wheel_apm(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The ``apm`` console script of a wheel built from this tree, once per session."""
-    uv = shutil.which("uv")
-    if uv is None:
-        pytest.skip("building the wheel needs uv")
-    root = tmp_path_factory.getbasetemp() / f"apm-wheel-{_source_hash()}"
-    venv = root / "venv"
-    script = venv / "bin" / "apm"
-    if script.is_file():
-        return script
-    dist = root / "dist"
-    subprocess.run([uv, "build", "--wheel", "-q", "-o", str(dist)], cwd=_ROOT, check=True)
-    (wheel,) = dist.glob("*.whl")
-    subprocess.run([uv, "venv", "-q", str(venv), "--python", sys.executable], check=True)
-    python = venv / "bin" / "python"
-    subprocess.run([uv, "pip", "install", "-q", "--python", str(python), str(wheel)], check=True)
-    return script
-
-
 def _project_state(project: Path) -> dict[str, tuple[int, int]]:
     """Every project path's kind, size and mtime: a write, even one undone, moves one."""
     state = {".": (0, project.stat().st_mtime_ns)}
@@ -105,18 +70,18 @@ def _project_state(project: Path) -> dict[str, tuple[int, int]]:
 
 
 @pytest.fixture(scope="module")
-def entrypoint_runs(wheel_apm: Path) -> Iterator[dict[str, tuple]]:
+def entrypoint_runs(apm_wheel_binary: Path) -> Iterator[dict[str, tuple]]:
     """The world's own environment: per-run counter logs, its SSL_CERT_DIR set."""
-    yield from _entrypoint_runs(wheel_apm, stable=False)
+    yield from _entrypoint_runs(apm_wheel_binary, stable=False)
 
 
 @pytest.fixture(scope="module")
-def stable_runs(wheel_apm: Path) -> Iterator[dict[str, tuple]]:
+def stable_runs(apm_wheel_binary: Path) -> Iterator[dict[str, tuple]]:
     """An environment the record already serves: one counter log, no SSL_CERT_DIR."""
-    yield from _entrypoint_runs(wheel_apm, stable=True)
+    yield from _entrypoint_runs(apm_wheel_binary, stable=True)
 
 
-def _entrypoint_runs(wheel_apm: Path, *, stable: bool) -> Iterator[dict[str, tuple]]:
+def _entrypoint_runs(apm_wheel_binary: Path, *, stable: bool) -> Iterator[dict[str, tuple]]:
     """Converge a loose-plugin project, then: a recording no-op, a hit, the full path."""
     work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
     try:
@@ -126,7 +91,10 @@ def _entrypoint_runs(wheel_apm: Path, *, stable: bool) -> Iterator[dict[str, tup
             if stable:
                 env.pop("SSL_CERT_DIR", None)
             setup, _ = run_counted(
-                [str(wheel_apm), "install"], cwd=tree.project, env=env, log=work / "setup.jsonl"
+                [str(apm_wheel_binary), "install"],
+                cwd=tree.project,
+                env=env,
+                log=work / "setup.jsonl",
             )
             assert setup.returncode == 0, setup.stdout[-3000:] + setup.stderr[-3000:]
             runs: dict[str, tuple] = {}
@@ -138,7 +106,7 @@ def _entrypoint_runs(wheel_apm: Path, *, stable: bool) -> Iterator[dict[str, tup
                 before = _project_state(tree.project)
                 world.reset_traffic()
                 result, counts = run_counted(
-                    [str(wheel_apm), "install"],
+                    [str(apm_wheel_binary), "install"],
                     cwd=tree.project,
                     env=run_env,
                     log=work / ("run.jsonl" if stable else f"{label}.jsonl"),

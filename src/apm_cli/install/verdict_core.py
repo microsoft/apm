@@ -46,28 +46,21 @@ def read_nofollow(path: Path | str) -> bytes | None:
 class Digest:
     """Length-prefixed HMAC over tagged inputs (QL C7)."""
 
-    def __init__(self, key: bytes) -> None:
+    def __init__(self, key: bytes, *, tagged: bool = False) -> None:
         self._key = key
         self._mac = hmac.new(key, digestmod=hashlib.sha256)
-        self._inputs: list[tuple[str, bytes]] = []
+        self._tagged = tagged
+        self.tags: list[tuple[str, str]] = []
 
     def put(self, tag: str, data: bytes) -> None:
         encoded = tag.encode("utf-8", "surrogateescape")
         self._mac.update(len(encoded).to_bytes(4, "little") + encoded)
         self._mac.update(len(data).to_bytes(8, "little") + data)
-        self._inputs.append((tag, data))
-
-    @property
-    def tags(self) -> list[tuple[str, str]]:
-        """Keyed per-input digests (diagnostics only): a secret value never leaves unkeyed.
-
-        Computed on demand, when a record is written or a miss is explained, so a
-        hit pays one MAC, not one per input (#6578).
-        """
-        return [
-            (tag, hmac.new(self._key, data, hashlib.sha256).hexdigest()[:16])
-            for tag, data in self._inputs
-        ]
+        if self._tagged:
+            # Keyed per-input digests (diagnostics only): a secret value never leaves
+            # unkeyed. Only a record or a miss's explanation builds them, so a hit pays
+            # one MAC and retains no input (#6578).
+            self.tags.append((tag, hmac.new(self._key, data, hashlib.sha256).hexdigest()[:16]))
 
     def file(self, tag: str, path: Path | str) -> None:
         data = read_nofollow(path)

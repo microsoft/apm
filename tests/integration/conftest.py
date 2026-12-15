@@ -15,6 +15,7 @@ See microsoft/apm#1166 for the design rationale.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import platform as _platform
 import re
@@ -365,3 +366,48 @@ def packaged_sample(
     shorter name used by the pre-hermetic deployed-files and silent-adopt suites.
     """
     return hermetic_packaged_sample
+
+
+def _wheel_source_hash() -> str:
+    digest = hashlib.sha256()
+    for base in ("src", "pyproject.toml"):
+        path = _REPO_ROOT / base
+        files = [path] if path.is_file() else sorted(path.rglob("*"))
+        for file in files:
+            if file.is_file() and "__pycache__" not in file.parts:
+                digest.update(file.relative_to(_REPO_ROOT).as_posix().encode() + b"\0")
+                digest.update(file.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+@pytest.fixture(scope="session")
+def apm_wheel_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The installed ``apm`` of a wheel built from this tree, once per session.
+
+    Its dependencies are pinned to uv.lock (the counters never drift with an
+    upstream release), resolved offline when the uv cache already holds them.
+    """
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("building the wheel needs uv")
+    root = tmp_path_factory.getbasetemp() / f"apm-wheel-{_wheel_source_hash()}"
+    venv = root / "venv"
+    script = venv / "bin" / "apm"
+    if script.is_file():
+        return script
+    dist = root / "dist"
+    pins = root / "constraints.txt"
+    subprocess.run([uv, "build", "--wheel", "-q", "-o", str(dist)], cwd=_REPO_ROOT, check=True)
+    subprocess.run(
+        [uv, "export", "--frozen", "--no-dev", "--no-hashes", "--no-emit-project", "-o", str(pins)],
+        cwd=_REPO_ROOT,
+        check=True,
+    )
+    (wheel,) = dist.glob("*.whl")
+    subprocess.run([uv, "venv", "-q", str(venv), "--python", sys.executable], check=True)
+    install = [uv, "pip", "install", "-q", "--python", str(venv / "bin" / "python")]
+    install += ["-c", str(pins), str(wheel)]
+    if subprocess.run([*install, "--offline"], check=False).returncode != 0:
+        subprocess.run(install, check=True)  # a cold cache fetches the same pins
+    assert script.is_file(), f"the wheel installed no apm script in {venv}"
+    return script
