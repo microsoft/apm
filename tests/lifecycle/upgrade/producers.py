@@ -79,11 +79,22 @@ def producers(candidate: str) -> tuple[str, ...]:
     return tuple(sorted(chosen, key=version_key))
 
 
+# Captured at import, before tests/conftest.py gives each test its own HOME: one
+# cache for every test and xdist worker (the venv build holds a file lock).
+_DEFAULT_CACHE = Path(os.path.expanduser("~")) / ".cache" / "apm-upgrade-lane"
+
+
 def cache_root() -> Path:
+    """The producer cache: ``APM_UPGRADE_CACHE``, else ``~/.cache/apm-upgrade-lane``.
+
+    The default is the user's real home, never a test's temporary HOME, so a
+    warm cache serves every later run; set ``APM_UPGRADE_OFFLINE=1`` to reuse
+    it without network.
+    """
     configured = os.environ.get(CACHE_ENV)
     if configured:
         return Path(configured)
-    return Path.home() / ".cache" / "apm-upgrade-lane"
+    return _DEFAULT_CACHE
 
 
 def _sha256(path: Path) -> str:
@@ -138,6 +149,37 @@ def producer_venv(version: str) -> Path:
             return venv
         _build_venv(venv, version, pin)
     return venv
+
+
+# Run with the producer venv's own interpreter: the manifest target names that
+# release accepts (older releases name them through KNOWN_TARGETS).
+_TARGETS_PROBE = """
+import json
+try:
+    from apm_cli.core.target_catalog import advertised_manifest_target_names as names
+except ImportError:
+    try:
+        from apm_cli.core.target_catalog import manifest_target_names as names
+    except ImportError:
+        names = None
+if names is None:
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    found = set(KNOWN_TARGETS)
+else:
+    found = set(names())
+print(json.dumps(sorted(found)))
+"""
+
+
+def producer_targets(version: str) -> frozenset[str]:
+    """The ``apm.yml`` target names the pinned *version* accepts, read from its own code."""
+    python = producer_venv(version) / _BIN / _PYTHON
+    done = subprocess.run(
+        [str(python), "-c", _TARGETS_PROBE], capture_output=True, text=True, check=False
+    )
+    if done.returncode != 0:
+        raise ProducerError(f"{version} target probe failed:\n{done.stderr}")
+    return frozenset(json.loads(done.stdout))
 
 
 def _build_venv(venv: Path, version: str, pin: dict[str, str]) -> None:

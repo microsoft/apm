@@ -199,6 +199,23 @@ def u1_no_churn(
     return findings
 
 
+def u1_command_state(
+    args: tuple[str, ...], producer_after: Mapping[str, bytes], candidate_after: Mapping[str, bytes]
+) -> list[str]:
+    """U1 per command: the candidate leaves the state the producer's own run of *args* leaves.
+
+    Both start from the same bytes; a command that rewrites the lock stamps its
+    own writer version, so only ``apm_version`` may differ beyond the allowlist.
+    """
+    label = " ".join(args)
+    return [
+        f"U1 '{label}' {item}"
+        for item in compare_states(
+            producer_after, candidate_after, ignore_fields=_CONTROL_ONLY_FIELDS
+        )
+    ]
+
+
 def u2_control_equality(
     upgraded: Mapping[str, bytes], control: Mapping[str, bytes], *, roots: tuple[str, str]
 ) -> list[str]:

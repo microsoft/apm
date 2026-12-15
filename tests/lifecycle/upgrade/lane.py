@@ -266,12 +266,14 @@ def _lock_version(state: Mapping[str, bytes]) -> str | None:
 
 def run_upgrade_cell(root: Path, world_name: str, producer: Engine, candidate: Engine) -> Cell:
     """Steps 1 to 4 of lane 2 for one world (see the module doc)."""
-    from tests.lifecycle.upgrade.worlds import BUILDERS
+    from tests.lifecycle.upgrade.worlds import build_world, shared_targets
     from tests.utils.skill_selection_world import SkillSelectionWorld
 
     cell = Cell(world_name, producer, candidate)
+    # The same target set for the producer's world and the candidate's control.
+    targets = shared_targets(producer_target_names(producer)) if world_name == "targets" else None
     sel = SkillSelectionWorld.create(root / "upgraded", producer.command)
-    world = BUILDERS[world_name](sel)
+    world = build_world(world_name, sel, targets)
     with serve(world) as env:
         install_state(world, producer, env)
         cell.producer_state = snapshot(world.state_roots)
@@ -290,7 +292,7 @@ def run_upgrade_cell(root: Path, world_name: str, producer: Engine, candidate: E
                 back.append(("audit", "--ci"))
             cell.back = run_sequence(world, producer, env, back).steps
     control_sel = SkillSelectionWorld.create(root / "control", candidate.command)
-    control = BUILDERS[world_name](control_sel)
+    control = build_world(world_name, control_sel, targets)
     with serve(control) as env:
         cell.control = run_sequence(control, candidate, env, [("install",)])
     cell.roots = (str(sel.isolated.root), str(control_sel.isolated.root))
@@ -312,6 +314,13 @@ def findings(cell: Cell) -> list[str]:
         )
     out += oracles.u2_control_equality(upgraded, control.after, roots=cell.roots)
     out += oracles.u3_exit_parity(cell.baseline, cell.upgraded)
+    # Every other command's post-state against the producer's own run of it: a
+    # command that damages state with matching output is still caught.
+    for args, step in cell.upgraded.steps.items():
+        base = cell.baseline.steps.get(args)
+        if args == ("install",) or base is None:
+            continue
+        out += oracles.u1_command_state(args, base.after, step.after)
     probes = [
         ("control", cell.candidate.label, control),
         *(("back", cell.producer.label, step) for step in cell.back.values()),
@@ -362,19 +371,32 @@ def _launcher():
     return apm_launcher
 
 
-def candidate_engine() -> Engine:
-    """The candidate through the shipped ``apm`` command (#6295 launcher)."""
+def candidate_engine(*, instrumented: bool = False) -> Engine:
+    """The candidate through the shipped ``apm`` command (#6295 launcher).
+
+    *instrumented* selects a Python console script, never a packaged binary:
+    a seeded fault loads through ``sitecustomize``, which a frozen binary never
+    imports.
+    """
     launcher = _launcher()
     if launcher is not None:
-        return Engine("candidate", launcher.apm_command())
+        return Engine("candidate", launcher.apm_command(instrumented=instrumented))
     binary = os.environ.get("APM_BINARY_PATH")
-    if binary:
-        return Engine("candidate", (binary,))
+    if binary and not instrumented:
+        # Resolved here: the runner starts it from the world's working directory.
+        return Engine("candidate", (str(Path(binary).resolve()),))
     import sysconfig
 
     script = Path(sysconfig.get_path("scripts")) / ("apm.exe" if os.name == "nt" else "apm")
     assert script.is_file(), f"no apm console script at {script}; run 'uv sync'"
     return Engine("candidate", (str(script),))
+
+
+def producer_target_names(producer: Engine) -> frozenset[str]:
+    """The target names *producer* (a pinned release, by its label) accepts."""
+    from tests.lifecycle.upgrade.producers import producer_targets
+
+    return producer_targets(producer.label)
 
 
 def producer_engine(version: str) -> Engine:

@@ -311,3 +311,64 @@ def test_the_incompatibility_replaces_only_its_own_u4a_finding(
     assert [line.split(":")[0] for line in lane.findings(cell)] == [
         "U4a documented incompatibility (#6377, reference/compatibility/#upgrade-order) did not reproduce"
     ]
+
+
+def test_a_command_that_damages_state_with_matching_output_is_a_u1_finding() -> None:
+    """Every command's post-state is compared, not only install's (#5515 O17)."""
+    cell = _cell()
+    damaged = {**_STATE, "project/.github/skills/alpha/SKILL.md": b"clobbered\n"}
+    frozen = ("install", "--frozen")
+    cell.baseline.steps[frozen] = lane.Step(frozen, 0, "", "", dict(_STATE))
+    cell.upgraded.steps[frozen] = lane.Step(frozen, 0, "", "", damaged)
+
+    found = lane.findings(cell)
+
+    assert [f for f in found if f.startswith("U1 'install --frozen' ")] == [
+        "U1 'install --frozen' added: project/.github/skills/alpha/SKILL.md"
+    ], found
+
+
+def test_a_rewritten_lock_may_differ_only_in_its_writer_stamp() -> None:
+    old = {"project/apm.lock.yaml": LOCK}
+    new = {"project/apm.lock.yaml": LOCK.replace(b"0.40.3", b"0.41.0")}
+    assert oracles.u1_command_state(("update", "--yes"), old, new) == []
+    moved = {"project/apm.lock.yaml": LOCK.replace(b"c1", b"c2")}
+    assert oracles.u1_command_state(("update", "--yes"), old, moved) == [
+        "U1 'update --yes' lock changed: project/apm.lock.yaml: dependencies"
+    ]
+
+
+def test_a_relative_binary_path_is_resolved_where_it_is_selected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    binary = tmp_path / "dist" / "apm"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\n", encoding="ascii")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(lane, "_launcher", lambda: None)
+    monkeypatch.setenv("APM_BINARY_PATH", "dist/apm")
+
+    engine = lane.candidate_engine()
+
+    assert engine.command == (str(binary.resolve()),)
+    assert binary.exists()
+    instrumented = lane.candidate_engine(instrumented=True)
+    assert instrumented.command[0].endswith(("apm", "apm.exe"))
+    assert instrumented.command != engine.command
+
+
+def test_the_targets_world_shares_only_targets_both_releases_accept() -> None:
+    from tests.lifecycle.upgrade.worlds import shared_targets
+
+    shared = shared_targets(frozenset({"claude", "copilot", "pi", "vscode", "copilot-cowork"}))
+    assert shared == ("claude", "copilot", "pi")
+
+
+def test_the_producer_cache_does_not_follow_a_tests_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.delenv(producers.CACHE_ENV, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "per-test-home"))
+    assert not str(producers.cache_root()).startswith(str(tmp_path))
+    monkeypatch.setenv(producers.CACHE_ENV, str(tmp_path / "shared"))
+    assert producers.cache_root() == tmp_path / "shared"

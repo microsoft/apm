@@ -124,7 +124,8 @@ def test_previous_release_state_is_accepted_on_the_pr_tier(tmp_path: Path, world
 
 def test_a_candidate_that_needs_git_from_home_turns_the_home_cell_red(tmp_path: Path) -> None:
     """Negative control: the seeded 0.38 -> 0.39 escape must not pass the PR tier."""
-    candidate = seeded(candidate_engine(), GIT_FROM_HOME_FAULT, tmp_path / "fault")
+    # A Python candidate even when APM_BINARY_PATH names a packaged binary.
+    candidate = seeded(candidate_engine(instrumented=True), GIT_FROM_HOME_FAULT, tmp_path / "fault")
     cell = run_upgrade_cell(tmp_path / "cell", "home", producer_engine(N_1), candidate)
     upgraded = cell.upgraded.step("install")
     assert upgraded.returncode == 1

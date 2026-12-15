@@ -17,7 +17,7 @@ from pathlib import Path
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.utils.skill_selection_world import OWNER, Published, SkillSelectionWorld, skill_body
 
-# Supported, non-experimental targets every pinned producer knows (0.39.4 on).
+# Fallback when no producer is named: targets every pinned producer knows (0.39.4 on).
 STABLE_TARGETS = ("claude", "codex", "copilot", "cursor", "gemini", "opencode", "windsurf")
 UNKNOWN_KEY = "x-upgrade-probe"
 
@@ -114,10 +114,27 @@ def build_primitives(sel: SkillSelectionWorld) -> World:
     return World("primitives", sel, _project(sel, manifest))
 
 
-def build_targets(sel: SkillSelectionWorld) -> World:
+def build_targets(sel: SkillSelectionWorld, targets: tuple[str, ...] = STABLE_TARGETS) -> World:
+    """Every supported target the producer and the candidate share (see shared_targets)."""
     pkg = sel.publish("pkg", skills=["alpha"], instructions=["rules"]).slug
-    manifest = _base_manifest(targets=list(STABLE_TARGETS), dependencies={"apm": [pkg]})
+    manifest = _base_manifest(targets=list(targets), dependencies={"apm": [pkg]})
     return World("targets", sel, _project(sel, manifest))
+
+
+def shared_targets(producer_names: frozenset[str]) -> tuple[str, ...]:
+    """The candidate's advertised stable targets that *producer_names* also accepts."""
+    from apm_cli.core.target_catalog import advertised_manifest_target_names
+
+    return tuple(sorted(advertised_manifest_target_names() & producer_names))
+
+
+def build_world(
+    name: str, sel: SkillSelectionWorld, targets: tuple[str, ...] | None = None
+) -> World:
+    """Build world *name*; the ``targets`` world uses *targets* when given."""
+    if name == "targets" and targets is not None:
+        return build_targets(sel, targets)
+    return BUILDERS[name](sel)
 
 
 def build_skills_repo(sel: SkillSelectionWorld) -> World:
