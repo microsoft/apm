@@ -12,14 +12,20 @@ owner: core/apm_yml.py (_validate_canonical)
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
-from tests.integration._policy_scope_kit import skill_package_tree
+from tests.integration._policy_scope_kit import POLICY_CACHE_DIR, skill_package_tree
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.local_git_repository import LocalGitRepositoryFactory
+from tests.utils.local_github_https_fixture import (
+    local_github_https_fixture,
+    openssl_executable,
+)
 
 pytestmark = [
     pytest.mark.e2e,
@@ -328,6 +334,48 @@ def test_only_disabled_experimental_target_refuses_before_probing_a_package(
     _assert_only_hint(result, "openclaw")
     assert "owner/missing" not in result.stdout + result.stderr, _evidence(result)
     assert _tree(world.project) == before, _evidence(result)
+
+
+@pytest.mark.skipif(openssl_executable() is None, reason="openssl CLI not available")
+def test_only_disabled_experimental_target_refuses_before_policy_discovery(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6328: a ``scripts:`` manifest under an uncached org policy refuses before any fetch."""
+    world = _flag_only_world(tmp_path, apm_binary_path, "openclaw", "project")
+    data = load_yaml(world.manifest)
+    data["scripts"] = {"hello": "echo hello"}
+    dump_yaml(data, world.manifest)
+    for argv in (
+        ("git", "init", "-q", "--initial-branch=main"),
+        ("git", "remote", "add", "origin", "https://github.com/contoso/consumer.git"),
+    ):
+        subprocess.run(argv, cwd=world.project, env=world.env, check=True)
+    repositories = LocalGitRepositoryFactory(
+        world.isolated.repository_root, env=world.isolated.subprocess_env()
+    )
+    policy_source = world.isolated.package_root / "org-policy"
+    policy_source.mkdir()
+    dump_yaml(
+        {"name": "org", "version": "1.0.0", "enforcement": "warn"},
+        policy_source / "apm-policy.yml",
+    )
+    policy = repositories.create(".github", source_tree=policy_source)
+    repositories.commit(policy, message="policy")
+    ignore = (*_COMMAND_INFRA, ".apm-lifecycle.lock")
+    roots = (world.project, world.isolated.config_root, world.isolated.cache_root)
+    before = [_tree(root, ignore) for root in roots]
+
+    with local_github_https_fixture(tmp_path / "certs", {"contoso/.github": policy}) as fx:
+        env = fx.child_environment(world.env)
+        result = world.runner.run(("install", "--target", "openclaw"), cwd=world.project, env=env)
+        # The CLI's own release check is not install traffic.
+        fetches = [seen for seen in fx.observations if "/contoso/" in seen.path]
+
+    assert result.returncode == 0, _evidence(result)
+    _assert_only_hint(result, "openclaw")
+    assert fetches == [], fetches
+    assert not (world.isolated.cache_root / POLICY_CACHE_DIR).exists(), _evidence(result)
+    assert [_tree(root, ignore) for root in roots] == before, _evidence(result)
 
 
 def test_only_disabled_experimental_target_discards_a_root_it_created(

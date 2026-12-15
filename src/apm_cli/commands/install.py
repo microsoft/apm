@@ -1256,16 +1256,16 @@ def install(  # noqa: PLR0913
         from apm_cli.install.commit_gate import refuse_denied_install_entry
 
         # Before any entry (local bundle, --mcp, dependency pipeline) writes.
+        _entry_scope = _InstallScope.USER if global_ else _InstallScope.PROJECT
         refuse_denied_install_entry(
-            _InstallScope.USER if global_ else _InstallScope.PROJECT,
+            _entry_scope,
             no_policy=no_policy,
             dry_run=dry_run,
             logger=logger,
+            cli_target=None if mcp_name else target,  # --mcp keeps its own errors
         )
         # Every entry, before it writes: replay what a killed install left (#4863).
-        replay_before_install_entry(
-            _InstallScope.USER if global_ else _InstallScope.PROJECT, dry_run=dry_run, logger=logger
-        )
+        replay_before_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
 
         if len(packages) == 1 and not mcp_name and (_probe := Path(packages[0])).exists():
             from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
@@ -1564,7 +1564,7 @@ def install(  # noqa: PLR0913
                 )
             sys.exit(1)
 
-        reject_manifest_file_before_write(manifest_path, scope, target, logger, dry_run)
+        reject_manifest_file_before_write(manifest_path, scope)  # before marketplaces (#5455)
         reconcile_user_marketplaces_or_exit(manifest_path, scope, logger=logger, dry_run=dry_run)
         outcome = None
         if packages:
