@@ -100,12 +100,21 @@ def run(
     *,
     scope: str = "project",
     entry_point: Sequence[str] | None = None,
+    terminal_stdin: bool = False,
 ) -> CommandResult:
-    """Run *argv* in *world* and pass the result to every output hook."""
+    """Run *argv* in *world* and pass the result to every output hook.
+
+    *terminal_stdin* gives the command a pseudo-terminal nobody types into (POSIX),
+    so a prompt blocks until the timeout instead of reading end-of-file.
+    """
     args = command_args(argv, scope=scope)
     runner = ApmLifecycleRunner(entry_point or driver_command(), timeout_seconds=TIMEOUT_SECONDS)
     result = runner.run(
-        args, cwd=command_cwd(world, scope), env=world.env, scenario_id=f"lifecycle-{args[0]}"
+        args,
+        cwd=command_cwd(world, scope),
+        env=world.env,
+        scenario_id=f"lifecycle-{args[0]}",
+        terminal_stdin=terminal_stdin,
     )
     for hook in tuple(OUTPUT_HOOKS):
         hook(args, result, scope)
