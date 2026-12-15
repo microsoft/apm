@@ -130,7 +130,13 @@ def _scan_single_file(file_path: Path, logger) -> tuple[dict[str, list[ScanFindi
         logger.error(f"Path is a directory, not a file: {file_path}")
         sys.exit(1)
 
-    findings = ContentScanner.scan_file(file_path)
+    from apm_cli.utils.path_security import NotRegularFileError
+
+    try:
+        findings = ContentScanner.scan_file(file_path)
+    except NotRegularFileError:
+        logger.error(f"Not a regular file: {file_path}")
+        sys.exit(1)
     files_scanned = 1
     if findings:
         # Resolve to absolute so --strip can locate the file reliably
