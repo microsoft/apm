@@ -405,7 +405,8 @@ still cleans up its managed files, subject to the usual user-edit protections.
   deeper copy is not written (one warning names both). When dependencies at the
   same depth ship a skill with the same name, the first declared one wins
   (manifest order, direct dependencies first, transitive ones in lockfile
-  order): it is deployed in every skill folder and recorded as the lockfile
+  order, which sorts by depth and then repository URL, so a marketplace
+  dependency keeps its manifest position): it is deployed in every skill folder and recorded as the lockfile
   owner, and the others are not written. The first install that changes a
   project's winner prints one line naming the skill, the new winner and the
   replaced package; a repeat install prints none. Reinstalling one package

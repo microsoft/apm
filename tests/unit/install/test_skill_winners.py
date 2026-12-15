@@ -479,8 +479,7 @@ def test_transitive_ties_follow_the_lockfile_order() -> None:
     ]
 
     assert order[a.get_unique_key()] < order[z.get_unique_key()]
-    assert select_skill_winners(claims).winner_of("review") is None
-    assert select_skill_winners(claims).tied["review"][0] == a.get_unique_key()
+    assert select_skill_winners(claims).winner_of("review") == a.get_unique_key()
 
 
 class _Diagnostics:
