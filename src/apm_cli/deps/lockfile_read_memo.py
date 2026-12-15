@@ -27,10 +27,13 @@ import threading
 from pathlib import Path
 from typing import Any, TypeVar
 
+from ..core.invocation_memo import invocation_memo
+
 _T = TypeVar("_T")
 _MEMO: dict[Path, tuple[tuple, bytes]] = {}
-# The first disk read of each path this run: the bytes the run started with.
-_RUN_START: dict[Path, bytes] = {}
+# The first disk read of each path in this command: the bytes it started with.
+# It lives in the invocation memo, so it never outlives the command.
+_RUN_START = "lockfile_run_start"
 _MEMO_LOCK = threading.Lock()
 
 
@@ -75,19 +78,20 @@ def remember(path: Path, kind: str, payload: Any, lock: _T) -> _T:
     key = Path(os.path.abspath(path))
     with _MEMO_LOCK:
         _MEMO[key] = (version, snapshot)
-        if kind == "disk":
-            _RUN_START.setdefault(key, snapshot)
+    if kind == "disk" and (run_start := invocation_memo(_RUN_START)) is not None:
+        run_start.setdefault(key, snapshot)
     return lock
 
 
 def run_start_read(path: Path):
-    """An independent copy of this run's first disk read of *path*, else ``None``.
+    """An independent copy of this command's first disk read of *path*, else ``None``.
 
-    No filesystem call: a caller that needs the bytes the run started with (for
-    example after the command staged a change) reuses the read the pipeline made.
+    No filesystem call: a caller that needs the bytes the command started with
+    (for example after it staged a change) reuses the read the pipeline made.
+    Outside a command there is no such read.
     """
-    with _MEMO_LOCK:
-        held = _RUN_START.get(Path(os.path.abspath(path)))
+    run_start = invocation_memo(_RUN_START)
+    held = None if run_start is None else run_start.get(Path(os.path.abspath(path)))
     return None if held is None else pickle.loads(held)  # noqa: S301 -- this process's own read
 
 
@@ -95,11 +99,13 @@ def forget_lockfile_read(path: Path) -> None:
     """Forget the read remembered for *path*: APM just wrote, removed or restored it."""
     with _MEMO_LOCK:
         _MEMO.pop(Path(os.path.abspath(path)), None)
-        _RUN_START.pop(Path(os.path.abspath(path)), None)
+    if (run_start := invocation_memo(_RUN_START)) is not None:
+        run_start.pop(Path(os.path.abspath(path)), None)
 
 
 def clear_lockfile_read_memo() -> None:
     """Forget every remembered read (a new run starts from disk)."""
     with _MEMO_LOCK:
         _MEMO.clear()
-        _RUN_START.clear()
+    if (run_start := invocation_memo(_RUN_START)) is not None:
+        run_start.clear()

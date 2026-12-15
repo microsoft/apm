@@ -327,3 +327,44 @@ def test_a_directory_only_stale_claim_retires_the_nested_sources_receipts(tmp_pa
     assert (parent / "inner" / "SKILL.md").read_bytes() == original, result
     retired = {path.resolve() for path in retirements}
     assert (parent / "inner").resolve() in retired, (retirements, result)
+
+
+def test_the_next_command_sees_a_lock_changed_between_commands(tmp_path: Path) -> None:
+    """The run-start lock belongs to one command: after the lock changes between two
+    in-process commands, the second one protects the source its own start names."""
+    from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write_scope
+
+    root = _project(tmp_path)
+    skill = root / ".claude" / "skills" / "review" / "SKILL.md"
+    skill.write_text("review\n", encoding="utf-8")
+    lock_path = get_lockfile_path(root)
+    LockFile().save(lock_path)
+    with invocation_scope():
+        LockFile.read(lock_path)  # the first command starts from a lock with no source
+    declared = LockFile()
+    declared.add_dependency(
+        LockedDependency.from_dependency_ref(
+            DependencyReference.parse_from_dict({"path": "./.claude/skills/review"}),
+            resolved_commit=None,
+            depth=1,
+            resolved_by=None,
+        )
+    )
+    lock_path.write_text(declared.to_yaml(), encoding="utf-8")  # changed between commands
+    stale = ".claude/skills/review/SKILL.md"
+
+    with invocation_scope(), lockfile_write_scope(LockfileWriter.UNINSTALL):
+        assert LockFile.read(lock_path).get_package_dependencies()
+        LockFile().save(lock_path)  # staged: the dependency is dropped, as uninstall does
+        result = remove_stale_deployed_files(
+            [stale],
+            root,
+            dep_key="./.claude/skills/review",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(root),
+            recorded_hashes={stale: compute_file_hash(skill)},
+        )
+
+    assert result.released == [stale], result
+    assert skill.read_text(encoding="utf-8") == "review\n", result
