@@ -1,5 +1,5 @@
 # apm journey golden v1: J01 step 5
-$ git add apm.yml apm.lock.yaml .gitignore
+$ git add apm.yml apm.lock.yaml .gitignore .gitattributes
 [exit 0]
 --- stdout
 --- stderr

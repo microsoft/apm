@@ -91,6 +91,7 @@ steps:
       - .agents/skills/*
       - .claude/*
       - .github/agents/*
+      - .gitattributes
     key_lines: ["[*] Installed"]
     forbidden_lines: ["[!]"]
   - n: 8
@@ -134,6 +135,7 @@ harness_variants:
         - apm.lock.yaml
         - apm_modules/
         - "{harness:skills}/*"
+        - .gitattributes
       key_lines:
         - "[*] Installed"
         - "[!] {harness} target does not support these primitives; microsoft/apm/packages/apm-guide (agents) will not deploy them"

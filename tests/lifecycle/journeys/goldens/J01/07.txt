@@ -14,4 +14,5 @@ $ apm install microsoft/apm/packages/apm-guide#<RELEASE>
 [i] Instructions installed for claude. Run 'apm compile' to update AGENTS.md / CLAUDE.md.
 
 [*] Installed 1 APM dependency in <DUR>.
+[i] Updated generated-file marking in .gitattributes
 --- stderr
