@@ -237,21 +237,23 @@ def _drift(before: dict, after: dict, names, masked=None) -> list[str]:
     ]
 
 
-def _depth_breaks(rows: list[dict]) -> list[str]:
-    """Rows whose depth is not one below the parent their ``resolved_by`` names (#6421).
+def _depth_breaks(rows: list[dict], held: frozenset[str] = frozenset()) -> list[str]:
+    """Local rows whose depth is not one below their declaring parent's (#6421).
 
-    A direct row (no ``resolved_by``) counts as depth 1.
+    A direct row counts as depth 1. *held* names each re-keyed survivor whose
+    recorded parent prune keeps, and the rows beneath it: prune leaves those for
+    the next resolve to re-record (#5435 record v4, #6327), so they are skipped.
     """
-    by_url = {row["repo_url"]: row for row in rows}
+    by_key = {_row_key(row): row for row in rows}
     broken = []
     for row in rows:
-        parent = by_url.get(row.get("resolved_by")) if row.get("resolved_by") else None
-        if parent is None:
+        parent = by_key.get(row.get("declaring_parent")) if row.get("declaring_parent") else None
+        if parent is None or row.get("name") in held:
             continue
         expected = (parent.get("depth") or 1) + 1
         if (row.get("depth") or 1) != expected:
             broken.append(
-                f"{row.get('name')} at depth {row.get('depth')} under {row['resolved_by']} "
+                f"{row.get('name')} at depth {row.get('depth')} under {row['declaring_parent']} "
                 f"(depth {parent.get('depth') or 1}), expected {expected}"
             )
     return broken
@@ -572,9 +574,6 @@ def _check_seed(
     verdict = _kept_declared(seed, project, rows, needed, pruned.exit_code, output)
     if verdict is not None:
         return verdict, removed
-    # Every row prune leaves sits one level below the parent it records (#6421).
-    if depth_breaks := _depth_breaks(rows):
-        return f"seed {seed}: prune recorded {depth_breaks}", removed
     # A fail-closed keep is named; a hand-dropped root another package still
     # declares stays direct until install records it (#3668). A promoted or
     # alias-spelled survivor is re-keyed by prune as install does (#5435). Every
@@ -603,6 +602,13 @@ def _check_seed(
     )
     tally = {} if tally is None else tally
     tally["edited"] = edited_manifest
+    # Every local row prune writes sits one below its declaring parent (#6421).
+    pruned_rows = _graph_rows(project)
+    held = frozenset(
+        _recorded_under(pruned_rows, _Exempt(exempt.parent_kept, frozenset(), frozenset()))
+    )
+    if depth_breaks := _depth_breaks(_rows(project), held):
+        return f"seed {seed}: prune recorded {depth_breaks}", removed
     return _converges(seed, project, exempt, rekeyed=rekeyed, tally=tally), removed
 
 
