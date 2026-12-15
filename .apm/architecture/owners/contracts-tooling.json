@@ -274,6 +274,13 @@
       "guards": ["contracts-tests-conformance-behavioral-coverage"]
     },
     {
+      "id": "journal-kill-points",
+      "decision": "Which journaled phases the crash grid kills on both sides: every public method of a *Journal class under src/apm_cli/, each registered with the scenario that reaches it",
+      "owner": "tests/lifecycle/crash/kill_points.py (KILL_POINTS, KNOWN_RED)",
+      "selectors": ["tests/lifecycle/crash/kill_points.py"],
+      "guards": ["contracts-tests-journal-kill-points"]
+    },
+    {
       "id": "journey-oracle-set",
       "decision": "Which oracles apply to a journey step: derived from each oracle's applies predicate plus the step's hand-listed oracles (additive only), for both the obligation generator and the journey runner",
       "owner": "tests/lifecycle/journeys/effective.py (effective_oracles, pending_oracles, obligation_oracles)",
