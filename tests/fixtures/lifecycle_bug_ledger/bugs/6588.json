@@ -1,0 +1,18 @@
+{
+  "issue": 6588,
+  "pr": 6588,
+  "fixed_in": "Unreleased",
+  "summary": "A printed or applied target remedy never drops a declared target: rewriting target: to targets: (the deprecation hint, apm init re-init and the apm compile -g hint) keeps every x- vendor entry the user declared.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/models/test_manifest_targets.py::test_the_target_rewrite_keeps_every_declared_vendor_entry",
+    "tests/unit/install/phases/test_finalize_user_compile.py::TestHintNamesTheDeclarationCompileNeeds::test_a_respelled_singular_target_keeps_its_vendor_entries"
+  ],
+  "why_missed": "The remedy cells declared only handled targets, never an x- vendor entry; rewrite_target_names built the list from the effective decision, which drops vendor targets because they have no handler.",
+  "negative_control": "test_the_target_rewrite_keeps_every_declared_vendor_entry[handled-only]: a handled-only target: list is rewritten unchanged; with main's rewrite_target_names the [list] and [csv] cells fail (the vendor entry is dropped)"
+}
