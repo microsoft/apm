@@ -354,7 +354,8 @@
         "src/apm_cli/install/services.py",
         "src/apm_cli/install/phases/cleanup.py",
         "src/apm_cli/install/unlocked_hook_entries.py",
-        "src/apm_cli/commands/uninstall/hook_absence.py"
+        "src/apm_cli/commands/uninstall/hook_absence.py",
+        "src/apm_cli/commands/uninstall/cli_steps.py"
       ],
       "guards": [
         "install-deployment-uninstall-absence-proof",
