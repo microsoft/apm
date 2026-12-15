@@ -3481,3 +3481,42 @@ def test_a_journal_torn_past_parsing_is_set_aside_and_replay_goes_on(
     assert [path for path, _ in outcome.kept] == [str(kept)]
     assert (project / "a.md").read_bytes() == b"killed\n"
     assert _replay(apm_home, project).retained == (), "a set-aside store replays again"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX owner and mode bits")
+def test_a_journal_found_not_private_as_it_is_read_stays_a_refusal(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 (b), L1: only a torn write is set aside. A journal that passed the store
+    checks but is found writable by others once opened (swapped in between) is refused
+    as before, and nothing is restored."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    project = tmp_path / "project"
+    config, ledger = _private_config(project)
+    _killed_journal(apm_home, project, config)
+    journal_fds: set[int] = set()
+    real_open, real_fstat = os.open, os.fstat
+
+    def recording_open(path, *args, **kwargs):
+        fd = real_open(path, *args, **kwargs)
+        if str(path).endswith("journal.jsonl"):
+            journal_fds.add(fd)
+        return fd
+
+    def swapped_fstat(fd):
+        st = real_fstat(fd)
+        if fd not in journal_fds:
+            return st
+        fields = list(st)
+        fields[0] = st.st_mode | 0o002
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    monkeypatch.setattr(os, "fstat", swapped_fstat)
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project, lambda: ledger)
+
+    assert [reason for _path, reason in kept.value.issues] == [_NOT_PRIVATE]
+    assert config.read_bytes() == b"killed\n"
