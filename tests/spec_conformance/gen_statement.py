@@ -89,10 +89,6 @@ PARTIAL_CONFORMANCE = {
         "an entry whose dependency reference names a registry proxy host is exempt from the "
         "reachability verification even without a consumer proxy configuration; tracked in #5021"
     ),
-    "req-mf-030": (
-        "clause (d), the migration that removes the last team harness, is not implemented "
-        "yet; tracked in #6615"
-    ),
 }
 
 
@@ -172,7 +168,8 @@ def _aggregate_status(rows: list[dict[str, str]]) -> str:
         return "text-only"
     statuses = {r["status"] for r in rows}
     if "active" in statuses:
-        return "active"
+        # A red (xfail) cell beside a green one is partial conformance, never active.
+        return "partial" if "xfail" in statuses else "active"
     if "xfail" in statuses:
         return "xfail"
     return "skipped"
@@ -203,7 +200,7 @@ def build_json() -> dict:
             entry["oracle"] = r.oracle
         if r.id in waivers:
             entry["waivers"] = sorted(waivers[r.id])
-        if entry["status"] == "active" and r.id in PARTIAL_CONFORMANCE:
+        if entry["status"] in ("active", "partial") and r.id in PARTIAL_CONFORMANCE:
             entry["status"] = "partial"
             entry["partial"] = PARTIAL_CONFORMANCE[r.id]
         entries.append(entry)

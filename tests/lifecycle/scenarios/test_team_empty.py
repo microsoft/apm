@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import team_oracles as oracles
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
@@ -24,13 +23,6 @@ _HARNESS_OUTPUT = (
     "local_deployed_files",
     "deployed_file_hashes",
     "native_plugin",
-)
-
-_EMPTY_TEAM = KnownFailure(
-    "#6615",
-    "targets: [] is refused instead of declaring a team with no harness files",
-    r"empty team set",
-    kind="deferred-design",
 )
 
 
@@ -103,7 +95,6 @@ def test_a_hand_edit_to_an_empty_team_changes_nothing_on_disk(tmp_path: Path) ->
 
 
 @pytest.mark.req("req-mf-030")
-@_EMPTY_TEAM.mark()
 def test_removing_the_last_team_harness_retires_its_unchanged_files(tmp_path: Path) -> None:
     """req-mf-030 (d): removing the last team harness declares [], deletes the team
     files whose bytes are unchanged, keeps and names an edited one, and leaves a

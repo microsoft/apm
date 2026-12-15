@@ -2,9 +2,10 @@
 
 apm.yml ``targets:`` is the team set: every developer's install deploys it and
 the lockfile records it. These bodies edit it comment-preserving and atomic;
-a singular ``target:`` is folded into the list on the first edit. An edit that
-would leave the list empty is refused: ``targets: []`` is not yet a valid team
-set (the OpenAPM spec requires a non-empty list; #6609 amends it).
+a singular ``target:`` is folded into the list on the first edit. Removing the
+last team harness writes ``targets: []``: the team commits no harness files
+(OpenAPM req-mf-030). ``LastTeamTargetError`` refuses only an edit of a manifest
+that declares no team set at all.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from apm_cli.models.manifest_targets import ManifestTargetDeclaration
 
 
 class LastTeamTargetError(ValueError):
-    """Removing *names* would leave apm.yml ``targets:`` empty."""
+    """*names* are not a declared team set: apm.yml declares no ``targets:`` to remove from."""
 
     def __init__(self, names: list[str]) -> None:
         super().__init__(", ".join(names))
@@ -62,7 +63,7 @@ def _write(project_root: Path, update) -> tuple[list[str], list[str]]:
     declaration = ManifestTargetDeclaration.from_mapping(data, path)
     current = list(dict.fromkeys(_declared(declaration)))
     targets, unchanged = update(current)
-    if not targets:
+    if not targets and declaration.spelling is None:
         raise LastTeamTargetError(current)
     if targets != current or declaration.spelling != "targets":
         data.pop("target", None)  # architecture-authority-exempt: team-set-writer

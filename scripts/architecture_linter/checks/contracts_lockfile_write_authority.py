@@ -42,6 +42,7 @@ WRITER_ENTRY_POINTS = (
     ("src/apm_cli/commands/prune.py", "prune", "PRUNE"),
     ("src/apm_cli/commands/compile/cli.py", "_run_compilation", "COMPILE"),
     ("src/apm_cli/commands/pack.py", "unpack_cmd", "UNPACK"),
+    ("src/apm_cli/commands/targets.py", "_retire_team_outputs", "TARGETS"),
 )
 
 # Every function that hands a lockfile to LockFile.write/save (innermost def).
@@ -68,6 +69,8 @@ COMMIT_SITES = frozenset(
         ("src/apm_cli/install/local_bundle_hook_trust.py", "_drop_lock_rows"),
         ("src/apm_cli/install/mcp/integration.py", "run_owned_mcp_integration"),
         ("src/apm_cli/install/lsp/integration.py", "run_owned_lsp_integration"),
+        # apm targets remove of the last team harness: the req-mf-030 (d) migration.
+        ("src/apm_cli/install/empty_team.py", "retire_team_outputs"),
     }
 )
 _ROUTES = (

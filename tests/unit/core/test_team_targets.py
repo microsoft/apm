@@ -159,32 +159,51 @@ def test_a_disabled_experimental_harness_is_refused_with_the_enable_hint(
 
 
 @pytest.mark.parametrize(
-    ("text", "names"),
+    ("text", "names", "declared"),
     [
-        (_MANIFEST, ["claude"]),
-        ("name: team\nversion: 1.0.0\ntarget: claude  # one\n", ["claude"]),
-        ("name: team\nversion: 1.0.0\n", ["claude"]),
+        (_MANIFEST, ["claude"], "# harnesses the team commits"),
+        ("name: team\nversion: 1.0.0\ntarget: claude  # one\n", ["claude"], "version: 1.0.0"),
     ],
-    ids=["last-of-list", "singular", "undeclared"],
+    ids=["last-of-list", "singular"],
 )
-def test_removing_the_last_team_harness_is_refused_and_writes_nothing(
-    tmp_path: Path, monkeypatch, text: str, names: list[str]
+def test_removing_the_last_team_harness_declares_the_empty_team(
+    tmp_path: Path, monkeypatch, text: str, names: list[str], declared: str
 ) -> None:
-    """`targets: []` is not a valid team set until #6609, so remove never writes it."""
+    """Inverted pin (req-mf-030): removing the last team harness writes `targets: []`,
+    and keeps the rest of apm.yml (*declared* is one kept line or comment)."""
     from click.testing import CliRunner
 
     from apm_cli.commands.targets import targets
 
     root = _project(tmp_path, text)
-    original = (root / "apm.yml").read_bytes()
     monkeypatch.chdir(root)
 
     result = CliRunner().invoke(targets, ["remove", *names])
 
+    assert result.exit_code == 0, result.output
+    assert "none (the team commits no harness files)" in result.output
+    written = (root / "apm.yml").read_text(encoding="utf-8")
+    assert "targets: []" in written and declared in written
+    assert "target:" not in written.replace("targets:", "")
+
+
+def test_removing_from_an_undeclared_team_is_refused_and_writes_nothing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Inverted pin: with no team set declared there is nothing to remove; apm.yml keeps its bytes."""
+    from click.testing import CliRunner
+
+    from apm_cli.commands.targets import targets
+
+    root = _project(tmp_path, "name: team\nversion: 1.0.0\n")
+    original = (root / "apm.yml").read_bytes()
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(targets, ["remove", "claude"])
+
     assert result.exit_code == 2, result.output
-    assert "A team needs at least one harness" in result.output
-    assert "apm.yml targets: empty" in result.output
-    assert "apm targets remove" in result.output and "--local" in result.output
+    assert "apm.yml declares no team targets" in result.output
+    assert "apm targets remove claude --local" in result.output
     assert (root / "apm.yml").read_bytes() == original
 
 

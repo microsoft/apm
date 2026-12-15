@@ -1471,9 +1471,8 @@
       "conformance_class": "consumer",
       "id": "req-mf-030",
       "keyword": "MUST",
-      "partial": "clause (d), the migration that removes the last team harness, is not implemented yet; tracked in #6615",
       "section": "4.2.1",
-      "status": "partial",
+      "status": "active",
       "test_count": 10,
       "tests": [
         "tests/lifecycle/scenarios/test_team_empty.py::test_a_claude_team_natively_activates_the_same_plugin",
@@ -3630,8 +3629,8 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 110,
-      "partial": 4,
+      "active": 111,
+      "partial": 3,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,

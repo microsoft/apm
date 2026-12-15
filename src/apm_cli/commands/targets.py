@@ -330,10 +330,9 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     try:
         team, unchanged = edit(Path.cwd(), names)
     except LastTeamTargetError as exc:
-        left = f"removing {exc} would leave" if exc.names else "this would leave"
         local = " ".join(names) or "<harness>"
         _rich_error(
-            f"A team needs at least one harness: {left} apm.yml targets: empty. "
+            "apm.yml declares no team targets, so there is nothing to remove. "
             f"To stop deploying it only for yourself, run: apm targets remove {local} --local"
         )
         raise SystemExit(2) from exc
@@ -354,4 +353,25 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     state = "already a team target" if action == "add" else "not a team target"
     for name in unchanged:
         _rich_info(f"{name} is {state}; apm.yml unchanged for it")
-    _rich_success(f"Team targets in apm.yml: {', '.join(team)}")
+    if action == "remove" and not team:
+        _retire_team_outputs()
+    shown = ", ".join(team) if team else "none (the team commits no harness files)"
+    _rich_success(f"Team targets in apm.yml: {shown}")
+
+
+def _retire_team_outputs() -> None:
+    """The empty team's migration (req-mf-030 (d)): retire what the lockfile recorded."""
+    from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write_scope
+    from apm_cli.install.empty_team import retire_team_outputs
+    from apm_cli.utils.console import _rich_info, _rich_warning
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    diagnostics = DiagnosticCollector()
+    with lockfile_write_scope(LockfileWriter.TARGETS):
+        deleted, kept = retire_team_outputs(Path.cwd(), diagnostics)
+    for path in deleted:
+        _rich_info(f"Removed {path}: no team harness uses it now")
+    for path in kept:
+        _rich_warning(
+            f"Kept {path}: it changed since APM deployed it. Delete it, or keep it as yours"
+        )
