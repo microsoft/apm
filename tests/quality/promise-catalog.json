@@ -8,6 +8,7 @@
     "P-OWN": "Registered architecture owners in .apm/architecture/owners/*.json (P-OWN-<owner id>).",
     "P-PERF": "Performance promises: deterministic per-journey count budgets (git spawns, HTTP, hashing, files written, path calls, lockfile reads) in tests/perf/count_budgets.json (P-PERF-<id>).",
     "P-SEC": "Supply-chain promises of the shipped Python package: declared dependency floors exclude releases with published advisories (P-SEC-<id>).",
+    "P-SPEC": "OpenAPM publication promises stated in the specification prose outside req anchors (P-SPEC-<id>).",
     "req": "OpenAPM spec requirement ids as written in CONFORMANCE.json (req-xx-NNN)."
   },
   "promises": {
@@ -272,6 +273,7 @@
     "P-PERF-install-run-memos": "an install does per-run work once with the same result: one discovery walk per package root, one registry YAML parse per file version, no apm_modules walk when no target can print the global compile hint (#5838)",
     "P-PERF-list-imports": "apm list imports at most the budgeted number of modules beyond apm_cli.cli (tests/perf/count_budgets.json imports.list; design report section 8)",
     "P-SEC-gitpython-advisory-floor": "installing apm-cli upgrades GitPython below 3.1.41 (published Windows advisories CVE-2023-40590, CVE-2024-22190)",
+    "P-SPEC-schema-bytes-immortal": "#6299 and openapm-v0.1 Citing this specification: a published schema resource never changes its bytes or $id; a corrected contract ships as a new resource with a new $id",
     "req-cf-001": "spec openapm-v0.1 12.5 (MUST, consumer)",
     "req-cf-002": "spec openapm-v0.1 12.3 (MUST, consumer)",
     "req-ext-001": "spec openapm-v0.1 4.1 (MUST, consumer)",
