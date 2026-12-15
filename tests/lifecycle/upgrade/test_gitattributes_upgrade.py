@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle.upgrade.lane import candidate_engine, producer_engine
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -55,8 +56,8 @@ def _project(tmp_path: Path) -> tuple[Path, dict[str, str]]:
 
 
 def _install(command: tuple[str, ...], project: Path, env: dict[str, str]):
-    result = subprocess.run(
-        [*command, "install"], cwd=project, env=env, capture_output=True, text=True
+    result = ApmLifecycleRunner(command, timeout_seconds=600).run(
+        ("install",), cwd=project, env=env
     )
     assert result.returncode == 0, result.stdout + result.stderr
     return result

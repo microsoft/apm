@@ -46,6 +46,8 @@ _ALPHA_LINES = (
 )
 _BETA_LINES = ("/.claude/skills/beta-skill/SKILL.md linguist-generated",)
 _OPT_OUT = "# apm: generated-marking off"
+# A locked project is re-marked only once it opts in (ruling A on #6355).
+_OPTED_IN = b"# apm: generated-marking on\n*.md text\n"
 _CHECK = "generated-marking"
 _AUDITS = {
     "text": ("audit",),
@@ -155,11 +157,11 @@ def test_install_writes_only_the_block_and_a_repeat_is_byte_and_mtime_stable(
     assert _OPT_OUT not in again.stdout, _evidence(again)
 
     # A --frozen install (CI's default) reproduces the lock and never writes the block.
-    world.attributes.write_bytes(b"*.md text\n")
+    world.attributes.write_bytes(_OPTED_IN)
     world.ok("install", "--frozen")
-    assert world.attributes.read_bytes() == b"*.md text\n"
+    assert world.attributes.read_bytes() == _OPTED_IN
     world.ok("install")
-    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + b"*.md text\n"
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + _OPTED_IN
 
     # GA17/C16: audit is unchanged by the block.
     audit = world.apm("audit", "--ci")
@@ -221,10 +223,14 @@ def test_block_follows_the_lock_through_uninstall_delete_edit_and_prune(
     )
     assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
 
-    # GA10: a deleted block is re-created by the next install.
+    # GA10: a deleted block stays deleted in a locked project until it opts in;
+    # then the next install re-creates it.
     world.attributes.write_bytes(b"*.md text\n")
     world.ok("install")
-    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + b"*.md text\n"
+    assert world.attributes.read_bytes() == b"*.md text\n"
+    world.attributes.write_bytes(_OPTED_IN)
+    world.ok("install")
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + _OPTED_IN
 
     # GA10: hand edits inside the block are replaced by the canonical lines.
     edited = _block("/", ("/README.md linguist-generated",)).encode() + b"*.md text\n"
@@ -383,11 +389,11 @@ def test_update_from_a_subdirectory_keeps_the_project_block(
 
     # apm update discovers the project above the working directory; the block
     # follows that project's lock, not one keyed by the subdirectory.
-    world.attributes.write_bytes(b"*.md text\n")
+    world.attributes.write_bytes(_OPTED_IN)
     # A no-op JSON update finalizes the block exactly like text mode.
     result = world.runner.run(("update", "--yes", *form), cwd=subdir, env=world.env)
     assert result.returncode == 0, _evidence(result)
-    assert world.attributes.read_bytes() == block + b"*.md text\n"
+    assert world.attributes.read_bytes() == block + _OPTED_IN
     assert not (subdir / ".gitattributes").exists()
 
 
@@ -745,9 +751,11 @@ def _interactive_update(world: _World, answer: bytes) -> subprocess.CompletedPro
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs a POSIX pseudo-terminal")
-@pytest.mark.parametrize("before", [b"*.md text\n", None], ids=["stale-block", "no-file"])
+@pytest.mark.parametrize(
+    "before", [_OPTED_IN, b"# apm: generated-marking on\n"], ids=["stale-block", "opt-in-only"]
+)
 def test_a_declined_update_leaves_gitattributes_untouched(
-    tmp_path: Path, apm_binary_path: Path, before: bytes | None
+    tmp_path: Path, apm_binary_path: Path, before: bytes
 ) -> None:
     """#6485: declining an interactive `apm update` marks nothing; accepting still marks."""
     world = _World(tmp_path, apm_binary_path)
@@ -756,10 +764,7 @@ def test_a_declined_update_leaves_gitattributes_untouched(
     world.depend(world.alpha)
     world.ok("install")
     skill.write_text("---\nname: alpha-skill\ndescription: d\n---\nBody v2\n", encoding="utf-8")
-    if before is None:
-        world.attributes.unlink()
-    else:
-        world.attributes.write_bytes(before)
+    world.attributes.write_bytes(before)
     tree = _tree(world.root)
 
     declined = _interactive_update(world, b"n")
@@ -768,13 +773,12 @@ def test_a_declined_update_leaves_gitattributes_untouched(
     assert "No changes applied." in declined.stdout, declined.stdout
     assert "generated" not in declined.stdout, declined.stdout
     assert _tree(world.root) == tree
-    if before is None:
-        assert not world.attributes.exists()
+    assert world.attributes.read_bytes() == before
 
     # Control: accepting the same update still marks the deployed files.
     accepted = _interactive_update(world, b"y")
     assert accepted.returncode == 0, accepted.stdout + accepted.stderr
-    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + (before or b"")
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + before
 
 
 def test_a_dotfiles_repository_at_home_is_never_marked(
