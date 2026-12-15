@@ -13,6 +13,9 @@ bodies:
 - ``acme/live-kit``: a package tracked on ``#main`` (J07);
 - ``acme/bot-kit``: tags ``v1.0.0`` and ``v1.1.0`` whose bump only changes
   content, so a receipt-less bot run removes nothing (J26, J27);
+- ``acme/upgrade-plugin``: a native Claude-format plugin with annotated tags
+  ``v1.0.0`` and ``v2.0.0`` whose skill and SessionStart hook carry distinct
+  marker bytes, so a real harness session reports which one it loaded (J29);
 - ``io.github.github/github-mcp-server`` in the world MCP registry (J06).
 
 ``publish_consumer_a_twins`` mirrors ``twins.publish_twins``.
@@ -162,7 +165,42 @@ BOT_KIT_VERSIONS = (
     ("v1.1.0", _kit("bot-kit", "1.1.0", ("triage",))),
 )
 BOT_KIT = Twin("acme/bot-kit", "v1.1.0", dict(BOT_KIT_VERSIONS[-1][1]))
-_VERSIONED = {RELEASE_KIT.slug: RELEASE_KIT_VERSIONS, BOT_KIT.slug: BOT_KIT_VERSIONS}
+
+
+def _upgrade_plugin(version: str, marker: str) -> dict[str, str]:
+    """J29: the same paths in both releases, only the version and the marker bytes differ."""
+    hook = {
+        "hooks": {
+            "SessionStart": [
+                {"hooks": [{"type": "command", "command": f'echo {marker} >> "$RH_J29_MARKER"'}]}
+            ]
+        }
+    }
+    return {
+        ".claude-plugin/plugin.json": json.dumps(
+            {"name": "rh-upgrade", "version": version, "description": "J29 upgrade twin"},
+            indent=2,
+        )
+        + "\n",
+        "skills/rh-upgrade-skill/SKILL.md": _md(
+            f"name: rh-upgrade-skill\ndescription: {marker} upgrade marker skill.\n",
+            f"# rh-upgrade-skill\n\n{marker}",
+        ),
+        "hooks/hooks.json": json.dumps(hook, indent=2) + "\n",
+        "README.md": f"# rh-upgrade {version}\n",
+    }
+
+
+UPGRADE_PLUGIN_VERSIONS = (
+    ("v1.0.0", _upgrade_plugin("1.0.0", "RH_J29_V1")),
+    ("v2.0.0", _upgrade_plugin("2.0.0", "RH_J29_V2")),
+)
+UPGRADE_PLUGIN = Twin("acme/upgrade-plugin", "v2.0.0", dict(UPGRADE_PLUGIN_VERSIONS[-1][1]))
+_VERSIONED = {
+    RELEASE_KIT.slug: RELEASE_KIT_VERSIONS,
+    BOT_KIT.slug: BOT_KIT_VERSIONS,
+    UPGRADE_PLUGIN.slug: UPGRADE_PLUGIN_VERSIONS,
+}
 # live-kit also ships an instruction, so ``apm compile`` has input (J09).
 LIVE_KIT = Twin(
     "acme/live-kit",
@@ -194,6 +232,7 @@ TWINS_CONSUMER_A: Mapping[str, Twin] = {
         BOT_KIT,
         LIVE_KIT,
         RELEASE_MIRROR,
+        UPGRADE_PLUGIN,
     )
 }
 
