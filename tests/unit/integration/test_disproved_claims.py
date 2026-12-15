@@ -177,13 +177,14 @@ def test_a_member_claim_needs_its_skill_directory_owners_render(
 
 @pytest.mark.parametrize(("other_hash", "dropped"), [(False, True), (True, False)])
 def test_conflicting_recorded_hashes_keep_the_claim(
-    tmp_path: Path, other_hash: bool, dropped: bool
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], other_hash: bool, dropped: bool
 ) -> None:
     """Owners that record different hashes for the path cannot disprove it (req-lk-024)."""
     root = tmp_path / "project"
     user = root / _PATH
     user.parent.mkdir(parents=True)
     user.write_text("---\napplyTo: '**'\n---\n# Shared\n", encoding="utf-8")
+    before = user.read_bytes()
     render_dir = tmp_path / "render"
     render_dir.mkdir()
     recorded = {compute_file_hash(user)}
@@ -197,17 +198,23 @@ def test_conflicting_recorded_hashes_keep_the_claim(
         kept=(),
     )
 
+    diagnostics = DiagnosticCollector()
+
     result = remove_stale_deployed_files(
         [_PATH],
         root,
         dep_key="a",
         targets=None,
-        diagnostics=DiagnosticCollector(),
+        diagnostics=diagnostics,
         evidence=evidence.dropping_disproved_claims(),
         recorded_hashes={_PATH: compute_file_hash(user)},
         receipt_retirements=[],
     )
+    diagnostics.render_summary()
+    printed = " ".join("".join(capsys.readouterr()).split())
 
+    assert user.read_bytes() == before
+    assert printed.count(f"Dropped lock claim for {_PATH}") == (1 if dropped else 0), printed
     assert (result.disproved == [_PATH]) is dropped
     assert (_PATH in result.retained) is not dropped
 
@@ -256,12 +263,15 @@ def test_a_disproved_member_does_not_hold_its_stale_skill_directory(tmp_path: Pa
     assert sum(_MEMBER in message for message in messages) == 1, messages
 
 
-def test_two_owners_of_one_disproved_path_name_it_once(tmp_path: Path) -> None:
+def test_two_owners_of_one_disproved_path_name_it_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Each orphaned owner drops its claim, but the path is named once per install."""
     root = tmp_path / "project"
     user = root / _PATH
     user.parent.mkdir(parents=True)
     user.write_text("---\napplyTo: '**'\n---\n# Shared\n", encoding="utf-8")
+    before = user.read_bytes()
     render_dir = tmp_path / "render"
     render_dir.mkdir()
     evidence = DeploymentEvidence(
@@ -287,6 +297,9 @@ def test_two_owners_of_one_disproved_path_name_it_once(tmp_path: Path) -> None:
         for dep_key in ("owner/a", "owner/b")
     ]
 
-    messages = [d.message for d in diagnostics._diagnostics]
+    diagnostics.render_summary()
+    printed = " ".join("".join(capsys.readouterr()).split())
+
+    assert user.read_bytes() == before
     assert all(result.disproved == [_PATH] for result in results)
-    assert messages.count(_NOTICE) == 1, messages
+    assert printed.count(f"Dropped lock claim for {_PATH}") == 1, printed
