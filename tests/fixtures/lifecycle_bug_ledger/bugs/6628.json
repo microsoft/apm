@@ -1,5 +1,5 @@
 {
-  "issue": 6609,
+  "issue": 6628,
   "pr": 6628,
   "fixed_in": "Unreleased",
   "summary": "Under an org unmanaged_files: deny policy, apm audit --ci counted the files a developer's personal harness overlay deployed (recorded only in the local personal receipt, never in the lock) as unmanaged, so CI failed on a teammate's personal harness. The check now treats receipt-recorded personal files as APM's; a hand-made stray beside them still fails.",
