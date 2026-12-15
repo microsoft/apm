@@ -542,6 +542,7 @@ def _ci_report_format(cfg: _AuditConfig) -> str:
 
 
 def _write_ci_report(cfg: _AuditConfig, output: str) -> None:
+    _REPORTED.append(True)
     if cfg.output_path:
         Path(cfg.output_path).parent.mkdir(parents=True, exist_ok=True)
         Path(cfg.output_path).write_text(output, encoding="utf-8")
@@ -836,27 +837,78 @@ def _echo_replay_summary(verbose: bool) -> None:
         )
 
 
+# Set once a report (JSON, SARIF or markdown) is written, so a later non-zero
+# exit is the report's verdict, not an error the JSON envelope must describe.
+_REPORTED: list[bool] = []
+
+
+class _StderrTee:
+    """Pass stderr through while keeping a copy, so an error exit can be described."""
+
+    def __init__(self, stream) -> None:
+        self.stream = stream
+        self.parts: list[str] = []
+
+    def write(self, text) -> int:
+        decoded = text.decode("utf-8", "replace") if isinstance(text, bytes) else text
+        self.parts.append(decoded)
+        return self.stream.write(text)
+
+    def __getattr__(self, name: str):
+        return getattr(self.stream, name)
+
+
+def _json_error(code: str, message: str) -> None:
+    """Print the JSON error document on stdout and exit 1 (#6318)."""
+    import json
+
+    from ..utils.json_output import with_schema_version
+
+    lines = [printable_ascii_text(line).strip() for line in message.splitlines()]
+    error = {"code": code, "message": " ".join(line for line in lines if line)}
+    click.echo(json.dumps(with_schema_version({"ok": False, "errors": [error]}), indent=2))
+    sys.exit(1)
+
+
+def _exit_message(stderr: str, code: object) -> str:
+    """The error lines an exit printed: from its first ``[x]`` line, else all of them."""
+    lines = stderr.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.lstrip().startswith("[x]")), 0)
+    text = "\n".join(lines[start:]).strip().removeprefix("[x]").strip()
+    return text or f"apm audit exited with status {code}"
+
+
 @contextlib.contextmanager
 def _json_error_envelope(output_format: str):
-    """In ``--format json`` an unexpected error is a JSON document on stdout, exit 1 (I6).
+    """In ``--format json`` every error that ends the audit is one JSON document on stdout.
 
     The top-level handler would print plain text with an empty stdout, which no
-    JSON consumer can parse. Click's own exits and usage errors pass through.
+    JSON consumer can parse (I6, #6318): an unexpected exception, an APM
+    ``ClickException`` (a lockfile that is a directory) and an error exit that
+    wrote no report (an explicit ``--policy`` that cannot load) all print
+    ``{"ok": false, "errors": [...]}`` and exit 1. Click's usage errors, its
+    own exits and a report's own verdict exit pass through.
     """
+    if output_format != "json":
+        yield
+        return
+    _REPORTED.clear()
+    tee = _StderrTee(sys.stderr)
+    sys.stderr = tee
     try:
         yield
-    except (click.exceptions.Exit, click.ClickException, KeyboardInterrupt):
+    except (click.exceptions.Exit, click.UsageError, KeyboardInterrupt):
         raise
-    except Exception as exc:
-        if output_format != "json":
+    except click.ClickException as exc:
+        _json_error(type(exc).__name__.lstrip("_"), exc.format_message())
+    except SystemExit as exc:
+        if exc.code in (0, None) or _REPORTED:
             raise
-        import json
-
-        from ..utils.json_output import with_schema_version
-
-        error = {"code": type(exc).__name__, "message": printable_ascii_text(str(exc))}
-        click.echo(json.dumps(with_schema_version({"ok": False, "errors": [error]}), indent=2))
-        sys.exit(1)
+        _json_error("AuditError", _exit_message("".join(tee.parts), exc.code))
+    except Exception as exc:
+        _json_error(type(exc).__name__, str(exc))
+    finally:
+        sys.stderr = tee.stream
 
 
 def _audit_ci_gate(
@@ -1551,6 +1603,7 @@ def _audit_content_scan(
                 )
             )
     elif effective_format == "markdown":
+        _REPORTED.append(True)
         from ..security.audit_report import findings_to_markdown
 
         md_report = findings_to_markdown(
@@ -1566,6 +1619,7 @@ def _audit_content_scan(
         else:
             click.echo(md_report)
     else:
+        _REPORTED.append(True)
         from ..security.audit_report import (
             findings_to_json,
             findings_to_sarif,
@@ -1811,7 +1865,8 @@ def audit(  # noqa: PLR0913 -- Click handler
         # refuses to certify fields a newer APM wrote that it does not know (#5549).
         from ..deps.lockfile_generator import require_current_cli
 
-        require_current_cli(project_root, command="apm audit", readable=False)
+        with _json_error_envelope(output_format):
+            require_current_cli(project_root, command="apm audit", readable=False)
     logger = CommandLogger("audit", verbose=verbose)
     additions = _audit_additions(policy_add, ci=ci, no_policy=no_policy)
 
@@ -1876,10 +1931,9 @@ def audit(  # noqa: PLR0913 -- Click handler
             "Use 'apm audit --ci --policy <source>' to run policy checks."
         )
 
-    if not file_path:
-        _reject_invalid_manifest(project_root, logger)
-
     with _json_error_envelope(output_format):
+        if not file_path:
+            _reject_invalid_manifest(project_root, logger)
         _audit_content_scan(
             cfg,
             package,
