@@ -1,0 +1,20 @@
+{
+  "issue": 6557,
+  "pr": 6557,
+  "fixed_in": "Unreleased",
+  "summary": "MCP server arguments are rendered from declared references only; a value read from the environment is never written into project files.",
+  "failure_modes": [
+    "auth"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_an_environment_value_is_written_as_the_harness_reference",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_a_project_file_without_argument_references_skips_the_server_once",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_the_next_install_removes_an_earlier_value_and_names_the_file",
+    "tests/integration/test_mcp_registry_argument_reference_lifecycle.py::test_a_home_file_keeps_the_resolved_value"
+  ],
+  "why_missed": "The project-file oracle (auth.credentials_isolated) judged self-defined args and declared env only: a registry argument variable without isSecret, filled from the environment by the collector, rendered as its value on every target, and the Codex renderer read no secret marker; no cell installed a registry argument variable with the variable set in the environment. On upgrade, a Codex or Pi entry an earlier release wrote with the value is removed in the same run that prints the warning naming the server and the config file.",
+  "negative_control": "revert src/apm_cli/mcp_env_reference.py to main (git checkout -- src) -> 10 cells fail: test_an_environment_value_is_written_as_the_harness_reference[claude|copilot|cursor|gemini|kiro|opencode] (the value is in the argument) and test_a_project_file_without_argument_references_skips_the_server_once[codex-secret|codex-required|codex-runtime-secret|pi-required] (the value is written, no warning)"
+}
