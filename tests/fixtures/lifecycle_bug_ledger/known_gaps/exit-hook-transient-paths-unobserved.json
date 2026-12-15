@@ -1,0 +1,9 @@
+{
+  "id": "exit-hook-transient-paths-unobserved",
+  "summary": "The write-set oracle observes after the CLI exits, so a transient path that an exit hook removes is invisible to it while the command runs.",
+  "properties": [
+    "filesystem.open_world_observation"
+  ],
+  "bounded_by": "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_the_non_answering_askpass_is_never_durable_state",
+  "next_decision": "In-process or crash-path observation: observe the write set before exit hooks run, or after a killed process."
+}

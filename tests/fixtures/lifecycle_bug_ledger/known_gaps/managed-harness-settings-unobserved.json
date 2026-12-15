@@ -1,0 +1,9 @@
+{
+  "id": "managed-harness-settings-unobserved",
+  "summary": "The engine never reads managed (admin) harness settings, so a managed policy that blocks what APM deploys is invisible to its oracles.",
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "bounded_by": "tests/integration/test_claude_managed_marketplace_policy.py::test_install_and_audit_report_the_block_with_exit_codes_unchanged",
+  "next_decision": "Decide whether the lifecycle world models managed settings per harness or keeps a per-harness cell for each managed policy APM reports."
+}
