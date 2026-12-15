@@ -81,7 +81,7 @@ steps:
     run: [apm install]
     exit: 1
     drift: true
-    files: [apm.lock.yaml]
+    files: []
     key_lines:
       - "--frozen: deployed files do not match the hashes recorded in apm.lock.yaml."
       - "run 'apm install --no-frozen' to restore the locked content, then commit the result"

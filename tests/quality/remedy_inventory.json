@@ -3112,46 +3112,6 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm install --global {package}",
-      "command": "apm install --global {package}",
-      "placeholders": [
-        "{package}"
-      ],
-      "catalog": [
-        "claude-native-switch-loose-hooks"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm install {package}",
-      "command": "apm install {package}",
-      "placeholders": [
-        "{package}"
-      ],
-      "catalog": [
-        "claude-native-switch-loose-hooks-project"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm uninstall --global {package}",
-      "command": "apm uninstall --global {package}",
-      "placeholders": [
-        "{package}"
-      ],
-      "catalog": [
-        "claude-native-switch-loose-hooks"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm uninstall {package}",
-      "command": "apm uninstall {package}",
-      "placeholders": [
-        "{package}"
-      ],
-      "catalog": [
-        "claude-native-switch-loose-hooks-project"
-      ]
-    },
-    {
       "id": "src/apm_cli/core/remediation.py::dependency_not_allowed_advice | apm uninstall {packages}",
       "command": "apm uninstall {packages}",
       "placeholders": [
@@ -3162,6 +3122,46 @@
       ],
       "step": "E01:4",
       "outcome": "apm.yml and apm.lock.yaml no longer name the denied dependency; apm audit --ci --policy org then exits 0"
+    },
+    {
+      "id": "src/apm_cli/core/remediation_install_policy.py::claude_native_switch_loose_hooks | apm install --global {package}",
+      "command": "apm install --global {package}",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "claude-native-switch-loose-hooks"
+      ]
+    },
+    {
+      "id": "src/apm_cli/core/remediation_install_policy.py::claude_native_switch_loose_hooks | apm install {package}",
+      "command": "apm install {package}",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "claude-native-switch-loose-hooks-project"
+      ]
+    },
+    {
+      "id": "src/apm_cli/core/remediation_install_policy.py::claude_native_switch_loose_hooks | apm uninstall --global {package}",
+      "command": "apm uninstall --global {package}",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "claude-native-switch-loose-hooks"
+      ]
+    },
+    {
+      "id": "src/apm_cli/core/remediation_install_policy.py::claude_native_switch_loose_hooks | apm uninstall {package}",
+      "command": "apm uninstall {package}",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "claude-native-switch-loose-hooks-project"
+      ]
     },
     {
       "id": "src/apm_cli/core/scope.py::<module> | apm lock -g",

@@ -100,8 +100,8 @@ surfaces: commands, flags and exit codes, `--json` output, `apm.yml`,
   and stops in 0.44.0 at the earliest.
 - **Deprecations announced before 0.41.0 keep their removal targets only if
   their release conditions are met.** The [deprecations table](../#deprecations)
-  lists the current schedule. [Context file removal](../primitive-types/#migrate-context-files)
-  is postponed until a migration preserves relative links.
+  lists the current schedule. [Context files](../primitive-types/#reference-files)
+  are reference files again and are not scheduled for removal.
 
 APM's release tooling enforces both rules: from 0.41.0, a patch release
 refuses new features, removals, breaking changes and upgrade notes, and a
