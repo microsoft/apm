@@ -1339,3 +1339,45 @@ class TestOutdatedCommand:
             assert remote.scheme == "https"
             assert remote.hostname == "dev.azure.com"
             assert remote.path == "/myorg/myproject/_git/myrepo"
+
+
+def _write_lock(project: Path, text: str) -> None:
+    (project / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    (project / "apm.lock.yaml").write_text(text, encoding="utf-8")
+
+
+def test_outdated_json_projection_failure_is_one_error_document(tmp_path, monkeypatch):
+    """#2070: a lock row the projection cannot render still yields one document, exit 1."""
+    import json
+
+    _write_lock(
+        tmp_path,
+        "lockfile_version: '1'\ndependencies:\n"
+        "- repo_url: _local/pkg\n  resolved_ref: 123\n  source: local\n  local_path: ./pkg\n",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, ["outdated", "--format", "json"])
+
+    assert result.exit_code == 1, result.output
+    doc = json.loads(result.stdout)
+    assert doc["ok"] is False and doc["errors"][0]["code"] == "outdated-failed"
+
+
+def test_outdated_json_excludes_the_projects_own_deployments(tmp_path, monkeypatch):
+    """#2070: the lockfile's synthetic self-entry is neither listed nor counted."""
+    import json
+
+    _write_lock(
+        tmp_path,
+        "lockfile_version: '1'\ndependencies: []\n"
+        "local_deployed_files:\n- .github/instructions/a.instructions.md\n",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, ["outdated", "--format", "json"])
+
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert data["packages"] == []
+    assert data["coverage"] == {"locked": 0, "compared": 0, "not_compared": 0, "complete": True}
