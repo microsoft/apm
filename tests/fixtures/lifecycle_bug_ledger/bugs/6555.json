@@ -1,0 +1,22 @@
+{
+  "issue": 6555,
+  "pr": 6556,
+  "fixed_in": "Unreleased",
+  "summary": "Switching apm pack --format agent-plugin to --archive in the same output directory left the earlier <name>-<version>/ directory bundle beside the new archive. Archive export now removes that directory only when it is the unchanged Agent Plugin bundle a previous export wrote (pack.format agent-plugin and files matching pack.bundle_files); any other directory is kept with a warning.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_retires_previous_directory_output",
+    "tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_failure_preserves_previous_directory_and_archive",
+    "tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_keeps_same_name_directory_without_lockfile",
+    "tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_keeps_edited_previous_directory_output"
+  ],
+  "why_missed": "the Agent Plugin exporter's tests covered each output mode on a fresh directory, and no cell switched modes in one output directory, so nothing observed what an archive export left behind or which directory it could remove.",
+  "negative_control": "mutation: restore origin/main src/apm_cli/bundle/agent_plugin_exporter.py -> tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_retires_previous_directory_output 'assert not directory.exists()' fails (the stale agent-pack-1.2.3/ is kept)"
+}
