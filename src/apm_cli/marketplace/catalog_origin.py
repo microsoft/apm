@@ -295,10 +295,16 @@ def _declared_row_keeps_provenance(lockfile: LockFile, declared: Iterable[object
 
 def _declared_elsewhere(dep: LockedDependency, declared: list[object]) -> bool:
     """Whether *dep*'s lock label is another marketplace declaration in apm.yml."""
+    from .shared_source import same_declaration
+
     return bool(dep.discovered_via) and any(
         getattr(ref, "is_marketplace", False)
-        and getattr(ref, "marketplace_name", None) == dep.discovered_via
-        and getattr(ref, "marketplace_plugin_name", None) == dep.marketplace_plugin_name
+        and same_declaration(
+            getattr(ref, "marketplace_name", None),
+            getattr(ref, "marketplace_plugin_name", None),
+            dep.discovered_via,
+            dep.marketplace_plugin_name,
+        )
         for ref in declared
     )
 

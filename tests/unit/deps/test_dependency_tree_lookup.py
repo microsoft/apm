@@ -107,3 +107,13 @@ class TestClaimMarketplaceSource:
         assert tree.claim_marketplace_source(self._declared("acme"), None) is None
         assert tree.declaration_errors == []
         assert tree.shared_marketplace_source is False
+
+    def test_a_repeated_declaration_in_another_letter_case_is_not_this_rule(self):
+        tree = DependencyTree(root_package=APMPackage(name="root", version="1.0.0"))
+        source = DependencyReference.parse("git.example.invalid/acme/skills")
+        recased = DependencyReference.parse_from_dict({"name": "Review", "marketplace": "ACME"})
+
+        assert tree.claim_marketplace_source(self._declared("acme"), source) is source
+        assert tree.claim_marketplace_source(recased, source) is source
+        assert tree.declaration_errors == []
+        assert tree.shared_marketplace_source is False

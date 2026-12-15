@@ -15,6 +15,19 @@ def declaration_label(marketplace: str | None, package: str | None) -> str:
     return f"{package}@{marketplace}"
 
 
+def same_declaration(
+    marketplace: str | None, package: str | None, other: str | None, other_package: str | None
+) -> bool:
+    """Whether two ``package@marketplace`` declarations name the same package.
+
+    Both names compare case-insensitively, as marketplace and plugin lookups
+    and the lock's marketplace rows do.
+    """
+    return (marketplace or "").casefold() == (other or "").casefold() and (
+        package or ""
+    ).casefold() == (other_package or "").casefold()
+
+
 def shared_source_message(first: str, second: str, source: str) -> str:
     """Name both declarations and the source they share, and the one way out."""
     one, other = sorted((first, second))

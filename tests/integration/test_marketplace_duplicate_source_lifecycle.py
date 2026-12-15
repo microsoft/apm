@@ -79,10 +79,11 @@ class _World:
         )
         self.run("marketplace", "add", str(folder), "--name", name, expected=0)
 
-    def declare(self, *catalogs: str) -> None:
+    def declare(self, *catalogs: str, name: str = _NAME) -> None:
         manifest = load_yaml(self.root / "apm.yml")
         manifest.setdefault("dependencies", {})["apm"] = [
-            {"name": _NAME, "marketplace": name, "version": "^1.0.0"} for name in catalogs
+            {"name": name if index == 0 else _NAME, "marketplace": catalog, "version": "^1.0.0"}
+            for index, catalog in enumerate(catalogs)
         ]
         dump_yaml(manifest, self.root / "apm.yml")
 
@@ -145,6 +146,28 @@ def test_update_names_the_shared_source_for_a_project_already_stuck(
         for part in _NAMED:
             assert part in output, output
         assert "without its marketplace provenance" not in output, output
+    assert world.state() == before
+
+
+def test_update_names_the_shared_source_when_apm_yml_recases_the_locked_declaration(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Marketplace and package names compare case-insensitively (#6406)."""
+    world = _World(tmp_path, apm_binary_path)
+    world.catalog("acme", "packages/review")
+    world.catalog("mirror", "packages/review")
+    world.declare("acme")
+    world.run(*_INSTALL, expected=0)
+    world.declare("ACME", "mirror", name="Review")
+    before = world.state()
+
+    result = world.run("update", "--yes", expected=1)
+
+    output = _one_line(result)
+    assert result.returncode == 1
+    for part in _NAMED:
+        assert part in output, output
+    assert "without its marketplace provenance" not in output, output
     assert world.state() == before
 
 

@@ -96,7 +96,7 @@ class DependencyTree:
     # source before fetch, so the policy gate reports the refusal.
     replacement_load_errors: dict[str, str] = field(default_factory=dict)
     # Root marketplace declarations by the Git source they resolved to (#6406).
-    marketplace_sources: dict[str, str] = field(default_factory=dict)
+    marketplace_sources: dict[str, Any] = field(default_factory=dict)
     shared_marketplace_source: bool = False
 
     def claim_marketplace_source(self, declared: Any, resolved: Any) -> Any:
@@ -105,16 +105,22 @@ class DependencyTree:
         apm.lock.yaml records one marketplace per Git source, so the later
         declaration is recorded as a declaration error and dropped.
         """
-        from apm_cli.marketplace.shared_source import declaration_label, shared_source_message
+        from apm_cli.marketplace.shared_source import (
+            declaration_label,
+            same_declaration,
+            shared_source_message,
+        )
 
         if resolved is None:
             return None
-        label = declaration_label(declared.marketplace_name, declared.marketplace_plugin_name)
+        names = (declared.marketplace_name, declared.marketplace_plugin_name)
         source = resolved.get_unique_key()
-        first = self.marketplace_sources.setdefault(source, label)
-        if first == label:
-            return resolved
-        self.add_declaration_error(shared_source_message(first, label, source))
+        first = self.marketplace_sources.setdefault(source, names)
+        if same_declaration(*first, *names):
+            return resolved  # the same declaration repeated, in any letter case
+        self.add_declaration_error(
+            shared_source_message(declaration_label(*first), declaration_label(*names), source)
+        )
         self.shared_marketplace_source = True
         return None
 
