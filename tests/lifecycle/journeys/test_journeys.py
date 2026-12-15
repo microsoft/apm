@@ -78,6 +78,7 @@ Journey YAML schema (``schema: 1``)
                                  # take what the CLI printed there, and a printed
                                  # placeholder takes the journey value below
           values: {<value>: a}   # run[0] is the advice with these values
+          outcome: {has: {}}     # optional: durable state after the step (see remediate)
     known_cells:                 # STRICT expected failures on main
       - id: <slug>
         law: FORBID              # I1-I9, O1-O13, KEY (key line missing), FORBID
@@ -687,6 +688,10 @@ class JourneyRun:
                     commands.append(self._checked(step, "apm install --frozen", cells, command))
             self.outputs[n] = commands
             self._finish(step)
+            if step.get("hint"):
+                advice = step["run"][0]
+                outcome = _outcome_problems(self.world, step["hint"].get("outcome"), advice)
+                hinted += [("KEY", problem) for problem in outcome]
             end = self._roots()
         finally:
             self.world.env.clear()
@@ -1221,6 +1226,8 @@ class JourneyRun:
         slots = "|".join(re.escape(name) for name in values)
         parts = re.split(f"({slots})", advice) if slots else [advice]
         regex = "".join(r"[^\s']+" if part in values else re.escape(part) for part in parts)
+        # The whole printed command: 'apm install' is not the head of 'apm install --no-frozen'.
+        regex = rf"(?<![\w./-]){regex}(?![^\s'\"`.,);]|\s+-)"
         found = re.search(regex, self._text(hint["from"]))
         if found is None:
             return None, f"step {hint['from']} does not print the advice {advice!r}"

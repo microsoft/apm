@@ -309,7 +309,7 @@ def step_advice(step: Mapping) -> list[tuple[str, bool]]:
 
     *durable* is whether the step asserts the advice's outcome on durable state:
     a ``remediate`` advice with an ``outcome``, a ``hint`` step with
-    ``file_lines`` or ``files``, and a ``diagnose`` advice (O8b snapshots every
+    ``file_lines``, ``files`` or a hint ``outcome``, and a ``diagnose`` advice (O8b snapshots every
     durable root and asserts the advice writes nothing).
     """
     advice = [
@@ -320,8 +320,9 @@ def step_advice(step: Mapping) -> list[tuple[str, bool]]:
     if step.get("diagnose"):
         advice.append((str(step["diagnose"]["advice"]), True))
     if step.get("hint"):
-        durable = bool(step.get("file_lines") or step.get("files"))
-        advice.append((str(step["hint"]["advice"]), durable))
+        hint = step["hint"]
+        durable = bool(step.get("file_lines") or step.get("files") or hint.get("outcome"))
+        advice.append((str(hint["advice"]), durable))
     return advice
 
 

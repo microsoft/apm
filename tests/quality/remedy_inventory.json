@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 844,
+  "unmapped_ceiling": 840,
   "unrendered_catalog": [],
   "rows": [
     {
@@ -505,8 +505,8 @@
       "catalog": [
         "executables-denied"
       ],
-      "step": "E02:4",
-      "outcome": ".mcp.json no longer configures the denied MCP server p-exec-mcp; apm install --frozen then exits 0"
+      "step": "E02:5",
+      "outcome": "the denied hook file .github/hooks/p-exec-session.json is removed and .mcp.json no longer configures p-exec-mcp"
     },
     {
       "id": "src/apm_cli/commands/approve.py::deny_cmd | apm install -g",
@@ -1472,7 +1472,9 @@
       "placeholders": [],
       "catalog": [
         "marketplace-json-missing"
-      ]
+      ],
+      "step": "P03:6",
+      "outcome": ".claude-plugin/marketplace.json is generated"
     },
     {
       "id": "src/apm_cli/commands/marketplace/plugin/__init__.py::_ensure_yml_exists | apm marketplace init",
@@ -2808,7 +2810,9 @@
       "placeholders": [],
       "catalog": [
         "lifecycle-scripts-untrusted"
-      ]
+      ],
+      "step": "P04:4",
+      "outcome": "$APM_HOME/scripts-trust.json records the project apm.yml; the next apm install runs the script (lifecycle-ran exists)"
     },
     {
       "id": "src/apm_cli/core/plugin_manifest.py::_apply_codex_components | apm install -g --target codex",
@@ -3616,7 +3620,9 @@
       "placeholders": [],
       "catalog": [
         "local-edits-export"
-      ]
+      ],
+      "step": "J12:2",
+      "outcome": "patches/lifecycle__p-skill@v1.0.0.patch is written for the local edit"
     },
     {
       "id": "src/apm_cli/install/local_edits.py::local_edit_hint | apm install",
@@ -3803,7 +3809,9 @@
       "command": "apm install {install_spec}",
       "placeholders": [
         "{install_spec}"
-      ]
+      ],
+      "step": "J04:3",
+      "outcome": "apm.yml selects composition-patterns and .agents/skills/composition-patterns/SKILL.md is deployed"
     },
     {
       "id": "src/apm_cli/install/outcome.py::frozen_verified_line | apm install",

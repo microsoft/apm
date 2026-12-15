@@ -37,6 +37,7 @@ steps:
           lacks: {.agents/skills/p-skill/SKILL.md: [A local note.]}
           has: {.agents/skills/p-skill/SKILL.md: [Use p-skill.]}
   - n: 2
+    hint: {from: 1, advice: apm export-patch}
     run: [apm export-patch]
     exit: 0
     drift: true
