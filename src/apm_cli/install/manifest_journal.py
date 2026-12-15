@@ -336,10 +336,40 @@ def publish_staged_manifest(journal: ManifestJournal) -> None:
     """Write the staged apm.yml to disk at the commit point, just before the lockfile (#6383)."""
     staged = journal.staged
     if staged is not None:
+        _refuse_if_edited(journal, staged[0])
         _write_manifest(*staged)  # a failed write keeps the overlay, so a rollback drops it
         journal.staged = None
         _STAGED.pop(staged[0], None)
         _forget_manifest_reads()
+
+
+def _refuse_if_edited(journal: ManifestJournal, target: Path) -> None:
+    """Never overwrite an ``apm.yml`` edited while this install ran (#6467).
+
+    The staged bytes replace the file only while it still holds the bytes, and
+    the link, this install read at its start. Otherwise the install stops with
+    the overlay still staged, so its rollback drops it and keeps the user's file.
+    """
+    record = journal._record
+    try:
+        current = target.read_bytes()
+    except OSError:
+        current = None
+    prior = base64.b64decode(record["prior"])
+    path = journal.manifest_path
+    if current == prior and (_link_text(path), str(_resolved(path))) == (
+        record["link"],
+        record["resolved"],
+    ):
+        return
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.utils.console import _rich_error
+
+    _rich_error(
+        f"{path.name} changed while this install ran: your edits are kept and the install"
+        f" was rolled back. Run '{_interrupted(record)}' again to apply it to the edited file."
+    )
+    raise InstallFailureAlreadyRendered(f"{path.name} changed during the install")
 
 
 def publish_now(journal: ManifestJournal) -> Callable[[], None]:

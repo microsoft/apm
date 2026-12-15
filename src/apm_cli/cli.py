@@ -14,6 +14,7 @@ import signal
 import sys
 import threading
 import warnings
+from typing import Any, NamedTuple
 
 import click
 
@@ -643,46 +644,66 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
     Only a record whose install is no longer running counts, and ``audit`` keeps
     reporting what it finds, with the advice as one more line.
     """
-    verb = ctx.invoked_subcommand
-    if ctx.resilient_parsing or {"--help", "-h"} & set(raw_args):
+    if ctx.resilient_parsing or ctx.invoked_subcommand not in _GATED_VERBS:
         return
-    replays = verb in ("install", "update") and "--dry-run" not in raw_args
-    if replays or (verb not in _PROJECT_STATE_READERS and verb not in ("install", "update")):
-        return
-    if [arg for arg in raw_args if not arg.startswith("-")][:2] == ["deps", "update"]:
-        return
-    stops = verb != "audit" or _audit_writes(raw_args)  # audit reports, unless it writes
     cwd = os.getcwd()  # the workspaces this command reads, before any --root chdir
-    if stops:
-        # An install holding or awaiting the lifecycle lock may die while this command
-        # waits for it: the lock owner runs this check again once it holds the lock.
-        ctx.meta[_LIFECYCLE_RECHECK] = lambda: _stop_if_unfinished(
-            _unfinished_advice(ctx, raw_args, cwd, stops=True)
-        )
-    advice = _unfinished_advice(ctx, raw_args, cwd, stops=stops)
-    if advice is None:
-        return
-    from apm_cli.utils.console import _rich_error, _rich_info
+    # An install holding or awaiting the lifecycle lock may die while this command
+    # waits for it: each lifecycle lock this command takes runs the gate again.
+    ctx.meta[_LIFECYCLE_RECHECK] = lambda: _gate(ctx, raw_args, cwd, locked=True)
+    _gate(ctx, raw_args, cwd, locked=False)
 
-    if verb == "audit" and not _audit_writes(raw_args):  # audit reports; one more line
-        ctx.call_on_close(lambda: _audit_reports_unfinished(advice, _rich_info))
-        return
-    _rich_error(advice)
-    ctx.exit(1)
 
+_GATED_VERBS = _PROJECT_STATE_READERS | {"install", "update"}
 
 # The context key ``install.locking.lifecycle_operation`` reads once it holds the lock.
 _LIFECYCLE_RECHECK = "apm.lifecycle_recheck"
 
 
-def _unfinished_advice(
-    ctx: click.Context, raw_args: list[str], cwd: str, *, stops: bool
-) -> str | None:
-    """The advice of what an interrupted install left in a workspace this command reads."""
+class _Invocation(NamedTuple):
+    """The command an invocation runs and its parameters, as Click parses them (#6383)."""
+
+    path: tuple[str, ...]
+    params: dict[str, Any]
+    help: bool = False
+
+
+def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) -> None:
     from apm_cli.core.scope import get_apm_home
 
     if not _journal_present(get_apm_home() / "install-snapshots"):
-        return None  # no journal anywhere: import and read nothing (imports.list budget)
+        return  # no journal anywhere: parse, import and read nothing (imports.list budget)
+    invocation = _parse_invocation(ctx, raw_args) or _Invocation((ctx.invoked_subcommand,), {})
+    stops = _stops(invocation)
+    if stops is None or (locked and not stops):
+        return
+    advice = _unfinished_advice(invocation, cwd, stops=stops)
+    if advice is None:
+        return
+    from apm_cli.utils.console import _rich_error, _rich_info
+
+    if not stops:  # audit reports; one more line
+        ctx.call_on_close(lambda: _audit_reports_unfinished(advice, _rich_info))
+        return
+    _rich_error(advice)
+    if locked:
+        raise SystemExit(1)
+    ctx.exit(1)
+
+
+def _stops(invocation: _Invocation) -> bool | None:
+    """``True`` stops the command, ``False`` adds audit's line, ``None`` skips the gate."""
+    path, params = invocation.path, invocation.params
+    if invocation.help or not path or path[:2] == ("deps", "update"):
+        return None
+    if path[0] in ("install", "update"):  # these entries replay the record; a dry run never does
+        return True if params.get("dry_run") else None
+    if path[0] == "audit":  # audit reports, unless ``--strip`` rewrites files
+        return bool(params.get("strip")) and not params.get("dry_run")
+    return True
+
+
+def _unfinished_advice(invocation: _Invocation, cwd: str, *, stops: bool) -> str | None:
+    """The advice of what an interrupted install left in a workspace this command reads."""
     from pathlib import Path
 
     from apm_cli.install.unfinished_install import (
@@ -690,14 +711,11 @@ def _unfinished_advice(
         unfinished_install_advice,
     )
 
-    verb = ctx.invoked_subcommand
-    global_scope, root = _scope_and_root(ctx, raw_args)
     candidates = candidate_workspaces(
-        raw_args,
+        invocation.path,
+        invocation.params,
         Path(cwd),
-        _discovered_project(verb, Path(cwd)),
-        global_scope=global_scope,
-        root=root,
+        _discovered_project(invocation.path[0], Path(cwd)),
     )
     return next(
         (
@@ -710,43 +728,42 @@ def _unfinished_advice(
     )
 
 
-def _stop_if_unfinished(advice: str | None) -> None:
-    """The gate again, under the lifecycle lock: stop on what an install left meanwhile."""
-    if advice is not None:
-        from apm_cli.utils.console import _rich_error
+def _parse_invocation(ctx: click.Context, raw_args: list[str]) -> _Invocation | None:
+    """The command *raw_args* runs, its parameters and whether it asks for help (#6383).
 
-        _rich_error(advice)
-        raise SystemExit(1)
-
-
-def _scope_and_root(ctx: click.Context, raw_args: list[str]) -> tuple[bool, str | None]:
-    """``(-g/--global set, --root value)`` of the command this invocation runs (#6383).
-
-    Click itself parses *raw_args*: each group's own options, then the subcommand
-    it resolves, down to the command whose parameters it reads. Values an option
-    consumes, short-option clusters, the last ``--root`` and ``--`` behave as for
-    the command. ``(False, None)`` when Click cannot parse them (the command then
-    fails before it reads any state).
+    Click itself parses them: each group's options with its own parser, then the
+    subcommand it resolves, down to the command whose parameters it reads. Values
+    an option consumes, short-option clusters, a repeated option and ``--`` behave
+    as for the command. ``None`` when Click cannot parse them.
     """
     command: click.Command = ctx.command
-    args, parent, name = list(raw_args), None, ctx.info_name
+    args, parent, name, path = list(raw_args), None, ctx.info_name, []
     try:
-        while isinstance(command, click.Group):
-            group = click.Context(command, info_name=name, parent=parent, resilient_parsing=True)
-            rest = click.Command.parse_args(command, group, args)  # its options; then the verb
+        while True:
+            local = click.Context(
+                command,
+                info_name=name,
+                parent=parent,
+                resilient_parsing=True,
+                **command.context_settings,
+            )
+            opts, rest, _ = command.make_parser(local).parse_args(args=list(args))
+            if opts.get("help"):
+                return _Invocation(tuple(path), {}, help=True)
+            if not isinstance(command, click.Group):
+                break
             if not rest:
-                return False, None
-            name, sub, args = command.resolve_command(group, rest)
+                return _Invocation(tuple(path), {})
+            name, sub, args = command.resolve_command(local, rest)
             if sub is None:
-                return False, None
+                return None
+            path.append(name)
             command = sub.resolved() if isinstance(sub, _LazyCommand) else sub
-            parent = group
+            parent = local
         params = command.make_context(name, args, parent=parent, resilient_parsing=True).params
     except click.ClickException:
-        return False, None
-    scope = any(params.get(flag) for flag in ("global_", "global", "global_scope"))
-    root = params.get("root")
-    return scope, root if isinstance(root, str) and root else None
+        return None
+    return _Invocation(tuple(path), params)
 
 
 def _discovered_project(verb: str | None, cwd):
@@ -756,11 +773,6 @@ def _discovered_project(verb: str | None, cwd):
     from apm_cli.commands._helpers import discover_project_manifest
 
     return discover_project_manifest(cwd)[0]
-
-
-def _audit_writes(raw_args: list[str]) -> bool:
-    """``apm audit --strip`` rewrites files: on a half-applied project it stops instead."""
-    return "--strip" in raw_args and "--dry-run" not in raw_args
 
 
 def _audit_reports_unfinished(advice: str, info) -> None:

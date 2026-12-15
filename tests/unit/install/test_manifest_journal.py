@@ -593,3 +593,33 @@ def test_a_failed_publish_keeps_the_staged_apm_yml_for_the_rollback_to_drop(
     assert drop_staged_manifest(journal, None) is True
     assert sealed_bytes(manifest) is None
     assert manifest.read_bytes() == _PRIOR
+
+
+@pytest.mark.parametrize("change", ["edited", "relinked"])
+def test_an_apm_yml_changed_during_the_install_is_never_overwritten(
+    workspace: Path, change: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#6467 review: the user edits apm.yml (or points it elsewhere) while the install
+    resolves; the commit point keeps their file and stops, and the rollback drops the
+    staged bytes without restoring anything over it."""
+    manifest = workspace / "apm.yml"
+    journal = ManifestJournal(manifest, workspace, _PRIOR, ["./x"])
+    journal.publish(_PRIOR.decode() + "dependencies:\n  apm: [./x]\n")
+    if change == "edited":
+        manifest.write_bytes(b"name: proj\nversion: 2.0.0\n")
+    else:
+        (workspace / "elsewhere.yml").write_bytes(_PRIOR)
+        manifest.unlink()
+        manifest.symlink_to("elsewhere.yml")
+    user = (manifest.is_symlink(), manifest.read_bytes())
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        publish_staged_manifest(journal)
+    rolled_back = drop_staged_manifest(journal, None)
+
+    assert rolled_back is True
+    assert (manifest.is_symlink(), manifest.read_bytes()) == user
+    assert sealed_bytes(manifest) is None
+    output = " ".join(capsys.readouterr().err.split())
+    assert "apm.yml changed while this install ran" in output
+    assert "apm install ./x" in output

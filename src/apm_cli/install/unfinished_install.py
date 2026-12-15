@@ -9,6 +9,7 @@ nothing and names the ``apm install`` whose one rerun converges.
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -80,23 +81,27 @@ def unfinished_install_advice(
     return None
 
 
+def scope_and_root(params: Mapping[str, Any]) -> tuple[bool, str | None]:
+    """``(-g/--global set, --root value)`` from a command's parameters, as Click parsed them."""
+    root = params.get("root")
+    scope = any(params.get(flag) for flag in ("global_", "global", "global_scope"))
+    return scope, root if isinstance(root, str) and root else None
+
+
 def candidate_workspaces(
-    raw_args: list[str],
+    command: tuple[str, ...],
+    params: Mapping[str, Any],
     cwd: Path,
     discovered: Path | None = None,
-    *,
-    global_scope: bool = False,
-    root: str | None = None,
 ) -> list[tuple[Any, Path | None, bool]]:
-    """``(scope, workspace, deploys)`` for each workspace a command with *raw_args* reads
-    (#6383), chosen by the command's own manifest selection. ``deploys`` is False where
-    only ``apm.yml`` is read there.
+    """``(scope, workspace, deploys)`` for each workspace *command* reads with *params*,
+    as Click parsed them (#6383), chosen by the command's own manifest selection.
+    ``deploys`` is False where only ``apm.yml`` is read there.
 
-    - ``--root DIR`` (*root*, as Click parsed it, relative to *cwd*) deploys into
-      DIR; ``install`` and ``compile`` still read ``apm.yml`` from *cwd*.
+    - ``--root DIR`` (relative to *cwd*) deploys into DIR; ``install`` and
+      ``compile`` still read ``apm.yml`` from *cwd*.
     - ``--all`` (``deps list``) reads both scopes, even with ``-g``.
-    - ``-g``/``--global`` reads the user workspace: *global_scope*, as Click parsed
-      the command's own options (``-gy`` sets it; ``-ostaging`` does not).
+    - ``-g``/``--global`` reads the user workspace.
     - Outside CI, ``list`` reads both scopes (``list_cmd._scopes``).
     - ``lock`` and ``update`` find the project in the closest ancestor holding an
       ``apm.yml``: *discovered*, from the one discovery owner the CLI asks.
@@ -105,13 +110,12 @@ def candidate_workspaces(
     """
     from apm_cli.core.scope import InstallScope, manifest_file
 
-    args = list(raw_args)
-    verbs = [arg for arg in args if not arg.startswith("-")]
-    verb = verbs[0] if verbs else ""
+    verb = command[0] if command else ""
+    global_scope, root = scope_and_root(params)
     if root:
         source = [(InstallScope.PROJECT, cwd, False)] if verb in ("install", "compile") else []
         return [(InstallScope.PROJECT, cwd / root, True), *source]
-    if verbs[:2] == ["deps", "list"] and "--all" in args:
+    if command[:2] == ("deps", "list") and params.get("show_all"):
         return [(InstallScope.PROJECT, None, True), (InstallScope.USER, None, True)]
     if global_scope:
         return [(InstallScope.USER, None, True)]
@@ -122,6 +126,10 @@ def candidate_workspaces(
             return [(InstallScope.PROJECT, None, True), (InstallScope.USER, None, True)]
     if verb in ("lock", "update"):
         return [(InstallScope.PROJECT, None if discovered is None else discovered.parent, True)]
-    if verb in ("approve", "deny") and "--user" in args and not manifest_file(cwd).is_file():
+    if (
+        verb in ("approve", "deny")
+        and params.get("user_scope")
+        and not manifest_file(cwd).is_file()
+    ):
         return [(InstallScope.USER, None, True)]
     return [(InstallScope.PROJECT, None, True)]

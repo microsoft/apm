@@ -228,7 +228,8 @@ def _argv_shapes(command: click.Command):
 def test_the_gate_reads_scope_and_root_as_each_command_parses_them() -> None:
     """#6467 review: -g/--root come from Click's own parse of the invoked command, for
     every registered command, never from a second parser of argv."""
-    from apm_cli.cli import _scope_and_root, cli
+    from apm_cli.cli import _parse_invocation, cli
+    from apm_cli.install.unfinished_install import scope_and_root
 
     gate = click.Context(cli, info_name="apm", resilient_parsing=True)
     checked = 0
@@ -240,7 +241,9 @@ def test_the_gate_reads_scope_and_root_as_each_command_parses_them() -> None:
                 any(params.get(flag) for flag in _SCOPE_FLAGS),
                 root if isinstance(root, str) and root else None,
             )
-            assert _scope_and_root(gate, [*path, *shape]) == expected, (path, shape)
+            invocation = _parse_invocation(gate, [*path, *shape])
+            assert invocation is not None and invocation.path == tuple(path), (path, shape)
+            assert scope_and_root(invocation.params) == expected, (path, shape)
             checked += 1
 
     assert checked > 50
