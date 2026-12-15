@@ -641,16 +641,20 @@ def own_store(store: Path) -> None:
     hold_record_owner(store_owner(store))
 
 
-def release_store(store: Path) -> None:
-    """Before a deploy journal store is renamed or deleted: drop its proofs and its owner."""
-    from apm_cli.install.locking import release_record_owner
-    from apm_cli.utils.realpath_win import release_held
+def release_store_owner(store: Path) -> None:
+    """Before a deploy journal store is renamed or deleted: drop its owner lock.
 
-    release_held(store)
+    The caller also calls ``release_held(store)`` right before the rename or delete.
+    """
+    from apm_cli.install.locking import release_record_owner
+
     release_record_owner(store_owner(store))
 
 
 def remove_store(store: Path) -> None:
     """Delete a deploy journal store, and its owner lock file beside it (#6383)."""
-    release_store(store)
+    from apm_cli.utils.realpath_win import release_held
+
+    release_store_owner(store)
+    release_held(store)
     shutil.rmtree(store, ignore_errors=True)

@@ -997,3 +997,17 @@ def test_a_user_trust_decision_outside_a_project_stops_on_an_unfinished_user_ins
     assert "An interrupted" in output, evidence(result)
     assert _records(world) == journal, f"{verb} wrote to the install record"
     assert not any(outside.iterdir()), f"{verb} wrote outside the project"
+
+
+def test_deps_why_naming_a_package_update_is_still_gated(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Only the ``deps update`` subcommand replays; ``deps why update`` asks about a
+    package named ``update`` and reads the project, so an unfinished install stops it."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    half = _state(world)
+
+    result = world.apm("deps", "why", "update")
+
+    _stopped(result, retry)
+    assert _state(world) == half, "deps why changed the half-applied project"

@@ -14,6 +14,7 @@ import pytest
 from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.install.manifest_journal import (
     ManifestJournal,
+    drop_staged_manifest,
     publish_staged_manifest,
     replay_abandoned_manifest,
     restore_manifest_from_snapshot,
@@ -563,3 +564,32 @@ def test_a_rolled_back_apm_yml_keeps_its_file_mode(tmp_path: Path, mode: int) ->
 
     assert manifest.read_bytes() == _PRIOR
     assert stat.S_IMODE(manifest.stat().st_mode) == mode
+
+
+def test_a_failed_publish_keeps_the_staged_apm_yml_for_the_rollback_to_drop(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6467 review: the overlay stays named until its write succeeds, so the rollback
+    drops it: no later read in this process sees bytes that never reached disk."""
+    manifest = workspace / "apm.yml"
+    manifest.write_bytes(_PRIOR)
+    journal = ManifestJournal(manifest, workspace, _PRIOR, ["./x"])
+    staged = _PRIOR.decode() + "dependencies:\n  apm: [./x]\n"
+    journal.publish(staged)
+    replace = os.replace
+
+    def read_only(source, destination):
+        if Path(destination).name == "apm.yml":
+            raise PermissionError("read-only")
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", read_only)
+    with pytest.raises(PermissionError):
+        publish_staged_manifest(journal)
+    served = sealed_bytes(manifest)
+    monkeypatch.setattr(os, "replace", replace)
+
+    assert served == staged.encode("utf-8")  # still staged, still named for the rollback
+    assert drop_staged_manifest(journal, None) is True
+    assert sealed_bytes(manifest) is None
+    assert manifest.read_bytes() == _PRIOR

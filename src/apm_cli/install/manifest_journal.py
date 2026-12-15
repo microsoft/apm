@@ -307,9 +307,10 @@ def staged_manifest_bytes(path: Any) -> bytes | None:
 
 def publish_staged_manifest(journal: ManifestJournal) -> None:
     """Write the staged apm.yml to disk at the commit point, just before the lockfile (#6383)."""
-    staged, journal.staged = journal.staged, None
+    staged = journal.staged
     if staged is not None:
-        _write_manifest(*staged)
+        _write_manifest(*staged)  # a failed write keeps the overlay, so a rollback drops it
+        journal.staged = None
         _STAGED.pop(staged[0], None)
         _forget_manifest_reads()
 

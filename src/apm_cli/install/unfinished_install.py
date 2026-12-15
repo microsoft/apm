@@ -65,7 +65,9 @@ def unfinished_install_advice(
     return None
 
 
-def candidate_workspaces(raw_args: list[str], cwd: Path) -> list[tuple[Any, Path | None, bool]]:
+def candidate_workspaces(
+    raw_args: list[str], cwd: Path, discovered: Path | None = None
+) -> list[tuple[Any, Path | None, bool]]:
     """``(scope, workspace, deploys)`` for each workspace a command with *raw_args* reads
     (#6383), chosen by the command's own manifest selection. ``deploys`` is False where
     only ``apm.yml`` is read there.
@@ -75,7 +77,7 @@ def candidate_workspaces(raw_args: list[str], cwd: Path) -> list[tuple[Any, Path
     - ``--all`` (``deps list``) reads both scopes, even with ``-g``.
     - ``-g`` reads the user workspace.
     - ``lock`` and ``update`` find the project in the closest ancestor holding an
-      ``apm.yml``.
+      ``apm.yml``: *discovered*, from the one discovery owner the CLI asks.
     - ``approve`` and ``deny --user`` outside a project read the user workspace.
     - Anything else reads the current directory's project; no ancestor is walked.
     """
@@ -96,10 +98,7 @@ def candidate_workspaces(raw_args: list[str], cwd: Path) -> list[tuple[Any, Path
     if {"-g", "--global"} & set(args):
         return [(InstallScope.USER, None, True)]
     if verb in ("lock", "update"):
-        from apm_cli.commands._helpers import discover_project_manifest
-
-        found, _ = discover_project_manifest(cwd)
-        return [(InstallScope.PROJECT, None if found is None else found.parent, True)]
+        return [(InstallScope.PROJECT, None if discovered is None else discovered.parent, True)]
     if verb in ("approve", "deny") and "--user" in args and not manifest_file(cwd).is_file():
         return [(InstallScope.USER, None, True)]
     return [(InstallScope.PROJECT, None, True)]

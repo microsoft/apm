@@ -640,7 +640,7 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
     replays = verb in ("install", "update") and "--dry-run" not in raw_args
     if replays or (verb not in _PROJECT_STATE_READERS and verb not in ("install", "update")):
         return
-    if verb == "deps" and "update" in raw_args:
+    if [arg for arg in raw_args if not arg.startswith("-")][:2] == ["deps", "update"]:
         return
     from apm_cli.core.scope import get_apm_home
 
@@ -657,7 +657,9 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
     advice = next(
         (
             found
-            for scope, workspace, deploys in candidate_workspaces(raw_args, Path.cwd())
+            for scope, workspace, deploys in candidate_workspaces(
+                raw_args, Path.cwd(), _discovered_project(verb)
+            )
             if (found := unfinished_install_advice(scope, workspace, stops=stops, deploys=deploys))
             is not None
         ),
@@ -672,6 +674,17 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
         return
     _rich_error(advice)
     ctx.exit(1)
+
+
+def _discovered_project(verb: str | None):
+    """The apm.yml ``lock`` and ``update`` find in the closest ancestor, else ``None``."""
+    if verb not in ("lock", "update"):
+        return None
+    from pathlib import Path
+
+    from apm_cli.commands._helpers import discover_project_manifest
+
+    return discover_project_manifest(Path.cwd())[0]
 
 
 def _audit_writes(raw_args: list[str]) -> bool:

@@ -346,7 +346,8 @@ class DeployJournal:
             "Pre-install copies kept after a failed restore.\n", encoding="ascii"
         )
         retained = self.store.with_name(_RETAINED_PREFIX + self.store.name[len(_STORE_PREFIX) :])
-        _modes.release_store(self.store)
+        _modes.release_store_owner(self.store)
+        release_held(self.store)
         try:
             self.store.rename(retained)
         except OSError:
@@ -765,7 +766,8 @@ def _keep(store: Path) -> Path:
             encoding="ascii",
         )
     retained = store.with_name(_RETAINED_PREFIX + store.name[len(_STORE_PREFIX) :])
-    _modes.release_store(store)
+    _modes.release_store_owner(store)
+    release_held(store)
     try:
         store.rename(retained)
     except OSError:
