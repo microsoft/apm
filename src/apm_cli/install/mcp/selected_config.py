@@ -6,7 +6,7 @@ the runtime selects now: not another profile's (``HERMES_HOME``,
 path identity when containment refuses the lookup itself (a looping config
 folder, #6472). The records stay in :mod:`apm_cli.install.mcp.write_receipts`,
 which owns the evidence and imports this side lazily (the install verb's import
-budget); :func:`written_to_selected` is its selected-config side.
+budget); :func:`names_selected` is its selected-config side.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from apm_cli.install.mcp.write_receipts import McpWriteReceipts
+    from apm_cli.install.mcp.write_receipts import McpWrite, McpWriteReceipts
 
 
 def _unchecked_config(store: McpWriteReceipts, runtime: str) -> str | None:
@@ -24,6 +24,23 @@ def _unchecked_config(store: McpWriteReceipts, runtime: str) -> str | None:
     unchecked = getattr(client, "unchecked_config_path", None)
     path = unchecked() if unchecked is not None else None
     return store._spelled(Path(path).absolute().as_posix()) if path else None
+
+
+def names_selected(store: McpWriteReceipts, write: McpWrite) -> bool:
+    """Whether *write* names the config its runtime selects now, not another profile's.
+
+    When containment refuses the lookup (the selected folder loops, #6472), path
+    identity decides: the selected profile's record stays selected, its presence
+    unknown (kept and reported, never removed), and another profile's never is.
+    """
+    from apm_cli.utils.path_security import PathTraversalError
+
+    if write.config is None:
+        return True
+    try:
+        return write.config == store._lookup_config(write.runtime)
+    except PathTraversalError:
+        return write.config == _unchecked_config(store, write.runtime)
 
 
 def written_to_selected(store: McpWriteReceipts) -> dict[str, dict[str, str]]:
@@ -37,16 +54,8 @@ def written_to_selected(store: McpWriteReceipts) -> dict[str, dict[str, str]]:
     names that selected config by path: its config is unverifiable, which the
     caller reports, never a silent drop; another profile's record never stays.
     """
-    from apm_cli.utils.path_security import PathTraversalError
-
     written: dict[str, dict[str, str]] = {}
     for write in store.writes.values():
-        if write.config is None:
-            continue
-        try:
-            selected = write.config == store._lookup_config(write.runtime)
-        except PathTraversalError:
-            selected = write.config == _unchecked_config(store, write.runtime)
-        if selected:
+        if write.config is not None and names_selected(store, write):
             written.setdefault(write.runtime, {})[write.name] = write.config
     return written

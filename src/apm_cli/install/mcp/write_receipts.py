@@ -301,8 +301,10 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         return self._spelled(Path(path).absolute().as_posix()) if path else None
 
     def _selected(self, write: McpWrite) -> bool:
-        """Whether *write* names the config this install selects (not another profile's)."""
-        return write.config is None or write.config == self._config(write.runtime)
+        """See :func:`apm_cli.install.mcp.selected_config.names_selected`."""
+        from apm_cli.install.mcp.selected_config import names_selected
+
+        return names_selected(self, write)
 
     def written_to_selected(self) -> dict[str, dict[str, str]]:
         """See :func:`apm_cli.install.mcp.selected_config.written_to_selected`."""

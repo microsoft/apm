@@ -1874,3 +1874,53 @@ def test_a_looping_intellij_folder_keeps_only_the_selected_profile_s_receipt(
     expected = {"intellij": {SERVER: config.absolute().as_posix()}} if profile == "same" else {}
     assert written == expected
     assert folder.is_symlink()
+
+
+@pytest.mark.parametrize("profile", ["same", "switched"])
+def test_a_kept_entry_in_a_looping_selected_intellij_folder_is_still_reported(
+    project: Path, monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    """Install kept an undeclared IntelliJ entry; the selected profile's folder then loops
+    (#6472). With no lock claim, audit still reports the kept entry (presence unknown,
+    never a silent drop), and install neither forgets nor removes it. Once another
+    profile is selected, the record proves nothing there and nothing is reported."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.policy.ci_checks import _kept_mcp_entries
+
+    _client, config, _text = _intellij_install(project, monkeypatch)
+    store = McpWriteReceipts.open(project, user_scope=False)
+    (write,) = store.writes.values()
+    store.mark_kept(write)
+    store.save()
+    if profile == "switched":
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg-b"))
+        monkeypatch.setenv("LOCALAPPDATA", str(project.parent / "localappdata-b"))
+        root = "localappdata-b" if sys.platform == "win32" else "xdg-b"
+        folder = project.parent / root / "github-copilot" / "intellij"
+    else:
+        folder = config.parent
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    if folder.exists():
+        config.unlink()
+        folder.rmdir()
+    try:
+        folder.symlink_to(folder, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    found = _kept_mcp_entries(project, LockFile(), user_scope=False)
+    removed = McpWriteReceipts.open(project, user_scope=False).retire_undeclared(
+        set(), exclude=None, logger=_Logger()
+    )
+
+    if profile == "same":
+        (check,) = found
+        assert check.name == "kept-mcp-entries" and check.details == [
+            f"MCP server {SERVER!a} in {config.absolute().as_posix()} (intellij)"
+        ]
+    else:
+        assert found == ()
+    assert removed == set()
+    (kept,) = McpWriteReceipts.open(project, user_scope=False).writes.values()
+    assert kept.kept and kept.config == config.absolute().as_posix()
+    assert folder.is_symlink()

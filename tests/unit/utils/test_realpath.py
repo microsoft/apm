@@ -103,6 +103,24 @@ def test_an_answer_that_stops_on_a_link_is_a_loop_and_a_missing_one_is_not(tree:
     assert realpath._stops_on_link(tree / "dir" / "file.md") is False
 
 
+def test_a_path_through_a_dangling_folder_link_is_missing_not_a_loop(tmp_path: Path) -> None:
+    """The negative control of Windows' loop reading (#6472), on every platform: a
+    path through a folder link to nowhere resolves as pathlib resolves it, and is
+    absent (never unreadable), so audit never judges it."""
+    from apm_cli.utils.paths import lexists_or_unreadable
+
+    folder = tmp_path / "folder"
+    try:
+        folder.symlink_to(tmp_path / "nowhere", target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    config = folder / "mcp.json"
+
+    assert resolve_path(config) == config.resolve()
+    assert lexists_or_unreadable(config) is False
+    assert folder.is_symlink()
+
+
 def test_a_relative_path_matches_pathlib(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tree)
     assert resolve_path(Path("dir/file.md")) == Path("dir/file.md").resolve()
