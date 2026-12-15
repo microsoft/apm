@@ -357,6 +357,12 @@ class KnownOutputCell:
     applies: Callable[[tuple[str, ...], str], bool]
     message: str
     output: str = ""
+    # Owned by the family I9 law in tests/lifecycle/oracles.py only: a repeat
+    # split across stdout and stderr, which the per-stream global hook never sees.
+    family_only: bool = False
+    # Family cells: *output* on stderr also covers, unless stdout already prints
+    # this summary in another form (so a fix that keeps one copy still covers).
+    stdout_summary: str = ""
 
     def covers(self, args: tuple[str, ...], scenario_id: str, stdout: str) -> bool:
         return self.applies(args, scenario_id) and (
@@ -367,6 +373,49 @@ class KnownOutputCell:
 def _runs(command: str, *flags: str) -> Callable[[tuple[str, ...], str], bool]:
     """Cell predicate: the command is *command* and every flag in *flags* is passed."""
     return lambda args, _scenario: _command_name(args) == command and all(f in args for f in flags)
+
+
+def _text_report(command: str) -> Callable[[tuple[str, ...], str], bool]:
+    """Cell predicate: ``apm audit`` rendering its text report to the console.
+
+    Options are parsed by Click on the real command, and the report is chosen
+    as the CLI chooses it: with ``--ci`` anything but JSON or SARIF (from
+    ``--format``, else the output file's extension) renders text; without it,
+    only the text format with no output file does (text refuses ``--output``).
+    A structured report prints its summary once by design, so a cell about a
+    repeated text line never covers it.
+    """
+
+    def applies(args: tuple[str, ...], _scenario: str) -> bool:
+        if _command_name(args) != command:
+            return False
+        params = _audit_params(args)
+        if params is None:
+            return False
+        fmt = str(params.get("output_format") or "text").lower()
+        path = params.get("output_path")
+        if params.get("ci"):
+            if path and fmt == "text":
+                from pathlib import Path
+
+                from apm_cli.security.audit_report import detect_format_from_extension
+
+                fmt = detect_format_from_extension(Path(path))
+            return fmt not in ("json", "sarif")
+        return fmt == "text" and not path
+
+    return applies
+
+
+def _audit_params(args: tuple[str, ...]) -> dict[str, object] | None:
+    """``apm audit``'s parsed option values for *args*, or None if Click cannot parse them."""
+    from apm_cli.commands.audit import audit
+
+    rest = list(args[args.index(_command_name(args)) + 1 :])
+    try:
+        return dict(audit.make_context("audit", rest, resilient_parsing=True).params)
+    except Exception:
+        return None
 
 
 def _runs_any(*commands: str) -> Callable[[tuple[str, ...], str], bool]:
@@ -386,7 +435,19 @@ def _scenario_runs(command: str, *ids: str) -> Callable[[tuple[str, ...], str], 
 
 # Product defects the oracle observes on main; each one names its issue and
 # is keyed by the surface family (command, flags, output shape) it occurs in.
-KNOWN_OUTPUT_CELLS: tuple[KnownOutputCell, ...] = ()
+KNOWN_OUTPUT_CELLS: tuple[KnownOutputCell, ...] = (
+    # audit drift summary printed twice; fix: PGM direct PR.
+    KnownOutputCell(
+        id="audit-drift-summary-twice",
+        law="I9",
+        issue="#6552",
+        applies=_text_report("audit"),
+        message=r"repeated warning: '\[!\] Drift detected: \d+ file\(s\)'",
+        output=r"^\s*\[!\] Drift detected: \d+ file\(s\)\s*$",
+        family_only=True,
+        stdout_summary=r"^\s*\[.\] Drift detected: \d+ file\(s\)\s*$",
+    ),
+)
 
 _EXPECTED_VIOLATIONS: ContextVar[frozenset[str]] = ContextVar(
     "apm_expected_output_violations", default=frozenset()
@@ -658,6 +719,8 @@ def check_cli_output(
     cell_stdout = _without_echoed_non_ascii(result.stdout, str(getattr(result, "cwd", "")))
     problems: list[str] = []
     for cell in KNOWN_OUTPUT_CELLS if known_cells is None else known_cells:
+        if cell.family_only:
+            continue
         if cell.law in expected or not cell.covers(args, scenario_id, cell_stdout):
             continue
         owned = [v for v in violations if v.law == cell.law and re.search(cell.message, v.message)]

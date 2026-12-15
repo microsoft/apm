@@ -42,7 +42,9 @@ pytestmark = [
 # parent of a row recorded elsewhere; prune draws that row under it (#6327, #6435).
 # 262487527: prune redraws a survivor under a promoted parent it re-keys direct;
 # its depth must follow that parent (#6421).
-_FIXED_SEEDS = (*range(200), 1057546234, 628739199, 262487527)
+# 90305835: apm.yml promotes p4; install records p6 under it, spelled
+# ../../vendor/p6, so prune must draw p6 there too, not keep ../p6 (#6435).
+_FIXED_SEEDS = (*range(200), 1057546234, 628739199, 262487527, 90305835)
 _CHUNK = 25
 _CHUNKS = len(_FIXED_SEEDS) // _CHUNK
 _PATCH_UPDATES = "apm_cli.commands._helpers.check_for_updates"
