@@ -446,3 +446,64 @@ def test_update_runs_pre_scripts_only_after_consent(lifecycle_world: World) -> N
     fired = marker.read_text(encoding="utf-8").split()
     assert fired == ["pre-update", "pre-install", "post-install", "post-update"], _text(applied)
     assert "Use a v1.1.0." in _deployed(world, "a")
+
+
+@pytest.mark.parametrize("revoked_by", ["pre-update", "before-update"])
+def test_update_runs_no_project_script_after_trust_is_revoked(
+    lifecycle_world: World, revoked_by: str
+) -> None:
+    """Project-script trust is read when each script runs, never reused (#6425).
+
+    Revoking trust (inside ``pre-update``, or before the update starts) stops
+    the project ``pre-install`` and ``post-install`` scripts; user-tier
+    scripts still run.
+    """
+    import shlex
+    import sys
+
+    world = lifecycle_world
+    _vendor(world, "a")
+    marker = world.project.parent / "update-scripts.log"
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": ["./vendor/a"]}
+    project_scripts = {
+        event: [{"type": "command", "bash": f"echo project-{event} >> '{marker}'"}]
+        for event in ("pre-install", "post-install")
+    }
+    if revoked_by == "pre-update":
+        # ``apm lifecycle untrust`` waits on the lifecycle lock the running
+        # update holds, so the script revokes through the same trust owner.
+        revoke = (
+            "from pathlib import Path; "
+            "from apm_cli.core.script_trust import untrust_project_scripts; "
+            f"untrust_project_scripts(Path({str(manifest)!r}))"
+        )
+        untrust = shlex.join([sys.executable, "-c", revoke])
+        project_scripts["pre-update"] = [{"type": "command", "bash": untrust}]
+    data["lifecycle"] = project_scripts
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    user_manifest = world.apm_home / "apm.yml"
+    user = (
+        yaml.safe_load(user_manifest.read_text(encoding="utf-8")) if user_manifest.exists() else {}
+    )
+    user = user or {"name": "user", "version": "1.0.0"}
+    user["lifecycle"] = {
+        event: [{"type": "command", "bash": f"echo user-{event} >> '{marker}'"}]
+        for event in ("pre-install", "post-install")
+    }
+    user_manifest.parent.mkdir(parents=True, exist_ok=True)
+    user_manifest.write_text(yaml.safe_dump(user), encoding="utf-8")
+    _assert_ok(driver.run(world, ["lifecycle", "trust"]), "trust scripts")
+    _assert_ok(driver.run(world, ["install"]), "install")
+    if revoked_by == "before-update":
+        _assert_ok(driver.run(world, ["lifecycle", "untrust"]), "untrust scripts")
+    marker.unlink(missing_ok=True)
+    _bump(world, "a")
+
+    applied = driver.run(world, ["update", "--yes"])
+
+    _assert_ok(applied, "update --yes")
+    fired = marker.read_text(encoding="utf-8").split() if marker.exists() else []
+    assert fired == ["user-pre-install", "user-post-install"], _text(applied)
+    assert "Use a v1.1.0." in _deployed(world, "a")
