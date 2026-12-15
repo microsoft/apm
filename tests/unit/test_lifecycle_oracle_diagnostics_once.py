@@ -175,3 +175,18 @@ def test_a_script_warning_forwarded_by_run_is_not_judged() -> None:
     warning = "[!] No cache configured"
 
     assert _i9(f"[>] Running script: checks\n{warning}", warning, command="run checks") == []
+
+
+@pytest.mark.parametrize(
+    "command", ["audit --ci -o report.md", "audit --ci -o apm", "audit --format json --format text"]
+)
+def test_a_console_text_report_stays_covered(command: str) -> None:
+    (message,) = _i9("[>] APM Policy Compliance", _DRIFT, command=command)
+
+    assert "known cell audit-drift-summary-twice (#6552) did not fail" in message
+
+
+def test_a_refused_text_output_is_not_covered() -> None:
+    stderr = "\n".join([_DRIFT, "[x] Text format does not support --output."])
+
+    assert _i9("", stderr, command="audit -o report.txt") == []

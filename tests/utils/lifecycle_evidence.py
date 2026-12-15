@@ -376,39 +376,46 @@ def _runs(command: str, *flags: str) -> Callable[[tuple[str, ...], str], bool]:
 
 
 def _text_report(command: str) -> Callable[[tuple[str, ...], str], bool]:
-    """Cell predicate: *command* rendering its text report to the console.
+    """Cell predicate: ``apm audit`` rendering its text report to the console.
 
-    The effective format is resolved as the CLI resolves it: Click parses the
-    real command's options, and a text format with an output path takes the
-    path's extension. A JSON, SARIF or Markdown report prints its summary once
-    by design, so a cell about a repeated text line never covers it.
+    Options are parsed by Click on the real command, and the report is chosen
+    as the CLI chooses it: with ``--ci`` anything but JSON or SARIF (from
+    ``--format``, else the output file's extension) renders text; without it,
+    only the text format with no output file does (text refuses ``--output``).
+    A structured report prints its summary once by design, so a cell about a
+    repeated text line never covers it.
     """
 
     def applies(args: tuple[str, ...], _scenario: str) -> bool:
-        if _command_name(args) != command or _json_mode(args):
+        if _command_name(args) != command:
             return False
-        return _effective_report_format(args) == "text"
+        params = _audit_params(args)
+        if params is None:
+            return False
+        fmt = str(params.get("output_format") or "text").lower()
+        path = params.get("output_path")
+        if params.get("ci"):
+            if path and fmt == "text":
+                from pathlib import Path
+
+                from apm_cli.security.audit_report import detect_format_from_extension
+
+                fmt = detect_format_from_extension(Path(path))
+            return fmt not in ("json", "sarif")
+        return fmt == "text" and not path
 
     return applies
 
 
-def _effective_report_format(args: tuple[str, ...]) -> str | None:
-    """The report format ``apm audit`` renders for *args*, or None if it cannot parse."""
-    from pathlib import Path
-
+def _audit_params(args: tuple[str, ...]) -> dict[str, object] | None:
+    """``apm audit``'s parsed option values for *args*, or None if Click cannot parse them."""
     from apm_cli.commands.audit import audit
-    from apm_cli.security.audit_report import detect_format_from_extension
 
     rest = list(args[args.index(_command_name(args)) + 1 :])
     try:
-        params = audit.make_context("audit", rest, resilient_parsing=True).params
+        return dict(audit.make_context("audit", rest, resilient_parsing=True).params)
     except Exception:
         return None
-    fmt = str(params.get("output_format") or "text").lower()
-    path = params.get("output_path")
-    if path and fmt == "text":
-        fmt = detect_format_from_extension(Path(path))
-    return fmt
 
 
 def _runs_any(*commands: str) -> Callable[[tuple[str, ...], str], bool]:

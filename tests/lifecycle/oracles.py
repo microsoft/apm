@@ -1239,10 +1239,10 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     # targets or servers share it (#6368): any repeated [!] line is noise.
     # Console wraps are undone first, so two warnings sharing a wrapped opening
     # line stay distinct.
-    from tests.utils.lifecycle_evidence import _logical_lines, apm_args
+    from tests.utils.lifecycle_evidence import _logical_lines
 
     # apm run forwards a script's own output, so its warnings are not APM's.
-    texts = () if apm_args(result.command)[:1] == ("run",) else (result.stdout, result.stderr)
+    texts = () if _apm_argv(result.command)[:1] == ("run",) else (result.stdout, result.stderr)
     warnings = [
         line.strip()
         for text in texts
@@ -1272,10 +1272,22 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     return found
 
 
-def _covering_family_cells(result: CommandResult) -> list:
-    from tests.utils.lifecycle_evidence import KNOWN_OUTPUT_CELLS, apm_args
+def _apm_argv(command) -> tuple[str, ...]:
+    """APM's own arguments: everything after the FIRST launcher, so an option value
+    named like the binary (``-o apm``) is never taken for it."""
+    from tests.utils.lifecycle_evidence import is_apm_entry_point
 
-    args = apm_args(result.command)
+    command = tuple(command)
+    for index in range(1, len(command) + 1):
+        if is_apm_entry_point(command[:index]):
+            return command[index:]
+    return ()
+
+
+def _covering_family_cells(result: CommandResult) -> list:
+    from tests.utils.lifecycle_evidence import KNOWN_OUTPUT_CELLS
+
+    args = _apm_argv(result.command)
 
     # The defect spans both streams: a fix that drops the stdout copy must still
     # leave the cell covering (on stderr), so it reports that it no longer fails.
