@@ -3,7 +3,8 @@
   "fixed_in": "Unreleased",
   "pr": [
     6404,
-    6504
+    6504,
+    6596
   ],
   "summary": "apm audit --ci reports a file an older APM rendered (lock hash matches and bytes equal a retired renderer's output for the same locked inputs) as a warned stale-render check, not failing drift; every other mismatch stays drift; apm install --frozen keeps such a file unchanged with one notice and exits 0.",
   "failure_modes": [
@@ -23,6 +24,7 @@
     "tests/unit/install/test_retired_renders.py::test_the_ratchet_rejects_an_edit_removal_or_unpinned_addition",
     "tests/unit/install/test_retired_renders.py::test_an_unreadable_drifted_file_stays_drift_in_audit",
     "tests/unit/install/test_retired_renders.py::test_an_unreadable_file_is_not_kept_by_a_frozen_install",
+    "tests/unit/install/test_retired_renders.py::test_any_owning_render_can_prove_a_retired_file",
     "tests/lifecycle/upgrade/test_upgrade_lane.py::test_a_0_39_copilot_hook_upgrade_prints_one_command_and_keeps_edits_guided"
   ],
   "why_missed": "the drift oracle compares deployed bytes only with the current renderer's replay, so a file an older APM rendered from the same locked inputs, with a matching lock hash, had no oracle that could tell it from a user edit and failed as drift",

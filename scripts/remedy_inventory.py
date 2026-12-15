@@ -63,7 +63,7 @@ _PROSE = frozenset(
     {
         "does", "did", "would", "will", "is", "are", "was", "can", "cannot", "could",
         "has", "have", "needs", "should", "must", "only", "never", "always", "now",
-        "already", "also", "itself", "reads", "writes", "uses", "keeps", "treats", "failed",
+        "already", "also", "itself", "reads", "writes", "uses", "keeps", "treats", "failed", "produced",
     }
 )  # fmt: skip
 _END = ",;.:)"

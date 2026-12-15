@@ -66,6 +66,7 @@ def test_rows_come_from_every_emit_shape_whatever_the_lead(tmp_path: Path) -> No
         '    logger.warning("[bold]apm install --frozen[/bold] refused")\n'
         '    logger.info("apm install does not follow links")\n'
         '    logger.error("apm install failed; diagnostics were written to stderr")\n'
+        '    logger.error("apm install produced no report")\n'
         '    _rich_echo("Create one with: apm init, then add it with apm run --list")\n'
         "def hint(script):\n"
         '    return shlex.join(["apm", "run", script, "--param", "x=<value>"])\n',

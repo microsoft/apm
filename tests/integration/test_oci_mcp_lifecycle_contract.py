@@ -379,20 +379,22 @@ def test_mcp_runtime_variable_default_override_lifecycle(
         "--no-policy",
     )
     update = ("update", "--yes", "--target", "copilot")
+    # A project file holds the reference for a value read from the environment (#6557).
+    workdir, config_reference = "${" + _WORKDIR_VARIABLE + "}", "${" + _CONFIG_VARIABLE + "}"
     expected_args = [
         "run",
         "-i",
         "--rm",
         "--read-only",
         "-v",
-        f"{_WORKDIR_VALUE}:{_WORKDIR_VALUE}",
+        f"{workdir}:{workdir}",
         "-w",
-        _WORKDIR_VALUE,
+        workdir,
         _VALUE_SERVER_IMAGE,
         "--transport",
         "stdio",
         "--config",
-        _CONFIG_VALUE,
+        config_reference,
     ]
 
     with registry_factory.start(_vscode_value_server_document()) as registry:
@@ -423,6 +425,8 @@ def test_mcp_runtime_variable_default_override_lifecycle(
             env=install_env,
         )
         first = LifecycleStateSnapshot.capture(project, config_paths=(config_path,))
+        written = (project / config_path).read_text(encoding="utf-8")
+        assert _WORKDIR_VALUE not in written and _CONFIG_VALUE not in written, written
         document = json.loads((project / config_path).read_text(encoding="utf-8"))
         assert document == {
             "mcpServers": {

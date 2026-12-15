@@ -41,6 +41,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -118,6 +119,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -197,6 +199,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -274,6 +277,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -351,6 +355,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -430,6 +435,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -509,6 +515,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -586,6 +593,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -663,6 +671,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -740,6 +749,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -817,6 +827,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -902,6 +913,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -979,6 +991,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1056,6 +1069,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1135,6 +1149,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1214,6 +1229,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1293,6 +1309,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1370,6 +1387,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1456,6 +1474,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1533,6 +1552,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1625,6 +1645,7 @@
         ]
       },
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [
         "version",
         "description"
@@ -1713,6 +1734,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },

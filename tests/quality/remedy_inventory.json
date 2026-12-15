@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 875,
+  "unmapped_ceiling": 890,
   "ceiling_history": [
     {
       "from": 848,
@@ -21,6 +21,11 @@
       "from": 875,
       "to": 877,
       "reason": "Merge of main d34ff041 into #6417: #6504 (T-044) adds install/retired_renders.py::_refresh (apm install) and ::frozen_scope (apm install --no-frozen), counted unmapped; #6583 moves malformed_hook_event and special_hook_config_refusal from integration/hook_ownership.py to hook_event_validation.py (no count change). 14/891 mapped, 877 unmapped."
+    },
+    {
+      "from": 877,
+      "to": 892,
+      "reason": "Final absorb at #6417's merge of main 254ce183 (QL ruling, one time): 15 remedy sites main shipped before this gate, each to be mapped by #6617: commands/_update_json.py::_resolve_scope (apm self-update, apm self-update --check, apm update --dry-run --format json; #6369); commands/profile.py::apply_cmd, ::delete_cmd (apm profile reset {name}) and ::save_cmd (apm profile apply {name} --dry-run; #6358); personal/apply.py::_refuse_changed (apm profile apply {name}), personal/plan.py::_fill (apm profile reset {name}) and ::team_lockfile (apm install), personal/store.py::load_profile (apm profile save {name}; #6358); install/manifest_journal.py::unfinished_manifest_advice (apm install, apm install {packages}, apm update; #6398); integration/protected_sources.py::_warn_unresolved (apm install; #6553); mcp_env_reference.py::argument_variable_notice (apm install -g; #6557). #6589 moves uninstall/cli.py::_cleanup_stale_lsp to cli_steps.py (no count change); 'produced' joins the prose words ('apm update produced no report' is not a remedy). No row from #6417, #6575 or #6588. 14/906 mapped, 892 unmapped."
     }
   ],
   "unrendered_catalog": [],
@@ -482,6 +487,21 @@
       "catalog": [
         "home-manifest-user-scope-update"
       ]
+    },
+    {
+      "id": "src/apm_cli/commands/_update_json.py::_resolve_scope | apm self-update",
+      "command": "apm self-update",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/commands/_update_json.py::_resolve_scope | apm self-update --check",
+      "command": "apm self-update --check",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/commands/_update_json.py::_resolve_scope | apm update --dry-run --format json",
+      "command": "apm update --dry-run --format json",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/commands/approve.py::_confirm_first_approval | apm approve --pending",
@@ -1837,6 +1857,27 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/commands/profile.py::apply_cmd | apm profile reset {name}",
+      "command": "apm profile reset {name}",
+      "placeholders": [
+        "{name}"
+      ]
+    },
+    {
+      "id": "src/apm_cli/commands/profile.py::delete_cmd | apm profile reset {name}",
+      "command": "apm profile reset {name}",
+      "placeholders": [
+        "{name}"
+      ]
+    },
+    {
+      "id": "src/apm_cli/commands/profile.py::save_cmd | apm profile apply {name} --dry-run",
+      "command": "apm profile apply {name} --dry-run",
+      "placeholders": [
+        "{name}"
+      ]
+    },
+    {
       "id": "src/apm_cli/commands/prune.py::_apply_ledger_and_rekey.move_failed | apm audit",
       "command": "apm audit",
       "placeholders": [],
@@ -2009,16 +2050,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/uninstall/cli.py::_cleanup_stale_lsp | apm install",
-      "command": "apm install",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/uninstall/cli.py::_cleanup_stale_lsp | apm install --global",
-      "command": "apm install --global",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/commands/uninstall/cli.py::_hold_native_registration | apm install --global",
       "command": "apm install --global",
       "placeholders": [],
@@ -2093,6 +2124,16 @@
     {
       "id": "src/apm_cli/commands/uninstall/cli.py::uninstall | apm uninstall",
       "command": "apm uninstall",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/commands/uninstall/cli_steps.py::_cleanup_stale_lsp | apm install",
+      "command": "apm install",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/commands/uninstall/cli_steps.py::_cleanup_stale_lsp | apm install --global",
+      "command": "apm install --global",
       "placeholders": []
     },
     {
@@ -3913,6 +3954,32 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/manifest_journal.py::unfinished_manifest_advice | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "interrupted-add-orphaned"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/manifest_journal.py::unfinished_manifest_advice | apm install {packages}",
+      "command": "apm install {packages}",
+      "placeholders": [
+        "{packages}"
+      ],
+      "catalog": [
+        "interrupted-add-retry"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/manifest_journal.py::unfinished_manifest_advice | apm update",
+      "command": "apm update",
+      "placeholders": [],
+      "catalog": [
+        "interrupted-update-retry"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/mcp/command.py::user_manifest_bootstrap_config | apm install -g",
       "command": "apm install -g",
       "placeholders": []
@@ -4934,6 +5001,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/integration/protected_sources.py::_warn_unresolved | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "lockfile-local-unresolved"
+      ]
+    },
+    {
       "id": "src/apm_cli/integration/skill_adoption.py::report_stale_kept_copies | apm install --target {targets}",
       "command": "apm install --target {targets}",
       "placeholders": [
@@ -5638,6 +5713,11 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/mcp_env_reference.py::argument_variable_notice | apm install -g",
+      "command": "apm install -g",
+      "placeholders": []
+    },
+    {
       "id": "src/apm_cli/mcp_env_reference.py::no_reference_notice | apm install -g",
       "command": "apm install -g",
       "placeholders": []
@@ -5795,6 +5875,41 @@
       "placeholders": [],
       "catalog": [
         "compile-dry-run"
+      ]
+    },
+    {
+      "id": "src/apm_cli/personal/apply.py::_refuse_changed | apm profile apply {name}",
+      "command": "apm profile apply {name}",
+      "placeholders": [
+        "{name}"
+      ],
+      "catalog": [
+        "profile-apply-again"
+      ]
+    },
+    {
+      "id": "src/apm_cli/personal/plan.py::_fill | apm profile reset {name}",
+      "command": "apm profile reset {name}",
+      "placeholders": [
+        "{name}"
+      ],
+      "catalog": [
+        "profile-reset-first"
+      ]
+    },
+    {
+      "id": "src/apm_cli/personal/plan.py::team_lockfile | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "profile-team-install"
+      ]
+    },
+    {
+      "id": "src/apm_cli/personal/store.py::load_profile | apm profile save {name}",
+      "command": "apm profile save {name}",
+      "placeholders": [
+        "{name}"
       ]
     },
     {
