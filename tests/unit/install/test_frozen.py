@@ -943,3 +943,17 @@ def test_the_frozen_restore_tip_keeps_the_invocation_scope(user_scope, root, arg
 
     assert shlex.split(_printed_restore(tip)) == argv
     assert tip.endswith("then commit the result")
+
+
+def test_the_frozen_tip_takes_its_scope_from_the_user_workspace_owner(tmp_path, monkeypatch):
+    """The frozen install's scope comes from core.scope.is_user_workspace, the one owner of
+    "is this folder the user metadata workspace": a lockfile there gets the -g restore."""
+    import shlex
+
+    from apm_cli.install.local_edits import frozen_deployed_tip
+
+    monkeypatch.setattr("apm_cli.core.scope.is_user_workspace", lambda root: root == tmp_path)
+
+    tip = frozen_deployed_tip([object()], [], tmp_path / "apm.lock.yaml", repair="Tip: repair.")
+
+    assert shlex.split(_printed_restore(tip)) == ["apm", "install", "--no-frozen", "-g"]
