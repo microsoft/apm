@@ -42,7 +42,8 @@ require_runnable() {
     if version=$("$binary" --version 2>&1); then
         if [[ -n "$expected" ]]; then
             local found=false
-            read -ra words <<< "$version"
+            # Every line of the output counts: a startup notice may precede the version.
+            read -r -d '' -a words <<< "$version" || true
             for word in "${words[@]}"; do
                 word="${word%.}"
                 [[ "${word#v}" == "$expected" ]] && found=true
