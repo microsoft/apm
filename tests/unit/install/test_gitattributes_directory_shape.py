@@ -8,12 +8,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from apm_cli.install.helpers.gitattributes import (
-    deployed_paths,
     marking_drift,
     sync_generated_marking,
 )
@@ -58,17 +56,15 @@ def _files(root: Path, *rels: str) -> None:
 
 
 def test_a_missing_directory_claim_never_prunes_its_ancestor(tmp_path: Path) -> None:
-    _files(tmp_path, ".claude/skills/a/SKILL.md")
-    dependency = SimpleNamespace(
-        deployed_files=[".claude/skills/a", ".claude/skills/a/refs/"], deployed_file_hashes={}
-    )
-    lock = SimpleNamespace(
-        local_deployed_files=[],
-        local_deployed_file_hashes={},
-        dependencies={"acme/kit": dependency},
-    )
+    (tmp_path / ".git").mkdir()  # the repository root, found by its .git entry
+    _files(tmp_path, ".claude/skills/a/SKILL.md")  # the claimed refs/ directory is gone
+    (tmp_path / "apm.lock.yaml").write_text(_LOCK, encoding="utf-8")
 
-    assert deployed_paths(lock, tmp_path) == [".claude/skills/a/SKILL.md"]
+    sync_generated_marking(tmp_path)
+
+    block = (tmp_path / ".gitattributes").read_bytes()
+    assert b"/.claude/skills/a/SKILL.md linguist-generated" in block
+    assert b"refs" not in block
 
 
 def test_an_uninspectable_directory_claim_keeps_the_marking_and_audit_says_so(
