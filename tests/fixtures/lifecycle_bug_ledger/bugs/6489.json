@@ -27,7 +27,9 @@
     "tests/unit/install/test_gitattributes_block_plan.py::test_a_nested_directory_claim_never_hides_its_ancestor_files",
     "tests/integration/test_verdict_record.py::test_an_mcp_config_reached_through_a_link_then_dotdot_is_keyed_by_its_target",
     "tests/unit/install/test_gitattributes_block_plan.py::test_a_directory_listed_by_hashed_file_claims_is_never_walked",
-    "tests/unit/install/test_gitattributes_opt_out_walk.py::test_an_opted_out_repository_never_walks_or_warns_about_a_directory_claim"
+    "tests/unit/install/test_gitattributes_opt_out_walk.py::test_an_opted_out_repository_never_walks_or_warns_about_a_directory_claim",
+    "tests/unit/install/test_gitattributes_directory_shape.py::test_a_missing_directory_claim_never_prunes_its_ancestor",
+    "tests/unit/install/test_gitattributes_directory_shape.py::test_an_uninspectable_directory_claim_keeps_the_marking_and_audit_says_so"
   ],
   "known_gaps": [
     "When an MCP config root outside the project (for example XDG_CONFIG_HOME) is a symlink into the project, the merge-target exclusion is lexical, so that config file can be marked generated under an expanded directory claim; review diffs are collapsed, file contents are not changed."

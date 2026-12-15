@@ -206,6 +206,7 @@ def _marked_paths(
     claims = {value: claim for value in recorded if (claim := _claim_path(value)) is not None}
     paths = sorted(set(claims.values()))
     unlisted: list[str] = []
+    directories = {claim for value, claim in claims.items() if value.endswith(("/", "\\"))}
     if project_root is None:
         # A recorded directory is listed by its files, never as a blanket.
         leaves = [p for i, p in enumerate(paths) if not _has_children(paths, i)]
@@ -215,8 +216,7 @@ def _marked_paths(
             for value in DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile)
             if (claim := _claim_path(value, warn=False)) is not None
         }
-        leaves, unlisted = _expand_claims(project_root, paths, hashed, kept)
-    directories = {claim for value, claim in claims.items() if value.endswith(("/", "\\"))}
+        leaves, unlisted = _expand_claims(project_root, paths, hashed, kept, directories)
     from ...utils.paths import SpellingAliasIndex
 
     root = project_root if project_root is not None else Path.cwd()
@@ -371,7 +371,9 @@ def _claim_path(value: str, *, warn: bool = True) -> str | None:
     return None
 
 
-def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
+def _files_below(
+    project_root: Path, claim: str, *, directory: bool = False
+) -> tuple[str, ...] | None:
     """The regular files under directory *claim*, or None when it is no real directory.
 
     One ``lstat`` decides an ordinary file claim. Only a real directory has its
@@ -379,7 +381,8 @@ def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
     symlink or a Windows junction) is ever followed, so every file found lies
     inside *project_root* (#6489). A directory that cannot be listed, or an
     entry below it that cannot be inspected, raises :class:`_UnlistedClaim`;
-    a claim whose own type cannot be inspected stays a file claim.
+    a claim whose own type cannot be inspected stays a file claim, unless it was
+    recorded as a *directory* (a trailing '/'): then it is unlisted too.
     """
     from ...security.gate import is_vcs_metadata_name
     from ...utils.path_security import PathTraversalError, ensure_path_within, is_link_stat
@@ -395,7 +398,7 @@ def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
             return None
         return None if is_link_stat(info) else info
 
-    full = plain(os.path.join(project_root, *claim.split("/")))
+    full = plain(os.path.join(project_root, *claim.split("/")), walked=directory)
     if full is None or not stat.S_ISDIR(full.st_mode):
         return None
     parts = claim.split("/")
@@ -429,7 +432,11 @@ def _files_below(project_root: Path, claim: str) -> tuple[str, ...] | None:
 
 
 def _expand_claims(
-    project_root: Path, paths: list[str], hashed: set[str], kept: Iterable[str]
+    project_root: Path,
+    paths: list[str],
+    hashed: set[str],
+    kept: Iterable[str],
+    directories: set[str],
 ) -> tuple[list[str], list[str]]:
     """Each claim's files, and the claimed directories that could not be listed.
 
@@ -437,7 +444,9 @@ def _expand_claims(
     it; then its claims list it. A hashed file claim below a directory is known
     before any walk, so that directory is never listed (the common skill lock).
     A nested directory claim never hides its ancestor's own files, and reuses
-    the ancestor's walk instead of listing a folder twice (#6489).
+    the ancestor's walk instead of listing a folder twice (#6489). A claim
+    recorded as a directory is never a file claim: missing, it lists nothing;
+    uninspectable, it is unlisted, so it never prunes its ancestor.
     """
     by_hash = sorted(hashed)
     listing: dict[str, tuple[str, ...] | None] = {}
@@ -448,7 +457,8 @@ def _expand_claims(
         owner = next(
             (a for a in ("/".join(parts[:d]) for d in range(1, len(parts))) if a in walked), None
         )
-        if path in hashed or (owner is not None and path in walked[owner]):
+        listed_as_file = owner is not None and path in walked[owner] and path not in directories
+        if path in hashed or listed_as_file:
             listing[path] = None
             continue
         if _has_below(by_hash, path):
@@ -460,7 +470,9 @@ def _expand_claims(
                 listing[path] = below
                 continue
         try:
-            listing[path] = _files_below(project_root, path)
+            listing[path] = _files_below(project_root, path, directory=path in directories)
+            if listing[path] is None and path in directories:
+                listing[path] = ()
         except _UnlistedClaim:
             unlisted.append(path)
             listing[path] = tuple(p for p in kept if p.startswith(f"{path}/"))
