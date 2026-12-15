@@ -546,3 +546,19 @@ def test_an_invalid_manifest_keeps_exit_2_with_a_disabled_only_target(
     assert _unknown_target_error("no-such-target") in result.stderr.splitlines(), _evidence(result)
     assert "requires an experimental flag" not in result.stdout + result.stderr, _evidence(result)
     assert _tree(world.project) == before, _evidence(result)
+
+
+def test_a_bare_install_with_no_manifest_keeps_the_missing_manifest_error(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6447 control: no apm.yml and no package, ``--target openclaw`` still exits 1."""
+    world = _no_manifest_world(tmp_path, apm_binary_path, "openclaw", "project")
+    before = _tree(world.project)
+
+    result = world.apm("install", "--target", "openclaw")
+
+    assert result.returncode == 1, _evidence(result)
+    output = result.stdout + result.stderr
+    assert "No apm.yml found" in output, _evidence(result)
+    assert "requires an experimental flag" not in output, _evidence(result)
+    assert _tree(world.project) == before, _evidence(result)
