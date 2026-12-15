@@ -952,7 +952,7 @@ class APMDependencyResolver:
         # rejected before their directory is fetched or staged. Each level
         # claims only selected nodes, so a discarded duplicate declaration's
         # alias never claims a directory.
-        slots = MaterializationSlots(modules_dir)
+        slots = MaterializationSlots(modules_dir, consumer_root)
 
         # Process dependencies breadth-first with level-batched parallelism.
         #
