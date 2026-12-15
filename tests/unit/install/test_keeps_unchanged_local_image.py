@@ -21,7 +21,7 @@ from apm_cli.install.phases.local_content import (
     keeps_unchanged_local_image,
 )
 
-pytestmark = [pytest.mark.unit]
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-idempotency.byte_stable")]
 
 _KEY = "packages/noop-kit"
 
