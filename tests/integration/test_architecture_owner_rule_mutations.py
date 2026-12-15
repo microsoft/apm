@@ -2474,6 +2474,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Conformance status counts text/shape tests as implementation coverage.",
     ),
     MutationCase(
+        guard_id="contracts-tests-journal-kill-points",
+        rule_id="contracts-tests-journal-kill-points",
+        path="tests/lifecycle/crash/kill_points.py",
+        old='        KillPoint(_MANIFEST, "ManifestJournal.seal", "install-package"),\n',
+        new="",
+        intent="A journal phase loses its kill point: the crash grid stops killing it (#5515).",
+    ),
+    MutationCase(
         guard_id="contracts-tests-journey-oracle-owner",
         rule_id="contracts-tests-journey-oracle-owner",
         path="tests/lifecycle/obligation_space.py",
@@ -4429,6 +4437,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The plugin bundle format packs files without the credential-file refusal.",
     ),
     MutationCase(
+        guard_id="marketplace-integrations-pack-lock-check",
+        rule_id="marketplace-integrations-pack-lock-check",
+        path="src/apm_cli/core/build_orchestrator.py",
+        old="            raise LockCommitCheckError(plan.lock_check)\n",
+        new="            pass\n",
+        intent="--strict-lock stops refusing a catalog commit apm.lock.yaml does not record.",
+    ),
+    MutationCase(
         guard_id="marketplace-integrations-pack-plugin-manifests",
         rule_id="marketplace-integrations-pack-plugin-manifests",
         path="src/apm_cli/core/build_orchestrator.py",
@@ -4677,6 +4693,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="        )\n        target_decision = resolve_effective_target_decision(\n",
         new="        )\n        target_decision = _resolve_effective_target_decision_REMOVED(\n",
         intent="Install pipeline stops resolving the shared EffectiveTargetDecision.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-json-error-source-free",
+        rule_id="registry_delegation.json_error_source_free",
+        path="src/apm_cli/commands/deps/cli.py",
+        old='source_free_message("Error listing dependencies", e)',
+        new='f"Error listing dependencies: {e}"',
+        intent="A --format json error repeats exception text that may quote MCP values.",
     ),
     MutationCase(
         guard_id="registry-delegation-lens-observation",

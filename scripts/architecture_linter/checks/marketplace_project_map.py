@@ -46,7 +46,7 @@ _REQUIRED_CALLS = (
         "_validate_and_add_packages_to_apm_yml",
         "bind_project_marketplaces",
     ),
-    ("src/apm_cli/commands/outdated.py", "outdated", "bind_project_marketplaces"),
+    ("src/apm_cli/commands/outdated.py", "_run_checks", "bind_project_marketplaces"),
     ("src/apm_cli/commands/update.py", "_reverified_lock", "bind_project_marketplaces"),
     (
         "src/apm_cli/commands/update.py",

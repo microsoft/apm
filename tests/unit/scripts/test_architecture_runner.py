@@ -600,6 +600,7 @@ def test_literal_group_import_converts_system_exit_to_import_error(
 _EXPECTED_RULE_ID_TEXT = """
 contracts-tests-conformance-behavioral-coverage
 contracts-tests-executable-contract-authorities
+contracts-tests-journal-kill-points
 contracts-tests-journey-oracle-owner
 contracts-tests-lifecycle-smoke-partition
 contracts-tests-taxonomy-classification
@@ -793,6 +794,7 @@ marketplace-integrations-metadata-enrichment
 marketplace-integrations-native-registration
 marketplace-integrations-output-path
 marketplace-integrations-pack-credential-files
+marketplace-integrations-pack-lock-check
 marketplace-integrations-pack-plugin-manifests
 marketplace-integrations-package-construction
 marketplace-integrations-package-format-precedence
@@ -860,6 +862,7 @@ registry_delegation.harness_user_root_resolution
 registry_delegation.host_backend_dispatch
 registry_delegation.install_layering
 registry_delegation.install_target_selection
+registry_delegation.json_error_source_free
 registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate
 registry_delegation.lockfile_version_authority
