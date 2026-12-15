@@ -225,6 +225,11 @@ def test_a_credit_with_executed_fault_evidence_is_accepted() -> None:
         (lambda law: law["result"]["red_at"].update(line="assert True"), "not at the step"),
         (lambda law: law["artifact"].update(kind="source", name="src/apm_cli"), "source-only"),
         (lambda law: law["fault"].update(applied=False), "never applied"),
+        (
+            # --maxfail=1: the control ran a later case the mutant never reached.
+            lambda law: law["control"]["tests"].update({"x[later-case]": "passed"}),
+            "never ran control case",
+        ),
     ],
     ids=[
         "mutant-skipped",
@@ -236,6 +241,7 @@ def test_a_credit_with_executed_fault_evidence_is_accepted() -> None:
         "unrelated-step",
         "source-only",
         "unapplied",
+        "mutant-stopped-early",
     ],
 )
 def test_a_credit_on_weak_evidence_is_refused(change, expected: str) -> None:

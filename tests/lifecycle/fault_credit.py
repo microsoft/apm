@@ -156,6 +156,19 @@ def credit_problems(
     if not (record.get("fault") or {}).get("applied"):
         problems.append(f"{law}: the fault was never applied to the artifact")
     problems += _artifact_problems(law, record.get("artifact") or {})
-    problems += _control_problems(law, record.get("control") or {})
-    problems += _result_problems(law, fault["test"], fault["step"], record.get("result") or {})
+    control, result = record.get("control") or {}, record.get("result") or {}
+    problems += _control_problems(law, control)
+    problems += _result_problems(law, fault["test"], fault["step"], result)
+    problems += _case_set_problems(law, control.get("tests") or {}, result.get("tests") or {})
     return problems
+
+
+def _case_set_problems(
+    law: str, control: Mapping[str, Any], mutant: Mapping[str, Any]
+) -> list[str]:
+    """The mutant ran exactly the control's cases: a run that stopped early earns nothing."""
+    missing = sorted(set(control) - set(mutant))
+    extra = sorted(set(mutant) - set(control))
+    return [f"{law}: the mutant never ran control case {node}" for node in missing] + [
+        f"{law}: the mutant ran {node}, which the control did not" for node in extra
+    ]

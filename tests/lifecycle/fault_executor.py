@@ -48,6 +48,9 @@ RUN_TIMEOUT_SECONDS = 1800
 # Test-mode switches that turn product behaviour off (E2E mode skips the update
 # check); the law tests run as a user's shell would, so a fault there shows.
 _TEST_MODE_GATES = frozenset({"APM_E2E_TESTS"})
+# Inherited pytest options would change which cases run (--maxfail, -k, -x):
+# the control and the mutant run exactly the selection named here.
+_PYTEST_ENV = frozenset({"PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_XDIST_AUTO_NUM_WORKERS"})
 
 
 class FaultError(RuntimeError):
@@ -149,7 +152,11 @@ def run_tests(tests: Sequence[str], apm: Path, scratch: Path) -> tuple[dict, dic
     report.unlink(missing_ok=True)
     report.touch()
     env = {
-        **{key: value for key, value in os.environ.items() if key not in _TEST_MODE_GATES},
+        **{
+            key: value
+            for key, value in os.environ.items()
+            if key not in _TEST_MODE_GATES | _PYTEST_ENV
+        },
         "APM_LIFECYCLE_DRIVER": "binary",
         "APM_BINARY_PATH": str(apm),
         REPORT_ENV: str(report),
