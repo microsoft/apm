@@ -1547,12 +1547,13 @@ jobs:
   # The #6279 release performance budget (.github/workflows/perf-release-budget.yml).
   # Non-gating: no job needs it, and it never blocks or undoes a release. A red
   # perf-budget is a budget gap, not a failed release; never re-tag for it. It waits
-  # for publish-pypi because it benches the published wheel; a recover-tag
-  # re-publish skips create-release, so it never starts a second budget run.
+  # for publish-pypi because it benches the published wheel, and skips prereleases.
+  # A recover-tag re-publish skips create-release, so it never starts a second
+  # budget run; a dispatch for a tag already running queues (concurrency per tag).
   perf-budget:
     name: Perf release budget (non-gating, #6279)
     needs: [create-release, publish-pypi]
-    if: ${{ !cancelled() && needs.create-release.result == 'success' }}
+    if: ${{ !cancelled() && needs.create-release.result == 'success' && needs.create-release.outputs.is_prerelease != 'true' }}
     permissions:
       contents: write   # the separate upload job attaches perf-budget-<tag>.{json,md}
       issues: write     # the notify job comments on #6272 when the budget is red

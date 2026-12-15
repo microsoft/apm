@@ -12,7 +12,7 @@ import pytest
 
 from tests.workflow_contracts import load_workflow, workflow_job
 
-pytestmark = [pytest.mark.component, pytest.mark.promise("P-PERF-count-budgets")]
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -92,7 +92,10 @@ def test_the_release_pipeline_calls_it_non_gating_after_create_release() -> None
 
     assert caller["uses"] == "./.github/workflows/perf-release-budget.yml"
     assert caller["needs"] == ["create-release", "publish-pypi"]
-    assert caller["if"] == "${{ !cancelled() && needs.create-release.result == 'success' }}"
+    assert caller["if"] == (
+        "${{ !cancelled() && needs.create-release.result == 'success' && "
+        "needs.create-release.outputs.is_prerelease != 'true' }}"
+    )
     assert caller["permissions"] == {"contents": "write", "issues": "write"}
     assert "secrets" not in caller
     needed: list[str] = []
