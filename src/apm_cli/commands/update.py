@@ -1198,6 +1198,14 @@ def _refuse_manifest_then_reconcile_hooks(apm_package, scope, *, logger, dry_run
         sys.exit(1)
 
 
+def _decline_plan() -> None:
+    """A declined update applies nothing, not even the .gitattributes block (#6485)."""
+    from apm_cli.install.helpers.gitattributes import note_cancelled
+
+    note_cancelled()
+    _rich_info("No changes applied.", symbol="info")
+
+
 def _run_dep_update_locked(
     *,
     assume_yes: bool,
@@ -1341,10 +1349,7 @@ def _run_dep_update_locked(
         proceed = click.confirm("Apply these changes?", default=False, show_default=True)
         plan_state.proceeded = proceed
         if not proceed:
-            from apm_cli.install.helpers.gitattributes import note_cancelled
-
-            note_cancelled()  # declined: the .gitattributes block is not touched either
-            _rich_info("No changes applied.", symbol="info")
+            _decline_plan()
             return False
         _apply_revision_pin_manifest_updates()
         return True
