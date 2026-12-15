@@ -106,3 +106,26 @@ def test_the_next_install_clears_a_marker_a_crash_left(workspace: Path):
     ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]).discard()
 
     assert not _marker(workspace).exists()
+
+
+@pytest.mark.parametrize("existed", [False, True], ids=["created-by-the-marker", "pre-existing"])
+def test_a_settled_install_leaves_apm_modules_as_it_found_it(workspace: Path, existed: bool):
+    """A project with no apm_modules (zero dependencies) keeps none; an existing empty
+    folder is kept."""
+    if existed:
+        (workspace / "apm_modules").mkdir()
+
+    ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]).discard()
+
+    assert (workspace / "apm_modules").is_dir() is existed
+    assert not _marker(workspace).exists()
+
+
+def test_apm_modules_the_install_filled_is_kept(workspace: Path):
+    record = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+    (workspace / "apm_modules" / "pkg").mkdir()
+
+    record.discard()
+
+    assert (workspace / "apm_modules" / "pkg").is_dir()
+    assert not _marker(workspace).exists()

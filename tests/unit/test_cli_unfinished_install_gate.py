@@ -316,3 +316,34 @@ def test_the_recheck_after_compile_moved_into_its_root_reads_the_same_workspaces
 
     assert [w for _, w, _ in first] == [source / "deploy", source]
     assert again == first
+
+
+@pytest.mark.parametrize(
+    ("record", "marker", "stops"),
+    [(True, True, True), (True, False, False), (False, True, False)],
+    ids=["marked-record", "pre-marker-record", "marker-only"],
+)
+def test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked(
+    tmp_path, monkeypatch, record: bool, marker: bool, stops: bool
+) -> None:
+    """#6467 (list.ci_isolation): a reader stats the project's marker first.
+
+    A dead install's record with its marker stops the reader. A record an older APM
+    left without a marker no longer does (the next install still replays it), and a
+    marker alone (a crash before the record, or after it settled) reads as clean.
+    """
+    from apm_cli.cli import _Invocation, _unfinished_advice
+    from apm_cli.install.unfinished_marker import marker_path
+
+    workspace, written = _unreadable_record(tmp_path, monkeypatch)
+    if not record:
+        written.unlink()
+    if marker:
+        marker_path(workspace).parent.mkdir(parents=True)
+        marker_path(workspace).write_bytes(b"")
+    monkeypatch.chdir(workspace)
+
+    advice = _unfinished_advice(_Invocation(("compile",), {}), str(workspace), stops=True)
+
+    assert (advice is not None) is stops, advice
+    assert written.exists() is record

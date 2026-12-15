@@ -18,6 +18,10 @@ from pathlib import Path
 
 MARKER = ".apm-install-unfinished"
 
+# The ``apm_modules`` folders this process created for a marker: clear() removes such
+# a folder again once it is empty, so a project that had none keeps none.
+_CREATED: set[Path] = set()
+
 
 def marker_path(workspace: Path) -> Path:
     """Where *workspace*'s marker lives; ``apm_modules`` is never tracked."""
@@ -36,7 +40,9 @@ def mark(workspace: Path) -> None:
     journal write never leaves a journal without its marker.
     """
     path = marker_path(workspace)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.parent.is_dir():
+        path.parent.mkdir(parents=True)
+        _CREATED.add(path.parent)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
     try:
         os.fsync(fd)
@@ -49,12 +55,18 @@ def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:
     """Remove *workspace*'s marker once *journals_left* finds none of its journals.
 
     Two journals of one install (the record and the deploy store) settle one
-    after the other: the first leaves the marker for the second.
+    after the other: the first leaves the marker for the second. An ``apm_modules``
+    folder the marker created is removed too, when it is empty.
     """
     if journals_left():
         return
+    path = marker_path(workspace)
     with contextlib.suppress(FileNotFoundError):
-        marker_path(workspace).unlink()
+        path.unlink()
+    if path.parent in _CREATED:
+        _CREATED.discard(path.parent)
+        with contextlib.suppress(OSError):
+            path.parent.rmdir()  # only when empty; never a folder this run did not create
 
 
 def _fsync_dir(folder: Path) -> None:
