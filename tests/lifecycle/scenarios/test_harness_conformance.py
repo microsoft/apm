@@ -629,7 +629,43 @@ def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
 
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01"))
 def test_hc_all_01(lifecycle_world: World, target, scope) -> None:
+    """#6608 (rule (e)): at project scope apm.yml declares ``targets: [<target>]`` inside
+    use_policy's git checkout, so ``--target all`` keeps the team's rows locked exactly as a
+    team install locks them (the lock byte-identical) and every other harness's files are
+    personal: in the clone's overlay receipt, never in the lock. User scope as before."""
     scene = _scene(lifecycle_world, target, scope)
+    if scope == harness_contract.PROJECT:
+        team = scene.apm("install", scene.spec)
+        assert team.returncode == 0, _flat(team)
+    lock_path = scene.manifest_root / "apm.lock.yaml"
+    team_lock = lock_path.read_bytes() if lock_path.is_file() else None
+    before = scene.snapshot()
+
+    result = scene.apm("install", scene.spec, "--target", "all")
+
+    assert result.returncode == 0, _flat(result)
+    skill = scene.primitive_path("skills", SKILL)
+    assert skill in scene.deployed(), f"--target all did not deploy {skill}: {scene.deployed()}"
+    if scope == harness_contract.PROJECT:
+        assert lock_path.read_bytes() == team_lock, (
+            f"--target all changed the lock\n{_flat(result)}"
+        )
+        receipt = _receipt(lifecycle_world)
+        team_files = [p for p, e in receipt.items() if e.get("harness") == target]
+        assert not team_files, f"the team's {target} files were recorded as personal: {team_files}"
+        locked = [p for p in receipt if p in team_lock.decode("utf-8")]
+        assert not locked, f"personal files are in the lock: {locked}"
+    scene.witness("HC-ALL-01", before, result, Evidence(exit=0, present={scene.root_id: [skill]}))
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01", scope=harness_contract.PROJECT))
+def test_hc_all_01_with_no_declared_targets(lifecycle_world: World, target, scope) -> None:
+    """Negative control (#6608, rule (e)): no ``targets:`` key, the old row verbatim."""
+    scene = _scene(lifecycle_world, target, scope)
+    manifest = scene.manifest_root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data.pop("targets", None)
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     before = scene.snapshot()
 
     result = scene.apm("install", scene.spec, "--target", "all")
