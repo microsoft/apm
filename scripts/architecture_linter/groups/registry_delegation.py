@@ -19,6 +19,9 @@ from scripts.architecture_linter.checks.registry_console_streams import (
 from scripts.architecture_linter.checks.registry_harness_literals import (
     RULES as _HARNESS_LITERAL_RULES,
 )
+from scripts.architecture_linter.checks.registry_json_error_messages import (
+    RULES as _JSON_ERROR_MESSAGE_RULES,
+)
 from scripts.architecture_linter.checks.registry_lens_observation import (
     RULES as _LENS_OBSERVATION_RULES,
 )
@@ -59,6 +62,7 @@ RULES = (
     + _MCP_REMOVAL_RULES
     + _MODULE_OWNERSHIP_RULES
     + _CONSOLE_STREAM_RULES
+    + _JSON_ERROR_MESSAGE_RULES
     + _HARNESS_LITERAL_RULES
     + _LENS_OBSERVATION_RULES
     + _MCP_EFFECTIVE_REGISTRIES_RULES

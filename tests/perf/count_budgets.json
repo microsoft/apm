@@ -1588,14 +1588,14 @@
   },
   "imports": {
     "list": {
-      "budget": 103,
-      "measured": 103,
+      "budget": 104,
+      "measured": 104,
       "measured_by_platform": {
-        "linux": 103,
-        "darwin": 103
+        "linux": 104,
+        "darwin": 104
       },
-      "reason": "modules 'apm list -f json' imports beyond 'import apm_cli.cli' on the first-run journey (empty project, empty HOME, minimal env). Exact per platform, no slack, shrink-only: linux 103, darwin 103 (local). filelock now loads at the first cache lock, not on 'apm list' (-8 modules at filelock 4.2.10, -21 at 4.3.3). The trim to +90: #5817",
-      "pr": "#5817; filelock 4.3.3 bump"
+      "reason": "modules 'apm list -f json' imports beyond 'import apm_cli.cli' on the first-run journey (empty project, empty HOME, minimal env). Exact per platform, no slack, shrink-only: linux 104, darwin 104 (local). filelock now loads at the first cache lock, not on 'apm list' (-8 modules at filelock 4.2.10, -21 at 4.3.3). The trim to +90: #5817 +1 for core/json_envelope, the one --format json envelope owner apm list now shares with outdated, deps list and update (#2070).",
+      "pr": "#5817; filelock 4.3.3 bump; #6357"
     }
   }
 }

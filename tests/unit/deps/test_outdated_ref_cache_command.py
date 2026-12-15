@@ -75,6 +75,8 @@ def test_outdated_command_dedupes_and_preserves_correctness(tmp_path):
     # Same upstream repo -> one listing; highest tag is v2.0.0 (newer).
     inner.list_remote_refs.return_value = [_tag("v1.0.0"), _tag("v2.0.0")]
 
+    # Built before LockFile is patched, so it is a real lockfile.
+    lockfile = _make_lockfile(deps)
     cwd = os.getcwd()
     with (
         patch(_PATCH_MIGRATE),
@@ -84,7 +86,7 @@ def test_outdated_command_dedupes_and_preserves_correctness(tmp_path):
         patch(_PATCH_DOWNLOADER, return_value=inner),
         patch(_PATCH_AUTH),
     ):
-        mock_lf_cls.read.return_value = _make_lockfile(deps)
+        mock_lf_cls.read.return_value = lockfile
         try:
             os.chdir(tmp_path)
             # -j 0 => sequential, so the dedup count is deterministic.

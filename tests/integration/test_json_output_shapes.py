@@ -382,6 +382,70 @@ LIST = {
 LIST_GLOBAL = {**LIST, "context": {**LIST["context"], "roots": {"user": str}}}
 LIST_ERROR = {**_LIST_HEADER, "errors": [{"code": str, "message": str}]}
 
+# #2070: apm outdated / apm deps list share the apm list envelope, payload under "data".
+_ERRORS = [{"code": str, "message": str, "package?": _STR_OR_NULL}]
+OUTDATED_ROW = {
+    "package": str,
+    "lock_key": str,
+    "status": str,
+    "basis": _STR_OR_NULL,
+    "current": _STR_OR_NULL,
+    "wanted": _STR_OR_NULL,
+    "latest": _STR_OR_NULL,
+    "locked": {"version": _STR_OR_NULL, "ref": _STR_OR_NULL, "commit": _STR_OR_NULL},
+    "source": _STR_OR_NULL,
+    "outside_constraint": bool,
+    "replacement": bool,
+    "available_tags": [str],
+    "reason": _STR_OR_NULL,
+}
+OUTDATED = {
+    **_LIST_HEADER,
+    "data": {
+        "scope": str,
+        "coverage": {"locked": int, "compared": int, "not_compared": int, "complete": bool},
+        "summary": {
+            "outdated": int,
+            "up-to-date": int,
+            "unknown": int,
+            "not-comparable": int,
+            "skipped": int,
+            "origin-conflict": int,
+            "access-denied": int,
+        },
+        "packages": [OUTDATED_ROW],
+    },
+    "errors?": _ERRORS,
+}
+JSON_ERROR = {**_LIST_HEADER, "errors": _ERRORS}
+DEPS_LIST_PACKAGE = {
+    "name": str,
+    "version": _STR_OR_NULL,
+    "source": str,
+    "orphaned": bool,
+    "insecure": bool,
+    "insecure_via": _STR_OR_NULL,
+    "primitives": {"prompts": int, "instructions": int, "agents": int, "skills": int, "hooks": int},
+    "mcp_servers": (int, None),
+    "targets": {"evidence": str, "names": [str], "notes": [str]},
+}
+DEPS_LIST = {
+    **_LIST_HEADER,
+    "data": {
+        "filters": {"insecure": bool},
+        "complete": bool,
+        "scopes": [
+            {
+                "scope": str,
+                "installed": bool,
+                "packages": [DEPS_LIST_PACKAGE],
+                "orphaned": [str],
+                "uninspected": [str],
+            }
+        ],
+    },
+}
+
 DISCOVERY = {
     **_V1,
     "scope": str,
@@ -1026,3 +1090,53 @@ def test_discovery_report_json_keeps_its_shape(tmp_path: Path, apm_binary_path: 
     assert payload["findings"], result.stdout
     assert _mismatches(payload, DISCOVERY) == []
     assert _seeded_breaks(payload, DISCOVERY)
+
+
+def test_outdated_json_keeps_its_report_shape(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    lockfile = LockFile()
+    lockfile.add_dependency(
+        LockedDependency(repo_url="_local/tool", source="local", version="1.0.0")
+    )
+    (cli.project / LOCKFILE_NAME).write_text(lockfile.to_yaml(), encoding="utf-8")
+
+    result = cli.run("outdated", "--format", "json")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["data"]["packages"][0]["status"] == "skipped"
+    assert _mismatches(payload, OUTDATED) == []
+    assert _seeded_breaks(payload, OUTDATED)
+    _assert_nested_breaks(payload, OUTDATED, "data", "packages", 0)
+
+
+def test_outdated_json_without_lockfile_keeps_its_error_shape(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+
+    result = cli.run("outdated", "--format", "json")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert _mismatches(payload, JSON_ERROR) == []
+    assert _seeded_breaks(payload, JSON_ERROR)
+
+
+def test_deps_list_json_keeps_its_inventory_shape(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    cli.write("apm_modules/acme/tools/apm.yml", "name: tools\nversion: 1.0.0\n")
+    cli.write(
+        "apm_modules/acme/tools/.apm/skills/x/SKILL.md", "---\nname: x\ndescription: x\n---\nx\n"
+    )
+    cli.lock(("acme/tools", "1.0.0", 1, None))
+
+    result = cli.run("deps", "list", "--format", "json")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["data"]["scopes"][0]["packages"], result.stdout
+    assert _mismatches(payload, DEPS_LIST) == []
+    assert _seeded_breaks(payload, DEPS_LIST)
+    _assert_nested_breaks(payload, DEPS_LIST, "data", "scopes", 0, "packages", 0)
