@@ -589,3 +589,26 @@ def test_a_deferred_pre_install_that_writes_a_root_skill_deploys_it(
     deployed = world.root / ".agents" / "skills" / "demo" / "SKILL.md"
     assert deployed.is_file(), _one_line(result)
     assert "body" in deployed.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the git shim and script are POSIX shell")
+def test_a_catalog_plugin_nested_in_a_declared_git_root_refuses_before_pre_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6448 (#6546 review): one catalog plugin under a directly declared Git root refuses
+    the install before the ``pre-install`` script runs and before any fetch."""
+    world = _World(tmp_path, apm_binary_path)
+    world.catalog("acme", "packages/review")
+    world.declare("acme")
+    manifest = load_yaml(world.root / "apm.yml")
+    manifest["dependencies"]["apm"].append(f"{_HOST}/acme/skills")
+    dump_yaml(manifest, world.root / "apm.yml")
+    log = tmp_path / "events.log"
+    _log_events(world, log)
+
+    result = world.run(*_INSTALL, expected=1)
+
+    output = _one_line(result)
+    assert "packages/review" in output, output
+    assert "pre-install" not in _events(log), output
+    assert "fetch" not in _events(log), output

@@ -1023,22 +1023,22 @@ def holding_install_pre_install(
 def install_defers_pre_install(apm_package: Any) -> bool:
     """Whether ``apm install`` holds ``pre-install`` until the root checks (#6448).
 
-    The one decision: only two or more root marketplace declarations can share
-    a Git source (#6406), and only a catalog that exists before the script can
-    be read before it. A local catalog a ``pre-install`` script generates is
-    absent beforehand, so the script then fires first, as it always has.
+    The one decision: only root declarations whose refusal needs a catalog read
+    defer: two or more marketplace declarations can share a Git source (#6406),
+    and one beside a direct Git root can resolve inside it (#3699). Only a
+    catalog that exists before the script can be read before it. A local catalog
+    a ``pre-install`` script generates is absent beforehand, so the script then
+    fires first, as it always has.
     """
     from apm_cli.marketplace.client import local_catalog_present
     from apm_cli.marketplace.errors import MarketplaceNotFoundError
     from apm_cli.marketplace.project_marketplaces import declared_catalog_metadata
     from apm_cli.marketplace.registry import get_marketplace_by_name
 
-    declared = [
-        ref
-        for ref in (*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies())
-        if ref.is_marketplace
-    ]
-    if len(declared) < 2:
+    roots = (*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies())
+    declared = [ref for ref in roots if ref.is_marketplace]
+    git_root = any(not ref.is_marketplace and not ref.is_local for ref in roots)
+    if not declared or (len(declared) < 2 and not git_root):
         return False
     for ref in declared:
         try:
