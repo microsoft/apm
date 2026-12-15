@@ -1,16 +1,17 @@
 """Hooks before an install refused from apm.yml (#6448).
 
 A repository declared beside its own subdirectory package (#3699) is refused
-before any bundle hook is reconciled. Two marketplace declarations sharing a
-Git source (#6406) are refused after hook reconciliation, which then writes
-nothing: on a fresh project and on one whose bundle hooks are already
+before any bundle hook is reconciled: a bundle hook whose approval the user
+revoked is still in place after the refusal. Two marketplace declarations
+sharing a Git source (#6406) are refused after hook reconciliation, which then
+writes nothing: on a fresh project and on one whose bundle hooks are already
 reconciled. A control proves the write counter sees writes: a revoked
 approval is retired before the refusal, the user's own revocation taking
 effect.
 
 Writes are counted at the operating-system boundary (an audit hook on opens
-for writing, renames, removals, directory and mode changes), only while
-``reconcile_scope_bundle_hooks`` runs inside an in-process ``apm install``.
+for writing, renames, removals, directory and mode changes) during an
+in-process ``apm install``, on paths below the project's ``.claude`` folder.
 """
 
 from __future__ import annotations
@@ -63,75 +64,75 @@ _WRITE_EVENTS = frozenset(
 _COUNTING: dict = {"active": False, "writes": []}
 
 
+def _record(event: str, path: object) -> None:
+    if isinstance(path, (str, bytes, os.PathLike)):
+        _COUNTING["writes"].append((event, os.path.abspath(os.fsdecode(path))))
+
+
 def _count_writes(event: str, args: tuple) -> None:
     if not _COUNTING["active"]:
         return
     if event == "open":
-        _path, mode, flags = (*args, None, None, None)[:3]
+        path, mode, flags = (*args, None, None, None)[:3]
         if (isinstance(mode, str) and any(c in mode for c in "wax+")) or (
             isinstance(flags, int) and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC)
         ):
-            _COUNTING["writes"].append(event)
-    elif event in _WRITE_EVENTS:
-        _COUNTING["writes"].append(event)
+            _record(event, path)
+    elif event in _WRITE_EVENTS and args:
+        _record(event, args[0])
 
 
 sys.addaudithook(_count_writes)
 
 
-def _install(project: Path, env: dict[str, str]) -> tuple[object, int, int]:
-    """``apm install`` in process: ``(result, reconcile calls, writes while reconciling)``."""
+def _install(project: Path, env: dict[str, str]) -> tuple[object, int]:
+    """``apm install`` in process: ``(result, writes below the project's .claude)``."""
     from apm_cli.cli import cli
-    from apm_cli.install import local_bundle_hook_trust as trust
 
-    original = trust.reconcile_scope_bundle_hooks
-    calls: list[int] = []
-
-    def counted(*args, **kwargs):
-        calls.append(1)
-        _COUNTING["active"], _COUNTING["writes"] = True, []
-        try:
-            return original(*args, **kwargs)
-        finally:
-            _COUNTING["active"] = False
-
+    hooks_root = os.path.abspath(project / ".claude") + os.sep
     cwd = os.getcwd()
     os.chdir(project)
+    _COUNTING["active"], _COUNTING["writes"] = True, []
     try:
         with (
             patch.dict(os.environ, env, clear=True),
-            patch.object(trust, "reconcile_scope_bundle_hooks", counted),
             patch("apm_cli.commands._helpers.check_for_updates", return_value=None),
         ):
             result = CliRunner().invoke(cli, ["install", "--no-policy"])
     finally:
+        _COUNTING["active"] = False
         os.chdir(cwd)
-    return result, len(calls), len(_COUNTING["writes"]) if calls else 0
+    return result, sum(path.startswith(hooks_root) for _event, path in _COUNTING["writes"])
 
 
 def _one_line(result) -> str:
     return " ".join((result.output or "").split())
 
 
-def test_nested_declarations_refuse_before_any_hook_is_reconciled(tmp_path: Path) -> None:
-    project = tmp_path / "proj"
-    project.mkdir()
-    dump_yaml(
-        {
-            "name": "proj",
-            "version": "1.0.0",
-            "targets": ["claude"],
-            "dependencies": {"apm": ["test/mono", "test/mono/packages/x"]},
-        },
-        project / "apm.yml",
-    )
+def test_nested_declarations_refuse_before_any_hook_is_reconciled(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A reconciliation would retire the hook whose approval the user revoked; it stays."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    project = world.consumer("nested", targets=("claude",))
+    _allow(project, key)
+    world.apm(project, "install", str(bundle), "--no-policy")
+    world.apm(project, "install", "--no-policy")
+    assert _hook_entries(project) == {"PreToolUse": ["Bash"]}
+    lock_before = (project / "apm.lock.yaml").read_bytes()
+    manifest = load_yaml(project / "apm.yml")
+    manifest["executables"] = {}  # the user revokes the bundle's approval
+    manifest.setdefault("dependencies", {})["apm"] = ["test/mono", "test/mono/packages/x"]
+    dump_yaml(manifest, project / "apm.yml")
 
-    result, calls, _writes = _install(project, {**os.environ, "HOME": str(tmp_path / "home")})
+    result, writes = _install(project, world.env)
 
     assert result.exit_code == 1, _one_line(result)
     assert _NESTED in _one_line(result)
-    assert calls == 0
-    assert not (project / "apm.lock.yaml").exists()
+    assert writes == 0
+    assert _hook_entries(project) == {"PreToolUse": ["Bash"]}
+    assert (project / "apm.lock.yaml").read_bytes() == lock_before
 
 
 def _skills_source(world: MarketplacePackWorld) -> str:
@@ -193,10 +194,9 @@ def test_shared_source_refusal_writes_no_hook(tmp_path: Path, apm_binary_path: P
 
     measured = {name: _install(project, world.env) for name, project in projects.items()}
 
-    for name, (result, calls, writes) in measured.items():
+    for name, (result, writes) in measured.items():
         assert result.exit_code == 1, (name, _one_line(result))
         assert _SHARED in _one_line(result), name
-        assert calls == 1, name
         assert (writes > 0) is (name == "revoked"), (name, writes)
     assert _hook_entries(projects["reconciled"]) == {"PreToolUse": ["Bash"]}
     assert _hook_entries(projects["revoked"]) == {}
