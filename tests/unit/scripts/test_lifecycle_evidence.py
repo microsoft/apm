@@ -1448,6 +1448,20 @@ def test_wraps_are_undone_at_the_command_own_console_width() -> None:
         check_cli_output(args, result, env={"COLUMNS": "400"})
 
 
+@pytest.mark.parametrize("ambient", ["33", "400"])
+def test_an_ambient_columns_never_changes_the_width_of_a_command_without_env(
+    monkeypatch, ambient: str
+) -> None:
+    """Without the command's env the width is Rich's 80, whatever the runner's terminal says."""
+    monkeypatch.setenv("COLUMNS", ambient)
+    head, tail = "/" + "p" * 79, "/" + "q" * 79
+    stdout = (
+        f"[*] Validating 1 package...\n[+] \n{head}\n{tail}\n"
+        f"[>] Installing 1 new package...\n  [+] \n{head}\n{tail}\n (local)\n"
+    )
+    check_cli_output(("install",), _cli(("install",), stdout))
+
+
 def test_known_output_cell_is_a_strict_expected_failure() -> None:
     cell = KnownOutputCell(
         "sample-cell", "I6", "#1", lambda args, _scenario: args[:1] == ("install",), "stdout"

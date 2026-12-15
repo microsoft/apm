@@ -535,8 +535,12 @@ _VERBOSE_LABELS = ("Phase:",)
 
 
 def console_width(env: Mapping[str, str] | None) -> int:
-    """The width a command's console wraps at: its own COLUMNS, else Rich's default."""
-    value = (os.environ if env is None else env).get("COLUMNS", "").strip()
+    """The width a command's console wraps at: its own COLUMNS, else Rich's default.
+
+    Only the environment the command ran with counts; without one the width is
+    Rich's default, never this process's (the runner's terminal) COLUMNS.
+    """
+    value = (env or {}).get("COLUMNS", "").strip()
     return int(value) if value.isdigit() and int(value) > 0 else DEFAULT_CONSOLE_WIDTH
 
 
@@ -639,7 +643,8 @@ def output_violations(
     """Every I6, I8 and I9 violation in one APM command result.
 
     *env* is the environment the command ran with; ``None`` falls back to this
-    process's environment.
+    process's environment for APM_DEBUG, and to Rich's default for the wrap
+    width (``console_width``).
     """
     found: list[OutputViolation] = []
     # A path-corner world puts non-ASCII characters in the test's own paths;
