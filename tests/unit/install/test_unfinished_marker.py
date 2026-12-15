@@ -361,3 +361,61 @@ def test_a_committed_root_record_replayed_from_its_root_unmarks_its_source(
     assert not killed.path.exists()
     assert not _marker(deploy).exists()
     assert not _marker(workspace).exists(), "S kept a marker with no journal behind it"
+
+
+def test_a_linked_apm_yml_marks_and_settles_the_folder_it_names(tmp_path: Path, monkeypatch):
+    """#6649 review (manifest_journal.py:313): S/apm.yml links to T/apm.yml, so an install
+    in S publishes T's file. T is marked before the record, and unmarked by the identity
+    the install recorded, even after the link moves elsewhere."""
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source, target, later = tmp_path / "S", tmp_path / "T", tmp_path / "U"
+    for folder in (source, target, later):
+        folder.mkdir()
+    (target / "apm.yml").write_bytes(_PRIOR)
+    (later / "apm.yml").write_bytes(_PRIOR)
+    (source / "apm.yml").symlink_to(target / "apm.yml")
+    journal = ManifestJournal(source / "apm.yml", source, _PRIOR, ["./x"])
+    marked = _marker(target).is_file()
+
+    (source / "apm.yml").unlink()
+    (source / "apm.yml").symlink_to(later / "apm.yml")
+    journal.discard()
+
+    assert marked, "T's readers would skip the journal of the apm.yml they read"
+    assert not _marker(target).exists()
+    assert not _marker(later).exists()
+
+
+def test_a_torn_root_record_stops_its_source_readers_and_its_source_install_sets_it_aside(
+    tmp_path: Path, monkeypatch
+):
+    """#6649 review (manifest_journal.py:83): a bootstrap `apm install --root D` from S was
+    killed and its record, keyed by D, is torn, so nothing in it names S/apm.yml. S's
+    readers still stop on it, and `apm install` in S sets it aside and unmarks S."""
+    from unittest.mock import MagicMock
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.manifest_journal import (
+        forget_invocation_state,
+        replay_abandoned_manifest,
+        settle_marker,
+    )
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source, deploy = tmp_path / "S", tmp_path / "D"
+    source.mkdir()
+    deploy.mkdir()
+    killed = ManifestJournal(source / "apm.yml", deploy, None, ["./x"])
+    killed.publish("name: s\nversion: 1.0.0\ndependencies:\n  apm: [./x]\n")
+    killed.path.write_bytes(b"{not json\n")  # the kill tore the record
+    forget_invocation_state()
+
+    stopped = unfinished_install_advice(InstallScope.PROJECT, source, stops=True)
+    replay_abandoned_manifest(source, MagicMock(), source / "apm.yml")
+    settle_marker(source, source / "apm.yml")
+
+    assert stopped is not None and str(killed.path) in stopped, stopped
+    assert not killed.path.exists()
+    assert not _marker(source).exists()
+    assert unfinished_install_advice(InstallScope.PROJECT, source, stops=True) is None
