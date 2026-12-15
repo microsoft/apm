@@ -105,6 +105,7 @@ def _remove(path: Path) -> None:
 
     global _ACTIVE
     if _ACTIVE is not None and _ACTIVE.path == path:
+        _ACTIVE.forget_staged()  # replay abandons it: no stale overlay or companion stays
         _ACTIVE = None  # this process journals that record no longer
 
     with contextlib.suppress(FileNotFoundError):
@@ -310,7 +311,8 @@ class ManifestJournal:
         self._record["commit"] = lockfile_identity
         _write(self.path, self._record)
 
-    def discard(self) -> None:
+    def forget_staged(self) -> None:
+        """Drop the staged apm.yml and its lockfile companion: it will never be published."""
         if self.staged is not None:
             from apm_cli.deps.lockfile_write_authority import forget_lockfile_companion
 
@@ -318,6 +320,9 @@ class ManifestJournal:
             _STAGED.pop(self.staged[0], None)
             self.staged = None
             _forget_manifest_reads()
+
+    def discard(self) -> None:
+        self.forget_staged()
         _remove(self.path)
 
 
