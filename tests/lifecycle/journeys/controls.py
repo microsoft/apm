@@ -67,7 +67,7 @@ class Scenario:
 class Control:
     id: str
     oracle: str
-    seed: str  # an escaped bug of SEED_CORPUS, or "design" for a design-doc control
+    seed: str  # an escaped bug of SEED_CORPUS, or "design[-<variant>]" for a design-doc control
     fault: str
     clean: Scenario
     faulted: Scenario
@@ -129,6 +129,8 @@ def _control(
     return Control(f"{oracle}:{seed}", oracle, seed, fault, clean, faulted_scenario, survivor)
 
 
+# A prose line holding the project path (N4 unwraps such lines for transcripts).
+_AGENT_CONFIG = "Agent config for <PROJECT> is up to date.\n"
 _AUDIT = "apm audit --ci"
 _AUDIT_RED = "[x] lockfile-exists: apm.lock.yaml is missing. Run 'apm install' to create it.\n"
 _AUDIT_GREEN = "[+] All 6 checks passed.\n"
@@ -206,6 +208,13 @@ CONTROLS: tuple[Control, ...] = (
         "a diagnostic is printed twice",
         Scenario(_step(), (Scripted(0, _INSTALLED),)),
         outputs=(Scripted(0, _INSTALLED + "[*] Installed 1 APM dependency.\n"),),
+    ),
+    _control(
+        "O4",
+        "design-wrapped",
+        "a prose line naming a path is printed twice around another prose line",
+        Scenario(_step(), (Scripted(0, _INSTALLED + _AGENT_CONFIG),)),
+        outputs=(Scripted(0, _INSTALLED + _AGENT_CONFIG + "Harnesses: claude\n" + _AGENT_CONFIG),),
     ),
     # #5453: the unmanaged-files gate misses the MCP config an install writes.
     _control(

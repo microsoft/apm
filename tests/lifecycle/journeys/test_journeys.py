@@ -984,7 +984,13 @@ class JourneyRun:
         for command in facts.apm:
             # Help prose wraps freely; O7 owns help output, O4 owns diagnostics.
             helps = "--help" in driver.command_args(command.line)
-            for name, text in (("stdout", command.stdout), ("stderr", command.stderr)):
+            # Line-preserving streams: unwrapping (for transcripts) joins prose lines
+            # and would hide a line printed twice around a wrapped path.
+            streams = (
+                ("stdout", self._normalize(command.result.stdout)),
+                ("stderr", self._normalize(command.result.stderr)),
+            )
+            for name, text in streams:
                 lines = [] if helps else text.splitlines()
                 found += [
                     f"{command.line!r} {name} repeats {d!r}"
