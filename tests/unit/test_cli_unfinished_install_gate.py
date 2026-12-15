@@ -452,3 +452,22 @@ def test_the_remedy_for_an_unreadable_record_runs_in_its_scope(
     advice = unfinished_install_advice(scope, workspace, stops=True)
 
     assert advice is not None and f"Run {remedy} to continue." in advice, advice
+
+
+def test_apm_doctor_stops_on_an_unfinished_install(tmp_path, monkeypatch) -> None:
+    """#6649 review (cli.py:617): `apm doctor` reads the project's manifest and installed
+    packages, so it is a reader the gate stops like the others."""
+    from apm_cli.cli import cli
+    from apm_cli.install.unfinished_marker import marker_path
+
+    workspace, _record = _unreadable_record(tmp_path, monkeypatch)
+    marker = marker_path(workspace)
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    (workspace / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(workspace)
+
+    result = CliRunner().invoke(cli, ["doctor"])
+
+    assert result.exit_code == 1, result.output
+    assert "An interrupted" in result.output, result.output

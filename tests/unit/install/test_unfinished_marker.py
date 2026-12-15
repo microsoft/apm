@@ -534,3 +534,48 @@ def test_a_deeply_nested_root_record_stops_its_source_and_keeps_its_marker(
     assert advice is not None and f"delete {killed.path}" in advice, advice
     assert _marker(source).is_file()
     assert killed.path.read_bytes() == b"[" * 200_000
+
+
+def test_an_owner_file_a_marker_lists_is_never_taken_for_a_record(tmp_path: Path, monkeypatch):
+    """#6649 review (manifest_journal.py:94): only the record name shape is a record; an
+    owner lock (or a kept copy) next to it is never read, set aside or renamed."""
+    from unittest.mock import MagicMock
+
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest
+
+    source, _deploy, killed = _killed_root_add(tmp_path, monkeypatch)
+    owner = killed.path.with_name(killed.path.name + ".owner")
+    kept = killed.path.with_name(killed.path.name + ".unreadable")
+    kept.write_bytes(b"{")
+    with open(_marker(source), "a", encoding="utf-8") as handle:
+        handle.write(f"{owner}\n{kept}\n")
+    owned = owner.read_bytes() if owner.exists() else None
+
+    replay_abandoned_manifest(source, MagicMock(), source / "apm.yml")
+
+    assert (owner.read_bytes() if owner.exists() else None) == owned
+    assert kept.read_bytes() == b"{"
+    assert not owner.with_name(owner.name + ".unreadable").exists()
+
+
+def test_an_empty_root_record_is_torn_for_its_source(tmp_path: Path, monkeypatch):
+    """#6649 review (unfinished_marker.py:106): a listed D record holding `{}` names no
+    apm.yml, so it is torn for S: S's readers stop on it, S's install sets it aside."""
+    from unittest.mock import MagicMock
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest, settle_marker
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    source, _deploy, killed = _killed_root_add(tmp_path, monkeypatch)
+    killed.path.write_bytes(b"{}\n")
+    logger = MagicMock()
+
+    stopped = unfinished_install_advice(InstallScope.PROJECT, source, stops=True)
+    replay_abandoned_manifest(source, logger, source / "apm.yml")
+    settle_marker(source, source / "apm.yml")
+
+    assert stopped is not None and "Run 'apm install' to continue." in stopped, stopped
+    assert not killed.path.exists()
+    assert logger.warning.call_count == 1
+    assert not _marker(source).exists()

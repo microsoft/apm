@@ -1022,3 +1022,45 @@ def test_a_record_nested_too_deeply_is_refused_cleanly_and_skipped_by_discovery(
 
     assert record.read_bytes() == nested
     assert f"delete {record}" in logger.error.call_args.args[0]
+
+
+@pytest.mark.parametrize("edited", [True, False], ids=["user-edited", "unedited"])
+def test_a_failed_bootstrap_install_never_deletes_an_apm_yml_the_user_edited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edited: bool
+) -> None:
+    """#6649 review (manifest_journal.py:945): an install that created apm.yml fails; its
+    rollback removes the file only while it still holds the bytes the install wrote."""
+    from apm_cli.install.manifest_journal import rollback_manifest
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    manifest = workspace / "apm.yml"
+    journal = ManifestJournal(manifest, workspace, None, ["./x"])
+    journal.publish("name: project\nversion: 1.0.0\n")  # a bootstrap writes it at once
+    if edited:
+        manifest.write_bytes(b"name: project\nversion: 1.0.0\n# mine\n")
+
+    rollback_manifest(manifest, None, None, False, journal=journal)
+
+    if edited:
+        assert manifest.read_bytes() == b"name: project\nversion: 1.0.0\n# mine\n"
+    else:
+        assert not manifest.exists()
+
+
+def test_a_refused_commit_point_prints_an_error_line(
+    workspace: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#6649 review (manifest_journal.py:493): the refusal over a user's edit is an error
+    and reads as one, with the [x] status symbol."""
+    journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+    journal.publish(_NEW.decode())
+    (workspace / "apm.yml").write_bytes(_USERS)
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        publish_staged_manifest(journal)
+
+    captured = capsys.readouterr()
+    line = next(x for x in (captured.out + captured.err).splitlines() if "changed while" in x)
+    assert line.lstrip().startswith("[x]"), line
