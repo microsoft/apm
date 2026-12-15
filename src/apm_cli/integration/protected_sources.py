@@ -37,24 +37,31 @@ def _lexical(anchor: Path, local_path: str) -> str:
     return _key(joined)
 
 
-def _committed_lock(path: Path):
-    """The lockfile as committed on disk, before this command staged any change.
+def _lock_views(path: Path) -> list:
+    """The lockfile this run started with, plus its staged view when it staged one.
 
-    A command stages its lockfile writes until it completes, so these are the
-    bytes the run started with: an uninstalled dependency is still named. With
-    nothing staged, :meth:`LockFile.read` already is this view: no second read.
+    The run-start view reuses the pipeline's own first read (no filesystem call);
+    a lockfile the run never read is read once. A command stages its lockfile
+    writes until it completes, so the run-start view still names an uninstalled
+    dependency.
     """
     from apm_cli.deps.lockfile import LockFile
+    from apm_cli.deps.lockfile_read_memo import run_start_read
     from apm_cli.deps.lockfile_regular import read_lockfile_text
     from apm_cli.deps.lockfile_write_authority import has_staged_lockfile
 
-    if has_staged_lockfile(path) is None:
-        return None
-    try:
-        text = read_lockfile_text(path)
-    except FileNotFoundError:
-        return None
-    return LockFile.from_yaml(text) if text else None
+    staged = has_staged_lockfile(path) is not None
+    views = [LockFile.read(path)] if staged else []
+    run_start = run_start_read(path)
+    if run_start is None and staged:
+        try:
+            text = read_lockfile_text(path)
+            run_start = LockFile.from_yaml(text) if text else None
+        except FileNotFoundError:
+            run_start = None
+    elif run_start is None:
+        run_start = LockFile.read(path)
+    return [*views, run_start]
 
 
 def _canonical(reference, anchor: Path) -> str:
@@ -78,16 +85,19 @@ def _declared_source_keys(anchor: Path) -> set[str]:
     declared spelling is also kept lexically, so no extra filesystem call is made.
     """
     from apm_cli.core.scope import manifest_file
-    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.deps.lockfile import get_lockfile_path
     from apm_cli.deps.path_anchoring import resolve_local_dep_dirs
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.replacement import project_manifest_dependencies
 
     keys: set[str] = set()
     lock_path = get_lockfile_path(anchor)
-    for read in (LockFile.read, _committed_lock):  # staged view and the run-start bytes
+    try:
+        views = _lock_views(lock_path)
+    except Exception:  # an unreadable lock protects nothing it cannot name
+        views = []
+    for lockfile in views:
         try:
-            lockfile = read(lock_path)
             if lockfile is not None:
                 resolved = resolve_local_dep_dirs(lockfile, anchor).values()
                 keys.update(_key(str(path)) for path in resolved)

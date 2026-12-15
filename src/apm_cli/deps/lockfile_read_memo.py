@@ -29,6 +29,8 @@ from typing import Any, TypeVar
 
 _T = TypeVar("_T")
 _MEMO: dict[Path, tuple[tuple, bytes]] = {}
+# The first disk read of each path this run: the bytes the run started with.
+_RUN_START: dict[Path, bytes] = {}
 _MEMO_LOCK = threading.Lock()
 
 
@@ -70,18 +72,34 @@ def remember(path: Path, kind: str, payload: Any, lock: _T) -> _T:
     except (pickle.PicklingError, TypeError, AttributeError):
         return lock
     version = _version(path, kind, payload)
+    key = Path(os.path.abspath(path))
     with _MEMO_LOCK:
-        _MEMO[Path(os.path.abspath(path))] = (version, snapshot)
+        _MEMO[key] = (version, snapshot)
+        if kind == "disk":
+            _RUN_START.setdefault(key, snapshot)
     return lock
+
+
+def run_start_read(path: Path):
+    """An independent copy of this run's first disk read of *path*, else ``None``.
+
+    No filesystem call: a caller that needs the bytes the run started with (for
+    example after the command staged a change) reuses the read the pipeline made.
+    """
+    with _MEMO_LOCK:
+        held = _RUN_START.get(Path(os.path.abspath(path)))
+    return None if held is None else pickle.loads(held)  # noqa: S301 -- this process's own read
 
 
 def forget_lockfile_read(path: Path) -> None:
     """Forget the read remembered for *path*: APM just wrote, removed or restored it."""
     with _MEMO_LOCK:
         _MEMO.pop(Path(os.path.abspath(path)), None)
+        _RUN_START.pop(Path(os.path.abspath(path)), None)
 
 
 def clear_lockfile_read_memo() -> None:
     """Forget every remembered read (a new run starts from disk)."""
     with _MEMO_LOCK:
         _MEMO.clear()
+        _RUN_START.clear()
