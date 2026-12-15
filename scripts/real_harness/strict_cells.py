@@ -215,7 +215,8 @@ class StrictCell(probe.Cell):
                 [
                     "git",
                     "config",
-                    "--global",
+                    "--file",
+                    str(self.home / ".gitconfig"),
                     f"url.file://{bare}.insteadOf",
                     VENDOR_URL,
                 ],

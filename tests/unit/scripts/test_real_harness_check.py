@@ -420,6 +420,30 @@ def test_a_startup_only_copilot_upgrade_session_fails_with_a_token(tmp_path: Pat
     ]
 
 
+def test_a_frozen_refusal_that_writes_under_home_is_not_refused(tmp_path: Path) -> None:
+    """VL :356: the zero-write check covers the project AND every HOME the cell uses."""
+    cell = upgrade_cells.UpgradeCell(tmp_path / "cells", "claude", "upgrade", "project")
+    roots = cell.frozen_roots()
+    assert roots == {
+        "project": cell.project,
+        "home": cell.home,
+        "home-clone": cell.clone_homes["clone"],
+        "home-fork": cell.clone_homes["fork"],
+    }
+    receipt = cell.home / ".apm" / "deployment-receipts" / "r.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("{}", encoding="utf-8")
+    before = upgrade_cells.snapshot(roots)
+    refusal = "[x] --frozen: deployed files do not match"
+    assert upgrade_cells.frozen_verdict(1, refusal, before, before)[0] == "REFUSED"
+    receipt.write_text('{"written": true}', encoding="utf-8")
+    verdict, reason, writes = upgrade_cells.frozen_verdict(
+        1, refusal, before, upgrade_cells.snapshot(roots)
+    )
+    assert (verdict, writes) == ("ERROR", ["home/.apm/deployment-receipts/r.json"])
+    assert "home/.apm/deployment-receipts/r.json" in reason
+
+
 TOKEN = "github_pat_" + "A1b2C3d4E5" * 8 + "xyz"
 
 

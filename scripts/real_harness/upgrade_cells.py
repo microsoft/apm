@@ -116,6 +116,30 @@ def edit_verdict(seen: dict) -> tuple[str, str]:
     return "PARTIAL", f"v2 loaded, but names_unchanged={names}, content_edited={content}"
 
 
+def snapshot(roots: dict[str, Path]) -> dict[str, dict[str, str]]:
+    """sha256 per file under each named root (.git skipped)."""
+    return {name: _digest(path) for name, path in roots.items()}
+
+
+def frozen_verdict(
+    exit_code: int, output: str, before: dict[str, dict], after: dict[str, dict]
+) -> tuple[str, str, list[str]]:
+    """REFUSED only for a nonzero --frozen refusal that changed no byte under any root.
+
+    ``before`` and ``after`` are :func:`snapshot` results over the project, the
+    cell's HOME (APM_HOME and the harness homes live under it) and every other
+    HOME the cell uses; a write anywhere there is not a clean refusal (#5749).
+    """
+    writes = sorted(
+        f"{root}/{path}"
+        for root in sorted(set(before) | set(after))
+        for path in sorted(set(before.get(root, {})) | set(after.get(root, {})))
+        if before.get(root, {}).get(path) != after.get(root, {}).get(path)
+    )
+    clean = exit_code != 0 and not writes and "--frozen" in output
+    return ("REFUSED" if clean else "ERROR"), f"exit {exit_code}; writes={writes[:4]}", writes
+
+
 class UpgradeCell(probe.Cell):
     """The J29 journey for one harness at project scope; ``execute`` returns one row per step."""
 
@@ -269,6 +293,14 @@ class UpgradeCell(probe.Cell):
         }
         self.rows.append(row)
 
+    def frozen_roots(self) -> dict[str, Path]:
+        """Every root the frozen install could write: the project and each HOME the cell uses."""
+        return {
+            "project": self.project,
+            "home": self.home,
+            **{f"home-{name}": home for name, home in self.clone_homes.items()},
+        }
+
     def row_signals(self, step: str, seen: dict | None) -> dict:
         """Copilot session rows carry their authenticated-reply proof for --fail-blocked."""
         if self.harness != "copilot" or step in NO_SESSION_STEPS:
@@ -351,19 +383,18 @@ class UpgradeCell(probe.Cell):
 
     def rollback_steps(self) -> None:
         self.git("checkout", "HEAD~1", "--", "apm.yml", "apm.lock.yaml")
-        before = _digest(self.project)
+        roots = self.frozen_roots()
+        before = snapshot(roots)
         proc = self.apm("rollback-frozen", ["install", "--no-policy"], self.project)
-        after = _digest(self.project)
-        output = proc.stdout + proc.stderr
-        clean = proc.returncode != 0 and before == after and "--frozen" in output
-        reason = (
-            f"exit {proc.returncode}; writes={sorted(set(before.items()) ^ set(after.items()))[:4]}"
+        after = snapshot(roots)
+        verdict, reason, writes = frozen_verdict(
+            proc.returncode, proc.stdout + proc.stderr, before, after
         )
         self.add_row(
             "rollback-frozen",
-            "REFUSED" if clean else "ERROR",
+            verdict,
             reason,
-            {"no_writes": before == after},
+            {"no_writes": not writes, "writes": writes[:20], "roots": sorted(roots)},
         )
         # The refusal's hint: move the edited files aside, then install.
         backup = self.project / "edits-backup" / "SKILL.md"
