@@ -244,7 +244,7 @@ class DistributedAgentsCompiler:
 
             # Phase 0: Context Link Resolution
             # Register all context files and compile referenced ones
-            self.link_resolver.ambiguous_links.clear()
+            self.link_resolver.clear_link_findings()
             self.link_resolver.register_contexts(primitives)
 
             # Build list of files to scan for context references
@@ -764,16 +764,9 @@ class DistributedAgentsCompiler:
             footer_mode = agents_md_mode if is_root else "full"
             sections.extend(build_generation_footer(footer_mode))
 
-        content = "\n".join(sections)
-
-        # Resolve context links in the generated content
-        content = self.link_resolver.resolve_links_for_compilation(
-            content=content,
-            source_file=placement.agents_path.parent,
-            compiled_output=placement.agents_path,
-        )
-
-        return content
+        # Each instruction's context links resolved from its own file above (#6035);
+        # the header and footer hold none, so the output needs no second pass.
+        return "\n".join(sections)
 
     def _is_placement_empty_shell(
         self,

@@ -104,6 +104,8 @@ class UnifiedLinkResolver:
         # Every file per bare name, and the names compile found ambiguous (#6035).
         self.context_candidates: builtins.dict[str, builtins.list[Path]] = {}
         self.ambiguous_links: builtins.dict[str, tuple[Path, ...]] = {}
+        # (linking file, link) pairs whose path leaves the linking package (#6035).
+        self.escaped_links: builtins.set[tuple[str, str]] = builtins.set()
         # Authoritative source-package root, set by integrators after
         # init_link_resolver(). Used by generalized in-package asset
         # rewriting (#1147). None for compile / legacy callers disables
@@ -246,9 +248,18 @@ class UnifiedLinkResolver:
         """
         return self.resolve_links_for_compilation(content, instruction_file, output)
 
+    def clear_link_findings(self) -> None:
+        """Forget the ambiguous and escaping links of an earlier compile."""
+        self.ambiguous_links.clear()
+        self.escaped_links.clear()
+
     def ambiguous_link_warnings(self) -> builtins.list[str]:
-        """One warning per context file name compile could not resolve to one package."""
-        warnings = []
+        """One warning per ambiguous context name, and per link that leaves its package."""
+        warnings = [
+            f"Context link '{link}' in {source} leaves its package; left as written. "
+            "Link a context file inside the package that holds the instruction."
+            for source, link in sorted(self.escaped_links)
+        ]
         for name, candidates in sorted(self.ambiguous_links.items()):
             shown = ", ".join(sorted(portable_relpath(path, self.base_dir) for path in candidates))
             warnings.append(
@@ -453,8 +464,18 @@ class UnifiedLinkResolver:
         source_dir = source_file if source_file.is_dir() else source_file.parent
         filename = Path(link_path).name
         candidates = self.context_candidates.get(filename, [])
-        for root in (source_dir, self.base_dir):
+        package_root = self._package_root_of(source_dir)
+        roots = (
+            (source_dir,)
+            if package_root != self.base_dir.resolve()
+            else (source_dir, self.base_dir)
+        )
+        for root in roots:
             potential_path = (root / link_path).resolve()
+            if not potential_path.is_relative_to(package_root):
+                # A ../ escape or a symlink out of the package: never read outside it.
+                self.escaped_links.add((portable_relpath(source_file, self.base_dir), link_path))
+                return None
             if potential_path.is_file():
                 # Keep the discovered spelling of a registered file (stable output bytes).
                 return next(
@@ -466,6 +487,17 @@ class UnifiedLinkResolver:
         if len(candidates) > 1:
             self.ambiguous_links[filename] = tuple(candidates)
         return None
+
+    def _package_root_of(self, source_dir: Path) -> Path:
+        """The realpath of the package holding *source_dir*: the folder above its
+        ``.apm``/``.github`` primitive folder, else the project root (#6035)."""
+        project = self.base_dir.resolve()
+        for folder in (source_dir, *source_dir.parents):
+            if folder.name in {".apm", ".github"}:
+                return folder.parent.resolve()
+            if folder.resolve() == project:
+                break
+        return project
 
     def _resolve_to_actual_file(self, link_path: str, source_file: Path) -> Path | None:
         """Resolve a link path to the actual file on disk.
