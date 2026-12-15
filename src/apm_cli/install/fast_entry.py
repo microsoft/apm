@@ -127,7 +127,9 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
     # its callback holds no lifecycle lock, so the owner takes it for its own I/O.
     return click.Command(
         "install",
-        callback=run if _decide_only() else keeps_generated_marking(run, locked=True),
+        callback=run
+        if _decide_only()
+        else keeps_generated_marking(run, locked=True, defer_to_frozen=True),
         params=[click.Option(["--frozen"], is_flag=True, default=None)],
         add_help_option=False,
     )

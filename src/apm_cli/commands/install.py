@@ -1112,7 +1112,7 @@ def _handle_mcp_install(  # noqa: PLR0913
 @click.pass_context
 @refuse_unusable_github_host  # before the lifecycle lock: a refusal writes nothing
 @serialized_lifecycle_unless_fresh_preview("dry_run")
-@keeps_generated_marking
+@keeps_generated_marking(defer_to_frozen=True)
 def install(  # noqa: PLR0913
     ctx,
     packages,

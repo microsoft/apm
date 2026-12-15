@@ -448,6 +448,7 @@ def keeps_generated_marking(
     *,
     locked: bool = False,
     project_root: Callable[[], Path] | None = None,
+    defer_to_frozen: bool = False,
 ) -> Any:
     """Wrap a project-scope lifecycle command so the block follows its lockfile.
 
@@ -458,10 +459,12 @@ def keeps_generated_marking(
     (the fast install entry), so the preflight and the sync each take it.
     *project_root*: the command's own project discovery (``apm update`` walks up
     from a subdirectory); the working directory or ``--root`` otherwise.
+    *defer_to_frozen*: an install entry, whose frozen disposition decides whether a
+    damaged file refuses the run or only warns (``note_frozen_run``).
     """
     if run is None:
         return lambda inner: keeps_generated_marking(
-            inner, locked=locked, project_root=project_root
+            inner, locked=locked, project_root=project_root, defer_to_frozen=defer_to_frozen
         )
     signature = inspect.signature(run)
 
@@ -477,8 +480,7 @@ def keeps_generated_marking(
             target = _Target(project_root() if project_root else Path.cwd())
         if target.path is None:  # not in a git work tree: nothing to mark
             return run(*args, **kwargs)
-        explicit_frozen = arguments.get("frozen") is True
-        return _run_marked(run, args, kwargs, target, locked=locked, frozen=explicit_frozen)
+        return _run_marked(run, args, kwargs, target, locked=locked, defer=defer_to_frozen)
 
     return wrapped
 
@@ -498,14 +500,12 @@ def _run_marked(
     target: _Target,
     *,
     locked: bool,
-    frozen: bool,
+    defer: bool,
 ) -> _T:
     _FROZEN_RUN.clear()
     _PENDING_REFUSAL.clear()
-    if frozen:
-        _FROZEN_RUN.append(True)
     with _serialized(locked):
-        _preflight(target, frozen=frozen)
+        _preflight(target, defer=defer)
     lock_before = _lock_stamp(target.project_root)
     succeeded = False
     try:
@@ -522,24 +522,19 @@ def _run_marked(
         _finish(target, lock_before, succeeded=succeeded, locked=locked)
 
 
-def _preflight(target: _Target, *, frozen: bool) -> None:
+def _preflight(target: _Target, *, defer: bool) -> None:
     """Refuse a damaged file before the command changes anything.
 
-    A frozen install never touches the file, so it only warns (#3207 amendment 3):
-    an explicit --frozen at once; under CI the run may be an implied --frozen, so
-    the decision waits for the frozen disposition (``note_frozen_run``).
+    An install defers to its frozen disposition, decided before it deploys: a
+    frozen install (explicit or CI-implied) never touches the file, so it only
+    warns (#3207 amendment 3); a normal one refuses (``note_frozen_run``).
     """
-    from ..service import ci_selects_frozen
-
     try:
         target.preflight()
     except GeneratedMarkingRefused as error:
-        if frozen:
-            _warn_refusal(error)
-        elif ci_selects_frozen():
-            _PENDING_REFUSAL[:] = [error]
-        else:
+        if not defer:
             _exit_refused(error)
+        _PENDING_REFUSAL[:] = [error]
 
 
 def _warn_refusal(error: GeneratedMarkingRefused) -> None:
