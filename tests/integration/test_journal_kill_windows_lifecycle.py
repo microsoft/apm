@@ -1096,11 +1096,13 @@ def test_a_full_journal_filesystem_at_the_commit_mark_still_rolls_the_whole_add_
     assert _state(world) == converged
 
 
+@pytest.mark.parametrize("clean_root", [False, True], ids=["compile", "compile-root-clean"])
 def test_a_killed_root_bootstrap_stops_readers_of_the_apm_yml_it_wrote(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, clean_root: bool
 ) -> None:
     """``apm install --root D <package>`` from S keys its record by D but writes S/apm.yml:
-    a reader of S finds that record by the manifest it names and stops."""
+    a reader of S finds that record by the manifest it names and stops, also when it
+    deploys into another, clean root (``compile --root CLEAN`` still reads S/apm.yml)."""
     world = build_world(tmp_path / "killed", apm_binary_path, installed=False)
     (world.project / "apm.yml").unlink()
     delta = world.write_package("delta")
@@ -1117,13 +1119,17 @@ def test_a_killed_root_bootstrap_stops_readers_of_the_apm_yml_it_wrote(
     )
     assert (world.project / "apm.yml").is_file() and _records(world), "no half-applied bootstrap"
     half = _state(world)
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    reader = ("compile", "--root", str(clean)) if clean_root else ("compile",)
 
-    result = world.apm("compile")
+    result = world.apm(*reader)
 
     output = " ".join(f"{result.stdout} {result.stderr}".split())
     assert result.returncode == 1, evidence(result)
-    assert "An interrupted" in output, evidence(result)
+    assert "An interrupted" in output and f"--root {deploy}" in output, evidence(result)
     assert _state(world) == half, "compile changed the half-applied project"
+    assert not any(clean.iterdir()), "compile wrote into the clean root"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the owner holder uses fcntl")
