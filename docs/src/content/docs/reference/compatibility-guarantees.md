@@ -26,11 +26,9 @@ These three rules apply to every surface below:
   ([#6302](https://github.com/microsoft/apm/issues/6302)).
 
 Earlier deprecations keep their [announced removal targets](../#deprecations),
-subject to their release conditions. [Context files](../primitive-types/#migrate-context-files)
-still work. Their [removal](https://github.com/microsoft/apm/issues/6035#issuecomment-7698490841)
-is postponed until a migration preserves relative links, and is not scheduled.
-Removal also requires a decision on reclassifying context files, a reviewed
-scope that supersedes the original and [migration notes](https://github.com/microsoft/apm/issues/6272).
+subject to their release conditions. [Context files](../primitive-types/#reference-files)
+are no longer deprecated: they are reference files linked from instructions, and
+no removal is planned ([#6035](https://github.com/microsoft/apm/issues/6035)).
 
 Current and planned checks:
 
