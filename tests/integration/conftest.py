@@ -20,6 +20,7 @@ import platform as _platform
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from functools import cache, lru_cache
 from pathlib import Path
