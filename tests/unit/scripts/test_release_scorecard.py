@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-ci-validation-topology")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-ci-validation-topology")]
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "release_scorecard.py"
 
@@ -157,6 +157,8 @@ def test_the_last_working_release_line(line: str, expected: str | None) -> None:
     [
         ("0.3.0-rc.1", True),
         ("0.41.0rc1", True),
+        ("v0.41.0rc1", True),
+        ("v0.41.0-rc.1", True),
         ("0.41.0b2", True),
         ("0.41.0a1", True),
         ("1.0.0-beta.2", True),
@@ -168,6 +170,8 @@ def test_the_last_working_release_line(line: str, expected: str | None) -> None:
     ids=[
         "semver-rc",
         "pep440-rc",
+        "v-pep440-rc",
+        "v-semver-rc",
         "pep440-b",
         "pep440-a",
         "semver-beta",
