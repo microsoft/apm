@@ -1133,6 +1133,7 @@ def _audit_ci_gate(
                 ),
                 no_policy=no_policy,
                 policy_source=fetch_result.source,
+                audit=True,
             )
             if policy_obj.enforcement == "block":
                 ci_result.checks.extend(policy_result.checks)

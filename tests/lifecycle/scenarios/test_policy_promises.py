@@ -1025,6 +1025,23 @@ def test_recorded_targets_do_not_satisfy_require_explicit_targets(lifecycle_worl
     assert _project_bytes(lifecycle_world) == before
 
 
+def test_require_explicit_targets_never_changes_an_up_to_date_install(
+    lifecycle_world, monkeypatch
+) -> None:
+    """Audit-only: with the rule on and no targets, a repeated install stays the verified no-op."""
+    _explicit_targets_policy(lifecycle_world, "policy-g9b-noop", require_explicit_targets=True)
+    _declare_targets(lifecycle_world, {})
+    (lifecycle_world.project / ".claude").mkdir(exist_ok=True)  # install autodetects claude
+    first = driver.run(lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec])
+    assert first.returncode == 0, _text(first)
+    monkeypatch.setitem(lifecycle_world.env, "APM_INSTALL_FAST_PATH", "trace")
+    before = _project_bytes(lifecycle_world)
+    again = driver.run(lifecycle_world, ["install"])
+    assert again.returncode == 0, _text(again)
+    assert "install fast path: no-op (desired state already deployed)" in again.stderr, _text(again)
+    assert _project_bytes(lifecycle_world) == before
+
+
 @pytest.mark.parametrize("rule", ["absent", "false"])
 def test_require_explicit_targets_is_off_by_default(lifecycle_world, rule) -> None:
     """Without the opt-in, an apm.yml with no targets raises no explicit-targets violation."""
