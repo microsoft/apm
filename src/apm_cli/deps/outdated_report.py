@@ -52,7 +52,19 @@ def _locked(dep) -> dict:
 
 def _known(dep, row: OutdatedRow | None = None) -> tuple:
     """The path-valued fields a row's prose may embed, replaced whole before it is shown."""
-    return (row.package if row else None, dep.get_unique_key(), getattr(dep, "local_path", None))
+    return (
+        row.package if row else None,
+        dep.get_unique_key(),
+        getattr(dep, "local_path", None),
+        _replacement_path(dep),
+    )
+
+
+def _replacement_path(dep) -> str | None:
+    """The local path a replaced dependency's bytes come from (``replacement: <path>``)."""
+    if getattr(dep, "replacement", None) is None or not getattr(dep, "is_local_source", False):
+        return None
+    return dep.to_dependency_ref().local_path
 
 
 def _checked_entry(dep, row: OutdatedRow) -> dict:
