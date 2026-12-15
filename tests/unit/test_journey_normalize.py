@@ -18,6 +18,9 @@ def test_golden_rules_follow_the_o4_exemptions_and_resolve_order() -> None:
     wrapped = "$ apm audit --help\n  [experimental]\n  [experimental]\n"
     assert norm.golden_problems(wrapped) == []
     assert norm.golden_problems(wrapped + text) == ["duplicate line '|     +- wrote: .mcp.json'"]
+    # A --help after `--` belongs to the forwarded MCP server, not to APM.
+    forwarded = text.replace("--frozen", "--mcp demo -- server --help")
+    assert norm.golden_problems(forwarded) == ["duplicate line '|     +- wrote: .mcp.json'"]
     first = ["[>] Resolving b...", "[>] Resolving a...", "[i] Targets: copilot"]
     second = ["[>] Resolving a...", "[>] Resolving b...", "[i] Targets: copilot"]
     assert norm.canonical(first) == norm.canonical(second)
@@ -50,6 +53,11 @@ def test_the_volatile_masks_keep_a_real_content_change_visible() -> None:
     assert golden("[i] Current version: 1.2.3\n") == golden("[i] Current version: 9.9.9\n")
     assert golden("[i] Current version: 1.2.3\n") != golden("[i] Latest version: 1.2.3\n")
     assert golden("| Version | 1.0.0 |\n") != golden("| Version | 2.0.0 |\n")
+    assert golden("[+] You're already on the latest version: 1.2.3\n") == golden(
+        "[+] You're already on the latest version: 9.9.9\n"
+    )
+    # Only the running APM's version is volatile; a package's version is content.
+    assert golden("  version: 1.0.0\n") != golden("  version: 2.0.0\n")
     assert golden("(cached, fetched 6s ago)") == golden("(cached, fetched 40s ago)")
     assert golden("(cached, fetched 6s ago)") != golden("(fresh, fetched 6s ago)")
 

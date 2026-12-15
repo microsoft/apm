@@ -82,6 +82,8 @@ _INSTALL = "apm install"
 _SAMPLE = "apm install microsoft/apm-sample-package#v1.0.0"
 _SAMPLE_DOCS = {"page": "consumer/install-packages.md", "commands": [_SAMPLE]}
 _FROZEN = "apm install --frozen"
+# The --help after `--` belongs to the MCP server; APM's own output is still checked.
+_FORWARDED_HELP = "apm install --mcp demo -- server --help"
 _INSTALLED = "[+] acme/skills #v1.0.0\n[*] Installed 1 APM dependency.\n"
 _LOCK_OK = "dependencies:\n- repo_url: acme/skills\n  local_path: ../sibling\n"
 
@@ -207,6 +209,13 @@ CONTROLS: tuple[Control, ...] = (
         "design",
         "a diagnostic is printed twice",
         Scenario(_step(), (Scripted(0, _INSTALLED),)),
+        outputs=(Scripted(0, _INSTALLED + "[*] Installed 1 APM dependency.\n"),),
+    ),
+    _control(
+        "O4",
+        "design-forwarded-help",
+        "a diagnostic is printed twice by an install that forwards --help to its MCP server",
+        Scenario(_step(run=(_FORWARDED_HELP,)), (Scripted(0, _INSTALLED),)),
         outputs=(Scripted(0, _INSTALLED + "[*] Installed 1 APM dependency.\n"),),
     ),
     _control(

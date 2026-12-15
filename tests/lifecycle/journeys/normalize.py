@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path, PurePath
 
 GOLDEN_SCHEMA = 1
@@ -37,8 +37,12 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _SUBSTITUTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     # N3: the version line carries the build commit.
     (re.compile(r"version \d+\.\d+\.\d+\S*(?: \([0-9a-f]{7,40}\))?"), "version <VER>"),
-    # N3: the running APM a self-update check names ("Current version: 0.40.4").
-    (re.compile(r"\bversion: \d+\.\d+\.\d+[^\s,;]*"), "version: <VER>"),
+    # N3: the running APM a self-update check names ("Current version: 0.40.4",
+    # "already on the latest version: 0.40.4"); any other "version:" is content.
+    (
+        re.compile(r"\b(Current|the latest) version: \d+\.\d+\.\d+[^\s,;]*"),
+        r"\1 version: <VER>",
+    ),
     # N3: the running APM a newer-writer warning names (#5549).
     (re.compile(r"this APM \d+\.\d+\.\d+[^\s.,;]*"), "this APM <VER>"),
     # N2: hex ids.
@@ -237,6 +241,18 @@ def adjacent_tokens(lines: Iterable[str]) -> list[str]:
     return sorted({m.group(0) for line in lines for m in _ADJACENT_TOKEN.finditer(line)})
 
 
+def asks_apm_help(args: Sequence[str]) -> bool:
+    """Whether APM itself is asked for help (O4, N7, help checks).
+
+    A ``--help`` after ``--`` belongs to the forwarded command
+    (``apm install --mcp demo -- server --help``), so APM's output is still checked.
+    """
+    own = list(args)
+    if "--" in own:
+        own = own[: own.index("--")]
+    return "--help" in own
+
+
 def golden_problems(text: str, allow: Iterable[str] = ()) -> list[str]:
     """N7: a golden must keep O3 (ASCII) and O4 (no duplicate line within one command).
 
@@ -255,7 +271,7 @@ def golden_problems(text: str, allow: Iterable[str] = ()) -> list[str]:
                 problems.extend(
                     f"duplicate line {dup!r}" for dup in duplicate_lines(command, allow)
                 )
-            command, helps = [], "--help" in line.split()
+            command, helps = [], asks_apm_help(line.split())
         elif not line.startswith(("--- ", "[exit ", "#")):
             command.append(line)
     return problems

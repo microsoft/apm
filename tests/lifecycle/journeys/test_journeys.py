@@ -753,7 +753,7 @@ class JourneyRun:
             names = (*names, *_APM_HOME_WRITES_ON_SUCCESS.get(args[0], ()))
         if args[0] == "lifecycle" and args[1:2] not in (("trust",), ("untrust",)):
             names = ()
-        if not names or "--help" in args:
+        if not names or norm.asks_apm_help(args):
             return ()
         try:
             base = self.world.apm_home.relative_to(self.world.home).as_posix()
@@ -983,7 +983,7 @@ class JourneyRun:
         found = []
         for command in facts.apm:
             # Help prose wraps freely; O7 owns help output, O4 owns diagnostics.
-            helps = "--help" in driver.command_args(command.line)
+            helps = norm.asks_apm_help(driver.command_args(command.line))
             # Line-preserving streams: unwrapping (for transcripts) joins prose lines
             # and would hide a line printed twice around a wrapped path.
             streams = (
@@ -1070,7 +1070,7 @@ class JourneyRun:
                     for name in experimental
                     if re.search(rf"\bapm {name}\b", section)
                 ]
-            elif "--help" in args and step.get("help_docs"):
+            elif norm.asks_apm_help(args) and step.get("help_docs"):
                 shown, documented = help_flags(command.stdout), docs_flags(step["help_docs"])
                 if shown != documented:
                     found.append(
