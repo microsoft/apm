@@ -135,7 +135,12 @@ def test_an_environment_value_is_written_as_the_harness_reference(
 
     assert result.returncode == 0, describe(result)
     argv = _argv(scene, target, config, key)
-    assert ["--key", reference] == argv[argv.index("--key") : argv.index("--key") + 2], argv
+    if launcher == "docker":
+        # The image follows the docker runtime arguments.
+        at = argv.index("--key")
+        assert argv[at : at + 2] == ["--key", reference], argv
+    else:
+        assert argv[-2:] == ["--key", reference], argv
     assert _files_holding(scene.project, _MARK) == []
     assert _files_holding(scene.home, _MARK) == []
 
