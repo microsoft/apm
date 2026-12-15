@@ -22,11 +22,14 @@ from contextlib import contextmanager
 
 
 def _adopt_early_request() -> bool:
-    """A SIGTERM that landed while this module was importing (cli._sigterm_before_owner)."""
-    entry = sys.modules.get("apm_cli.cli")
-    early = bool(getattr(entry, "_sigterm_before_owner", False))
+    """A SIGTERM that landed while this module was importing.
+
+    The CLI's handler marks it on the ``apm_cli`` package (never ``__main__``).
+    """
+    package = sys.modules.get("apm_cli")
+    early = bool(getattr(package, "_sigterm_before_owner", False))
     if early:
-        entry._sigterm_before_owner = False
+        package._sigterm_before_owner = False
     return early
 
 
