@@ -29,13 +29,20 @@ from tests.spec_conformance.published_schemas import (
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-SPEC-schema-bytes-immortal")]
 
 
-def _git(root: Path, *args: str) -> None:
+LF_RULE = "text eol=lf"
+
+
+def _git(root: Path, *args: str) -> str:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG")}
     env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
-    subprocess.run(
-        ["git", "-C", str(root), *identity, *args], check=True, capture_output=True, env=env
-    )
+    return subprocess.run(
+        ["git", "-C", str(root), *identity, *args],
+        check=True,
+        capture_output=True,
+        env=env,
+        text=True,
+    ).stdout.strip()
 
 
 @pytest.fixture
@@ -45,6 +52,7 @@ def repo(tmp_path: Path) -> Path:
     shutil.copytree(REPO_ROOT / SCHEMA_DIR, root / SCHEMA_DIR)
     (root / LEDGER).parent.mkdir(parents=True)
     shutil.copy(REPO_ROOT / LEDGER, root / LEDGER)
+    (root / ".gitattributes").write_text(f"{SCHEMA_DIR.as_posix()}/*.json {LF_RULE}\n", "utf-8")
     _git(root, "init", "-q", "-b", "main")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "publish")
@@ -128,15 +136,33 @@ def test_a_copy_reusing_a_published_id_fails(
     assert "is shared by lockfile-copy.schema.json, lockfile-v0.1.schema.json" in out.err
 
 
-def test_a_windows_checkout_reads_the_published_bytes(
+def test_a_crlf_checkout_keeps_the_published_bytes(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     target = repo / SCHEMA_DIR / "lockfile-v0.1.schema.json"
-    target.write_bytes(target.read_bytes().replace(b"\n", b"\r\n"))
+    target.unlink()
+    _git(repo, "-c", "core.autocrlf=true", "-c", "core.eol=crlf", "checkout", "--", ".")
 
     code, out = _run(repo, capsys)
 
+    assert b"\r" not in target.read_bytes()
     assert (code, out.err) == (0, "")
+
+
+def test_a_committed_crlf_schema_fails_as_a_byte_change(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    relative = (SCHEMA_DIR / "lockfile-v0.1.schema.json").as_posix()
+    target = repo / relative
+    target.write_bytes(target.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    blob = _git(repo, "hash-object", "-w", "--no-filters", relative)
+    _git(repo, "update-index", "--cacheinfo", f"100644,{blob},{relative}")
+    _git(repo, "commit", "-q", "-m", "commit CRLF past the eol rule")
+
+    code, out = _run(repo, capsys)
+
+    assert code == 1
+    assert out.err == f"[x] lockfile-v0.1.schema.json: published schema bytes changed. {REMEDY}\n"
 
 
 def test_editing_a_schema_and_its_digest_together_fails_against_the_merge_base(

@@ -8,9 +8,10 @@ bytes. ``scripts/check_schema_ids.py`` only compares the source with the docs
 build, so nothing caught an in-place edit until this guard.
 
 ``published_schema_digests.json`` is the schema part of the release ledger:
-every resource under ``docs/public/specs/schemas/`` with its ``$id`` and
-sha256 (line endings normalised to LF, so a Windows checkout reads the bytes
-the site serves). Two checks hold it:
+every resource under ``docs/public/specs/schemas/`` with its ``$id`` and the
+sha256 of its raw bytes. ``.gitattributes`` checks these files out with LF on
+every platform, so a checkout never changes their bytes, and a CRLF blob
+committed past that rule fails like any other byte change. Two checks hold it:
 
 * the files match the ledger: a listed resource that changes, loses its
   ``$id`` or disappears fails, and so does an unlisted resource or a ``$id``
@@ -47,7 +48,7 @@ ID_PREFIX = "https://microsoft.github.io/apm/specs/schemas/"
 
 
 def digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def schema_id(path: Path) -> object:
