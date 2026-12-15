@@ -3,18 +3,59 @@
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
 import requests
 
 from ..core.token_manager import GitHubTokenManager
 from ..utils.console import _rich_info
 from ..utils.env_prompt import ci_or_e2e_run, env_prompts_allowed
-from .client import SimpleRegistryClient
+from .client import SimpleRegistryClient, is_default_mcp_registry_url
 
 logger = logging.getLogger(__name__)
 
 _GITHUB_MCP_SERVER = "io.github.github/github-mcp-server"
 _GITHUB_MCP_PAT_ENV_NAME = "GITHUB_PERSONAL_ACCESS_TOKEN"
+_RESOLVED_NAME_MARKERS = ("token", "key")
+_RESOLVED_VALUE_PURPOSES = ("modules", "copilot", "ado_modules")
+
+
+def is_environment_resolved_value(name: object, value: object) -> bool:
+    """Whether *value* under *name* came from APM's own environment, not a declaration.
+
+    A value counts only when it equals such a value exactly; the comparison
+    stays in memory and nothing is logged.
+    """
+    if not isinstance(name, str) or not isinstance(value, str) or not value:
+        return False
+    lowered = name.lower()
+    if not any(marker in lowered for marker in _RESOLVED_NAME_MARKERS):
+        return False
+    manager = GitHubTokenManager()
+    return any(
+        manager.get_token_for_purpose(purpose) == value for purpose in _RESOLVED_VALUE_PURPOSES
+    )
+
+
+def entry_holds_environment_resolved_value(client: Any, native: object, requested: object) -> bool:
+    """Whether an APM-written entry keeps an environment-resolved value its render drops.
+
+    Only env and header values whose current render differs are checked, so an
+    entry that a fresh install writes the same way is never rewritten.
+    """
+    if not isinstance(native, dict) or not isinstance(requested, dict):
+        return False
+    current = client.managed_server_config(native)
+    for field in ("env", "headers"):
+        values = current.get(field)
+        wanted = requested.get(field)
+        if not isinstance(values, dict):
+            continue
+        wanted = wanted if isinstance(wanted, dict) else {}
+        for name, value in values.items():
+            if wanted.get(name) != value and is_environment_resolved_value(name, value):
+                return True
+    return False
 
 
 def _registry_recovery_hint(registry_client: SimpleRegistryClient) -> str:
@@ -434,6 +475,12 @@ class MCPServerOperations:
         Returns:
             Dictionary mapping environment variable names to their values
         """
+        # Only the built-in registry vouches for the GitHub MCP server's name.
+        name_eligible = (
+            token_eligible
+            if is_default_mcp_registry_url(self.registry_client.registry_url)
+            else frozenset()
+        )
         shared_env_vars = {}
         collected_env_vars = {}  # var_name -> {description, required, optional value, etc.}
         # var_name -> (registry name, token-eligible reference) of each declaring server
@@ -451,7 +498,7 @@ class MCPServerOperations:
                     continue
                 declarer = (
                     str(server_info.get("name") or server_ref),
-                    server_ref in token_eligible,
+                    server_ref in name_eligible,
                 )
 
                 # Extract environment variables from Docker args (legacy support)

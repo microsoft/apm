@@ -563,6 +563,14 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         """Extra target-specific guidance for a preserved conflicting entry."""
         return None
 
+    def refreshes_render(self, native: object, requested: object) -> bool:
+        """Whether an unchanged declaration still rewrites this APM-written entry."""
+        from ...registry.operations import entry_holds_environment_resolved_value
+
+        return self.refreshes_environment_renders or entry_holds_environment_resolved_value(
+            self, native, requested
+        )
+
     def managed_server_config(self, native: dict) -> dict:
         """Return connection data for an actual-write fingerprint."""
         return dict(native)
