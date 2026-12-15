@@ -159,6 +159,7 @@ def _orphaned_store(tmp_path, monkeypatch):
     write_seam.write_text_lf(agents / "a.md", "v2\n")
     [store] = (tmp_path / "home" / "install-snapshots").glob("deploy-*")
     journal_modes.release_store_owner(store)  # the install died: its owner lock is gone
+    write_seam.stop_listening(transaction._record_deploy_write)  # and so did its listener
     return project, store
 
 
@@ -254,9 +255,13 @@ def test_the_gate_reads_scope_and_root_as_each_command_parses_them() -> None:
     assert checked > 50
 
 
-@pytest.mark.parametrize("unfinished", [True, False], ids=["unfinished", "clean"])
+@pytest.mark.parametrize(
+    ("unfinished", "dry_run"),
+    [(True, False), (False, False), (True, True)],
+    ids=["unfinished", "clean", "dry-run-unfinished"],
+)
 def test_a_watch_recompile_off_the_command_thread_is_gated(
-    tmp_path, monkeypatch, unfinished: bool
+    tmp_path, monkeypatch, unfinished: bool, dry_run: bool
 ) -> None:
     """#6467 review: ``compile --watch`` recompiles on the observer's thread, which has
     no Click context; each recompile still runs the command's gate under the lock."""
@@ -281,7 +286,7 @@ def test_a_watch_recompile_off_the_command_thread_is_gated(
     )
     with click.Context(click.Command("compile")) as ctx:
         ctx.meta["apm.lifecycle_recheck"] = gate
-        handler = APMFileHandler("AGENTS.md", None, False, False, logger)
+        handler = APMFileHandler("AGENTS.md", None, False, dry_run, logger)
     observer = threading.Thread(target=handler._recompile, args=("apm.yml",), name="observer")
     observer.start()
     observer.join(60)
@@ -347,3 +352,22 @@ def test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked(
 
     assert (advice is not None) is stops, advice
     assert written.exists() is record
+
+
+def test_the_orphaned_store_leaves_no_listener_at_the_write_seam(tmp_path, monkeypatch) -> None:
+    """#6467 review: the simulated dead install stops listening, so a later write in this
+    process is never journaled into its store."""
+    from apm_cli.integration import write_seam
+
+    project, store = _orphaned_store(tmp_path, monkeypatch)
+
+    def contents() -> dict[str, bytes]:
+        return {p.name: p.read_bytes() for p in store.rglob("*") if p.is_file()}
+
+    before = contents()
+    later = project / ".github" / "agents" / "b.md"
+
+    write_seam.write_text_lf(later, "later\n")
+
+    assert later.read_text(encoding="utf-8") == "later\n"
+    assert contents() == before
