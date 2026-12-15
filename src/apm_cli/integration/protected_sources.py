@@ -197,6 +197,24 @@ def _cowork_target(rel_path: str) -> Path | None:
         return None
 
 
+def _physical(path_text: str) -> str:
+    """*path_text* spelled through its directory's physical location, once per directory.
+
+    At user scope a harness folder may be a link the user owns (``~/.agents/skills``
+    to ``~/.claude/skills``, #5578), so a claim names a source through that alias.
+    One realpath per distinct directory per command; a false match only releases.
+    """
+    parent, name = os.path.split(path_text)
+    memo = invocation_memo("protected_sources")
+    key = ("physical", parent)
+    real = None if memo is None else memo.get(key)
+    if real is None:
+        real = os.path.realpath(parent)
+        if memo is not None:
+            memo[key] = real
+    return _key(os.path.join(real, name))
+
+
 def protected_source(project_root: Path, rel_path: str, user_scope: bool = False) -> bool:
     """Whether *rel_path* is, or lies inside, a local source the project declares."""
     sources, real_root = _protected(project_root, user_scope)
@@ -212,6 +230,8 @@ def protected_source(project_root: Path, rel_path: str, user_scope: bool = False
         candidates = {_key(rel)}
     else:
         candidates = {_key(str(project_root / rel)), _key(f"{real_root}/{rel}")}
+        if user_scope:  # a user-owned harness link may alias the source (#5578)
+            candidates.add(_physical(str(project_root / rel)))
     return any(_at_or_below(candidate, sources) for candidate in candidates)
 
 
