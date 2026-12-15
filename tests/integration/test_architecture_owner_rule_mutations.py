@@ -661,24 +661,41 @@ _NEEDLE_RULE = "install-deployment-provenance-state"
 _NEEDLE_CALL = "            self.note_rendered_write(dest)\n"
 
 
-def _needle_report(
-    original: str, replacement: str, path: str = _NEEDLE_PATH, rule: str = _NEEDLE_RULE
-) -> object:
+def _mutated_report(path: str, rule: str, edits: tuple[tuple[str, str], ...]) -> object:
     source = (ROOT / path).read_text(encoding="utf-8")
-    assert source.count(original) == 1
-    mutated = source.replace(original, replacement)
-    ast.parse(mutated)
-    return run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
+    for original, replacement in edits:
+        assert source.count(original) == 1
+        source = source.replace(original, replacement)
+    ast.parse(source)
+    return run_selected_rules(ROOT, (rule,), source_overrides={path: source})
+
+
+def _needle_report(original: str, replacement: str) -> object:
+    return _mutated_report(_NEEDLE_PATH, _NEEDLE_RULE, ((original, replacement),))
+
+
+def _assert_rule_reports(report: object, rule: str, path: str, message: str) -> None:
+    assert report.failures == ()
+    assert any(
+        item.rule_id == rule and item.path == path and message in item.message
+        for item in report.violations
+    )
+
+
+def _assert_rule_silent(report: object, rule: str, path: str) -> None:
+    assert report.failures == ()
+    assert not [item for item in report.violations if item.rule_id == rule and item.path == path]
+
+
+def _assert_every_source_parses(report: object) -> None:
+    assert report.failures == ()
+    assert not [item for item in report.violations if "unparsable source" in item.message]
 
 
 def test_a_required_needle_kept_only_in_a_comment_fails_its_guard() -> None:
     report = _needle_report(_NEEDLE_CALL, "            pass  # self.note_rendered_write(dest)\n")
-    assert report.failures == ()
-    assert any(
-        item.rule_id == _NEEDLE_RULE
-        and item.path == _NEEDLE_PATH
-        and "Final-rendered writes must be reported" in item.message
-        for item in report.violations
+    _assert_rule_reports(
+        report, _NEEDLE_RULE, _NEEDLE_PATH, "Final-rendered writes must be reported"
     )
 
 
@@ -720,19 +737,8 @@ def test_a_required_needle_kept_only_in_a_comment_fails_its_guard() -> None:
 def test_a_guard_once_satisfied_by_prose_now_needs_the_code(
     rule: str, path: str, edits: tuple[tuple[str, str], ...], message: str
 ) -> None:
-    clean = run_selected_rules(ROOT, (rule,))
-    assert not [item for item in clean.violations if item.path == path]
-    source = (ROOT / path).read_text(encoding="utf-8")
-    for original, replacement in edits:
-        assert source.count(original) == 1
-        source = source.replace(original, replacement)
-    ast.parse(source)
-    report = run_selected_rules(ROOT, (rule,), source_overrides={path: source})
-    assert report.failures == ()
-    assert any(
-        item.rule_id == rule and item.path == path and message in item.message
-        for item in report.violations
-    )
+    _assert_rule_silent(run_selected_rules(ROOT, (rule,)), rule, path)
+    _assert_rule_reports(_mutated_report(path, rule, edits), rule, path, message)
 
 
 @pytest.mark.parametrize(
@@ -752,22 +758,15 @@ def test_a_guard_once_satisfied_by_prose_now_needs_the_code(
     ],
 )
 def test_a_forbidden_name_only_in_prose_is_not_flagged(original: str, replacement: str) -> None:
-    clean = run_selected_rules(ROOT, (_NEEDLE_RULE,))
-    assert not [item for item in clean.violations if item.path == _NEEDLE_PATH]
-    report = _needle_report(original, replacement)
-    assert report.failures == ()
-    assert not [
-        item
-        for item in report.violations
-        if item.rule_id == _NEEDLE_RULE and item.path == _NEEDLE_PATH
-    ]
+    _assert_rule_silent(run_selected_rules(ROOT, (_NEEDLE_RULE,)), _NEEDLE_RULE, _NEEDLE_PATH)
+    _assert_rule_silent(_needle_report(original, replacement), _NEEDLE_RULE, _NEEDLE_PATH)
 
 
 def test_a_docstring_only_body_still_parses_for_checks_that_reparse_lines() -> None:
     """A class whose body is only its docstring keeps a parseable code-only view."""
-    report = run_selected_rules(ROOT, ("transport-platform-resolved-ref-display",))
-    assert report.failures == ()
-    assert not [item for item in report.violations if "unparsable source" in item.message]
+    _assert_every_source_parses(
+        run_selected_rules(ROOT, ("transport-platform-resolved-ref-display",))
+    )
 
 
 def test_a_forbidden_name_in_code_is_still_flagged() -> None:
@@ -775,13 +774,35 @@ def test_a_forbidden_name_in_code_is_still_flagged() -> None:
     code = _needle_report(
         _NEEDLE_CALL, "            _ = DeploymentMaterializationSession\n" + _NEEDLE_CALL
     )
-    assert code.failures == ()
-    assert any(
-        item.rule_id == _NEEDLE_RULE
-        and item.path == _NEEDLE_PATH
-        and "promote materialization evidence" in item.message
-        for item in code.violations
+    _assert_rule_reports(code, _NEEDLE_RULE, _NEEDLE_PATH, "promote materialization evidence")
+
+
+# Lexical line patterns read the same code-only view (#5315): the neutral hook
+# IR's renderer-vocabulary ban ignores a comment and still refuses code.
+_HOOK_CONTRACT_PATH = "src/apm_cli/hook_contract.py"
+_HOOK_CONTRACT_RULE = "mutation_writes.neutral_hook_contract"
+_HOOK_CONTRACT_ANCHOR = "class HookContractError(ValueError):\n"
+
+
+@pytest.mark.parametrize(
+    ("inserted", "flagged"),
+    [
+        pytest.param("# Renderers (copilot, gemini) live elsewhere.\n", False, id="comment"),
+        pytest.param('_RENDERER = "copilot"\n', True, id="code"),
+    ],
+)
+def test_a_lexical_line_pattern_matches_code_not_comments(inserted: str, flagged: bool) -> None:
+    report = _mutated_report(
+        _HOOK_CONTRACT_PATH,
+        _HOOK_CONTRACT_RULE,
+        ((_HOOK_CONTRACT_ANCHOR, inserted + "\n\n" + _HOOK_CONTRACT_ANCHOR),),
     )
+    if flagged:
+        _assert_rule_reports(
+            report, _HOOK_CONTRACT_RULE, _HOOK_CONTRACT_PATH, "target-renderer vocabulary"
+        )
+    else:
+        _assert_rule_silent(report, _HOOK_CONTRACT_RULE, _HOOK_CONTRACT_PATH)
 
 
 @pytest.mark.parametrize(

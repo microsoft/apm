@@ -1,6 +1,6 @@
 {
   "id": "architecture.guards_satisfied_by_code",
-  "phase": 1,
+  "phase": 0,
   "oracle_tier": "semantic",
   "law": "Architecture owner guards are satisfied only by code, never prose."
 }

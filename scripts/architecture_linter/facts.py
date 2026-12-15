@@ -577,8 +577,16 @@ class FactsProvider:
             self._file_facts[relative_path] = facts
 
     def lexical_lines(self, relative_path: str) -> tuple[tuple[str, ...], str | None]:
-        """Return cached source lines without parsing Python syntax."""
+        """Return cached source lines; a Python file's are its code-only lines.
+
+        A Python file that parses gets the same code-only view as
+        ``FileFacts.lines`` (#5315), from the one memoized facts build, so a
+        lexical pattern never matches a comment or docstring and no file is
+        parsed twice. Other files, and Python that does not parse, stay raw.
+        """
         text, error = self.source_cache.read(relative_path)
+        if text is not None and relative_path.endswith(".py"):
+            return self.file_facts(relative_path).lines, error
         return (tuple(text.splitlines()) if text is not None else (), error)
 
     @staticmethod
