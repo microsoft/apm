@@ -399,18 +399,19 @@ def test_an_unpublished_lockfile_is_restored_once_and_never_again_by_the_abort(
         replace(source, destination)
 
     monkeypatch.setattr(os, "replace", fail_second)
-    # Leaving the scope retries the still-staged second lockfile, which fails again.
+    # Leaving the scope retries the whole re-staged batch, which fails again on the second,
+    # and its error would replace a failed assert, so observe inside and assert outside.
     with pytest.raises(LockfileCommitError), lockfile_write_scope(LockfileWriter.INSTALL):
         stage_lockfile(first, DOC_B)
         stage_lockfile(second, DOC_B)
         with pytest.raises(LockfileCommitError):
             flush_lockfile_writes()
-        assert first.read_bytes() == DOC_A.encode("utf-8")
-        assert writes.count(first) == 2, writes  # its publish, then exactly one restore
-        assert replaced_lockfile(first) == (False, None)
-        assert put_back_replaced_lockfile(first) is False
+        after_restore = first.read_bytes(), writes.count(first)
+        forgotten = replaced_lockfile(first), put_back_replaced_lockfile(first)
 
-    assert writes.count(first) == 2, writes
+    assert after_restore == (DOC_A.encode("utf-8"), 2), writes  # its publish, one restore
+    assert forgotten == ((False, None), False)
+    assert writes.count(first) == 4, writes  # the retry's publish, then its one restore
     assert first.read_bytes() == DOC_A.encode("utf-8")
 
 
@@ -596,8 +597,8 @@ def test_a_sigterm_delivered_while_a_failed_commit_puts_lockfiles_back_finishes_
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
-def test_a_fifo_swapped_in_after_the_writability_check_is_refused_without_blocking(
-    lock: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_fifo_swapped_in_before_the_commit_reads_it_is_refused_without_blocking(
+    lock: Path,
 ) -> None:
     """The prior-bytes snapshot reads through the lockfile opener: a FIFO never blocks it."""
     import threading
@@ -606,17 +607,17 @@ def test_a_fifo_swapped_in_after_the_writability_check_is_refused_without_blocki
 
     lock.write_text(DOC_A, encoding="utf-8")
 
-    def swap_in_a_fifo(path: Path) -> None:
-        path.unlink()
-        os.mkfifo(path)
+    def swap_in_a_fifo() -> None:
+        lock.unlink()
+        os.mkfifo(lock)
 
-    monkeypatch.setattr("apm_cli.deps.lockfile.ensure_lockfile_writable", swap_in_a_fifo)
     raised: list[BaseException] = []
 
     def commit() -> None:
         try:
             with lockfile_write_scope(LockfileWriter.INSTALL):
                 stage_lockfile(lock, DOC_B)
+                before_lockfile_commit(swap_in_a_fifo)  # after staging, before the one read
         except BaseException as exc:
             raised.append(exc)
 
