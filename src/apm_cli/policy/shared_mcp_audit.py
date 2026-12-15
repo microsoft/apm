@@ -42,7 +42,8 @@ def _shared_config(client: Any, project_root: Path) -> Path | None:
 
 
 def _written_here(project_root: Path) -> dict[str, set[str]]:
-    """Servers this machine's install of the project recorded writing, by runtime.
+    """Servers this machine's install of the project recorded writing to the config each
+    runtime selects now, by runtime; a record of another profile's config proves nothing.
 
     Unusable evidence proves nothing here; ``kept-mcp-entries`` reports it.
     """
@@ -52,48 +53,53 @@ def _written_here(project_root: Path) -> dict[str, set[str]]:
         store = McpWriteReceipts.open(project_root, user_scope=False)
     except (OSError, ValueError):
         return {}
-    written: dict[str, set[str]] = {}
-    for write in store.writes.values():
-        written.setdefault(write.runtime, set()).add(write.name)
-    return written
+    return store.written_to_selected()
 
 
 def _deployed_for(view: Any, project_root: Path, runtime: str) -> set[str]:
     """Servers install writes for *runtime* from audit's MCP view (consent applied).
 
-    A pair the env-reference owner refuses (a dependency's ``!`` value, a
-    reference the harness cannot hold) is never written, so never missing.
+    Candidates are the admitted declarations and the recorded local-bundle servers the
+    view still grants; a removed, deselected or withheld server (even one the lock
+    retains for consent) is not one. A pair the
+    env-reference owner refuses (a dependency's ``!`` value, a reference the
+    harness cannot hold) is never written, so never missing.
     """
     from ..integration.mcp_integrator_install import mcp_servers_for_runtime
     from ..mcp_env_reference import refused_pairs
 
-    admitted = [dep for dep in view.dependencies if dep.name in view.configs]
+    declared = {dep.name for dep in view.dependencies}
+    admitted = [
+        dep
+        for dep in view.kept_dependencies()
+        if dep.name in view.bundle_owned or (dep.name in declared and dep.name in view.configs)
+    ]
     refused = {name for name, _ in refused_pairs(view, [runtime], project_root, False)}
     return mcp_servers_for_runtime(admitted, runtime) - refused
 
 
 def _shared_entry_findings(
     project_root: Path, view: Any, lock: LockFile, targets: Sequence[str]
-) -> tuple[list[str], list[str]]:
-    """``(missing, unusable)``: this project's servers absent from, or unverifiable in, a
-    shared user-wide config. A server counts when the lock claims it there or install
-    writes it for that runtime (an identical entry another project wrote is never
-    claimed), and this machine recorded this project's install writing it there; a
-    deliberate omission never counts, and an absent file is never judged."""
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """``(missing, unusable)`` as ``(runtime, detail)``: this project's servers absent
+    from, or unverifiable in, a shared user-wide config.
+    A server counts only when the current declarations select and admit it for that
+    runtime and this machine recorded this project's install writing it there. A lock
+    claim alone never makes a server a candidate (it can be stale), a deliberate
+    omission never counts, and an absent file is never judged."""
     from ..core.receipt_root import profile_mcp_entries
     from ..factory import ClientFactory
     from ..install.mcp.ownership import _native_config_key
 
     stored = lock.mcp_configs or {}
-    claims = lock.mcp_target_servers or {}
     omitted = set(lock.mcp_omissions or {})
     written = _written_here(project_root)
-    missing: list[str] = []
-    unusable: list[str] = []
+    missing: list[tuple[str, str]] = []
+    unusable: list[tuple[str, str]] = []
     # An MCP-only runtime (IntelliJ) resolves to another target's profile, so the
     # runtimes the lock claims servers for are judged alongside the profiles; only
     # runtimes this machine recorded writing to are resolved at all.
-    claimed = {runtime for runtime, servers in claims.items() if servers}
+    claimed = {runtime for runtime, servers in (lock.mcp_target_servers or {}).items() if servers}
     for runtime in sorted((set(targets) | claimed) & set(written)):
         try:
             client = ClientFactory.create_client(runtime, project_root=project_root)
@@ -102,25 +108,41 @@ def _shared_entry_findings(
         config = _shared_config(client, project_root)
         if config is None or not os.path.lexists(config):
             continue
-        names = set(claims.get(runtime, ())) | _deployed_for(view, project_root, runtime)
-        names = (names & written.get(runtime, set())) - omitted
+        names = (_deployed_for(view, project_root, runtime) & written[runtime]) - omitted
         if not names:
             continue
         shown = config.as_posix()
         entries = profile_mcp_entries(client, config)
         if entries is None:
             unusable.append(
-                f"{runtime} MCP config {shown} cannot be read, so the "
-                f"{len(names)} MCP server(s) this project declares there cannot be verified"
+                (
+                    runtime,
+                    f"{runtime} MCP config {shown} cannot be read, so the "
+                    f"{len(names)} MCP server(s) this project declares there cannot be verified",
+                )
             )
             continue
         missing.extend(
-            f"MCP server {name!a} ({runtime}): this project declares it, but it is "
-            f"missing from {shown}"
+            (
+                runtime,
+                f"MCP server {name!a} ({runtime}): this project declares it, but it is "
+                f"missing from {shown}",
+            )
             for name in sorted(names)
             if _native_config_key(client, name, stored_config=stored.get(name)) not in entries
         )
     return missing, unusable
+
+
+def _remedy(
+    fix: remediation.Remediation, findings: list[tuple[str, str]], targets: Sequence[str]
+) -> remediation.Remediation:
+    """*fix*, run for the findings' runtimes: plain install redeploys the project's own
+    targets, but an MCP-only runtime outside them (IntelliJ) is written only by naming it."""
+    runtimes = {runtime for runtime, _ in findings}
+    if runtimes <= set(targets):
+        return fix
+    return fix.with_command(f"apm install --target {','.join(sorted(runtimes))}")
 
 
 def check_shared_mcp_entries(
@@ -153,7 +175,7 @@ def check_shared_mcp_entries(
     missing, unusable = _shared_entry_findings(project_root, view, lock, names)
     results: list[CheckResult] = []
     if unusable:
-        fix = remediation.SHARED_MCP_CONFIG_UNUSABLE
+        fix = _remedy(remediation.SHARED_MCP_CONFIG_UNUSABLE, unusable, names)
         results.append(
             CheckResult(
                 name=CHECK_NAME,
@@ -161,11 +183,11 @@ def check_shared_mcp_entries(
                 warned=True,
                 message=(f"{len(unusable)} shared MCP config(s) cannot be read -- {fix.clause()}"),
                 remediations=(fix,),
-                details=unusable,
+                details=[detail for _, detail in unusable],
             )
         )
     if missing:
-        fix = remediation.SHARED_MCP_ENTRY_MISSING
+        fix = _remedy(remediation.SHARED_MCP_ENTRY_MISSING, missing, names)
         results.append(
             CheckResult(
                 name=CHECK_NAME,
@@ -176,7 +198,7 @@ def check_shared_mcp_entries(
                     f"shared user-wide config -- {fix.clause()}"
                 ),
                 remediations=(fix,),
-                details=missing,
+                details=[detail for _, detail in missing],
             )
         )
     return tuple(results)

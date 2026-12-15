@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +23,7 @@ import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -219,3 +223,417 @@ def test_install_gives_main_s_verdict_on_a_removed_or_edited_shared_entry(
     if scope == "project":
         audit = run("audit", "--ci", "--no-policy")
         assert audit.returncode == 0, audit.stdout + audit.stderr
+
+
+# Each in-scope runtime: the profile targets apm.yml records, the install flags that
+# write its shared user-wide config, that config's server table, and the remedy audit
+# prints. IntelliJ is CLI-only (it resolves to the copilot profile), so only
+# ``--target intellij`` writes its config and plain ``apm install`` never restores it.
+_RUNTIMES = {
+    "windsurf": (["windsurf"], (), "mcpServers", "apm install"),
+    "hermes": (["hermes"], (), "mcp_servers", "apm install"),
+    "intellij": (["copilot"], ("--target", "intellij"), "servers", "apm install --target intellij"),
+}
+_WIDE = {"COLUMNS": "250"}
+
+
+def _shared_config(isolated: IsolatedApmEnvironment, runtime: str) -> Path:
+    env = isolated.process_environment
+    if runtime == "windsurf":
+        return isolated.home / ".codeium" / "windsurf" / "mcp_config.json"
+    if runtime == "hermes":
+        return isolated.home / ".hermes" / "config.yaml"
+    root = env["LOCALAPPDATA"] if sys.platform == "win32" else env["XDG_CONFIG_HOME"]
+    return Path(root) / "github-copilot" / "intellij" / "mcp.json"
+
+
+def _read_servers(config: Path, key: str) -> dict:
+    data = load_yaml(config) if config.suffix == ".yaml" else json.loads(config.read_text("utf-8"))
+    return data[key]
+
+
+def _drop_entry(config: Path, key: str, name: str) -> None:
+    if config.suffix == ".yaml":
+        data = load_yaml(config)
+        del data[key][name]
+        dump_yaml(data, config)
+        return
+    data = json.loads(config.read_text("utf-8"))
+    del data[key][name]
+    config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def _shared_rows(output: str) -> list[str]:
+    """The audit table's shared-mcp-entries rows, cell borders and padding dropped."""
+    return [
+        " ".join(line.replace("|", " ").split())
+        for line in output.splitlines()
+        if "shared-mcp-entries" in line and line.lstrip().startswith("|")
+    ]
+
+
+def _detail_lines(output: str, runtime: str) -> list[str]:
+    return [
+        line
+        for line in output.splitlines()
+        if line.startswith(f"    - MCP server 'notes' ({runtime}): ")
+    ]
+
+
+@pytest.mark.parametrize("runtime", sorted(_RUNTIMES))
+def test_each_shared_runtime_warns_once_and_its_printed_remedy_restores_the_entry(
+    tmp_path: Path, apm_binary_path: Path, runtime: str
+) -> None:
+    """An entry this project wrote to the runtime's shared user-wide config is removed:
+    audit warns once, naming the key and file, keeps exit 0, writes nothing, and the
+    remedy it prints writes the entry back and clears the warning."""
+    targets, flags, key, remedy = _RUNTIMES[runtime]
+    isolated = IsolatedApmEnvironment.create(tmp_path / runtime, base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    project = isolated.work_root / "alpha"
+    project.mkdir()
+    dump_yaml(
+        {
+            "name": "alpha",
+            "version": "1.0.0",
+            "targets": targets,
+            "dependencies": {"mcp": [_SERVER]},
+        },
+        project / "apm.yml",
+    )
+
+    def run(*args: str) -> CommandResult:
+        return runner.run(
+            args,
+            cwd=project,
+            env=isolated.subprocess_env(overrides=_WIDE),
+            scenario_id=f"shared-mcp-{runtime}",
+        )
+
+    installed = run("install", *flags, "--no-policy")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    config = _shared_config(isolated, runtime)
+    assert "notes" in _read_servers(config, key)
+    baseline = run("audit", "--ci", "--no-policy", "--no-fail-fast")
+    assert baseline.returncode == 0, baseline.stdout + baseline.stderr
+    assert "shared-mcp-entries" not in baseline.stdout + baseline.stderr
+    _drop_entry(config, key, "notes")
+    home_before = ArtifactSnapshot.capture(isolated.home)
+    project_before = ArtifactSnapshot.capture(project)
+
+    audit = run("audit", "--ci", "--no-policy", "--no-fail-fast")
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == baseline.returncode == 0, output
+    assert _shared_rows(output) == [
+        "[!] shared-mcp-entries 1 MCP entr(ies) this project declares are missing from a "
+        f"shared user-wide config -- run '{remedy}' to write each missing MCP entry to the "
+        "shared user-wide config again"
+    ], output
+    (detail,) = _detail_lines(output, runtime)
+    prefix = (
+        f"    - MCP server 'notes' ({runtime}): this project declares it, but it is missing from "
+    )
+    assert detail.startswith(prefix), output
+    assert os.path.samefile(detail[len(prefix) :], config), detail
+    assert "[x]" not in output, output
+    output.encode("ascii")
+    assert_unchanged(home_before, ArtifactSnapshot.capture(isolated.home))
+    assert_unchanged(project_before, ArtifactSnapshot.capture(project))
+
+    printed = re.search(r"run '([^']+)' to write each missing MCP entry", output)
+    assert printed is not None and printed.group(1) == remedy, output
+    restored = run(*shlex.split(printed.group(1))[1:], "--no-policy")
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert _read_servers(config, key)["notes"]
+    clean = run("audit", "--ci", "--no-policy", "--no-fail-fast")
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    assert "shared-mcp-entries" not in clean.stdout + clean.stderr
+
+
+@pytest.mark.parametrize("runtime", sorted(_RUNTIMES))
+def test_each_shared_runtime_audited_under_a_fresh_home_has_no_shared_entry_row(
+    tmp_path: Path, apm_binary_path: Path, runtime: str
+) -> None:
+    """The committed checkout audited under a HOME where it was never installed (a
+    teammate's clone, a cold CI runner) exits 0 with no shared-mcp-entries row, even
+    when that HOME holds the runtime's shared config without the entry."""
+    targets, flags, key, _ = _RUNTIMES[runtime]
+    writer = IsolatedApmEnvironment.create(tmp_path / "writer", base_env=dict(os.environ))
+    fresh = IsolatedApmEnvironment.create(tmp_path / "fresh", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    project = writer.work_root / "alpha"
+    project.mkdir()
+    dump_yaml(
+        {
+            "name": "alpha",
+            "version": "1.0.0",
+            "targets": targets,
+            "dependencies": {"mcp": [_SERVER]},
+        },
+        project / "apm.yml",
+    )
+    installed = runner.run(
+        ("install", *flags, "--no-policy"),
+        cwd=project,
+        env=writer.subprocess_env(),
+        scenario_id=f"shared-mcp-fresh-{runtime}",
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    config = _shared_config(fresh, runtime)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    if config.suffix == ".yaml":
+        dump_yaml({key: {"other": {"url": "http://127.0.0.1:9/o"}}}, config)
+    else:
+        config.write_text(json.dumps({key: {"other": {"url": "http://127.0.0.1:9/o"}}}), "utf-8")
+    lock_before = (project / "apm.lock.yaml").read_bytes()
+    config_before = config.read_bytes()
+
+    audit = runner.run(
+        ("audit", "--ci", "--no-policy", "--no-fail-fast"),
+        cwd=project,
+        env=fresh.subprocess_env(overrides=_WIDE),
+        scenario_id=f"shared-mcp-fresh-{runtime}",
+    )
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert "shared-mcp-entries" not in output, output
+    assert "[!]" not in output.replace(_NO_POLICY_NOTE, ""), output
+    assert (project / "apm.lock.yaml").read_bytes() == lock_before
+    assert config.read_bytes() == config_before
+
+
+_NO_POLICY_NOTE = "[!] Policy enforcement disabled by --no-policy"
+
+
+def _windsurf_project(tmp_path: Path, apm_binary_path: Path, manifest: dict) -> _Projects:
+    isolated = IsolatedApmEnvironment.create(tmp_path / "control", base_env=dict(os.environ))
+    found = _Projects(isolated, ApmLifecycleRunner((str(apm_binary_path),)))
+    root = isolated.work_root / "alpha"
+    root.mkdir()
+    dump_yaml(
+        {"name": "alpha", "version": "1.0.0", "targets": ["windsurf"], **manifest}, root / "apm.yml"
+    )
+    return found
+
+
+def _wide_audit(projects: _Projects) -> CommandResult:
+    return projects.runner.run(
+        ("audit", "--ci", "--no-policy", "--no-fail-fast"),
+        cwd=projects.project("alpha"),
+        env=projects.isolated.subprocess_env(overrides=_WIDE),
+        scenario_id="shared-user-mcp-audit-control",
+    )
+
+
+def test_a_stale_claim_is_never_a_shared_entry_candidate(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """alpha wrote ``notes``, then apm.yml stops declaring it without a reinstall: the
+    lock still claims it, but the current declarations no longer select it, so its
+    absence from the shared config is not judged here (config-consistency owns it)."""
+    projects = _windsurf_project(tmp_path, apm_binary_path, {"dependencies": {"mcp": [_SERVER]}})
+    installed = projects.run("alpha", "install", "--no-policy")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    projects.undeclare("alpha")
+    baseline = _wide_audit(projects)
+    data = json.loads(projects.shared.read_text(encoding="utf-8"))
+    del data["mcpServers"]["notes"]
+    projects.shared.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    lock_before = (projects.project("alpha") / "apm.lock.yaml").read_bytes()
+
+    audit = _wide_audit(projects)
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == baseline.returncode, output
+    assert "shared-mcp-entries" not in output, output
+    assert (projects.project("alpha") / "apm.lock.yaml").read_bytes() == lock_before
+
+
+def test_a_withheld_server_is_never_judged_as_missing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A transitive package's server written by a one-off ``--trust-transitive-mcp``
+    install is withheld by the current consent, so its absence is not this check's to
+    report: audit keeps config-consistency's verdict and adds no shared row."""
+    projects = _windsurf_project(tmp_path, apm_binary_path, {"dependencies": {"apm": ["./pkg"]}})
+    root = projects.project("alpha")
+    (root / "pkg" / "sub").mkdir(parents=True)
+    dump_yaml(
+        {"name": "pkg", "version": "1.0.0", "dependencies": {"apm": ["./sub"]}},
+        root / "pkg" / "apm.yml",
+    )
+    dump_yaml(
+        {"name": "sub", "version": "1.0.0", "dependencies": {"mcp": [_SERVER]}},
+        root / "pkg" / "sub" / "apm.yml",
+    )
+    installed = projects.run("alpha", "install", "--no-policy", "--trust-transitive-mcp")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert "notes" in projects.servers()
+    baseline = _wide_audit(projects)
+    data = json.loads(projects.shared.read_text(encoding="utf-8"))
+    del data["mcpServers"]["notes"]
+    projects.shared.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    audit = _wide_audit(projects)
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == baseline.returncode == 1, output
+    assert "notes: admitted in apm.lock.yaml but not approved in apm.yml" in output, output
+    assert "shared-mcp-entries" not in output, output
+
+
+@pytest.mark.parametrize("state", ["edited", "omitted", "workspace"])
+def test_a_present_omitted_or_workspace_entry_has_no_shared_entry_row(
+    tmp_path: Path, apm_binary_path: Path, state: str
+) -> None:
+    """Controls that must stay silent: an entry still present but edited by hand, a
+    server a plain reinstall parks (recorded as an omission) after a one-off trusted
+    write, and a workspace config (Claude's ``.mcp.json``) missing the entry."""
+    if state == "workspace":
+        projects = _windsurf_project(
+            tmp_path, apm_binary_path, {"dependencies": {"mcp": [_SERVER]}}
+        )
+        manifest = load_yaml(projects.project("alpha") / "apm.yml")
+        manifest["targets"] = ["claude"]
+        dump_yaml(manifest, projects.project("alpha") / "apm.yml")
+    elif state == "omitted":
+        projects = _windsurf_project(
+            tmp_path, apm_binary_path, {"dependencies": {"apm": ["./pkg"]}}
+        )
+        root = projects.project("alpha")
+        (root / "pkg" / "sub").mkdir(parents=True)
+        dump_yaml(
+            {"name": "pkg", "version": "1.0.0", "dependencies": {"apm": ["./sub"]}},
+            root / "pkg" / "apm.yml",
+        )
+        dump_yaml(
+            {"name": "sub", "version": "1.0.0", "dependencies": {"mcp": [_SERVER]}},
+            root / "pkg" / "sub" / "apm.yml",
+        )
+        trusted = projects.run("alpha", "install", "--no-policy", "--trust-transitive-mcp")
+        assert trusted.returncode == 0, trusted.stdout + trusted.stderr
+    else:
+        projects = _windsurf_project(
+            tmp_path, apm_binary_path, {"dependencies": {"mcp": [_SERVER]}}
+        )
+    installed = projects.run("alpha", "install", "--no-policy")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    root = projects.project("alpha")
+    if state == "workspace":
+        workspace = root / ".mcp.json"
+        data = json.loads(workspace.read_text(encoding="utf-8"))
+        del data["mcpServers"]["notes"]
+        workspace.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    elif state == "omitted":
+        assert "notes" in load_yaml(root / "apm.lock.yaml").get("mcp_omissions", {})
+    else:
+        data = json.loads(projects.shared.read_text(encoding="utf-8"))
+        data["mcpServers"]["notes"]["url"] = _PERSONAL
+        projects.shared.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    lock_before = (root / "apm.lock.yaml").read_bytes()
+
+    audit = _wide_audit(projects)
+
+    output = audit.stdout + audit.stderr
+    assert "shared-mcp-entries" not in output, output
+    assert (root / "apm.lock.yaml").read_bytes() == lock_before
+    if state == "omitted":
+        assert audit.returncode == 0, output
+
+
+def test_a_dangling_link_shared_config_is_unverifiable_not_missing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The shared config replaced by a link to nothing is reported as unverifiable,
+    never as missing entries; audit exits 0 and leaves the link as it found it."""
+    projects = _projects(tmp_path, apm_binary_path)
+    projects.shared.unlink()
+    try:
+        projects.shared.symlink_to(projects.shared.parent / "gone.json")
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    audit = projects.runner.run(
+        ("audit", "--ci", "--no-policy", "--no-fail-fast"),
+        cwd=projects.project("alpha"),
+        env=projects.isolated.subprocess_env(overrides=_WIDE),
+        scenario_id="shared-user-mcp-audit-dangling",
+    )
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert _shared_rows(output) == [
+        "[!] shared-mcp-entries 1 shared MCP config(s) cannot be read -- fix or remove the "
+        "unreadable shared MCP config, then run 'apm install' to write this project's MCP "
+        "entries to the shared user-wide config again"
+    ], output
+    assert "cannot be verified" in output, output
+    assert "missing from" not in output, output
+    assert projects.shared.is_symlink() and not projects.shared.exists()
+
+
+@pytest.mark.parametrize("runtime", ["hermes", "intellij"])
+def test_a_switched_profile_config_is_never_judged_by_another_profile_s_record(
+    tmp_path: Path, apm_binary_path: Path, runtime: str
+) -> None:
+    """alpha wrote ``notes`` to profile A's shared config; audit then runs with the
+    runtime pointed at profile B (``HERMES_HOME`` or ``XDG_CONFIG_HOME`` switched),
+    whose config this project never wrote: B is not judged, so no shared row."""
+    targets, flags, key, _ = _RUNTIMES[runtime]
+    isolated = IsolatedApmEnvironment.create(tmp_path / runtime, base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    project = isolated.work_root / "alpha"
+    project.mkdir()
+    dump_yaml(
+        {
+            "name": "alpha",
+            "version": "1.0.0",
+            "targets": targets,
+            "dependencies": {"mcp": [_SERVER]},
+        },
+        project / "apm.yml",
+    )
+    variable = "HERMES_HOME" if runtime == "hermes" else "XDG_CONFIG_HOME"
+    profile_a = dict(isolated.subprocess_env(overrides=_WIDE))
+    profile_b = dict(profile_a)
+    if runtime == "hermes":
+        profile_a[variable] = str(isolated.home / ".hermes-a")
+        profile_b[variable] = str(isolated.home / ".hermes-b")
+        written = isolated.home / ".hermes-a" / "config.yaml"
+        other = isolated.home / ".hermes-b" / "config.yaml"
+    else:
+        profile_b[variable] = str(isolated.home / ".config-b")
+        written = _shared_config(isolated, runtime)
+        other = isolated.home / ".config-b" / "github-copilot" / "intellij" / "mcp.json"
+    installed = runner.run(
+        ("install", *flags, "--no-policy"),
+        cwd=project,
+        env=profile_a,
+        scenario_id=f"shared-mcp-profile-{runtime}",
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert "notes" in _read_servers(written, key)
+    other.parent.mkdir(parents=True)
+    if other.suffix == ".yaml":
+        dump_yaml({key: {"other": {"url": "http://127.0.0.1:9/o"}}}, other)
+    else:
+        other.write_text(json.dumps({key: {"other": {"url": "http://127.0.0.1:9/o"}}}), "utf-8")
+    other_before = other.read_bytes()
+    written_before = written.read_bytes()
+    lock_before = (project / "apm.lock.yaml").read_bytes()
+
+    audit = runner.run(
+        ("audit", "--ci", "--no-policy", "--no-fail-fast"),
+        cwd=project,
+        env=profile_b,
+        scenario_id=f"shared-mcp-profile-{runtime}",
+    )
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert "shared-mcp-entries" not in output, output
+    assert other.read_bytes() == other_before
+    assert written.read_bytes() == written_before
+    assert (project / "apm.lock.yaml").read_bytes() == lock_before
