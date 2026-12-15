@@ -373,7 +373,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:d05a3366b408ef1f2eea95bf148d6e0522e0c8fb5cc21802f586b8bceb254bdf
+  content_hash: sha256:beab175c10b01d11734b06bf27cae3205c1cc6b25e9d07a1429ed4345281c8b6
 - kind: project-relative
   target: copilot
   value: .agents/skills/apm-lifecycle-tests/assets/templates.md
@@ -418,7 +418,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:90629e76fc524b80b40351e5ef2658750406e2765f11e28ad27819df1bef189d
+  content_hash: sha256:7f7ae175eb9c81a73113f70df21223bbf7d580e44fcd813a247f21f1b4aae59a
 - kind: project-relative
   target: copilot
   value: .agents/skills/apm-lifecycle-tests/references/migrate-and-merge.md
@@ -3163,7 +3163,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:6754110c0c19ad9e787febd92a6e326670b90bf21e39cf4f017002c2638616e0
+  content_hash: sha256:3634562d9257dd2a86390e536bb5e802970579ae9d7a5b59835384ee303be194
 - kind: project-relative
   target: copilot
   value: .github/instructions/architecture.instructions.md
@@ -3467,12 +3467,12 @@ local_deployed_files:
 - .github/instructions/python.instructions.md
 - .github/instructions/tests.instructions.md
 local_deployed_file_hashes:
-  .agents/skills/apm-lifecycle-tests/SKILL.md: sha256:d05a3366b408ef1f2eea95bf148d6e0522e0c8fb5cc21802f586b8bceb254bdf
+  .agents/skills/apm-lifecycle-tests/SKILL.md: sha256:beab175c10b01d11734b06bf27cae3205c1cc6b25e9d07a1429ed4345281c8b6
   .agents/skills/apm-lifecycle-tests/assets/templates.md: sha256:e13f799913ea17e1eeaae3853ae152ef7019019ea71e3d7f9ac334d5000ec833
   .agents/skills/apm-lifecycle-tests/evals/README.md: sha256:a21a6da3a317e27d6d52d6f1680c7235ab05af15b67db1c73d31eb9fb86749c8
   .agents/skills/apm-lifecycle-tests/evals/content-evals.json: sha256:97825cf74f804c8e898e0a9b2ba599f7d79f9b4e47415d5327667a0591223694
   .agents/skills/apm-lifecycle-tests/evals/trigger-evals.json: sha256:f09262490c734ca81770cf85d78caea0999ea965e4839809915f2ee503e69c96
-  .agents/skills/apm-lifecycle-tests/references/family.md: sha256:90629e76fc524b80b40351e5ef2658750406e2765f11e28ad27819df1bef189d
+  .agents/skills/apm-lifecycle-tests/references/family.md: sha256:7f7ae175eb9c81a73113f70df21223bbf7d580e44fcd813a247f21f1b4aae59a
   .agents/skills/apm-lifecycle-tests/references/migrate-and-merge.md: sha256:b2e7afbae904ee986ca309ed1a2d509a0c1feb5f2794ab07b4b268d978559fd6
   .agents/skills/apm-lifecycle-tests/references/oracles.md: sha256:bd9d4ae23e0384ecaa2d27a0b775924f5e9fed204e9bcd4875a1de6712f8316a
   .agents/skills/apm-spec-guardian/SKILL.md: sha256:a17a88097bdd4414ca2aa2d4956e7fd99b8eb06c843af7cfeffd3c6702e412de
@@ -3730,7 +3730,7 @@ local_deployed_file_hashes:
   .github/agents/spec-swagger-editor.agent.md: sha256:4ef74b972d475ff5dd9f42e31f077300a118d1f22ac6761513877d2b8e1b54da
   .github/agents/spec-tag-architect.agent.md: sha256:1f3b95bcf2f34d3fd81bfa4fd9ef39a49ffff91fc6aaab9244abb0399c2d6da0
   .github/agents/supply-chain-security-expert.agent.md: sha256:cd79bc0c60ab0d8ea375420b3932c6616314629d4e668d468f4dc4af51d252fe
-  .github/agents/test-coverage-expert.agent.md: sha256:6754110c0c19ad9e787febd92a6e326670b90bf21e39cf4f017002c2638616e0
+  .github/agents/test-coverage-expert.agent.md: sha256:3634562d9257dd2a86390e536bb5e802970579ae9d7a5b59835384ee303be194
   .github/instructions/architecture.instructions.md: sha256:71c0da596267f223b6a536234c3ac8e8c565fa7f289bbf23d0fe568bd9681859
   .github/instructions/changelog.instructions.md: sha256:8c603b721ba0d4c32df9d14622d13c0764eecb49e174db90e26b85b6b017a543
   .github/instructions/cicd.instructions.md: sha256:6c798ea52bedfbd90c541c70cfc8b7b38b216aae0350c883e43aea866d34a488

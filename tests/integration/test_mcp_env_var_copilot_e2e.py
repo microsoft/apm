@@ -253,6 +253,7 @@ class TestMcpEnvVarHeadersCopilot:
 # strips them so a run never depends on the host's CI variables (#5822).
 _NON_INTERACTIVE_MARKERS = (
     "APM_E2E_TESTS",
+    "APM_NON_INTERACTIVE",
     "BUILDKITE",
     "CI",
     "GITHUB_ACTIONS",
@@ -862,7 +863,8 @@ class TestMcpEnvVarHeadersCursor:
     @pytest.mark.parametrize(
         ("scenario", "end_mode", "warned"),
         [
-            pytest.param("runtime-arg", 0o600, True, id="runtime-arg-secret"),
+            # A secret argument value is never written to the project file (#6557).
+            pytest.param("runtime-arg", 0o644, False, id="runtime-arg-secret"),
             pytest.param("escaped", 0o600, True, id="escaped-value"),
             pytest.param("registry-default", 0o644, False, id="registry-default-only"),
             pytest.param("github-default", 0o644, False, id="github-default-only"),
@@ -941,7 +943,10 @@ class TestMcpEnvVarHeadersCursor:
         notices = [line for line in output.splitlines() if "removed group and other" in line]
         assert len(notices) == (1 if warned else 0), output
         if scenario == "runtime-arg":
-            assert "runtime-secret-5822" in text, text
+            assert "runtime-secret-5822" not in text, text
+            flat = " ".join(output.split())
+            assert flat.count(f"Skipping MCP server '{document['name']}' for codex") == 1, flat
+            assert "install it at user scope with 'apm install -g'" in flat, flat
         elif scenario == "escaped":
             assert 'esc"aped' not in text and "secret-5822" in text, text
         elif scenario == "registry-default":

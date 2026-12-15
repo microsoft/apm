@@ -1,0 +1,9 @@
+{
+  "id": "commit-mark-raw-hash-line-ending-rewrite",
+  "summary": "The commit marker carries the raw-byte hash of the lockfile write, so after a kill past the mark, a later content-preserving rewrite of the lockfile (LF to CRLF) makes replay report it as unknown instead of settling.",
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "bounded_by": "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_lockfile_edited_after_a_kill_past_its_write_is_never_trusted",
+  "next_decision": "Double fault that fails closed (replay keeps the journal, restores nothing and names the next step). Decide whether the commit marker should carry a canonical lockfile identity alongside the raw intent hash (#6383)."
+}

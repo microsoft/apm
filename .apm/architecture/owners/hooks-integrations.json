@@ -55,6 +55,8 @@
         "src/apm_cli/integration/copilot_hook_paths.py",
         "src/apm_cli/integration/hook_edited_notice.py",
         "src/apm_cli/integration/hook_ownership.py",
+        "src/apm_cli/integration/hook_dependency_sources.py",
+        "src/apm_cli/integration/hook_event_validation.py",
         "src/apm_cli/integration/hook_config_io.py",
         "src/apm_cli/integration/hook_config_ownership.py",
         "src/apm_cli/integration/hook_exact_twin.py",
@@ -111,7 +113,7 @@
     {
       "id": "mcp-env-prompt",
       "decision": "Whether an MCP environment-variable prompt may run: never without a terminal on stdin, a CI marker or the E2E flag; a refused prompt resolves without input and names the required variables left unset",
-      "owner": "utils/env_prompt.py (CI_ENV_MARKERS, env_prompts_allowed); consumers: registry/operations.py (RegistryOperations._prompt_for_environment_variables), adapters/client/base.py (MCPClientAdapter._should_skip_env_prompts), adapters/client/copilot.py",
+      "owner": "utils/env_prompt.py (CI_ENV_MARKERS, env_prompts_allowed, stdout_is_interactive, pinned_stdout_terminal); consumers: registry/operations.py (RegistryOperations._prompt_for_environment_variables), adapters/client/base.py (MCPClientAdapter._should_skip_env_prompts), adapters/client/copilot.py, install/deployment_plan.py (bin admission), core/json_envelope.py (reserved_stdout pins the verdict)",
       "selectors": ["src/apm_cli/utils/env_prompt.py"],
       "guards": ["hooks-integrations-mcp-env-prompt-owner"]
     },
