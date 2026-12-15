@@ -1089,6 +1089,14 @@ def _package_remote_access(
     return access
 
 
+def _may_list(lookup: DependencyReference) -> bool:
+    """Whether a package remote may be listed: not under PROXY_REGISTRY_ONLY, not policy-denied."""
+    from ..deps.egress_route import EgressSurface, is_refused
+    from ..policy.install_preflight import identity_policy_refuses
+
+    return not is_refused(EgressSurface.SOURCE_ENUMERATION) and not identity_policy_refuses(lookup)
+
+
 def _ref_commit_lookup(
     package_remote: Callable[[], DependencyReference], auth_resolver: object | None
 ) -> Callable[[str], str | None]:
@@ -1108,15 +1116,9 @@ def _ref_commit_lookup(
         if is_full_commit_sha(ref):
             return ref.lower()
         if not listed:
-            from ..deps.egress_route import EgressSurface, is_refused
-
-            if is_refused(EgressSurface.SOURCE_ENUMERATION):
-                return None  # PROXY_REGISTRY_ONLY: no direct listing; the pin refuses
             lookup = package_remote()
-            from ..policy.install_preflight import identity_policy_refuses
-
-            if identity_policy_refuses(lookup):
-                return None  # never contact a policy-denied source; the pin refuses
+            if not _may_list(lookup):
+                return None  # PROXY_REGISTRY_ONLY or a policy-denied source: the pin refuses
             for remote_ref in list_package_refs(
                 lookup.repo_url, **_package_remote_access(lookup, auth_resolver)
             ):
@@ -1412,10 +1414,14 @@ def resolve_marketplace_plugin(
         else:
             from .version_resolver import is_short_bare_number, require_literal_ref
 
-            if is_short_bare_number(version_spec):
-                literal = _package_version_remote(
-                    plugin, source, dep_ref, canonical, manifest.plugin_root
-                )
+            # The one listing of this remote on the raw-ref path: a raw ref skips the
+            # pin lookup (_ref_commit_lookup), and it keeps that lookup's egress guards.
+            literal = (
+                _package_version_remote(plugin, source, dep_ref, canonical, manifest.plugin_root)
+                if is_short_bare_number(version_spec)
+                else None
+            )
+            if literal is not None and _may_list(literal):
                 require_literal_ref(
                     plugin_name,
                     literal.repo_url,
