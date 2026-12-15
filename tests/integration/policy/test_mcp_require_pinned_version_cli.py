@@ -38,6 +38,10 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
     pytest.mark.e2e,
+    pytest.mark.promise(
+        "P-LAW-outcome.status_matches_state",
+        "P-OWN-policy-violation-subjects",
+    ),
 ]
 
 CHECK = "mcp-pinned-version"

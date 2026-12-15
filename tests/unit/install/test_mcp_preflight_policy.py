@@ -35,6 +35,7 @@ from apm_cli.policy.schema import (
     McpPolicy,
     McpTransportPolicy,  # noqa: F401
 )
+from apm_cli.utils.console import _reset_console
 
 # -- Fixtures / helpers -----------------------------------------------
 
@@ -117,32 +118,56 @@ class TestRequirePinnedVersion:
         failed = [c.name for c in exc_info.value.audit_result.failed_checks]
         assert failed == ["mcp-pinned-version"]
 
-    def test_pinned_registry_server_proceeds(self):
+    def test_pinned_registry_server_proceeds(self, capfd):
+        """A pinned server is installed: the gate names the blocking policy and prints no refusal."""
         fetch = _make_fetch_result(policy=_pinned_version_policy("block"))
         dep = _make_mcp_dep("io.github.github/github-mcp-server")
         dep.version = "1.2.3"
+        logger = _make_logger()
 
+        _reset_console()
         with _patch_discover(fetch):
-            result, _active = run_policy_preflight(
+            result, active = run_policy_preflight(
                 project_root=Path("/tmp/fake"),
                 apm_deps=[],
                 mcp_deps=[dep],
-                logger=_make_logger(),
+                logger=logger,
             )
+        logger.diagnostics.render_summary()
+        captured = capfd.readouterr()
 
         assert result is not None
+        assert active is True
+        assert "enforcement=block" in captured.out
+        assert "blocked by org policy" not in captured.out
+        assert "blocked by org policy" not in captured.err
+        assert dep.name not in captured.out
+        assert dep.name not in captured.err
 
-    def test_unpinned_registry_server_under_warn_does_not_raise(self):
+    def test_unpinned_registry_server_under_warn_does_not_raise(self, capfd):
+        """Warn mode continues and the summary names the unpinned server."""
         fetch = _make_fetch_result(policy=_pinned_version_policy("warn"))
         dep = _make_mcp_dep("io.github.github/github-mcp-server")
+        logger = _make_logger()
 
+        _reset_console()
         with _patch_discover(fetch):
-            run_policy_preflight(
+            result, active = run_policy_preflight(
                 project_root=Path("/tmp/fake"),
                 apm_deps=[],
                 mcp_deps=[dep],
-                logger=_make_logger(),
+                logger=logger,
             )
+        logger.diagnostics.render_summary()
+        captured = capfd.readouterr()
+        shown = captured.out + captured.err
+
+        assert result is not None
+        assert active is True
+        assert "blocked by org policy" not in shown
+        assert "policy warning" in shown
+        assert dep.name in shown
+        assert "no pinned version" in shown
 
 
 # -- Test: escape hatches (--no-policy, APM_POLICY_DISABLE) -----------

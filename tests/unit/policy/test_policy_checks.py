@@ -573,6 +573,123 @@ class TestMcpPinnedVersion:
         result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
         assert [s.ref for s in result.subjects] == ["io.github.owner/one"]
 
+    @pytest.mark.parametrize("version", [False, True, [], {}, 1, 1.2])
+    def test_fail_non_string_versions(self, version):
+        mcp = _make_mcp_deps([{"name": "io.github.owner/server", "version": version}])
+        result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
+        assert not result.passed
+        assert result.details == [
+            "io.github.owner/server: version is not a string; "
+            "declare an exact pin in `version:` (e.g. 1.2.0)"
+        ]
+
+    def test_unpinned_duplicate_fails_when_the_effective_server_is_pinned(self):
+        """A first-wins projection keeps the pin; the later root declaration still fails."""
+        pinned = _make_mcp_deps([{"name": "io.github.owner/server", "version": "1.2.0"}])
+        root = _make_mcp_deps(
+            [
+                {"name": "io.github.owner/server", "version": "1.2.0"},
+                {"name": "io.github.owner/server"},
+            ]
+        )
+        assert _check_mcp_pinned_version(pinned, McpPolicy(require_pinned_version=True)).passed
+        result = _check_mcp_pinned_version(
+            pinned, McpPolicy(require_pinned_version=True), root_declarations=root
+        )
+        assert not result.passed
+        assert [s.ref for s in result.subjects] == ["io.github.owner/server"]
+
+    def test_locked_audit_rejects_an_unpinned_duplicate_root_declaration(self, tmp_path: Path):
+        """Audit with a lockfile judges every root declaration, not the kept server."""
+        from apm_cli.policy.policy_checks import run_policy_checks
+        from apm_cli.policy.schema import ApmPolicy
+
+        server = "io.example/server"
+        (tmp_path / "apm.yml").write_text(
+            "name: test\n"
+            "version: 1.0.0\n"
+            "dependencies:\n"
+            "  mcp:\n"
+            f"    - name: {server}\n"
+            "      version: '1.2.0'\n"
+            "devDependencies:\n"
+            "  mcp:\n"
+            f"    - name: {server}\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "apm.lock.yaml").write_text(
+            "lockfile_version: '1'\n"
+            "generated_at: '2025-01-01T00:00:00Z'\n"
+            "dependencies: []\n"
+            "mcp_servers:\n"
+            f"  - {server}\n",
+            encoding="utf-8",
+        )
+
+        result = run_policy_checks(
+            tmp_path,
+            ApmPolicy(mcp=McpPolicy(require_pinned_version=True)),
+            fail_fast=False,
+        )
+        check = next(item for item in result.checks if item.name == "mcp-pinned-version")
+        assert not check.passed
+        assert [subject.ref for subject in check.subjects] == [server]
+
+    def test_locked_audit_accepts_one_pinned_root_declaration(self, tmp_path: Path):
+        from apm_cli.policy.policy_checks import run_policy_checks
+        from apm_cli.policy.schema import ApmPolicy
+
+        server = "io.example/server"
+        (tmp_path / "apm.yml").write_text(
+            "name: test\n"
+            "version: 1.0.0\n"
+            "dependencies:\n"
+            "  mcp:\n"
+            f"    - name: {server}\n"
+            "      version: '1.2.0'\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "apm.lock.yaml").write_text(
+            "lockfile_version: '1'\n"
+            "generated_at: '2025-01-01T00:00:00Z'\n"
+            "dependencies: []\n"
+            "mcp_servers:\n"
+            f"  - {server}\n",
+            encoding="utf-8",
+        )
+
+        result = run_policy_checks(
+            tmp_path,
+            ApmPolicy(mcp=McpPolicy(require_pinned_version=True)),
+            fail_fast=False,
+        )
+        check = next(item for item in result.checks if item.name == "mcp-pinned-version")
+        assert check.passed
+        assert not check.details
+
+    @pytest.mark.parametrize("version_yaml", ["false", "[]", "{}"])
+    def test_audit_rejects_non_string_version_yaml(self, tmp_path: Path, version_yaml: str):
+        from apm_cli.policy.policy_checks import run_policy_checks
+        from apm_cli.policy.schema import ApmPolicy
+
+        (tmp_path / "apm.yml").write_text(
+            "name: test\n"
+            "version: 1.0.0\n"
+            "dependencies:\n"
+            "  mcp:\n"
+            "    - name: io.example/server\n"
+            f"      version: {version_yaml}\n",
+            encoding="utf-8",
+        )
+        result = run_policy_checks(
+            tmp_path,
+            ApmPolicy(mcp=McpPolicy(require_pinned_version=True)),
+            fail_fast=False,
+        )
+        check = next(item for item in result.checks if item.name == "mcp-pinned-version")
+        assert not check.passed
+        assert "not a string" in check.details[0]
+
 
 # -- Check 11: compilation-target -----------------------------------
 
