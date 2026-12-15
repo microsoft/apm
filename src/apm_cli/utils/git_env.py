@@ -112,8 +112,9 @@ _GIT_CHILD_TOKEN_ENV_PREFIXES = (
 _MANAGED_GIT_AUTH_INTENT_ENV = "APM_GIT_MANAGED_AUTH_INTENT"
 _NO_REDIRECTS = ("http.followRedirects", "false")  # every HTTP(S) git stays on its origin
 _AUTH_HEADER_RE = re.compile(r"(?im)(authorization:\s*)[^\r\n]+")
-_DIAGNOSTIC_GIT_URL_RE = re.compile(  # userinfo may hold a space: user:pass word@host
-    r"(?i)\b(?:https?|ssh|git)://(?:[^/@\s:]*:[^/\n'\"]*@)?[^\s'\"<>]+"
+_DIAGNOSTIC_GIT_URL_RE = re.compile(  # userinfo may hold a space; a later email keeps the host
+    r"(?i)\b(?:https?|ssh|git)://(?:[^/@\s:]*:(?:[^/@\n'\"]*@(?=[\w-]*[.:\[])(?=(?>[^\s/'\"<>@]+)"
+    r"\s(?>[^/\n'\"]*@)[^\s/'\"<>@]*(?![^\s'\"<>]))|[^/\n'\"]*@))?[^\s'\"<>]+"
 )
 _URL_USERINFO_RE = re.compile(  # scp-like user:pass@host: once per token, after an optional key=
     r"(https?://)[^/@\s]+@|(?<![^\s'\"<>])((?>[^\s'\"<>@:]*[^\w\s'\"<>@.:-])?)"
@@ -588,8 +589,7 @@ def _redact_git_diagnostic_url(match: re.Match[str]) -> str:
         host = parsed.hostname or ""
         if ":" in host:
             host = f"[{host}]"
-        if parsed.port is not None:
-            host = f"{host}:{parsed.port}"
+        host += "" if parsed.port is None else f":{parsed.port}"
         if parsed.username is not None or parsed.password is not None:
             host = f"***@{host}"
         query = re.sub(r"(^|&)([^=&]+)=[^&]*", r"\1\2=***", parsed.query)

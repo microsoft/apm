@@ -148,23 +148,6 @@ def test_an_authenticated_failure_never_quotes_the_askpass_line() -> None:
             "fatal: remote.url=user:hunter2!@h.example:o/r",
             "fatal: remote.url=***@h.example:o/r",
         ),
-    ),
-    ids=(
-        "scp-like-user-password",
-        "scp-like-password-with-at",
-        "https-userinfo-with-space",
-        "https-password-with-at-and-space",
-        "scp-password-with-punctuation",
-        "keyed-scp",
-    ),
-)
-def test_diagnostic_redacts_scp_and_spaced_userinfo(text: str, expected: str) -> None:
-    assert redact_git_diagnostic(text) == expected
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    (
         (
             "fatal: https://user:pw@git.example.com:8443 rejected credentials for alice@example.com",
             "fatal: https://***@git.example.com:8443 rejected credentials for alice@example.com",
@@ -181,11 +164,26 @@ def test_diagnostic_redacts_scp_and_spaced_userinfo(text: str, expected: str) ->
             "fatal: https://user:s3cr3t@more w0rd@example.com failed",
             "fatal: https://***@example.com failed",
         ),
+        (
+            "fatal: https://user.name:1234 5678@example.com failed",
+            "fatal: https://***@example.com failed",
+        ),
     ),
-    ids=("trailing-email", "spaced-password-trailing-email", "path-after-last-at", "bare-word"),
+    ids=(
+        "scp-like-user-password",
+        "scp-like-password-with-at",
+        "https-userinfo-with-space",
+        "https-password-with-at-and-space",
+        "scp-password-with-punctuation",
+        "keyed-scp",
+        "trailing-email",
+        "spaced-password-trailing-email",
+        "path-after-last-at",
+        "bare-word",
+        "port-like-password",
+    ),
 )
-def test_diagnostic_keeps_the_host_before_a_trailing_email(text: str, expected: str) -> None:
-    """The userinfo ends at the host only when a later '@' reads as an email."""
+def test_diagnostic_redacts_scp_and_spaced_userinfo(text: str, expected: str) -> None:
     assert redact_git_diagnostic(text) == expected
 
 
