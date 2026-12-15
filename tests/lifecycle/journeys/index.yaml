@@ -1445,6 +1445,19 @@ journeys:
     oracles:
     - O6
     - O8a
+  - n: 6
+    cmd: commit an edited deployed file with its lock hash; CI=true apm install; follow the frozen restore as printed
+    kind: edit
+    exit: 1
+    key_lines:
+    - '--frozen: deployed files do not match the hashes recorded in apm.lock.yaml.'
+    - run 'apm install --no-frozen' to restore the locked content, then commit the result
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml
+    oracles:
+    - O5
+    - O8a
 - id: J13
   persona: consumer
   title: Run scripts (experimental)

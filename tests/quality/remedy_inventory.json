@@ -3846,7 +3846,9 @@
     {
       "id": "src/apm_cli/install/local_edits.py::frozen_deployed_tip | apm install --no-frozen",
       "command": "apm install --no-frozen",
-      "placeholders": []
+      "placeholders": [],
+      "step": "J12:6",
+      "outcome": "under CI=true, with the listed file moved aside, 'apm install --no-frozen' as printed restores the locked bytes (.agents/skills/p-skill/SKILL.md reads \"Use p-skill.\" without the committed note) and 'apm install --frozen' then passes"
     },
     {
       "id": "src/apm_cli/install/local_edits.py::frozen_leftover_refusal | apm install",

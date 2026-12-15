@@ -35,6 +35,7 @@ Journey YAML schema (``schema: 1``)
                                                # a user file, as in an outcome below)
           - {replace: <path>, old: <text>, new: <text>}
           - {serve: <owner/repo>, path: <file>, text: <text>}  # commit upstream
+          - {record: <path>}  # its current hash into apm.lock.yaml and the receipts
           - {lockfile: apm.lock.yaml, apm_version: 99.0.0, top: {k: v},
              dependencies: {k: v}, deployments: {k: v}}  # restamp / add fields to every row
           - {unreachable: <owner/repo>}  # that repo answers 503 ...
@@ -593,6 +594,9 @@ class JourneyRun:
         for edit in step.get("edit") or ():
             if "lockfile" in edit:
                 _edit_lockfile(self.world.project / edit["lockfile"], edit)
+                continue
+            if "record" in edit:
+                _record_current_hash(self.world, edit["record"])
                 continue
             if "serve" in edit:
                 self._serve(edit["serve"], edit["path"], _sub(edit["text"]), step["n"])
@@ -1565,6 +1569,35 @@ def _edit_lockfile(path: Path, edit: Mapping) -> None:
         for row in rows:
             row.update(edit.get(section) or {})
     dump_yaml(data, path)
+
+
+def _record_current_hash(world, relative: str) -> None:
+    """Record *relative*'s current bytes as deployed: the lock and this machine's receipts
+    (a teammate committed an edited deployed file together with its lock hash)."""
+    import json
+
+    from apm_cli.utils.content_hash import compute_file_hash
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    digest = compute_file_hash(world.project / relative)
+    lock_path = world.project / "apm.lock.yaml"
+    data = load_yaml(lock_path)
+    found = 0
+    for row in data.get("dependencies") or []:
+        hashes = row.get("deployed_file_hashes") or {}
+        if relative in hashes:
+            hashes[relative], found = digest, found + 1
+    for row in data.get("deployments") or []:
+        if row.get("value") == relative:
+            row["content_hash"], found = digest, found + 1
+    assert found, f"edit: {lock_path.name} records no hash for {relative}"
+    dump_yaml(data, lock_path)
+    for receipt in Path(world.apm_home).rglob("deployment-receipts/*.json"):
+        state = json.loads(receipt.read_text(encoding="utf-8"))
+        for record in state.get("records") or []:
+            if record.get("value") == relative:
+                record["content_hash"] = digest
+        receipt.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
 # -- harness variants ----------------------------------------------------------
