@@ -24,6 +24,10 @@ Options:
   --ci                            Run lockfile consistency checks for CI/CD
                                   gates. Exit 0 if clean, 1 if violations
                                   found.
+  --sarif-include-warnings        With --ci and SARIF output: also report
+                                  checks under 'enforcement: warn' as SARIF
+                                  warnings. The verdict and exit code do not
+                                  change.
   --policy TEXT                   Policy source. Accepts: 'org' (auto-discover
                                   from your project's git remote -- tries
                                   .github-private, .github, .apm, and _apm

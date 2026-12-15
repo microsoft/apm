@@ -37,6 +37,7 @@ Commands:
   plugin        Scaffold and manage plugins (plugin-author workflows)
   policy        Inspect and diagnose APM policy
   preview       Preview a script's compiled prompt files
+  profile       Personal skill selections for one checkout (pilot)
   prune         Remove packages absent from the dependency graph
   publish       Publish a package to a registry.
   run           Run a script with parameters (experimental)
