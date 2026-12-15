@@ -151,3 +151,46 @@ def test_i10_x1_never_lets_a_recorded_directory_vouch_for_an_unrecorded_file(
                 "uninstall removed dotfiles:claude/skills/x/user-notes.md through link home:.claude",
             )
         ]
+
+
+@pytest.mark.parametrize(
+    ("link", "alias", "case_folding"),
+    [
+        pytest.param(".claude", "z-alias", False, id="two-links-to-one-target"),
+        pytest.param(".Claude", None, True, id="mixed-case-link-on-a-case-folding-volume"),
+    ],
+)
+def test_i10_x1_proves_a_recorded_file_through_any_spelling_of_its_link(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    link: str,
+    alias: str | None,
+    case_folding: bool,
+) -> None:
+    """I10-X1 judges every link to the target, compared as the volume compares paths:
+    a second link to the same folder, or ``~/.Claude`` beside a lock row for
+    ``.claude/...`` on Windows, never turns an authorized ``uninstall -g`` red.
+    """
+    from apm_cli.deps.lockfile import LockFile
+    from tests.lifecycle import oracles
+
+    if case_folding:
+        monkeypatch.setattr(oracles, "_fold", str.casefold)  # how win32 compares paths
+    home, dotfiles = tmp_path / "home", tmp_path / "dotfiles"
+    (dotfiles / "claude" / "skills" / "x").mkdir(parents=True)
+    (dotfiles / "claude" / "skills" / "x" / "SKILL.md").write_text("apm\n")
+    home.mkdir()
+    for name in filter(None, (link, alias)):
+        (home / name).symlink_to(dotfiles / "claude", target_is_directory=True)
+    lock = LockFile()
+    lock.local_deployed_file_hashes = {".claude/skills/x/SKILL.md": "recorded"}
+
+    def observe() -> oracles.Observation:
+        artifacts = ArtifactSnapshotSet.capture({"home": home, "dotfiles": dotfiles})
+        return oracles.Observation(None, artifacts, frozenset(), home, lock, user_scope=True)
+
+    before = observe()
+    (dotfiles / "claude" / "skills" / "x" / "SKILL.md").unlink()
+    after = observe()
+
+    assert oracles._CHECKS["I10"](before, after, None, None, oracles.Operation("uninstall")) == []

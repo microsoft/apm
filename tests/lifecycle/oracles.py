@@ -1371,9 +1371,10 @@ def _fold(path: str) -> str:
     return path.casefold() if sys.platform == "win32" else path
 
 
-def _link_targets(artifacts: ArtifactSnapshotSet) -> dict[tuple[str, str], str]:
-    """``(root id, folded root-relative target) -> "<root id>:<link>"`` for every captured
-    link whose target lies inside a captured root, from the recorded readlink strings only."""
+def _link_targets(artifacts: ArtifactSnapshotSet) -> dict[tuple[str, str], list[str]]:
+    """``(root id, folded root-relative target) -> ["<root id>:<link>", ...]``, every
+    captured link whose target lies inside a captured root (two links may share one
+    target), from the recorded readlink strings only."""
     import os
 
     from apm_cli.utils.path_security import strip_extended_prefix_text
@@ -1383,7 +1384,7 @@ def _link_targets(artifacts: ArtifactSnapshotSet) -> dict[tuple[str, str], str]:
         return _fold(os.path.normpath(strip_extended_prefix_text(os.fspath(path))))
 
     roots = [(root_id, canonical(snap.root)) for root_id, snap in artifacts.snapshots]
-    targets: dict[tuple[str, str], str] = {}
+    targets: dict[tuple[str, str], list[str]] = {}
     for root_id, snapshot in artifacts.snapshots:
         for entry in snapshot.entries:
             if entry.kind != "symlink" or not entry.fingerprint:
@@ -1394,7 +1395,7 @@ def _link_targets(artifacts: ArtifactSnapshotSet) -> dict[tuple[str, str], str]:
                 if target == base or target.startswith(base + os.sep):
                     rel = os.path.relpath(target, base).replace(os.sep, "/")
                     key = (other_id, "" if rel == "." else rel)
-                    targets[key] = f"{root_id}:{entry.relative_path}"
+                    targets.setdefault(key, []).append(f"{root_id}:{entry.relative_path}")
                     break
     return targets
 
@@ -1437,11 +1438,14 @@ def removals_through_links(
             hit = next((p for p in ("", *chain) if (root_id, _fold(p)) in targets), None)
             if hit is None:
                 continue
-            via = targets[(root_id, _fold(hit))]
+            vias = targets[(root_id, _fold(hit))]
             tail = path[len(hit) :]
-            if proven is not None and _proven_through(via, tail, proven, path in directories):
+            directory = path in directories
+            if proven is not None and any(
+                _proven_through(via, tail, proven, directory) for via in vias
+            ):
                 continue
-            found.append(f"removed {root_id}:{path} through link {via}")
+            found.append(f"removed {root_id}:{path} through link {vias[0]}")
     return found
 
 
@@ -1449,12 +1453,15 @@ def _proven_through(
     via: str, tail: str, proven: tuple[str, frozenset[str]], directory: bool
 ) -> bool:
     """Whether *tail* below link *via* ("<root id>:<link>") is a lock-recorded deploy path,
-    or, for a *directory*, holds one (the cleanup of a directory APM's records live in)."""
+    or, for a *directory*, holds one (the cleanup of a directory APM's records live in).
+
+    *proven* holds folded paths; the path through the link is folded the same way.
+    """
     link_root, _, link = via.partition(":")
     deploy_root, recorded = proven
-    if link_root != deploy_root or link in recorded:
+    if link_root != deploy_root or _fold(link) in recorded:
         return False  # only a user-owned link in the deploy root carries the exemption
-    path = f"{link}/{tail.lstrip('/')}".rstrip("/")
+    path = _fold(f"{link}/{tail.lstrip('/')}".rstrip("/"))
     if path in recorded:
         return True
     return directory and any(r.startswith(path + "/") for r in recorded)
@@ -1482,7 +1489,8 @@ def _i10_no_removal_through_a_link(
     uninstall = (op.command or op.name.split("-", 1)[0]) == "uninstall"
     deploy_root = _deploy_root_id(before) if before.user_scope and uninstall else None
     if deploy_root is not None:
-        proven = (deploy_root, frozenset(p.rstrip("/") for p in _lock_recorded(before.lock)))
+        recorded = _lock_recorded(before.lock)
+        proven = (deploy_root, frozenset(_fold(p.rstrip("/")) for p in recorded))
     found = removals_through_links(before.artifacts, after.artifacts, proven=proven)
     return [Violation("I10", f"{op.name} {message}") for message in found]
 
