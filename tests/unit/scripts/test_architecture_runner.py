@@ -737,6 +737,7 @@ install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
 install-deployment-replay-allowlists
+install-deployment-shell-bookkeeping-env
 install-deployment-verdict-core-owner
 install-deployment-verdict-output-judge
 install-deployment-user-scope-source-root
@@ -881,6 +882,7 @@ registry_delegation.process_interrupt_signals
 registry_delegation.root_cli_output_mode
 registry_delegation.runtime_descriptors
 registry_delegation.scope_manifest_path
+registry_delegation.sigterm_termination_request
 registry_delegation.target_vocabulary
 registry_delegation.user_invocable_resolution
 registry_delegation.version_rendering
@@ -916,6 +918,7 @@ transport-platform-hook-command-display
 transport-platform-host-credential-resolution
 transport-platform-host-reference-coordinates
 transport-platform-http-session-construction
+transport-platform-link-copy-release
 transport-platform-ls-remote-tag-commits
 transport-platform-marketplace-catalog-credentials
 transport-platform-marketplace-package-remote
