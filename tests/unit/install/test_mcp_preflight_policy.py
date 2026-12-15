@@ -128,6 +128,27 @@ class TestRequirePinnedVersion:
         failed = [c.name for c in exc_info.value.audit_result.failed_checks]
         assert failed == ["mcp-pinned-version"]
 
+    def test_a_refused_unpinned_server_is_told_to_pin_not_to_remove(self, capfd):
+        """The fix is an exact version in apm.yml; removing the server is not the remedy."""
+        fetch = _make_fetch_result(policy=_pinned_version_policy("block"))
+        dep = _make_mcp_dep("io.github.github/github-mcp-server")
+        logger = _make_logger()
+
+        _reset_console()
+        with _patch_discover(fetch), pytest.raises(PolicyBlockError):
+            run_policy_preflight(
+                project_root=Path("/tmp/fake"),
+                apm_deps=[],
+                mcp_deps=_root_declared(dep),
+                logger=logger,
+            )
+        logger.diagnostics.render_summary()
+        shown = " ".join("".join(capfd.readouterr()).split())
+
+        assert "declare an exact version such as 1.2.3" in shown
+        assert f"Remove `{dep.name}` from apm.yml" not in shown
+        assert "Contact your policy admin" in shown
+
     def test_pinned_registry_server_proceeds(self, capfd):
         """A pinned server is installed: the gate names the blocking policy and prints no refusal."""
         fetch = _make_fetch_result(policy=_pinned_version_policy("block"))

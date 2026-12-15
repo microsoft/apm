@@ -130,7 +130,9 @@ def check_mcp_pinned_version(mcp_deps: Sequence[object], policy: McpPolicy) -> C
         return CheckResult(CHECK_NAME, True, "Pinned MCP server version requirement disabled")
     subjects = list(
         dict.fromkeys(
-            PolicySubject(server.name, reason)
+            # No apm.yml edit hint: the reason names the fix (an exact version), and
+            # PolicyRemedy.PIN would suggest a range, tag or SHA, which this rule refuses.
+            PolicySubject(server.name, reason, remedy=None)
             for server in mcp_deps
             if _is_root_registry_server(server)
             and (reason := unpinned_reason(getattr(server, "version", None))) is not None
