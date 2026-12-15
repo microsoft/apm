@@ -35,16 +35,18 @@ def shared_source_message(first: str, second: str, source: str) -> str:
     ``apm install`` must record the survivor before ``apm update`` can verify it.
     The recovery names the commands of the scope that was refused (#6483).
     """
-    from apm_cli.core.remediation import (
-        MARKETPLACE_SHARED_SOURCE,
-        MARKETPLACE_SHARED_SOURCE_GLOBAL,
-    )
+    from apm_cli.core.remediation import MARKETPLACE_SHARED_SOURCE
 
     from .catalog_origin import invocation_user_scope
 
-    remedy = (
-        MARKETPLACE_SHARED_SOURCE_GLOBAL if invocation_user_scope() else MARKETPLACE_SHARED_SOURCE
-    )
+    if invocation_user_scope():
+        remedy = MARKETPLACE_SHARED_SOURCE.with_command("apm install -g").bind(
+            manifest="~/.apm/apm.yml", lock="~/.apm/apm.lock.yaml", update="apm update -g"
+        )
+    else:
+        remedy = MARKETPLACE_SHARED_SOURCE.bind(
+            manifest="apm.yml", lock="apm.lock.yaml", update="apm update"
+        )
     one, other = sorted((first, second))
     return (
         f"{one} and {other} resolve to the same Git source {source}; apm.lock.yaml "
