@@ -161,8 +161,8 @@ To see it fail, commit an edit to a deployed `SKILL.md`. `apm install
   and commit.
 - **A stale notice after upgrading APM.** Files that still match
   `apm.lock.yaml` but that this APM renders differently are reported once as
-  stale, without failing CI; a frozen install keeps them. To adopt the current
-  format, run `apm install --no-frozen` once and commit the result. See [Upgrade order](../../reference/compatibility/#upgrade-order).
+  stale, without failing CI. The next local `apm install` re-renders them;
+  there is nothing to run. See [Upgrade order](../../reference/compatibility/#upgrade-order).
 - **Authentication errors.** See [Use private sources](../../getting-started/authentication/).
 - **More errors:** [Troubleshoot](../../troubleshooting/).
 
