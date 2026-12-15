@@ -63,7 +63,7 @@ class _ScriptedRun(JourneyRun):
         world = world or self.world
         queue = self.replies.get(line)
         assert queue, f"the control ran an unscripted command {line!r}"
-        command = _command(line, queue.pop(0), world.project, self._normalize)
+        command = _command(line, queue.pop(0), world.project, self._stream)
         _write(world, self.pending_writes)
         self.pending_writes = {}
         return command
@@ -77,11 +77,17 @@ class _Egress:
         return list(self._log)
 
 
-def _command(line: str, scripted: controls.Scripted, cwd: Path, normalize) -> _Command:
-    result = CommandResult(
-        tuple(shlex.split(line)), scripted.exit, scripted.stdout, scripted.stderr, cwd
+def _command(line: str, scripted: controls.Scripted, cwd: Path, stream) -> _Command:
+    """One scripted command, its streams built as the journey runner builds them.
+
+    ``<PROJECT>`` in scripted text stands for the world's project path, so the
+    runner's path masking and unwrapping apply exactly as on a real run.
+    """
+    stdout, stderr = (
+        text.replace("<PROJECT>", str(cwd)) for text in (scripted.stdout, scripted.stderr)
     )
-    return _Command(line, result, normalize(scripted.stdout), normalize(scripted.stderr))
+    result = CommandResult(tuple(shlex.split(line)), scripted.exit, stdout, stderr, cwd)
+    return _Command(line, result, stream(stdout), stream(stderr))
 
 
 def _write(world, files: Mapping[str, str | None]) -> None:
@@ -109,7 +115,7 @@ def violations(world, scenario: controls.Scenario, oracle: str) -> list[str]:
     run.pending_writes = {}
     before = run._roots()
     commands = [
-        _command(line, scripted, world.project, run._normalize)
+        _command(line, scripted, world.project, run._stream)
         for line, scripted in zip(step["run"], scenario.outputs, strict=True)
     ]
     _write(world, scenario.writes)

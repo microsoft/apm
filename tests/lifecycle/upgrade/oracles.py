@@ -241,14 +241,29 @@ def _json_shape(value: Any) -> Any:
     return type(value).__name__
 
 
-def u3_exit_parity(baseline: Any, candidate: Any) -> list[str]:
-    """U3: each command exits as under the producer; audit is clean; list JSON keeps its shape."""
-    findings = [
+def _oracle_errors(run: Any) -> list[str]:
+    return [
         f"U3 '{' '.join(args)}' output oracle under {run.engine.label}: {step.oracle_error}"
-        for run in (baseline, candidate)
         for args, step in run.steps.items()
         if step.oracle_error
     ]
+
+
+def _audit_refused(candidate: Any) -> list[str]:
+    audit = candidate.steps.get(("audit", "--ci"))
+    if audit is None or audit.returncode == 0:
+        return []
+    return [f"U3 'audit --ci' exit {audit.returncode}: {audit.output[-800:]}"]
+
+
+def u3_candidate(candidate: Any) -> list[str]:
+    """The U3 findings on the candidate's run alone: its output oracle and a clean audit."""
+    return _oracle_errors(candidate) + _audit_refused(candidate)
+
+
+def u3_exit_parity(baseline: Any, candidate: Any) -> list[str]:
+    """U3: each command exits as under the producer; audit is clean; list JSON keeps its shape."""
+    findings = _oracle_errors(baseline) + _oracle_errors(candidate)
     absent = {args for args, step in baseline.steps.items() if _absent_in_producer(step)}
     for args, step in candidate.steps.items():
         before = baseline.steps.get(args)
@@ -257,9 +272,7 @@ def u3_exit_parity(baseline: Any, candidate: Any) -> list[str]:
                 f"U3 '{' '.join(args)}' exit {step.returncode} under {candidate.engine.label}, "
                 f"{before.returncode} under {baseline.engine.label}: {step.output[-800:]}"
             )
-    audit = candidate.steps.get(("audit", "--ci"))
-    if audit is not None and audit.returncode != 0:
-        findings.append(f"U3 'audit --ci' exit {audit.returncode}: {audit.output[-800:]}")
+    findings += _audit_refused(candidate)
     listing = ("list", "--format", "json")
     if listing in candidate.steps and listing in baseline.steps and listing not in absent:
         findings += _list_shape(baseline.steps[listing].stdout, candidate.steps[listing].stdout)

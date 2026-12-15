@@ -8,6 +8,10 @@ It lists exactly the files ``apm.lock.yaml`` records as deployed, one
 outside the block is kept. A damaged block, merge-conflict markers or a
 malformed opt-out marker refuse the command before it changes anything. The
 committed line ``# apm: generated-marking off`` opts the repository out.
+APM creates the block only when it creates the project's first lock, or when
+the committed line ``# apm: generated-marking on`` opts the repository in; an
+existing locked project is never given one unasked (an upgrade keeps git
+status clean). An existing block is always maintained.
 
 ``linguist-generated`` is presentation (GitHub collapses the diffs); it is not
 a trust or integrity signal.
@@ -32,6 +36,7 @@ import click
 
 GITATTRIBUTES_FILENAME = ".gitattributes"
 OPT_OUT_LINE = "# apm: generated-marking off"
+OPT_IN_LINE = "# apm: generated-marking on"
 BEGIN_PREFIX = "# BEGIN apm generated files"
 END_PREFIX = "# END apm generated files"
 ATTRIBUTE = "linguist-generated"
@@ -43,6 +48,15 @@ DOCS_URL = (
 OPT_OUT_HINT = (
     f"Marked deployed files as generated in {GITATTRIBUTES_FILENAME}. "
     f"To opt out, add the line '{OPT_OUT_LINE}' to it. See {DOCS_URL}"
+)
+# The opt-in line drove creation: the opt-out replaces it (both lines would refuse).
+OPTED_IN_HINT = (
+    f"Marked deployed files as generated in {GITATTRIBUTES_FILENAME}. "
+    f"To opt out, replace '{OPT_IN_LINE}' with '{OPT_OUT_LINE}'. See {DOCS_URL}"
+)
+OPT_IN_HINT = (
+    f"To mark deployed files as generated, add the line '{OPT_IN_LINE}' "
+    f"to {GITATTRIBUTES_FILENAME}. See {DOCS_URL}"
 )
 
 # The project's own manifest and lock are never generated output (#6489).
@@ -68,6 +82,7 @@ class GeneratedMarkingRefused(Exception):
 class _Parsed:
     opt_out: bool
     block: tuple[int, int] | None  # [start, end] line indexes of this project's block
+    opt_in: bool = False
 
 
 def find_repository_root(start: Path) -> Path | None:
@@ -110,13 +125,15 @@ def _marker_key(line: str, prefix: str, path: Path) -> str:
 def _bad_opt_out(path: Path, problem: str) -> GeneratedMarkingRefused:
     return GeneratedMarkingRefused(
         f"{path.name} {problem}; APM changed nothing. "
-        f"The opt-out is one line, exactly '{OPT_OUT_LINE}', outside the APM block."
+        f"The opt-out is one line, exactly '{OPT_OUT_LINE}' (or '{OPT_IN_LINE}' to opt in), "
+        "outside the APM block."
     )
 
 
-def _check_opt_out(lines: list[str], path: Path) -> bool:
-    """Whether the well-formed opt-out marker is present; refuse a malformed one."""
-    found = 0
+def _check_opt_out(lines: list[str], path: Path) -> str | None:
+    """The well-formed marker present (OPT_OUT_LINE or OPT_IN_LINE), or None;
+    refuse a malformed, misplaced, repeated or contradictory one."""
+    found: list[str] = []
     in_block = False
     for index, raw in enumerate(lines):
         line = _strip_eol(raw).lstrip(_BOM) if index == 0 else _strip_eol(raw)
@@ -124,20 +141,21 @@ def _check_opt_out(lines: list[str], path: Path) -> bool:
             in_block = True
         elif line.startswith(END_PREFIX):
             in_block = False
-        elif line == OPT_OUT_LINE or _OPT_OUT_LIKE.match(line.strip()):
-            if line != OPT_OUT_LINE:
+        elif line in (OPT_OUT_LINE, OPT_IN_LINE) or _OPT_OUT_LIKE.match(line.strip()):
+            if line not in (OPT_OUT_LINE, OPT_IN_LINE):
                 raise _bad_opt_out(path, f"has a malformed opt-out line '{line.strip()}'")
             if in_block:
                 raise _bad_opt_out(path, "has the opt-out line inside the APM block")
-            found += 1
-            if found > 1:
+            found.append(line)
+            if len(found) > 1:
                 raise _bad_opt_out(path, "has the opt-out line more than once")
-    return found == 1
+    return found[0] if found else None
 
 
 def _parse(lines: list[str], key: str, path: Path) -> _Parsed:
     """Validate the file's APM markers; raise on any state APM must not rewrite."""
-    if _check_opt_out(lines, path):
+    marker = _check_opt_out(lines, path)
+    if marker == OPT_OUT_LINE:
         return _Parsed(opt_out=True, block=None)
     seen: set[str] = set()
     open_key: str | None = None
@@ -162,7 +180,7 @@ def _parse(lines: list[str], key: str, path: Path) -> _Parsed:
             open_key = None
     if open_key is not None:
         raise _refuse(path, f"has an APM block start marker for '{open_key}' with no end")
-    return _Parsed(opt_out=False, block=ours)
+    return _Parsed(opt_out=False, block=ours, opt_in=marker == OPT_IN_LINE)
 
 
 def _newline(text: str) -> str:
@@ -520,14 +538,30 @@ class _Outcome:
     text: str | None  # new file text, None to delete the file
     created_block: bool
     skipped: list[str]
+    withheld: bool = False  # a block APM may not create unasked (an existing project)
+    opted_in: bool = False  # the opt-in line is present
 
 
-def plan(text: str, *, key: str, prefix: str, paths: list[str], path: Path) -> _Outcome | None:
-    """The new ``.gitattributes`` text for *paths*, or None when APM leaves it alone."""
+def plan(
+    text: str,
+    *,
+    key: str,
+    prefix: str,
+    paths: list[str],
+    path: Path,
+    create: bool = True,
+) -> _Outcome | None:
+    """The new ``.gitattributes`` text for *paths*, or None when APM leaves it alone.
+
+    *create*: whether a missing block may be created (the run created the project's
+    first lock); the opt-in line allows it too. An existing block is always kept fresh.
+    """
     lines = text.splitlines(keepends=True)
     parsed = _parse(lines, key, path)
     if parsed.opt_out:
         return None
+    if parsed.block is None and not (create or parsed.opt_in):
+        return _Outcome(text=text, created_block=False, skipped=[], withheld=True)
     entries, skipped = [], []
     for value in paths:
         anchored = f"{prefix}/{value}"
@@ -549,7 +583,9 @@ def plan(text: str, *, key: str, prefix: str, paths: list[str], path: Path) -> _
     else:
         # Nothing to mark: still report paths left unmarked, never silently.
         return _Outcome(text=text, created_block=False, skipped=skipped) if skipped else None
-    return _Outcome(text=new_text or None, created_block=created, skipped=skipped)
+    return _Outcome(
+        text=new_text or None, created_block=created, skipped=skipped, opted_in=parsed.opt_in
+    )
 
 
 def _warn(logger: Any, message: str) -> None:
@@ -612,10 +648,11 @@ def marking_drift(project_root: Path) -> str | None:
     if target.path is None or text is None:
         return None
     try:
-        if _parse(text.splitlines(keepends=True), target.key, target.path).opt_out:
-            return None
+        parsed = _parse(text.splitlines(keepends=True), target.key, target.path)
     except GeneratedMarkingRefused as error:
         return str(error)
+    if parsed.opt_out or (parsed.block is None and not parsed.opt_in):
+        return None  # opted out, or a locked project APM never marks unasked
     try:
         lockfile = LockFile.read(get_lockfile_path(target.project_root))
     except Exception as error:
@@ -625,7 +662,9 @@ def marking_drift(project_root: Path) -> str | None:
     if unlisted:
         return _unlisted_drift(unlisted)
     try:
-        outcome = plan(text, key=target.key, prefix=target.prefix, paths=paths, path=target.path)
+        outcome = plan(
+            text, key=target.key, prefix=target.prefix, paths=paths, path=target.path, create=False
+        )
     except GeneratedMarkingRefused as error:
         return str(error)
     if outcome is None or outcome.text == text:
@@ -644,7 +683,18 @@ def sync_generated_marking(project_root: Path, *, logger: Any = None) -> None:
     _sync(_Target(project_root), logger=logger)
 
 
-def _sync(target: _Target, *, logger: Any = None) -> None:
+def _records_files(lockfile: Any) -> bool:
+    """Whether *lockfile* records any deployed file (read without walking a claim)."""
+    if lockfile is None:
+        return False
+    from ...core.deployment_ledger import DeploymentLedgerCodec
+
+    return bool(DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile))
+
+
+def _sync(
+    target: _Target, *, logger: Any = None, create: bool = True, lock_changed: bool = True
+) -> None:
     from ...deps.lockfile import LockFile, get_lockfile_path
     from ...integration import write_seam
 
@@ -657,10 +707,21 @@ def _sync(target: _Target, *, logger: Any = None) -> None:
             f"Not marking generated files: {GITATTRIBUTES_FILENAME} is not a regular UTF-8 file",
         )
         return
-    if _parse(text.splitlines(keepends=True), target.key, target.path).opt_out:
+    parsed = _parse(text.splitlines(keepends=True), target.key, target.path)
+    if parsed.opt_out:
         return  # GA15: an opted-out repository is never walked, warned about or written
     lockfile = LockFile.read(get_lockfile_path(target.project_root))
+    if parsed.block is None and not (create or parsed.opt_in):
+        # A locked project APM never marks unasked, decided before any claim is
+        # walked or warned about; the opt-in is named once, on a run that changed
+        # a lock recording files, so a no-op stays silent.
+        if lock_changed and _records_files(lockfile) and not _WITHHELD_HINTED:
+            _WITHHELD_HINTED.append(True)
+            _info(logger, OPT_IN_HINT)
+        return
     paths, unlisted = _marked_paths(lockfile, target.project_root, _block_values(text, target))
+    # An authorized project hears why a claim kept its marking, even when nothing
+    # else changes (an opted-in project whose every claim is unlisted).
     for claim in unlisted:
         if f"unlisted:{claim}" not in _WARNED_SKIPS:
             _WARNED_SKIPS.add(f"unlisted:{claim}")
@@ -670,7 +731,9 @@ def _sync(target: _Target, *, logger: Any = None) -> None:
                 logger,
                 kept_note(*_unlisted_reason(claim)),
             )
-    outcome = plan(text, key=target.key, prefix=target.prefix, paths=paths, path=target.path)
+    outcome = plan(
+        text, key=target.key, prefix=target.prefix, paths=paths, path=target.path, create=create
+    )
     if outcome is None:
         return
     for value in outcome.skipped:
@@ -693,17 +756,31 @@ def _sync(target: _Target, *, logger: Any = None) -> None:
         return
     write_seam.atomic_write_text(target.path, outcome.text, normalize_line_endings=False)
     if outcome.created_block:
-        _info(logger, OPT_OUT_HINT)
+        _info(logger, OPTED_IN_HINT if outcome.opted_in else OPT_OUT_HINT)
     else:
         _info(logger, f"Updated generated-file marking in {GITATTRIBUTES_FILENAME}")
 
 
 def _lock_stamp(project_root: Path) -> tuple[int, int, int] | None:
-    """The lockfile's identity by stat, so the check opens no file (perf budgets)."""
-    from ...deps.lockfile import get_lockfile_path
+    """The lockfile's identity by stat, so the check opens no file (perf budgets).
 
+    A project still on the legacy ``apm.lock`` has a lock too (the lock-path owner
+    names it), so install migrating it never counts as creating the first lock;
+    the rename keeps the stamp. Only a missing ``apm.lock.yaml`` asks the owner.
+    """
+    from ...deps.lockfile import get_lockfile_path, resolve_lockfile_path_for_read
+
+    path = get_lockfile_path(project_root)
     try:
-        status = get_lockfile_path(project_root).stat()
+        status = path.stat()
+    except FileNotFoundError:
+        legacy = resolve_lockfile_path_for_read(project_root, read_only=True)
+        if legacy == path:
+            return None
+        try:
+            status = legacy.stat()
+        except OSError:
+            return None
     except OSError:
         return None
     return (status.st_mtime_ns, status.st_size, status.st_ino)
@@ -727,6 +804,8 @@ _PENDING_REFUSAL: list[GeneratedMarkingRefused] = []
 _WARNED_SKIPS: set[str] = set()
 # Damaged-file warnings already printed for a frozen run (nested wrappers).
 _WARNED_REFUSALS: set[str] = set()
+# The opt-in hint is printed at most once per process (nested wrappers).
+_WITHHELD_HINTED: list[bool] = []
 # Refused lockfile entries already reported in this process.
 _WARNED_CLAIMS: set[str] = set()
 
@@ -878,14 +957,19 @@ def _finish(target: _Target, lock_before: Any, *, succeeded: bool, locked: bool)
         if succeeded:
             _exit_refused(_PENDING_REFUSAL.pop())
         return
-    if succeeded or _lock_stamp(target.project_root) != lock_before:
+    lock_after = _lock_stamp(target.project_root)
+    if succeeded or lock_after != lock_before:
         with _serialized(locked):
-            _sync_after(target, strict=succeeded)
+            # Only a run that created the project's first lock may add a block.
+            create = lock_before is None
+            _sync_after(
+                target, strict=succeeded, create=create, lock_changed=lock_after != lock_before
+            )
 
 
-def _sync_after(target: _Target, *, strict: bool) -> None:
+def _sync_after(target: _Target, *, strict: bool, create: bool, lock_changed: bool) -> None:
     try:
-        _sync(target)
+        _sync(target, create=create, lock_changed=lock_changed)
     except GeneratedMarkingRefused as error:
         if strict:
             _exit_refused(error)
