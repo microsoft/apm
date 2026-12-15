@@ -385,11 +385,12 @@ def _text_report(command: str) -> Callable[[tuple[str, ...], str], bool]:
     def applies(args: tuple[str, ...], _scenario: str) -> bool:
         if _command_name(args) != command or _json_mode(args):
             return False
-        if any(a in {"-o", "--output"} or a.startswith("--output=") for a in args):
+        if any(a in {"-o", "--output"} or a.startswith(("--output=", "-o")) for a in args):
             return False
         formats = [b for a, b in itertools.pairwise(args) if a in {"-f", "--format"}]
         formats += [a.split("=", 1)[1] for a in args if a.startswith("--format=")]
-        return all(value == "text" for value in formats)
+        formats += [a[2:] for a in args if a.startswith("-f") and len(a) > 2]
+        return all(value.lower() == "text" for value in formats)
 
     return applies
 

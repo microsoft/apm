@@ -1296,8 +1296,17 @@ def _owned_by_family_cell(result: CommandResult) -> bool:
 
 def _family_cells(result: CommandResult, found: list[Violation]) -> list[Violation]:
     """Excuse what a STRICT family-only known cell owns; a cell that owns nothing fails."""
+    from tests.utils.lifecycle_evidence import _logical_lines
+
     for cell in _covering_family_cells(result):
-        mine = [v for v in found if re.search(cell.message, v.message)]
+        # The cell owns exactly its defect: one copy of its line on each stream.
+        copies = [
+            sum(bool(re.fullmatch(cell.output, line)) for line in _logical_lines(text))
+            for text in (result.stdout, result.stderr)
+        ]
+        mine = (
+            [v for v in found if re.fullmatch(cell.message, v.message)] if copies == [1, 1] else []
+        )
         if not mine:
             found.append(
                 Violation(

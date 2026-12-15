@@ -98,7 +98,10 @@ def test_a_fix_that_keeps_only_the_stderr_copy_still_trips_the_cell() -> None:
     assert "known cell audit-drift-summary-twice (#6552) did not fail" in message
 
 
-@pytest.mark.parametrize("command", ["audit -f json", "audit -o report.sarif"])
+@pytest.mark.parametrize(
+    "command",
+    ["audit -f json", "audit -o report.sarif", "audit -oreport.sarif", "audit -fmarkdown"],
+)
 def test_a_machine_readable_audit_report_is_not_covered_by_the_text_cell(command: str) -> None:
     assert _i9("{}", _DRIFT, command=command) == []
 
@@ -121,3 +124,18 @@ def test_a_wrapped_warning_repeated_whole_is_reported() -> None:
     stdout = "\n".join([_OPENING, "alpha is gone", "[*] next", _OPENING, "alpha is gone"])
 
     assert _i9(stdout) == [f"repeated warning: {_OPENING + 'alpha is gone'!r}"]
+
+
+def test_the_cell_owns_only_one_drift_copy_per_stream() -> None:
+    """A stderr-only repeat is not the #6552 shape: it is reported, never excused."""
+    assert _i9("", _DRIFT + "\n" + _DRIFT, command="audit") == [
+        f"repeated warning: {_DRIFT!r}",
+        "known cell audit-drift-summary-twice (#6552) did not fail; "
+        "the defect now passes, so remove the cell",
+    ]
+
+
+def test_an_upper_case_text_format_is_still_covered() -> None:
+    (message,) = _i9(_DRIFT, command="audit --format TEXT")
+
+    assert "known cell audit-drift-summary-twice (#6552) did not fail" in message

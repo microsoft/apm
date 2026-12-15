@@ -181,6 +181,10 @@ def output_cells() -> dict[str, str]:
     """``{output:<id>: "#<issue>"}`` for every strict known output cell (``KNOWN_OUTPUT_CELLS``)."""
     from tests.utils.lifecycle_evidence import KNOWN_OUTPUT_CELLS
 
+    ids = [cell.id for cell in KNOWN_OUTPUT_CELLS]
+    duplicates = sorted({cell_id for cell_id in ids if ids.count(cell_id) > 1})
+    if duplicates:
+        raise ValueError(f"known output cells repeat an id: {duplicates}")
     return {f"output:{cell.id}": cell.issue for cell in KNOWN_OUTPUT_CELLS}
 
 

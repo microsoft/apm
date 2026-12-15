@@ -328,3 +328,15 @@ def test_check_live_fails_naming_a_forward_law_whose_issue_closed(capsys) -> Non
     out = capsys.readouterr().out
     assert code == 1, out
     assert out.splitlines()[0].startswith("[x] law:list.read_only cites #5745 (CLOSED)"), out
+
+
+def test_the_collector_refuses_a_repeated_output_cell_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.quality import known_cell_issues
+    from tests.utils import lifecycle_evidence
+    from tests.utils.lifecycle_evidence import KnownOutputCell
+
+    cell = KnownOutputCell(id="same", law="I9", issue="#1", applies=lambda *_: False, message="x")
+    monkeypatch.setattr(lifecycle_evidence, "KNOWN_OUTPUT_CELLS", (cell, cell))
+
+    with pytest.raises(ValueError, match="repeat an id"):
+        known_cell_issues.output_cells()
