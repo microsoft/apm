@@ -276,6 +276,9 @@ def test_fast_paths_keep_a_deleted_block_deleted_until_opted_in(
         restored = install("trace")
         assert "install fast path: no-op" in restored.stderr, _evidence(restored)
         assert attributes.read_bytes() == block + opted_in
+        # The hint replaces the opt-in line; adding 'off' beside it would refuse.
+        hint = restored.stdout + restored.stderr
+        assert "replace '# apm: generated-marking on' with" in hint, _evidence(restored)
 
 
 def _git(cwd: Path, *args: str) -> str:

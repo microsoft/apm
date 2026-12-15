@@ -45,6 +45,11 @@ OPT_OUT_HINT = (
     f"Marked deployed files as generated in {GITATTRIBUTES_FILENAME}. "
     f"To opt out, add the line '{OPT_OUT_LINE}' to it. See {DOCS_URL}"
 )
+# The opt-in line drove creation: the opt-out replaces it (both lines would refuse).
+OPTED_IN_HINT = (
+    f"Marked deployed files as generated in {GITATTRIBUTES_FILENAME}. "
+    f"To opt out, replace '{OPT_IN_LINE}' with '{OPT_OUT_LINE}'. See {DOCS_URL}"
+)
 OPT_IN_HINT = (
     f"To mark deployed files as generated, add the line '{OPT_IN_LINE}' "
     f"to {GITATTRIBUTES_FILENAME}. See {DOCS_URL}"
@@ -240,6 +245,7 @@ class _Outcome:
     created_block: bool
     skipped: list[str]
     withheld: bool = False  # a block APM may not create unasked (an existing project)
+    opted_in: bool = False  # the opt-in line is present
 
 
 def plan(
@@ -283,7 +289,9 @@ def plan(
     else:
         # Nothing to mark: still report paths left unmarked, never silently.
         return _Outcome(text=text, created_block=False, skipped=skipped) if skipped else None
-    return _Outcome(text=new_text or None, created_block=created, skipped=skipped)
+    return _Outcome(
+        text=new_text or None, created_block=created, skipped=skipped, opted_in=parsed.opt_in
+    )
 
 
 def _warn(logger: Any, message: str) -> None:
@@ -435,7 +443,7 @@ def _sync(
         return
     write_seam.atomic_write_text(target.path, outcome.text, normalize_line_endings=False)
     if outcome.created_block:
-        _info(logger, OPT_OUT_HINT)
+        _info(logger, OPTED_IN_HINT if outcome.opted_in else OPT_OUT_HINT)
     else:
         _info(logger, f"Updated generated-file marking in {GITATTRIBUTES_FILENAME}")
 

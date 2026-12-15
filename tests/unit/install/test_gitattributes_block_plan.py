@@ -104,6 +104,7 @@ def test_an_existing_project_is_never_given_a_block_unasked() -> None:
     opted_in = "# apm: generated-marking on\n"
     added = plan(opted_in, key="/", prefix="", paths=["a.md"], path=_PATH, create=False)
     assert added is not None and added.created_block and (added.text or "").endswith(opted_in)
+    assert added.opted_in and not created.opted_in  # the hint replaces the line, never adds 'off'
     block = created.text or ""
     fresh = plan(block, key="/", prefix="", paths=["a.md", "b.md"], path=_PATH, create=False)
     assert fresh is not None and "/b.md linguist-generated" in (fresh.text or "")
