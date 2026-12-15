@@ -57,6 +57,7 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     _record_withheld,
     _withhold_imported_hooks,
     merged_config_files,
+    name_kept_personal,
     note_withheld_hooks,
     withheld_kinds,
 )
@@ -761,7 +762,8 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
         previous = load_receipt(root)
         keep = {path for path, entry in previous.items() if entry.harness not in personal}
         # Local .apm/ outputs of this run are routed next (route_personal_local).
-        retire_personal(root, keep | local | set(produced))
+        retired = retire_personal(root, keep | local | set(produced))
+        name_kept_personal(ctx, retired.kept_edited)
         current = load_receipt(root)
         current.update(personal_entries(root, produced))
         save_receipt(root, current)
