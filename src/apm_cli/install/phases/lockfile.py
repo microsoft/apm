@@ -34,6 +34,7 @@ from apm_cli.install.phases.lockfile_deploy_records import (
     stage_package_records,
 )
 from apm_cli.install.phases.lockfile_rekey import with_portable_local_keys
+from apm_cli.install.team_lock import apply_team_records
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
@@ -355,8 +356,6 @@ class LockfileBuilder:
 
             diagnostics = DiagnosticCollector()
         cleanup_retained = getattr(self.ctx, "package_cleanup_retained", {})
-        from apm_cli.core.deployment_state import DeploymentLedger
-
         # `apm lock` (lockfile_only) reconciles the lockfile without touching
         # the working tree: dropped-target files must stay on disk, with the
         # physical prune deferred to the next `apm install` (issue #2296). In
@@ -438,13 +437,7 @@ class LockfileBuilder:
                 continue
             canonical_records.update(ledger.records)
             authoritative_empty |= completed is not None and not files
-        if canonical_records or authoritative_empty:
-            from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
-
-            DeploymentLedgerCodec.apply_to_lockfile(
-                DeploymentLedger(records=canonical_records),
-                lockfile,
-            )
+        apply_team_records(self.ctx, lockfile, canonical_records, prior_ledger, authoritative_empty)
         logger = getattr(self.ctx, "logger", None)
         if logger and ghost_count:
             noun = "entry" if ghost_count == 1 else "entries"

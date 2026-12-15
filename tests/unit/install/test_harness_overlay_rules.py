@@ -1,0 +1,283 @@
+"""The personal harness overlay owner's rules: source order, the joint plan, wording (#5955).
+
+Cells here need no git repository of their own; the owner's git probes run in
+plain temporary folders, isolated from the clone the suite runs in.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from apm_cli.core.target_detection import TargetSplit
+from apm_cli.install import harness_overlay as overlay
+from apm_cli.install.harness_overlay import PersonalChoice, PlannedOutput
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I5")]
+
+
+_HOST_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _host_exclude() -> Path | None:
+    git = _HOST_ROOT / ".git"
+    if git.is_dir():
+        return git / "info" / "exclude"
+    if git.is_file():  # a worktree: its exclude lives in the common git dir
+        pointer = git.read_text(encoding="utf-8").split(":", 1)[1].strip()
+        return (_HOST_ROOT / pointer).resolve().parents[1] / "info" / "exclude"
+    return None
+
+
+@pytest.fixture(autouse=True)
+def host_safe_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """No cell may touch the git dir of the clone the suite runs in (QL host safety).
+
+    Inherited GIT_* routing is dropped and git discovery stops at tmp_path; the
+    host clone's shared info/exclude must keep its bytes.
+    """
+    import os
+
+    for name in [n for n in os.environ if n.startswith("GIT_")]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("HOME", str(tmp_path / "host-home"))
+    exclude = _host_exclude()
+    before = exclude.read_bytes() if exclude is not None and exclude.is_file() else None
+    yield
+    after = exclude.read_bytes() if exclude is not None and exclude.is_file() else None
+    assert after == before, f"a cell changed the host clone's exclude file {exclude}"
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    return home
+
+
+def _plain(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+@pytest.mark.parametrize(
+    ("saved", "session", "in_home", "expected"),
+    [
+        pytest.param(
+            ("opencode",), True, True, PersonalChoice(("opencode",), overlay.SOURCE_SAVED)
+        ),
+        pytest.param(None, True, True, PersonalChoice(("cursor",), overlay.SOURCE_SESSION)),
+        pytest.param(None, False, True, PersonalChoice(("claude",), overlay.SOURCE_HOME)),
+        pytest.param(None, False, False, PersonalChoice(("codex",), overlay.SOURCE_UNTRACKED)),
+    ],
+    ids=["saved-wins", "session-next", "home-next", "untracked-last"],
+)
+def test_the_first_source_that_names_a_harness_wins(
+    tmp_path: Path, home: Path, saved, session, in_home, expected
+) -> None:
+    project = _plain(tmp_path / "p")
+    (project / ".codex").mkdir()
+    if in_home:
+        (home / ".claude").mkdir()
+    if session:
+        (home / ".cursor").mkdir()
+    if saved is not None:
+        overlay.save_choice(project, saved)
+    env = {"CURSOR_TRACE_ID": "1"} if session else {}
+
+    assert overlay.personal_choice(project, env=env, home=home) == expected
+
+
+def _split(declared, team, outside=(), mode=None) -> TargetSplit:
+    mode = mode or ("legacy" if declared is None else "declared")
+    return TargetSplit(
+        declared=declared, team=tuple(team), outside=tuple(outside), source="x", mode=mode
+    )
+
+
+def test_a_target_flag_beyond_the_team_set_is_the_personal_choice() -> None:
+    saved = PersonalChoice(("codex",), overlay.SOURCE_SAVED)
+
+    assert overlay.personal_targets(
+        _split(("claude",), ["claude"], ["cursor"]), saved
+    ) == PersonalChoice(("cursor",), overlay.SOURCE_FLAG)
+    assert overlay.personal_targets(
+        _split(("claude", "codex"), ["claude", "codex"]), saved
+    ) == PersonalChoice((), overlay.SOURCE_SAVED)
+
+
+def test_only_legacy_mode_has_no_overlay() -> None:
+    saved = PersonalChoice(("codex",), overlay.SOURCE_SAVED)
+
+    assert overlay.personal_targets(_split(None, ["claude"]), saved).harnesses == ()
+    inferred = _split(None, ["claude"], mode="inferred")
+    assert overlay.personal_targets(inferred, saved).harnesses == ("codex",)
+    assert overlay.personal_targets(_split((), []), saved).harnesses == ("codex",)
+
+
+def test_a_stray_session_marker_without_the_harness_installed_adds_nothing(
+    tmp_path: Path, home: Path
+) -> None:
+    project = _plain(tmp_path / "p")
+    (home / ".claude").mkdir()
+
+    choice = overlay.personal_choice(project, env={"CURSOR_TRACE_ID": "1"}, home=home)
+
+    assert choice == PersonalChoice(("claude",), overlay.SOURCE_HOME)
+
+
+def _out(destination: str, digest: str = "a", **kw) -> PlannedOutput:
+    return PlannedOutput(
+        harness=kw.pop("harness", "cursor"), destination=destination, digest=digest, **kw
+    )
+
+
+def test_a_personal_output_with_no_claim_on_it_is_written() -> None:
+    plan = overlay.plan_personal([], [_out(".cursor/rules/r.mdc")], team_harnesses=["claude"])
+
+    assert [o.destination for o in plan.write] == [".cursor/rules/r.mdc"]
+    assert plan.withheld == () and plan.reuse == ()
+
+
+@pytest.mark.parametrize(
+    ("team", "personal", "tracked", "reason"),
+    [
+        pytest.param(
+            [],
+            _out(".cursor/mcp.json", entry_key="srv"),
+            [".cursor/mcp.json"],
+            overlay.WITHHELD_TRACKED,
+            id="tracked-merged-file",
+        ),
+        pytest.param(
+            [_out(".cursor/rules/r.mdc", "team", harness="claude")],
+            _out(".cursor/rules/r.mdc", "mine"),
+            [],
+            overlay.WITHHELD_TEAM,
+            id="same-destination-different-bytes",
+        ),
+        pytest.param(
+            [_out(".cursor/mcp.json", "team", entry_key="srv", harness="claude")],
+            _out(".cursor/mcp.json", "mine", entry_key="srv"),
+            [],
+            overlay.WITHHELD_TEAM,
+            id="same-native-entry",
+        ),
+        pytest.param(
+            [_out(".agents/skills/review/SKILL.md", "team", skill="review", harness="copilot")],
+            _out(".cursor/skills/review/SKILL.md", "mine", skill="review"),
+            [],
+            overlay.WITHHELD_TEAM,
+            id="same-visible-skill-name",
+        ),
+        pytest.param(
+            [],
+            _out(".agents/skills/mine/SKILL.md", skill="mine"),
+            [],
+            overlay.WITHHELD_SHARED_ROOT,
+            id="adds-to-a-team-read-root",
+        ),
+    ],
+)
+def test_the_team_wins_every_collision(team, personal, tracked, reason) -> None:
+    plan = overlay.plan_personal(team, [personal], team_harnesses=["copilot"], tracked=tracked)
+
+    assert plan.write == ()
+    assert [(w.output, w.reason) for w in plan.withheld] == [(personal, reason)]
+
+
+def test_an_identical_team_output_is_reused_not_written_twice() -> None:
+    team = [_out(".agents/skills/review/SKILL.md", "same", skill="review", harness="copilot")]
+    mine = _out(".agents/skills/review/SKILL.md", "same", skill="review")
+
+    plan = overlay.plan_personal(team, [mine], team_harnesses=["copilot"])
+
+    assert plan.reuse == (mine,) and plan.write == () and plan.withheld == ()
+
+
+def test_a_harness_that_ignores_git_ignored_files_is_withheld_not_silently_broken() -> None:
+    mine = _out(".cursor/rules/r.mdc")
+
+    plan = overlay.plan_personal(
+        [], [mine], team_harnesses=["claude"], loads_ignored={"cursor": False}
+    )
+
+    assert [(w.output, w.reason) for w in plan.withheld] == [(mine, overlay.WITHHELD_IGNORED)]
+
+
+def test_special_characters_are_escaped_so_a_pattern_names_one_file() -> None:
+    assert overlay.exclude_pattern("a/[x]*?.md") == "/a/\\[x]\\*\\?.md"
+    assert overlay.exclude_pattern("#hash") == "/#hash"
+    assert overlay.exclude_pattern("trail ") == "/trail\\ "
+
+
+def test_outside_git_there_is_nothing_to_exclude(tmp_path: Path) -> None:
+    assert overlay.sync_exclude(tmp_path, [".cursor/a.mdc"]) is None
+
+
+@pytest.mark.parametrize(
+    ("home_dir", "expected"),
+    [(".gemini/config", ("gemini",)), (".grok", ("grok-build",))],
+    ids=["gemini-config-is-not-antigravity", "grok-is-not-grok-cloud"],
+)
+def test_home_folders_select_only_what_auto_detect_selects(
+    tmp_path: Path, home: Path, home_dir: str, expected: tuple[str, ...]
+) -> None:
+    project = _plain(tmp_path / "p")
+    (home / home_dir).mkdir(parents=True)
+
+    choice = overlay.personal_choice(project, env={}, home=home)
+
+    assert choice == PersonalChoice(expected, overlay.SOURCE_HOME)
+
+
+def test_an_opt_in_target_is_personal_only_when_named(tmp_path: Path, home: Path) -> None:
+    project = _plain(tmp_path / "p")
+    (project / "copilot-cowork").mkdir()
+
+    assert overlay.personal_choice(project, env={}, home=home).harnesses == ()
+    overlay.add_personal_target(project, ["antigravity"])
+    assert overlay.read_saved_choice(project) == ("antigravity",)
+
+
+def test_the_apm_config_default_ranks_after_the_saved_choice(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _plain(tmp_path / "p")
+    (home / ".claude").mkdir()
+    monkeypatch.setattr("apm_cli.config.get_install_target", lambda **_: "cursor,all,bogus")
+
+    assert overlay.personal_choice(project, env={}, home=home) == PersonalChoice(
+        ("cursor",), overlay.SOURCE_CONFIG
+    )
+    overlay.save_choice(project, ["codex"])
+    assert overlay.personal_choice(project, env={}, home=home).source == overlay.SOURCE_SAVED
+
+
+def test_a_newly_found_harness_is_named_once_per_clone_and_never_added(
+    tmp_path: Path, home: Path
+) -> None:
+    project = _plain(tmp_path / "p")
+    detected = PersonalChoice(("claude", "codex", "cursor"), overlay.SOURCE_HOME)
+
+    first = overlay.new_harness_hints(project, ["cursor"], ["claude"], detected)
+    again = overlay.new_harness_hints(project, ["cursor"], ["claude"], detected)
+
+    assert first == [
+        "Found codex (installed in your home folder); to deploy to it too, run: "
+        "apm targets add codex --local"
+    ]
+    assert again == []
+    assert overlay.read_saved_choice(project) is None
+
+
+def test_no_hint_when_nothing_new_is_found(tmp_path: Path, home: Path) -> None:
+    project = _plain(tmp_path / "p")
+    detected = PersonalChoice(("cursor",), overlay.SOURCE_HOME)
+
+    assert overlay.new_harness_hints(project, ["cursor"], [], detected) == []

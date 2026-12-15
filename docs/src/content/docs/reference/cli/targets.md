@@ -38,14 +38,33 @@ Claude Code config), pin `targets:` explicitly in `apm.yml`.
 
 ## Subcommands
 
-`apm targets` is a Click command group, but no subcommands ship today.
-Invoking `apm targets` without arguments prints the resolved-target
-table.
+Invoking `apm targets` without a subcommand prints the resolved-target
+table. Two subcommands edit the team's harnesses, the `targets:` list in
+`apm.yml`:
 
-:::note[Planned]
-Subcommand names such as `add` are reserved on the group for
-future use. They are not implemented yet.
-:::
+```bash
+apm targets add cursor copilot   # add to apm.yml targets:
+apm targets remove copilot       # remove from apm.yml targets:
+```
+
+- The edit keeps the file's comments and key order; a singular `target:`
+  is folded into the list.
+- A name already in (or absent from) the list is reported with one `[i]`
+  line and leaves `apm.yml` unchanged for it.
+- An unknown name is refused with the known names listed (exit 2), and so
+  is a bare `apm targets add` with no names. An experimental harness is
+  accepted once its flag is enabled; until then the refusal prints the
+  `apm experimental enable <flag>` command.
+- Removing the last team harness is refused (exit 2): `targets:` must name
+  at least one harness.
+
+### Team targets and `--target`
+
+`targets:` in `apm.yml` is the team set: every developer's install deploys
+it and `apm.lock.yaml` records only it. A `--target` naming a harness
+outside that set is refused before any write (exit 2) with
+`Run 'apm targets add <name>' ...`, so a one-off personal harness never
+enters the shared lockfile.
 
 ## Options
 
@@ -138,6 +157,8 @@ Notes:
 | Code | Meaning |
 |------|---------|
 | 0 | Table or JSON printed (including the all-inactive case). |
+| 1 | `apm targets add` / `remove`: no `apm.yml` in the current directory. |
+| 2 | `apm targets add` / `remove`: an unknown or missing harness name, or removing the last team harness. |
 
 ## Related
 

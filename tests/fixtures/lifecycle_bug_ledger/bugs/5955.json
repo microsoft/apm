@@ -1,0 +1,17 @@
+{
+  "issue": 5955,
+  "pr": 6602,
+  "fixed_in": "Unreleased",
+  "summary": "With apm.yml declaring targets: [claude], a developer's one-off apm install --target cursor deployed Cursor files and recorded them in the shared apm.lock.yaml, so a personal harness entered the team lockfile and churned it for every teammate. A --target outside the declared team set is now refused before any write, naming apm targets add.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "team.lock_follows_team_intent_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_lock.py::test_a_one_off_target_never_enters_the_team_lock"
+  ],
+  "why_missed": "no test ran a second developer's install against a committed team lockfile, so --target was only ever checked as an explicit selection, never as a team-state write.",
+  "negative_control": "tests/lifecycle/scenarios/test_team_lock.py::test_a_declared_target_given_by_flag_installs_and_locks"
+}

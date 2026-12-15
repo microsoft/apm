@@ -212,6 +212,9 @@ RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files 
 LOCKFILE_LOCAL_UNRESOLVED = _entry(
     "lockfile-local-unresolved", "apm install", "re-resolve the lockfile's local dependencies"
 )
+TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
+    "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
+)
 # A file an older apm rendered in a shape this release retired (#6382).
 STALE_RENDER_REFRESH = _entry(
     "stale-render-refresh", "apm install", "render it in the current shape"
