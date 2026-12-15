@@ -562,11 +562,14 @@ def _other_checkout(tmp_path: Path, body: str) -> Path:
 
 
 def _sync_with(root: Path, monkeypatch: pytest.MonkeyPatch, claude: bool) -> _Logger:
-    from apm_cli.utils import git_env
-
-    monkeypatch.setattr(
-        git_env, "trusted_executable", lambda name: "/bin/claude" if claude else None
-    )
+    # Claude Code's CLI on PATH, or not: the remedy names its own removal command only then.
+    bin_dir = root.parents[2] / ("bin-claude" if claude else "bin-empty")
+    bin_dir.mkdir(exist_ok=True)
+    if claude:
+        tool = bin_dir / ("claude.exe" if os.name == "nt" else "claude")
+        tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
     logger = _Logger()
     sync_project_marketplace(
         _NAME,
@@ -612,8 +615,11 @@ def test_another_checkout_with_the_same_plugins_is_one_info_line(
 ) -> None:
     _plugin(env, "kit", "same\n")
     other = _other_checkout(tmp_path, "same\n")
+    before = _registry(tmp_path).read_bytes()
 
     logger = _sync_with(env, monkeypatch, claude=True)
+
+    assert _registry(tmp_path).read_bytes() == before
 
     assert logger.warnings == []
     (line,) = logger.infos
@@ -628,7 +634,9 @@ def test_an_entry_this_checkout_owns_says_nothing(
 ) -> None:
     _plugin(env, "kit", "v1\n")
     first = _sync_with(env, monkeypatch, claude=True)
+    registered = _registry(tmp_path).read_bytes()
     again = _sync_with(env, monkeypatch, claude=True)
+    assert _registry(tmp_path).read_bytes() == registered
     assert (first.warnings, first.infos, again.warnings, again.infos) == ([], [], [], [])
 
 
