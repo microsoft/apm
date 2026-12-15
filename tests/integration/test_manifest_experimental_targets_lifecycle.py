@@ -36,7 +36,7 @@ pytestmark = [
         "P-OWN-manifest-target-declaration",
         "P-INV-I7",
         "P-INV-I8",
-        "P-LAW-transaction.failed_command_preserves_state",
+        "P-LAW-outcome.local_refusal_before_network",
     ),
 ]
 
