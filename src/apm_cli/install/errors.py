@@ -193,7 +193,18 @@ def reject_manifest_file_before_write(manifest_path: Path, scope: Any) -> None:
         data = load_yaml(manifest_path)
     except Exception:  # the normal flow reports a missing or unreadable manifest
         return
-    _reject_duplicate_local_refs(_declared_local_refs(data), manifest_path.parent)
+    try:
+        _reject_duplicate_local_refs(_declared_local_refs(data), manifest_path.parent)
+    except DirectDependencyError:
+        # An invalid manifest keeps its own error first, as v0.40.2 reported it;
+        # parsing only on this path keeps the manifest's warnings to one print.
+        from apm_cli.models.apm_package import APMPackage
+
+        try:
+            APMPackage.from_apm_yml(manifest_path, create_config=False)
+        except Exception:
+            return
+        raise
 
 
 class PreviewIncomplete(Exception):
