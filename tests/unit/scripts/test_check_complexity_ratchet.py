@@ -331,3 +331,142 @@ def test_loosened_limits_are_rejected(tmp_path: Path) -> None:
 
     assert result.returncode == 2
     assert "limits must remain exact" in result.stderr
+
+
+# -- Declared moves: a grandfathered function moved verbatim keeps its entry --------
+
+MOVES_RELATIVE = "tests/quality/complexity_moves.json"
+_WIDE_A = f"def wide_a({MANY_ARGS}):\n    return a\n"
+_WIDE_B = f"def wide_b({MANY_ARGS}):\n    return b\n"
+_BASE_BASELINE = {"src/service.py": {"wide_a": ["PLR0913"], "wide_b": ["PLR0913"]}}
+
+
+def _write_moves(root: Path, moves: list[tuple[str, str]]) -> None:
+    path = root / MOVES_RELATIVE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"schema_version": 1, "moves": [{"from": old, "to": new} for old, new in moves]}
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def _moved_world(root: Path, moved: str, moves: list[tuple[str, str]], kept: str = "") -> None:
+    """Base: src/service.py holds wide_a and wide_b, both grandfathered. Head: *moved*
+    lands in src/moved.py, *kept* stays in src/service.py, and *moves* are declared."""
+    _scaffold(root)
+    _write_module(root, _WIDE_A + "\n\n" + _WIDE_B)
+    _write_baseline(root, _BASE_BASELINE)
+    _write_moves(root, [])
+    _commit_all(root)
+    _write_module(root, kept or CLEAN_MODULE)
+    (root / "src" / "moved.py").write_text(moved, encoding="utf-8")
+    _write_moves(root, moves)
+
+
+def _baseline(root: Path) -> dict[str, dict[str, list[str]]]:
+    return json.loads((root / BASELINE_RELATIVE).read_text(encoding="utf-8"))["violations"]
+
+
+_BOTH_MOVED = [
+    ("src/service.py::wide_a", "src/moved.py::wide_a"),
+    ("src/service.py::wide_b", "src/moved.py::wide_b"),
+]
+
+
+def test_a_declared_pure_move_keeps_its_entry_under_the_new_key(tmp_path: Path) -> None:
+    """GREEN: the tool proves each declared move and rewrites only those keys."""
+    _moved_world(tmp_path, _WIDE_A + "\n\n" + _WIDE_B, _BOTH_MOVED)
+
+    applied = _run(tmp_path, "--base-ref", "HEAD", "--apply-moves")
+    checked = _run(tmp_path, "--base-ref", "HEAD")
+
+    assert applied.returncode == 0, applied.stderr
+    assert "[+] applied 2 declared move(s)" in applied.stdout
+    assert _baseline(tmp_path) == {"src/moved.py": {"wide_a": ["PLR0913"], "wide_b": ["PLR0913"]}}
+    assert checked.returncode == 0, checked.stderr
+    assert "[+] complexity ratchet clean: 2 grandfathered violation(s)" in checked.stdout
+
+
+@pytest.mark.parametrize(
+    ("moved", "moves", "reason"),
+    [
+        pytest.param(
+            _WIDE_A.replace("return a", "return c") + "\n\n" + _WIDE_B,
+            _BOTH_MOVED,
+            "src/service.py::wide_a -> src/moved.py::wide_a: the body differs",
+            id="moved-and-edited",
+        ),
+        pytest.param(
+            _WIDE_A.replace("m):", "m, n):") + "\n\n" + _WIDE_B,
+            _BOTH_MOVED,
+            "src/service.py::wide_a -> src/moved.py::wide_a: the metrics differ",
+            id="moved-with-grown-metrics",
+        ),
+        pytest.param(
+            _WIDE_A.replace("return a", "return b")
+            + "\n\n"
+            + _WIDE_B.replace("return b", "return a"),
+            _BOTH_MOVED,
+            "src/service.py::wide_a -> src/moved.py::wide_a: the body differs",
+            id="two-functions-swapped",
+        ),
+        pytest.param(
+            _WIDE_A.replace("wide_a", "wider").replace("return a", "return c") + "\n\n" + _WIDE_B,
+            [("src/service.py::wide_a", "src/moved.py::wider"), *_BOTH_MOVED[1:]],
+            "src/service.py::wide_a -> src/moved.py::wider: the body differs",
+            id="renamed-and-edited",
+        ),
+    ],
+)
+def test_a_declared_move_that_is_not_verbatim_is_rejected(
+    tmp_path: Path, moved: str, moves: list[tuple[str, str]], reason: str
+) -> None:
+    """RED: any difference rejects the move; the baseline is left as it was."""
+    _moved_world(tmp_path, moved, moves)
+
+    applied = _run(tmp_path, "--base-ref", "HEAD", "--apply-moves")
+    checked = _run(tmp_path, "--base-ref", "HEAD")
+
+    assert applied.returncode == 1
+    assert f"declared move rejected: {reason}" in applied.stderr
+    assert _baseline(tmp_path) == _BASE_BASELINE
+    assert checked.returncode == 1
+
+
+def test_a_moved_key_without_a_declaration_is_growth(tmp_path: Path) -> None:
+    """RED: a hand-moved baseline key with no declaration is a new entry."""
+    _moved_world(tmp_path, _WIDE_A + "\n\n" + _WIDE_B, [])
+    _write_baseline(tmp_path, {"src/moved.py": {"wide_a": ["PLR0913"], "wide_b": ["PLR0913"]}})
+
+    applied = _run(tmp_path, "--base-ref", "HEAD", "--apply-moves")
+    checked = _run(tmp_path, "--base-ref", "HEAD")
+
+    assert "[i] no declared moves in this change" in applied.stdout
+    assert checked.returncode == 1
+    assert "complexity baseline grew against HEAD" in checked.stderr
+    assert "src/moved.py::wide_a PLR0913" in checked.stderr
+
+
+def test_a_declaration_without_the_move_is_rejected(tmp_path: Path) -> None:
+    """RED: the manifest alone never passes; the old function is still in place."""
+    _moved_world(tmp_path, CLEAN_MODULE, _BOTH_MOVED[:1], kept=_WIDE_A + "\n\n" + _WIDE_B)
+
+    checked = _run(tmp_path, "--base-ref", "HEAD")
+
+    assert checked.returncode == 1
+    assert (
+        "declared move rejected: src/service.py::wide_a -> src/moved.py::wide_a: "
+        "the old function still exists"
+    ) in checked.stderr
+
+
+def test_a_hand_rewritten_baseline_still_needs_a_proven_move(tmp_path: Path) -> None:
+    """RED: a declared, hand-applied move of an edited body is rejected in check mode too."""
+    _moved_world(tmp_path, _WIDE_A.replace("return a", "return c") + "\n\n" + _WIDE_B, _BOTH_MOVED)
+    _write_baseline(tmp_path, {"src/moved.py": {"wide_a": ["PLR0913"], "wide_b": ["PLR0913"]}})
+
+    checked = _run(tmp_path, "--base-ref", "HEAD")
+
+    assert checked.returncode == 1
+    assert (
+        "declared move rejected: src/service.py::wide_a -> src/moved.py::wide_a: the body differs"
+    ) in checked.stderr
+    assert "src/moved.py::wide_a PLR0913" in checked.stderr
