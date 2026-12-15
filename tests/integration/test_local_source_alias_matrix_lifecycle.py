@@ -5,8 +5,10 @@ already sits where a harness reads it (``.claude/skills/review``) deploys onto
 itself; whichever spelling declares it, a target switch, an uninstall and a
 prune release that folder and never delete it (source: the one canonicalization
 owner, integration/protected_sources.py over utils.paths.spelling_key, #6553).
-CELL: OP=install(switch),uninstall,prune SRC=local PRIM=skill SCOPE=project
-TGT=claude->copilot ALIAS=symlink|chained-symlink|junction|nfc-nfd|absolute|
+Each op is its own cell run from a fresh claude install, so every command meets
+the source while its claims and receipts still exist.
+CELL: OP=install(switch)|uninstall|prune SRC=local PRIM=skill SCOPE=project
+TGT=claude(->copilot) ALIAS=symlink|chained-symlink|junction|nfc-nfd|absolute|
 case|dotdot-reentry|dotdot-inner|trailing-slash|missing-parent
 
 Each alias class names the same physical folder another way. The junction class
@@ -66,6 +68,7 @@ class _World:
         self.env = self.isolated.subprocess_env()
 
     def manifest(self, targets: str, *paths: str) -> None:
+        # No paths: the declaration is gone while the lockfile still holds it.
         dump_yaml(
             {
                 "name": "consumer",
@@ -84,6 +87,11 @@ class _World:
 
     def source(self) -> dict[str, bytes | None]:
         return _tree(self.root / _SOURCE)
+
+
+def _claims(world: _World) -> list[str]:
+    lock = load_yaml(world.root / "apm.lock.yaml")
+    return [c for row in lock.get("dependencies", []) for c in row.get("deployed_files", [])]
 
 
 def _assert_kept(world: _World, result: CommandResult, original: dict) -> None:
@@ -181,6 +189,10 @@ _ALIASES: dict[str, tuple[str, _Setup]] = {
 }
 _POSIX_LINKS = {"symlink", "chained-symlink"}
 _WINDOWS_ALIASES = {"junction", "case"}
+# Aliases that exist only on case- or normalization-insensitive filesystems: the
+# macOS lanes select platform_sensitive, so APFS exercises them at release time.
+_FOLDING_ALIASES = {"nfc-nfd", "case"}
+_OPS = ("switch", "uninstall", "prune")
 
 
 def _alias_params() -> list:
@@ -190,6 +202,8 @@ def _alias_params() -> list:
         if name in _WINDOWS_ALIASES:
             # The Windows Compatibility Gate runs these at PR time on NTFS (case-insensitive).
             marks.append(pytest.mark.windows_compat)
+        if name in _FOLDING_ALIASES:
+            marks.append(pytest.mark.platform_sensitive)
         if name == "junction":
             marks.append(pytest.mark.skipif(os.name != "nt", reason="junctions are Windows-only"))
         if name in _POSIX_LINKS:
@@ -200,24 +214,41 @@ def _alias_params() -> list:
     return params
 
 
+def _release(world: _World, op: str, spelling: str, rewrite_lock: Callable | None = None):
+    """Run one releasing command straight after the claude install, so its claims and
+    receipts still name the in-place source: switch to copilot, uninstall by the declared
+    spelling, or prune after dropping the declaration from apm.yml."""
+    if rewrite_lock:
+        rewrite_lock(world)
+    if op == "switch":
+        world.manifest("copilot", spelling)
+        return world.apm("install")
+    if op == "uninstall":
+        return world.apm("uninstall", spelling)
+    world.manifest("claude")
+    return world.apm("prune")
+
+
+@pytest.mark.parametrize("op", _OPS)
 @pytest.mark.parametrize("alias", _alias_params())
 def test_a_source_declared_through_an_alias_survives_switch_uninstall_and_prune(
-    tmp_path: Path, apm_binary_path: Path, alias: str
+    tmp_path: Path, apm_binary_path: Path, alias: str, op: str
 ) -> None:
-    """Install for claude (the source deploys onto itself), switch to copilot, uninstall
-    by the declared spelling, then prune: the source is byte-identical after each."""
+    """Install for claude (the source deploys onto itself), then run ONE releasing op on
+    that fresh deployment: the source is byte-identical afterwards."""
     project, setup = _ALIASES[alias]
     world = _World(tmp_path, apm_binary_path, project)
     spelling = setup(world)
     world.manifest("claude", spelling)
     world.apm("install")
     original = world.source()
-    assert original.get("SKILL.md") == _SKILL, "the source skill must exist before the switch"
+    assert original.get("SKILL.md") == _SKILL, "the source skill must exist before the op"
+    claims = _claims(world)
+    assert any(c.startswith(_SOURCE) for c in claims), (
+        f"the claude install must claim the in-place source, or the op has nothing to release: {claims}"
+    )
 
-    world.manifest("copilot", spelling)
-    _assert_kept(world, world.apm("install"), original)
-    _assert_kept(world, world.apm("uninstall", spelling), original)
-    _assert_kept(world, world.apm("prune"), original)
+    _assert_kept(world, _release(world, op, spelling), original)
 
 
 def _parent_package(world: _World) -> str:
@@ -247,22 +278,24 @@ def _drop_resolved_by_parent(world: _World) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the POSIX run covers the lock rewrite")
+@pytest.mark.parametrize("op", _OPS)
 def test_a_source_whose_locked_parent_is_missing_survives_switch_uninstall_and_prune(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, op: str
 ) -> None:
     """missing-parent: the source arrives transitively through ``pkgs/a``, and its lock
     row's ``resolved_by`` names a parent the lockfile does not hold, so the owner cannot
-    canonicalize it and cleanup fails closed: the source survives every step."""
+    canonicalize it and cleanup fails closed: the source survives each op.
+
+    Today the row keeps its claims through every op (it is never retired with an
+    unlocked parent), so this cell guards the outcome, not the owner: making
+    protected_source() return False leaves it green. The alias cells above go red
+    under that mutation for switch, uninstall and prune alike."""
     world = _World(tmp_path, apm_binary_path, "project")
     parent = _parent_package(world)
     world.manifest("claude", parent)
     world.apm("install")
     original = world.source()
     assert original.get("SKILL.md") == _SKILL
+    assert any(c.startswith(_SOURCE) for c in _claims(world)), _claims(world)
 
-    _drop_resolved_by_parent(world)
-    world.manifest("copilot", parent)
-    _assert_kept(world, world.apm("install"), original)
-    _drop_resolved_by_parent(world)
-    _assert_kept(world, world.apm("uninstall", parent), original)
-    _assert_kept(world, world.apm("prune"), original)
+    _assert_kept(world, _release(world, op, parent, _drop_resolved_by_parent), original)
