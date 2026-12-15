@@ -72,3 +72,32 @@ def test_an_owner_holding_the_lock_is_live_and_cannot_be_displaced(tmp_path: Pat
         assert record_owner_alive(record) is False
     finally:
         os.close(owner)
+
+
+def _crashed_record(tmp_path: Path) -> tuple[Path, Path]:
+    record = tmp_path / "manifest-key.json"
+    owner = record.with_name(record.name + ".owner")
+    owner.write_bytes(b"")  # a killed install left it, unlocked
+    return record, owner
+
+
+def test_a_reader_probing_at_the_same_moment_is_never_a_live_owner(tmp_path: Path) -> None:
+    """#6398 review: readers probe without contending, so one reader mid-probe never
+    makes a crashed record look live to another (its gate would then be skipped)."""
+    record, owner = _crashed_record(tmp_path)
+    fd = os.open(owner, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)  # another reader, paused mid-probe
+        assert record_owner_alive(record) is False
+    finally:
+        os.close(fd)
+
+
+def test_an_owner_holding_its_lock_is_live_to_a_probing_reader(tmp_path: Path) -> None:
+    record, owner = _crashed_record(tmp_path)
+    fd = os.open(owner, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the install that wrote the record
+        assert record_owner_alive(record) is True
+    finally:
+        os.close(fd)
