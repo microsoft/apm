@@ -180,6 +180,7 @@
         "src/apm_cli/install/verdict_key_windows.py",
         "src/apm_cli/install/verdict_policy.py",
         "src/apm_cli/install/verdict_record.py",
+        "src/apm_cli/install/verdict_env_log.py",
         "src/apm_cli/install/verdict_attest.py",
         "src/apm_cli/install/verdict_write.py",
         "src/apm_cli/integration/mcp_install_summary.py"
