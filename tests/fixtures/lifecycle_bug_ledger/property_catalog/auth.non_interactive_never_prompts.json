@@ -1,0 +1,6 @@
+{
+  "id": "auth.non_interactive_never_prompts",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "With APM_NON_INTERACTIVE set, no credential prompt opens: git and every credential helper APM starts run with terminal prompts and Git Credential Manager interaction disabled, whatever stdin is."
+}

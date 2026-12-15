@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import signal
 import subprocess
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,6 +50,24 @@ class _LifecycleTimeoutExpired(subprocess.TimeoutExpired):
         )
 
 
+@contextlib.contextmanager
+def _stdin_source(terminal_stdin: bool) -> Iterator[int]:
+    """Yield the child's stdin: no console, or a fresh pty nobody writes to (POSIX).
+
+    A prompt must never wait on (or read) the runner's console; on a pty it
+    still never gets input, but ``isatty()`` is true as on a developer's terminal.
+    """
+    if not terminal_stdin:
+        yield subprocess.DEVNULL
+        return
+    controller, child = os.openpty()
+    try:
+        yield child
+    finally:
+        os.close(child)
+        os.close(controller)
+
+
 class ApmLifecycleRunner:
     """Run an APM entry point with explicit process inputs and captured evidence.
 
@@ -75,7 +94,9 @@ class ApmLifecycleRunner:
         scenario_id: str = "single-command",
         cwd: Path,
         env: Mapping[str, str],
+        terminal_stdin: bool = False,
     ) -> CommandResult:
+        """Run one command; ``terminal_stdin`` gives it a pseudo-terminal stdin (POSIX)."""
         result = self._run_with_timeout(
             args,
             cwd=cwd,
@@ -83,6 +104,7 @@ class ApmLifecycleRunner:
             timeout_seconds=self._timeout_seconds,
             scenario_id=scenario_id,
             budget_seconds=self._timeout_seconds,
+            terminal_stdin=terminal_stdin,
         )
         _check_output(args, result, scenario_id=scenario_id, env=env)
         self._check_audit_parity(
@@ -129,34 +151,35 @@ class ApmLifecycleRunner:
         timeout_seconds: float,
         scenario_id: str,
         budget_seconds: float,
+        terminal_stdin: bool = False,
     ) -> CommandResult:
         command = (*self._command, *args)
-        process = subprocess.Popen(
-            command,
-            cwd=cwd,
-            env=dict(env),
-            # No terminal: a prompt must not wait on (or read) the runner's console.
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=os.name != "nt",
-            creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0),
-        )
-        try:
-            stdout, stderr = process.communicate(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired as exc:
-            _terminate_process_tree(process)
-            stdout, stderr = process.communicate()
-            raise _LifecycleTimeoutExpired(
+        with _stdin_source(terminal_stdin) as stdin:
+            process = subprocess.Popen(
                 command,
-                timeout_seconds,
-                scenario_id=scenario_id,
                 cwd=cwd,
-                budget_seconds=budget_seconds,
-                stdout=stdout,
-                stderr=stderr,
-            ) from exc
+                env=dict(env),
+                stdin=stdin,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=os.name != "nt",
+                creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0),
+            )
+            try:
+                stdout, stderr = process.communicate(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired as exc:
+                _terminate_process_tree(process)
+                stdout, stderr = process.communicate()
+                raise _LifecycleTimeoutExpired(
+                    command,
+                    timeout_seconds,
+                    scenario_id=scenario_id,
+                    cwd=cwd,
+                    budget_seconds=budget_seconds,
+                    stdout=stdout,
+                    stderr=stderr,
+                ) from exc
         return CommandResult(
             command=command,
             returncode=process.returncode,
