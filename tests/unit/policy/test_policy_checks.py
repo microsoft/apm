@@ -599,7 +599,10 @@ class TestMcpPinnedVersion:
         """Not a range or wildcard, still not an exact SemVer release: never a pin."""
         mcp = _make_mcp_deps([{"name": "io.github.owner/server", "version": version}])
         result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
-        assert not result.passed
+        assert result.details == [
+            f"io.github.owner/server: '{version}' is not an exact version "
+            "(declare an exact version such as 1.2.3)"
+        ]
 
     def test_locked_audit_rejects_an_unpinned_duplicate_root_declaration(self, tmp_path: Path):
         """Audit with a lockfile judges every root declaration, not the kept server."""

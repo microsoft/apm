@@ -472,7 +472,8 @@ def test_the_docs_say_the_key_judges_the_declared_string_and_is_not_a_fetch_pin(
     must not let a reader take the key for a fetch pin (#6590, spec-guardian oci-blk-r1-1)."""
     docs = Path(__file__).resolve().parents[2] / "docs" / "src" / "content" / "docs"
     reference = (docs / "reference" / "policy-schema.md").read_text(encoding="utf-8")
-    spec = (docs / "specs" / "openapm-v0.1.md").read_text(encoding="utf-8")
+    # Proposed amendments live in the editor's draft; v0.1 keeps its bytes (#6299).
+    spec = (docs / "specs" / "openapm-editors-draft.md").read_text(encoding="utf-8")
     reference_row = next(
         line for line in reference.splitlines() if line.startswith("| `require_pinned_version`")
     )
