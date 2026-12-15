@@ -1,0 +1,22 @@
+{
+  "issue": 6261,
+  "pr": 6629,
+  "fixed_in": "Unreleased",
+  "summary": "A package whose hook groups Copilot all skips got an empty Copilot hook file, and the skip warning repeated only on a file rewrite, so a changed skipped set or an all-skipped package went unannounced; Copilot now gets no file and the warning follows the package content.",
+  "failure_modes": [
+    "cleanup",
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "outcome.diagnostics_once"
+  ],
+  "why_missed": "the #6061 cells covered packages with at least one translatable group, and the skip warning was keyed on the rendered file, which a matcher-only edit leaves unchanged",
+  "regression_tests": [
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_a_package_whose_copilot_groups_are_all_skipped_gets_no_copilot_file",
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_an_earlier_copilot_file_is_retired_once_every_group_is_skipped",
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_a_matcher_only_edit_announces_the_new_skipped_set_once",
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_a_partial_skip_that_becomes_all_skipped_retires_the_file_and_warns_once"
+  ],
+  "negative_control": "mutation: src/apm_cli/install/template.py sets matches_lock_row = True for every package -> test_a_matcher_only_edit_announces_the_new_skipped_set_once fails on the warning count; removing the all-skipped 'continue' in hook_integrator.py -> test_a_package_whose_copilot_groups_are_all_skipped_gets_no_copilot_file fails on 'assert not (root / _COPILOT).exists()'"
+}

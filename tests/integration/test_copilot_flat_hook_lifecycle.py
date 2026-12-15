@@ -377,6 +377,12 @@ def test_a_package_whose_copilot_groups_are_all_skipped_gets_no_copilot_file(
     claude = json.loads((root / _CLAUDE).read_text(encoding="utf-8"))["hooks"]
     assert claude["PreToolUse"][0]["matcher"] == "Notebook.*"
 
+    # Converged: the unchanged package does not warn again (#6261 item 4).
+    again = _install(apm_binary_path, env, root, "copilot-all-skipped-repeat")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert "skipped for Copilot only" not in again.stdout + again.stderr
+    assert not (root / _COPILOT).exists()
+
 
 def test_an_earlier_copilot_file_is_retired_once_every_group_is_skipped(
     tmp_path: Path, apm_binary_path: Path
@@ -393,3 +399,54 @@ def test_an_earlier_copilot_file_is_retired_once_every_group_is_skipped(
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (root / _COPILOT).exists()
     assert _lock_rows(root) == []
+    output = " ".join((result.stdout + result.stderr).split())
+    assert output.count("matcher 'Notebook.*' has no Copilot equivalent") == 1, output
+
+
+def test_a_matcher_only_edit_announces_the_new_skipped_set_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6261 item 4: the warning follows the skipped set, not only a file rewrite."""
+    env, root, hook = _all_skipped_world(tmp_path, _DOCUMENT)
+    first = _install(apm_binary_path, env, root, "copilot-skip-set-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    rendered = (root / _COPILOT).read_bytes()
+    edited = json.loads(hook.read_text(encoding="utf-8"))
+    for group in edited["hooks"]["PreToolUse"]:
+        if group.get("matcher") == "Notebook.*":
+            group["matcher"] = "Notebook.+"
+    hook.write_text(json.dumps(edited), encoding="utf-8")
+
+    result = _install(apm_binary_path, env, root, "copilot-skip-set-edit")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / _COPILOT).read_bytes() == rendered
+    output = " ".join((result.stdout + result.stderr).split())
+    assert output.count("matcher 'Notebook.+' (2 groups) has no Copilot equivalent") == 1, output
+    again = _install(apm_binary_path, env, root, "copilot-skip-set-repeat")
+    assert "skipped for Copilot only" not in again.stdout + again.stderr
+
+
+def test_a_partial_skip_that_becomes_all_skipped_retires_the_file_and_warns_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6261 item 4: an unchanged lock row with a new skipped set (a translator change)."""
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    env, root, hook = _all_skipped_world(tmp_path, _DOCUMENT)
+    first = _install(apm_binary_path, env, root, "copilot-translator-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    hook.write_text(json.dumps(_ALL_SKIPPED, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    lock_path = root / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    for dep in lock["dependencies"]:
+        if dep.get("content_hash"):
+            dep["content_hash"] = compute_package_hash(hook.parents[2], framed=True)
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+
+    result = _install(apm_binary_path, env, root, "copilot-translator-retire")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (root / _COPILOT).exists()
+    output = " ".join((result.stdout + result.stderr).split())
+    assert output.count("matcher 'Notebook.*' has no Copilot equivalent") == 1, output

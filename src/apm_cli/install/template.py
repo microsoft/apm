@@ -751,6 +751,7 @@ def _integrate_materialization(
                 )
         from apm_cli.install.diff_apply import capture_body
 
+        m.package_info.matches_lock_row = _matches_lock_row(ctx, dep_key)
         int_result = integrate_package_primitives(
             m.package_info,
             ctx.project_root,
@@ -840,3 +841,20 @@ def _integrate_materialization(
             logger.package_inline_warning(f"    [!] {_err_count} integration {noun}")
 
     return deltas
+
+
+def _matches_lock_row(ctx: Any, dep_key: str) -> bool:
+    """Whether *dep_key*'s content equals its apm.lock.yaml row (#6261).
+
+    A dependency this run did not re-hash is the locked copy; one it hashed
+    matches only when the digests agree. No row, or no recorded hash, is new.
+    """
+    from apm_cli.utils.content_hash import same_package_digest
+
+    lockfile = getattr(ctx, "existing_lockfile", None)
+    locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
+    recorded = getattr(locked, "content_hash", None)
+    if not recorded:
+        return False
+    fresh = (getattr(ctx, "package_hashes", None) or {}).get(dep_key)
+    return fresh is None or same_package_digest(fresh, recorded)

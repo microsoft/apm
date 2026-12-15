@@ -75,11 +75,11 @@ from apm_cli.integration.hook_native_formats import (
     _to_codex_hook_entries,
     _to_cursor_hook_entries,
     _to_gemini_hook_entries,
+    announce_copilot_skips,
+    copilot_events,
     representable_hooks,
     require_claude_native_events,
-    to_copilot_hook_entries,
     validate_copilot_payload,
-    warn_skipped_copilot_groups,
 )
 from apm_cli.integration.hook_ownership import (
     EarlierBundleMarkers,
@@ -1116,24 +1116,14 @@ class HookIntegrator(BaseIntegrator):
             )
             _emit_hook_event_diagnostics(list(hooks.keys()), "copilot", event_map)
             skipped_groups: list[tuple[str, str, int]] = []
+            skips = (package_info, package_name, hook_file.name, skipped_groups)
             if isinstance(hooks, dict):
-                renamed_hooks = {}
-                for raw_event_name, entries in hooks.items():
-                    event_name = event_map.get(raw_event_name, raw_event_name)
-                    if isinstance(entries, list) and entries:
-                        entries = to_copilot_hook_entries(entries, raw_event_name, skipped_groups)
-                        if not entries:
-                            continue
-                    if event_name in renamed_hooks and isinstance(renamed_hooks[event_name], list):
-                        if isinstance(entries, list):
-                            renamed_hooks[event_name].extend(entries)
-                            continue
-                    renamed_hooks[event_name] = entries
-                rewritten["hooks"] = renamed_hooks
+                rewritten["hooks"] = renamed_hooks = copilot_events(
+                    hooks, event_map, skipped_groups
+                )
                 if skipped_groups and not renamed_hooks:
-                    # Nothing left for Copilot: no file; cleanup retires an earlier one (#6261).
-                    warn_skipped_copilot_groups(package_name, hook_file.name, skipped_groups)
-                    continue
+                    announce_copilot_skips(*skips, written=None, retiring=target_path.exists())
+                    continue  # No Copilot file; cleanup retires an earlier one (#6261).
 
             rewritten.setdefault("version", 1)
             errors = validate_copilot_payload(rewritten)
@@ -1193,13 +1183,14 @@ class HookIntegrator(BaseIntegrator):
                 if self.write_text_if_changed(target_path, json.dumps(rewritten, indent=2) + "\n"):
                     self.note_rendered_write(target_path)
                     hooks_integrated += 1
-                    # Only a (re)write announces a skipped group; a no-op settles (#6061).
-                    warn_skipped_copilot_groups(package_name, hook_file.name, skipped_groups)
-                elif not self.receipted_unchanged(target_path):
-                    # A managed file already holding the render is APM's bytes (#3701).
-                    if managed_files and rel_path in managed_files:
-                        self.note_rendered_write(target_path)
-                    scripts_adopted += 1
+                    announce_copilot_skips(*skips, written=True)
+                else:
+                    announce_copilot_skips(*skips, written=False)
+                    if not self.receipted_unchanged(target_path):
+                        # A managed file already holding the render is APM's bytes (#3701).
+                        if managed_files and rel_path in managed_files:
+                            self.note_rendered_write(target_path)
+                        scripts_adopted += 1
                 target_paths.append(target_path)
                 materializations.append(
                     MaterializationResult(
