@@ -47,6 +47,13 @@
       "guards": ["registry-delegation-runtime-descriptors"]
     },
     {
+      "id": "runtime-setup-runnable",
+      "decision": "Runtime setup reports success only when the installed runtime runs (#6582)",
+      "owner": "scripts/runtime/setup-common.sh (require_runnable) + scripts/runtime/setup-common.ps1 (Assert-Runnable)",
+      "selectors": ["scripts/runtime/setup-common.sh", "scripts/runtime/setup-common.ps1"],
+      "guards": ["registry-delegation-runtime-setup-runnable"]
+    },
+    {
       "id": "user-facing-output-diagnostics",
       "decision": "User-facing output / diagnostics, including MCP client adapters and the safe MCP installer, which emit through CommandLogger, and the schema_version of every JSON object document (utils/json_output.py)",
       "owner": "core/command_logger.py (CommandLogger, library_output, library_logger); core/deprecations.py owns deprecation warning text",

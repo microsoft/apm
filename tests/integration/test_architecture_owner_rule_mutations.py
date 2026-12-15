@@ -4916,6 +4916,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Runtime command hard-codes runtime names instead of the registry vocabulary.",
     ),
     MutationCase(
+        guard_id="registry-delegation-runtime-setup-runnable",
+        rule_id="registry_delegation.runtime_setup_runnable",
+        path="scripts/runtime/setup-llm.sh",
+        old='    require_runnable "$llm_wrapper" "LLM runtime"',
+        new='    log_success "$llm_wrapper" "LLM runtime"',
+        intent="LLM setup reports success without asking the shared runnable probe.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-scope-manifest-path",
         rule_id="registry_delegation.scope_manifest_path",
         path="src/apm_cli/install/phases/policy_gate.py",
