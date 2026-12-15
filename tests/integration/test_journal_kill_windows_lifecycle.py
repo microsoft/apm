@@ -1180,3 +1180,70 @@ def test_a_reader_waiting_for_the_lock_while_the_install_dies_is_still_gated(
     assert reader.returncode == 1, output
     assert retry in " ".join(output.split()), output
     assert _state(world) == half, "prune changed the half-applied project"
+
+
+def test_an_option_value_with_a_g_never_selects_the_user_scope(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``-ostaging`` is ``-o staging`` for Click, not ``-g``: ``pack`` reads the project,
+    so an unfinished install there stops it."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    half = _state(world)
+
+    result = world.apm("pack", "-ostaging")
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
+    assert _state(world) == half, "pack changed the half-applied project"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="renames a held journal directory")
+def test_a_reader_that_found_no_journal_checks_again_once_it_holds_the_lock(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6467 review: an install holding the lifecycle lock has written no journal yet,
+    so the gate finds nothing; the reader waits for the lock, and the install leaves
+    an unfinished record as it dies. Once the reader holds the lock it stops."""
+    import time
+
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    snapshots = world.isolated.config_root / "install-snapshots"
+    aside = tmp_path / "snapshots-aside"
+    snapshots.rename(aside)  # no journal anywhere when the reader starts
+    lock = subprocess.Popen(
+        (
+            driver.driver_command("engine")[0],
+            "-c",
+            "import sys\n"
+            "from apm_cli.install.locking import acquire_lifecycle_lock\n"
+            "held = acquire_lifecycle_lock()\n"
+            "print('held', flush=True)\n"
+            "sys.stdin.read()\n"
+            "held.release()\n",
+        ),
+        cwd=tmp_path,
+        env=world.env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert lock.stdout is not None and lock.stdout.readline().strip() == "held"
+    reader = subprocess.Popen(
+        (str(apm_binary_path), "prune"),
+        cwd=world.project,
+        env=world.env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    time.sleep(3)  # the gate found no journal; prune now waits for the lock
+    aside.rename(snapshots)  # the install died, leaving its record
+    half = _state(world)
+    lock.communicate("", timeout=30)
+
+    output, _ = reader.communicate(timeout=120)
+
+    assert reader.returncode == 1, output
+    assert retry in " ".join(output.split()), output
+    assert _state(world) == half, "prune changed the half-applied project"

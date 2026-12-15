@@ -61,13 +61,20 @@ def unfinished_install_advice(
             return manifest
     if not deploys:
         return None
-    stores = unfinished_deploy(
-        get_apm_home() / "install-snapshots",
-        _deploy_root_of(modules),
-        workspace,
-        lambda: _committed_lockfile(workspace),
-    )
-    if any(not record_owner_alive(store_owner(store)) for store in stores):
+
+    def stores() -> list[Path]:
+        return unfinished_deploy(
+            get_apm_home() / "install-snapshots",
+            _deploy_root_of(modules),
+            workspace,
+            lambda: _committed_lockfile(workspace),
+        )
+
+    # A store counts only once its owner is dead; then the evidence is read once more,
+    # since an install that just committed removes its store (#6502's re-read, deploy side).
+    if any(not record_owner_alive(store_owner(store)) for store in stores()) and any(
+        not record_owner_alive(store_owner(store)) for store in stores()
+    ):
         return (
             "An interrupted install left deployed files its lockfile does not "
             f"record{stopped}. {INTERRUPTED_ADD_ORPHANED.sentence()}"
@@ -76,7 +83,7 @@ def unfinished_install_advice(
 
 
 def candidate_workspaces(
-    raw_args: list[str], cwd: Path, discovered: Path | None = None
+    raw_args: list[str], cwd: Path, discovered: Path | None = None, *, global_scope: bool = False
 ) -> list[tuple[Any, Path | None, bool]]:
     """``(scope, workspace, deploys)`` for each workspace a command with *raw_args* reads
     (#6383), chosen by the command's own manifest selection. ``deploys`` is False where
@@ -85,7 +92,8 @@ def candidate_workspaces(
     - ``--root DIR`` deploys into DIR; ``install`` and ``compile`` still read
       ``apm.yml`` from the current directory.
     - ``--all`` (``deps list``) reads both scopes, even with ``-g``.
-    - ``-g`` (alone or clustered, as in ``-gy``) reads the user workspace.
+    - ``-g``/``--global`` reads the user workspace: *global_scope*, as the command's
+      own options parse it (``-gy`` sets it; ``-ostaging`` does not).
     - Outside CI, ``list`` reads both scopes (``list_cmd._scopes``).
     - ``lock`` and ``update`` find the project in the closest ancestor holding an
       ``apm.yml``: *discovered*, from the one discovery owner the CLI asks.
@@ -106,7 +114,7 @@ def candidate_workspaces(
             return [(InstallScope.PROJECT, Path(root), True), *source]
     if verbs[:2] == ["deps", "list"] and "--all" in args:
         return [(InstallScope.PROJECT, None, True), (InstallScope.USER, None, True)]
-    if "--global" in args or any(_short_flag(arg, "g") for arg in args):
+    if global_scope:
         return [(InstallScope.USER, None, True)]
     if verb == "list":
         from apm_cli.lens.ci_scope import is_ci
@@ -118,8 +126,3 @@ def candidate_workspaces(
     if verb in ("approve", "deny") and "--user" in args and not manifest_file(cwd).is_file():
         return [(InstallScope.USER, None, True)]
     return [(InstallScope.PROJECT, None, True)]
-
-
-def _short_flag(arg: str, letter: str) -> bool:
-    """Whether *arg* sets the one-letter flag *letter*, alone or in a cluster (``-gy``)."""
-    return arg.startswith("-") and not arg.startswith("--") and letter in arg[1:]

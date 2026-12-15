@@ -642,46 +642,17 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
         return
     if [arg for arg in raw_args if not arg.startswith("-")][:2] == ["deps", "update"]:
         return
-    from apm_cli.core.scope import get_apm_home
-
-    if not _journal_present(get_apm_home() / "install-snapshots"):
-        return  # no journal anywhere: import and read nothing (imports.list budget)
-    from pathlib import Path
-
-    from apm_cli.install.unfinished_install import (
-        candidate_workspaces,
-        unfinished_install_advice,
-    )
-
     stops = verb != "audit" or _audit_writes(raw_args)  # audit reports, unless it writes
-    candidates = candidate_workspaces(raw_args, Path.cwd(), _discovered_project(verb))
-
-    def advice_now() -> str | None:
-        return next(
-            (
-                found
-                for scope, workspace, deploys in candidates
-                if (
-                    found := unfinished_install_advice(
-                        scope, workspace, stops=stops, deploys=deploys
-                    )
-                )
-                is not None
-            ),
-            None,
+    if stops:
+        # An install holding or awaiting the lifecycle lock may die while this command
+        # waits for it: the lock owner runs this check again once it holds the lock.
+        ctx.meta[_LIFECYCLE_RECHECK] = lambda: _stop_if_unfinished(
+            _unfinished_advice(ctx, raw_args, stops=True)
         )
-
-    advice = advice_now()
-    from apm_cli.utils.console import _rich_error, _rich_info
-
+    advice = _unfinished_advice(ctx, raw_args, stops=stops)
     if advice is None:
-        if stops:  # an install alive now may die while this command waits for the lock
-            from apm_cli.install.locking import recheck_after_lifecycle_lock
-
-            ctx.call_on_close(
-                recheck_after_lifecycle_lock(lambda: _stop_if_unfinished(advice_now(), _rich_error))
-            )
         return
+    from apm_cli.utils.console import _rich_error, _rich_info
 
     if verb == "audit" and not _audit_writes(raw_args):  # audit reports; one more line
         ctx.call_on_close(lambda: _audit_reports_unfinished(advice, _rich_info))
@@ -690,11 +661,90 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
     ctx.exit(1)
 
 
-def _stop_if_unfinished(advice: str | None, error) -> None:
+# The context key ``install.locking.lifecycle_operation`` reads once it holds the lock.
+_LIFECYCLE_RECHECK = "apm.lifecycle_recheck"
+
+
+def _unfinished_advice(ctx: click.Context, raw_args: list[str], *, stops: bool) -> str | None:
+    """The advice of what an interrupted install left in a workspace this command reads."""
+    from apm_cli.core.scope import get_apm_home
+
+    if not _journal_present(get_apm_home() / "install-snapshots"):
+        return None  # no journal anywhere: import and read nothing (imports.list budget)
+    from pathlib import Path
+
+    from apm_cli.install.unfinished_install import (
+        candidate_workspaces,
+        unfinished_install_advice,
+    )
+
+    verb = ctx.invoked_subcommand
+    candidates = candidate_workspaces(
+        raw_args,
+        Path.cwd(),
+        _discovered_project(verb),
+        global_scope=_global_scope(ctx, raw_args),
+    )
+    return next(
+        (
+            found
+            for scope, workspace, deploys in candidates
+            if (found := unfinished_install_advice(scope, workspace, stops=stops, deploys=deploys))
+            is not None
+        ),
+        None,
+    )
+
+
+def _stop_if_unfinished(advice: str | None) -> None:
     """The gate again, under the lifecycle lock: stop on what an install left meanwhile."""
     if advice is not None:
-        error(advice)
+        from apm_cli.utils.console import _rich_error
+
+        _rich_error(advice)
         raise SystemExit(1)
+
+
+def _global_scope(ctx: click.Context, raw_args: list[str]) -> bool:
+    """Whether the command's own ``-g``/``--global`` flag is set, parsed as Click does (#6383).
+
+    In a short-option cluster each letter is a flag until one takes a value, which
+    swallows the rest: ``-gy`` sets ``-g``, ``-ostaging`` is ``-o staging``.
+    """
+    command: click.Command = ctx.command
+    argv = list(raw_args)
+    while isinstance(command, click.Group):
+        name = next((word for word in argv if not word.startswith("-")), None)
+        sub = command.get_command(ctx, name) if name else None
+        if sub is None:
+            break
+        command = sub.resolved() if isinstance(sub, _LazyCommand) else sub
+        argv = argv[argv.index(name) + 1 :]
+    flags: dict[str, bool] = {}
+    names: set[str] = set()
+    for param in command.params:
+        if not isinstance(param, click.Option):
+            continue
+        is_global = param.name in ("global_", "global")
+        for opt in param.opts:
+            if opt.startswith("--"):
+                names.update({opt} if is_global else ())
+            elif len(opt) == 2:
+                flags[opt[1]] = is_global if param.is_flag else False
+                if not param.is_flag:
+                    flags[opt[1] + "="] = True  # takes a value
+    for arg in argv:
+        if arg == "--":
+            break
+        if arg in names:
+            return True
+        if arg.startswith("-") and not arg.startswith("--"):
+            for letter in arg[1:]:
+                if flags.get(letter):
+                    return True
+                if flags.get(letter + "=") or letter not in flags:
+                    break
+    return False
 
 
 def _discovered_project(verb: str | None):
