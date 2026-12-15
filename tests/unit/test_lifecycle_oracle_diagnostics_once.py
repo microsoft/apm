@@ -84,3 +84,9 @@ def test_a_known_cell_whose_duplicate_is_gone_fails() -> None:
     (message,) = _i9(_DRIFT, command="audit")
 
     assert "known cell audit-drift-summary-twice (#6552) did not fail" in message
+
+
+def test_an_owned_duplicate_never_hides_a_traceback() -> None:
+    stderr = "\n".join([_DRIFT, "Traceback (most recent call last):", "  boom"])
+
+    assert _i9(_DRIFT, stderr, command="audit") == ["stderr has a Python traceback"]
