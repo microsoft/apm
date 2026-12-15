@@ -486,7 +486,9 @@ def test_an_advisory_and_a_stale_file_report_together(
     subprocess.run(["git", "init", "-q", str(world.root)], check=True, env=world.env)
     world.run(*_INSTALL, expected=0)
     world.seed_retired()
-    (world.root / ".gitattributes").write_text("*.md text\n", encoding="utf-8")
+    # Opted in (#6621): a locked project without the line gets no generated-marking finding.
+    attributes = "# apm: generated-marking on\n*.md text\n"
+    (world.root / ".gitattributes").write_text(attributes, encoding="utf-8")
 
     text = world.run(*_AUDIT, expected=0)
     report = json.loads(world.run(*_AUDIT, "--format", "json", expected=0).stdout)
