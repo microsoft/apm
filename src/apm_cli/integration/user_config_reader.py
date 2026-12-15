@@ -425,11 +425,63 @@ def mark_refused_paths(stats: dict, mark: tuple[int, int], count: int) -> None:
         stats.setdefault("refused_paths", []).extend(stats["failed_paths"][-count:])
 
 
-def config_parses_as_object(config: str | None, *, jsonc: bool = False) -> bool:
-    """Whether *config* is absent, empty or a well-formed object in its reader's dialect:
-    a ``[]`` root is not, and JSON is JSONC only for an adapter that reads it (#4864)."""
+def _config_document(path: Path, *, jsonc: bool) -> Any:
+    """Parse *path* in its reader's dialect; a blank file or an unknown suffix reads as ``{}``.
+
+    Raises whatever the dialect's parser raises for a malformed document.
+    """
+    # A leading BOM is valid input; a BOM-only file is blank, as the adapters read it (#5596).
+    text = path.read_text(encoding="utf-8").removeprefix("\ufeff")
+    if not text.strip():
+        return {}
+    if path.suffix == ".toml":
+        import tomllib
+
+        return tomllib.loads(text)
+    if path.suffix in {".yaml", ".yml"}:
+        from apm_cli.utils.yaml_io import load_yaml_str
+
+        document = load_yaml_str(text)
+        return {} if document is None else document
+    if path.suffix == ".json":
+        if jsonc:
+            from apm_cli.adapters.client.intellij import (
+                _strip_jsonc_comments,
+                _strip_jsonc_trailing_commas,
+            )
+
+            text = _strip_jsonc_trailing_commas(_strip_jsonc_comments(text))
+        return json.loads(text)
+    return {}
+
+
+def config_parses_as_object(
+    config: str | None, *, jsonc: bool = False, servers_key: str | None = None
+) -> bool:
+    """Whether *config* has a usable shape: absent, empty, or a well-formed object in its
+    reader's dialect whose *servers_key* table, when present, is an object.
+
+    The one "usable shape" owner for JSON, JSONC, YAML and TOML MCP configs. A
+    ``[]`` root is not usable (#4864), and neither is a server table that is not
+    an object -- for example Codex ``mcp_servers = 3`` (#6393) -- under the one
+    object-server-table rule (#5653). JSON is JSONC only for an adapter that reads it.
+    """
     if config is None:
         return True
+    path = Path(config)
+    try:
+        if not path.is_file():  # a directory at the config path holds no entry APM wrote
+            return not path.exists()
+        document = _config_document(path, jsonc=jsonc)
+    except Exception:
+        return False
+    if not isinstance(document, dict):
+        return False
+    if servers_key is None:
+        return True
+    from apm_cli.core.conflict_detector import object_server_table
+
+    return object_server_table(document, servers_key) is not None
     path = Path(config)
     try:
         if not path.is_file():  # a directory at the config path holds no entry APM wrote
