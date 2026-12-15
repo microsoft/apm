@@ -62,10 +62,12 @@ def recall(path: Path, kind: str, payload: Any):
     if payload is None:
         return None
     version = _version(path, kind, payload)
+    key = Path(os.path.abspath(path))
     with _MEMO_LOCK:
-        held = _MEMO.get(Path(os.path.abspath(path)))
+        held = _MEMO.get(key)
     if held is None or not _same(held[0], version):
         return None
+    _note_run_start(key, kind, held[1])  # a cached first read still starts the command
     return pickle.loads(held[1])  # noqa: S301 -- bytes this process pickled from its own read
 
 
@@ -81,9 +83,14 @@ def remember(path: Path, kind: str, payload: Any, lock: _T) -> _T:
     key = Path(os.path.abspath(path))
     with _MEMO_LOCK:
         _MEMO[key] = (version, snapshot)
+    _note_run_start(key, kind, snapshot)
+    return lock
+
+
+def _note_run_start(key: Path, kind: str, snapshot: bytes) -> None:
+    """Keep the command's first disk read of *key*, whether parsed now or recalled."""
     if kind == "disk" and (run_start := invocation_memo(_RUN_START)) is not None:
         run_start.setdefault(key, snapshot)
-    return lock
 
 
 def run_start_read(path: Path):
