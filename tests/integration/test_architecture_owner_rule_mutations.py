@@ -3133,6 +3133,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Gemini re-reads two marker spellings in its own precedence instead of asking the owner.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-mcp-required-marker",
+        rule_id="mutation_writes.mcp_required_marker",
+        path="src/apm_cli/mcp_env_reference.py",
+        old="and registry_field_is_required(data)\n",
+        new='and data.get(\n                        "isRequired", True\n                    ) is not False\n',
+        intent="A marker read split across lines, beside a kept owner call, must not escape.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-mcp-server-table-shape",
         rule_id="mutation_writes.mcp_server_table_shape",
         path="src/apm_cli/adapters/client/copilot.py",

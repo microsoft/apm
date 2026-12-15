@@ -178,3 +178,25 @@ def test_environment_variables_follow_the_owner(monkeypatch, marker: dict, requi
     with patch.object(operations, "_prompt_for_environment_variables", side_effect=capture):
         operations.collect_environment_variables(["s"], cache)
     assert ("LOG_LEVEL" in seen) is required
+
+
+def test_two_unnamed_conflicting_arguments_get_distinct_non_empty_labels() -> None:
+    """#6685 review: an unnamed argument is named by package and position, never by value."""
+    server = {
+        "packages": [
+            {
+                "identifier": "@acme/mcp",
+                "packageArguments": [
+                    {"type": "positional", "value": "s3cr3t-one", **OPTIONAL},
+                    {"type": "positional", "value": "s3cr3t-two", **OPTIONAL},
+                ],
+                "package_arguments": [{"type": "positional", "value": "s3cr3t-one", **OPTIONAL}],
+            }
+        ]
+    }
+
+    labels = required_marker_conflicts(server)
+
+    assert labels == ["@acme/mcp package argument 1", "@acme/mcp package argument 2"]
+    assert all(label.strip() for label in labels)
+    assert not any("s3cr3t" in label for label in labels)
