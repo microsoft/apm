@@ -171,6 +171,7 @@ single-file `--file` operation is unchanged.
 | `--no-policy` | off | Skip policy discovery and enforcement. Overridden when `--policy` is passed explicitly. `APM_POLICY_DISABLE=1` also disables enforcement, but it is not overridden by `--policy`: audit prints a `[!]` warning that the explicit policy was not enforced and reports `policy.enforced: false`. With `APM_POLICY_SOURCE` set and no `--policy`, a usage error (exit 2); `--policy` replaces the selected source for that audit, and the output names both. |
 | `--no-cache` | off | Force a fresh policy fetch (skip the policy cache). Only relevant with policy discovery active. |
 | `--no-fail-fast` | off | Run every check even after the first failure, for a full diagnostic report. |
+| `--sarif-include-warnings` | off | With `--ci` and SARIF output (`--format sarif` or `-o <file>.sarif`), also report each check that passed under `enforcement: warn` as one SARIF result at level `warning`, with the same rule ID and artifact it uses when it fails. Without it, SARIF carries failed and advisory checks only. The verdict and exit code never change. Any other combination is a usage error (exit 2). |
 
 ## Examples
 
