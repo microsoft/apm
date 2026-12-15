@@ -221,10 +221,6 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "userPromptSubmitted": "userPromptSubmitted",
         **dict.fromkeys(("SessionStart", "sessionStart"), "sessionStart"),
         **dict.fromkeys(("Stop", "AgentStop", "agentStop"), "agentStop"),
-        "PreTaskExecution": "preTaskExecution",
-        "preTaskExecution": "preTaskExecution",
-        "PostTaskExecution": "postTaskExecution",
-        "postTaskExecution": "postTaskExecution",
     },
     "claude": {
         # Copilot hooks-reference alias pairs -> documented Claude events.
@@ -276,12 +272,7 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "PreTaskExecution": "PreTaskExec",
         "preTaskExecution": "PreTaskExec",
         "PreTaskExec": "PreTaskExec",
-        "PostTaskExecution": "PostTaskExec",
-        "postTaskExecution": "PostTaskExec",
-        "PostTaskExec": "PostTaskExec",
-        "PostFileCreate": "PostFileCreate",
         "PostFileSave": "PostFileSave",
-        "PostFileDelete": "PostFileDelete",
     },
 }
 
@@ -1105,8 +1096,10 @@ class HookIntegrator(BaseIntegrator):
             ):
                 continue
 
-            hooks, _ = representable_hooks(rewritten, "copilot", {}, (package_name, hook_file))
             event_map = _HOOK_EVENT_MAP.get("copilot", {})
+            hooks, _ = representable_hooks(
+                rewritten, "copilot", event_map, (package_name, hook_file)
+            )
             # A drift replay keeps a retired renderer's inputs; a no-op elsewhere (#6382).
             note_render_inputs(
                 "copilot",

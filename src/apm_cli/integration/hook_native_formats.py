@@ -758,6 +758,105 @@ GEMINI_HOOK_EVENTS: frozenset[str] = frozenset(
     }
 )
 GEMINI_HOOKS_DOC = "https://geminicli.com/docs/hooks/"
+# https://docs.github.com/en/copilot/reference/hooks-reference: the hook types table
+# and each event's VS Code compatible PascalCase name ("sessionStart / SessionStart").
+COPILOT_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "sessionStart",
+        "sessionEnd",
+        "userPromptSubmitted",
+        "preToolUse",
+        "postToolUse",
+        "postToolUseFailure",
+        "permissionRequest",
+        "errorOccurred",
+        "agentStop",
+        "subagentStart",
+        "subagentStop",
+        "preCompact",
+        "notification",
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "ErrorOccurred",
+        "Stop",
+        "SubagentStop",
+        "PreCompact",
+    }
+)
+# https://developers.openai.com/codex/hooks (events; project file .codex/hooks.json).
+CODEX_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PermissionRequest",
+        "PreCompact",
+        "PostCompact",
+        "PreModelRequest",
+        "PostModelRequest",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+    }
+)
+# Kiro trigger ids: https://kiro.dev/docs/hooks/types/ and /docs/hooks/actions/
+# (PreTaskExec), with PostFileSave from the hook file schema at /docs/hooks/.
+KIRO_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "UserPromptSubmit",
+        "Stop",
+        "SubagentStop",
+        "SessionStart",
+        "SessionEnd",
+        "AgentSpawn",
+        "PreCompact",
+        "PostCompact",
+        "PreToolUse",
+        "PostToolUse",
+        "PermissionRequest",
+        "PostFileSave",
+        "PreTaskExec",
+    }
+)
+# https://antigravity.google/docs/hooks ("Supported events"; .agents/hooks.json).
+ANTIGRAVITY_HOOK_EVENTS: frozenset[str] = frozenset(
+    {"SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"}
+)
+# Harnesses whose written events are limited to their documented list (the 1.0 hook
+# event contract, #6644): any other event is skipped, with one notice per event per
+# install, instead of written as a key the harness never runs. Claude and Cursor
+# refuse instead (their own fail-closed paths).
+DOCUMENTED_HOOK_EVENTS: dict[str, tuple[frozenset[str], str]] = {
+    "gemini": (GEMINI_HOOK_EVENTS, GEMINI_HOOKS_DOC),
+    "copilot": (
+        COPILOT_HOOK_EVENTS,
+        "https://docs.github.com/en/copilot/reference/hooks-reference",
+    ),
+    "codex": (CODEX_HOOK_EVENTS, "https://developers.openai.com/codex/hooks"),
+    "kiro": (KIRO_HOOK_EVENTS, "https://kiro.dev/docs/hooks/types/"),
+    "antigravity": (ANTIGRAVITY_HOOK_EVENTS, "https://antigravity.google/docs/hooks"),
+}
+
+
+def _first_notice(target: str, event: str) -> bool:
+    """Whether this install has not yet named *event* for *target* (always, outside one)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    seen = invocation_memo("undocumented-hook-event-notices")
+    if seen is None:
+        return True
+    if (target, event) in seen:
+        return False
+    seen[(target, event)] = True
+    return True
+
+
 # A well-formed event name; anything else (control bytes, punctuation) fails closed.
 _EVENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 
@@ -831,16 +930,18 @@ def representable_hooks(
                     f"(see {CLAUDE_HOOKS_DOC})",
                 )
             continue
-        if target == "gemini" and event not in GEMINI_HOOK_EVENTS:
-            # Gemini CLI ignores any other key (a malformed one included), so writing it
-            # would leave a dead hook (#6644). Not kept: the next install retires an
-            # entry an older APM wrote under it, as for any event no longer produced.
+        documented = DOCUMENTED_HOOK_EVENTS.get(target)
+        if documented is not None and event not in documented[0]:
+            # The harness ignores any other key (a malformed one included), so writing it
+            # would leave a dead hook (#6644). Not kept: the next install retires an entry
+            # an older APM wrote under it, as for any event no longer produced.
             dropped = "events"
-            if warn_for is not None:
+            if warn_for is not None and _first_notice(target, event):
+                name = _OBJECT_ENTRY_TARGETS[target]
                 _warn_unrepresentable(
                     target,
                     warn_for,
-                    f"event '{safe_event}' is not a Gemini CLI hook event (see {GEMINI_HOOKS_DOC})",
+                    f"event '{safe_event}' is not a {name} hook event (see {documented[1]})",
                 )
             continue
         if not isinstance(entries, list):

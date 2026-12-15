@@ -3582,9 +3582,10 @@ class TestGeminiHookIntegration:
         hook = [{"hooks": [{"type": "command", "command": "echo apm"}]}]
         (pkg_dir / "hooks" / "h.json").write_text(json.dumps({"hooks": {"SubagentStop": hook}}))
         info = _make_package_info(pkg_dir, "pkg")
-        older = hook_native_formats.GEMINI_HOOK_EVENTS | {"SubagentStop"}
+        events, doc = hook_native_formats.DOCUMENTED_HOOK_EVENTS["gemini"]
+        older = (events | {"SubagentStop"}, doc)
         with monkeypatch.context() as patch:  # an older APM wrote SubagentStop as is
-            patch.setattr(hook_native_formats, "GEMINI_HOOK_EVENTS", older)
+            patch.setitem(hook_native_formats.DOCUMENTED_HOOK_EVENTS, "gemini", older)
             HookIntegrator().integrate_hooks_for_target(KNOWN_TARGETS["gemini"], info, temp_project)
         path = temp_project / ".gemini" / "settings.json"
         settings = json.loads(path.read_text())
