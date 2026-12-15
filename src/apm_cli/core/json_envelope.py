@@ -189,16 +189,19 @@ def reserved_stdout() -> Iterator[None]:
     descriptor 1 is pointed at stderr too, so a child process that inherits
     stdout cannot write into the document either.
     """
-    saved_fd = _point_stdout_fd_at_stderr()
-    try:
-        with redirect_stdout(sys.stderr):
-            yield
-    finally:
-        if saved_fd is not None:
-            with suppress(OSError):
-                sys.stderr.flush()
-            os.dup2(saved_fd, 1)
-            os.close(saved_fd)
+    from apm_cli.utils.env_prompt import pinned_stdout_terminal
+
+    with pinned_stdout_terminal():
+        saved_fd = _point_stdout_fd_at_stderr()
+        try:
+            with redirect_stdout(sys.stderr):
+                yield
+        finally:
+            if saved_fd is not None:
+                with suppress(OSError):
+                    sys.stderr.flush()
+                os.dup2(saved_fd, 1)
+                os.close(saved_fd)
 
 
 def _point_stdout_fd_at_stderr() -> int | None:
