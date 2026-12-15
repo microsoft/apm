@@ -268,12 +268,17 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
 
     edit = add_team_target if action == "add" else remove_team_target
     try:
-        team = edit(Path.cwd(), names)
+        team, unchanged = edit(Path.cwd(), names)
     except (TargetResolutionError, click.UsageError, ValueError) as exc:
         _rich_error(str(exc))
         raise SystemExit(2) from exc
     except FileNotFoundError as exc:
         _rich_error(f"{exc}. Run this in a project with an apm.yml.")
         raise SystemExit(1) from exc
+    from apm_cli.utils.console import _rich_info
+
+    state = "already a team target" if action == "add" else "not a team target"
+    for name in unchanged:
+        _rich_info(f"{name} is {state}; apm.yml unchanged for it")
     shown = ", ".join(team) if team else "none (the team commits no harness files)"
     _rich_success(f"Team targets in apm.yml: {shown}")

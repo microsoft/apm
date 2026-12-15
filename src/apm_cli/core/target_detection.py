@@ -979,6 +979,28 @@ def split_declared_targets(
     )
 
 
+def lock_records_for(split: TargetSplit, records: dict, prior: Iterable = ()) -> dict:
+    """The deployment records the team lockfile keeps, called once at the lockfile seam.
+
+    Declared mode drops a record this run made for a harness outside the team set
+    (S4 routes those to personal receipts). A record the prior lockfile already
+    held stays: dropping it silently would orphan its files, so an existing lock's
+    per-developer records wait for the explicit migration. Records of non-harness
+    owners (MCP, LSP, legacy) always stay.
+    """
+    if split.declared is None or "all" in split.declared:
+        return dict(records)
+    team = set(split.declared)
+    held = set(prior)
+    return {
+        key: record
+        for key, record in records.items()
+        if key in held
+        or record.locator.target in _NON_HARNESS_LEDGER_TARGETS
+        or canonical_target_token(record.locator.target) in team
+    }
+
+
 def resolve_effective_target_decision(
     project_root: Path,
     *,

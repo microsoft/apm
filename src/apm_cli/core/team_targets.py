@@ -30,7 +30,8 @@ def _validated(names: Iterable[str]) -> list[str]:
     return tokens
 
 
-def _write(project_root: Path, update) -> list[str]:
+def _write(project_root: Path, update) -> tuple[list[str], list[str]]:
+    """Apply *update* to the declared list; return ``(team set, names left unchanged)``."""
     from apm_cli.models.manifest_io import load_manifest_roundtrip
     from apm_cli.utils.yaml_io import write_yaml_text_atomic, yaml_roundtrip_to_str
 
@@ -38,20 +39,37 @@ def _write(project_root: Path, update) -> list[str]:
     data = load_manifest_roundtrip(path)
     if data is None:
         raise FileNotFoundError(f"{path} not found")
-    targets = update(_declared(data))
-    data.pop("target", None)
-    data["targets"] = targets
-    write_yaml_text_atomic(path, yaml_roundtrip_to_str(data))
-    return targets
+    current = _declared(data)
+    targets, unchanged = update(current)
+    if targets != current or "target" in data or "targets" not in data:
+        data.pop("target", None)
+        declared = data.get("targets")
+        if isinstance(declared, list):  # edit in place: keeps the sequence's style and comments
+            del declared[:]
+            declared.extend(targets)
+        else:
+            data["targets"] = targets
+        write_yaml_text_atomic(path, yaml_roundtrip_to_str(data))
+    return targets, unchanged
 
 
-def add_team_target(project_root: Path, names: Iterable[str]) -> list[str]:
-    """Add *names* to apm.yml ``targets:``; return the resulting team set."""
+def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Add *names* to apm.yml ``targets:``; return the team set and names already in it."""
     added = _validated(names)
-    return _write(project_root, lambda current: [*current, *(n for n in added if n not in current)])
+
+    def update(current: list[str]) -> tuple[list[str], list[str]]:
+        return [*current, *(n for n in added if n not in current)], [
+            n for n in added if n in current
+        ]
+
+    return _write(project_root, update)
 
 
-def remove_team_target(project_root: Path, names: Iterable[str]) -> list[str]:
-    """Remove *names* from apm.yml ``targets:``; return the resulting team set."""
-    removed = set(_validated(names))
-    return _write(project_root, lambda current: [n for n in current if n not in removed])
+def remove_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Remove *names* from apm.yml ``targets:``; return the team set and names not in it."""
+    removed = _validated(names)
+
+    def update(current: list[str]) -> tuple[list[str], list[str]]:
+        return [n for n in current if n not in removed], [n for n in removed if n not in current]
+
+    return _write(project_root, update)

@@ -65,6 +65,19 @@ def test_a_one_off_target_never_enters_the_team_lock(tmp_path: Path) -> None:
     assert "not a team target" in output and "apm targets add cursor" in output, args
 
 
+def test_a_declared_target_given_by_flag_installs_and_locks(tmp_path: Path) -> None:
+    """Negative control: --target naming a declared team target installs and locks it."""
+    ana = _team(TeamWorld(tmp_path), "[claude, copilot]")
+
+    result = ana.apm("install", "--target", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert (ana.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert ".claude/skills/review" in lock, args
+
+
 _UNDECLARED = KnownFailure(
     "#5955",
     "an install without targets: does not say the team set is undeclared",

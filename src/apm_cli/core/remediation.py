@@ -209,7 +209,8 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
-# A --target outside apm.yml's declared team targets (#5955).
+# A --target outside apm.yml's declared team targets (#5955). Temporary: personal
+# harnesses (S4) replace the refusal that renders it.
 TEAM_TARGET_ADD = _entry(
     "team-target-add", "apm targets add {target}", "add it to the team's targets"
 )

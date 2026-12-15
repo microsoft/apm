@@ -438,6 +438,7 @@ class LockfileBuilder:
                 continue
             canonical_records.update(ledger.records)
             authoritative_empty |= completed is not None and not files
+        canonical_records = self._team_records(canonical_records, prior_ledger)
         if canonical_records or authoritative_empty:
             from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 
@@ -449,6 +450,18 @@ class LockfileBuilder:
         if logger and ghost_count:
             noun = "entry" if ghost_count == 1 else "entries"
             logger.info(f"Repaired {ghost_count} inactive-target lockfile {noun}")
+
+    def _team_records(self, records: dict, prior_ledger) -> dict:
+        """Keep only the team's deployment records (declared mode, #5955)."""
+        from apm_cli.core.target_detection import lock_records_for, split_declared_targets
+        from apm_cli.models.apm_package import package_target_selection
+
+        if self.ctx.apm_package is None:
+            return records
+        split = split_declared_targets(
+            package_target_selection(self.ctx.apm_package), self.ctx.target_override
+        )
+        return lock_records_for(split, records, prior_ledger.records if prior_ledger else ())
 
     def _attach_package_types(self, lockfile: LockFile) -> None:
         for dep_key, pkg_type in self.ctx.package_types.items():

@@ -53,6 +53,8 @@ class NotATeamTarget(SystemExit):
 
     Refused before any write with exit 2: an output the lockfile does not record
     would be orphaned, so it is not deployed until it is a team target.
+    TEMPORARY until personal harnesses ship (S4, #5955): that change replaces this
+    refusal at its one call site with the personal overlay, not a second owner.
     """
 
     def __init__(self) -> None:
