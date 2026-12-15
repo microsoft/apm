@@ -114,9 +114,14 @@ def _assert_cache_transparent(cases: Sequence[MutationCase]) -> str:
     return digest.hexdigest()
 
 
-def test_session_cache_findings_match_uncached_runs_per_group() -> None:
-    """Guard 1 (always-on sample): cached findings are byte-equal to cold runs."""
-    _assert_cache_transparent(_sample_cases())
+@pytest.mark.parametrize("case", _sample_cases(), ids=lambda case: case.guard_id)
+def test_session_cache_findings_match_uncached_runs_per_group(case: MutationCase) -> None:
+    """Guard 1 (always-on sample): cached findings are byte-equal to cold runs.
+
+    One test per rule group, so the groups spread over workers instead of one
+    serial test.
+    """
+    _assert_cache_transparent((case,))
 
 
 @pytest.mark.benchmark
@@ -150,7 +155,9 @@ def test_full_matrix_shards_replay_every_case_exactly_once() -> None:
 def test_session_parses_each_file_content_at_most_once_over_full_matrix() -> None:
     """Guard 2: one session builds each (path, content) once and walks once."""
     runs = [(case, {case.path: _mutate(case)}) for case in _REPLAYED_CASES]
-    runs += [(case, None) for case in _REPLAYED_CASES]
+    # An unmutated rerun of a rule reads the same contents: one per rule suffices.
+    unmutated = {case.rule_id: case for case in reversed(_REPLAYED_CASES)}
+    runs += [(case, None) for case in _REPLAYED_CASES if unmutated[case.rule_id] is case]
     with linter_session() as session:
         for case, overrides in runs:
             report = run_selected_rules(ROOT, (case.rule_id,), source_overrides=overrides)
@@ -163,4 +170,4 @@ def test_session_parses_each_file_content_at_most_once_over_full_matrix() -> Non
     assert session.max_builds_per_content == 1
     assert session.fact_hits > 0
     assert session.inventory_builds == 1
-    assert session.inventory_hits == 2 * len(_REPLAYED_CASES) - 1
+    assert session.inventory_hits == len(runs) - 1

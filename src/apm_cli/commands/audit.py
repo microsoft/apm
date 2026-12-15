@@ -61,6 +61,7 @@ class _AuditConfig:
     verbose: bool
     output_format: str
     output_path: str | None
+    sarif_include_warnings: bool = False
 
 
 # -- Helpers --------------------------------------------------------
@@ -542,6 +543,35 @@ def _report_passed(ci_result: "CIAuditResult", total: int) -> None:
     )
 
 
+def _report_shared_marketplace(project_root: Path) -> None:
+    """Name another checkout's Claude registry entry for this project (#6431), on stderr."""
+    from ..core.scope import get_workspace_deploy_root, is_user_workspace
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..native_plugins.claude_marketplaces import (
+        SHARED_MARKETPLACE_CHECK,
+        locked_project_report,
+    )
+
+    if is_user_workspace(project_root):
+        return
+    try:
+        lockfile = LockFile.read(get_lockfile_path(project_root))
+    except Exception:
+        return  # the lockfile checks own every read failure and its remedy
+    report = (
+        locked_project_report(get_workspace_deploy_root(project_root), lockfile)
+        if lockfile is not None
+        else None
+    )
+    if report is None:
+        return
+    line = f"{SHARED_MARKETPLACE_CHECK}: {report.message}"
+    if report.level == "warning":
+        _rich_warning(line, symbol="warning", err=True)
+    else:
+        _rich_echo(line, color="blue", symbol="info", err=True)
+
+
 def _ci_report_format(cfg: _AuditConfig) -> str:
     """The format a CI report is written in: ``--format``, else the output file's extension."""
     if cfg.output_path and cfg.output_format == "text":
@@ -589,7 +619,11 @@ def _refuse_uncertifiable_fields(cfg: _AuditConfig) -> None:
             )
         ]
     )
-    payload = ci_result.to_sarif() if report_format == "sarif" else ci_result.to_json()
+    payload = (
+        ci_result.to_sarif(include_warned=cfg.sarif_include_warnings)
+        if report_format == "sarif"
+        else ci_result.to_json()
+    )
     _write_ci_report(cfg, _json.dumps(payload, indent=2))
     _render_ci_failures_to_stderr(ci_result)
     sys.exit(1)
@@ -1139,7 +1173,7 @@ def _audit_ci_gate(
 
         policy_report = _policy_enforcement_report(fetch_result)
         if effective_format == "sarif":
-            payload = ci_result.to_sarif()
+            payload = ci_result.to_sarif(include_warned=cfg.sarif_include_warnings)
             if drift_findings:
                 payload["runs"][0]["results"].extend(render_drift_sarif(drift_findings))
             run = payload["runs"][0]
@@ -1748,6 +1782,15 @@ def _warn_generated_marking_drift(project_root: Path) -> None:
     help="Run lockfile consistency checks for CI/CD gates. Exit 0 if clean, 1 if violations found.",
 )
 @click.option(
+    "--sarif-include-warnings",
+    "sarif_include_warnings",
+    is_flag=True,
+    help=(
+        "With --ci and SARIF output: also report checks under 'enforcement: warn' as "
+        "SARIF warnings. The verdict and exit code do not change."
+    ),
+)
+@click.option(
     "--policy",
     "policy_source",
     default=None,
@@ -1844,6 +1887,7 @@ def audit(  # noqa: PLR0913 -- Click handler
     output_format,
     output_path,
     ci,
+    sarif_include_warnings,
     policy_source,
     policy_add,
     no_cache,
@@ -1893,6 +1937,7 @@ def audit(  # noqa: PLR0913 -- Click handler
         apm audit --ci --policy-add ./release.yml  # Tighten the org policy
         apm audit --ci -f json         # JSON CI report
         apm audit --ci -f sarif        # SARIF for GitHub Code Scanning
+        apm audit --ci -f sarif --sarif-include-warnings  # Also warn-mode checks
         apm audit -o report.sarif      # Write SARIF to file
         apm audit --external skillspector                    # SkillSpector
         apm audit --external sarif --external-sarif r.sarif  # Any SARIF
@@ -1918,7 +1963,12 @@ def audit(  # noqa: PLR0913 -- Click handler
         verbose=verbose,
         output_format=output_format,
         output_path=output_path,
+        sarif_include_warnings=sarif_include_warnings,
     )
+    if sarif_include_warnings and not (ci and _ci_report_format(cfg) == "sarif"):
+        raise click.UsageError(
+            "--sarif-include-warnings requires --ci with --format sarif (or -o <file>.sarif)"
+        )
 
     # --no-drift is a different audit mode from --strip / --file (those
     # are content-scanning operations unrelated to integration drift).
@@ -1984,6 +2034,7 @@ def audit(  # noqa: PLR0913 -- Click handler
 
     if not file_path:
         _warn_claude_marketplace_policy(project_root)
+        _report_shared_marketplace(project_root)
     with _json_error_envelope(output_format):
         _audit_content_scan(
             cfg,
