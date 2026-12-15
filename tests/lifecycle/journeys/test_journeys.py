@@ -487,6 +487,9 @@ class JourneyRun:
     _pending: dict[int, list[tuple]] = field(default_factory=dict)
     # Root of the session's content twins (``journey_twins``); a push to a twin prints it.
     twins_root: Path | None = None
+    # Commits the journey makes itself (a ``git commit`` step): their hashes follow
+    # generated content (a lockfile stamped with the APM version, platform newlines).
+    commits: list[str] = field(default_factory=list)
 
     # setup ------------------------------------------------------------------
 
@@ -601,7 +604,7 @@ class JourneyRun:
         }
 
     def _normalize(self, text: str) -> str:
-        return norm.normalize_text(text, self._paths())
+        return norm.mask_commits(norm.normalize_text(text, self._paths()), self.commits)
 
     def _shell(self, line: str, world=None) -> CommandResult:
         world = world or self.world
@@ -624,7 +627,15 @@ class JourneyRun:
             result = driver.run(world, line, scope=scope)
         else:
             result = self._shell(line, world)
+            words = shlex.split(line)
+            if result.returncode == 0 and words[0] == "git" and "commit" in words:
+                self._record_commit(world)
         return _Command(line, result, self._stream(result.stdout), self._stream(result.stderr))
+
+    def _record_commit(self, world) -> None:
+        head = self._shell("git rev-parse HEAD", world)
+        if head.returncode == 0 and head.stdout.strip():
+            self.commits.append(head.stdout.strip())
 
     def _stream(self, text: str) -> str:
         """One command's normalized stream, unwrapped around masked paths (N4)."""

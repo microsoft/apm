@@ -7,7 +7,7 @@ $ apm view you/my-skills versions
 +----------------------------+
 | Name   | Type   | Commit   |
 |--------+--------+----------|
-| v1.0.0 | tag    | a0f1fbdd |
-| main   | branch | a0f1fbdd |
+| v1.0.0 | tag    | <COMMIT> |
+| main   | branch | <COMMIT> |
 +----------------------------+
 --- stderr

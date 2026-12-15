@@ -2,9 +2,7 @@
 $ apm list
 [exit 0]
 --- stdout
-Agent config for <PROJECT> (project scope) and ~ (user scope)
-Harnesses: claude, codex, copilot
-One harness, e.g.: apm list -t claude   One name, e.g.: apm list live
+Agent config for <PROJECT> (project scope) and ~ (user scope) Harnesses: claude, codex, copilot One harness, e.g.: apm list -t claude   One name, e.g.: apm list live
 
 ./.agents/skills (4 copies)
   NAME     KIND   SCOPE    STATUS                                    PACKAGE@PIN
@@ -64,8 +62,7 @@ Everything in ./.agents/skills (project scope)
 $ apm list -t claude
 [exit 0]
 --- stdout
-Harness: claude. Everything under ~/.claude, plus the folders APM deploys to for
-claude, in <PROJECT> (project scope) and ~ (user scope)
+Harness: claude. Everything under ~/.claude, plus the folders APM deploys to for claude, in <PROJECT> (project scope) and ~ (user scope)
 
 [i] No copies from APM packages here.
     0 untracked (no APM package).
