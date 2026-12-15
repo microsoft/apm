@@ -13,15 +13,6 @@
 # drops when its producer series leaves the matrix.
 schema_version: 1
 deltas: []
-incompatibilities:
-  - producer: "0.39."
-    world: primitives
-    step: install --frozen
-    refusal: "deployed files do not match the hashes recorded in apm.lock.yaml"
-    docs: reference/compatibility/#upgrade-order
-    reason: >-
-      After the candidate re-renders the Copilot hook (#6162), 0.39.x needs
-      0.40.3+ for install --frozen.
-    release: 0.40.4
-    review: "#6377"
-    remove_when: drops when 0.39.x leaves the producer matrix
+# The 0.39.x install --frozen row (#6377, reference/compatibility/#upgrade-order)
+# dropped at 0.41.0, when 0.39.x left the producer matrix (its remove_when).
+incompatibilities: []

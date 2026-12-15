@@ -30,7 +30,6 @@ from tests.lifecycle.upgrade.lane import (
     run_upgrade_cell,
     serve,
 )
-from tests.lifecycle.upgrade.oracles import INCOMPATIBILITIES, documented_refusal
 from tests.lifecycle.upgrade.worlds import BUILDERS, PR_WORLDS
 from tests.utils.skill_selection_world import SkillSelectionWorld
 
@@ -82,19 +81,9 @@ def seeded(engine: Engine, fault: str, directory: Path) -> Engine:
 
 # Cells that fail on a filed product bug: strict, so a fix turns them green and
 # the entry must go.
-KNOWN_RED = {
-    # The re-render hint is fixed (#6384, part of #6377); the stale-but-valid outcome
-    # flips this cell to #6382 when that fix lands. 0.39.x install --frozen after the
-    # re-render is a documented incompatibility (allowed_deltas.yaml), not a finding.
-    ("0.39.4", "primitives"): KnownFailure(
-        "#6377",
-        "after an upgrade from 0.39.x the Copilot hook re-renders: audit --ci and install "
-        "--frozen fail on the 0.39.x state until apm install adopts the new rendering",
-        # Every finding is the hook re-render, its lock echo or the new #6384 advice.
-        r"prims-check\.json|run 'apm install' to adopt the new rendering"
-        r"|^U1 lock changed: project/apm\.lock\.yaml",
-    ),
-}
+# Matrix cells that fail on a filed product bug. The 0.39.4 primitives cell
+# (#6377) left with 0.39.x at 0.41.0; its dedicated cell below keeps the evidence.
+KNOWN_RED: dict[tuple[str, str], KnownFailure] = {}
 
 
 def _matrix() -> list:
@@ -185,10 +174,11 @@ def test_a_0_39_copilot_hook_upgrade_prints_one_command_and_keeps_edits_guided(
         assert "aside" not in stale.output, stale.output
         assert run_command(world, candidate, ("install",), env).returncode == 0
         assert run_command(world, candidate, ("audit", "--ci"), env).returncode == 0
-        # The documented incompatibility (allowed_deltas.yaml) reproduces after the re-render.
+        # Documented reverse break (reference/compatibility/#upgrade-order): after the
+        # re-render 0.39.x refuses install --frozen; it must reproduce, never pass silently.
         frozen = run_command(world, producer, ("install", "--frozen"), env)
-        known = next(row for row in INCOMPATIBILITIES if row.applies("0.39.4", "primitives"))
-        assert documented_refusal(frozen, known) == [], frozen.output
+        assert frozen.returncode == 1, frozen.output
+        assert "deployed files do not match the hashes recorded in apm.lock.yaml" in frozen.output
         hook.write_text(hook.read_text(encoding="utf-8").replace("echo ok", "echo edited"))
         edited = run_command(world, candidate, ("audit", "--ci"), env)
     assert edited.returncode == 1, edited.output

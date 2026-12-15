@@ -298,7 +298,10 @@ def test_a_documented_incompatibility_must_reproduce_its_refusal() -> None:
     assert not _KNOWN.applies("0.39.4", "targets")
 
 
-def test_the_incompatibility_replaces_only_its_own_u4a_finding() -> None:
+def test_the_incompatibility_replaces_only_its_own_u4a_finding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(oracles, "INCOMPATIBILITIES", (_KNOWN,))
     cell = _cell()
     cell.producer = lane.Engine("0.39.4", ("apm",))
     cell.world = "primitives"
