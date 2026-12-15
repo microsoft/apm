@@ -878,6 +878,18 @@ _REPLAY_LINE = "[i] verdict record: "
 # Journeys whose setup keeps the installed project between their own samples.
 # install-noop does not: a kept project would replay from sample 2 on.
 _KEEP_INSTALLED = ("install-noop-replay",)
+# The release budget's fresh cells (#6279): with --trace-fresh they carry the
+# verdict-record trace too, so each sample proves the shipped entrypoint ran
+# ("attested": a full install that wrote its record). Off by default.
+FRESH_TRACE_JOURNEYS = ("install-cold", "install-cold-auth")
+
+
+def _journey(name: str, args: argparse.Namespace) -> Journey:
+    """*name*'s journey, with the verdict-record trace on a fresh cell under --trace-fresh."""
+    journey = JOURNEYS[name]
+    if getattr(args, "trace_fresh", False) and name in FRESH_TRACE_JOURNEYS:
+        return replace(journey, env=(*journey.env, *_REPLAY_TRACE))
+    return journey
 
 
 def _setup_replay(ctx: Context) -> None:
@@ -1386,10 +1398,11 @@ class Sample:
     traffic: dict
     returncode: int
     cpu_s: float = 0.0
-    spawns: dict = field(default_factory=dict)
-    modules: int = 0
+    # None when the run had no counter hook (no --counts, a frozen binary): N/A, not 0.
+    spawns: dict | None = field(default_factory=dict)
+    modules: int | None = 0
     routes: dict = field(default_factory=dict)
-    git_verbs: dict = field(default_factory=dict)
+    git_verbs: dict | None = field(default_factory=dict)
     fs: dict = field(default_factory=dict)
     # Verified-state record outcome per step (noop journeys): "hit", "miss (...)".
     replay: str = ""
@@ -1431,8 +1444,12 @@ def _timed(ctx: Context, journey: Journey) -> tuple[Sample, str]:
     sample = Sample(round(wall_ns / 1e9, 6), 0.0, True, _traffic(ctx.world), returncode)
     sample.cpu_s, sample.spawns, sample.modules = round(cpu, 4), spawns, modules
     sample.git_verbs, sample.fs = counters["git_verbs"], counters["fs"]
+    if ctx.spawn_log is None:
+        sample.spawns = sample.modules = sample.git_verbs = None
     sample.routes = _routes(_observations(ctx.world)[seen:])
-    sample.replay = "; ".join(r for r in replays if r)
+    # Keep an untraced step as an empty outcome: dropping it would hide a step
+    # that bypassed the entrypoint behind its traced neighbours (#6279).
+    sample.replay = "; ".join(replays) if any(replays) else ""
     sample.oracle = oracle
     return sample, output
 
@@ -1637,6 +1654,9 @@ def resolve_apm(explicit: str | None, *, instrumented: bool = False) -> list[str
     A named executable that is missing fails closed; nothing falls back to another
     build, to ``PATH`` or to ``python -m apm_cli.cli`` (#6295).
     """
+    # Only None means omitted: an explicit empty --apm "" is an error, never a fallback.
+    if explicit is not None and not explicit.strip():
+        raise SystemExit(f"--apm {explicit!r}: empty path (no fallback to another apm)")
     try:
         if explicit is not None:
             if instrumented:
@@ -1738,7 +1758,7 @@ def run(args: argparse.Namespace) -> dict:
                 first = index == 0 and rtt_index == 0
                 names = _journeys_for(fixture, rtt, first, wanted, args.rtt_journeys)
                 for journey in names:
-                    record = measure(ctx, JOURNEYS[journey], args)
+                    record = measure(ctx, _journey(journey, args), args)
                     report["results"].append(record)
                     _progress(record)
                     _write(report, out)
@@ -1844,7 +1864,7 @@ def _cell(value) -> str:
 def _spawn_cell(spawns: dict | None) -> str:
     """Total spawns plus the per-executable split, e.g. ``42 (git 40, uv 2)``."""
     if not spawns:
-        return "0" if spawns == {} else "-"
+        return "0" if spawns == {} else "N/A"
     split = ", ".join(f"{name} {count}" for name, count in spawns.items())
     return f"{sum(spawns.values())} ({split})"
 
@@ -1899,7 +1919,8 @@ def scoreboard_row(report: dict, previous: tuple[str, dict[str, float]] = ("", {
         cells.append(f"{_cell(r['p50_s'])} / {_cell(cpu)}")
         if mode != "boot":
             requests.append(str(r["traffic"].get("requests", "-")))
-            spawns.append(str(sum((r.get("spawns") or {}).values())))
+            hooked = r.get("spawns")
+            spawns.append("N/A" if hooked is None else str(sum(hooked.values())))
         if mode in _NORTH_STAR:
             if r["p50_s"] is not None:
                 wall_gaps.append(r["p50_s"] - 1.0)
@@ -2077,6 +2098,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="resolve sequentially (APM_RESOLVE_PARALLEL=1) so work counts repeat exactly; "
         "the parallel resolve moves them by a few calls (#5838). Never for timed claims",
+    )
+    run_parser.add_argument(
+        "--trace-fresh",
+        action="store_true",
+        help="release budget (#6279): the fresh install journeys also carry the "
+        "verdict-record trace, so every sample proves the shipped entrypoint ran",
     )
     run_parser.add_argument(
         "--preset",

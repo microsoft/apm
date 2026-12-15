@@ -408,3 +408,23 @@ def frozen_file_advice(drifted, lockfile, user_scope: bool) -> str:
     exportable = any(is_upstream_package(drift.owner, lockfile) for drift in drifted)
     choices = edited_file_remediations(user_scope=user_scope, exportable=exportable)
     return either_sentence(*choices)
+
+
+def frozen_deployed_tip(drifted, unresolved, *, repair: str) -> str:
+    """The tip when a frozen install finds locked files this APM renders differently (#3654).
+
+    Only files that matched apm.lock.yaml before the deploy reach this check,
+    and the failed attempt restores them, so the remedy is one non-frozen
+    re-render, committed (#6377). An unresolved path keeps the repair tip.
+    """
+    from apm_cli.core import remediation
+
+    if drifted and not unresolved:
+        return (
+            f"Tip: apm.lock.yaml records {len(drifted)} file(s) in a rendering this APM version "
+            f"no longer writes; {remediation.FROZEN_RENDERING_CHANGED.clause()}"
+        )
+    return (
+        f"{repair} To keep local edits, first "
+        f"{remediation.LOCAL_EDITS_EXPORT.clause()}, or move them aside."
+    )

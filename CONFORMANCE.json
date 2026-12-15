@@ -578,13 +578,14 @@
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 5,
+      "test_count": 6,
       "tests": [
         "tests/spec_conformance/test_lockfile_reqs.py::TestFinalLockfileTargetContraction::test_removes_dropped_target_instruction_file",
         "tests/spec_conformance/test_lockfile_reqs.py::test_cli_target_without_manifest_targets_preserves_inactive_state",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_keeps_shared_root_paths_another_declared_target_governs",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_reconciles_inactive_target_paths_fail_safe",
-        "tests/spec_conformance/test_lockfile_reqs.py::test_orphan_cleanup_preserves_paths_an_active_dependency_deploys"
+        "tests/spec_conformance/test_lockfile_reqs.py::test_orphan_cleanup_preserves_paths_an_active_dependency_deploys",
+        "tests/spec_conformance/test_lockfile_reqs.py::test_spec_states_a_claim_leaves_only_on_a_clean_disproof"
       ]
     },
     {

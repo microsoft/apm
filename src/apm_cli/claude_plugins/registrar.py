@@ -455,6 +455,7 @@ def reconcile_native_plugins(
         user_scope=user_scope,
         claude_declared=any(CLAUDE in on for on in harnesses.values()),
         logger=logger,
+        fingerprints={name: own.record.fingerprint for name, (_k, own, _s) in declared.items()},
     )
     retiring = sorted(prior_names - set(declared))
     fingerprints = {own.record.name: own.record.fingerprint for own in prior.values()}
