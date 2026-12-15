@@ -327,6 +327,7 @@ def replay_skill_winners(
     ``select_skill_winners`` decides once, as install does. A replay *config* supplies
     the attribution mode and the manifest's declaration order (#6300).
     """
+    recorded = None
     if config is not None:
         from apm_cli.core.scope import manifest_root
         from apm_cli.install.skill_winners import project_declaration_order
@@ -334,6 +335,9 @@ def replay_skill_winners(
         attributing = config.on_package is not None
         root = manifest_root(config.project_root, user_scope=config.user_scope)
         declared = project_declaration_order(root)
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+        recorded = LockFile.read(get_lockfile_path(root))
     if skill_integrator is not None:
         skill_integrator.skill_source_memo = {}  # this replay's listings only, never a prior one
     if attributing:
@@ -348,6 +352,7 @@ def replay_skill_winners(
         SkillClaim,
         decided_skill_sources,
         effective_skill_names,
+        honor_recorded_winners,
         node_id,
         select_skill_winners,
         skill_target_names,
@@ -398,4 +403,6 @@ def replay_skill_winners(
                 ),
             )
         )
-    return select_skill_winners(claims)
+    winners = select_skill_winners(claims)
+    # A replay reproduces what the lock records: it keeps each tied skill's recorded owner.
+    return winners if recorded is None else honor_recorded_winners(winners, recorded)

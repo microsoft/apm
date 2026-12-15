@@ -99,8 +99,10 @@ def declaration_order(manifest_dependencies, lockfile=None, resolved=()) -> dict
             pair = (dep_ref.marketplace_name, dep_ref.marketplace_plugin_name)
             key = labels.get(pair) or key
         order.setdefault(key, index)
-    if lockfile is not None:
-        entries += [
+    if lockfile is not None and not entries:
+        # Without a resolved graph (replay, uninstall) the lock is the current graph; with
+        # one, a prior lock's depths never reorder it, so fresh and upgraded installs agree.
+        entries = [
             (row.depth, row.repo_url or "", key)
             for key, row in lockfile.dependencies.items()
             if key != "."
@@ -412,7 +414,14 @@ def install_skill_winners(
         claims.append(SkillClaim(key, depth, nid, names, declared.get(key, SkillClaim.order)))
     claims += _retained_claims(lockfile, set(integrated), ranks, declared)
     winners = select_skill_winners(claims)
+    from apm_cli.install.service import InstallService
+
+    frozen = InstallService.frozen_disposition(ctx).replay
+    if frozen:
+        winners = honor_recorded_winners(winners, lockfile)
     skill_integrator.skill_winners = winners
+    if frozen:
+        return winners
     announce_winner_changes(
         winners,
         lockfile,
@@ -423,9 +432,15 @@ def install_skill_winners(
 
 
 def _deploys_skill(value: str, name: str) -> bool:
-    """Whether a lock path is the ``<name>`` folder directly beneath a ``skills`` root."""
+    """Whether a lock path is the ``<name>`` folder beneath a ``skills`` root or its SKILL.md.
+
+    A preserved asset inside the folder (``review/beta.md``) is no ownership of the skill.
+    """
     parts = value.rstrip("/").split("/")
-    return any(parts[i] == "skills" and parts[i + 1] == name for i in range(len(parts) - 1))
+    return any(
+        parts[i] == "skills" and parts[i + 1] == name and parts[i + 2 :] in ([], ["SKILL.md"])
+        for i in range(len(parts) - 1)
+    )
 
 
 def _prior_owners(lockfile, name: str) -> list[str]:
@@ -435,6 +450,30 @@ def _prior_owners(lockfile, name: str) -> list[str]:
         for key, row in (getattr(lockfile, "dependencies", None) or {}).items()
         if key != "." and any(_deploys_skill(value, name) for value in row.deployed_files or ())
     ]
+
+
+def honor_recorded_winners(winners: SkillWinners, lockfile) -> SkillWinners:
+    """Keep the owner the lock records for each tied skill (#6662 review).
+
+    A frozen install or a replay cannot move a skill: the new precedence would shadow
+    the recorded writer while ownership checks stop the new one, deploying neither.
+    Only a writable install applies the precedence (and its one notice).
+    """
+    if lockfile is None or not winners.tied:
+        return winners
+    won, shadowed, tied = dict(winners.winners), dict(winners.shadowed), dict(winners.tied)
+    changed = False
+    for name, top in winners.tied.items():
+        owners = [key for key in _prior_owners(lockfile, name) if key in top]
+        if len(owners) != 1 or owners[0] == top[0]:
+            continue
+        owner, changed = owners[0], True
+        tied[name] = (owner, *(key for key in top if key != owner))
+        won[name] = owner
+        shadowed[name] = (top[0], *(key for key in shadowed.get(name, ()) if key != owner))
+    if not changed:
+        return winners
+    return SkillWinners(winners=won, shadowed=shadowed, tied=tied)
 
 
 def announce_winner_changes(winners: SkillWinners, lockfile, diagnostics, *, dry_run=False):

@@ -108,7 +108,10 @@ def test_a_package_the_graph_does_not_rank_is_never_treated_as_declared(
     plan = SimpleNamespace(projection_targets=[KNOWN_TARGETS["claude"]], source_plan=None)
     integrator = SimpleNamespace(skill_source_memo={}, skill_winners=None)
     ctx = SimpleNamespace(
-        dependency_graph=None, integrators={"skill": integrator}, existing_lockfile=lock
+        frozen=False,
+        dependency_graph=None,
+        integrators={"skill": integrator},
+        existing_lockfile=lock,
     )
 
     winners = install_skill_winners(
@@ -269,7 +272,11 @@ def test_each_decision_lists_skill_sources_afresh(tmp_path) -> None:
     )
     integrator = SimpleNamespace(skill_source_memo={}, skill_winners=None)
     ctx = SimpleNamespace(
-        dependency_graph=None, targets=(), integrators={"skill": integrator}, existing_lockfile=None
+        frozen=False,
+        dependency_graph=None,
+        targets=(),
+        integrators={"skill": integrator},
+        existing_lockfile=None,
     )
 
     first = decided_skill_sources(integrator, info)
