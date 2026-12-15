@@ -236,15 +236,36 @@ def _converge_claude_plugin_entry(twin: Twin, target: str) -> None:
         ("copilot", NOOP),
     ],
 )
-def test_a_catalog_plugin_folder_replays_only_without_a_native_target(
+def test_a_catalog_plugin_folder_replays_until_its_deployed_bytes_change(
     twin: Twin, target: str, kind: str
 ) -> None:
+    """A loose row (cursor, opencode) or a native row (copilot) replays; an edit to
+    its deployed bytes (a loose skill, or the native root under .agents/plugins) is
+    never replayed. The full pipeline keeps a loose user edit and restores the
+    native root, which the replay then serves again."""
     _converge_claude_plugin_entry(twin, target)
     _assert_decision(twin.ok("install"), kind)
     _assert_decision(twin.ok("install"), kind)
-    if target != "copilot":  # a native row deploys no loose file to tamper
+    if target != "copilot":
         twin.each(_tamper_plugin_skill)
         _assert_decision(twin.ok("install"), FULL)  # an edit is never replayed
+        return
+    native = _native_root_skill(twin.fast)
+    original = native.read_bytes()
+    twin.each(lambda world: _append(_native_root_skill(world)))
+    _assert_decision(twin.ok("install"), FULL)  # an edit is never replayed
+    assert native.read_bytes() == original, "the full run restores the native root"
+    _assert_decision(twin.ok("install"), NOOP)
+
+
+def _native_root_skill(world: World) -> Path:
+    return (
+        world.project / ".agents/plugins" / _CLAUDE_PLUGIN / "skills" / _CLAUDE_PLUGIN / "SKILL.md"
+    )
+
+
+def _append(path: Path) -> None:
+    path.write_bytes(path.read_bytes() + b"\nedit\n")
 
 
 def _tamper_plugin_skill(world: World) -> None:
