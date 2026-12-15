@@ -62,11 +62,33 @@ class SavedProfile:
     sources: tuple[str, ...]
 
 
-def safe_source(source: str) -> str:
-    """*source* without URL userinfo: the one redaction for every save and read."""
+_SCHEMELESS_USERINFO = re.compile(r"^[^/@\s:]+:[^/@\s]*@")
+
+
+def strip_userinfo(source: str) -> str:
+    """*source* with URL userinfo REMOVED and every other byte kept (persistence).
+
+    Credentials are never stored; the ref, query and fragment are stored
+    exactly as given. Display masking is :func:`display_source`, never this.
+    """
+    scheme_end = source.find("://")
+    if scheme_end == -1:
+        return _SCHEMELESS_USERINFO.sub("", source, count=1)
+    start = scheme_end + 3
+    end = len(source)
+    for stop in "/?#":
+        found = source.find(stop, start)
+        if found != -1:
+            end = min(end, found)
+    at = source.rfind("@", start, end)
+    return source if at == -1 else source[:start] + source[at + 1 :]
+
+
+def display_source(source: str) -> str:
+    """*source* for rendering only: credentials and credential-shaped values masked."""
     from ..utils.credential_rendering import redact_url_userinfo
 
-    return redact_url_userinfo(source)
+    return redact_url_userinfo(strip_userinfo(source))
 
 
 def save_profile(name: str, sources: tuple[str, ...]) -> Path:
@@ -77,7 +99,7 @@ def save_profile(name: str, sources: tuple[str, ...]) -> Path:
     path = profile_path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Credentials are never stored: a URL's userinfo is stripped on write.
-    clean = [safe_source(source) for source in sources]
+    clean = [strip_userinfo(source) for source in sources]
     body = {"name": name, "packages": [{"source": source} for source in clean]}
     atomic_write_text(path, yaml_to_str(body))
     return path
@@ -255,7 +277,7 @@ def _parse_profile(raw: Any) -> AppliedProfile:
     skills = {
         # Records from earlier builds may hold userinfo: never surface it.
         str(name): AppliedSkill(
-            source=safe_source(str(entry["source"])),
+            source=strip_userinfo(str(entry["source"])),
             dirs={str(d): [str(t) for t in targets] for d, targets in entry["dirs"].items()},
         )
         for name, entry in raw["skills"].items()
@@ -357,6 +379,7 @@ __all__ = [
     "SavedProfile",
     "claim_key",
     "delete_profile",
+    "display_source",
     "file_digest",
     "find_checkout",
     "load_profile",
@@ -364,6 +387,7 @@ __all__ = [
     "profiles_dir",
     "read_record",
     "save_profile",
+    "strip_userinfo",
     "validate_profile_name",
     "write_record",
 ]

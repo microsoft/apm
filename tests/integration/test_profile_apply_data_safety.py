@@ -329,3 +329,28 @@ def test_a_ci_list_opens_no_personal_record(
     assert result.exit_code == 0
     assert "personal:" not in result.stdout
     assert record not in opened
+
+
+@pytest.mark.parametrize(
+    ("given", "stored"),
+    [
+        ("acme/review#release=2", "acme/review#release=2"),
+        ("https://user:tok@host.example/o/r#ref=x", "https://host.example/o/r#ref=x"),
+    ],
+)
+def test_save_removes_userinfo_and_keeps_every_other_byte(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: str, stored: str
+) -> None:
+    """Persistence removes credentials, never masks: the ref survives save then load."""
+    from apm_cli.personal.store import load_profile
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    monkeypatch.chdir(tmp_path)
+    result = _apm("profile", "save", "remote", given)
+    assert result.exit_code == 0
+    assert "tok" not in result.stdout
+    saved = (home / ".apm" / "profiles" / "remote.yml").read_text(encoding="utf-8")
+    assert stored in saved and "***" not in saved
+    assert load_profile("remote").sources == (stored,)

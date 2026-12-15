@@ -1057,8 +1057,8 @@ def test_a_recorded_credential_from_an_earlier_build_is_never_listed(
     _run(a, "profile", "apply", "mine-a")
     record = _git_dir(a, a.project) / "apm" / "personal-skills.json"
     data = json.loads(record.read_text(encoding="utf-8"))
-    secret = "s3cr3t-old-record-6500"
-    seeded = f"https://alice:{secret}@github.com/acme/review#v1"
+    secret, token = "s3cr3t-old-record-6500", "t0k3n-fragment-6500"
+    seeded = f"https://alice:{secret}@github.com/acme/review#token={token}"
     data["profiles"]["mine-a"]["skills"]["my-a"]["source"] = seeded
     record.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     text = _run(_offline(a), "list").stdout
@@ -1066,6 +1066,8 @@ def test_a_recorded_credential_from_an_earlier_build_is_never_listed(
     assert "personal:mine-a" in text
     assert secret not in text and secret not in listed
     assert "alice" not in text and "alice" not in listed
+    # Display masks credential-shaped values too; storage keeps them as given.
+    assert token not in text and token not in listed
 
 
 def test_reset_honors_a_dot_slash_team_claim(lifecycle_world: World) -> None:
@@ -1116,3 +1118,20 @@ def test_a_ci_run_of_apm_list_reads_no_personal_state(lifecycle_world: World) ->
     listed = _run(ci, "list", "--format", "json")
     text = _run(ci, "list").stdout
     assert "personal:" not in listed.stdout and "personal:" not in text
+
+
+def test_a_backslash_skill_file_refuses_at_planning(lifecycle_world: World) -> None:
+    """A file name with a backslash is refused before any journal or copy; the record stays readable."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    good = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(good))
+    _run(a, "profile", "apply", "mine-a")
+    bad = _package(personal, "pb", {"my-b": "MINE-B"})
+    (bad / ".apm" / "skills" / "my-b" / "notes\\extra.md").write_text("x\n", encoding="ascii")
+    _run(a, "profile", "save", "mine-b", str(bad))
+    before, state = _tree(a.project), _personal_state(a, a.project)
+    refused = _run(a, "profile", "apply", "mine-b", ok=False)
+    assert refused.returncode != 0
+    assert "notes\\extra.md has a backslash in its name" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == state
+    assert _personal_items(_offline(a)) == {"my-a": "personal:mine-a"}

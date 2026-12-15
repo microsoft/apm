@@ -134,9 +134,9 @@ def _parse(source: str, base: Path | None, ref=None) -> _Package:
             raise ProfileError(
                 redact_source_echo(f"Invalid package source '{source}': {exc}", source)
             ) from exc
-    from .store import safe_source
+    from .store import strip_userinfo
 
-    source = safe_source(source)  # the label is shown and recorded
+    source = strip_userinfo(source)  # the label is recorded: no credentials, ref kept
     root = None
     if ref.is_local:
         local = Path(os.path.expanduser(ref.local_path or source))
@@ -403,6 +403,11 @@ def _source_files(
         dirnames[:] = [d for d in dirnames if d not in skipped]
         for entry in filenames:
             if entry in skipped:
+                continue
+            if "\\" in entry:
+                # The record keeps POSIX paths; a backslash name would brick it.
+                rel = (here / entry).relative_to(folder).as_posix()
+                problems.append(f"skill '{name}': {rel} has a backslash in its name; refused")
                 continue
             if not _regular(here / entry):
                 rel = (here / entry).relative_to(folder).as_posix()

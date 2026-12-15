@@ -59,7 +59,7 @@ def _folder_content(project: Path, rel_dir: str, applied) -> tuple[Content, bool
 
 def read_personal_layer(cwd: str) -> tuple[ApmLayer | None, list[str]]:
     """The personal items of the project at *cwd* and the profiles applied to it."""
-    from ..personal.store import ProfileError, find_checkout, read_record
+    from ..personal.store import ProfileError, display_source, find_checkout, read_record
 
     project = Path(os.path.abspath(cwd))
     try:
@@ -104,7 +104,7 @@ def read_personal_layer(cwd: str) -> tuple[ApmLayer | None, list[str]]:
                         layer="apm-profile",
                         owner="you",
                         tier="knows",
-                        package=entry.source,
+                        package=display_source(entry.source),
                         profile=PROFILE_PREFIX + name,
                     ),
                     state=verdict.item_state(verdict.state(loc.evidence) for loc in locations),

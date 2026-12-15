@@ -123,7 +123,7 @@ def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
     from ..core.remediation import kept_note
     from ..personal.apply import apply_plan
     from ..personal.plan import plan_apply
-    from ..personal.store import ProfileError, load_profile, read_record
+    from ..personal.store import ProfileError, display_source, load_profile, read_record
 
     checkout = _checkout()
     try:
@@ -141,7 +141,8 @@ def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
             _rich_info(f"Dry run: applying profile '{name}' would write:", symbol="info")
             for skill in plan.skills:
                 for rel_dir in skill.dirs:
-                    _rich_echo(f"  {rel_dir}  (skill {skill.name} from {skill.source})")
+                    source = display_source(skill.source)  # render-only masking
+                    _rich_echo(f"  {rel_dir}  (skill {skill.name} from {source})")
             _rich_info("Nothing was written.", symbol="info")
             _render_policy_findings(logger)
             return
