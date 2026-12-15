@@ -49,6 +49,8 @@ class Plan:
     skills: list[PlannedSkill]
     notes: list[str]
     staging: Path | None = None
+    # Each destination file's lstat identity when planning judged it (None: absent).
+    baseline: dict[str, tuple | None] = field(default_factory=dict)
 
     def files(self) -> dict[str, tuple[Path, str]]:
         out: dict[str, tuple[Path, str]] = {}
@@ -569,8 +571,15 @@ def _has_symlink_component(project: Path, rel: str) -> bool:
     return has_symlink_component(project, project / rel)
 
 
-def own_unchanged_copy(project: Path, rel_dir: str, profile: str, record: Record) -> bool:
-    """Whether *rel_dir* holds only files *profile* recorded, each unchanged, and no link."""
+def own_unchanged_copy(
+    project: Path, rel_dir: str, profile: str, record: Record, seen: dict | None = None
+) -> bool:
+    """Whether *rel_dir* holds only files *profile* recorded, each unchanged, and no link.
+
+    *seen* collects each file's identity as judged; a file that changes while it
+    is read is not proven unchanged.
+    """
+    from ..utils.atomic_io import lstat_identity
     from ..utils.path_security import has_symlink_component
 
     applied = record.profiles.get(profile)
@@ -585,17 +594,27 @@ def own_unchanged_copy(project: Path, rel_dir: str, profile: str, record: Record
             path = Path(dirpath) / name
             rel = path.relative_to(project).as_posix()
             try:
+                before = lstat_identity(path)
                 digest = file_digest(path)
+                if before is None or lstat_identity(path) != before:
+                    return False
             except OSError:
                 return False
             if path.is_symlink() or not applied.unchanged(rel, digest):
                 return False
+            if seen is not None:
+                seen[rel] = before
     # A folder that could not be listed completely is not proven unchanged.
     return not errors
 
 
 def _check_destination(
-    project: Path, rel_dir: str, plan_profile: str, record: Record, problems: list[str]
+    project: Path,
+    rel_dir: str,
+    plan_profile: str,
+    record: Record,
+    problems: list[str],
+    seen: dict,
 ) -> None:
     if _has_symlink_component(project, rel_dir):
         problems.append(f"{rel_dir}: the destination crosses a link; links are refused")
@@ -613,7 +632,7 @@ def _check_destination(
         )
         if others:
             problems.append(f"{rel_dir}: already applied by profile '{others[0]}'")
-        elif not own_unchanged_copy(project, rel_dir, plan_profile, record):
+        elif not own_unchanged_copy(project, rel_dir, plan_profile, record, seen):
             problems.append(f"{rel_dir}: already exists and is not this profile's unchanged copy")
 
 
@@ -715,16 +734,18 @@ def _fill(
     if problems:
         return
     paths: list[str] = []
+    seen: dict[str, tuple] = {}
     for skill in plan.skills:
         sources = _source_files(
             skill.name, skill.source_dir, problems, plan.notes, bin_skips.get(skill.source_dir)
         )
         for rel_dir in skill.dirs:
-            _check_destination(project, rel_dir, plan.profile, record, problems)
+            _check_destination(project, rel_dir, plan.profile, record, problems, seen)
             for src in sources:
                 rel = f"{rel_dir}/{src.relative_to(skill.source_dir).as_posix()}"
                 skill.files[rel] = (src, file_digest(src))
                 paths.append(rel)
+    plan.baseline = {rel: seen.get(rel) for rel in paths}
     for rel in paths:
         _check_file_shape(project, rel, problems)
     ignored = _ignored(project, paths)

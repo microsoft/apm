@@ -503,3 +503,89 @@ def test_reset_keeps_records_it_cannot_confirm_are_gone(
     assert f"Kept {_DEST}/refs/notes.md: cannot be read" in result.stdout
     assert _git_dir_record(project).exists()
     assert f"{_DEST}/refs/notes.md" in _git_dir_record(project).read_text(encoding="utf-8")
+
+
+def _after_the_decision_read(monkeypatch: pytest.MonkeyPatch, project: Path, change) -> list[bool]:
+    """Run *change* once, when planning has judged SKILL.md and reads the next copy."""
+    later = os.path.realpath(project / _DEST / "refs" / "notes.md")
+    real_open = os.open
+    fired: list[bool] = []
+
+    def watching_open(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if not fired and kwargs.get("dir_fd") is None:
+            if os.path.realpath(os.fspath(path)) == later:
+                fired.append(True)
+                change()
+        return fd
+
+    monkeypatch.setattr(os, "open", watching_open)
+    return fired
+
+
+def _record_bytes(project: Path) -> bytes:
+    return (project / ".git" / "apm" / "personal-skills.json").read_bytes()
+
+
+def test_apply_never_writes_through_a_link_swapped_in_after_the_check(
+    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A copy replaced by a link after planning judged it: refused, nothing outside written."""
+    project, _source = applied
+    outside = tmp_path / "outside.md"
+    outside.write_text("outside\n", encoding="ascii")
+    copy = project / _DEST / "SKILL.md"
+    before = _record_bytes(project)
+
+    def swap() -> None:
+        copy.unlink()
+        copy.symlink_to(outside)
+
+    fired = _after_the_decision_read(monkeypatch, project, swap)
+    result = _apm("profile", "apply", "mine-a")
+    assert fired == [True]
+    assert result.exit_code != 0
+    assert f"{_DEST}/SKILL.md: changed after it was checked" in result.output
+    assert "nothing was written" in result.output
+    assert outside.read_text(encoding="ascii") == "outside\n"
+    assert copy.is_symlink()
+    assert _record_bytes(project) == before
+    assert "Run 'apm profile apply mine-a'" in result.output
+    copy.unlink()  # the printed hint: put the file right, then apply again
+    again = _apm("profile", "apply", "mine-a")
+    assert again.exit_code == 0, again.output
+    assert outside.read_text(encoding="ascii") == "outside\n"
+    assert not copy.is_symlink() and "MY-A" in copy.read_text(encoding="ascii")
+
+
+def test_apply_keeps_an_editor_save_made_after_the_check(
+    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy saved by an editor after planning judged it: refused, the editor's bytes survive."""
+    project, _source = applied
+    copy = project / _DEST / "SKILL.md"
+    before = _record_bytes(project)
+    fired = _after_the_decision_read(
+        monkeypatch, project, lambda: copy.write_text("my late edit\n", encoding="ascii")
+    )
+    result = _apm("profile", "apply", "mine-a")
+    assert fired == [True]
+    assert result.exit_code != 0
+    assert f"{_DEST}/SKILL.md: changed after it was checked" in result.output
+    assert copy.read_text(encoding="ascii") == "my late edit\n"
+    assert _record_bytes(project) == before
+
+
+def test_apply_publishes_when_nothing_changed_after_the_check(
+    applied: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Negative control: the same hook point with no change still applies the new bytes."""
+    project, source = applied
+    (source / "SKILL.md").write_text(_skill("my-a", "MY-A V2"), encoding="ascii")
+    fired = _after_the_decision_read(
+        monkeypatch, project, lambda: (tmp_path / "elsewhere.txt").write_text("x\n")
+    )
+    result = _apm("profile", "apply", "mine-a")
+    assert fired == [True]
+    assert result.exit_code == 0, result.stdout
+    assert "MY-A V2" in (project / _DEST / "SKILL.md").read_text(encoding="ascii")
