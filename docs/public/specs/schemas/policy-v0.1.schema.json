@@ -34,7 +34,16 @@
       },
       "patternProperties": { "^x-[a-z][a-z0-9-]*$": {} }
     },
-    "mcp": { "type": "object" },
+    "mcp": {
+      "type": "object",
+      "properties": {
+        "require_pinned_version": {
+          "type": "boolean",
+          "default": false,
+          "description": "Proposed amendment 0.1.89 (issue #5542). When true, every registry MCP server declared in the root apm.yml must declare an exact version; missing, empty, latest, ranges and wildcards are violations routed through enforcement."
+        }
+      }
+    },
     "compilation": { "type": "object" },
     "manifest": { "type": "object" },
     "unmanaged_files": { "type": "object" }
