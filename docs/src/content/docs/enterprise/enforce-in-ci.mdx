@@ -193,8 +193,8 @@ mcp:
 
 A `--policy` file replaces discovery, so the two audits stay separate. The standalone
 policy runs every policy check with its defaults, not only your rules. An unset
-`mcp.trust_transitive` rejects every MCP server a dependency brings in that `mcp.allow`
-does not list, so set it to `true` as above unless this policy should judge MCP servers.
+`mcp.trust_transitive` rejects every transitive MCP server (one declared by a dependency of a
+dependency) that `mcp.allow` does not list, so set it to `true` as above unless this policy should judge MCP servers.
 Keep the file standalone: `extends:` or `--policy-add` merges it with the org policy into one policy
 with one `enforcement` level. Only rules that name dependencies (`require`, `deny`) can
 single out a package; a rule that covers every dependency, such as
