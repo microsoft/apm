@@ -2085,5 +2085,10 @@ def run_baseline_checks(
 
     # Check 9: Includes consent (advisory; never hard-fails)
     _run(_check_includes_consent(manifest, lock))
+    if not user_scope:  # Check 10: another checkout's Claude registry entry (#6431)
+        from ..native_plugins.claude_marketplaces import shared_marketplace_check
+
+        if (shared := shared_marketplace_check(deployment_root, lock)) is not None:
+            _run(shared)
 
     return result

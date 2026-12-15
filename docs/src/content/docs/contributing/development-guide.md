@@ -150,11 +150,14 @@ is pending.
 Other manual automation still requires fresh responsible-human
 confirmation of the bounded issue scope. No historical acceptance is restored.
 
-Each assessment is bounded: 25 visible unique issue references per PR, 10
-metadata pages per collection, 100 matched PR targets, 500 total metadata reads,
-and 32 MiB of metadata per operation. Issue events may inspect more than 100
+Each assessment is bounded: 100 visible unique issue references per PR (enough
+for a landing train's member table), 10 metadata pages per collection, 100
+matched PR targets, 500 total metadata reads, and 32 MiB of metadata per
+operation. Issue events may inspect more than 100
 open PRs; only matched targets count toward that cap. A full final page is incomplete evidence.
-Exceeding a bound reports `error`, never a truncated `record-present` result.
+Exceeding a bound reports `error`, never a truncated `record-present` result,
+and names the limit hit in `budget` and in the check failure ("budget exceeded").
+Only a genuine metadata read failure reports that evidence is unknown.
 Reads are cached only within one operation; the final PR head/body refresh
 bypasses that cache. This accommodates the current 62-PR policy refresh while
 bounding genuinely oversized operations. Hidden HTML comments are not issue

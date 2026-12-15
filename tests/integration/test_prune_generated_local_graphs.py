@@ -527,7 +527,12 @@ def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tall
 
 
 def _check_seed(
-    seed: int, root: Path, *, rekeyed: bool = False, tally: dict | None = None
+    seed: int,
+    root: Path,
+    *,
+    rekeyed: bool = False,
+    tally: dict | None = None,
+    until_prune: bool = False,
 ) -> tuple[str | None, bool | None]:
     """``(verdict, dropped root removed)``.
 
@@ -537,6 +542,7 @@ def _check_seed(
     "vacuous" when it compared none, "unchanged" when prune left the lock
     as it was, "skipped" when install refused the graph, else the failure
     with its seed first. *tally* accumulates the rows seen and compared.
+    With *until_prune* it returns "pruned" once *tally* holds the prune lock.
     The second value is None when a fail-closed rule is meant to keep the
     dropped root (the planted chain, a promoted survivor, or a root another
     survivor declares), else whether prune removed it.
@@ -585,6 +591,8 @@ def _check_seed(
     if tally is not None:
         tally["prune_output"], tally["prune_exit"] = output, pruned.exit_code
         tally["prune_lock"] = (lock_before, (project / "apm.lock.yaml").read_bytes())
+        if until_prune:
+            return "pruned", None
     rows = _rows(project)
     named = frozenset(row.get("name") for row in rows if f"Retained {row['repo_url']}:" in output)
     needed = _needed(graph, named)
@@ -949,7 +957,8 @@ def test_prune_changes_only_the_depth_main_wrote_wrong(
             with monkeypatch.context() as patched:
                 if not depth_pass:
                     patched.setattr(_DEPTH_PASS, lambda lockfile: None)
-                verdict, _ = _check_seed(seed, root, tally=tally)
+                # Only the prune lock is compared: no convergence re-install.
+                verdict, _ = _check_seed(seed, root, tally=tally, until_prune=True)
             locks.append(None if verdict == "skipped" else tally["prune_lock"][1])
         monkeypatch.chdir(tmp_path)
         if None in locks:
