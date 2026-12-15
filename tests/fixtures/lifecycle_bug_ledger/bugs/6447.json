@@ -9,13 +9,12 @@
   ],
   "properties": [
     "routing.authorized_targets_only",
-    "outcome.status_matches_state",
-    "transaction.failed_command_preserves_state"
+    "outcome.local_refusal_before_network"
   ],
   "regression_tests": [
     "tests/integration/test_manifest_experimental_targets_lifecycle.py::test_only_disabled_experimental_target_with_no_manifest_probes_nothing",
     "tests/integration/test_manifest_experimental_targets_lifecycle.py::test_an_invalid_manifest_keeps_exit_2_with_a_disabled_only_target"
   ],
-  "why_missed": "transaction.failed_command_preserves_state (I7) and routing.authorized_targets_only were only checked on filesystem snapshots of generated steps, which never observe egress or the policy cache, and no cell combined a missing or invalid apm.yml, a positional package and a disabled-only --target.",
-  "negative_control": "tests/integration/test_manifest_experimental_targets_lifecycle.py::test_an_enabled_target_with_no_manifest_does_probe_the_package"
+  "why_missed": "lifecycle oracles observe filesystem snapshots only, never egress, so a probe that preceded a local refusal was invisible",
+  "negative_control": "mutation: move validation after the probe -> zero-request assertion red"
 }
