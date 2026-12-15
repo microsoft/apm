@@ -995,6 +995,7 @@ def user_scope_remedy(name: object, target: str, declaration: object = None) -> 
     (``registry: false``, a setting no flag carries, or a value that is not a plain
     shell word) is declared in the user manifest first, then installed.
     """
+    from .core import remediation
     from .core.scope import InstallScope, get_manifest_path
     from .registry.client import is_valid_mcp_server_name, redact_mcp_registry_url
 
@@ -1020,9 +1021,11 @@ def user_scope_remedy(name: object, target: str, declaration: object = None) -> 
             portable = portable and value in _TRANSPORTS
         flags.append(f"{flag} {value}")
     if portable and not fields:
-        return UserScopeRemedy("apm install -g " + " ".join(flags))
+        entry = remediation.MCP_USER_SCOPE_INSTALL.bind(flags=" ".join(flags))
+        return UserScopeRemedy(entry.command)
     manifest = _safe(get_manifest_path(InstallScope.USER).as_posix())
-    return UserScopeRemedy(f"apm install -g --target {target}", declare_in=manifest)
+    entry = remediation.MCP_USER_SCOPE_DECLARED.bind(target=target, manifest=manifest)
+    return UserScopeRemedy(entry.command, declare_in=manifest)
 
 
 def no_reference_notice(adapter: Any, name: object, field: str, declaration: object = None) -> str:
