@@ -154,3 +154,32 @@ def test_a_negative_claude_cell_without_a_started_session_is_an_error(
 
     assert verdict == "ERROR"
     assert "no init event" in reason
+
+
+def _rendered_hooks(cell: probe.HooksCell, hooks: dict) -> None:
+    path = cell.project / ".github" / "hooks" / f"{probe.HOOK_PACKAGE}-guard.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "hooks": hooks}), encoding="utf-8")
+
+
+_START = {"type": "command", "command": "start"}
+_GUARD = {"type": "command", "command": "guard", "matcher": "bash|powershell"}
+
+
+@pytest.mark.parametrize(
+    ("hooks", "ok"),
+    [
+        ({"sessionStart": [_START], "preToolUse": [_GUARD]}, True),
+        # main before #6530: the Bash guard group is dropped for Copilot.
+        ({"sessionStart": [_START]}, False),
+        ({"sessionStart": [_START], "preToolUse": [{**_GUARD, "matcher": "bash"}]}, False),
+        ({"sessionStart": [_START], "preToolUse": [{"matcher": "Bash", "hooks": [_GUARD]}]}, False),
+    ],
+)
+def test_the_hooks_cell_checks_the_rendered_file_without_a_model(
+    tmp_path: Path, hooks: dict, ok: bool
+) -> None:
+    cell = probe.HooksCell(tmp_path / "out", "copilot", "hooks", "project")
+    _rendered_hooks(cell, hooks)
+
+    assert cell.rendered()["render_ok"] is ok

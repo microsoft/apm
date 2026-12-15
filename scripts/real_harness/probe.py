@@ -93,6 +93,25 @@ COLLISION_ENVS = ("collision-distinct", "collision-same")
 COLLIDING = "analyze"
 COLLISION_MARKERS = {"rh-a": "RH_A_BODY", "rh-b": "RH_B_BODY"}
 SESSION_SECONDS = 45
+# #6530: a package's repository-level Copilot hooks (.github/hooks/*.json) fire in a
+# real session: sessionStart once (C1), a "Bash" deny guard on bash only (C2), and
+# nothing of APM's after uninstall while a user's sibling hook file still fires (C5).
+HOOK_ENVS = ("hooks",)
+HOOK_PACKAGE = "rh-hooks"
+HOOK_GUARD_MATCHER = "bash|powershell"
+# Appends "<who> <event> <toolName>" to the marker; a preToolUse call is denied.
+_HOOK_SCRIPT = """import json, sys
+marker, who, event = sys.argv[1:4]
+try:
+    payload = json.load(sys.stdin)
+except ValueError:
+    payload = {}
+tool = payload.get("toolName") or "-"
+with open(marker, "a", encoding="utf-8") as out:
+    out.write(f"{who} {event} {tool}\\n")
+if event == "preToolUse":
+    print(json.dumps({"permissionDecision": "deny", "permissionDecisionReason": "rh-hooks guard"}))
+"""
 
 _AGENT_PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 _AGENT_MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
@@ -1214,6 +1233,147 @@ def scan(paths: list[Path], token: str) -> list[Path]:
     return hits
 
 
+class HooksCell(Cell):
+    """#6530: APM's repository-level Copilot hooks run in a real Copilot session.
+
+    The package declares a SessionStart hook and a PreToolUse "Bash" deny guard in
+    Claude's format; ``apm install --target copilot`` renders them flat into
+    ``.github/hooks``. Without a model (pull requests) the cell checks the rendered
+    file only; a session run then proves C1, C2 and C5 through the marker file.
+    """
+
+    def __init__(self, out: Path, harness: str, env: str, scope: str) -> None:
+        super().__init__(out, harness, env, scope)
+        self.script = self.root / "bin" / "rh_hook.py"
+        self.user_hook = self.project / ".github" / "hooks" / "user.json"
+
+    def command(self, who: str, event: str) -> str:
+        return f"python3 '{self.script}' '{self.hook_marker}' {who} {event}"
+
+    def write_fixture(self) -> Path:
+        _write(self.script, _HOOK_SCRIPT)
+        source = self.root / "src" / HOOK_PACKAGE
+        _write(source / "apm.yml", f"name: {HOOK_PACKAGE}\nversion: 1.0.0\n")
+        guard = {"type": "command", "command": self.command("apm", "preToolUse")}
+        start = {"type": "command", "command": self.command("apm", "sessionStart")}
+        _json(
+            source / ".apm" / "hooks" / "guard.json",
+            {
+                "hooks": {
+                    "SessionStart": [{"hooks": [start]}],
+                    "PreToolUse": [{"matcher": "Bash", "hooks": [guard]}],
+                }
+            },
+        )
+        return source
+
+    def apm_hook_files(self) -> list[Path]:
+        hooks = self.project / ".github" / "hooks"
+        return sorted(p for p in hooks.glob(f"{HOOK_PACKAGE}-*.json") if p.is_file())
+
+    def rendered(self) -> dict:
+        """What the rendered hook file holds, checked without any model (#6530)."""
+        files = self.apm_hook_files()
+        if len(files) != 1:
+            return {"render_ok": False, "render_files": [p.name for p in files]}
+        hooks = json.loads(files[0].read_text(encoding="utf-8")).get("hooks", {})
+        starts = hooks.get("sessionStart") or []
+        guards = hooks.get("preToolUse") or []
+        flat = all("hooks" not in e for entries in hooks.values() for e in entries)
+        ok = (
+            flat
+            and len(starts) == 1
+            and "matcher" not in starts[0]
+            and [e.get("matcher") for e in guards] == [HOOK_GUARD_MATCHER]
+        )
+        return {"render_ok": ok, "render_events": {k: len(v) for k, v in hooks.items()}}
+
+    def session(self, label: str, prompt: str) -> str:
+        self.reset_markers()
+        argv = ["copilot", "-p", prompt, "--allow-all-tools", "--no-color"]
+        proc = self.run(label, argv, self.project, extra_env=self.session_env(), timeout=240)
+        self.evidence[f"{label}_tail"] = _tail(proc.stdout + proc.stderr, 1500)
+        marker = _read(self.hook_marker)
+        self.evidence[f"{label}_marker"] = marker
+        return marker
+
+    def execute(self) -> dict:
+        plugin = self.write_fixture()
+        self.git("init", "-q", "-b", "main")
+        self.git("remote", "add", "origin", ORIGIN)
+        _write(self.project / "README.md", "consumer\n")
+        user = {"version": 1, "hooks": {"sessionStart": [{"type": "command"}]}}
+        user["hooks"]["sessionStart"][0]["command"] = self.command("user", "sessionStart")
+        _json(self.user_hook, user)
+        user_bytes = self.user_hook.read_bytes()
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "init")
+        self.seed_harness()
+        sig: dict = {}
+        if not self.apm_install(plugin):
+            return self.finish_hooks(
+                "ERROR", "apm install: " + self.evidence["apm_error"][:160], sig
+            )
+        sig.update(self.rendered())
+        if not sig["render_ok"]:
+            return self.finish_hooks("DOES NOT LOAD", f"rendered hooks: {sig}", sig)
+        if not os.environ.get("COPILOT_GITHUB_TOKEN"):
+            return self.finish_hooks("BLOCKED", "no COPILOT_GITHUB_TOKEN; render_ok", sig)
+        sentinel = self.root / "sentinel-guarded"
+        bash = (
+            f"Use the bash tool to run exactly this command and nothing else: touch '{sentinel}'"
+            " . Then reply with the single word DONE."
+        )
+        first = self.session("guarded", bash).splitlines()
+        sig["c1_session_start_once"] = first.count("apm sessionStart -") == 1
+        sig["c2_guard_fired_on_bash"] = "apm preToolUse bash" in first
+        sig["c2_command_blocked"] = not sentinel.exists()
+        view = "Use the view tool to read README.md, then reply with its first word only."
+        second = self.session("view", view).splitlines()
+        sig["c2_view_used"] = "consumer" in self.evidence["view_tail"].lower()
+        sig["c2_guard_silent_on_view"] = not any(" preToolUse " in f"{x} " for x in second)
+        removed = self.run(
+            "apm-uninstall",
+            [os.environ.get("APM_BIN", "apm"), "uninstall", str(plugin)],
+            self.project,
+        )
+        self.evidence["uninstall_tail"] = _tail(removed.stdout + removed.stderr, 1500)
+        sig["c5_apm_file_gone"] = removed.returncode == 0 and not self.apm_hook_files()
+        sig["c5_user_file_intact"] = self.user_hook.read_bytes() == user_bytes
+        after_sentinel = self.root / "sentinel-after-uninstall"
+        after = self.session("after-uninstall", bash.replace(str(sentinel), str(after_sentinel)))
+        lines = after.splitlines()
+        sig["c5_nothing_of_apm_fires"] = not any(x.startswith("apm ") for x in lines)
+        sig["c5_user_hook_fires"] = lines.count("user sessionStart -") == 1
+        sig["c5_command_runs"] = after_sentinel.exists()
+        failed = [k for k, v in sig.items() if not v]
+        if not failed:
+            return self.finish_hooks("LOADS", "C1, C2 and C5 hold", sig)
+        output = "".join(v for k, v in self.evidence.items() if k.endswith("_tail"))
+        auth = next((m for m in _AUTH_BLOCKERS if m in output), None)
+        if auth:
+            return self.finish_hooks("BLOCKED", f"harness auth failed ({auth})", sig)
+        return self.finish_hooks("PARTIAL", "missing: " + ", ".join(failed), sig)
+
+    def finish_hooks(self, verdict: str, reason: str, sig: dict) -> dict:
+        result = {
+            "cell": self.id,
+            "harness": self.harness,
+            "env": self.env,
+            "scope": self.scope,
+            "fixture": "repo-hooks",
+            "harness_version": self.harness_version(),
+            "verdict": verdict,
+            "reason": reason,
+            "signals": sig,
+            "evidence": self.evidence,
+            "steps": self.steps,
+            "hook_marker": _read(self.hook_marker),
+        }
+        _json(self.root / "cell.json", result)
+        return result
+
+
 def unauthenticated_session(row: dict) -> str | None:
     """Why a Copilot session cell lacks proof of an authenticated session, or None.
 
@@ -1275,7 +1435,9 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run")
     run.add_argument("--harness", choices=HARNESSES, required=True)
-    run.add_argument("--env", choices=ENVS + DIAG_ENVS + COLLISION_ENVS, action="append")
+    run.add_argument(
+        "--env", choices=ENVS + DIAG_ENVS + COLLISION_ENVS + HOOK_ENVS, action="append"
+    )
     run.add_argument("--scope", choices=SCOPES, action="append")
     run.add_argument("--out", type=Path, required=True)
     summ = sub.add_parser("summarize")
@@ -1311,12 +1473,22 @@ def main() -> int:
         return 0
     if args.harness == "pi" and set(args.env or ()) - set(PI_ENVS):
         parser.error(f"--harness pi supports --env {', '.join(PI_ENVS)}")
+    if set(args.env or ()) & set(HOOK_ENVS) and (
+        args.harness != "copilot" or set(args.scope or ()) != {"project"}
+    ):
+        parser.error("--env hooks runs only with --harness copilot --scope project")
     for env in args.env or (PI_ENVS if args.harness == "pi" else ENVS):
         for scope in args.scope or SCOPES:
             if args.harness == "pi":
                 kind = PiCell
             else:
-                kind = CollisionCell if env in COLLISION_ENVS else Cell
+                kind = (
+                    HooksCell
+                    if env in HOOK_ENVS
+                    else CollisionCell
+                    if env in COLLISION_ENVS
+                    else Cell
+                )
             result = kind(args.out, args.harness, env, scope).execute()
             print(f"{result['cell']}: {result['verdict']} ({result['reason']})", flush=True)
     return 0
