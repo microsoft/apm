@@ -1,0 +1,20 @@
+{
+  "issue": 6441,
+  "pr": 6369,
+  "fixed_in": "Unreleased",
+  "summary": "apm update --format json reported an outcome the lockfile did not show: cache_restored true for an approval-only reconciliation that restored no module copy, and observed unknown for an applied addition of a Git dependency without a ref; the report now projects only what the lockfile records.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "the JSON update cells never ran an approval-only reconciliation with intact module copies, or added a Git dependency without a ref, so the report was never compared with what the lockfile records",
+  "regression_tests": [
+    "tests/integration/test_update_machine_output_lifecycle.py::test_json_update_reconciling_approvals_restores_no_cache",
+    "tests/integration/test_update_machine_output_lifecycle.py::test_json_update_previews_refuses_applies_and_converges",
+    "tests/integration/test_update_machine_output_lifecycle.py::test_update_adding_an_unpinned_git_dependency_is_observed_applied",
+    "tests/integration/test_update_machine_output_lifecycle.py::test_a_named_update_reports_no_restore_for_an_unselected_stale_copy"
+  ],
+  "negative_control": "mutation: src/apm_cli/commands/_update_report.py:223 state.cache_restore_required -> state.cache_rehydration_requested -> tests/integration/test_update_machine_output_lifecycle.py::test_json_update_reconciling_approvals_restores_no_cache fails on 'assert data[\"cache_restored\"] is False'"
+}

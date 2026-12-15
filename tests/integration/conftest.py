@@ -20,7 +20,6 @@ import platform as _platform
 import re
 import shutil
 import subprocess
-import sys
 from collections.abc import Callable
 from functools import cache, lru_cache
 from pathlib import Path
@@ -146,12 +145,14 @@ def _resolve_apm_binary() -> Path | None:
     Resolution order (prefers the build under test over a system install):
       1. ``APM_BINARY_PATH`` env var (CI sets this after the build step). When
          set, this path is authoritative and invalid values fail closed.
-      2. ``./dist/<platform>/apm`` (local build convention).
-      3. ``shutil.which("apm")`` lookup on ``PATH``.
+      2. ``./dist/<platform>/apm`` (local build convention; CI jobs that
+         build or download the binary into ``dist/`` rely on it).
+      3. The verified ``apm`` console script of this interpreter's
+         environment (``tests/utils/apm_launcher.py``), i.e. the build
+         under test.
 
-    The order intentionally pushes ``PATH`` last so that a globally
-    installed ``apm`` does not silently shadow the local build a
-    contributor is trying to validate.
+    ``PATH`` is never consulted: a globally installed ``apm`` is another
+    build and must not stand in for the one under test.
     """
     env_path = os.environ.get("APM_BINARY_PATH")
     if env_path is not None:
@@ -177,11 +178,12 @@ def _resolve_apm_binary() -> Path | None:
     if local is not None:
         return local.resolve()
 
-    on_path = shutil.which("apm")
-    if on_path:
-        return Path(on_path).resolve()
+    from tests.utils.apm_launcher import LauncherError, console_script
 
-    return None
+    try:
+        return console_script().resolve()
+    except LauncherError:
+        return None
 
 
 def _is_e2e_mode() -> bool:
@@ -237,7 +239,7 @@ _MARKER_CHECKS: dict[str, tuple[Callable[[], bool], str]] = {
     ),
     "requires_apm_binary": (
         _has_apm_binary,
-        "apm binary not found on PATH (set APM_BINARY_PATH or build via scripts/build-binary.sh)",
+        "no apm binary or console script (set APM_BINARY_PATH, build via scripts/build-binary.sh, or run uv sync)",
     ),
     "requires_runtime_codex": (
         lambda: _has_runtime("codex"),
@@ -316,13 +318,17 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 @pytest.fixture(scope="session")
 def apm_engine_command() -> tuple[str, ...]:
-    """Select the installed Python CLI for engine contracts with boundary faults.
+    """Select the installed Python ``apm`` command for engine contracts with boundary faults.
 
     This is explicitly not a packaged-binary test. Unlike apm_binary_path,
     engine contracts must retain Python startup instrumentation even when CI
-    also provides a frozen artifact through APM_BINARY_PATH.
+    also provides a frozen artifact through APM_BINARY_PATH. It is still the
+    shipped entrypoint (``apm_cli.entrypoint:main``, #6295), so verdict records
+    replay and record as they do for users.
     """
-    return (sys.executable, "-m", "apm_cli.cli")
+    from tests.utils.apm_launcher import apm_command
+
+    return apm_command(instrumented=True)
 
 
 @pytest.fixture(scope="session")
