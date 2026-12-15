@@ -85,6 +85,14 @@ steps:
       page: /README.md
       commands: ["apm install microsoft/apm/packages/apm-guide#{release}"]
       pins: true
+    files:
+      - apm.yml
+      - apm.lock.yaml
+      - apm_modules/
+      - .agents/skills/*
+      - .claude/*
+      - .github/agents/*
+      - .gitattributes
     key_lines: ["[*] Installed"]
     forbidden_lines: ["[!]"]
   - n: 8
@@ -124,6 +132,12 @@ harness_variants:
     6:
       forbidden_lines: [integrated, adopted, "[x]"]
     7:
+      files:
+        - apm.yml
+        - apm.lock.yaml
+        - apm_modules/
+        - "{harness:skills}/*"
+        - .gitattributes
       key_lines:
         - "[*] Installed"
         - "[!] {harness} target does not support these primitives; microsoft/apm/packages/apm-guide (agents) will not deploy them"

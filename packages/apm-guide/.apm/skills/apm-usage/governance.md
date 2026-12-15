@@ -66,7 +66,7 @@ mcp:
   transport:
     allow: null                         # stdio | streamable-http | sse (http = streamable-http); checks the effective transport, registry servers included
   self_defined: warn                    # deny | warn | allow
-  trust_transitive: false               # parsed but not enforced; consent is `apm approve`
+  trust_transitive: false               # false: transitive servers must match mcp.allow
 
 compilation:
   target:
@@ -476,6 +476,25 @@ undeclared local content at install / audit time.
 | `warn` | Violations reported but do not fail |
 | `block` | Violations abort `apm install` (exit 1) AND fail `apm audit --ci` |
 
+`enforcement` is one level for the whole policy; there is no per-dependency
+level. To block on one critical dependency while the org policy warns, run a
+second, standalone policy (no `extends:`, no `--policy-add`, which both merge
+it into one policy): `apm audit --ci --policy ./critical-policy.yml`, with
+`enforcement: block` and a `require` or `deny` entry naming the package. It runs
+every policy check with its defaults: set `mcp.trust_transitive: true` in it, or
+an unset value rejects every transitive MCP server not in `mcp.allow`. A
+`policy.hash` pin in `apm.yml` is checked against that file too.
+
+Policy has no freshness rule, and freshness should be reported, not gated:
+tags can be moved or deleted by their publisher, so the verdict can change
+for the same commit. Run `apm outdated --format json > outdated.json` as a
+non-fatal step (it exits 1 on a missing lockfile, an unparsable `apm.yml` or a
+refused marketplace check) and turn
+`(.data.packages // [])[] | select(.status == "outdated")` into CI warnings or
+keep the file as a report artifact. Unreachable sources are `unknown` (not
+outdated) and set `.data.coverage.complete` to `false` (#6646: a SemVer
+pre-release highest tag reports `up-to-date`).
+
 ## Inheritance rules
 
 Inheritance is tighten-only: a child policy can add restrictions but never
@@ -644,7 +663,7 @@ are OR-merged, so a descendant cannot relax an ancestor that requires them.
 
 - **Dependencies:** allow, deny, require (presence + optional version pin), max_depth (resolution stops at the limit; canonical source identities are ref-insensitive and first-wins, different origins remain distinct, and the resolved graph is judged, not the old lockfile), require_pinned_constraint
 - **Registry source:** require, allow_non_registry
-- **MCP:** allow, deny, transport.allow, self_defined (`trust_transitive` is parsed but not enforced)
+- **MCP:** allow, deny, transport.allow, self_defined, trust_transitive
 - **Compilation:** target.allow / target.enforce (target-aware). `target:`, `targets:`, and CSV forms are one declaration; aliases resolve before comparison (`vscode`/`agents` are `copilot`); `all` in `allow` allows everything. Install judges its effective selection; audit judges the targets `apm.yml` declares.
 - **Manifest:** require_explicit_includes, require_explicit_targets (`apm audit --ci` only: apm.yml must declare valid, non-empty `targets:`/`target:`; markers, a saved default and lockfile targets do not count; install and compile still autodetect), scripts (`deny` refuses a `scripts:` block in the installed manifest before any fetch or write, `--mcp` and local bundles included)
 - **Unmanaged files:** `action: deny` refuses an install that would leave a governed file no lockfile row claims (`--mcp` and local bundles before any write); deployed files and the lockfile are restored (an install killed before the restore leaves them unrecorded). A merged hook config and its `apm-hooks.json` sidecar count as managed only while the committed lock or apm.yml approval attests every hook in the file; any user-authored hook leaves the file unmanaged. With no executables block, bundle hook files count as unmanaged; approve them to attest. Claude Code's per-user `.claude/settings.local.json` is skipped by default (one `[i] Skipped` line); list it in `unmanaged_files.directories` to govern it
@@ -870,8 +889,10 @@ emit a `[!]` warning to stderr by default and exit 1 with `[x]` when
 the project sets `policy.fetch_failure_default: block` -- pre-fix they
 silently exited 0, leaving CI green with no enforcement applied. JSON
 and SARIF output on stdout stays clean (all diagnostics on stderr).
-`--policy org` keeps the legacy fall-through (no warning); any other
-explicit `--policy` that yields no policy fails closed (see CLI usage).
+`--policy org` keeps the legacy fall-through (no warning), except when it
+replaces a set `APM_POLICY_SOURCE` and resolves no org policy: then it fails
+closed. Any other explicit `--policy` that yields no policy fails closed (see
+CLI usage).
 
 ### 10. Errors and exit codes
 
@@ -910,7 +931,7 @@ Violation classes:
 | `pinned-constraint` | `dependencies.require_pinned_constraint: true` + a direct dep with no ref, a wildcard, a bare branch, or a bare `>=X.Y` | Pin the dep to an exact version (`1.2.3` or npm/cargo-style `=1.2.3`; pip-style `==1.2.3` is not supported), caret/tilde/bounded semver range, literal tag (`vX.Y.Z`, or `{name}-vX.Y.Z` / `{name}--vX.Y.Z` for the dep's own package name), an exact package release tag (`name@X.Y.Z` / `@scope/name@X.Y.Z`), or a full SHA. Leading zeros or non-ASCII digits (`v01.2.3`) are not SemVer and fail as bare branches. The check judges declared release intent, not immutability (a tag can move; `apm install --frozen` replays the locked commit). The constraint is judged as declared in `apm.yml` (a `replace:` rule by the ref it selects), not the tag a range resolved to. Roll out enforcement with `warn` before `block`. |
 | `transport` | Effective MCP transport (the registry remote, package = stdio, or a self-defined server's declared transport) not in `mcp.transport.allow`, or the registry cannot resolve the server | Switch transport, pick one with `transport:` in apm.yml when the server offers several, check registry reachability, or request `mcp.transport.allow` update |
 | `target` | Resolved target not in `compilation.target.allow` (or violates `target.enforce`) | Re-run with `--target <allowed>`, or adjust `targets:` in `apm.yml` |
-| `transitive_mcp` | MCP server pulled in by a transitive dep, blocked by `mcp.deny` / `transport` / `self_defined` | Remove the dep that brings it in, or request a policy update. `--trust-transitive-mcp` does not bypass policy, and `mcp.trust_transitive` is parsed but not enforced |
+| `transitive_mcp` | MCP server pulled in by a transitive dep, blocked by `mcp.deny` / `transport` / `self_defined`, or not in `mcp.allow` while `mcp.trust_transitive` is false | Remove the dep that brings it in, or request a policy update. `--trust-transitive-mcp` does not bypass policy |
 
 Full message text per outcome and per class lives in
 `docs/src/content/docs/enterprise/policy-reference.md` section10. Violation messages

@@ -1,0 +1,13 @@
+# apm journey golden v1: P01 step 7
+$ apm view you/my-skills versions
+[exit 0]
+--- stdout
+     Available versions:
+        you/my-skills
++----------------------------+
+| Name   | Type   | Commit   |
+|--------+--------+----------|
+| v1.0.0 | tag    | <COMMIT> |
+| main   | branch | <COMMIT> |
++----------------------------+
+--- stderr
