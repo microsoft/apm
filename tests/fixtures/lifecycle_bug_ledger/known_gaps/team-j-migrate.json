@@ -1,0 +1,9 @@
+{
+  "id": "team-j-migrate",
+  "summary": "A team project installed by the previous release prints several information lines on the candidate's first install, and an untracked .cursor/ added later stops install with a multiple-harness error instead of deploying Cursor as the developer's own harness.",
+  "properties": [
+    "team.upgrade_is_seamless"
+  ],
+  "bounded_by": "tests/lifecycle/upgrade/test_team_migrate_journey.py::test_j_migrate_a_released_team_project_upgrades_seamlessly",
+  "next_decision": "Ship the team model (team set from apm.yml and the lock, personal harness overlay, one information line per clone); J-MIGRATE then turns XPASS and this gap becomes a bugs/ row (why_missed: no lifecycle world had two developers or a released producer)."
+}
