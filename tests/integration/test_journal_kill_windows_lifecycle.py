@@ -434,6 +434,7 @@ def test_audit_ci_passes_after_an_add_killed_before_its_commit(
         (("deps", "list", "-gf", "json"), True),
         (("approve", "-g", "delta"), True),
         (("deny", "-g", "delta"), True),
+        (("lock", "-g"), True),
     ],
     ids=[
         "user-scope",
@@ -444,6 +445,7 @@ def test_audit_ci_passes_after_an_add_killed_before_its_commit(
         "clustered-f",
         "approve-g",
         "deny-g",
+        "lock-g",
     ],
 )
 def test_a_killed_user_scope_add_stops_only_readers_of_the_user_workspace(
@@ -1361,7 +1363,17 @@ def test_a_compile_waiting_for_the_lock_checks_again_from_where_it_started(
     assert not any(clean.iterdir()), "compile wrote into its root"
 
 
-@pytest.mark.parametrize("reader", [("export-patch",), ("targets",), ("publish",)])
+@pytest.mark.parametrize(
+    "reader",
+    [
+        ("export-patch",),
+        ("targets",),
+        ("publish",),
+        ("lifecycle", "init"),
+        ("policy", "explain", "delta"),
+    ],
+    ids=["export-patch", "targets", "publish", "lifecycle-init", "policy-explain"],
+)
 def test_every_project_reader_is_gated(
     tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...]
 ) -> None:

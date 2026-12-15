@@ -289,3 +289,30 @@ def test_a_watch_recompile_off_the_command_thread_is_gated(
     assert checks == ["observer"]
     recompiled = any("File changed" in str(c) for c in logger.progress.call_args_list)
     assert recompiled is not unfinished
+
+
+def test_the_recheck_after_compile_moved_into_its_root_reads_the_same_workspaces(
+    tmp_path, monkeypatch
+) -> None:
+    """#6467 review: ``compile --root deploy`` moves into ``deploy`` before it takes the
+    lock; the recheck there still reads S/deploy (and S), never S/deploy/deploy."""
+    from apm_cli.cli import _parse_invocation, cli
+    from apm_cli.install.unfinished_install import candidate_workspaces
+
+    source = tmp_path / "S"
+    (source / "deploy").mkdir(parents=True)
+    gate = click.Context(cli, info_name="apm", resilient_parsing=True)
+    argv = ["compile", "--root", "deploy"]
+
+    def workspaces() -> list:
+        invocation = _parse_invocation(gate, argv)
+        assert invocation is not None
+        return candidate_workspaces(invocation.path, invocation.params, source)
+
+    monkeypatch.chdir(source)
+    first = workspaces()
+    monkeypatch.chdir(source / "deploy")  # compile_root_redirect, before the lock
+    again = workspaces()
+
+    assert [w for _, w, _ in first] == [source / "deploy", source]
+    assert again == first
