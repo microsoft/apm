@@ -310,6 +310,22 @@ def _assert_scratch_bound(project_root: Path, scratch_root: Path) -> None:
     )
 
 
+def replay_rank_inputs(config):
+    """``(attributing, declared, recorded)`` for one replay, all from the lock it replays.
+
+    ``config.lockfile_path`` is the lock ``run_replay`` checks ownership against and
+    renders from (a frozen or re-anchored lock, not always the one beside the
+    manifest), so the tie rank and the recorded winners come from it too (#6662).
+    """
+    from apm_cli.core.scope import manifest_root
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.install.skill_winners import project_declaration_order
+
+    recorded = LockFile.read(config.lockfile_path)
+    root = manifest_root(config.project_root, user_scope=config.user_scope)
+    return config.on_package is not None, project_declaration_order(root, recorded), recorded
+
+
 def replay_skill_winners(
     prepared,
     converged_targets,
@@ -329,15 +345,7 @@ def replay_skill_winners(
     """
     recorded = None
     if config is not None:
-        from apm_cli.core.scope import manifest_root
-        from apm_cli.install.skill_winners import project_declaration_order
-
-        attributing = config.on_package is not None
-        root = manifest_root(config.project_root, user_scope=config.user_scope)
-        declared = project_declaration_order(root)
-        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
-
-        recorded = LockFile.read(get_lockfile_path(root))
+        attributing, declared, recorded = replay_rank_inputs(config)
     if skill_integrator is not None:
         skill_integrator.skill_source_memo = {}  # this replay's listings only, never a prior one
     if attributing:
