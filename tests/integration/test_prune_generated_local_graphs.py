@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import random
 import sys
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import patch
@@ -238,20 +239,28 @@ def _drift(before: dict, after: dict, names, masked=None) -> list[str]:
 
 
 def _depth_breaks(rows: list[dict]) -> list[str]:
-    """Local rows whose depth is not one below their declaring parent's (#6421).
+    """Rows whose depth is not one below their recorded parent's (#6421).
 
-    A direct row counts as depth 1.
+    A direct row counts as depth 1. The parent is the row ``declaring_parent``
+    names, else the row ``resolved_by`` names when exactly one row has that
+    identity; an ambiguous or self-matching parent is not checked, as prune
+    leaves such a row's depth as recorded.
     """
     by_key = {_row_key(row): row for row in rows}
+    shared = Counter(row["repo_url"] for row in rows)
+    by_url = {row["repo_url"]: row for row in rows if shared[row["repo_url"]] == 1}
     broken = []
     for row in rows:
         parent = by_key.get(row.get("declaring_parent")) if row.get("declaring_parent") else None
-        if parent is None:
+        if parent is None and row.get("resolved_by"):
+            parent = by_url.get(row["resolved_by"])
+        if parent is None or parent is row:
             continue
         expected = (parent.get("depth") or 1) + 1
         if (row.get("depth") or 1) != expected:
+            recorded = row.get("declaring_parent") or row.get("resolved_by")
             broken.append(
-                f"{row.get('name')} at depth {row.get('depth')} under {row['declaring_parent']} "
+                f"{row.get('name')} at depth {row.get('depth')} under {recorded} "
                 f"(depth {parent.get('depth') or 1}), expected {expected}"
             )
     return broken
@@ -800,6 +809,7 @@ def test_prune_then_install_keeps_the_diamond_parent_of_seed_398718870(
     assert after == before
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
 def test_prune_records_depth_under_the_promoted_parent_of_seed_262487527(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -12,6 +12,7 @@ import pytest
 
 from tests.integration.test_prune_generated_local_graphs import (
     _DRAWN_FIELDS,
+    _depth_breaks,
     _depth_only_diff,
     _drift,
     _Exempt,
@@ -127,3 +128,57 @@ def test_depth_only_diff_accepts_only_a_corrected_depth(
 
     assert fixed != _MAIN_LOCK
     assert (_depth_only_diff(1, _MAIN_LOCK, fixed) is None) is accepted
+
+
+def _legacy_lock(*rows):
+    from apm_cli.deps.lockfile import LockFile
+
+    lock = LockFile()
+    for row in rows:
+        lock.add_dependency(row)
+    return lock
+
+
+def _lock_rows(lock) -> list[dict]:
+    import yaml
+
+    return list(yaml.safe_load(lock.to_yaml())["dependencies"])
+
+
+def test_an_ambiguous_legacy_parent_keeps_its_depth_and_passes_the_invariant() -> None:
+    """#6421: prune and the oracle both leave a row whose parent identity is shared."""
+    from apm_cli.commands.prune import _depths_from_recorded_parents
+    from apm_cli.deps.lockfile import LockedDependency
+
+    lock = _legacy_lock(
+        LockedDependency(repo_url="acme/mono", virtual_path="skills/a", is_virtual=True, depth=1),
+        LockedDependency(
+            repo_url="acme/mono",
+            virtual_path="skills/b",
+            is_virtual=True,
+            depth=2,
+            resolved_by="acme/mono",
+        ),
+    )
+
+    _depths_from_recorded_parents(lock)
+
+    assert [row.get("depth") or 1 for row in _lock_rows(lock)] == [1, 2]
+    assert _depth_breaks(_lock_rows(lock)) == []
+
+
+def test_a_unique_legacy_parent_is_checked_and_recomputed() -> None:
+    """#6421: the same lock with a unique parent is caught by the oracle and corrected by prune."""
+    from apm_cli.commands.prune import _depths_from_recorded_parents
+    from apm_cli.deps.lockfile import LockedDependency
+
+    lock = _legacy_lock(
+        LockedDependency(repo_url="acme/mono", virtual_path="skills/a", is_virtual=True, depth=1),
+        LockedDependency(repo_url="acme/child", depth=3, resolved_by="acme/mono"),
+    )
+    assert len(_depth_breaks(_lock_rows(lock))) == 1
+
+    _depths_from_recorded_parents(lock)
+
+    assert [row.get("depth") or 1 for row in _lock_rows(lock)] == [1, 2]
+    assert _depth_breaks(_lock_rows(lock)) == []

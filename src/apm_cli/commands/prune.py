@@ -1150,14 +1150,21 @@ def _depths_from_recorded_parents(lockfile) -> None:
     One pass over the rows in memory: a row's depth becomes its recorded
     parent's depth plus one (a direct row counts as 1), cascading top-down.
     The recorded parent is never changed; which parent wins stays install's
-    (#5435). A row whose depth already agrees is left untouched.
+    (#5435). A row whose depth already agrees is left untouched, and so is one
+    whose recorded parent identity several rows share (ambiguous).
     """
     from ..deps.lockfile import lockfile_parent_identity
+    from ..deps.reachability import parent_identity_counts
     from .uninstall.local_reanchor import _declaring_identity
 
     rows = list(lockfile.dependencies.values())
     declaring = {_declaring_identity(row): row for row in rows}
-    resolving = {lockfile_parent_identity(row, lockfile.replacements): row for row in rows}
+    shared = parent_identity_counts(lockfile)
+    resolving = {
+        identity: row
+        for row in rows
+        if shared[identity := lockfile_parent_identity(row, lockfile.replacements)] == 1
+    }
     settled: dict[int, int] = {}
 
     def depth_of(row, trail: frozenset[int]) -> int:
@@ -1168,7 +1175,7 @@ def _depths_from_recorded_parents(lockfile) -> None:
             parent = declaring.get(row.declaring_parent)
         if parent is None and row.resolved_by is not None:
             parent = resolving.get(row.resolved_by)
-        if parent is None or id(parent) in trail:
+        if parent is None or parent is row or id(parent) in trail:
             depth = row.depth or 1
         else:
             depth = depth_of(parent, trail | {id(row)}) + 1
