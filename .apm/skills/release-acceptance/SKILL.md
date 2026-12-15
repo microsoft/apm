@@ -209,6 +209,11 @@ stderr, and support `--help`.
 - One failing-before test brief per verified finding.
 - Atlas drafts (experience page, break-pattern update).
 
+perf-budget red = budget gap, not a failed release; never re-tag for it.
+The non-gating `perf-budget` job (#6279) can turn a published release's run
+red: record it as a budget gap in the release-gate row, not as a release
+failure.
+
 ## References (load on trigger)
 
 - `references/atlas-protocol.md` -- at P1 and P6.

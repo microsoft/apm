@@ -301,3 +301,66 @@ def test_a_duplicate_inside_one_run_is_still_void(tmp_path: Path, capsys) -> Non
     assert code == 1
     assert "duplicate pair labels (run-1/perf-bench-shard-1/00)" in row
     assert "| VOID (" in row
+
+
+# -- the budget judge end to end: `ci_bench report --release --budget` ---------------
+
+_KEY = "tree-10/install-cold/30"
+
+
+def _bench_root(root: Path, new_cpu: float | list[float], pairs: int = 15) -> None:
+    for pair in range(pairs):
+        for side in ("base", "new"):
+            ratio = new_cpu[pair % len(new_cpu)] if isinstance(new_cpu, list) else new_cpu
+            cpu = ratio if side == "new" else 1.0
+            results = [
+                {
+                    "fixture": "tree-10",
+                    "journey": journey,
+                    "rtt_ms": 30,
+                    "cpu_p50_s": cpu if journey == "install-cold" else 1.0,
+                    "samples": [{"replay": "attested"}],
+                }
+                for journey in ("install-cold", "copy-14-plugins")
+            ]
+            run = root / "shard-1" / "runs" / f"{side}-{pair:02d}"
+            run.mkdir(parents=True)
+            (run / "journeys-1.json").write_text(json.dumps({"results": results}), encoding="utf-8")
+
+
+def _budget_report(root: Path, budget: dict, prior: Path | None = None, pairs: int = 15) -> int:
+    (root / "T.json").write_text(json.dumps(budget), encoding="utf-8")
+    argv = ["report", str(root), "--release", "--population", "binary", "--shards", "1"]
+    argv += ["--pairs", str(pairs), "--control", "copy-14-plugins"]
+    argv += ["--budget", str(root / "T.json"), "--json", str(root / "out.json")]
+    return ci_bench.main(argv + (["--prior", str(prior)] if prior else []))
+
+
+def test_the_budget_report_exits_on_its_verdict(tmp_path: Path) -> None:
+    budget = {"population": "binary", "gated": {_KEY: 0.05}, "reported": []}
+    passing, failing = tmp_path / "pass", tmp_path / "fail"
+    _bench_root(passing, 1.04)
+    _bench_root(failing, 1.06)
+
+    assert _budget_report(passing, budget) == 0
+    assert _budget_report(failing, budget) == 1
+    verdicts = json.loads((failing / "out.json").read_text(encoding="utf-8"))
+    assert [c["verdict"] for c in verdicts["meta"]["budget"]["cells"]] == ["FAIL"]
+
+
+def test_an_inconclusive_report_reruns_once_and_never_again(tmp_path: Path, capsys) -> None:
+    budget = {"population": "binary", "gated": {_KEY: 0.02}, "reported": []}
+    first, second, third = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    _bench_root(first, [0.9, 1.0, 1.1])  # p50 1.0, band upper 1.1 > 1.03
+    _bench_root(second, 1.0, pairs=30)
+    _bench_root(third, 1.0, pairs=30)
+
+    first_code = _budget_report(first, budget)
+    first_printed = capsys.readouterr().out
+    second_code = _budget_report(second, budget, first / "out.json", pairs=30)
+    third_code = _budget_report(third, budget, second / "out.json", pairs=30)
+    refused = capsys.readouterr().err
+
+    assert (first_code, second_code, third_code) == (3, 0, 2)
+    assert "INCONCLUSIVE: rerun the whole matrix once" in first_printed
+    assert "[x] budget: only one rerun" in refused

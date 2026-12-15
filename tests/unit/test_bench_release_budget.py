@@ -200,3 +200,136 @@ def test_an_explicit_empty_apm_never_falls_back(explicit, monkeypatch) -> None:
 
 
 # -- a pooled rerun keeps each workflow run's identity ------------------------------
+
+
+# -- the budget judge: PASS / FAIL / INCONCLUSIVE against T (#6279) -------------
+
+_KEY = "tree-10/install-cold/30"
+_BUDGET = {"population": "pypi", "gated": {_KEY: 0.05}, "reported": []}
+
+
+def _judge(p50, band, *, n=15, void=False, budget=_BUDGET, instrument="VALID", prior=None):
+    row = {
+        "fixture": "tree-10",
+        "journey": "install-cold",
+        "rtt_ms": 30,
+        "paired_new_over_base": p50,
+        "paired_band": band,
+        "paired_n": n,
+    }
+    engaged_row = {
+        "fixture": "tree-10",
+        "journey": "install-cold",
+        "rtt_ms": 30,
+        "verdict": "VOID" if void else "VALID",
+        "reasons": ["new: no samples"] if void else [],
+    }
+    return release_engagement.judge([row], [engaged_row], budget, instrument, "pypi", prior)
+
+
+@pytest.mark.parametrize(
+    ("p50", "band", "verdict", "rerun"),
+    [
+        (1.05, (1.0, 1.06), "PASS", False),
+        (1.0501, (1.0, 1.06), "FAIL", False),
+        (1.05, (1.0, 1.0601), "INCONCLUSIVE", True),
+        (1.2, (1.0, 1.3), "FAIL", False),
+    ],
+)
+def test_the_first_attempt_judges_p50_and_band_against_t(p50, band, verdict, rerun) -> None:
+    result = _judge(p50, band)
+
+    assert [c["verdict"] for c in result["cells"]] == [verdict]
+    assert result["attempt"] == 1 and result["rerun"] is rerun
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "verdict"),
+    [
+        ({"void": True}, "VOID"),
+        ({"instrument": "VOID"}, "VOID"),
+        ({"instrument": "UNCONTROLLED"}, "VOID"),
+        ({"budget": {"population": "pypi", "gated": {}, "reported": []}}, "INCONCLUSIVE"),
+        (
+            {"budget": {"population": "binary", "gated": {_KEY: 0.05}, "reported": []}},
+            "INCONCLUSIVE",
+        ),
+        ({"budget": {"population": "pypi", "gated": {_KEY: 0.16}, "reported": []}}, "REPORTED"),
+        ({"budget": {"population": "pypi", "gated": {}, "reported": [_KEY]}}, "REPORTED"),
+    ],
+)
+def test_a_void_cell_or_a_missing_t_is_never_pass_nor_rerun(kwargs, verdict) -> None:
+    result = _judge(1.0, (0.99, 1.01), **kwargs)
+
+    assert [c["verdict"] for c in result["cells"]] == [verdict]
+    assert result["rerun"] is False
+
+
+@pytest.mark.parametrize(
+    ("first", "p50", "n", "verdict"),
+    [
+        ((1.05, (1.0, 1.07)), 1.05, 30, "PASS"),
+        ((1.05, (1.0, 1.07)), 1.0501, 30, "FAIL"),
+        ((1.05, (1.0, 1.07)), 1.0, 29, "VOID"),
+        ((1.0, (0.99, 1.01)), 1.3, 30, "PASS"),
+        ((1.2, (1.1, 1.3)), 1.0, 30, "FAIL"),
+    ],
+)
+def test_the_one_rerun_is_final_on_p50_and_never_reopens_a_settled_cell(
+    first, p50, n, verdict
+) -> None:
+    prior = _judge(*first)
+
+    result = _judge(p50, (0.5, 2.0), n=n, prior=prior)
+
+    assert [c["verdict"] for c in result["cells"]] == [verdict]
+    assert result["attempt"] == 2 and result["rerun"] is False
+
+
+@pytest.mark.parametrize(
+    ("prior", "budget"),
+    [
+        (lambda: _judge(1.05, (1.0, 1.07), prior=_judge(1.05, (1.0, 1.07))), _BUDGET),
+        (lambda: _judge(1.0, (0.99, 1.01)), _BUDGET),
+        (
+            lambda: _judge(1.05, (1.0, 1.07)),
+            {"population": "pypi", "gated": {_KEY: 0.2}, "reported": []},
+        ),
+    ],
+    ids=["second-rerun", "nothing-inconclusive", "changed-t"],
+)
+def test_a_rerun_is_refused_unless_it_is_the_one_rerun_of_an_inconclusive_run(
+    prior, budget
+) -> None:
+    with pytest.raises(release_engagement.BudgetError):
+        release_engagement.check_rerun(prior(), budget)
+
+
+# The trace a fresh token install prints on 0.40.3 (perf-bench run 49455270182): its
+# github-auth-first warning keeps the run from attesting, and the line still proves
+# the shipped entrypoint ran.
+_AUTH_OUTCOME = (
+    "no attestation (printed: [!] github-auth-first is enabled: git credentials will be "
+    "forwarded on the first)"
+)
+
+
+@pytest.mark.parametrize(
+    ("journey", "outcome", "verdict"),
+    [
+        ("install-cold-auth", _AUTH_OUTCOME, "VALID"),
+        ("install-cold-auth", "attested", "VALID"),
+        ("install-cold-auth", "no attestation (printed: [!] something else is wrong)", "VOID"),
+        ("install-cold-auth", None, "VOID"),
+        ("install-cold-auth", "hit", "VOID"),
+        ("install-cold-auth", "recorded", "VOID"),
+        ("install-cold-auth", "miss (expired)", "VOID"),
+        ("install-cold-auth", f"{_AUTH_OUTCOME}, hit", "VOID"),
+        ("install-cold", _AUTH_OUTCOME, "VOID"),
+        ("install-cold", "attested", "VALID"),
+    ],
+)
+def test_only_the_token_install_may_end_without_attestation(journey, outcome, verdict) -> None:
+    rows = release_engagement.evaluate(_cells(journey, [outcome] * 2), _NO_ROOT, "binary", 2)
+
+    assert [r["verdict"] for r in rows] == [verdict]

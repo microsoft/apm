@@ -275,6 +275,7 @@ export default defineConfig({
 						{ label: 'apm.lock.yaml', slug: 'reference/lockfile-spec' },
 						{ label: 'Compatibility', slug: 'reference/compatibility' },
 						{ label: 'Compatibility guarantees', slug: 'reference/compatibility-guarantees' },
+						{ label: 'Performance budget', slug: 'reference/performance-budget' },
 						{ label: 'apm-policy.yml', slug: 'reference/policy-schema' },
 						{ label: 'Targets matrix', slug: 'reference/targets-matrix' },
 						{ label: 'Primitive types', slug: 'reference/primitive-types' },
