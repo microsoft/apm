@@ -450,6 +450,7 @@ def test_strict_failure_leaves_populated_outputs_untouched(
     assert result.exit_code == STRICT_EXIT, result.output
     if json_output:
         payload = json.loads(result.stdout)
+        assert payload.get("schema_version") == 1
         assert payload["ok"] is False
         assert [e["code"] for e in payload["errors"]] == ["lock_commit_mismatch"]
         assert _entry(payload)["status"] == "mismatch"
