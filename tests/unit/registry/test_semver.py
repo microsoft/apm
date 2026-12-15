@@ -61,26 +61,42 @@ class TestIsSemverRange:
             "not-a-version",
             "@invalid",
             "v1.0.0",
+            # A bare partial version stays a literal ref (a ``1.4`` release
+            # branch or tag); a range needs an operator or a wildcard.
             "1.2",
             "1",
-            "^1.2",
-            "~1.2",
-            ">=1",
-            "<2",
-            ">=1,<2",
-            "1.x",
-            "1.*",
-            "*",
             # pip-style ``==1.2.3`` is NOT part of the node-semver grammar
             # APM follows; rejecting it points users at the supported
             # ``=1.2.3`` / bare ``1.2.3`` forms.
             "==1.2.3",
             "=garbage",
-            "=1.2",
+            "^",
+            "~a.b",
         ],
     )
     def test_rejects_invalid_refs(self, spec):
         assert not is_semver_range(spec)
+
+    @pytest.mark.parametrize(
+        ("spec", "lowest", "first_excluded"),
+        [
+            # Formerly rejected two-part forms read as OpenAPM v0.1 section 7.3.1 (#6702).
+            ("^1.2", "1.2.0", "2.0.0"),
+            ("~1.2", "1.2.0", "1.3.0"),
+            (">=1", "1.0.0", None),
+            ("<2", "0.0.0", "2.0.0"),
+            (">=1,<2", "1.0.0", "2.0.0"),
+            ("1.x", "1.0.0", "2.0.0"),
+            ("1.*", "1.0.0", "2.0.0"),
+            ("*", "0.0.0", None),
+            ("=1.2", "1.2.0", "1.3.0"),
+        ],
+    )
+    def test_partial_range_has_the_spec_bounds(self, spec, lowest, first_excluded):
+        assert is_semver_range(spec)
+        assert match_version(spec, lowest)
+        if first_excluded is not None:
+            assert not match_version(spec, first_excluded)
 
 
 class TestMatchVersion:
