@@ -979,6 +979,9 @@ def test_a_linked_git_marker_never_reaches_another_checkout(lifecycle_world: Wor
     assert _tree(c_root) == before
 
 
+_CT_WARNING = "org policy manifest.content_types allows only: instruction"
+
+
 def _serve_content_types_policy(world: World, org: str, enforcement: str) -> None:
     tree = world.root / f"policy-src-{org}"
     tree.mkdir()
@@ -1020,12 +1023,9 @@ def test_a_warn_content_types_policy_warns_once_and_deploys(lifecycle_world: Wor
     pkg = _package(personal, "pa", {"my-a": "MINE-A"})
     _run(a, "profile", "save", "mine-a", str(pkg))
     applied = _run(a, "profile", "apply", "mine-a")
-    lines = [
-        line
-        for line in (applied.stdout + applied.stderr).splitlines()
-        if "content_types" in line or "content type" in line
-    ]
-    assert len(lines) == 1, applied.stdout + applied.stderr
+    output = applied.stdout + applied.stderr
+    warnings = [line for line in output.splitlines() if _CT_WARNING in line]
+    assert len(warnings) == 1, output
     assert (a.project / ".claude/skills/my-a/SKILL.md").read_bytes() == _skill("my-a", "MINE-A")
 
 
@@ -1037,12 +1037,13 @@ def test_a_warn_content_types_policy_warns_once_in_a_dry_run(lifecycle_world: Wo
     _run(a, "profile", "save", "mine-a", str(pkg))
     before = _tree(a.project)
     preview = _run(a, "profile", "apply", "mine-a", "--dry-run")
-    lines = [
-        line
-        for line in (preview.stdout + preview.stderr).splitlines()
-        if "content_types" in line or "content type" in line
+    output = preview.stdout + preview.stderr
+    warnings = [line for line in output.splitlines() if _CT_WARNING in line]
+    assert len(warnings) == 1, output
+    listing = [
+        line for line in output.splitlines() if "  .claude/skills/my-a  (skill my-a from" in line
     ]
-    assert len(lines) == 1, preview.stdout + preview.stderr
+    assert len(listing) == 1, output
     assert _tree(a.project) == before and _personal_state(a, a.project) == {}
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
-__all__ = ["is_ci"]
+__all__ = ["CI_ENV_VARS", "is_ci"]
 
 # Provider markers APM already recognizes; any nonempty value means CI.
 _CI_PROVIDER_MARKERS: tuple[str, ...] = (
@@ -27,6 +27,9 @@ _CI_PROVIDER_MARKERS: tuple[str, ...] = (
     "TF_BUILD",
     "TRAVIS",
 )
+
+# Every variable ``is_ci`` reads, for callers (and tests) that must clear them all.
+CI_ENV_VARS: tuple[str, ...] = ("CI", *_CI_PROVIDER_MARKERS)
 
 _FALSE_WORDS = frozenset({"", "0", "false"})
 
