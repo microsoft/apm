@@ -434,10 +434,12 @@ def _expand_claims(
     """Each claim's files, and the claimed directories that could not be listed.
 
     A directory claim stands for its real files unless a FILE claim lies below
-    it; then its claims list it. A nested directory claim never hides its
-    ancestor's own files, and reuses the ancestor's walk instead of listing a
-    folder twice (#6489).
+    it; then its claims list it. A hashed file claim below a directory is known
+    before any walk, so that directory is never listed (the common skill lock).
+    A nested directory claim never hides its ancestor's own files, and reuses
+    the ancestor's walk instead of listing a folder twice (#6489).
     """
+    by_hash = sorted(hashed)
     listing: dict[str, tuple[str, ...] | None] = {}
     walked: dict[str, frozenset[str]] = {}
     unlisted: list[str] = []
@@ -448,6 +450,9 @@ def _expand_claims(
         )
         if path in hashed or (owner is not None and path in walked[owner]):
             listing[path] = None
+            continue
+        if _has_below(by_hash, path):
+            listing[path] = ()  # listed by its hashed claims, pruned below
             continue
         if owner is not None:
             below = tuple(f for f in listing[owner] or () if f.startswith(f"{path}/"))
@@ -463,13 +468,8 @@ def _expand_claims(
         if listing[path] is not None:
             walked[path] = frozenset(listing[path] or ())
     files = sorted(path for path, below in listing.items() if below is None)
-
-    def listed_by_claims(directory: str) -> bool:
-        at = bisect.bisect_left(files, f"{directory}/")
-        return at < len(files) and files[at].startswith(f"{directory}/")
-
     pruned = {
-        path for path, below in listing.items() if below is not None and listed_by_claims(path)
+        path for path, below in listing.items() if below is not None and _has_below(files, path)
     }
     expanded = {
         f
@@ -478,6 +478,12 @@ def _expand_claims(
         for f in ((path,) if below is None else below)
     }
     return sorted(expanded), [path for path in unlisted if path not in pruned]
+
+
+def _has_below(ordered: list[str], directory: str) -> bool:
+    """Whether sorted *ordered* holds a path below *directory*."""
+    at = bisect.bisect_left(ordered, f"{directory}/")
+    return at < len(ordered) and ordered[at].startswith(f"{directory}/")
 
 
 def _has_children(paths: list[str], index: int) -> bool:
