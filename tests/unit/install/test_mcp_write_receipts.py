@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -1667,3 +1668,79 @@ def test_the_audit_path_never_builds_the_client_that_creates_vscode(
     vscode = [name for name, client in clients.items() if isinstance(client, VSCodeClientAdapter)]
     assert vscode == [], vscode
     assert not (project / ".vscode").exists()
+
+
+# -- JetBrains non-object root (#6386) -------------------------------------------
+
+
+def _intellij_install(project: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Path, str]:
+    """Write and note the entry in the JetBrains config; return the client, config and text."""
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+    from apm_cli.factory import ClientFactory
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg"))
+    # Windows resolves the JetBrains config under LOCALAPPDATA, not XDG_CONFIG_HOME.
+    monkeypatch.setenv("LOCALAPPDATA", str(project.parent / "localappdata"))
+    client = ClientFactory.create_client("intellij", project_root=project, user_scope=False)
+    config = Path(client.get_config_path())
+    config.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"servers": {SERVER: ENTRY}}, indent=2) + "\n"
+    with journal_mcp_writes(project, user_scope=False, logger=_Logger()):
+        config.write_text(text, encoding="utf-8")
+        native = MCPConflictDetector(client).get_existing_server_configs()[SERVER]
+        note_mcp_write("intellij", SERVER, mcp_native_hash(client.managed_server_config(native)))
+    return client, config, text
+
+
+@pytest.mark.parametrize(
+    "document", ["[]", '"servers"', "3"], ids=["list-root", "string-root", "number-root"]
+)
+def test_a_non_object_jetbrains_config_keeps_its_receipt_until_repaired(
+    project: Path, monkeypatch: pytest.MonkeyPatch, document: str
+) -> None:
+    """#6386: valid JSON that is not an object is unusable, never proof the entry is gone.
+
+    Receipt pruning and lockless retirement keep the record; once the file is
+    repaired, update proves the entry and retirement removes it as APM's own.
+    """
+    _client, config, text = _intellij_install(project, monkeypatch)
+    config.write_text(document, encoding="utf-8")
+
+    store = McpWriteReceipts.open(project, user_scope=False)
+    (write,) = store.writes.values()
+    assert store._presence(write) is None, "an unusable config proves nothing"
+    store.forget_absent()
+    store.save()
+    logger = _Logger()
+    _retire(project, logger)
+    forget_removed_mcp_writes(project, user_scope=False)
+
+    assert config.read_text(encoding="utf-8") == document, "the user's file is never rewritten"
+    assert [w for w in logger.warnings if f"Kept MCP server '{SERVER}'" in w]
+    assert [w.name for w, _ in kept_mcp_writes(project, user_scope=False, managed=())] == [SERVER]
+
+    config.write_text(text, encoding="utf-8")
+    repaired = McpWriteReceipts.open(project, user_scope=False)
+    (write,) = repaired.writes.values()
+    assert repaired.proven(write), "update still recognises the entry APM owns"
+    _retire(project, _Logger())
+    assert SERVER not in json.loads(config.read_text(encoding="utf-8"))["servers"]
+
+
+@pytest.mark.parametrize("state", ["missing", "object-without-entry"])
+def test_a_usable_jetbrains_config_without_the_entry_forgets_its_receipt(
+    project: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """#6386: a missing file or an object without the entry is confirmed absence, as before."""
+    config = _intellij_install(project, monkeypatch)[1]
+    if state == "missing":
+        config.unlink()
+    else:
+        config.write_text('{"servers": {}}\n', encoding="utf-8")
+
+    store = McpWriteReceipts.open(project, user_scope=False)
+    (write,) = store.writes.values()
+    assert store._presence(write) is False
+    store.forget_absent()
+    store.save()
+    assert McpWriteReceipts.open(project, user_scope=False).writes == {}
