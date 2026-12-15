@@ -248,6 +248,26 @@ class UnifiedLinkResolver:
         """
         return self.resolve_links_for_compilation(content, instruction_file, output)
 
+    def inline_instruction_links(self, content: str, instruction_file: Path) -> str:
+        """Single-file compile: inline one instruction's links in one pass (#6035).
+
+        A context link resolves from *instruction_file*, as in distributed
+        compile; any other link keeps the legacy project-root lookup. Resolved
+        ``.md``/``.txt`` targets are inlined like :func:`resolve_markdown_links`.
+        """
+
+        def replace_link(match: re.Match) -> str:
+            text, path = match.group(1), match.group(2)
+            if path.startswith(("http://", "https://", "ftp://", "mailto:", "#")):
+                return match.group(0)
+            if "\x00" not in path and path.endswith(tuple(self.CONTEXT_EXTENSIONS)):
+                full_path = self._resolve_compile_link(path, instruction_file)
+            else:
+                full_path = _resolve_path(path, self.base_dir)
+            return _inline_link(match.group(0), text, full_path)
+
+        return self.LINK_PATTERN.sub(replace_link, content)
+
     def clear_link_findings(self) -> None:
         """Forget the ambiguous and escaping links of an earlier compile."""
         self.ambiguous_links.clear()
@@ -457,9 +477,10 @@ class UnifiedLinkResolver:
         """Compile lookup (#6035): the linking file's own path wins over the name registry.
 
         A path relative to *source_file*, then to the project root, wins. Only
-        then does the bare file name fall back to the registry, and only when
+        then does a bare file name fall back to the registry, and only when
         exactly one package ships that name; otherwise the name is recorded as
-        ambiguous and the link stays as written.
+        ambiguous and the link stays as written. An explicit path that names no
+        file falls back only to its own package's copy, never another package's.
         """
         source_dir = source_file if source_file.is_dir() else source_file.parent
         filename = Path(link_path).name
@@ -482,6 +503,9 @@ class UnifiedLinkResolver:
                     (path for path in candidates if path.resolve() == potential_path),
                     potential_path,
                 )
+        if link_path != filename:
+            own = [c for c in candidates if self._package_root_of(c.parent) == package_root]
+            return own[0] if len(own) == 1 else None
         if len(candidates) == 1:
             return candidates[0]
         if len(candidates) > 1:
@@ -705,6 +729,23 @@ class UnifiedLinkResolver:
         return f"{relative_path}{suffix}" if relative_path is not None else None
 
 
+def instruction_link_inliner(base_dir: Path, primitives, warnings: builtins.list[str]):
+    """Single-file compile: inline each instruction's links from its own file (#6035).
+
+    Returns ``inline(content, instruction_file)``; ambiguous and escaping
+    context links are appended once each to *warnings*.
+    """
+    resolver = UnifiedLinkResolver(base_dir)
+    resolver.register_contexts(primitives)
+
+    def inline(content: str, instruction_file: Path) -> str:
+        resolved = resolver.inline_instruction_links(content, instruction_file)
+        warnings.extend(w for w in resolver.ambiguous_link_warnings() if w not in warnings)
+        return resolved
+
+    return inline
+
+
 # Legacy functions for backward compatibility
 def resolve_markdown_links(content: str, base_path: Path) -> str:
     """Resolve markdown links and inline referenced content.
@@ -731,28 +772,28 @@ def resolve_markdown_links(content: str, base_path: Path) -> str:
         if path.startswith("#"):
             return match.group(0)  # Return original link
 
-        # Resolve relative path
-        full_path = _resolve_path(path, base_path)
-
-        if full_path and full_path.exists() and full_path.is_file():
-            # For certain file types, inline the content
-            if full_path.suffix.lower() in [".md", ".txt"]:
-                try:
-                    file_content = full_path.read_text(encoding="utf-8")
-                    # Remove frontmatter if present
-                    file_content = _remove_frontmatter(file_content)
-                    return f"**{text}**:\n\n{file_content}"
-                except (OSError, UnicodeDecodeError):
-                    # Fall back to original link if file can't be read
-                    return match.group(0)
-            else:
-                # For other file types, keep the link but update path if needed
-                return match.group(0)
-        else:
-            # File doesn't exist, keep original link (will be caught by validation)
-            return match.group(0)
+        return _inline_link(match.group(0), text, _resolve_path(path, base_path))
 
     return re.sub(link_pattern, replace_link, content)
+
+
+def _inline_link(original: str, text: str, full_path: Path | None) -> str:
+    """Inline a resolved ``.md``/``.txt`` link target; keep any other link as written."""
+    if full_path and full_path.exists() and full_path.is_file():
+        # For certain file types, inline the content
+        if full_path.suffix.lower() in [".md", ".txt"]:
+            try:
+                file_content = full_path.read_text(encoding="utf-8")
+                # Remove frontmatter if present
+                file_content = _remove_frontmatter(file_content)
+                return f"**{text}**:\n\n{file_content}"
+            except (OSError, UnicodeDecodeError):
+                # Fall back to original link if file can't be read
+                return original
+        # For other file types, keep the link but update path if needed
+        return original
+    # File doesn't exist, keep original link (will be caught by validation)
+    return original
 
 
 def validate_link_targets(content: str, base_path: Path) -> builtins.list[str]:

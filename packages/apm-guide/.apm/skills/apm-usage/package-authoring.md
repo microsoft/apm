@@ -592,7 +592,8 @@ Reference files that instructions link to, kept in `.apm/context/` (or
 `[architecture](../context/arch.context.md)`. `apm compile` resolves each link
 from its own instruction: the instruction's own package wins over a same-name
 file elsewhere. A bare name resolves only when exactly one package ships it;
-otherwise compile warns and leaves the link as written. A link that leaves its
+otherwise compile warns and leaves the link as written. A path that names no
+file never falls back to another package's copy. A link that leaves its
 package (`../` or a symlink) is left as written and named. Qualified
 `package:file` names are not supported. For content used only by a skill, use
 the skill's `references/` folder.

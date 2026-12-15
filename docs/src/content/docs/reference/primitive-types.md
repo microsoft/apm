@@ -14,6 +14,8 @@ Context files (`*.context.md`, `*.memory.md`) are reference files that instructi
 
 - A path relative to the instruction wins. A project instruction links the project's file and a dependency's instruction links its own package's copy, even when another package ships the same file name.
 - A bare file name such as `arch.context.md` resolves only when exactly one package ships that name. Otherwise the link stays as written and compile prints one warning naming every candidate.
+- A path that names no file falls back only to a same-name file in the instruction's own package, never to another package's copy.
+- `--single-agents` still inlines each linked file, and finds it the same way.
 - A link must stay inside its own package (the project root for project instructions). A `../` path or a symlink that leads out of the package is left as written and named once.
 - Qualified names (`package:file.context.md`) are not supported.
 

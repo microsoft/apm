@@ -150,6 +150,8 @@ def build_attributed_instructions(
 def build_conditional_sections(
     instructions: list[Instruction],
     source_dir: Path | None = None,
+    *,
+    resolve_links: Callable[[str, Path], str] | None = None,
 ) -> str:
     """Build sections grouped by applyTo patterns.
 
@@ -160,6 +162,8 @@ def build_conditional_sections(
             callers using ``apm compile --root`` should pass the source
             root so attribution paths render relative to the user's
             working directory rather than the deploy target.
+        resolve_links: When given, resolves each instruction's links from
+            that instruction's own file (#6035).
 
     Returns:
         str: Formatted conditional sections content.
@@ -182,9 +186,12 @@ def build_conditional_sections(
         except (ValueError, OSError):
             relative_path = instruction.file_path.as_posix()
 
+        content = instruction.content.strip()
+        if resolve_links is not None:
+            content = resolve_links(content, instruction.file_path)
         return [
             f"<!-- Source: {relative_path} -->",
-            instruction.content.strip(),
+            content,
             f"<!-- End source: {relative_path} -->",
             "",
         ]
