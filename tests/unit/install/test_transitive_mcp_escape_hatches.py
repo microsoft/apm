@@ -15,6 +15,7 @@ from apm_cli.models.dependency.mcp import MCPDependency
 from apm_cli.policy.install_preflight import (
     run_policy_preflight,
 )
+from apm_cli.policy.mcp_version_pinning import McpPolicySubjects
 from apm_cli.policy.models import CheckResult, CIAuditResult  # noqa: F401
 
 # -- Fixtures / helpers -----------------------------------------------
@@ -82,7 +83,10 @@ class TestTransitiveEscapeHatches:
             result, active = run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/fake/project"),
-                mcp_deps=[_make_mcp_dep("io.github.untrusted/evil", transport="stdio")],
+                mcp_deps=McpPolicySubjects(
+                    [_make_mcp_dep("io.github.untrusted/evil", transport="stdio")],
+                    [_make_mcp_dep("io.github.untrusted/evil", transport="stdio")],
+                ),
                 no_policy=True,
                 logger=logger,
                 dry_run=False,
@@ -99,7 +103,10 @@ class TestTransitiveEscapeHatches:
             result, active = run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/fake/project"),
-                mcp_deps=[_make_mcp_dep("io.github.untrusted/evil", transport="stdio")],
+                mcp_deps=McpPolicySubjects(
+                    [_make_mcp_dep("io.github.untrusted/evil", transport="stdio")],
+                    [_make_mcp_dep("io.github.untrusted/evil", transport="stdio")],
+                ),
                 no_policy=False,
                 logger=logger,
                 dry_run=False,

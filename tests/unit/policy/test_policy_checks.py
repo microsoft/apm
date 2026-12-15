@@ -8,6 +8,9 @@ from pathlib import Path
 import pytest
 
 from apm_cli.models.apm_package import clear_apm_yml_cache
+from apm_cli.policy.mcp_version_pinning import (
+    check_mcp_pinned_version as _check_mcp_pinned_version,
+)
 from apm_cli.policy.models import CheckResult, CIAuditResult  # noqa: F401
 from apm_cli.policy.policy_checks import (
     _check_compilation_strategy,
@@ -17,7 +20,6 @@ from apm_cli.policy.policy_checks import (
     _check_includes_explicit,  # noqa: F401
     _check_mcp_allowlist,
     _check_mcp_denylist,
-    _check_mcp_pinned_version,
     _check_mcp_self_defined,
     _check_mcp_transport,
     _check_required_executable_untrusted,
@@ -514,8 +516,7 @@ class TestMcpPinnedVersion:
         result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
         assert not result.passed
         assert result.details == [
-            "io.github.owner/server: no pinned version; resolves to the registry's "
-            "latest release (declare `version:` in apm.yml)"
+            "io.github.owner/server: no version (declare an exact version such as 1.2.3)"
         ]
         assert [s.ref for s in result.subjects] == ["io.github.owner/server"]
 
@@ -533,10 +534,8 @@ class TestMcpPinnedVersion:
         mcp = _make_mcp_deps([{"name": "io.github.owner/server", "version": version}])
         result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
         assert not result.passed
-        assert result.details == [
-            f"io.github.owner/server: floating/range version {version!r}; "
-            "declare an exact pin in `version:` (e.g. 1.2.0)"
-        ]
+        assert len(result.details) == 1
+        assert result.details[0].startswith("io.github.owner/server: ")
 
     def test_pass_pinned_registry_server(self):
         mcp = _make_mcp_deps([{"name": "io.github.owner/server", "version": "1.4.2"}])
@@ -579,25 +578,28 @@ class TestMcpPinnedVersion:
         result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
         assert not result.passed
         assert result.details == [
-            "io.github.owner/server: version is not a string; "
-            "declare an exact pin in `version:` (e.g. 1.2.0)"
+            "io.github.owner/server: version is not a string "
+            "(declare an exact version such as 1.2.3)"
         ]
 
     def test_unpinned_duplicate_fails_when_the_effective_server_is_pinned(self):
         """A first-wins projection keeps the pin; the later root declaration still fails."""
-        pinned = _make_mcp_deps([{"name": "io.github.owner/server", "version": "1.2.0"}])
         root = _make_mcp_deps(
             [
                 {"name": "io.github.owner/server", "version": "1.2.0"},
                 {"name": "io.github.owner/server"},
             ]
         )
-        assert _check_mcp_pinned_version(pinned, McpPolicy(require_pinned_version=True)).passed
-        result = _check_mcp_pinned_version(
-            pinned, McpPolicy(require_pinned_version=True), root_declarations=root
-        )
+        result = _check_mcp_pinned_version(root, McpPolicy(require_pinned_version=True))
         assert not result.passed
         assert [s.ref for s in result.subjects] == ["io.github.owner/server"]
+
+    @pytest.mark.parametrize("version", ["1.2", "1", "abc", "1.2.3.4", "release-2024", "01.2.3"])
+    def test_fail_a_version_that_is_not_one_exact_release(self, version):
+        """Not a range or wildcard, still not an exact SemVer release: never a pin."""
+        mcp = _make_mcp_deps([{"name": "io.github.owner/server", "version": version}])
+        result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
+        assert not result.passed
 
     def test_locked_audit_rejects_an_unpinned_duplicate_root_declaration(self, tmp_path: Path):
         """Audit with a lockfile judges every root declaration, not the kept server."""

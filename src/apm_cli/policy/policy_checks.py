@@ -25,7 +25,6 @@ from ..core.remediation import (
 from . import unmanaged_scan
 from .allowlist_remedy import with_allowlist_next_step as _advise
 from .attribution import RuleHit, allow_hit, entry_hit, value_hit, value_hits
-from .mcp_pinned_version_check import check_mcp_pinned_version as _check_mcp_pinned_version
 from .models import (
     CheckResult,
     CIAuditResult,
@@ -884,25 +883,17 @@ def _check_mcp_trust_transitive(mcp_deps: list, policy: McpPolicy) -> CheckResul
     )
 
 
-def mcp_policy_checks(
-    mcp_list: list,
-    policy: ApmPolicy,
-    *,
-    root_declarations: list | None = None,
-) -> list[CheckResult]:
-    """Run org MCP checks 7-10b (allow, deny, transport, self-defined, pinned version, trust_transitive).
+def mcp_policy_checks(mcp_list: list, policy: ApmPolicy) -> list[CheckResult]:
+    """Run org MCP checks 7-10b (allow, deny, transport, self-defined, trust_transitive).
 
     The one composition of the MCP checks: the install gate and the native
     Claude plugin route (which vets the servers a plugin declares) both use it.
-    *root_declarations*, when given, is the complete root manifest MCP list
-    the pin check judges; the other checks keep the effective server list.
     """
     return [
         _check_mcp_allowlist(mcp_list, policy.mcp),
         _check_mcp_denylist(mcp_list, policy.mcp),
         _check_mcp_transport(_effective_mcp_transports(mcp_list, policy.mcp), policy.mcp),
         _check_mcp_self_defined(mcp_list, policy.mcp),
-        _check_mcp_pinned_version(mcp_list, policy.mcp, root_declarations=root_declarations),
         _check_mcp_trust_transitive(mcp_list, policy.mcp),
     ]
 
@@ -1640,7 +1631,6 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     policy: ApmPolicy,
     mcp_deps=None,
     mcp_brought_in_by: Mapping[str, str] | None = None,
-    mcp_root_declarations: list | None = None,
     effective_target: tuple[str, ...] | None = None,
     effective_target_source: str = "effective target",
     fetch_outcome: str | None = None,
@@ -1655,6 +1645,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     bundled_deps: Iterable[DependencyReference] | LocalBundleSubjects = (),
     depth_lockfile: LockFile | None = None,
     require_deps: Iterable[DependencyReference] | None = None,
+    root_mcp_deps: Sequence | None = None,
 ) -> CIAuditResult:
     """Evaluate :class:`ApmPolicy` against an already-resolved dependency set.
 
@@ -1685,10 +1676,6 @@ def run_dependency_policy_checks(  # noqa: PLR0913
         that brings it in (``CurrentMcpConfigView.brought_in_by``). Removal
         hints for transitive servers name that entry; servers absent from
         the map get no apm.yml edit hint.
-    mcp_root_declarations:
-        Every MCP server declared in the root manifest, duplicates included.
-        The pin check judges this list instead of the deduplicated effective
-        servers in *mcp_deps*. Other MCP checks still use *mcp_deps*.
     effective_target:
         The ``EffectiveTargetDecision.canonical_targets`` projection of the
         resolved target selection, or ``None``. When ``None``
@@ -1835,7 +1822,13 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     # When mcp_deps is an empty list (provided but no MCP deps), still
     # run MCP checks so they report "no X configured" for completeness.
     if mcp_deps is not None:
-        mcp_checks = mcp_policy_checks(mcp_list, policy, root_declarations=mcp_root_declarations)
+        mcp_checks = mcp_policy_checks(mcp_list, policy)
+        # Pins judge the root declarations themselves, never the merged set (#6590).
+        from .mcp_version_pinning import check_mcp_pinned_version
+
+        if root_mcp_deps is None:
+            raise TypeError("root_mcp_deps is required when mcp_deps is judged")
+        mcp_checks.append(check_mcp_pinned_version(list(root_mcp_deps), policy.mcp))
         remaining_checks += _with_mcp_declarers(mcp_checks, mcp_list, mcp_brought_in_by)
     # Target / compilation + manifest tail checks.
     if effective_target is not None:
@@ -1940,9 +1933,7 @@ def run_policy_checks(
 
     # Every MCP server the lock keeps as baseline deploys (root, transitive and
     # recorded local-bundle servers), so policy judges the audit view's set,
-    # as the install preflight judges the merged set. The pin check also sees
-    # every root declaration: the kept view is first-wins and would hide an
-    # unpinned duplicate behind a pinned one.
+    # as the install preflight judges the merged set.
     mcp_brought_in_by = None
     trust_check: CheckResult | None = None
     if lock is None:
@@ -1965,14 +1956,6 @@ def run_policy_checks(
         ]
         trust_check = _parked_trust_transitive(view, native, policy.mcp)
 
-    # Same composition as ``APMPackage.get_all_mcp_dependencies``. Spelled out
-    # so ``run_policy_checks`` still reads that method once, on the no-lock path.
-    root_mcp = (
-        mcp_deps
-        if lock is None
-        else [*manifest.get_mcp_dependencies(), *manifest.get_dev_mcp_dependencies()]
-    )
-
     try:
         source_deps = _audit_source_dependencies(manifest, lock)
         # Production declarations through ``replace:``, as the install gate
@@ -1990,6 +1973,7 @@ def run_policy_checks(
 
     # -- Delegate dependency + MCP checks to shared seam ---------------
     from ._constraint_pinning import collect_manifest_declarations
+    from .mcp_version_pinning import root_mcp_policy_inputs
     from .required_graph import LockEvidence, required_presence_graph
 
     dep_result = run_dependency_policy_checks(
@@ -2006,7 +1990,7 @@ def run_policy_checks(
         policy=policy,
         mcp_deps=mcp_deps,
         mcp_brought_in_by=mcp_brought_in_by,
-        mcp_root_declarations=root_mcp,
+        root_mcp_deps=root_mcp_policy_inputs(manifest),
         # effective_target=None: the manifest target check runs below.
         fail_fast=fail_fast,
         manifest_includes=manifest.includes,

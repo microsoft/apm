@@ -3755,6 +3755,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A list-valued enum field reaches the membership test and crashes the parser.",
     ),
     MutationCase(
+        guard_id="install-deployment-policy-mcp-pin-roots",
+        rule_id="install-deployment-policy-mcp-pin-roots",
+        path="src/apm_cli/install/bundle_admission.py",
+        old="mcp_deps=bundle_mcp_policy_subjects(mcp_deps),",
+        new="mcp_deps=McpPolicySubjects(list(mcp_deps), []),",
+        intent="The bundle gate constructs its own subjects with no roots, outside the owner.",
+    ),
+    MutationCase(
         guard_id="install-deployment-policy-mcp-transport-projection",
         rule_id="install-deployment-policy-mcp-transport-projection",
         path="src/apm_cli/policy/policy_checks.py",
@@ -9342,8 +9350,8 @@ def test_each_prompting_adapter_function_asks_the_prompt_owner(path: str, old: s
     [
         pytest.param(
             "src/apm_cli/install/mcp/command.py",
-            "            enforce_mcp_policy(\n                [dependency],\n",
-            "            run_policy_preflight(\n                mcp_deps=[dependency],\n",
+            "            enforce_mcp_policy(\n",
+            "            run_policy_preflight(\n",
             id="mcp-entry-preflight-outside-commit-gate",
         ),
         pytest.param(

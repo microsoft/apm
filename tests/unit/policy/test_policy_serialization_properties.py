@@ -103,6 +103,7 @@ def enforceable_policy_data(draw: st.DrawFn) -> dict[str, Any]:
             },
             "self_defined": draw(st.sampled_from(("allow", "deny"))),
             "trust_transitive": True,
+            "require_pinned_version": True,
         },
         "compilation": {
             "target": {
