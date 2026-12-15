@@ -99,15 +99,19 @@ def _write(path: Path, record: dict[str, Any], *, own: bool = False) -> None:
     atomic_write_text(path, json.dumps(record, sort_keys=True), new_file_mode=0o600)
 
 
+def _abandon_in_process(path: Path) -> None:
+    """This process journals the record at *path* no longer: no overlay or companion stays."""
+    global _ACTIVE
+    if _ACTIVE is not None and _ACTIVE.path == path:
+        _ACTIVE._forget_staged()
+        _ACTIVE = None
+
+
 def _remove(path: Path) -> None:
     """Delete the record and, like a discarded deploy journal, its parent once empty."""
     from apm_cli.utils.realpath_win import release_held
 
-    global _ACTIVE
-    if _ACTIVE is not None and _ACTIVE.path == path:
-        _ACTIVE._forget_staged()  # replay abandons it: no stale overlay or companion stays
-        _ACTIVE = None  # this process journals that record no longer
-
+    _abandon_in_process(path)
     with contextlib.suppress(FileNotFoundError):
         path.unlink()
     from apm_cli.install.locking import release_record_owner
@@ -446,7 +450,9 @@ def forget_invocation_state() -> None:
     _KEPT_FOR_USER.clear()
     _JOURNALED.clear()
     _WRITTEN.clear()
-    _ACTIVE = None
+    if _ACTIVE is not None:
+        _ACTIVE._forget_staged()  # its lockfile companion too
+        _ACTIVE = None
     if _STAGED:
         _STAGED.clear()
         _forget_manifest_reads()
@@ -636,6 +642,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
 
     workspace = Path(os.path.abspath(workspace))
     path = _record_path(workspace)
+    _abandon_in_process(path)  # an earlier attempt of this process, refused or not (#6467)
     if not os.path.lexists(path):
         return
     try:

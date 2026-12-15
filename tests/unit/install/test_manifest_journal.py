@@ -880,6 +880,41 @@ def test_an_edit_kept_by_one_command_never_stops_the_next_commands_restore(
     assert manifest.read_bytes() == _USERS
 
 
+def test_a_refused_replay_leaves_nothing_of_the_attempt_to_publish_later(
+    workspace: Path,
+) -> None:
+    """#6467 matrix (S6, relinked x replay x reused process, red at 404195d7): replay
+    refuses a relinked apm.yml, and the attempt it abandons must not publish its
+    staged apm.yml with the next lockfile this process commits elsewhere."""
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        lockfile_write_scope,
+        stage_lockfile,
+    )
+
+    manifest = workspace / "apm.yml"
+    (workspace / "shared.yml").write_bytes(_PRIOR)
+    manifest.unlink()
+    manifest.symlink_to("shared.yml")
+    journal = ManifestJournal(manifest, workspace, _PRIOR, ["./x"])
+    journal.publish(_NEW.decode())
+    (workspace / "other.yml").write_bytes(_USERS)
+    manifest.unlink()
+    manifest.symlink_to("other.yml")
+    with pytest.raises(InstallFailureAlreadyRendered):
+        replay_abandoned_manifest(workspace, MagicMock(), manifest)
+
+    elsewhere = workspace.parent / "elsewhere"
+    elsewhere.mkdir()
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(elsewhere / "apm.lock.yaml", "lockfile_version: '1'\n")
+
+    assert (elsewhere / "apm.lock.yaml").is_file()
+    assert sealed_bytes(manifest) is None
+    assert (workspace / "shared.yml").read_bytes() == _PRIOR
+    assert (workspace / "other.yml").read_bytes() == _USERS
+
+
 def test_an_edit_while_the_publish_prepares_its_temp_file_is_kept(
     workspace: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
