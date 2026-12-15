@@ -334,6 +334,7 @@ def execute_migration(
     *,
     evidence: DeploymentEvidence,
     verify_canonical: bool = False,
+    user_scope: bool = False,
 ) -> MigrationResult:
     """Delete legacy files and update lockfile ``deployed_files`` in place.
 
@@ -353,6 +354,7 @@ def execute_migration(
     Returns a :class:`MigrationResult` summarizing what happened.
     """
     result = MigrationResult()
+    plans = _release_declared_sources(plans, project_root, user_scope, result)
 
     for plan in plans:
         abs_path = project_root / plan.src_path
@@ -532,9 +534,6 @@ def run_skill_path_migration(ctx: Any) -> None:
         if not (ctx.project_root / p.src_path).is_dir()
         and p.src_path not in retained.get(p.dep_name, {})
     ]
-    recorded_plans, unrecorded = _without_declared_sources(
-        ctx, user_scope, recorded_plans, unrecorded
-    )
     plans = recorded_plans + unrecorded
     if not plans:
         return
@@ -555,10 +554,22 @@ def run_skill_path_migration(ctx: Any) -> None:
                 )
         return
     from apm_cli.install.phases.cleanup import deployment_evidence
-
-    result = execute_migration(
-        plans, ctx.existing_lockfile, ctx.project_root, evidence=deployment_evidence(ctx)
+    from apm_cli.integration.protected_sources import (
+        forget_resolved_sources,
+        note_resolved_sources,
     )
+
+    token = note_resolved_sources(ctx)  # a new transitive local source counts (#6553)
+    try:
+        result = execute_migration(
+            plans,
+            ctx.existing_lockfile,
+            ctx.project_root,
+            evidence=deployment_evidence(ctx),
+            user_scope=user_scope,
+        )
+    finally:
+        forget_resolved_sources(token)
     total = len(result.deleted) + len(result.skipped_no_file)
     if total > 0:
         # H3: suppress info when quiet.
@@ -575,47 +586,35 @@ def run_skill_path_migration(ctx: Any) -> None:
         )
 
 
-def _without_declared_sources(
-    ctx: Any, user_scope: bool, *plan_lists: list[MigrationPlan]
-) -> tuple[list[MigrationPlan], ...]:
-    """Drop every plan whose removal could delete a local source the project declares,
-    naming each kept folder once (#6553).
+def _release_declared_sources(
+    plans: list[MigrationPlan], project_root: Path, user_scope: bool, result: MigrationResult
+) -> list[MigrationPlan]:
+    """The plans left once every plan whose removal could delete a declared local source
+    is kept, named once per legacy folder, with that source's receipts retired (#6553).
 
-    A ``--legacy-skill-paths`` install of ``path: ./.github/skills/review`` deploys
-    the source onto itself, and an unrecorded legacy folder may hold a declared
-    source below it; the migration removes a folder in one call, so the source
-    owner judges the whole folder, never only its root.
+    The one deletion owner (:func:`execute_migration`) calls this before any delete, so
+    every migration entrypoint (install, bundle install) is covered by construction:
+    a ``--legacy-skill-paths`` source deployed onto itself, and an unrecorded legacy
+    folder holding a declared source below it, are never removed.
     """
     from apm_cli.integration.protected_sources import (
-        forget_resolved_sources,
         guards_removal,
-        note_resolved_sources,
         retire_held_source_receipts,
     )
 
-    token = note_resolved_sources(ctx)
-    try:
-        kept = [
-            {p.src_path for p in plans if guards_removal(ctx.project_root, p.src_path, user_scope)}
-            for plans in plan_lists
-        ]
-        retire_held_source_receipts(
-            ctx.project_root, sorted(set().union(*kept)) if kept else [], user_scope
-        )
-    finally:
-        forget_resolved_sources(token)
+    held = {p.src_path for p in plans if guards_removal(project_root, p.src_path, user_scope)}
+    if not held:
+        return plans
+    retire_held_source_receipts(project_root, sorted(held), user_scope)
     roots = legacy_skill_roots(user_scope=user_scope)
     named: set[str] = set()
-    for plans, held in zip(plan_lists, kept, strict=True):
-        for plan in plans:
-            folder = _legacy_folder(plan.src_path, roots)
-            if plan.src_path in held and folder not in named:
-                named.add(folder)
-                _warn_kept(folder, SOURCE_KEPT_REASON)
-    return tuple(
-        [p for p in plans if p.src_path not in held]
-        for plans, held in zip(plan_lists, kept, strict=True)
-    )
+    for plan in plans:
+        folder = _legacy_folder(plan.src_path, roots)
+        if plan.src_path in held and folder not in named:
+            named.add(folder)
+            _warn_kept(folder, SOURCE_KEPT_REASON)
+    result.kept.extend(sorted(held))
+    return [p for p in plans if p.src_path not in held]
 
 
 def _link_target(path: Path) -> str:
@@ -842,6 +841,7 @@ def migrate_bundle_legacy_skills(
                 project_root,
                 evidence=migration_evidence,
                 verify_canonical=user_scope,
+                user_scope=user_scope,
             )
             migration_diagnostics.render_summary()
             _total = len(_mig_result.deleted) + len(_mig_result.skipped_no_file)

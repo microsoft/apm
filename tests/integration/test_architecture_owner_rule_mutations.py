@@ -3834,6 +3834,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-provenance-state",
         rule_id="install-deployment-provenance-state",
+        path="src/apm_cli/install/skill_path_migration.py",
+        old="    plans = _release_declared_sources(plans, project_root, user_scope, result)\n",
+        new="",
+        intent="The migration deletion owner stops keeping declared local sources (#6553).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-provenance-state",
+        rule_id="install-deployment-provenance-state",
         path="src/apm_cli/commands/prune.py",
         old="reconcile_owner_references",
         new="reconcile_owner_references_disabled",
