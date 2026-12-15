@@ -35,7 +35,7 @@ _TARGETS = ("opencode", "claude", "copilot")
 _UNMANAGED = "not managed by APM"
 
 
-def _publish(world: MarketplacePackWorld, name: str, *, deps=()) -> str:
+def _publish(world: MarketplacePackWorld, name: str, *, deps=(), prefix: str = "") -> str:
     root = world.isolated.package_root / name
     lines = [f"name: {name}", "version: 1.0.0", f"description: {name}"]
     if deps:
@@ -44,15 +44,15 @@ def _publish(world: MarketplacePackWorld, name: str, *, deps=()) -> str:
     write(root / "apm.yml", "\n".join(lines) + "\n")
     apm = root / ".apm"
     write(
-        apm / "agents" / "reviewer.agent.md",
+        apm / "agents" / f"{prefix}reviewer.agent.md",
         f"---\nname: reviewer\ndescription: Reviewer\n---\nSOURCE={name}\n",
     )
     write(
-        apm / "prompts" / "deploy.prompt.md",
+        apm / "prompts" / f"{prefix}deploy.prompt.md",
         f"---\ndescription: Deploy\n---\nSOURCE={name}\n",
     )
     write(
-        apm / "instructions" / "style.instructions.md",
+        apm / "instructions" / f"{prefix}style.instructions.md",
         f"---\napplyTo: '**'\ndescription: Style\n---\nSOURCE={name}\n",
     )
     _, commit = world.publish(name, root)
@@ -80,17 +80,27 @@ def _install(world: MarketplacePackWorld, consumer: Path) -> tuple[str, dict, by
     return text, _sources(consumer), lock, tree_bytes(consumer)
 
 
+def _collision_lines(text: str, path: str) -> list[str]:
+    return [line for line in text.splitlines() if f"{path}:" in line and "both ship" in line]
+
+
 def _assert_one_stable_winner(world: MarketplacePackWorld, consumer: Path) -> tuple[str, str]:
     first_text, first, first_lock, first_tree = _install(world, consumer)
     assert first, first_text
     assert _UNMANAGED not in first_text, first_text
     winners = set(first.values())
     assert len(winners) == 1, (first, first_text)
-    for attempt in (2, 3):
-        text, sources, lock, tree = _install(world, consumer)
+    for attempt in (1, 2, 3):
+        if attempt == 1:
+            text, sources, lock, tree = first_text, first, first_lock, first_tree
+        else:
+            text, sources, lock, tree = _install(world, consumer)
         assert sources == first, (attempt, first, sources, text)
         assert lock == first_lock, (attempt, text)
         assert tree == first_tree, (attempt, text)
+        # Every install names each contested path exactly once.
+        for path in first:
+            assert len(_collision_lines(text, path)) == 1, (attempt, path, text)
     # I3: audit's replay of the lock takes the same decision, so it reports no drift.
     audit = world.apm(consumer, "audit", "--ci", "--no-policy", expect=None)
     assert audit.returncode == 0, output(audit)
@@ -135,3 +145,27 @@ def test_a_declared_package_keeps_its_same_name_primitives_over_its_dependency(
     winner, text = _assert_one_stable_winner(world, consumer)
 
     assert winner == "wrapper", text
+
+
+def test_distinct_names_from_two_packages_deploy_both_without_a_warning(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: no same-name collision, so both packages deploy, nothing is skipped,
+    no collision warning prints, and a repeat install changes nothing."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    deps = [
+        {"git": remote_url(name), "ref": _publish(world, name, prefix=f"{name}-")}
+        for name in ("alpha", "beta")
+    ]
+    consumer = world.consumer("consumer", targets=_TARGETS, deps=deps)
+
+    text, sources, lock, tree = _install(world, consumer)
+
+    assert set(sources.values()) == {"alpha", "beta"}, (sources, text)
+    for name in ("alpha", "beta"):
+        own = [path for path, source in sources.items() if source == name]
+        assert all(f"{name}-" in path for path in own), (name, own)
+    assert "both ship" not in text and _UNMANAGED not in text and "skipped" not in text, text
+    again_text, again, again_lock, again_tree = _install(world, consumer)
+    assert (again, again_lock, again_tree) == (sources, lock, tree), again_text
+    assert "both ship" not in again_text, again_text

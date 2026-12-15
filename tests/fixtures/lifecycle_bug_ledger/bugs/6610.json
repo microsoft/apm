@@ -16,5 +16,5 @@
     "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_equal_depth_same_name_primitives_keep_one_winner",
     "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_a_declared_package_keeps_its_same_name_primitives_over_its_dependency"
   ],
-  "negative_control": "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_a_declared_package_keeps_its_same_name_primitives_over_its_dependency"
+  "negative_control": "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_distinct_names_from_two_packages_deploy_both_without_a_warning"
 }
