@@ -1,0 +1,187 @@
+"""The personal harness overlay through the real CLI (team adoption S4, Refs #5955).
+
+The team decides WHAT (apm.yml and apm.lock.yaml) and may name its harnesses
+in apm.yml ``targets:``. Each developer adds WHERE ELSE: their own harness, as
+a personal overlay that never edits a shared file. Personal outputs are
+tracked only in local receipts, kept out of git by one APM-managed block in
+.git/info/exclude, and cleaned on their own. Every cell fails on main for one
+known reason and turns green when the overlay lands.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.lifecycle import team_oracles as oracles
+from tests.lifecycle.known import KnownFailure
+from tests.lifecycle.team_world import Dev, TeamWorld
+
+pytestmark = [pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
+
+_SKILL = "---\nname: review\ndescription: Review\n---\nReview the change.\n"
+_BLOCK_START = "# >>> apm personal harness"
+_BLOCK_END = "# <<< apm personal harness"
+
+
+def _known(reason: str, match: str) -> pytest.MarkDecorator:
+    return KnownFailure("#5955", reason, match, kind="deferred-design").mark()
+
+
+def _team_project(world: TeamWorld, *, declared: tuple[str, ...] = ("claude",)) -> Dev:
+    """Ana (Claude Code) sets up the shared project and pushes it with its lockfile."""
+    ana = world.dev("ana", harness="claude")
+    targets = f"targets: [{', '.join(declared)}]\n" if declared else ""
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\n{targets}"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    ana.commit_push("team setup")
+    return ana
+
+
+def _args(dev: Dev, result) -> tuple:
+    return (dev.name, *result.command[-2:], result.returncode, result.stdout[-1500:])
+
+
+def _exclude_block(dev: Dev) -> list[str] | None:
+    """The lines inside the APM-managed block of .git/info/exclude, or None."""
+    common = dev.git("rev-parse", "--git-common-dir").stdout.strip()
+    exclude = (dev.project / common / "info" / "exclude").resolve()
+    lines = exclude.read_text(encoding="utf-8").splitlines() if exclude.is_file() else []
+    starts = [i for i, line in enumerate(lines) if line.startswith(_BLOCK_START)]
+    if not starts:
+        return None
+    end = next(i for i in range(starts[0], len(lines)) if lines[i].startswith(_BLOCK_END))
+    return [line for line in lines[starts[0] + 1 : end] if line.strip()]
+
+
+@_known("a personal harness outside the declared team set gets nothing", r"has no review/")
+def test_a_personal_harness_gets_the_team_skill_and_names_its_source(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    before, lock_before = bob.snapshot(), world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    oracles.harness_receives(bob, "cursor", ["review"], args=args)
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    oracles.no_personal_files(bob, ["cursor"], args=args)
+    oracles.no_foreign_harness_writes(
+        before, bob.snapshot(), own=["cursor"], team=["claude"], args=args
+    )
+    oracles.selection_names_source(result, ["claude", "cursor"], args=args)
+    assert "your harness" in result.stdout.lower(), args
+
+
+@_known("two harness folders stop install as ambiguous", r"install exited 2")
+def test_two_personal_harnesses_never_stop_install(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _team_project(world, declared=())
+    bob = world.dev("bob", harness=("cursor", "codex"))
+    for folder in (".cursor", ".codex"):
+        (bob.project / folder).mkdir()
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, f"install exited {result.returncode}: {args}"
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    for harness in ("cursor", "codex"):
+        oracles.harness_receives(bob, harness, ["review"], args=args)
+    oracles.no_personal_files(bob, ["cursor", "codex"], args=args)
+
+
+@_known(
+    "a --target outside the declared team set rewrites or refuses the team lock",
+    r"install --target cursor exited [1-9]|bob changed apm\.lock\.yaml",
+)
+def test_a_target_flag_outside_the_team_set_deploys_personally(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, f"install --target cursor exited {result.returncode}: {args}"
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    oracles.harness_receives(bob, "cursor", ["review"], args=args)
+    oracles.no_personal_files(bob, ["cursor"], args=args)
+
+
+@_known("personal outputs get no managed exclude block", r"no apm personal harness block")
+def test_personal_outputs_are_kept_out_of_git_by_one_managed_block(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    block = _exclude_block(bob)
+    assert block is not None, f"no apm personal harness block in .git/info/exclude: {args}"
+    for line in block:
+        # Exact anchored file paths, never folders or globs.
+        assert line.startswith("/") and not line.endswith("/"), (line, args)
+        assert not any(char in line for char in "*?["), (line, args)
+        assert (bob.project / line[1:]).is_file(), (line, args)
+    assert bob.status() == [], args
+
+
+@_known("a tracked team file is overwritten or skipped silently", r"no skipped-tracked line")
+def test_a_personal_output_never_overwrites_a_tracked_file(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    tracked = ".agents/skills/review/SKILL.md"
+    ana.write(tracked, "# The team's own copy\n")
+    ana.commit_push("team keeps its own skill copy")
+    bob = world.dev("bob", harness="cursor")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    output = f"{result.stdout}\n{result.stderr}"
+    assert tracked in output and "[!]" in output, f"no skipped-tracked line: {args}"
+    assert (bob.project / tracked).read_text(encoding="utf-8") == "# The team's own copy\n"
+    assert bob.status() == [], args
+
+
+@_known("there is no local-only harness removal", r"targets remove cursor --local exited")
+def test_removing_a_personal_harness_cleans_only_its_files(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    install = bob.apm("install")
+    assert install.returncode == 0, _args(bob, install)
+    team_before = {
+        path: digest
+        for path, digest in bob.snapshot().items()
+        if not path.startswith((".agents/", ".cursor/"))
+    }
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("targets", "remove", "cursor", "--local")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, f"targets remove cursor --local exited {result.returncode}"
+    after = bob.snapshot()
+    assert not [path for path in after if path.startswith((".agents/", ".cursor/"))], args
+    assert {p: d for p, d in after.items() if p in team_before} == team_before, args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    assert _exclude_block(bob) is None, args
+    oracles.no_cross_dev_deletes(bob, args=args)
