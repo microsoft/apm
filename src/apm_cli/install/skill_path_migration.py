@@ -590,6 +590,7 @@ def _without_declared_sources(
         forget_resolved_sources,
         guards_removal,
         note_resolved_sources,
+        retire_held_source_receipts,
     )
 
     token = note_resolved_sources(ctx)
@@ -598,6 +599,9 @@ def _without_declared_sources(
             {p.src_path for p in plans if guards_removal(ctx.project_root, p.src_path, user_scope)}
             for plans in plan_lists
         ]
+        retire_held_source_receipts(
+            ctx.project_root, sorted(set().union(*kept)) if kept else [], user_scope
+        )
     finally:
         forget_resolved_sources(token)
     roots = legacy_skill_roots(user_scope=user_scope)

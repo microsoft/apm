@@ -715,3 +715,49 @@ def test_a_legacy_bundle_holding_a_declared_source_is_never_migrated_away(
         assert result.deleted == [], result
     else:
         assert result.deleted == [".github/skills/bundle"], result
+
+
+def test_an_undeclared_former_source_in_a_kept_legacy_bundle_survives_a_later_migration(
+    tmp_path: Path,
+) -> None:
+    """Keeping a legacy bundle for the declared source inside it retires that source's
+    deployment receipts (never its bytes): once the user undeclares it, a later install
+    whose sweep finds the bundle again cannot prove the former source APM's (#6553)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.skill_path_migration import _without_declared_sources
+    from apm_cli.integration.cleanup import DeploymentEvidence
+    from apm_cli.models.apm_package import clear_apm_yml_cache
+    from tests.utils.deployment_evidence import seed_receipts
+
+    root = tmp_path / "project"
+    bundle = root / ".github" / "skills" / "bundle"
+    (bundle / "inner").mkdir(parents=True)
+    (bundle / "SKILL.md").write_text("---\nname: bundle\ndescription: b\n---\n", encoding="utf-8")
+    inner = bundle / "inner" / "SKILL.md"
+    source_bytes = b"---\nname: inner\ndescription: the user's source\n---\n"
+    inner.write_bytes(source_bytes)
+    seed_receipts(root, [bundle / "SKILL.md", inner], target="copilot", owner="pkgs/bundle")
+    manifest = root / "apm.yml"
+    manifest.write_text(
+        "name: c\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./.github/skills/bundle/inner\n",
+        encoding="utf-8",
+    )
+    plan = MigrationPlan(".github/skills/bundle", ".agents/skills/bundle", "", recorded=False)
+    ctx = SimpleNamespace(scope=None, project_root=root, deps_to_install=[])
+    with invocation_scope():  # the install that keeps the bundle for its declared source
+        assert _without_declared_sources(ctx, False, [], [plan]) == ([], [])
+
+    manifest.write_text("name: c\nversion: 1.0.0\ndependencies:\n  apm: []\n", encoding="utf-8")
+    clear_apm_yml_cache()
+    with invocation_scope():  # a later install, the source undeclared
+        recorded, unrecorded = _without_declared_sources(ctx, False, [], [plan])
+        evidence = DeploymentEvidence.collect(
+            root, user_scope=False, lockfile=None, lockfile_root=root, diagnostics=None, kept=()
+        )
+        result = execute_migration(recorded + unrecorded, _StubLockFile(), root, evidence=evidence)
+
+    assert inner.read_bytes() == source_bytes, result
+    assert ".github/skills/bundle" not in result.deleted, result
+    assert (bundle / "SKILL.md").is_file(), result

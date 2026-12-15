@@ -429,6 +429,41 @@ def guards_removal(project_root: Path, rel_path: str, user_scope: bool = False) 
     return any(source.startswith(f"{c}/") for c in candidates for source in sources)
 
 
+def held_sources(project_root: Path, rel_path: str, user_scope: bool = False) -> list[Path]:
+    """The physical declared-source paths a whole removal of *rel_path* would reach.
+
+    *rel_path* itself when it lies at or below a source; otherwise each source folder
+    below it, from one walk of *rel_path* that never descends into a source or a link.
+    """
+    if _match(project_root, rel_path, user_scope) == "source":
+        return [project_root / rel_path.rstrip("/")]
+    top = project_root / rel_path.rstrip("/")
+    held: list[Path] = []
+    for folder, children, _files in os.walk(top, followlinks=False):
+        kept = []
+        for child in children:
+            rel = (Path(folder) / child).relative_to(project_root).as_posix()
+            if _match(project_root, rel, user_scope) == "source":
+                held.append(Path(folder) / child)
+            else:
+                kept.append(child)
+        children[:] = kept
+    return held
+
+
+def retire_held_source_receipts(
+    project_root: Path, rel_paths: list[str], user_scope: bool = False
+) -> None:
+    """Retire the deployment receipts of the declared sources *rel_paths* hold, never
+    their bytes: a folder kept for a source inside it keeps its own receipts, but the
+    source's go, so once undeclared nothing can prove it APM's and delete it (#6553)."""
+    held = [path for rel in rel_paths for path in held_sources(project_root, rel, user_scope)]
+    if held:
+        from apm_cli.integration.cleanup import retire_source_receipts
+
+        retire_source_receipts(project_root, held, user_scope=user_scope)
+
+
 def keeps(project_root: Path, rel_path: str, user_scope: bool, noted: list[Path]) -> bool:
     """:func:`protected_source`, noting a kept source in *noted* (receipts to retire).
 

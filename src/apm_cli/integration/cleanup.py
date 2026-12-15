@@ -1691,6 +1691,13 @@ def remove_stale_deployed_files(
     return result
 
 
+def retire_source_receipts(project_root: Path, sources: list[Path], *, user_scope: bool) -> None:
+    """Retire the receipts of kept declared sources through the evidence owner (#6553)."""
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+
+    DeploymentMaterializationSession.retire_removed(project_root, sources, user_scope=user_scope)
+
+
 def remove_synced_files(
     managed_files: Iterable[str],
     project_root: Path,
