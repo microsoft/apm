@@ -71,17 +71,25 @@ def test_team_locks_agree_negative_control(tmp_path: Path) -> None:
 def test_no_personal_files_negative_control(tmp_path: Path) -> None:
     bob = TeamWorld(tmp_path).dev("bob", harness="cursor")
     bob.write(".claude/skills/review/SKILL.md", "team\n")
-    oracles.no_personal_files(bob, ["cursor"], args="install")
+    oracles.no_personal_files(bob, ["cursor"], team=["claude"], args="install")
+    bob.write(".agents/skills/review/SKILL.md", "personal copy\n")
+    with pytest.raises(AssertionError, match=r"team\.no_personal_files:\n  bob: \?\? \.agents/"):
+        oracles.no_personal_files(bob, ["cursor"], team=["claude"], args="install")
+    # A shared folder a team target also deploys to holds team outputs.
+    oracles.no_personal_files(bob, ["cursor"], team=["copilot"], args="install")
     bob.write(".cursor/rules/review.mdc", "personal\n")
     with pytest.raises(AssertionError, match=r"team\.no_personal_files:\n  bob: \?\? \.cursor/"):
-        oracles.no_personal_files(bob, ["cursor"], args="install")
+        oracles.no_personal_files(bob, ["cursor"], team=["copilot"], args="install")
 
 
 def test_selection_names_source_negative_control() -> None:
-    named = _result(stdout="[i] Targets: claude, cursor (apm.yml + personal)")
+    named = _result(stdout="[i] Targets: claude, cursor  (source: apm.yml)")
     oracles.selection_names_source(named, ["claude", "cursor"], args="install")
-    with pytest.raises(AssertionError, match=r"team\.selection_names_source:\n  harness 'cursor'"):
-        oracles.selection_names_source(_result(stdout="claude"), ["cursor"], args="install")
+    partial = _result(stdout="[i] Targets: copilot  (source: config)\nReading apm.yml")
+    with pytest.raises(AssertionError, match=r"team\.selection_names_source:\n  harness 'pi'"):
+        oracles.selection_names_source(partial, ["pi"], args="install")
+    with pytest.raises(AssertionError, match=r"team\.selection_names_source:\n  no 'Targets"):
+        oracles.selection_names_source(_result(stdout="claude from apm.yml"), [], args="install")
 
 
 def test_ci_team_only_negative_control() -> None:
@@ -110,6 +118,16 @@ def test_no_foreign_harness_writes_negative_control() -> None:
         oracles.no_foreign_harness_writes(
             before, {".windsurf/rules/r.md": "1"}, own=["cursor"], team=["claude"], args="install"
         )
+    with pytest.raises(
+        AssertionError, match=r"team\.no_foreign_harness_writes:\n  wrote agent-data/"
+    ):
+        oracles.no_foreign_harness_writes(
+            before,
+            {"agent-data/workflows/r/SKILL.md": "1"},
+            own=["cursor"],
+            team=["claude"],
+            args="install",
+        )
 
 
 def test_no_cross_dev_deletes_negative_control(tmp_path: Path) -> None:
@@ -132,6 +150,12 @@ def test_harness_receives_negative_control(tmp_path: Path) -> None:
         oracles.harness_receives(bob, "cursor", ["review"], args="install")
     bob.write(".agents/skills/review/SKILL.md", "skill\n")
     oracles.harness_receives(bob, "cursor", ["review"], args="install")
+    # The catalog's skill folder, not a guessed one: grok-bot reads agent-data/workflows.
+    bob.write("agent-data/skills/review/SKILL.md", "unread\n")
+    with pytest.raises(AssertionError, match=r"team\.harness_receives:\n  bob's grok-bot has no"):
+        oracles.harness_receives(bob, "grok-bot", ["review"], args="install")
+    bob.write("agent-data/workflows/review/SKILL.md", "read\n")
+    oracles.harness_receives(bob, "grok-bot", ["review"], args="install")
 
 
 def test_a_base_world_lends_its_packages_and_services(tmp_path: Path, lifecycle_world) -> None:

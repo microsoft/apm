@@ -61,5 +61,5 @@ def test_a_teammate_on_another_harness_onboards(tmp_path: Path) -> None:
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
     oracles.no_cross_dev_deletes(bob, args=args)
     oracles.no_foreign_harness_writes(before, after, own=["cursor"], team=["claude"], args=args)
-    oracles.no_personal_files(bob, ["cursor"], args=args)
+    oracles.no_personal_files(bob, ["cursor"], team=["claude"], args=args)
     oracles.harness_receives(bob, "cursor", ["review"], args=args)

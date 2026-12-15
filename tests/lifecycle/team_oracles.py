@@ -11,16 +11,16 @@ Snapshots are ``Dev.snapshot()`` maps of ``{relative path: sha256}``.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 
 from apm_cli.integration.targets import KNOWN_TARGETS
-from tests.lifecycle.team_world import LOCKFILE, Dev, harness_project_dir
+from tests.lifecycle.team_world import LOCKFILE, Dev
 from tests.utils.apm_lifecycle_runner import CommandResult
 
 Snapshot = Mapping[str, str]
-# A folder several targets share is never one developer's personal harness folder.
-_SHARED_ROOTS = frozenset({".agents"})
-_SOURCE_WORDS = ("apm.yml", "apm.lock.yaml", "--target", "auto-detect", "config", "personal")
+# The target-selection diagnostic: "[i] Targets: claude, cursor  (source: apm.yml)".
+_SELECTION = re.compile(r"Targets:\s*(?P<names>[^(\n]*?)\s*\(source:\s*(?P<source>[^)\n]+)\)")
 
 
 def _fail(oracle: str, violations: list[str], evidence: object) -> None:
@@ -38,16 +38,32 @@ def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
+def _project_root(harness: str) -> str | None:
+    """The project folder *harness* deploys into; None for an external locator (cowork://)."""
+    target = KNOWN_TARGETS[harness]
+    return None if target.external_locator_encoder is not None else target.root_dir
+
+
 def _roots(harnesses: Iterable[str]) -> set[str]:
     """Project folders the harnesses read, plus the shared skill folder they deploy to."""
     roots: set[str] = set()
     for harness in harnesses:
-        roots.add(harness_project_dir(harness))
+        root = _project_root(harness)
+        if root is not None:
+            roots.add(root)
         skills = KNOWN_TARGETS[harness].primitives.get("skills")
-        deploy_root = getattr(skills, "deploy_root", None) if skills is not None else None
-        if deploy_root:
-            roots.add(deploy_root)
+        if skills is not None and skills.deploy_root:
+            roots.add(skills.deploy_root)
     return roots
+
+
+def _skill_dirs(harness: str) -> list[str]:
+    """Where *harness* reads a skill folder from, per the target catalog."""
+    target = KNOWN_TARGETS[harness]
+    skills = target.primitives.get("skills")
+    if skills is None:
+        return []
+    return [f"{skills.deploy_root or target.root_dir}/{skills.subdir}"]
 
 
 def team_lock_stable(before: bytes | None, after: bytes | None, *, who: str, args) -> None:
@@ -70,9 +86,13 @@ def team_locks_agree(devs: Iterable[Dev], *, args) -> None:
     _fail("team.lock_team_stable", violations, args)
 
 
-def no_personal_files(dev: Dev, personal: Iterable[str], *, args) -> None:
-    """team.no_personal_files: a personal harness's outputs never surface in git status."""
-    roots = {harness_project_dir(h) for h in personal} - _SHARED_ROOTS
+def no_personal_files(dev: Dev, personal: Iterable[str], *, team: Iterable[str] = (), args) -> None:
+    """team.no_personal_files: a personal harness's outputs never surface in git status.
+
+    A personal harness's folders include the shared skill folder it deploys to,
+    unless a team target deploys there too (those are team outputs).
+    """
+    roots = _roots(personal) - _roots(team)
     violations = [
         f"{dev.name}: {line}"
         for line in dev.status()
@@ -82,11 +102,12 @@ def no_personal_files(dev: Dev, personal: Iterable[str], *, args) -> None:
 
 
 def selection_names_source(result: CommandResult, targets: Iterable[str], *, args) -> None:
-    """team.selection_names_source: the output names each selected harness and where it came from."""
-    output = f"{result.stdout}\n{result.stderr}"
-    violations = [f"harness {t!r} not named" for t in targets if t not in output]
-    if not any(word in output for word in _SOURCE_WORDS):
-        violations.append(f"no selection source named (one of {list(_SOURCE_WORDS)})")
+    """team.selection_names_source: the target-selection line names each selected harness
+    (as a whole name) together with where the selection came from."""
+    lines = list(_SELECTION.finditer(f"{result.stdout}\n{result.stderr}"))
+    named = {n for m in lines for n in re.split(r"[,\s]+", m["names"]) if n}
+    violations = [] if lines else ["no 'Targets: ... (source: ...)' line"]
+    violations += [f"harness {t!r} not named" for t in targets if lines and t not in named]
     _fail("team.selection_names_source", violations, args)
 
 
@@ -110,15 +131,9 @@ def no_foreign_harness_writes(
     developer's own harnesses or the team's targets."""
     selected = {*own, *team}
     allowed = _roots(selected)
-    foreign = (
-        {
-            harness_project_dir(name)
-            for name in KNOWN_TARGETS
-            if name not in selected and harness_project_dir(name).startswith(".")
-        }
-        - allowed
-        - _SHARED_ROOTS
-    )
+    foreign = {
+        root for name in KNOWN_TARGETS if name not in selected and (root := _project_root(name))
+    } - allowed
     violations = [
         f"wrote {path}"
         for path in changed(before, after)
@@ -135,10 +150,10 @@ def no_cross_dev_deletes(dev: Dev, *, args) -> None:
 
 def harness_receives(dev: Dev, harness: str, skills: Iterable[str], *, args) -> None:
     """team.harness_receives: the developer's own harness can read each team skill."""
-    roots = sorted(_roots([harness]))
+    dirs = _skill_dirs(harness)
     violations = [
-        f"{dev.name}'s {harness} has no {name}/SKILL.md under {roots}"
+        f"{dev.name}'s {harness} has no {name}/SKILL.md under {dirs}"
         for name in skills
-        if not any((dev.project / root / "skills" / name / "SKILL.md").is_file() for root in roots)
+        if not any((dev.project / folder / name / "SKILL.md").is_file() for folder in dirs)
     ]
     _fail("team.harness_receives", violations, args)
