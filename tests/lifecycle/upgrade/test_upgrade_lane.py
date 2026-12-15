@@ -1,0 +1,159 @@
+"""Upgrade lane cells: state a previous release wrote is accepted (#5515 O17).
+
+Law ``upgrade.previous_release_state_accepted``; design: "Lane 2: upgrade from
+last tag" in ``docs/src/content/docs/contributing/release-proof-design.md``.
+
+- PR tier (``-m "upgrade_cell and not slow"`` in upgrade-lane.yml): N-1
+  writes the ``home`` world, run from ``HOME`` with no git on ``PATH``; the
+  candidate runs the frozen sequence on it, a fresh control is compared, and
+  N-1 runs ``install --frozen`` and ``audit --ci`` on the candidate's state.
+  A seeded candidate that needs git from ``HOME`` (the 0.38 -> 0.39 escape)
+  must turn that cell red.
+- Nightly (``slow``): every producer x world on Linux, macOS and Windows, plus the kept
+  expected-red pair (0.40.1 -> 0.40.2 on ``skills-repo``) and its fix (0.40.3).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.lifecycle.known import KnownFailure
+from tests.lifecycle.upgrade import producers
+from tests.lifecycle.upgrade.lane import (
+    Engine,
+    candidate_engine,
+    findings,
+    producer_engine,
+    run_upgrade_cell,
+)
+from tests.lifecycle.upgrade.worlds import BUILDERS, PR_WORLDS
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.upgrade_cell,
+    pytest.mark.promise("P-LAW-upgrade.previous_release_state_accepted"),
+]
+
+CANDIDATE = producers.candidate_version()
+N_1 = producers.previous_release(CANDIDATE)
+
+# The 0.38 -> 0.39 escape, seeded into the candidate: from HOME, a missing git
+# executable stops the command before it reads any state.
+GIT_FROM_HOME_FAULT = """
+import os, shutil, sys
+from pathlib import Path
+if Path.cwd().resolve() == Path.home().resolve() and shutil.which("git") is None:
+    sys.stderr.write("[x] git executable not found on PATH\\n")
+    sys.stderr.flush()
+    os._exit(1)
+"""
+# Load the next sitecustomize (the isolated environment's network guard).
+_CHAIN = """
+def _apm_upgrade_chain():
+    import importlib.machinery, importlib.util, os, sys
+    here = os.path.dirname(os.path.realpath(__file__))
+    rest = [p for p in sys.path if os.path.realpath(p or os.curdir) != here]
+    spec = importlib.machinery.PathFinder.find_spec("sitecustomize", rest)
+    if spec is not None and spec.loader is not None:
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+
+_apm_upgrade_chain()
+"""
+
+
+def seeded(engine: Engine, fault: str, directory: Path) -> Engine:
+    """*engine* with *fault* run at interpreter start, before APM.
+
+    Until #6346 lands this writes the ``sitecustomize`` itself; then it becomes
+    ``apm_launcher.preloaded_env`` with ``apm_command(instrumented=True)``.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "sitecustomize.py").write_text(fault + _CHAIN, encoding="utf-8")
+    return Engine(f"{engine.label}+fault", engine.command, {"PYTHONPATH": str(directory)})
+
+
+# Cells that fail on a filed product bug: strict, so a fix turns them green and
+# the entry must go.
+KNOWN_RED = {
+    ("0.39.4", "primitives"): KnownFailure(
+        "#6377",
+        "after an upgrade from 0.39.x the Copilot hook re-renders: audit --ci and install "
+        "--frozen fail on the 0.39.x state, and 0.39.x install --frozen fails after it",
+        # Every finding of the cell is the hook re-render or its lock and frozen echo.
+        r"prims-check\.json|renders them differently|^U1 lock changed: project/apm\.lock\.yaml"
+        r"|^U4a producer 'install --frozen' exit 1",
+    ),
+}
+
+
+def _matrix() -> list:
+    cells = []
+    for producer in producers.producers(CANDIDATE):
+        for world in sorted(BUILDERS):
+            known = KNOWN_RED.get((producer, world))
+            marks = [known.mark()] if known else []
+            cells.append(pytest.param(producer, world, marks=marks, id=f"{producer}-{world}"))
+    return cells
+
+
+def _assert_accepted(cell) -> None:
+    """The producer and the candidate both install, and no U1 to U4 finding remains."""
+    assert cell.baseline.step("install").returncode == 0, cell.baseline.step("install").output
+    upgraded = cell.upgraded.step("install")
+    assert upgraded.returncode == 0, upgraded.output
+    control = cell.control.step("install")
+    assert control.returncode == 0, f"the fresh-install control failed:\n{control.output}"
+    _assert_no_findings(cell)
+
+
+def _assert_no_findings(cell) -> None:
+    """Report every U1 to U4 finding on its own line (the lifecycle oracle format)."""
+    problems = [problem.replace("\n", " | ") for problem in findings(cell)]
+    if problems:  # raised, not asserted: pytest would indent the evidence line
+        raise AssertionError(
+            f"upgrade {cell.producer.label} -> {cell.candidate.label}, world {cell.world}:\n"
+            + "\n".join(problems)
+            + f"\nargs={[' '.join(args) for args in cell.upgraded.steps]}"
+        )
+
+
+@pytest.mark.parametrize("world", PR_WORLDS)
+def test_previous_release_state_is_accepted_on_the_pr_tier(tmp_path: Path, world: str) -> None:
+    _assert_accepted(run_upgrade_cell(tmp_path, world, producer_engine(N_1), candidate_engine()))
+
+
+def test_a_candidate_that_needs_git_from_home_turns_the_home_cell_red(tmp_path: Path) -> None:
+    """Negative control: the seeded 0.38 -> 0.39 escape must not pass the PR tier."""
+    candidate = seeded(candidate_engine(), GIT_FROM_HOME_FAULT, tmp_path / "fault")
+    cell = run_upgrade_cell(tmp_path / "cell", "home", producer_engine(N_1), candidate)
+    upgraded = cell.upgraded.step("install")
+    assert upgraded.returncode == 1
+    assert "git executable not found" in upgraded.stderr
+    problems = findings(cell)
+    assert any(problem.startswith("U3 'install' exit 1") for problem in problems), problems
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("producer", "world"), _matrix())
+def test_every_producer_and_world_is_accepted(tmp_path: Path, producer: str, world: str) -> None:
+    _assert_accepted(
+        run_upgrade_cell(tmp_path, world, producer_engine(producer), candidate_engine())
+    )
+
+
+@pytest.mark.slow
+def test_the_0_40_2_skills_change_is_red_and_its_fix_is_green(tmp_path: Path) -> None:
+    """Kept expected-red pair: 0.40.2 diverges from a fresh install; 0.40.3 does not."""
+    producer = producer_engine("0.40.1")
+    red = run_upgrade_cell(tmp_path / "red", "skills-repo", producer, producer_engine("0.40.2"))
+    assert red.upgraded.step("install").returncode == 0
+    assert red.control.step("install").returncode == 0
+    problems = findings(red)
+    assert any(problem.startswith("U2 ") for problem in problems), problems
+    _assert_accepted(
+        run_upgrade_cell(tmp_path / "green", "skills-repo", producer, producer_engine("0.40.3"))
+    )
