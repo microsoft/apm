@@ -1524,6 +1524,12 @@ FROZEN_VCS_METADATA_DEPLOYED = _entry(
     "remove the deployed .git metadata and update apm.lock.yaml",
     then="commit apm.lock.yaml",
 )
+FROZEN_RENDERING_CHANGED = _entry(
+    "frozen-rendering-changed",
+    "apm install --no-frozen",
+    "adopt the new rendering",
+    then="commit the result",
+)
 FROZEN_LOCKFILE_WITHHELD = _entry(
     "frozen-lockfile-withheld",
     "apm install --no-frozen",
