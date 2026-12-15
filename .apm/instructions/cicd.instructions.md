@@ -72,7 +72,8 @@ integration suite runs only at merge time via GitHub Merge Queue
 10. **`real-harness.yml`** - nightly schedule, `workflow_dispatch`, and `pull_request` path-filtered to the native-plugin code (#5197)
    - Installs pinned Claude Code and Copilot CLI releases from npm and checks, with `scripts/real_harness/probe.py`, that they load a fixture plugin installed by the apm built from the SHA. Linux only; not a required check.
    - The Copilot token is the `REAL_HARNESS_COPILOT_TOKEN` secret of the `real-harness` environment (deployment branches: main only). Copilot jobs enter it only for schedule and dispatch on main, never on `pull_request` or another branch. Evidence is scanned for the token before upload. Harnesses install with `npm ci` from `scripts/real_harness/npm/<pin>/` lockfiles (sha512 integrity). Claude Code never reaches a model. No cache is saved. Never add `pull_request_target`.
-   - The last step, `probe.py check`, fails when a cell's verdict diverges from `scripts/real_harness/expected.json` (BLOCKED is exempt). A fix for a known-bug cell flips its expectation in the same PR.
+   - APM starts only through `tests/utils/apm_launcher.py` (`APM_TEST_VENV` names the venv built from the SHA), never `apm` on `PATH`.
+   - `probe.py check --harness <h>` fails when a cell's verdict diverges from `scripts/real_harness/expected.json`, or when an expected cell of that harness has no `cell.json` (a run with none fails). It writes `cells.json` (expected, executed, passed, known-red, blocked, missing); a missing or BLOCKED cell never counts as passed, and BLOCKED fails on Copilot session runs (`--fail-blocked`). A fix for a known-bug cell flips its expectation in the same PR.
 
 ## Platform Testing Strategy
 - **PR time**: Linux-only combined build-and-test in `ci.yml`. Catches logic bugs and dependency issues before merge. Windows is tested on every push to main; macOS and full integration run nightly, on dispatch and on release tags.
