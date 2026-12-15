@@ -119,24 +119,30 @@ def safe_text(value: object, *, known: Iterable[object] = ()) -> str | None:
     return _redact(printable_ascii_text(_redact(text)))
 
 
+def _is_local_absolute(path: str) -> bool:
+    """An absolute local path (POSIX, drive or UNC) or any ``~`` home path."""
+    return path.startswith("~") or _ABSOLUTE_START_RE.match(path) is not None
+
+
 def local_path_field(path: object) -> str | None:
     """A path-valued field: an absolute local path is replaced whole."""
     if path is None:
         return None
     text = str(path)
-    return LOCAL_PATH_PLACEHOLDER if _ABSOLUTE_START_RE.match(text) else safe_text(text)
+    return LOCAL_PATH_PLACEHOLDER if _is_local_absolute(text) else safe_text(text)
 
 
 def dependency_key_field(key: object) -> str | None:
-    """A dependency key: a ``local:`` key holding an absolute path is replaced whole."""
+    """A dependency key: one that is, or holds after ``local:``, an absolute local path
+    (a locked local dependency is keyed by its bare path) is replaced whole."""
     if key is None:
         return None
     text = str(key)
-    if text.startswith(_LOCAL_KEY_PREFIX) and _ABSOLUTE_START_RE.match(
-        text, len(_LOCAL_KEY_PREFIX)
-    ):
-        return f"{_LOCAL_KEY_PREFIX}{LOCAL_PATH_PLACEHOLDER}"
-    return safe_text(text)
+    if text.startswith(_LOCAL_KEY_PREFIX):
+        if _is_local_absolute(text[len(_LOCAL_KEY_PREFIX) :]):
+            return f"{_LOCAL_KEY_PREFIX}{LOCAL_PATH_PLACEHOLDER}"
+        return safe_text(text)
+    return local_path_field(text)
 
 
 def _replace_known(text: str, known: Iterable[object]) -> str:
@@ -147,7 +153,7 @@ def _replace_known(text: str, known: Iterable[object]) -> str:
             continue
         raw = str(raw)
         path = raw[len(_LOCAL_KEY_PREFIX) :] if raw.startswith(_LOCAL_KEY_PREFIX) else raw
-        if _ABSOLUTE_START_RE.match(path):
+        if _is_local_absolute(path):
             whole[path] = LOCAL_PATH_PLACEHOLDER
             if path != raw:
                 whole[raw] = f"{_LOCAL_KEY_PREFIX}{LOCAL_PATH_PLACEHOLDER}"
