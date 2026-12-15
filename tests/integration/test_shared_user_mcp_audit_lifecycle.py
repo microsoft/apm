@@ -32,6 +32,7 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
     pytest.mark.promise("P-LAW-list.audit_is_the_gate"),
+    pytest.mark.windows_compat,
 ]
 
 _SERVER = {
@@ -574,7 +575,7 @@ def test_a_looping_link_shared_config_never_aborts_the_audit(
         "entries to the shared user-wide config again"
     ], output
     assert "missing from" not in output, output
-    assert link.is_symlink() and os.readlink(link) == str(link)
+    assert link.is_symlink() and os.readlink(link).removeprefix("\\\\?\\") == str(link)
     assert_unchanged(project_before, ArtifactSnapshot.capture(root))
 
 
@@ -630,7 +631,12 @@ def test_a_switched_profile_config_is_never_judged_by_another_profile_s_record(
         },
         project / "apm.yml",
     )
-    variable = "HERMES_HOME" if runtime == "hermes" else "XDG_CONFIG_HOME"
+    # IntelliJ reads %LOCALAPPDATA% on Windows and $XDG_CONFIG_HOME elsewhere (#6474):
+    # switch the root its runtime really uses, or the cell would prove nothing there.
+    variable = {
+        "hermes": "HERMES_HOME",
+        "intellij": "LOCALAPPDATA" if sys.platform == "win32" else "XDG_CONFIG_HOME",
+    }[runtime]
     profile_a = dict(isolated.subprocess_env(overrides=_WIDE))
     profile_b = dict(profile_a)
     if runtime == "hermes":
@@ -794,7 +800,7 @@ def test_a_looping_shared_config_folder_is_unverifiable_not_absent(
     assert audit.returncode == 0, output
     assert _shared_rows(output) == [_UNUSABLE_ROW], output
     assert "missing from" not in output, output
-    assert folder.is_symlink() and os.readlink(folder) == str(folder)
+    assert folder.is_symlink() and os.readlink(folder).removeprefix("\\\\?\\") == str(folder)
     assert_unchanged(project_before, ArtifactSnapshot.capture(root))
 
 
