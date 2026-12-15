@@ -477,6 +477,57 @@ def test_deploy_selection_cannot_bypass_owner(path: str, original: str, replacem
 
 
 @pytest.mark.parametrize(
+    ("path", "original"),
+    [
+        pytest.param(
+            "src/apm_cli/deps/lockfile_write_authority.py",
+            "    # Before the journals are marked: a dropped SIGTERM interrupt stops here (#6457).\n"
+            "    raise_if_terminated()\n",
+            id="lockfile-entry",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/lockfile_write_authority.py",
+            "    # The marks and rendering ran; nothing is published yet: a SIGTERM dropped "
+            "there stops here.\n    raise_if_terminated()\n",
+            id="lockfile-before-publication",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/lockfile_write_authority.py",
+            "            # Published, not yet durable: a SIGTERM dropped while publishing puts it "
+            "all back.\n            raise_if_terminated()\n",
+            id="lockfile-after-publication",
+        ),
+        pytest.param(
+            "src/apm_cli/install/diff_apply.py",
+            "            raise_if_terminated()  # a dropped SIGTERM restores the apply (#6457)\n",
+            id="fast-apply-before-settle",
+        ),
+        pytest.param(
+            "src/apm_cli/install/pipeline.py",
+            "    raise_if_terminated()\n",
+            id="phase-boundary",
+        ),
+        pytest.param(
+            "src/apm_cli/install/transaction.py",
+            "                    if self._deploy_journal is not None:  # nothing durable yet "
+            "(#6457)\n                        raise_if_terminated()\n",
+            id="frozen-commit-before-settle",
+        ),
+    ],
+)
+def test_every_sigterm_safe_point_is_guarded(path: str, original: str) -> None:
+    """Dropping any install SIGTERM safe point fails the termination guard (#6457)."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "registry_delegation.sigterm_termination_request"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, "")}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule and item.path == path for item in report.violations)
+
+
+@pytest.mark.parametrize(
     ("path", "original", "replacement"),
     [
         pytest.param(
@@ -664,6 +715,31 @@ def test_lockfile_load_row_projection_routes_through_ledger_codec(
     path: str, original: str, replacement: str
 ) -> None:
     """Skipping per-row legacy projection on load is the ledger codec's decision (#4733)."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "install-deployment-provenance-state"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        pytest.param(
+            "elif child_rel in disproved or evidence.verdict(child_rel, child) != AUTHORIZED:",
+            "elif child_rel in disproved:",
+            id="member-verdict-deleted",
+        ),
+    ],
+)
+def test_a_skill_member_deletion_cannot_drop_its_evidence_verdict(
+    original: str, replacement: str
+) -> None:
+    """A tracked member's deletion still asks its own evidence verdict (#3701, #5865)."""
+    path = "src/apm_cli/integration/cleanup.py"
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(original) == 1
     rule = "install-deployment-provenance-state"
@@ -2300,8 +2376,8 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/hook_integrator.py",
-            "            if not self.keeps_edited_output(",
-            "            if not self.keeps_nothing(",
+            "            elif not self.keeps_edited_output(",
+            "            elif not self.keeps_nothing(",
             id="hook-file-bypasses-owner",
         ),
         pytest.param(
@@ -2343,8 +2419,8 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/hook_integrator.py",
-            "            if not self.keeps_edited_output(",
-            "            if True or not self.keeps_edited_output(",
+            "            elif not self.keeps_edited_output(",
+            "            elif True or not self.keeps_edited_output(",
             id="gate-short-circuited",
         ),
         pytest.param(
@@ -3840,6 +3916,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Resolution staging owner drops a mandatory replacement-activation method.",
     ),
     MutationCase(
+        guard_id="install-deployment-retired-render-stale",
+        rule_id="install-deployment-retired-render-stale",
+        path="src/apm_cli/install/drift.py",
+        old="    begin_capture(scratch_root)",
+        new="    pass",
+        intent="The drift replay keeps no retired renderer inputs, so no stale file is provable.",
+    ),
+    MutationCase(
         guard_id="install-deployment-sealed-registry-probe",
         rule_id="install-deployment-sealed-registry-probe",
         path="src/apm_cli/utils/yaml_io.py",
@@ -4816,6 +4900,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="User-scope install policy discovery reads the deploy root again.",
     ),
     MutationCase(
+        guard_id="registry-delegation-sigterm-termination-request",
+        rule_id="registry_delegation.sigterm_termination_request",
+        path="src/apm_cli/cli.py",
+        old="    request_termination()\n",
+        new="    raise KeyboardInterrupt\n",
+        intent="The SIGTERM handler stops recording the request, so a dropped interrupt is lost.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-target-vocabulary",
         rule_id="registry_delegation.target_vocabulary",
         path="src/apm_cli/commands/uninstall/engine.py",
@@ -5554,6 +5646,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='decode_url_path_segments(parsed.path, context="sourceBase")',
         new="parsed.path  # dropped decode_url_path_segments",
         intent="sourceBase parsing skips containment-checked URL path decoding.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-userinfo-redaction-owner",
+        rule_id="transport-platform-userinfo-redaction-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old="    scrubbed = mask_text_userinfo(text, _REDACTED)",
+        new='    scrubbed = re.sub(r"(://)[^/@\\s]+@", rf"\\1{_REDACTED}@", text)',
+        intent="The .mcp.json value scrubber regrows its own first-'@' user-info regex.",
     ),
     MutationCase(
         guard_id="transport-platform-windows-stable-path",
@@ -6425,6 +6525,25 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         old="        migrated = client.migrate_legacy_managed_servers(verified_names)\n",
         new="        migrated = client.migrate_legacy_managed_servers(owned_names)\n",
         intent="The Codex legacy migration drops its verified-names gate (#4792).",
+    ),
+    MutationCase(
+        guard_id="transport-platform-userinfo-redaction-owner",
+        rule_id="transport-platform-userinfo-redaction-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old="    scrubbed = mask_text_userinfo(text, _REDACTED)",
+        new=(
+            '    replacement = r"\\1***@"\n'
+            '    scrubbed = re.sub(r"(://)[^/@\\s]+@", replacement, text)'
+        ),
+        intent="A user-info regex writes its mask through a name bound to the replacement.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-userinfo-redaction-owner",
+        rule_id="transport-platform-userinfo-redaction-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old="    scrubbed = mask_text_userinfo(text, _REDACTED)",
+        new=('    from re import sub\n\n    scrubbed = sub(r"(://)[^/@\\s]+@", r"\\1***@", text)'),
+        intent="A user-info regex runs through a bare sub imported from re.",
     ),
 )
 

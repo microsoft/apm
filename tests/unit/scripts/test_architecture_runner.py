@@ -671,6 +671,7 @@ install-deployment-consumer-manifest-rewrite
 install-deployment-dependency-winner-selection
 install-deployment-deployment-frame-projection
 install-deployment-drift-claim-classification
+install-deployment-retired-render-stale
 install-deployment-effective-selection
 install-deployment-executable-item-admission
 install-deployment-executable-trust-context
@@ -881,6 +882,7 @@ registry_delegation.process_interrupt_signals
 registry_delegation.root_cli_output_mode
 registry_delegation.runtime_descriptors
 registry_delegation.scope_manifest_path
+registry_delegation.sigterm_termination_request
 registry_delegation.target_vocabulary
 registry_delegation.user_invocable_resolution
 registry_delegation.version_rendering
@@ -937,6 +939,7 @@ transport-platform-tls-trust-injection
 transport-platform-unix-install-ownership
 transport-platform-url-builder-credential-free
 transport-platform-url-path-security
+transport-platform-userinfo-redaction-owner
 transport-platform-windows-stable-path
 """
 _EXPECTED_RULE_IDS = frozenset(_EXPECTED_RULE_ID_TEXT.split()) | {"audit-primitive-discovery"}
