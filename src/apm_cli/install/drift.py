@@ -532,8 +532,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     ``config.records`` lets packages proven by their render record be served
     (``install/drift_records.py``); ``False`` replays every package live.
 
-    The scratch directory is registered for atexit cleanup so callers do
-    not need to manage its lifetime.
+    The scratch directory is registered for atexit cleanup; callers never manage it.
 
     Raises
     ------
@@ -550,6 +549,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         _root_holds_only_hook_primitives,
     )
     from apm_cli.install.project_package import build_project_local_package_info
+    from apm_cli.install.retired_renders import begin_capture
     from apm_cli.install.services import IntegratorBundle, integrate_package_primitives
     from apm_cli.integration.targets import resolve_audit_targets
     from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -583,6 +583,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     )
     _assert_scratch_bound(project_root, scratch_root)
     logger.scratch_root(scratch_root)
+    begin_capture(scratch_root)  # retired renderers' inputs, for stale files (#6382)
     apm_modules_dir = (
         config.modules_root.resolve()
         if config.modules_root is not None

@@ -450,6 +450,13 @@
       "guards": ["install-deployment-drift-claim-classification"]
     },
     {
+      "id": "retired-render-stale",
+      "decision": "Audit stale-render proof: a drifted file is stale, not drift, only when its lock hash matches and its bytes equal a retired renderer's output for the same locked inputs; the add-only retired render table (#6382)",
+      "owner": "install/retired_renders.py (RETIRED_RENDERS, note_render_inputs, mark_stale, split_stale, stale_check)",
+      "selectors": ["src/apm_cli/install/retired_renders.py"],
+      "guards": ["install-deployment-retired-render-stale"]
+    },
+    {
       "id": "ci-audit-scratch-materialization",
       "decision": "CI audit scratch materialization and whether a workspace needs live package materialization",
       "owner": "install/audit_replay.py (resolve_ci_audit_materialization, prepare_ci_audit_replay) + install/audit_target_roots.py (scratch deployment projections) + install/drift_records.py (served_outputs: a package's scratch output from its verified render record, else live)",

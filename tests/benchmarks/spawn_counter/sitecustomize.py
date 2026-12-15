@@ -17,8 +17,8 @@ them are not comparable.
 ``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery),
 ``planned_skill_files``, ``package_payload_paths``, ``package_digests`` and ``discover_skills``
 (every skill-folder walk, #5990) calls, the install hint's instruction walks
-(``_parsed_instructions``) and listed directories (``_hint_listing``) and ``Path.home()`` lookups (the ``calls``
-table, #5838). They are
+(``_parsed_instructions``) and listed directories (``_hint_listing``), retired-shape renders
+(``render_retired``, #6382) and ``Path.home()`` lookups (the ``calls`` table, #5838). They are
 engine invariants, not budget rows.
 """
 
@@ -162,6 +162,7 @@ if _LOG:
             "apm_cli.utils.content_hash": ("package_payload_paths",),
             "apm_cli.install.source_helpers": ("package_digests",),
             "apm_cli.integration.skill_discovery": ("discover_skills",),
+            "apm_cli.install.retired_renders": ("render_retired",),
         }
 
         class _CallCounter(importlib.abc.MetaPathFinder):

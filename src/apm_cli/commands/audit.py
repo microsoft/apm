@@ -527,19 +527,32 @@ def _preview_strip(
 
 
 def _report_passed(ci_result: "CIAuditResult", total: int) -> None:
-    """Summarize a passing run; warn-mode violations are not a clean pass (#3994)."""
-    # Advisory checks (generated-marking) never fail; only warn-enforced policy does.
-    warned = sum(1 for check in ci_result.checks if check.warned and not check.advisory)
-    advisory = sum(1 for check in ci_result.checks if check.advisory)
-    if not warned:
-        _rich_success(f"{STATUS_SYMBOLS['success']} All {total} check(s) passed")
-        if advisory:
-            _rich_warning(f"{advisory} advisory warning(s); they never fail the audit.")
-        return
-    _rich_warning(
-        f"{total} check(s) passed; {warned} {'reports' if warned == 1 else 'report'} violations under "
-        "'enforcement: warn' and fail once the policy switches to block."
+    """Summarize a passing run; each kind of warning keeps its own line (#3994, #6382).
+
+    Advisory checks (generated-marking) and stale files from an older apm
+    never fail; only warn-enforced policy will once the policy blocks.
+    """
+    from ..install.retired_renders import STALE_CHECK
+
+    checks = ci_result.checks
+    advisory = sum(1 for check in checks if check.advisory)
+    stale = sum(
+        len(check.details) for check in checks if check.warned and check.name == STALE_CHECK
     )
+    warned = sum(
+        1 for check in checks if check.warned and not check.advisory and check.name != STALE_CHECK
+    )
+    if not warned and not stale:
+        _rich_success(f"{STATUS_SYMBOLS['success']} All {total} check(s) passed")
+    if advisory:
+        _rich_warning(f"{advisory} advisory warning(s); they never fail the audit.")
+    if stale:
+        _rich_warning(f"{total} check(s) passed; {stale} stale file(s) from an older apm.")
+    if warned:
+        _rich_warning(
+            f"{total} check(s) passed; {warned} {'reports' if warned == 1 else 'report'} violations "
+            "under 'enforcement: warn' and fail once the policy switches to block."
+        )
 
 
 def _ci_report_format(cfg: _AuditConfig) -> str:
@@ -1117,7 +1130,12 @@ def _audit_ci_gate(
                         policy_fetch=replay_fetch,
                     )
                     _echo_replay_summary(cfg.verbose)
+                from ..install.retired_renders import split_stale, stale_check
+
+                drift_findings, stale = split_stale(drift_findings)
                 ci_result.checks.append(drift_check)
+                if (stale_render := stale_check(stale)) is not None:
+                    ci_result.checks.append(stale_render)  # warned, never failing (#6382)
     elif no_drift and cfg.output_format == "text":
         # In structured output (json/sarif), --no-drift is implicit from
         # the absence of the drift check entry; no need to pollute output.
@@ -1525,6 +1543,11 @@ def _audit_content_scan(
                     cache_only=True,
                     verbose=cfg.verbose,
                 )
+                from ..install.retired_renders import split_stale, stale_line
+
+                drift_findings, stale = split_stale(drift_findings)
+                for path in stale:  # a stale file is named, never drift (#6382)
+                    click.echo(f"{STATUS_SYMBOLS['warning']} {stale_line(path)}", err=True)
                 drift_failed = not drift_check.passed
                 # Bare `apm audit` is advisory: drift_failed does not gate
                 # the exit code (that lives in --ci). But silence on a

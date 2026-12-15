@@ -229,6 +229,7 @@
     "P-OWN-release-metadata-discovery": "architecture owner (transport-auth-platform.json): Public release metadata discovery and bounded rejected-credential recovery",
     "P-OWN-remediation-advice": "architecture owner (contracts-tooling.json): User-facing remediation advice: the command to run and the reported state it clears",
     "P-OWN-resolution-replacement-activation": "architecture owner (install-deployment.json): Resolution replacement activation",
+    "P-OWN-retired-render-stale": "architecture owner (install-deployment.json): Audit stale-render proof: a drifted file is stale, not drift, only when its lock hash matches and its bytes equal a retired renderer's output for the same locked inputs; the add-only retired render table (#6382)",
     "P-OWN-revision-pin-update-outcome": "architecture owner (transport-auth-platform.json): Revision-pin update outcome (updates vs retained SHA pins)",
     "P-OWN-rmtree-link-safety": "architecture owner (transport-auth-platform.json): Removing a tree never changes a mode through a link: a link root or failing link is removed itself",
     "P-OWN-runtime-descriptors": "architecture owner (core-runtime.json): Runtime descriptors",

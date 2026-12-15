@@ -837,6 +837,55 @@ def _raw_user_config_parses(
                 )
 
 
+_RETIRED_RENDERS_OWNER = "src/apm_cli/install/retired_renders.py"
+# Every stale-render consumer routes through install/retired_renders.py (#6382).
+_RETIRED_RENDER_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "src/apm_cli/integration/hook_integrator.py",
+        "HookIntegrator.integrate_package_hooks",
+        (
+            "note_render_inputs('copilot', 'hooks', target_path, payload=dict(rewritten), "
+            "hooks=hooks, event_map=event_map)",
+        ),
+    ),
+    (_DRIFT_OWNER, "run_replay", ("begin_capture(scratch_root)",)),
+    (
+        "src/apm_cli/integration/cleanup.py",
+        "DeploymentEvidence.render_verdict",
+        ("same = same or retired_render_owned(rendered, physical, self._locked, claim)",),
+    ),
+    (
+        "src/apm_cli/policy/ci_checks.py",
+        "_check_drift",
+        (
+            "findings = _group_vcs_findings(mark_stale(_without_pre037_renders(findings, "
+            "lockfile, deployment_root), scratch, deployment_root, lockfile))",
+            "drift, _stale = split_stale(findings)",
+        ),
+    ),
+    (
+        "src/apm_cli/commands/audit.py",
+        "_audit_ci_gate",
+        ("drift_findings, stale = split_stale(drift_findings)",),
+    ),
+    (
+        "src/apm_cli/commands/audit.py",
+        "_audit_content_scan",
+        ("drift_findings, stale = split_stale(drift_findings)",),
+    ),
+)
+
+
+def _check_retired_render_routing(provider: FactsProvider) -> Iterable[Violation]:
+    """Stale-render capture, proof and reporting route through the one owner (#6382)."""
+    rule_id = "install-deployment-retired-render-stale"
+    paths = (_RETIRED_RENDERS_OWNER, *{path for path, _, _ in _RETIRED_RENDER_CONTRACTS})
+    _, failures = _read_required(provider, rule_id, paths)
+    if failures:
+        return failures
+    return list(_function_contract_violations(provider, rule_id, _RETIRED_RENDER_CONTRACTS))
+
+
 def _check_drift_unmanaged_classification(provider: FactsProvider) -> Iterable[Violation]:
     """Unclaimed differing files are unmanaged conflicts, never managed edits (#3682)."""
     rule_id = "install-deployment-drift-claim-classification"
@@ -1215,6 +1264,13 @@ RULES: tuple[Rule, ...] = (
         guard_ids=("install-deployment-drift-claim-classification",),
         description="Audit drift must classify unclaimed differing files as unmanaged-conflict.",
         check=_check_drift_unmanaged_classification,
+    ),
+    Rule(
+        id="install-deployment-retired-render-stale",
+        group=GROUP,
+        guard_ids=("install-deployment-retired-render-stale",),
+        description="A stale render is proven and reported only through install/retired_renders.py.",
+        check=_check_retired_render_routing,
     ),
     Rule(
         id="hooks-integrations-native-instruction-projection",

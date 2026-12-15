@@ -1,0 +1,21 @@
+{
+  "issue": 6382,
+  "fixed_in": "Unreleased",
+  "summary": "apm audit --ci reports a file an older APM rendered (lock hash matches and bytes equal a retired renderer's output for the same locked inputs) as a warned stale-render check, not failing drift; every other mismatch stays drift; apm install --frozen keeps such a file unchanged with one notice and exits 0.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_audit_stale_renderer_lifecycle.py::test_a_retired_copilot_hook_render_is_stale_not_drift",
+    "tests/integration/test_audit_stale_renderer_lifecycle.py::test_any_other_mismatch_stays_failing_drift",
+    "tests/integration/test_audit_stale_renderer_lifecycle.py::test_text_json_and_sarif_agree_on_a_stale_file",
+    "tests/integration/test_audit_stale_renderer_lifecycle.py::test_retired_renders_run_only_for_a_drifted_file",
+    "tests/integration/test_audit_stale_renderer_lifecycle.py::test_frozen_install_keeps_a_retired_render_and_writes_nothing",
+    "tests/integration/test_audit_stale_renderer_lifecycle.py::test_frozen_install_still_fails_every_other_mismatch",
+    "tests/integration/test_audit_stale_renderer_lifecycle.py::test_the_advertised_no_frozen_adoption_rerenders_on_a_fresh_clone",
+    "tests/unit/install/test_retired_renders.py::test_the_ratchet_rejects_an_edit_removal_or_unpinned_addition"
+  ]
+}
