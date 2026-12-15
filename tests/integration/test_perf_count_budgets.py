@@ -552,7 +552,6 @@ def test_skill_journey_stays_within_its_count_budget(journey: str, skill_runs) -
     _assert_within_budget(journey, *skill_runs[journey])
 
 
-@pytest.mark.parametrize("journey", TREE_JOURNEYS)
 def test_every_budget_journey_runs_the_shipped_apm_command(apm_engine_command) -> None:
     """Budgets measure what users run: the ``apm`` console script, never an interpreter
     running ``python -m apm_cli.cli``, which skips the entrypoint's verdict and local
@@ -579,6 +578,7 @@ def test_every_budget_journey_runs_the_shipped_apm_command(apm_engine_command) -
     assert Path(apm_engine_command[0]).name in {"apm", "apm.exe"}, apm_engine_command
 
 
+@pytest.mark.parametrize("journey", TREE_JOURNEYS)
 def test_journey_stays_within_its_count_budget(journey: str, journey_runs) -> None:
     _assert_within_budget(journey, *journey_runs[journey])
 
