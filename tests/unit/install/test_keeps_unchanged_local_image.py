@@ -236,6 +236,37 @@ def test_any_kept_member_removed_before_deploy_is_refused(
         )
 
 
+@_KEEPS
+def test_a_kept_folder_swapped_for_a_link_before_deploy_is_refused(tmp_path: Path) -> None:
+    """A sealed folder replaced by a link to a copy holding the same files is not the
+    image the keep verified: the plan skips the linked folder, so its members must be
+    refused, not proven present through the link."""
+    import shutil
+
+    from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    files = {"apm.yml": _FILES["apm.yml"], ".apm/prompts/p.prompt.md": "---\nd: p\n---\nB\n"}
+    source = _source(tmp_path, files)
+    image = _image(tmp_path, source)
+    assert keeps_unchanged_local_image(_ctx(), _dep(), source, image) is True
+    prompts = image / ".apm" / "prompts"
+    elsewhere = tmp_path / "elsewhere"
+    shutil.copytree(prompts, elsewhere)
+    shutil.rmtree(prompts)
+    prompts.symlink_to(elsewhere, target_is_directory=True)
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        DeployableSourcePlan.create(
+            SimpleNamespace(install_path=image),
+            [SimpleNamespace(primitives={"prompts": object()})],
+            skill_subset=None,
+            hooks_approved=False,
+            canvas_approved=False,
+            skip_bin=True,
+        )
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 def test_a_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
     """chmod +x on a source file changes what the copier writes, so the image is recopied."""
