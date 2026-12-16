@@ -4220,16 +4220,35 @@ MUTATIONS: tuple[MutationCase, ...] = (
         rule_id="install-deployment-trust-policy-outcome",
         path="src/apm_cli/security/executables.py",
         old=(
-            "    policy = resolve_trust_policy(\n"
-            "        manifest_root(project_root, user_scope=user_scope), no_policy=no_policy, "
-            "logger=logger\n"
-            "    )\n"
+            "    policy = resolve_trust_policy(root, consult_policy=not no_policy, logger=logger)\n"
         ),
         new=(
             "    from apm_cli.policy.discovery import discover_policy_with_chain\n\n"
             '    policy = getattr(discover_policy_with_chain(project_root), "policy", None)\n'
         ),
         intent="A trust reader drops the policy discovery outcome and keeps only .policy.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-trust-policy-skip-callers",
+        rule_id="install-deployment-trust-policy-skip-callers",
+        path="src/apm_cli/core/script_runner.py",
+        old="            policy = resolve_trust_policy(root)\n",
+        new="            policy = resolve_trust_policy(root, consult_policy=False)\n",
+        intent="A new caller skips the trust reader, and with it the bypass refusal.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-trust-policy-skip-wrappers",
+        rule_id="install-deployment-trust-policy-skip-wrappers",
+        path="src/apm_cli/policy/ci_checks.py",
+        old=(
+            "        return resolve_project_exec_allow_map(\n"
+            "            deployment_root, manifest, user_scope=user_scope, no_policy=no_policy\n"
+        ),
+        new=(
+            "        return resolve_project_exec_allow_map(\n"
+            "            deployment_root, manifest, user_scope=user_scope, no_policy=skip_policy\n"
+        ),
+        intent="A caller passes its own flag to a trust-reader wrapper, outside the closed world.",
     ),
     MutationCase(
         guard_id="install-deployment-unfinished-gate-liveness",

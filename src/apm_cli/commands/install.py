@@ -1896,7 +1896,9 @@ def _install_apm_packages(ctx, outcome):
     )
     from apm_cli.install.pipeline_entry import enforce_explicit_policy_without_deps
 
-    enforce_explicit_policy_without_deps(ctx.project_root, apm_package, logger)
+    enforce_explicit_policy_without_deps(
+        ctx.project_root, apm_package, logger, no_policy=ctx.no_policy
+    )
     apm_count = 0
 
     reject_manifest_before_write(  # before hooks, scripts or the lock
