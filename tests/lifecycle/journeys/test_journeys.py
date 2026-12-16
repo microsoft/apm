@@ -1465,7 +1465,10 @@ class JourneyRun:
                     found.append(f"advice '{advice}' is not printed")
                 # A printed <slot> runs filled, as hint advice does (#6745); a value for
                 # a slot the advice never printed is refused, never run (QL rule (e)).
-                found += _slot_problems(advice, action)
+                refused = _slot_problems(advice, action)
+                if refused:
+                    found += refused
+                    continue
                 advice = _hint_filled(advice, action)
                 result = self._execute(advice, world).result
                 if result.returncode != 0:
