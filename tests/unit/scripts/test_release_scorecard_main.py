@@ -215,3 +215,44 @@ class _FixedNow(_SCRIPT.datetime):
     @classmethod
     def now(cls, tz=None):
         return cls(2026, 12, 16, 23, 0, tzinfo=tz)
+
+
+@pytest.mark.parametrize(
+    ("created_at", "status", "shown"),
+    [
+        ("2026-12-02T22:00:00Z", "not met", 14),
+        ("2026-12-02T23:00:00Z", "met", 14),
+        ("2026-12-03T00:00:00Z", "met", 13),
+    ],
+    ids=["14d01h-not-met", "14d00h-met", "13d23h-met"],
+)
+def test_criterion_7_judges_the_unrounded_wait_and_floors_only_the_shown_days(
+    tmp_path, monkeypatch, capsys, created_at: str, status: str, shown: int
+) -> None:
+    advisory_api = _advisory_api([{"created_at": created_at}])
+
+    def run(args, **_):
+        if args[:2] == ["git", "rev-parse"]:
+            return _completed(
+                args, returncode=0 if args[-1][len("refs/tags/v") :] in TAG_DATES else 1
+            )
+        if args[:2] == ["git", "log"]:
+            return _completed(args, TAG_DATES[args[-1][1:]])
+        if args[:2] == ["gh", "api"]:
+            return advisory_api(args)
+        return _completed(args, "[]")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(_SCRIPT, "datetime", _FixedNow)
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(TIMELINE_CHANGELOG, encoding="utf-8")
+
+    main(["--from", "v0.1.1", "--to", "v0.1.2", "--changelog", str(changelog), "--scorecard"])
+    card = capsys.readouterr().out
+    line = f"oldest untriaged repository advisory: {shown} days"
+
+    assert (
+        f"| 7 | No security advisory waits more than 14 days for triage | {status} | {line} |"
+        in card
+    )
+    assert line in card.splitlines()

@@ -6,7 +6,7 @@ import importlib.util
 import json
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -479,12 +479,20 @@ def _score_row(**extra) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("days", "status"),
-    [(15, "not met"), (14, "met"), (0, "met")],
-    ids=["over-14-days", "at-14-days", "none-in-triage"],
+    ("wait", "status", "days"),
+    [
+        (timedelta(days=15), "not met", 15),
+        (timedelta(days=14, seconds=1), "not met", 14),
+        (timedelta(days=14), "met", 14),
+        (timedelta(0), "met", 0),
+    ],
+    ids=["over-14-days", "one-second-over", "at-14-days", "none-in-triage"],
 )
-def test_criterion_7_reports_the_oldest_untriaged_advisory_age(days: int, status: str) -> None:
-    table = scorecard("0.2.1", _score_row(advisory_days=days), "microsoft/apm")
+def test_criterion_7_reports_the_oldest_untriaged_advisory_age(
+    wait: timedelta, status: str, days: int
+) -> None:
+    row = _score_row(advisory_wait_seconds=wait.total_seconds())
+    table = scorecard("0.2.1", row, "microsoft/apm")
     line = f"oldest untriaged repository advisory: {days} days"
 
     assert (
@@ -495,16 +503,20 @@ def test_criterion_7_reports_the_oldest_untriaged_advisory_age(days: int, status
 
 
 @pytest.mark.parametrize(
-    ("created", "days"),
-    [(ADVISORIES, 15), (ADVISORIES[1:], 1), ([], 0)],
+    ("created", "wait"),
+    [
+        (ADVISORIES, timedelta(days=15, hours=1)),
+        (ADVISORIES[1:], timedelta(days=1, hours=14)),
+        ([], timedelta(0)),
+    ],
     ids=["oldest-wins", "fresh", "none"],
 )
-def test_the_triage_read_ages_the_oldest_advisory_in_whole_days(
-    monkeypatch, created: list[dict], days: int
+def test_the_triage_read_ages_the_oldest_advisory_unrounded(
+    monkeypatch, created: list[dict], wait: timedelta
 ) -> None:
     monkeypatch.setattr(subprocess, "run", _advisory_api(created))
 
-    assert _SCRIPT.triage_advisory_age("microsoft/apm", ADVISORY_NOW) == days
+    assert _SCRIPT.triage_advisory_age("microsoft/apm", ADVISORY_NOW) == wait
 
 
 @pytest.mark.parametrize(
@@ -519,11 +531,11 @@ def test_the_triage_read_ages_the_oldest_advisory_in_whole_days(
 def test_an_unreadable_triage_read_is_not_measured_never_zero(monkeypatch, capsys, run) -> None:
     monkeypatch.setattr(subprocess, "run", run)
 
-    days = _SCRIPT.triage_advisory_age("microsoft/apm", ADVISORY_NOW)
-    table = scorecard("0.2.1", _score_row(advisory_days=days), "microsoft/apm")
+    wait = _SCRIPT.triage_advisory_age("microsoft/apm", ADVISORY_NOW)
+    table = scorecard("0.2.1", _score_row(advisory_wait_seconds=wait), "microsoft/apm")
     captured = capsys.readouterr()
 
-    assert days is None
+    assert wait is None
     assert (
         "| 7 | No security advisory waits more than 14 days for triage | not measured "
         "| the token cannot read repository security advisories |"

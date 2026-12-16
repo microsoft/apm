@@ -57,7 +57,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 _RELEASE_HEADING = re.compile(r"^## \[(\d+\.\d+\.\d+)\]", re.M)
@@ -100,7 +100,7 @@ CAVEAT = (
 )
 OFFLINE = "not measured (offline)"
 NOT_MEASURED = "not measured"
-TRIAGE_LIMIT_DAYS = 14
+TRIAGE_LIMIT = timedelta(days=14)  # criterion 7: more than this is "not met"
 ADVISORY_LINE = "oldest untriaged repository advisory: {}"
 _VERSION = re.compile(r"v?(\d+\.\d+\.\d+)")
 _PLACEHOLDER = re.compile(r"\be\.g\.", re.I)
@@ -312,13 +312,13 @@ def regressions_confirmed(
     return out
 
 
-def oldest_untriaged_days(created: Iterable[str], now: datetime) -> int:
-    """Whole days the oldest advisory in triage has waited at *now*; 0 when none is in triage."""
-    return max([0, *((now - datetime.fromisoformat(stamp)).days for stamp in created)])
+def oldest_untriaged_wait(created: Iterable[str], now: datetime) -> timedelta:
+    """How long the oldest advisory in triage has waited at *now*, unrounded; 0 when none is."""
+    return max([timedelta(0), *(now - datetime.fromisoformat(stamp) for stamp in created)])
 
 
-def triage_advisory_age(repo: str, now: datetime) -> int | None:
-    """Criterion 7 (#6278): days the oldest triage-state repository advisory has waited.
+def triage_advisory_age(repo: str, now: datetime) -> timedelta | None:
+    """Criterion 7 (#6278): how long the oldest triage-state repository advisory has waited.
 
     Requests each advisory's ``created_at`` only, so no identifier or title is
     read. A failed or forbidden read returns None (not measured), never 0.
@@ -339,7 +339,7 @@ def triage_advisory_age(repo: str, now: datetime) -> int | None:
         )
         if read.returncode != 0:
             return None
-        return oldest_untriaged_days(read.stdout.split(), now)
+        return oldest_untriaged_wait(read.stdout.split(), now)
     except (OSError, ValueError, TypeError):
         return None
 
@@ -348,12 +348,15 @@ def _criterion_7(row: dict) -> tuple[tuple[str, str], str]:
     """Criterion 7's (status, evidence) cell and its advisory line."""
     if not row.get("measured", True):
         return (OFFLINE, "rerun without --offline"), ADVISORY_LINE.format(OFFLINE)
-    days = row.get("advisory_days")
-    if days is None:
+    seconds = row.get("advisory_wait_seconds")
+    if seconds is None:
         cell = (NOT_MEASURED, "the token cannot read repository security advisories")
         return cell, ADVISORY_LINE.format(NOT_MEASURED)
-    line = ADVISORY_LINE.format(f"{days} days")
-    return ("met" if days <= TRIAGE_LIMIT_DAYS else "not met", line), line
+    # Judge the unrounded wait; whole days are for display only, so 14 days and
+    # 1 hour is "not met" even though it shows as 14 days.
+    wait = timedelta(seconds=seconds)
+    line = ADVISORY_LINE.format(f"{wait.days} days")
+    return ("met" if wait <= TRIAGE_LIMIT else "not met", line), line
 
 
 def scorecard(release: str, row: dict, repo: str) -> str:
@@ -569,7 +572,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         r_rows = regressions_confirmed(labelled, dates, ordered)
         c_rows = regression_candidates(issues, dates, text_match=args.text_match)
-    advisory_days = triage_advisory_age(args.repo, datetime.now(UTC)) if measured else None
+    wait = triage_advisory_age(args.repo, datetime.now(UTC)) if measured else None
+    advisory_wait_seconds = None if wait is None else wait.total_seconds()
 
     table = []
     for index, release in enumerate(releases):
@@ -589,7 +593,7 @@ def main(argv: list[str] | None = None) -> int:
                 "measured": measured,
                 "R": r if measured else None,
                 "R_candidates": c if measured else None,
-                "advisory_days": advisory_days,
+                "advisory_wait_seconds": advisory_wait_seconds,
                 "evidence_2": ", ".join(f"CHANGELOG.md:{line}" for line, _ in b + f)
                 or "CHANGELOG.md",
                 "evidence_6": ", ".join(f"{row.by} reverts {row.reverted}" for row in k) or "none",
