@@ -223,13 +223,21 @@ MAX_STALE_TTL = 7 * 24 * 3600  # 7 days -- stale cache usable on refresh failure
 CACHE_SCHEMA_VERSION = "7"  # Bump when cache format changes to auto-invalidate
 
 
-def policy_disabled_by_env() -> bool:
+def policy_disabled_by_env(*, requested: bool = False) -> bool:
     """Return True when ``APM_POLICY_DISABLE`` disables org policy for this process.
 
     The documented switch value is ``1``; other values leave policy on. Every
-    command that honours the switch reads it through this function.
+    command that honours the switch reads it through this function. A required
+    admin policy file (#3703 slice 2) refuses the switch, so it disables nothing
+    there; *requested* reports the switch itself, for the line naming that refusal.
     """
-    return os.environ.get("APM_POLICY_DISABLE", "").strip() == "1"
+    if os.environ.get("APM_POLICY_DISABLE", "").strip() != "1":
+        return False
+    if requested:
+        return True
+    from .admin_source import required_admin_file
+
+    return required_admin_file() is None
 
 
 @memoized_per_invocation("policy-chain", keep=keep_policy_answer)
