@@ -654,13 +654,16 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
     if not source.is_dir() or not invocation_active():
         return False  # a single-file package is synthesized, so it is recopied
     try:
-        written = _copier_view(source, source_side=True)
-        image = _copier_view(install_path, source_side=False)
+        written = _copier_listing(source, source_side=True)
+        image = _copier_listing(install_path, source_side=False)
+        if written is None or image is None or _shape(image) != _shape(written, copied=True):
+            return False
+        proven = _paired_files(written, image)
     except OSError:
         return False
-    if written is None or image is None or image != _as_copied(written):
+    if proven is None:
         return False
-    files = {rel: digest for rel, (kind, _mode, digest) in image.items() if kind == "file"}
+    files = {rel: digest for rel, (digest, _stamp) in proven.items()}
     # The digests integrate records for this image, from the hashes just taken; a
     # v1-3 lock records the legacy stream, which needs the bytes once more.
     digests = (
@@ -671,8 +674,14 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
     # Every reader that deploys a member takes only bytes hashing to its digest
     # here (sealed_files.read_sealed), so the recorded digests always describe the
     # deployed bytes: a member changed after this check is refused, nothing recorded.
+    # The stamp lets an unchanged member be served without hashing it again.
     token = sealed_files.seal_image(
-        install_path, {}, files, owner=dep_ref.get_display_name(), key=dep_key
+        install_path,
+        {},
+        files,
+        owner=dep_ref.get_display_name(),
+        key=dep_key,
+        stamps={rel: stamp for rel, (_digest, stamp) in proven.items()},
     )
     ctx.kept_local_images[dep_key] = (digests, token)
     return True
@@ -694,24 +703,18 @@ def kept_local_image(ctx, dep_key: str, install_path: Path):
     return digests if sealed_files.seal_of(install_path, dep_key) is token else None
 
 
-_Entry = tuple[str, int, "str | None"]
+def _copier_listing(root: Path, *, source_side: bool) -> dict[str, tuple[str, int, str]] | None:
+    """``{rel: (kind, mode or 0, path)}`` of every folder and file the copier writes.
 
-
-def _copier_view(root: Path, *, source_side: bool) -> dict[str, _Entry] | None:
-    """``{rel: (kind, mode, sha256)}`` of every folder and file the copier writes.
-
-    One walk, no link followed. Each file is read once through the path-security
-    owner (``O_NOFOLLOW``, ``S_ISREG`` on the open descriptor) and hashed in
-    fixed-size chunks; its mode and link count come from that descriptor, so a
-    file swapped for a link mid-walk is refused, never read through. On the source
+    One walk, no link followed, no file opened here: a folder's mode comes from its
+    entry, a file's from its open descriptor in :func:`_paired_files`. On the source
     side the entries the copier leaves out
     (:func:`apm_cli.security.gate.is_vcs_metadata_name`, the rule the copier itself
     reads) are left out; in an image one means it is not the copier's output. A
-    link, a special file or an unreadable folder proves nothing (the copier
-    dereferences links), so the view is None and the image is recopied; so is a
-    hard-linked image file.
+    link or an unreadable folder proves nothing (the copier dereferences links),
+    so the listing is None and the image is recopied.
     """
-    view: dict[str, _Entry] = {}
+    listing: dict[str, tuple[str, int, str]] = {}
     pending = [(os.fspath(root), "")]
     while pending:
         directory, prefix = pending.pop()
@@ -728,35 +731,71 @@ def _copier_view(root: Path, *, source_side: bool) -> dict[str, _Entry] | None:
                     info = child.stat(follow_symlinks=False)
                     if getattr(info, "st_reparse_tag", 0):
                         return None
-                    view[rel] = ("dir", stat.S_IMODE(info.st_mode), None)
+                    listing[rel] = ("dir", stat.S_IMODE(info.st_mode), child.path)
                     pending.append((child.path, rel + "/"))
-                    continue
-                read = _read_file(child.path)
-                if read is None or not (source_side or read[1] <= 1):
-                    return None
-                view[rel] = ("file", read[0], read[2])
-    return view
+                else:
+                    listing[rel] = ("file", 0, child.path)
+    return listing
 
 
-def _read_file(path: str) -> tuple[int, int, str] | None:
-    """``(mode, link count, sha256)`` of the regular file at *path*, read without
-    following a link; None when it is not one (a link, a special file)."""
+def _shape(listing: dict[str, tuple[str, int, str]], *, copied: bool = False) -> dict:
+    """Each entry's kind and folder mode; *copied* adds the owner rwx the copier grants."""
+    grant = stat.S_IRWXU if copied else 0
+    return {
+        rel: (kind, mode | grant if kind == "dir" else 0)
+        for rel, (kind, mode, _path) in listing.items()
+    }
+
+
+def _paired_files(written, image) -> dict[str, tuple[str, tuple[int, int, int]]] | None:
+    """``{rel: (sha256, stamp)}`` of image files equal to their source files, else None.
+
+    Both files are opened without following a link (the path-security owner,
+    ``S_ISREG`` on the descriptor), and mode and link count come from those
+    descriptors: a file swapped for a link mid-walk is refused, never read through.
+    The two are compared chunk by chunk and only the image is hashed, once; its
+    digest and its descriptor's ``(st_ino, st_size, st_mtime_ns)`` seal it.
+    """
     from apm_cli.utils.path_security import open_regular_file
 
-    try:
-        handle = open_regular_file(Path(path))
-    except OSError:
-        return None
-    with handle:
-        opened = os.fstat(handle.fileno())
-        digest = hashlib.file_digest(handle, "sha256").hexdigest()
-    return stat.S_IMODE(opened.st_mode), opened.st_nlink, digest
+    proven: dict[str, tuple[str, tuple[int, int, int]]] = {}
+    owner_rw = stat.S_IRUSR | stat.S_IWUSR
+    for rel, (kind, _mode, image_path) in image.items():
+        if kind != "file":
+            continue
+        try:
+            source_file = open_regular_file(Path(written[rel][2]))
+        except OSError:
+            return None
+        with source_file:
+            try:
+                image_file = open_regular_file(Path(image_path))
+            except OSError:
+                return None
+            with image_file:
+                source_status = os.fstat(source_file.fileno())
+                status = os.fstat(image_file.fileno())
+                if status.st_nlink > 1 or stat.S_IMODE(status.st_mode) != (
+                    stat.S_IMODE(source_status.st_mode) | owner_rw
+                ):
+                    return None
+                digest = _hash_if_equal(source_file, image_file)
+        if digest is None:
+            return None
+        proven[rel] = (digest, (status.st_ino, status.st_size, status.st_mtime_ns))
+    return proven
 
 
-def _as_copied(view: dict[str, _Entry]) -> dict[str, _Entry]:
-    """*view* as the copier writes it: same bytes, mode plus owner write (#5544)."""
-    owner = {"dir": stat.S_IRWXU, "file": stat.S_IRUSR | stat.S_IWUSR}
-    return {rel: (kind, mode | owner[kind], digest) for rel, (kind, mode, digest) in view.items()}
+def _hash_if_equal(source_file, image_file) -> str | None:
+    """The image's SHA-256 when its bytes equal the source's, else None (fixed buffer)."""
+    hasher = hashlib.sha256()
+    while True:
+        chunk = image_file.read(1 << 16)
+        if chunk != source_file.read(len(chunk) or 1):
+            return None
+        if not chunk:
+            return hasher.hexdigest()
+        hasher.update(chunk)
 
 
 def copy_local_dependency(dep_ref, install_path, *, declaring_dir, source_root, user_scope):
