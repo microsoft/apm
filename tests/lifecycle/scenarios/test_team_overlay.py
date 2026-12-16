@@ -808,6 +808,97 @@ def test_a_personal_force_install_keeps_a_tracked_file_on_a_shared_root(tmp_path
     assert ".agents/skills/review" not in bob.git("status", "--porcelain").stdout, args
 
 
+def _apm_without_git_answers(dev: Dev, failure: str, tmp_path: Path, *args: str):
+    """Run ``apm *args`` while git cannot report what it tracks: git absent from PATH,
+    or this clone's index corrupt."""
+    if failure == "corrupt-index":
+        (dev.project / ".git" / "index").write_bytes(b"not an index\n")
+        return dev.apm(*args)
+    empty = tmp_path / "no-git-bin"
+    empty.mkdir(exist_ok=True)
+    saved = dev.env.get("PATH")
+    dev.env["PATH"] = str(empty)
+    try:
+        return dev.apm(*args)
+    finally:
+        if saved is None:
+            dev.env.pop("PATH", None)
+        else:
+            dev.env["PATH"] = saved
+
+
+@pytest.mark.parametrize("failure", ["no-git", "corrupt-index"])
+def test_a_personal_force_install_keeps_existing_files_when_git_cannot_say(
+    tmp_path: Path, failure: str
+) -> None:
+    # #6608 QL F-E fail closed (Seat J v2): when git cannot report tracking, "unknown"
+    # never reads as "nothing tracked": a personal --force keeps the existing tracked
+    # file and names it once with the reason.
+    world = TeamWorld(tmp_path)
+    _shared_skill_team(world, "claude")
+    bob = world.dev("bob", harness="cursor")
+    skill = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    team_bytes = skill.read_bytes()
+
+    result = _apm_without_git_answers(
+        bob, failure, tmp_path, "install", "--force", "--target", "cursor"
+    )
+
+    args = _args(bob, result)
+    assert skill.read_bytes() == team_bytes, args
+    named = [
+        line
+        for line in (result.stdout + result.stderr).splitlines()
+        if ".agents/skills/review" in line and "git could not report" in line
+    ]
+    assert len(named) == 1 and "[!]" in named[0], (named, args)
+
+
+def test_a_team_force_install_overwrites_when_git_cannot_say(tmp_path: Path) -> None:
+    # QL ruling: team writes never consulted git tracking, so in the unknown state a
+    # team --force (copilot on the shared root) still overwrites, as on main.
+    world = TeamWorld(tmp_path)
+    _shared_skill_team(world, "copilot")
+    bob = world.dev("bob", harness="cursor")
+    skill = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+
+    result = _apm_without_git_answers(
+        bob, "corrupt-index", tmp_path, "install", "--force", "--target", "copilot,cursor"
+    )
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert skill.read_text(encoding="utf-8") == _SKILL, args
+    assert "Not writing" not in result.stdout + result.stderr, args
+
+
+def test_a_recorded_personal_rule_still_refreshes_when_git_cannot_say(tmp_path: Path) -> None:
+    # The control: APM's own recorded, unmodified personal rule is managed, so it still
+    # refreshes under --force in the unknown state.
+    world = TeamWorld(tmp_path)
+    ana = _rule_team(world, tracked_rule=None)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    rule_rel = next(
+        p
+        for p in json.loads(state.read_text("utf-8"))["receipt"]["files"]
+        if p.startswith(".cursor/rules/")
+    )
+    ana.write("packages/p/.apm/instructions/p.instructions.md", _RULE + "Also q.\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("rule grows")
+    bob.pull()
+
+    result = _apm_without_git_answers(
+        bob, "corrupt-index", tmp_path, "install", "--force", "--target", "cursor"
+    )
+
+    args = (_args(bob, first), _args(bob, result))
+    assert b"Also q." in (bob.project / rule_rel).read_bytes(), args
+
+
 def test_force_still_refreshes_an_untracked_personal_rule_apm_wrote(tmp_path: Path) -> None:
     # #6608 QL F-E (c), negative control: --force still rewrites a personal rule APM
     # deployed (receipt-proven, untracked) when the package's rule changes.

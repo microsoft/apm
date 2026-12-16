@@ -162,15 +162,20 @@ def writing_for(target: str) -> Iterator[None]:
         _WRITER.reset(token)
 
 
-def protect_tracked_personal(paths: Iterable[str], harnesses: Iterable[str]) -> None:
+def protect_tracked_personal(
+    paths: Iterable[str], harnesses: Iterable[str], *, unknown: str | None = None
+) -> None:
     """Mark the files git tracks where this install's personal *harnesses* deploy
-    (#6608 F-E): no write for one of them goes over such a file, --force or not."""
+    (#6608 F-E): no write for one of them goes over such a file, --force or not.
+    *unknown* is why git could not say: then every existing file is kept (QL)."""
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo(_TRACKED_PERSONAL)
     if memo is not None:
         memo.setdefault("paths", set()).update(paths)
         memo.setdefault("writers", set()).update(harnesses)
+        if unknown is not None:
+            memo["unknown"] = unknown
 
 
 def tracked_personal_refusal(
@@ -188,7 +193,15 @@ def tracked_personal_refusal(
     if memo is None:
         if not force or target_path is None or not _git_tracks(target_path):
             return None
-    elif _WRITER.get() not in memo.get("writers", ()) or not _marked(memo["paths"], key):
+    elif _WRITER.get() not in memo.get("writers", ()):
+        return None
+    elif (reason := memo.get("unknown")) is not None:
+        # An existing file that is not APM's own record reaches here only (QL).
+        return (
+            f"Not writing {key}: git could not report which files it tracks ({reason}), "
+            "so a personal harness leaves existing files alone."
+        )
+    elif not _marked(memo["paths"], key):
         return None
     return (
         f"Not writing {key} for you: git tracks it, and a personal harness never "
@@ -203,20 +216,23 @@ def _marked(paths: set[str], key: str) -> bool:
 
 
 def _git_tracks(path: Path) -> bool:
-    """Whether git tracks *path* (one unmemoised probe; any doubt keeps the file)."""
+    """Whether git tracks *path* (one unmemoised probe; any doubt answers yes)."""
     import subprocess
 
     from apm_cli.cache.cached_repo import inert_git_args
     from apm_cli.utils.git_env import get_git_executable
 
-    command = [get_git_executable(), *inert_git_args(), "-C", str(path.parent)]
     try:
+        command = [get_git_executable(), *inert_git_args(), "-C", str(path.parent)]
         done = subprocess.run(
-            [*command, "ls-files", "--error-unmatch", "--", path.name],
+            [*command, "ls-files", "-z", "--", path.name],
             capture_output=True,
             check=False,
             timeout=30,
         )
     except (OSError, subprocess.SubprocessError):
         return True
-    return done.returncode == 0
+    if done.returncode != 0:
+        # Outside any repository nothing is tracked; any other failure keeps the file.
+        return b"not a git repository" not in done.stderr
+    return bool(done.stdout)  # a clean answer naming nothing means untracked

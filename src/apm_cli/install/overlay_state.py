@@ -63,14 +63,23 @@ def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     )
 
 
+class TrackingUnknownError(Exception):
+    """Git could not report which files it tracks: never read as "nothing tracked"."""
+
+
 def tracked_under(project_root: Path, roots: Iterable[str]) -> frozenset[str]:
-    """Every file git tracks under the project-relative *roots* (one batched call)."""
+    """Every file git tracks under the project-relative *roots* (one batched call).
+
+    Raises :class:`TrackingUnknownError` (with the reason) when git cannot answer.
+    """
     wanted = sorted({root.rstrip("/") for root in roots if root})
     if not wanted:
         return frozenset()
     done = git_run(project_root, "ls-files", "-z", "--", *wanted)
-    if done is None or done.returncode != 0:
-        return frozenset()
+    if done is None:
+        raise TrackingUnknownError("git could not run")
+    if done.returncode != 0:
+        raise TrackingUnknownError(f"git ls-files exited {done.returncode}")
     return frozenset(path for path in done.stdout.decode("utf-8").split("\0") if path)
 
 

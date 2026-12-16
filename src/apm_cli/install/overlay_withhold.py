@@ -109,7 +109,7 @@ def protect_tracked_outputs(ctx, harnesses) -> None:
     import posixpath
 
     from apm_cli.core.deployment_personal import protect_tracked_personal
-    from apm_cli.install.overlay_state import tracked_under
+    from apm_cli.install.overlay_state import TrackingUnknownError, tracked_under
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     roots: set[str] = set()
@@ -121,7 +121,10 @@ def protect_tracked_outputs(ctx, harnesses) -> None:
             root = getattr(mapping, "deploy_root", None) or target.root_dir
             if not posixpath.isabs(root) and not root.startswith("~"):
                 roots.add(posixpath.join(root, mapping.subdir) if mapping.subdir else root)
-    protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
+    try:
+        protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
+    except TrackingUnknownError as unknown:  # fail closed: keep every existing file
+        protect_tracked_personal((), harnesses, unknown=str(unknown))
 
 
 def _record_withheld(ctx, name: str, path: str, kind: str) -> None:
