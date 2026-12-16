@@ -1,4 +1,4 @@
-"""The one APM-managed ``.git/info/exclude`` block per worktree, as text (#6608 T5).
+"""The one APM-managed block per worktree in git's exclude file, as text (#6608 T5).
 
 Pure rendering: which lines a worktree's block holds, keyed by its path. Sibling
 worktrees' blocks and lines APM did not write keep every byte. A moved checkout's
@@ -90,3 +90,41 @@ def block_keys(existing: str) -> list[str]:
     stripped = [line.rstrip("\r\n") for line in existing.splitlines()]
     keys = [line[len(BLOCK_START) :] for line in stripped if line.startswith(BLOCK_START)]
     return [key for key in keys if _span(stripped, key) is not None]
+
+
+def block_patterns(existing: str, worktree: Path) -> frozenset[str]:
+    """The patterns of this worktree's managed block; none for an unterminated one."""
+    key = block_key(worktree)
+    lines = [line.rstrip("\r\n") for line in existing.splitlines()]
+    if BLOCK_START + key not in lines:
+        return frozenset()
+    rest = lines[lines.index(BLOCK_START + key) + 1 :]
+    if BLOCK_END + key not in rest:
+        return frozenset()
+    return frozenset(rest[: rest.index(BLOCK_END + key)])
+
+
+_NAMED_BLOCKS: set[str] = set()
+
+
+def name_unmatched_blocks(
+    existing: str, worktree: Path, previous: list[Path], display: str
+) -> None:
+    """Name, once, each managed block whose checkout is gone and that no verified receipt
+    claims (a copy, or a move to another filesystem): kept, never deleted (FQ6YE)."""
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.console import _rich_warning
+
+    mine = {block_key(worktree), *(block_key(old) for old in previous)}
+    for key in block_keys(existing):
+        if key in mine or "\\" in key or Path(key).exists() or key in _NAMED_BLOCKS:
+            continue
+        _NAMED_BLOCKS.add(key)
+        _rich_warning(
+            kept_note(
+                f"the personal-file block for {key} in {display}",
+                "no checkout is there now and this clone cannot prove it was",
+                "Remove that block by hand if that clone is gone.",
+            ),
+            symbol="warning",
+        )

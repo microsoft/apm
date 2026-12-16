@@ -9,8 +9,7 @@ set (the OpenAPM spec requires a non-empty list; #6609 amends it).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from apm_cli.core.scope import manifest_file
@@ -103,33 +102,10 @@ def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str]
         except OverlayStateUnreadable as error:  # an unreadable record keeps its bytes
             name_unreadable(error)
 
-    with _restored_on_failure(project_root):
+    from apm_cli.install.overlay_state import personal_state_restored
+
+    with personal_state_restored(project_root):  # neither half lands alone (FSN2O)
         return _write(project_root, update, promote)
-
-
-@contextmanager
-def _restored_on_failure(project_root: Path) -> Iterator[None]:
-    """This checkout's personal state (the .git/apm overlay file, info/exclude) restored
-    byte-for-byte when a promotion or the apm.yml edit fails, so neither half lands
-    alone (#6608 FSN2O). A linked file is never written through; it was refused."""
-    import os
-
-    from apm_cli.install.overlay_state import exclude_target, state_path
-
-    located = exclude_target(project_root)
-    files = [p for p in (state_path(project_root), located and located[0]) if p]
-    before = {p: p.read_bytes() if p.is_file() else None for p in files if not p.is_symlink()}
-    try:
-        yield
-    except BaseException:
-        for path, data in before.items():
-            if data is None:
-                path.unlink(missing_ok=True)
-                continue
-            scratch = path.with_name(f".{path.name}.restore")
-            scratch.write_bytes(data)
-            os.replace(scratch, path)
-        raise
 
 
 def remove_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
