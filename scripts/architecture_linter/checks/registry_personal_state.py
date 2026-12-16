@@ -10,13 +10,12 @@ recorded personal copies (``security/file_scanner.py``, #6490) and the
 ``personal`` package itself import ``apm_cli.personal``, and only
 ``lens/inventory.py`` imports the personal layer.
 
-The per-clone state folder ``<git-dir>/apm/`` has one owner,
-``personal/store.py``: other per-clone state (the personal harness overlay,
-once-per-clone notices) is a file there reached only through
-``checkout_state_file``. So no other module builds a ``<git-dir>/apm`` path,
-and the overlay may import only that accessor and ``find_checkout``. The one
-named exception is the released-sources record (``core/released_sources.py``,
-#6571), which keeps its own ``released-sources/`` subfolder there.
+The per-clone state folder ``<git-dir>/apm/`` has one path owner,
+``core/git_checkout.py``'s ``checkout_state_file(git_dir, name)``: the personal
+skill record (``personal/store.py``), the personal harness overlay, once-per-clone
+notices and the released-sources record (``released-sources/<key>``, #6571) all
+reach their file through it. So no other module builds a ``<git-dir>/apm`` path,
+and the overlay may import only the store's accessor and ``find_checkout``.
 """
 
 from __future__ import annotations
@@ -47,11 +46,9 @@ _LAYER_READERS = frozenset({"src/apm_cli/lens/inventory.py"})
 _STATE_FILE_USERS = frozenset({"src/apm_cli/install/overlay_state.py"})
 _STATE_FILE_NAMES = frozenset({"ProfileError", "checkout_state_file", "find_checkout"})
 _STATE_RULE_ID = "registry_delegation.checkout_state_owner"
-_STORE = "src/apm_cli/personal/store.py"
-# Closed world: personal/store.py owns the files in <git-dir>/apm/; the released-
-# sources record (#6571) keeps its own subfolder, released-sources/, reached
-# through the core checkout owner. No other module builds a path there.
-_STATE_DIR_BUILDERS = frozenset({_STORE, "src/apm_cli/core/released_sources.py"})
+# Closed world: core/git_checkout.py's checkout_state_file is the one builder of a
+# path in <git-dir>/apm/; the store, the overlay and released_sources call it.
+_STATE_DIR_BUILDERS = frozenset({"src/apm_cli/core/git_checkout.py"})
 _STATE_IMPORT = re.compile(r"^\s*from\s+apm_cli\.personal\.store\s+import\s+([\w\s,]+)$")
 
 _PERSONAL_IMPORT = re.compile(
@@ -134,8 +131,8 @@ def _builds_checkout_state(node: ast.AST) -> bool:
 
 
 def _check_checkout_state_owner(provider: FactsProvider) -> Iterable[Violation]:
-    """Only personal/store.py (and #6571's released-sources record) builds a path
-    under ``<git-dir>/apm/``."""
+    """Only core/git_checkout.py's checkout_state_file builds a path under
+    ``<git-dir>/apm/``."""
     findings: list[Violation] = []
     for path in _python_paths(provider, under=_SRC):
         if path in _STATE_DIR_BUILDERS:
@@ -152,8 +149,8 @@ def _check_checkout_state_owner(provider: FactsProvider) -> Iterable[Violation]:
             violation(
                 _STATE_RULE_ID,
                 path,
-                "<git-dir>/apm/ is per-clone state owned by personal/store.py; reach a "
-                "file there through checkout_state_file",
+                "<git-dir>/apm/ is per-clone state whose paths only "
+                "core/git_checkout.checkout_state_file builds; reach a file there through it",
                 line=node.lineno,
             )
             for node in ast.walk(tree)
@@ -181,8 +178,8 @@ RULES: tuple[Rule, ...] = (
         group=GROUP,
         guard_ids=("registry-delegation-checkout-state-owner",),
         description=(
-            "Per-clone state under <git-dir>/apm/ has one owner, personal/store.py; other "
-            "state files there are reached only through checkout_state_file."
+            "Per-clone state under <git-dir>/apm/ has one path owner, "
+            "core/git_checkout.checkout_state_file; every state file there is reached through it."
         ),
         check=_check_checkout_state_owner,
     ),

@@ -9,8 +9,16 @@ own, Git never stages it and it moves with the checkout.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
+
+STATE_DIRNAME = "apm"
+# Per-clone state in <git-dir>/apm/: one file per concern, and named sub-folders
+# holding one file per key (released-sources/<key>, #6571).
+_STATE_FILES = frozenset({"personal-skills", "harness-overlay", "notices"})
+_STATE_FOLDERS = frozenset({"released-sources"})
+_STATE_KEY = re.compile(r"^[0-9a-f]{1,64}$")
 
 
 class CheckoutError(Exception):
@@ -74,6 +82,34 @@ def _linked_worktree(candidate: Path, marker: Path) -> Path:
 def find_git_checkout(project: Path) -> GitCheckout | None:
     """The checkout holding *project*, read from ``.git`` without running Git.
 
+    One walk per project spelling per command: inside an invocation scope the
+    answer (or its refusal) is kept for every later caller (the overlay, the
+    personal store, the released-sources record); a lifecycle script's
+    ``forget_invocation_memos`` drops it, and outside a scope every call walks.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("git-checkout")
+    key = os.fspath(project)
+    if memo is not None and key in memo:
+        found = memo[key]
+        if isinstance(found, CheckoutError):
+            raise CheckoutError(str(found))
+        return found
+    try:
+        found = _walk_to_checkout(project)
+    except CheckoutError as exc:
+        if memo is not None:
+            memo[key] = exc
+        raise
+    if memo is not None:
+        memo[key] = found
+    return found
+
+
+def _walk_to_checkout(project: Path) -> GitCheckout | None:
+    """The checkout holding *project*: the walk :func:`find_git_checkout` keeps.
+
     A ``.git`` directory is the main worktree's Git directory; a ``.git`` file
     (``gitdir: <path>``) points a linked worktree at its own one, which must
     point back at it. A ``.git`` that is a link is refused before anything is
@@ -93,3 +129,29 @@ def find_git_checkout(project: Path) -> GitCheckout | None:
                 project=project, git_dir=_linked_worktree(candidate, marker), worktree=candidate
             )
     return None
+
+
+def checkout_state_file(git_dir: Path, name: str, *, refuse_links: bool = True) -> Path:
+    """This checkout's ``<git-dir>/apm/<name>.json``: the one builder of a path there.
+
+    *name* is a per-clone concern (``personal-skills``, ``harness-overlay``,
+    ``notices``) or ``<folder>/<key>`` for a named sub-folder
+    (``released-sources/<hex key>``). A link on the path raises
+    :class:`CheckoutError` unless *refuse_links* is False (a caller that reports
+    the link itself). The folder is not created here.
+    """
+    folder, _, key = name.partition("/")
+    known = (
+        (folder in _STATE_FOLDERS and _STATE_KEY.fullmatch(key)) if key else name in _STATE_FILES
+    )
+    if not known:
+        raise ValueError(f"unknown per-clone state {name!r}")
+    path = Path(git_dir) / STATE_DIRNAME / f"{name}.json"
+    if refuse_links:
+        from apm_cli.utils.path_security import has_symlink_component
+
+        if has_symlink_component(Path(git_dir), path):
+            raise CheckoutError(
+                f"A link sits on the per-clone state path {path}; it is not followed."
+            )
+    return path

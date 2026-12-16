@@ -79,23 +79,15 @@ def state_path(project_root: Path, *, create: bool = False) -> Path | None:
 def _checkout(project_root: Path):
     """This project's checkout, read without running git; ``None`` outside git or on a link.
 
-    One ``.git`` walk per project per command: the state file, the receipt and its
-    identity all ask for the same checkout.
+    The ``.git`` walk is kept once per command by its owner
+    (:func:`apm_cli.core.git_checkout.find_git_checkout`).
     """
-    from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.personal.store import ProfileError, find_checkout
 
-    memo = invocation_memo("overlay-checkout")
-    key = os.fspath(project_root)
-    if memo is not None and key in memo:
-        return memo[key]
     try:
-        checkout = find_checkout(project_root)
+        return find_checkout(project_root)
     except ProfileError:
-        checkout = None
-    if memo is not None:
-        memo[key] = checkout
-    return checkout
+        return None
 
 
 def in_git_checkout(project_root: Path) -> bool:
