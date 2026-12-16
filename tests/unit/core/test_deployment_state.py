@@ -88,7 +88,8 @@ def test_legacy_package_claims_share_one_handoff_decision() -> None:
     assert callable(reconcile)
     claims = reconcile(
         package_keys=("loser", "winner"),
-        current_claims={"loser": [shared, unique], "winner": [shared]},
+        # Packages report in integration order (rank): the winner reports first (#6693).
+        current_claims={"winner": [shared], "loser": [shared, unique]},
         prior_files={"loser": [shared, unique], "winner": []},
         prior_hashes={
             "loser": {shared: "sha256:shared", unique: "sha256:unique"},

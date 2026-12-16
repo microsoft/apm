@@ -693,11 +693,7 @@ def _warn_claude_marketplace_policy(project_root: Path) -> None:
         owned = native_ownership(lockfile) if lockfile is not None else {}
     except Exception:
         return  # the lockfile checks own every read failure and its remedy
-    plugins = [
-        own.record.name
-        for own in owned.values()
-        if CLAUDE in (own.harnesses if own.declared is None else own.declared)
-    ]
+    plugins = [own.record.name for own in owned.values() if CLAUDE in own.activated]
     marketplace_dir = plugins_root(get_workspace_deploy_root(project_root))
     for line in marketplace_policy_warnings(
         marketplace_dir, plugins, user_scope=is_user_workspace(project_root)
@@ -872,6 +868,9 @@ def _route_ci_policy_outcome(cfg: _AuditConfig, fetch_result, *, auto_discovered
                 "Check the source or set policy.fetch_failure_default=block."
             )
     cause = _policy_outcome_cause(fetch_result)
+    if fetch_result.policy is not None and not route.blocks:
+        # Before an empty policy is discarded: a typo can empty it (#6638).
+        _announce_policy_load_notices(fetch_result)
 
     if route.disabled:
         if auto_discovered:
@@ -898,6 +897,16 @@ def _route_ci_policy_outcome(cfg: _AuditConfig, fetch_result, *, auto_discovered
         if auto_discovered or fetch_result.policy is None:
             fetch_result = None
     return fetch_result
+
+
+def _announce_policy_load_notices(fetch_result) -> None:
+    """The newer-minor notice and unknown nested keys, once, on stderr (#6626, #6638)."""
+    from ..policy.parser import nested_key_warnings, schema_notice
+
+    notice = schema_notice(fetch_result.warnings)
+    lines = ([notice] if notice else []) + nested_key_warnings(fetch_result.warnings)
+    for line in dict.fromkeys(lines):  # a parent and leaf naming one key print it once
+        click.echo(f"{STATUS_SYMBOLS['warning']} {line}", err=True)
 
 
 def _echo_replay_summary(verbose: bool) -> None:

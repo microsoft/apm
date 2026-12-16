@@ -17,6 +17,13 @@ steps:
   - n: 1
     run: [apm install --mcp io.github.github/github-mcp-server --transport http]
     exit: 0
+    docs:
+      page: quickstart.mdx
+      commands: [apm install --mcp io.github.github/github-mcp-server --transport http]
+      output:
+        - "[i] Targets: claude, copilot  (source: apm.yml)"
+        - "|  [+]  io.github.github/github-mcp-server -> Claude Code, Copilot CLI (configured)"
+        - "[*] Configured 1 server"
     files: [apm.yml, apm.lock.yaml, .mcp.json]
     key_lines:
       - "io.github.github/github-mcp-server -> Claude Code, Copilot CLI (configured)"

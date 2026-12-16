@@ -35,6 +35,7 @@ from apm_cli.utils.patterns import (
     yaml_plain_scalar,
 )
 from apm_cli.utils.realpath import resolve_path
+from apm_cli.utils.sealed_probe import read_package_text
 from apm_cli.utils.yaml_io import loads_frontmatter
 
 if TYPE_CHECKING:
@@ -171,7 +172,7 @@ class InstructionIntegrator(BaseIntegrator):
 
         Preserves applyTo: frontmatter and all content as-is.
         """
-        content = content if content is not None else source.read_text(encoding="utf-8")
+        content = content if content is not None else read_package_text(source)
         content, links_resolved = self.resolve_links(content, source, target)
         write_text_lf(target, content)
         return links_resolved
@@ -198,7 +199,7 @@ class InstructionIntegrator(BaseIntegrator):
         package_name: str = "",
     ) -> _PreparedInstruction:
         """Read and validate one instruction without writing target files."""
-        content = source.read_text(encoding="utf-8")
+        content = read_package_text(source)
         try:
             metadata, body = self._parse_frontmatter(content)
         except yaml.YAMLError as exc:
@@ -276,7 +277,7 @@ class InstructionIntegrator(BaseIntegrator):
         the single home for "which formats transform".  Any ``fmt`` outside it
         is copied verbatim (identity transform).
         """
-        content = prepared.content if prepared is not None else source.read_text(encoding="utf-8")
+        content = prepared.content if prepared is not None else read_package_text(source)
         try:
             content = self.convert_rule_content(content, fmt)
         except yaml.YAMLError as exc:

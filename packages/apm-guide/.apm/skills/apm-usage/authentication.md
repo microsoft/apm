@@ -35,7 +35,9 @@ eval "$(apm auth github.com --export)"
 ```
 
 `apm auth` does not register a marketplace or install anything; it only
-resolves or helps you create a token for `HOST`.
+resolves or helps you create a token for `HOST`. With `--export`, stdout is
+exactly one LF-terminated `export VAR='<token>'` line with the real token;
+narration goes to stderr.
 
 ## Token precedence chain
 
@@ -216,6 +218,14 @@ through `GITLAB_HOST` or `APM_GITLAB_HOSTS`. `type: gitlab` selects backend/API
 routing only; other hinted hosts use host-scoped `git credential fill` or
 public access and do not receive global GitLab tokens. GitHub PAT variables are
 not used for GitLab-class hosts.
+
+GitLab token scopes: a fine-grained token needs Code: Download, Repository:
+Read and Commit: Read on the projects or group (User: Read only for
+`apm auth --check`); a classic token needs `read_repository`, plus `read_api`
+for commit lookups and `--check`. On a token that cannot read `/user` (HTTP 403
+`insufficient_scope` / `insufficient_granular_scope`), `apm auth --check` keeps
+the credential, says repository access is not checked, and exits 0; a 401 or
+any other 403 is rejected (exit 1).
 See the main [authentication guide](https://microsoft.github.io/apm/getting-started/authentication/)
 for the full host-class precedence rules.
 

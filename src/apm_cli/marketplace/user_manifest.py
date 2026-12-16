@@ -69,8 +69,10 @@ def _parse_entry(entry: object, manifest_path: Path, index: int) -> DeclaredMark
 
     if not isinstance(entry, Mapping):
         raise _entry_error(manifest_path, index, "expected a mapping with 'name' and 'source'")
+    from ..models.manifest_contract import unknown_fields_ignored
+
     unknown = [str(key) for key in entry if key not in _ENTRY_KEYS]
-    if unknown:
+    if unknown and not unknown_fields_ignored():
         raise _entry_error(
             manifest_path,
             index,
@@ -112,9 +114,21 @@ def parse_declared_marketplaces(
 ) -> list[DeclaredMarketplace]:
     """Return the validated ``marketplaces:`` entries of a user manifest.
 
+    A manifest naming a newer OpenAPM minor ignores entry keys this APM does
+    not know (#6625); every other manifest rejects them.
+
     Raises:
         ValueError: The declaration is malformed or names a duplicate.
     """
+    from ..models.manifest_contract import interpreting_manifest
+
+    with interpreting_manifest(data):
+        return _parse_declared_marketplaces(data, manifest_path)
+
+
+def _parse_declared_marketplaces(
+    data: Mapping[str, Any], manifest_path: Path
+) -> list[DeclaredMarketplace]:
     raw = data.get(MARKETPLACES_KEY)
     if raw is None:
         return []

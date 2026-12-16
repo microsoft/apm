@@ -10,6 +10,7 @@ NET=none
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -171,3 +172,68 @@ def test_credential_values_never_reach_command_output_or_artifacts(
     inputs = {config_json, project / "apm.lock.yaml", bad / "apm.yml"}
     leaked = _files_containing_token(isolated.root, allowed=inputs)
     assert leaked == [], leaked
+
+
+# GitLab's documented token prefixes (https://docs.gitlab.com/security/tokens/#token-prefixes),
+# each in the routable form <prefix><payload>.<version>.<length+crc>, whose '.' segments
+# are part of the token, plus one plain personal access token.
+_GITLAB_PREFIXES = (
+    "glpat-",
+    "gloas-",
+    "gldt-",
+    "glrt-",
+    "glrtr-",
+    "glcbt-",
+    "gljsrt-",
+    "glptt-",
+    "glft-",
+    "glimt-",
+    "glagent-",
+    "glwt-",
+    "glsoat-",
+    "glffct-",
+)
+_GITLAB_PAYLOAD = "EL25dAKXDUtqLnIQHEpkG86MQM"
+_GITLAB_TOKENS = (
+    *(f"{p}{_GITLAB_PAYLOAD}.01.0r1ajj2i3" for p in _GITLAB_PREFIXES),
+    f"glpat-{_GITLAB_PAYLOAD}",
+)
+
+
+def test_every_documented_gitlab_token_form_is_masked_in_mcp_output(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Every documented GitLab token form in a packed .mcp.json is masked in output and
+    in every artifact (credential-value-rendering; the GitLab mask owner, #6765)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=90)
+    project = isolated.work_root / "plugin"
+    skill = project / ".apm" / "skills" / "review" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: review\ndescription: Review.\n---\nReview.\n")
+    (project / "apm.yml").write_text(
+        "name: plugin\nversion: 1.0.0\ndescription: d\nauthor: a\nlicense: MIT\n"
+        "targets: [claude]\n",
+        encoding="ascii",
+    )
+    servers = {
+        f"s{index}": {"command": "npx", "args": ["-y", "server", token]}
+        for index, token in enumerate(_GITLAB_TOKENS)
+    }
+    (project / ".mcp.json").write_text(json.dumps({"mcpServers": servers}, indent=2) + "\n")
+
+    result = runner.run(("pack", "--verbose"), cwd=project, env=isolated.subprocess_env())
+
+    assert result.returncode == 0, _evidence(result)
+    for stream in (result.stdout, result.stderr):
+        assert _GITLAB_PAYLOAD not in stream, _evidence(result)
+        assert "0r1ajj2i3" not in stream, _evidence(result)
+    mcp_input = project / ".mcp.json"
+    artifacts = [p for p in isolated.root.rglob("*") if p.is_file() and p != mcp_input]
+    assert artifacts, _evidence(result)
+    for path in artifacts:
+        data = path.read_bytes()
+        assert _GITLAB_PAYLOAD.encode() not in data, path
+        assert b"0r1ajj2i3" not in data, path
+    withheld = result.stdout + result.stderr
+    assert all(f"s{index}.args[2]" in withheld for index in range(len(_GITLAB_TOKENS))), withheld
