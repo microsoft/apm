@@ -154,3 +154,21 @@ def test_apply_refuses_a_manifest_install_would_reject(tmp_path: Path) -> None:
         )
 
     assert manifest.read_bytes() == original
+
+
+def test_an_env_secret_copied_into_args_is_not_adopted(tmp_path: Path) -> None:
+    secret = "s3cr3t-v4lue-77"
+    found = _servers(
+        tmp_path, {"leak": {"command": "srv", "args": [secret], "env": {"TOKEN": secret}}}
+    )
+
+    assert found["leak"]["status"] == "unsupported", found["leak"]
+    assert secret not in json.dumps(harness_additions(list(found.values()), {}))
+    assert secret in (tmp_path / ".mcp.json").read_text(encoding="utf-8")
+
+
+def test_an_empty_tools_restriction_is_not_silently_widened(tmp_path: Path) -> None:
+    found = _servers(tmp_path, {"none": {"command": "srv", "tools": []}})
+
+    assert found["none"]["status"] == "unsupported", found["none"]
+    assert '"tools": []' in (tmp_path / ".mcp.json").read_text(encoding="utf-8")
