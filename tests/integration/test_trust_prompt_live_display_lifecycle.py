@@ -406,7 +406,7 @@ _AP_SWAPPED = _HOOK.replace("echo guard", "echo swapped")
 
 
 _S2A = pytest.mark.xfail(
-    strict=True, reason="#6807 S2a: the native copy is not bound to the saved plugin pin yet"
+    strict=True, reason="#6807 S2a: a copy that differs at the write fails the run, not parked"
 )
 
 
@@ -414,7 +414,7 @@ _S2A = pytest.mark.xfail(
     "timing",
     [
         "unchanged-control",
-        pytest.param("during-later-question", marks=_S2A),
+        "during-later-question",
         pytest.param("after-check", marks=_S2A),
     ],
 )
