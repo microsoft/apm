@@ -712,8 +712,9 @@ RUNTIME_TO_CANONICAL_TARGET: dict[str, str] = {
 KNOWN_TARGETS: dict[str, TargetProfile] = {
     # Agent-skills: cross-client shared skills directory (.agents/skills/).
     # Skills primitive only -- no agents, hooks, or commands.
-    # Not auto-detected (detect_by_dir=False) because .agents/ is shared by
-    # multiple tools (Codex, etc.). Explicit --target agent-skills only.
+    # Never auto-detected in a project (detect_by_dir=False) because .agents/ is
+    # shared by multiple tools (Codex, etc.). At user scope an existing
+    # ~/.agents/skills/ selects it (_user_root_dir_exists; #5955 record, clause 5).
     "agent-skills": TargetProfile(
         capability=TARGET_CAPABILITIES["agent-skills"],
         root_dir=".agents",
@@ -1629,7 +1630,14 @@ def is_other_profile_path(profile: TargetProfile, value: str) -> bool:
 
 
 def _user_root_dir_exists(profile: TargetProfile, home: Path) -> bool:
-    """Return whether *profile*'s user-scope root exists, honoring its user-root variable."""
+    """Return whether *profile*'s user-scope root exists, honoring its user-root variable.
+
+    agent-skills is the one detection rule that is not its root: an existing
+    ``~/.agents/skills/`` directory selects it, a bare ``~/.agents/`` does not (a
+    weak signal, as at project scope; #5955 record, clause 5).
+    """
+    if profile.name == "agent-skills":
+        return (home / profile.effective_root(user_scope=True) / "skills").is_dir()
     if profile.name in USER_ROOT_VARIABLES:
         return user_root_exists(profile.name)
     return (home / profile.effective_root(user_scope=True)).is_dir()
@@ -1698,12 +1706,13 @@ def active_targets_user_scope(
         return profiles
 
     # --- auto-detect by directory presence at ~/ ---
-    # Targets with detect_by_dir=False (cowork) are never auto-detected.
+    # Targets with detect_by_dir=False (cowork) are never auto-detected, except
+    # agent-skills by its ~/.agents/skills/ (_user_root_dir_exists).
     detected = [
         p
         for p in KNOWN_TARGETS.values()
         if p.user_supported
-        and p.detect_by_dir
+        and (p.detect_by_dir or p.name == "agent-skills")
         and _flag_gated(p, create_config=create_config)
         and _user_root_dir_exists(p, home)
     ]

@@ -393,3 +393,21 @@ CREDITS = credits(
         },
     },
 )
+
+
+def test_an_existing_user_skills_folder_selects_agent_skills(lifecycle_world) -> None:
+    """#5955 record, clause 5 (red at main: -g never detected agent-skills, so the
+    skill went to the copilot fallback): with no targets declared, an existing
+    ~/.agents/skills/ selects agent-skills and the skill deploys there."""
+    from tests.lifecycle import driver
+
+    world = lifecycle_world
+    (world.home / ".agents" / "skills").mkdir(parents=True, exist_ok=True)
+    harnesses = sorted(p.name for p in world.home.iterdir() if p.name.startswith("."))
+
+    result = driver.run(world, ("install", world.packages["p-skill:git"].spec), scope="user")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert (world.home / _SKILL).is_file(), f"HOME harness folders {harnesses}\n{output}"
+    assert "agent-skills" in output, output

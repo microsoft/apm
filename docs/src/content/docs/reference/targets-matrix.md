@@ -105,7 +105,9 @@ deployment. When `intellij` is selected explicitly, package file primitives use
 the Copilot profile. `intellij` does not participate in plain `all` expansion.
 
 `agent-skills`, `antigravity`, `hermes` and `grok-bot` are stable explicit-only
-targets: never auto-detected and excluded from `all`. Select them with
+targets: never auto-detected in a project and excluded from `all`. At user scope
+(`-g`), an existing `~/.agents/skills/` selects `agent-skills`; a bare
+`~/.agents/` does not. Select them with
 `--target` or list them in a project's `apm.yml` `targets:` field so
 contributors running plain `apm install` pick them up automatically.
 
