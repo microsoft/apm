@@ -669,8 +669,20 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
         stamps={rel: stamp for rel, (_digest, stamp, _kept, _at) in proven.items()},
         verified_at={rel: at for rel, (_digest, _stamp, _kept, at) in proven.items()},
     )
-    ctx.kept_local_images[dep_key] = (digests, token)
+    root = _folder_identity(install_path)
+    if root is None:
+        return False
+    ctx.kept_local_images[dep_key] = (digests, token, root)
     return True
+
+
+def _folder_identity(path: Path) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of the folder at *path* itself (never through a link), or None."""
+    try:
+        status = os.lstat(path)
+    except OSError:
+        return None
+    return (status.st_dev, status.st_ino) if stat.S_ISDIR(status.st_mode) else None
 
 
 def _keep_candidate(ctx, lockfile, dep_key: str, source: Path, install_path: Path) -> bool:
@@ -739,14 +751,19 @@ def kept_local_image(ctx, dep_key: str, install_path: Path):
 
     Integrate then keeps that image (no delete, no copy) and records these digests
     instead of hashing it a second time, while the seal resolve put on its members
-    still holds; deploy reads each member through that seal.
+    still holds and the root is the same folder (device, inode) the keep proved;
+    deploy reads each member through that seal.
     """
     from apm_cli.utils import sealed_files
 
     kept = getattr(ctx, "kept_local_images", None)
-    if not isinstance(kept, dict) or dep_key not in kept or not install_path.is_dir():
+    if not isinstance(kept, dict) or dep_key not in kept:
         return None
-    digests, token = kept[dep_key]
+    digests, token, root = kept[dep_key]
+    # The very folder the keep proved: a root swapped for a link or another folder at
+    # the same path is recopied, never kept under the old seal (lstat, no follow).
+    if _folder_identity(install_path) != root:
+        return None
     return digests if sealed_files.seal_of(install_path, dep_key) is token else None
 
 
