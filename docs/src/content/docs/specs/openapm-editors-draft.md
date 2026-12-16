@@ -682,7 +682,13 @@ OpenAPM 1.0.0 final carries no unexplained PARTIAL on a MUST, so before the
 final cut the text of req-rs-015 states the proxy-route exemption decided on
 #5021: commit-reachability verification applies to Git-origin dependencies,
 and an explicit or transparent proxy route trusts the proxy's upstream
-configuration.
+configuration. #6057 documents that behaviour in the reference pages but
+changes no spec text and no code, so it does not discharge the PARTIAL.
+The remaining deviation is that v0.1 exempts only a route the consumer's
+own proxy configuration selects, while APM also exempts a dependency
+reference that itself names a proxy route; the cells
+`tests/unit/deps/test_github_downloader_single_file_sha.py::TestProxyRouteResidual`
+pin it.
 
 Dispositions assume every amendment listed in a row is adopted at the
 cut. If one is withdrawn, the editor recomputes that row as if the
@@ -800,7 +806,7 @@ Seed totals:
 | [req-rs-012](/apm/specs/openapm-v01/#req-rs-012) | MUST | 7.7 | consumer | - | - | carried unchanged |
 | [req-rs-013](/apm/specs/openapm-v01/#req-rs-013) | MUST | 7.2 | consumer | - | - | carried unchanged |
 | [req-rs-014](/apm/specs/openapm-v01/#req-rs-014) | MUST | 7.3.1 | consumer | - | - | carried unchanged |
-| [req-rs-015](/apm/specs/openapm-v01/#req-rs-015) | MUST | 7.5 | consumer | - | 0.1.79 (adopted; PARTIAL in rc.2; before 1.0.0 final the text states the proxy-route exemption, #5021) | carried; verdict note |
+| [req-rs-015](/apm/specs/openapm-v01/#req-rs-015) | MUST | 7.5 | consumer | - | 0.1.79 (adopted; PARTIAL in rc.2: an explicit proxy route is exempt from reachability verification, decided on #5021 and documented by #6057; the 1.0.0 final text states it) | carried; verdict note |
 | [req-rs-016](/apm/specs/openapm-v01/#req-rs-016) | MUST | 7.2 | consumer | - | - | carried unchanged |
 | [req-rs-017](/apm/specs/openapm-v01/#req-rs-017) | MUST | 7.7 | consumer | - | - | carried unchanged |
 | [req-rs-018](/apm/specs/openapm-v01/#req-rs-018) | MUST | 7.4.1 | consumer | - | 0.1.60 (adopted) | carried unchanged |

@@ -108,8 +108,12 @@ PARTIAL_CONFORMANCE = {
         "tests/unit/policy/test_policy_schema_pin.py::test_a_required_policy_refuses_an_unknown_key)"
     ),
     "req-rs-015": (
-        "an entry whose dependency reference names a registry proxy host is exempt from the "
-        "reachability verification even without a consumer proxy configuration; tracked in #5021"
+        "deviation, held for the 1.0.0 final text (amendment 0.1.79): an entry whose dependency "
+        "reference itself names a registry proxy route (an explicit Artifactory reference) is "
+        "exempt from the reachability verification even without a consumer proxy configuration, "
+        "where v0.1 exempts only consumer-configured proxy routes; decided on #5021 and "
+        "documented by #6057, and pinned by tests/unit/deps/"
+        "test_github_downloader_single_file_sha.py::TestProxyRouteResidual"
     ),
     # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.87 before adoption.
     "req-mf-005": (
