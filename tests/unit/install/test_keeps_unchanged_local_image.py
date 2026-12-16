@@ -615,18 +615,22 @@ def test_where_ctime_is_the_creation_time_a_sealed_member_is_always_hashed(
 def test_where_ctime_is_a_change_time_an_aged_member_is_served_without_a_hash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """POSIX control (ctime_is_change_time=True): the aged, unchanged token is trusted."""
+    """POSIX control: where ctime is a change time the aged, unchanged token is trusted.
+    It runs under this platform's rule: on Windows (ctime is the creation time, and a
+    path stat and a descriptor stat can differ) no token is trusted, so it hashes once."""
     import hashlib
 
     from apm_cli.utils.sealed_files import read_sealed
+    from apm_cli.utils.stat_token import platform_ctime_is_change_time
 
-    member = _sealed_member(tmp_path, ctime_is_change_time=True)
+    rule = platform_ctime_is_change_time()
+    member = _sealed_member(tmp_path, ctime_is_change_time=rule)
     hashes: list[int] = []
     real_sha256 = hashlib.sha256
     monkeypatch.setattr(hashlib, "sha256", lambda *a: hashes.append(1) or real_sha256(*a))
 
-    assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
-    assert hashes == []
+    assert read_sealed(member, ctime_is_change_time=rule) == member.read_bytes()
+    assert hashes == ([] if rule else [1])
 
 
 _AT = 1_700_000_000 * 1_000_000_000  # a whole even second
@@ -674,12 +678,14 @@ def test_a_back_to_back_reseal_on_a_fine_grain_serves_without_a_hash(
 ) -> None:
     """A member copied just before the previous run, verified once the short window
     has passed, is served without hashing it again (the re-install's steady state).
-    The host clock is stated, as the ctime rule is: the grain is what is judged."""
+    The host clock is stated and the ctime rule is this platform's: the grain is what is
+    judged. On Windows (a path stat and a descriptor stat can differ) it hashes once."""
     import hashlib
 
     from apm_cli.utils.sealed_files import read_sealed, seal_image
-    from apm_cli.utils.stat_token import FINE_RACY_NS, stamp_of
+    from apm_cli.utils.stat_token import FINE_RACY_NS, platform_ctime_is_change_time, stamp_of
 
+    rule = platform_ctime_is_change_time()
     image = tmp_path / "image"
     member = image / "skills" / "a" / "SKILL.md"
     member.parent.mkdir(parents=True)
@@ -696,15 +702,15 @@ def test_a_back_to_back_reseal_on_a_fine_grain_serves_without_a_hash(
         owner="probe",
         stamps={rel: stamp_of(os.stat(member))},
         verified_at={rel: verified_at},
-        ctime_is_change_time=True,
+        ctime_is_change_time=rule,
         host_clock=True,
     )
     hashes: list[int] = []
     real_sha256 = hashlib.sha256
     monkeypatch.setattr(hashlib, "sha256", lambda *a: hashes.append(1) or real_sha256(*a))
 
-    assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
-    assert hashes == []
+    assert read_sealed(member, ctime_is_change_time=rule) == member.read_bytes()
+    assert hashes == ([] if rule else [1])
 
 
 def test_a_filesystem_not_stamped_by_this_host_keeps_the_full_window() -> None:
@@ -824,12 +830,14 @@ def test_a_reseal_with_fewer_stamps_reverifies_the_members_it_left_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Resealed with a stamp for one member only, the other is hashed on its next
-    read: its trust belonged to the earlier seal."""
+    read: its trust belonged to the earlier seal. Under this platform's ctime rule: on
+    Windows (a path stat and a descriptor stat can differ) the stamped one hashes too."""
     import hashlib
 
     from apm_cli.utils.sealed_files import read_sealed, seal_image
-    from apm_cli.utils.stat_token import stamp_of
+    from apm_cli.utils.stat_token import platform_ctime_is_change_time, stamp_of
 
+    rule = platform_ctime_is_change_time()
     image, members = _trusted_image(tmp_path, ("a", "b"))
     a, b = members["skills/a/SKILL.md"], members["skills/b/SKILL.md"]
     seal_image(
@@ -839,16 +847,16 @@ def test_a_reseal_with_fewer_stamps_reverifies_the_members_it_left_out(
         owner="probe",
         stamps={"skills/a/SKILL.md": stamp_of(os.stat(a))},
         verified_at={"skills/a/SKILL.md": time.time_ns() + 10_000_000_000},
-        ctime_is_change_time=True,
+        ctime_is_change_time=rule,
     )
     hashes: list[int] = []
     real_sha256 = hashlib.sha256
     monkeypatch.setattr(hashlib, "sha256", lambda *x: hashes.append(1) or real_sha256(*x))
 
-    assert read_sealed(a, ctime_is_change_time=True) == a.read_bytes()
-    assert hashes == []
-    assert read_sealed(b, ctime_is_change_time=True) == b.read_bytes()
-    assert hashes == [1]
+    assert read_sealed(a, ctime_is_change_time=rule) == a.read_bytes()
+    assert hashes == ([] if rule else [1])
+    assert read_sealed(b, ctime_is_change_time=rule) == b.read_bytes()
+    assert hashes == ([1] if rule else [1, 1])
 
 
 def test_a_member_tampered_after_a_stampless_reseal_is_refused(
