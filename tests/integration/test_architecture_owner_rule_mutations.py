@@ -6700,6 +6700,14 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         new="",
         intent="The update plan keeps the resolver's branch for an unpinned dependency.",
     ),
+    MutationCase(
+        guard_id="install-deployment-provenance-state",
+        rule_id="install-deployment-provenance-state",
+        path="src/apm_cli/install/skill_path_migration.py",
+        old="    plans = _release_declared_sources(plans, project_root, user_scope, result)\n",
+        new="",
+        intent="The migration deletion owner stops keeping declared local sources (#6553).",
+    ),
 )
 
 EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
