@@ -1213,10 +1213,10 @@
         "pr": "#6346"
       },
       "fs.scandir_calls": {
-        "budget": 1799,
-        "measured": 1713,
-        "reason": "1175 -> 1713: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
-        "pr": "#6346"
+        "budget": 2032,
+        "measured": 1935,
+        "reason": "1713 -> 1935: a sealed plugin image proves every member its deploy plan does not list is still a regular file with no link on the way by listing each folder on the way once (os.scandir, entry types from d_type) instead of lstat-ing every path component, which holds fs.lstat_calls at main's row; a member deleted or swapped after the seal is refused instead of silently left out (#6704 integrity); non-editable Linux PR CI Lifecycle Smoke run 49821436600 at ee6dc1e2 merged with main",
+        "pr": "#6704"
       },
       "fs.stat_calls": {
         "budget": 13052,
