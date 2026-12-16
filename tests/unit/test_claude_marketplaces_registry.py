@@ -878,6 +878,7 @@ def test_a_registry_apm_cannot_read_gives_no_report_and_names_no_file(
 
     assert shared_marketplace_report(_NAME, env, {}) is None
     assert state() == before  # read only: nothing created, deleted or rewritten
+    assert registry.exists() is before[0], registry
 
 
 def _opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
