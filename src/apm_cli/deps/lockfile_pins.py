@@ -35,16 +35,22 @@ class FrozenLockfileRefusal(RuntimeError):
 
 
 def pin_local_skills(
-    lock_path: Path, references: Iterable[DependencyReference], manifest: Any
+    lock_path: Path,
+    references: Iterable[DependencyReference],
+    manifest: Any,
+    *,
+    source: Path | None = None,
 ) -> bool:
     """Commit one ``local_path`` row per new reference; return whether the lock changed.
 
     Under a truthy ``CI`` an existing lockfile is frozen (req-lk-018, decided in
     ``install/ci_frozen.py`` as for ``apm install``): a pin that would change it
     raises before anything is staged, so neither apm.lock.yaml nor the apm.yml
-    written after it changes.
+    written after it changes. *source* is the lock to start from when it is not
+    *lock_path*: a legacy ``apm.lock`` keeps every row it recorded.
     """
-    lock = LockFile.read(lock_path) if lock_path.exists() else LockFile()
+    origin = source if source is not None else lock_path
+    lock = LockFile.read(origin) if origin.exists() else LockFile()
     rows: dict[str, LockedDependency] = {}
     for reference in references:
         key = reference.get_unique_key()

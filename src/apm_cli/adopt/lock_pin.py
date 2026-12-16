@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from apm_cli.deps.lockfile import get_lockfile_path
+from apm_cli.deps.lockfile import get_lockfile_path, resolve_lockfile_path_for_read
 from apm_cli.deps.lockfile_pins import is_pinnable_skill_folder, pin_local_skills
 from apm_cli.models.dependency import DependencyReference
 
@@ -31,13 +31,16 @@ def pin_in_place(
     *manifest* (the apm.yml written next) declares, so the pair agrees.
     """
     path = get_lockfile_path(consumer)
-    checked_path(path, root)
-    if path.exists():
-        checked_file(path, root)
+    # A project still on the legacy apm.lock keeps its rows (read, not migrated).
+    source = resolve_lockfile_path_for_read(consumer, read_only=True)
+    for candidate in {path, source}:
+        checked_path(candidate, root)
+        if candidate.exists():
+            checked_file(candidate, root)
     references = [
         reference
         for reference in map(DependencyReference.parse_from_dict, additions)
         if reference.is_local and is_pinnable_skill_folder(local_directory(reference, consumer))
     ]
     # Onboarding decides which folders to pin; the lockfile owner writes them.
-    return pin_local_skills(path, references, manifest)
+    return pin_local_skills(path, references, manifest, source=source)
