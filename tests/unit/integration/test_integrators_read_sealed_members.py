@@ -473,3 +473,134 @@ def test_a_kept_root_swapped_for_a_link_to_another_sealed_image_is_refused(
 
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
         _require_sealed_members_present((modules / "a").resolve(), [], modules / "a")
+
+
+def _sealed_tree(tmp_path: Path, files: dict[str, bytes]) -> Path:
+    from apm_cli.utils.sealed_files import seal_image
+
+    image = tmp_path / "apm_modules" / "_local" / "kit"
+    for rel, data in files.items():
+        (image / rel).parent.mkdir(parents=True, exist_ok=True)
+        (image / rel).write_bytes(data)
+    digests = {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()}
+    seal_image(image, {}, digests, owner="kit")
+    return image
+
+
+_PRESENCE_TREE = {
+    "skills/x/SKILL.md": b"---\nname: x\ndescription: x\n---\n",
+    "docs/a.md": b"a\n",
+    "docs/deep/b.md": b"b\n",
+}
+
+
+_FOLDERS = ("", "docs", "docs/deep", "skills", "skills/x")
+
+
+def _age_past_the_racy_window(image: Path) -> None:
+    """Sleep until every folder's stamp is older than its racy window."""
+    import os
+    import time
+
+    from apm_cli.utils.stat_token import clock_is_host, racy_window_ns, stamp_of
+
+    host = clock_is_host(image)
+    window = max(
+        racy_window_ns(stamp_of(os.lstat(image / f if f else image)), host_clock=host)
+        for f in _FOLDERS
+    )
+    time.sleep(window / 1e9 + 0.05)
+
+
+def _count_folder_io(monkeypatch: pytest.MonkeyPatch, image: Path) -> dict[str, list[str]]:
+    import os
+
+    folders = {
+        os.fspath(image.resolve() / f) if f else os.fspath(image.resolve()) for f in _FOLDERS
+    }
+    seen: dict[str, list[str]] = {"scandir": [], "lstat": []}
+    real = {"scandir": os.scandir, "lstat": os.lstat}
+
+    def spy(name):
+        def call(path, *args, **kwargs):
+            if os.fspath(path) in folders:
+                seen[name].append(os.fspath(path))
+            return real[name](path, *args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(os, "scandir", spy("scandir"))
+    monkeypatch.setattr(os, "lstat", spy("lstat"))
+    return seen
+
+
+_TRUSTS_STAMPS = pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows ctime is creation time: no stamp is trusted"
+)
+
+
+@_TRUSTS_STAMPS
+def test_plan_builds_of_an_unchanged_sealed_image_list_each_folder_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A package's deploy plan is built at several sites: each folder of an unchanged
+    sealed image is listed once per install and stat'ed once per build."""
+    from apm_cli.install.deployable_source_plan import _require_sealed_members_present
+
+    image = _sealed_tree(tmp_path, _PRESENCE_TREE)
+    _age_past_the_racy_window(image)
+    root = image.resolve()  # resolving lstats the root: before the spy
+    seen = _count_folder_io(monkeypatch, image)
+    for _build in range(2):
+        _require_sealed_members_present(root, [], image)
+
+    assert len(seen["scandir"]) == 5 and len(set(seen["scandir"])) == 5, seen
+    assert len(seen["lstat"]) == 10 and len(set(seen["lstat"])) == 5, seen
+
+
+@_TRUSTS_STAMPS
+def test_a_member_removed_between_plan_builds_is_refused(tmp_path: Path) -> None:
+    """Not an APM write: a member deleted between two builds moves its folder's stamp,
+    so the cached listing is not reused and the plan refuses."""
+    from apm_cli.install.deployable_source_plan import _require_sealed_members_present
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    image = _sealed_tree(tmp_path, _PRESENCE_TREE)
+    _age_past_the_racy_window(image)
+    _require_sealed_members_present(image.resolve(), [], image)
+    (image / "docs" / "a.md").unlink()
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        _require_sealed_members_present(image.resolve(), [], image)
+
+
+def test_a_racy_folder_stamp_is_listed_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder written inside its racy window is never vouched for by an earlier
+    listing: each build lists it again."""
+    from apm_cli.install.deployable_source_plan import _require_sealed_members_present
+
+    image = _sealed_tree(tmp_path, _PRESENCE_TREE)
+    root = image.resolve()  # resolving lstats the root: before the spy
+    seen = _count_folder_io(monkeypatch, image)
+    for _build in range(2):
+        _require_sealed_members_present(root, [], image)
+
+    assert len(seen["scandir"]) == 10, seen
+
+
+def test_a_member_deleted_after_its_image_is_resealed_is_still_refused(tmp_path: Path) -> None:
+    """The shared listings belong to one seal: an APM write reseals the image, so a
+    listing taken under the earlier seal never vouches for a member deleted since."""
+    from apm_cli.install.deployable_source_plan import _require_sealed_members_present
+    from apm_cli.utils.sealed_files import SealedImageChangedError, seal_image
+
+    image = _sealed_tree(tmp_path, _PRESENCE_TREE)
+    _require_sealed_members_present(image.resolve(), [], image)
+    digests = {rel: hashlib.sha256(data).hexdigest() for rel, data in _PRESENCE_TREE.items()}
+    seal_image(image, {}, digests, owner="kit")
+    (image / "docs" / "a.md").unlink()
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        _require_sealed_members_present(image.resolve(), [], image)
