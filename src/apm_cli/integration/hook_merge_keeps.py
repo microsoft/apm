@@ -35,6 +35,13 @@ def owned_by(entry: object, markers) -> bool:
     return isinstance(source, str) and source in markers
 
 
+def _sidecar_bytes(path: Path) -> bytes | None:
+    """The hook sidecar's bytes, or None when absent: APM's own state, never package content."""
+    if not path.is_file():
+        return None
+    return path.read_bytes()  # sealed-source-exempt: APM's own hook sidecar, never a package source
+
+
 @dataclass(frozen=True)
 class MergeKeeps:
     """The edited entries one merge keeps (*kept*) and the records that stay (*retained*)."""
@@ -755,10 +762,3 @@ def _former_twin_notice(event: str, entry: dict, shown: str) -> str:
         "no ownership record claims it, so APM left it and the script it runs in place",
         "Remove them yourself if they are no longer wanted.",
     )
-
-
-def _sidecar_bytes(path) -> bytes | None:
-    """APM's own hook sidecar bytes, or ``None`` when it is absent."""
-    if not path.is_file():
-        return None
-    return path.read_bytes()  # sealed-source-exempt: APM's hook sidecar, not a package source
