@@ -297,7 +297,13 @@ def compare_native_mcp_connection(
                 logger.debug("Unusable locked declaration for %s", name)
         comparable = client.managed_server_config(native)
         matches_baseline = any(client.json_identical(comparable, render) for render in renders)
-    if managed and isinstance(stored_config, dict):
+    if _pending_retirement(client, stored_config, native, native_hash, removal=removal):
+        # A claim the declaration no longer targets (#4864): only the fingerprint of
+        # what APM wrote there proves it, never a render of the current declaration.
+        matches_baseline = proves_managed_fingerprint(
+            client, client.managed_server_config(native), native_hash
+        )
+    elif managed and isinstance(stored_config, dict):
         try:
             dependency = MCPDependency.from_dict(stored_config)
             legacy_baseline = requested
@@ -447,6 +453,23 @@ def compare_native_mcp_connection(
     if not declaration_changed and not client.refreshes_render(native, requested):
         return NativeMcpConnectionState.MATCHING_MANAGED
     return NativeMcpConnectionState.UPDATE_MANAGED
+
+
+def _pending_retirement(
+    client: Any, stored_config: Any, native: object, native_hash: str | None, *, removal: bool
+) -> bool:
+    """Whether a removal judges a claim its declaration no longer targets on *client*."""
+    if not isinstance(stored_config, dict):
+        return False
+    # architecture-authority-exempt: dependency-target-subset
+    targets = stored_config.get("targets")
+    return (
+        removal
+        and native_hash is not None
+        and isinstance(native, dict)
+        and isinstance(targets, list)
+        and client.target_name not in targets
+    )
 
 
 def managed_unsupported_connection(

@@ -1242,9 +1242,10 @@ class DeploymentLedgerCodec(RowProjection):
         for record in ledger.records.values():
             locator = record.locator
             if locator.target in service_targets and locator.runtime:
-                service_targets[locator.target].setdefault(locator.runtime, []).append(
-                    locator.value
-                )
+                if not _deployment_legacy.is_pending_mcp(lockfile, locator):  # #4864
+                    service_targets[locator.target].setdefault(locator.runtime, []).append(
+                        locator.value
+                    )
                 continue
             path = DeploymentLedgerCodec.legacy_value(locator)
             for owner in record.owners:
@@ -1560,34 +1561,8 @@ class DeploymentLedgerCodec(RowProjection):
         lockfile: LockFile,
         native_hashes: dict[str, dict[str, str]],
     ) -> None:
-        """Replace MCP URI content hashes from an authoritative map.
-
-        Coordinates present in *native_hashes* receive the supplied hash
-        (validated — malformed envelopes are rejected, stored as ``None``).
-        Coordinates absent from the map receive ``None``.
-        """
-        records = dict(lockfile.deployment_ledger.records)
-        changed = False
-        for key, record in list(records.items()):
-            locator = record.locator
-            if (
-                locator.kind is not LocatorKind.URI
-                or locator.target != "mcp"
-                or locator.runtime is None
-            ):
-                continue
-            supplied = (native_hashes.get(locator.runtime) or {}).get(locator.value)
-            new_hash = supplied if _is_mcp_entry_hash(supplied) else None
-            if new_hash != record.content_hash:
-                records[key] = DeploymentRecord(
-                    locator=locator,
-                    owners=record.owners,
-                    active_owner=record.active_owner,
-                    content_hash=new_hash,
-                )
-                changed = True
-        if changed:
-            lockfile.deployment_ledger = DeploymentLedger(records=records)
+        """Replace MCP URI content hashes; see :func:`_deployment_legacy.apply_mcp_native_hashes`."""
+        _deployment_legacy.apply_mcp_native_hashes(lockfile, native_hashes)
 
     @staticmethod
     def replace_context_local_files(context: Any, files: list[str]) -> None:

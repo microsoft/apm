@@ -24,7 +24,7 @@ from ..core import remediation
 from ..core.deployment_ledger import DEPLOYMENT_OWNER_REMEDIATION
 from ..core.remediation import DEPLOYED_FILES_MISSING, LOCKFILE_MISSING, ORPHANED_PACKAGES
 from ..deps.lockfile import _SELF_KEY, LEGACY_LOCKFILE_NAME, LOCKFILE_NAME
-from .kept_mcp_audit import audit_claims
+from .kept_mcp_audit import audit_claims, pending_mcp_retirements
 from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
 from .mcp_ownership_checks import obsolete_mcp_copy_checks
 from .models import CheckResult, CIAuditResult
@@ -740,6 +740,7 @@ def audit_mcp_view(
     return view, admission
 
 
+@pending_mcp_retirements
 def _check_config_consistency(
     manifest: APMPackage,
     lock: LockFile,

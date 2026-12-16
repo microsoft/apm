@@ -10,6 +10,9 @@ reported only where they exist.
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -32,19 +35,23 @@ def audit_claims(
 ) -> ClaimVerdict:
     """The claim verdict for the declarations audit judges (the same view config-consistency reads)."""
     from ..install.mcp.kept_verdict import ClaimVerdict, claim_verdict, undecided_servers
+    from ..install.mcp.pending_retirement import pending_mcp_verdicts
     from .ci_checks import audit_mcp_view
 
+    pending = pending_mcp_verdicts(lock, project_root, user_scope=user_scope)
     if not lock.mcp_target_servers:
-        return ClaimVerdict()
+        return ClaimVerdict(user_scope=user_scope, pending=pending)
     modules_root = prepared_replay.modules_root if prepared_replay is not None else None
     view, _ = audit_mcp_view(manifest, lock, modules_root=modules_root, no_policy=no_policy)
-    return claim_verdict(
+    verdict = claim_verdict(
         lock,
         view.configs,
         project_root=project_root,
         user_scope=user_scope,
         undecided=undecided_servers(view, lock),
     )
+    verdict.pending = pending
+    return verdict
 
 
 def kept_mcp_entries(
@@ -70,6 +77,14 @@ def kept_mcp_entries(
     if not lockless:
         # A refused deselection's dropped claim this machine's evidence still lists (#4864).
         claimed = {runtime: set(names) for runtime, names in lock.mcp_target_servers.items()}
+        # The lockfile's own pending row judges its entry first, as install does.
+        for runtime, name, config, proven in claims.pending if claims is not None else ():
+            claimed.setdefault(runtime, set()).add(name)
+            if not proven:
+                details.append(
+                    f"MCP server {name!a} in {config} ({runtime}): APM no longer deploys it "
+                    "there and cannot confirm it is the entry APM wrote"
+                )
         details.extend(
             f"MCP server {write.name!a} in {config} ({write.runtime}): APM no longer deploys "
             + (
@@ -114,3 +129,47 @@ def kept_mcp_entries(
         details=[entry.detail() for entry in claimed_kept] + details,
     )
     return (check,)
+
+
+def pending_mcp_retirements(check: Callable[..., CheckResult]) -> Callable[..., CheckResult]:
+    """config-consistency reads the lockfile's pending-retirement MCP rows (#4864).
+
+    Each pending row (a refused deselection's fingerprint, kept outside
+    ``mcp_target_servers``) whose entry still matches is one informational note
+    and never fails the check (an entry that differs is a kept-mcp-entries
+    finding); any other MCP row outside the claims fails it.
+    """
+
+    @functools.wraps(check)
+    def checked(manifest: Any, lock: LockFile, **kwargs: Any) -> CheckResult:
+        from ..core._deployment_legacy import pending_mcp_rows
+
+        result = check(manifest, lock, **kwargs)
+        claims = kwargs.get("claims")
+        notes = tuple(
+            f"MCP server {name!a} in {config} ({runtime}): pending retirement -- "
+            "apm.lock.yaml keeps the fingerprint APM last wrote there and the entry "
+            "still matches it; the next install removes it"
+            for runtime, name, config, proven in (claims.pending if claims is not None else ())
+            if proven
+        )
+        strays = [
+            f"MCP server {name!a} ({runtime}): apm.lock.yaml records a deployment that no "
+            "claim and no pending retirement covers"
+            for runtime, names in sorted(pending_mcp_rows(lock, fingerprinted=False).items())
+            for name in sorted(names)
+        ]
+        if strays:
+            result = replace(
+                result,
+                passed=False,
+                message=result.message
+                if not result.passed
+                else f"{len(strays)} MCP config inconsistenc(ies) -- "
+                f"{remediation.MCP_ROW_UNCLAIMED.clause()}",
+                details=[*result.details, *strays],
+                remediations=(*result.remediations, remediation.MCP_ROW_UNCLAIMED),
+            )
+        return replace(result, notes=(*result.notes, *notes)) if notes else result
+
+    return checked

@@ -1112,6 +1112,10 @@ class LockFile:
     # The subset a writable install proved receipts for; in memory, never written.
     proven_identity_renames: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
     _mcp_target_servers_present: bool = field(default=False, repr=False, compare=False)
+    # runtime -> servers whose MCP row is a pending retirement (#4864); not serialized.
+    _pending_mcp_retirements: dict[str, set[str]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
     _lsp_target_servers_present: bool = field(default=False, repr=False, compare=False)
     _apm_version_null: bool = field(default=False, repr=False, compare=False)
     _extensions: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
@@ -1418,6 +1422,14 @@ class LockFile:
         """
         self.lockfile_version = self._required_lockfile_version()
 
+    def mark_pending_mcp_retirements(self, pending: dict[str, set[str]], claimed=None) -> None:
+        """Keep these MCP rows, with their fingerprints, as pending retirements (#4864);
+        a runtime that *claimed* a server again ends its pending retirement there."""
+        for runtime, names in pending.items():
+            self._pending_mcp_retirements.setdefault(runtime, set()).update(names)
+        for runtime, names in (claimed or {}).items():
+            self._pending_mcp_retirements.get(runtime, set()).difference_update(names)
+
     def to_yaml(self, *, user_scope: bool = False) -> str:
         """Serialize to YAML string; *user_scope* emits the user-lockfile row form."""
         from ..utils.yaml_io import machine_yaml_to_str
@@ -1631,6 +1643,9 @@ class LockFile:
             )
         else:
             lock.deployment_ledger = DeploymentLedgerCodec.from_lockfile(lock)
+        from ..core._deployment_legacy import pending_mcp_rows
+
+        lock._pending_mcp_retirements = pending_mcp_rows(lock)
         if rekeyed:
             from ..core.deployment_reanchor import rename_ledger_owners
 

@@ -1432,6 +1432,7 @@ class MCPIntegrator:
         logger: CommandLogger | None = None,
         fail_on_write_error: bool = False,
         stamp_version: bool = False,
+        pending_retirements: builtins.dict[str, builtins.set] | None = None,
     ) -> None:
         """Update the lockfile with the current set of APM-managed MCP server names.
 
@@ -1486,6 +1487,10 @@ class MCPIntegrator:
             lockfile.mcp_servers = sorted(mcp_server_names)
             if mcp_configs is not None:
                 lockfile.mcp_configs = mcp_configs
+            # A refused deselection's claim, kept by its fingerprint only (#4864).
+            lockfile.mark_pending_mcp_retirements(
+                pending_retirements or {}, claimed=mcp_target_servers
+            )
             if mcp_target_servers is not None:
                 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 
