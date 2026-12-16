@@ -57,6 +57,7 @@ from apm_cli.utils.path_security import (
     SymlinkedDeployError,
     ensure_path_within,
     has_symlink_component,
+    linked_component_rel,
 )
 
 if TYPE_CHECKING:
@@ -1931,7 +1932,9 @@ def _validate_project_target_root(project_root: Path, profile: TargetProfile) ->
     if profile.resolved_deploy_root is not None:
         return deploy_path
     if has_symlink_component(project_root, deploy_path):
-        raise SymlinkedDeployError(Path(profile.root_dir).as_posix(), project_root)
+        raise SymlinkedDeployError(
+            linked_component_rel(project_root, Path(profile.root_dir)), project_root
+        )
     for mapping in profile.primitives.values():
         primitive_rel = Path(mapping.deploy_root or profile.root_dir, mapping.subdir)
         try:
@@ -1943,7 +1946,9 @@ def _validate_project_target_root(project_root: Path, profile: TargetProfile) ->
             # root) is reported by the obstructed-path diagnostics instead.
             continue
         if linked:
-            raise SymlinkedDeployError(primitive_rel.as_posix(), project_root)
+            raise SymlinkedDeployError(
+                linked_component_rel(project_root, primitive_rel), project_root
+            )
     return ensure_path_within(deploy_path, project_root)
 
 
