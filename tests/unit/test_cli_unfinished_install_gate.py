@@ -667,3 +667,36 @@ def test_the_gate_leaves_the_home_manifest_warning_to_the_command(
     result = CliRunner().invoke(cli, ["lock"])
 
     assert " ".join(result.output.split()).count("Not using") == 1, result.output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_reader_through_a_linked_apm_yml_stops_on_the_install_its_folder_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (cli.py:696; red at df50c2a6: S was checked, T never): S/apm.yml links
+    to T/apm.yml and an install killed in T marked only T. ``apm compile`` from S reads
+    that apm.yml, so both the pre-check and the full check stop on T's install."""
+    from apm_cli.cli import _may_read_marked, cli
+    from apm_cli.install.manifest_journal import manifest_record_path
+    from apm_cli.install.unfinished_marker import marker_path
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CI", "true")
+    source, target = tmp_path / "S", tmp_path / "T"
+    source.mkdir()
+    target.mkdir()
+    (target / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    (source / "apm.yml").symlink_to(target / "apm.yml")
+    record = manifest_record_path(target)
+    record.parent.mkdir(parents=True)
+    record.write_text("{not json", encoding="utf-8")
+    marker_path(target).parent.mkdir(parents=True)
+    marker_path(target).touch()
+    monkeypatch.chdir(source)
+
+    assert _may_read_marked("compile", [], str(source))
+    result = CliRunner().invoke(cli, ["compile"])
+
+    assert result.exit_code == 1, result.output
+    assert "An interrupted" in result.output, result.output
+    assert not (source / "AGENTS.md").exists() and not (target / "AGENTS.md").exists()
