@@ -109,10 +109,12 @@ class UnsupportedPolicySchemaError(PolicyValidationError):
 # (req-pl-009), and any other major is refused.
 # Major 1 joins, with its published ids, in the PR that publishes a policy
 # 1.x schema (record 7762636920); until then a major-1 id is an unknown major.
-_NEWEST_KNOWN = {0: "0.1"}
+_NEWEST_KNOWN = {0: "0.1", 1: "1.0.0-rc.2"}
 # From major 1 on, only the policy ids #6299 published are known: an unpublished
 # id at or below the newest fails closed as unknown.
-_PUBLISHED_FROM_MAJOR_1: frozenset[str] = frozenset()
+_PUBLISHED_FROM_MAJOR_1: frozenset[str] = frozenset(
+    {"https://microsoft.github.io/apm/specs/schemas/policy-1.0.0-rc.2.schema.json"}
+)
 _POLICY_SCHEMA_ID = "policy-v0.1.schema.json"
 
 

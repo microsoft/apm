@@ -124,3 +124,15 @@ def test_a_minor_only_notice_keeps_its_order() -> None:
     from apm_cli.policy.parser import schema_notice
 
     assert schema_notice([_notice("0.2"), _notice("0.9")]) == _notice("0.9")
+
+
+_RC2 = f"{_SCHEMAS}policy-1.0.0-rc.2.schema.json"
+
+
+def test_the_published_rc2_policy_id_is_enforced_as_without_it() -> None:
+    """rc.2 verdict identity (#6626): naming policy-1.0.0-rc.2 changes no verdict."""
+    unpinned, unpinned_warnings = load_policy(json.dumps(_BODY))
+    pinned, pinned_warnings = _load(_RC2)
+
+    assert pinned == unpinned
+    assert pinned_warnings == unpinned_warnings
