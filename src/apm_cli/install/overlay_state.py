@@ -705,13 +705,10 @@ def _root_offset(project_root: Path, root: str) -> str | None:
 
 def _worktree_root(project_root: Path) -> Path:
     """The working tree holding *project_root*: the nearest folder with a ``.git``."""
-    from apm_cli.personal.store import presence
+    from apm_cli.utils.paths import nearest_git_entry
 
     project = project_root.resolve()
-    for candidate in (project, *project.parents):
-        if presence(candidate / ".git") != "absent":  # unexaminable is not absent
-            return candidate
-    return project
+    return nearest_git_entry(project) or project  # unexaminable is not absent
 
 
 def _offset(project_root: Path) -> str:

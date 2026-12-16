@@ -67,8 +67,9 @@ def apply_team_records(
 
 def _kept_promoted_records(ctx: InstallContext, records: dict) -> dict:
     """Team records for a promoted harness's files the developer edited and the deploy
-    kept (#6608 QL F-C): the lock records the team's render (the receipt's digest of
-    what APM wrote), never the local edit, so a teammate's --frozen replays it."""
+    kept (#6608 QL F-C): the lock records the team's render (this run's render, else the
+    receipt's digest of what APM wrote), never the local edit, so a teammate's --frozen
+    replays it (8eW4)."""
     kept = tuple(getattr(ctx, "promoted_kept", ()) or ())
     claims = getattr(ctx, "promoted_claims", None) or {}
     if not kept or not claims:
@@ -91,7 +92,8 @@ def _kept_promoted_records(ctx: InstallContext, records: dict) -> dict:
         harness = promoted_harness(ctx.project_root, path, team) if claim else None
         if not claim or not claim[0] or harness is None:
             continue
-        owner, digest = claim[0], claim[1]
+        owner = claim[0]
+        digest = (getattr(ctx, "promoted_render", None) or {}).get(path, claim[1])
         entries = [(path, digest)]
         if path.endswith("/SKILL.md"):
             entries.append((dirname(path), None))

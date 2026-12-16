@@ -2323,3 +2323,35 @@ def test_an_update_that_removes_a_packages_last_skill_retires_its_personal_copy(
     assert not [p for p in receipt["receipt"]["files"] if "/notes/" in p], args
     # Negative control: the package that still ships its skill keeps its personal copy.
     assert all(p.is_file() for p in review), args
+
+
+def test_a_kept_promoted_edit_locks_this_runs_render_when_the_package_moved(
+    tmp_path: Path,
+) -> None:
+    # #6608 Copilot 8eW4 (I3): Bob edits his personal cursor copy, the package moves, and
+    # he promotes cursor in the same install. His edit is kept, and the lock records the
+    # NEW render (the deployment plan's bytes), not the receipt's older one, so a fresh
+    # teammate's --frozen replays it (rc 0, the new render on disk).
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    assert bob.apm("install").returncode == 0
+    edited_rel = next(p for p in _receipt_digests(bob) if p.endswith("SKILL.md"))
+    mine = (bob.project / edited_rel).read_bytes() + b"my edit\n"
+    (bob.project / edited_rel).write_bytes(mine)
+    source = bob.project / "packages" / "review" / "SKILL.md"
+    source.write_text(_SKILL + "Also check the tests.\n", encoding="utf-8")
+    assert bob.apm("targets", "add", "cursor").returncode == 0
+
+    promoted = bob.apm("install")
+
+    assert promoted.returncode == 0, _args(bob, promoted)
+    assert (bob.project / edited_rel).read_bytes() == mine, _args(bob, promoted)
+    bob.git("add", "apm.yml", "apm.lock.yaml", "packages", ".claude")
+    bob.git("commit", "--quiet", "-m", "team adopts cursor")
+    bob.git("push", "--quiet", "origin", "HEAD:main")
+    carol = world.dev("carol", harness="claude")
+    carol.env["CI"] = "true"
+    frozen = carol.apm("install", "--frozen")
+    assert frozen.returncode == 0, (_args(bob, promoted), _args(carol, frozen))
+    assert (carol.project / edited_rel).read_bytes() == source.read_bytes(), _args(carol, frozen)

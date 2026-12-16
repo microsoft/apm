@@ -458,3 +458,18 @@ def new_harness_hints(
     if new:
         _write_hinted(project_root, hinted | set(new))
     return [f"Found {name} ({detected.source}); {local_remedy(name)}" for name in new]
+
+
+def kept_render(ctx, conflict) -> str:
+    """Record what this run renders at a promoted harness's kept edit, and return its
+    path: the lock records the package as it is now, never the receipt's older render,
+    so a teammate's --frozen replays it (#6608 8eW4)."""
+    if conflict.planned is not None:
+        import hashlib
+
+        try:
+            digest = hashlib.sha256(conflict.planned()).hexdigest()
+            ctx.promoted_render[conflict.path] = f"sha256:{digest}"
+        except OSError:
+            pass  # the receipt's digest stays; a teammate's --frozen names the mismatch
+    return conflict.path
