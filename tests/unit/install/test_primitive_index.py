@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.install.plan import diff_primitives
+from apm_cli.install.plan import diff_primitives, render_plan_text
 from apm_cli.install.primitive_index import package_primitive_index
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-outcome.status_matches_state")]
@@ -64,3 +64,89 @@ def test_without_an_old_copy_only_recorded_kinds_are_compared_by_name() -> None:
     assert changes.removed == (("agent", "gone"),)
     assert changes.changed == ()
     assert changes.compared is False
+
+
+def _agents_linked_to(package: Path, target: Path) -> None:
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "outside.agent.md").write_text("---\nname: outside\n---\n# o\n", encoding="utf-8")
+    (package / "top.agent.md").write_text("---\nname: top\n---\n# top\n", encoding="utf-8")
+    (package / ".apm" / "agents").symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="creating links needs privileges on Windows")
+@pytest.mark.parametrize("inward", [False, True], ids=["outward", "inward"])
+def test_an_agents_folder_linked_out_of_the_package_is_never_read(
+    inward: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    package = _package(tmp_path / "pkg")
+    target = package / "agents-src" if inward else tmp_path / "elsewhere"
+    _agents_linked_to(package, target)
+    read: list[Path] = []
+    real_read_text = Path.read_text
+
+    def spy(self: Path, *args, **kwargs):
+        read.append(self.resolve())
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", spy)
+
+    index = package_primitive_index(package, "pkg")
+    shown = capsys.readouterr()
+
+    assert ("agent", "top") in index
+    outside = (target / "outside.agent.md").resolve()
+    if inward:
+        assert ("agent", "outside") in index and outside in read
+        assert "[!]" not in shown.out + shown.err
+    else:
+        assert ("agent", "outside") not in index and outside not in read
+        warned = [line for line in (shown.out + shown.err).splitlines() if "[!]" in line]
+        assert len(warned) == 1 and ".apm/agents" in warned[0]
+
+
+def test_a_moved_revision_pin_lists_its_primitives_in_its_own_section() -> None:
+    from apm_cli.deps.revision_pins import RevisionPinUpdate, render_revision_pin_update_plan
+    from apm_cli.install.plan import (
+        PlanEntry,
+        PrimitiveChanges,
+        UpdatePlan,
+        primitive_change_details,
+    )
+
+    changes = PrimitiveChanges(added=(("skill", "new"),), removed=(("agent", "gone"),))
+    plan = UpdatePlan(entries=(PlanEntry("owner/tool", "update", primitive_changes=changes),))
+    update = RevisionPinUpdate("owner/tool", "a" * 40, "b" * 40, "v2.0.0", "owner/tool")
+
+    rendered = render_revision_pin_update_plan([update], primitive_change_details(plan))
+
+    assert "      skills: +new" in rendered.splitlines()
+    assert "      agents: -gone" in rendered.splitlines()
+    assert "owner/tool" not in render_plan_text(plan.excluding(["owner/tool"]))
+
+
+@pytest.mark.parametrize(
+    ("selection", "kept"),
+    [(["*"], True), (["keep"], True), ([".apm/skills/keep"], True), (["other"], False)],
+    ids=["wildcard", "name", "source-relative", "unselected"],
+)
+def test_the_skills_selection_owner_decides_which_skills_are_listed(
+    selection: list[str], kept: bool, tmp_path: Path
+) -> None:
+    index = package_primitive_index(_package(tmp_path / "pkg"), "pkg", selection)
+
+    assert (("skill", "keep") in index) is kept
+    assert ("instruction", "rules") in index
+
+
+def test_a_by_name_listing_never_claims_a_hook_was_added_or_removed() -> None:
+    from apm_cli.install.plan import PlanEntry, UpdatePlan
+
+    new = {("hook", "events"): "1", ("skill", "keep"): "2"}
+
+    changes = diff_primitives(None, new, {("hook", "toolkit-events"), ("skill", "keep")})
+    entry = PlanEntry("owner/toolkit", "update", primitive_changes=changes)
+    rendered = render_plan_text(UpdatePlan(entries=(entry,))).splitlines()
+
+    assert (changes.added, changes.removed, changes.uncompared) == ((), (), ("hook",))
+    assert "      hooks: not compared (deployed under target names)" in rendered
+    assert not [line for line in rendered if "events" in line]

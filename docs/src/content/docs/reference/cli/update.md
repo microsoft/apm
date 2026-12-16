@@ -27,7 +27,7 @@ For each updated dependency, the plan lists the primitives the new version adds 
       instructions: ~rules
 ```
 
-A bump that changes no skill, agent, instruction, prompt, hook or MCP server prints `no primitive changes`. APM compares the copy already in `apm_modules/` with the one it just fetched, so the list costs no extra download. APM uses that copy only when it matches the hash `apm.lock.yaml` records. When it is missing (for example a fresh clone) or edited, the names come from `apm.lock.yaml` and the plan says `local copy differs from apm.lock.yaml; listing by name`. `--verbose` also lists the deployed files.
+A bump that changes no skill, agent, instruction, prompt, hook or MCP server prints `no primitive changes`. APM compares the copy already in `apm_modules/` with the one it just fetched, so the list costs no extra download. APM uses that copy only when it matches the hash `apm.lock.yaml` records. When it is missing (for example a fresh clone) or edited, the names come from `apm.lock.yaml` and the plan says `local copy differs from apm.lock.yaml; listing by name`. Hooks deploy under target-specific names, so that listing says `hooks: not compared` instead of naming them. `--verbose` also lists the deployed files.
 
 When every ref is already current but the locked `apm_modules/` cache is empty, `apm update` restores the cache from the same resolved refs without prompting. It uses the normal dependency materialization path without changing `apm.yml` or `apm.lock.yaml`. `--dry-run` remains read-only and does not restore files.
 

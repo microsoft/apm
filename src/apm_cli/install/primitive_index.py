@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from pathlib import Path
 
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
@@ -75,14 +76,48 @@ def _skills(root: Path, name: str) -> PrimitiveIndex:
     return found
 
 
-def _files(root: Path) -> PrimitiveIndex:
+def _agent_files(root: Path, name: str) -> list[Path]:
+    """The agents *root* deploys, never reading through ``.apm/agents`` out of the package.
+
+    Agent discovery classifies each candidate by reading it, with
+    ``.apm/agents`` as its containment root, so a linked folder pointing out
+    of the package is refused here first (one realpath) and only the
+    root-level agents are listed.
+    """
     from apm_cli.integration.agent_integrator import AgentIntegrator
+
+    integrator = AgentIntegrator()
+    folder = root / ".apm" / "agents"
+    try:
+        if folder.exists():
+            ensure_path_within(folder, root)
+    except (OSError, ValueError, PathTraversalError):
+        from apm_cli.core.command_logger import library_logger
+        from apm_cli.install.primitive_classification import (
+            PrimitiveKind,
+            classify_agent_source_file,
+        )
+
+        # Both copies of one package are indexed: one line per package per command.
+        library_logger().warning_once(
+            f"{name}: .apm/agents points outside the package; its agents are not read or listed",
+            symbol="warning",
+        )
+        return [
+            path
+            for path in integrator.find_files_by_glob(root, "*.agent.md")
+            if classify_agent_source_file(path, root).kind is PrimitiveKind.AGENT
+        ]
+    return integrator.find_agent_files(root)
+
+
+def _files(root: Path, name: str) -> PrimitiveIndex:
     from apm_cli.integration.hook_integrator import HookIntegrator
     from apm_cli.integration.instruction_integrator import InstructionIntegrator
     from apm_cli.integration.prompt_integrator import PromptIntegrator
 
     sources = (
-        ("agent", AgentIntegrator().find_agent_files(root), (".agent.md", ".md")),
+        ("agent", _agent_files(root, name), (".agent.md", ".md")),
         (
             "instruction",
             InstructionIntegrator().find_instruction_files(root),
@@ -121,12 +156,24 @@ def _mcp_servers(root: Path) -> PrimitiveIndex:
     return found
 
 
-def package_primitive_index(package_path: Path, name: str) -> PrimitiveIndex:
+def package_primitive_index(
+    package_path: Path, name: str, skill_subset: Iterable[object] | None = None
+) -> PrimitiveIndex:
     """Return ``{(kind, name): digest}`` for every primitive *package_path* deploys.
 
     *name* names a package that is itself one skill (a root ``SKILL.md``).
+    *skill_subset* is the dependency's ``skills:`` selection; the selection
+    owner decides which skills it keeps (``["*"]`` and source-relative names).
     """
+    from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+
     root = Path(package_path)
     if root.is_symlink() or not root.is_dir():
         return {}
-    return {**_skills(root, name), **_files(root), **_mcp_servers(root)}
+    tokens = skill_subset_filter_tokens(skill_subset)
+    skills = {
+        key: digest
+        for key, digest in _skills(root, name).items()
+        if tokens is None or key[1] in tokens
+    }
+    return {**skills, **_files(root, name), **_mcp_servers(root)}

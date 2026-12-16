@@ -138,13 +138,9 @@ def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: Upd
         prior = staging.prior_copy(path) if staging is not None else None
         if prior is not None and not _matches_lock(prior, locked):
             prior = None
-        subset = frozenset(locked.skill_subset or ())
 
-        def index(root, name=path.name, subset=subset):
-            found = package_primitive_index(root, name)
-            return {
-                k: v for k, v in found.items() if k[0] != "skill" or not subset or k[1] in subset
-            }
+        def index(root, name=path.name, subset=locked.skill_subset):
+            return package_primitive_index(root, name, subset)
 
         old_names = {
             ("prompt" if kind == "command" else kind, name)

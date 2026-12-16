@@ -99,7 +99,7 @@ from ..install.errors import (
 from ..install.helpers.gitattributes import keeps_generated_marking
 from ..install.locking import serialized_lifecycle
 from ..install.lsp.integration import LspPreflight
-from ..install.plan import UpdatePlan, render_plan_text
+from ..install.plan import UpdatePlan, primitive_change_details, render_plan_text
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
 from ._helpers import (
     UnknownPackageError,
@@ -1486,7 +1486,9 @@ def _run_dep_update_locked(
         plan_state.plan = plan
         _announce_subdir_migrations(logger, subdir_migrations)
 
-        revision_plan = render_revision_pin_update_plan(revision_pin_updates)
+        revision_plan = render_revision_pin_update_plan(
+            revision_pin_updates, primitive_change_details(plan)
+        )
         if revision_plan:
             _rich_echo(revision_plan)
             _rich_echo("")

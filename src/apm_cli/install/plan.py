@@ -140,6 +140,14 @@ class PrimitiveChanges:
     removed: tuple[tuple[str, str], ...] = ()
     changed: tuple[tuple[str, str], ...] = ()
     compared: bool = True
+    # Kinds present but not comparable by name in a by-name listing.
+    uncompared: tuple[str, ...] = ()
+
+
+# A deployed hook file is named by its target, not its source: Copilot writes
+# ``<package>-<stem>.json`` (integration/copilot_hook_paths.copilot_hook_target),
+# so a lockfile row never names the source hook a package index does.
+_NAMED_BY_TARGET = frozenset({"hook"})
 
 
 def diff_primitives(
@@ -149,13 +157,16 @@ def diff_primitives(
 ) -> PrimitiveChanges:
     """Compare a dependency's old and new primitive indexes (pure)."""
     if old_index is None:
-        recorded = frozenset(old_names)
+        named = frozenset(old_names)
+        uncompared = {kind for kind, _ in named} & _NAMED_BY_TARGET
+        recorded = {key for key in named if key[0] not in _NAMED_BY_TARGET}
         kinds = {kind for kind, _ in recorded}
         new_keys = {key for key in new_index if key[0] in kinds}
         return PrimitiveChanges(
             added=tuple(sorted(new_keys - recorded)),
             removed=tuple(sorted(recorded - set(new_index))),
             compared=False,
+            uncompared=tuple(sorted(uncompared)),
         )
     old_keys, new_keys = set(old_index), set(new_index)
     return PrimitiveChanges(
@@ -584,6 +595,19 @@ def render_plan_text(plan: UpdatePlan, *, verbose: bool = False) -> str:
     return "\n".join(lines).rstrip()
 
 
+def primitive_change_details(plan: UpdatePlan) -> dict[str, list[str]]:
+    """Each moved dependency's primitive lines by key, for a renderer that lists it elsewhere.
+
+    ``apm update`` lists a moved revision pin in its own section (#4208); the
+    pin's primitives travel with it there, so each package is listed once.
+    """
+    return {
+        e.dep_key: _primitive_change_lines(e.primitive_changes)
+        for e in plan.entries
+        if e.primitive_changes is not None
+    }
+
+
 def _primitive_change_lines(changes: PrimitiveChanges) -> list[str]:
     """One line per kind: ``+`` added, ``-`` removed, ``~`` changed, in list order."""
     from apm_cli.install.primitive_index import KIND_LABELS
@@ -600,6 +624,8 @@ def _primitive_change_lines(changes: PrimitiveChanges) -> list[str]:
     ]
     if not changes.compared:
         lines.append("      local copy differs from apm.lock.yaml; listing by name")
+        for kind in changes.uncompared:
+            lines.append(f"      {KIND_LABELS[kind]}: not compared (deployed under target names)")
     elif not lines:
         lines.append("      no primitive changes")
     return lines
