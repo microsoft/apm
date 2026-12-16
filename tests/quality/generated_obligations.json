@@ -679,6 +679,7 @@
     "J|E03|7|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[E03]",
     "J|E03|7|O5": "tests/lifecycle/journeys/test_journeys.py::test_journey[E03]",
     "J|E03|7|O6": "tests/lifecycle/journeys/test_journeys.py::test_journey[E03]",
+    "J|E03|7|O8a": "tests/lifecycle/journeys/test_journeys.py::test_journey[E03]",
     "J|E03|7|O9": "tests/lifecycle/journeys/test_journeys.py::test_journey[E03]",
     "J|E04|1|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[E04]",
     "J|E04|1|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[E04]",
@@ -1769,7 +1770,6 @@
     "G|native-plugin|org-deny|native": "#3703",
     "G|native-plugin|org-enables-gate|native": "#3703",
     "G|native-plugin|policy-dep-deny|native": "#3703",
-    "J|E03|7|O8a": "#6745",
     "J|J05|4|O11": "#6513",
     "J|J13|2|O4": "#6280"
   }
