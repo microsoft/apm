@@ -22,7 +22,7 @@ from tests.lifecycle.journeys.test_journeys import (
 )
 from tests.utils.apm_lifecycle_runner import CommandResult
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-docs.output_matches_cli")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-docs.output_matches_cli")]
 
 # Steps whose docs output is transcribed and whose output a golden records.
 _TRANSCRIBED = [
@@ -60,7 +60,10 @@ def test_a_transcribed_docs_output_is_what_the_cli_prints(path: str, n: int) -> 
     output = (step.get("docs") or {}).get("output") or []
     facts = _golden_facts(path, n, step)
 
+    printed = {_o2_form(line) for c in facts.commands for line in c.stdout.splitlines()}
+
     assert output, f"{path} step {n} transcribes no docs output"
+    assert all(_o2_form(line) in printed for line in output if line != "..."), printed
     assert JourneyRun._o2(None, facts) == []
 
 
@@ -73,8 +76,12 @@ def test_a_docs_output_line_the_cli_does_not_print_fails_o2(path: str, n: int) -
     output[0] = output[0].replace("[", "(", 1)
     drifted = {**step, "docs": {**step["docs"], "output": output}}
 
-    problems = JourneyRun._o2(None, _golden_facts(path, n, drifted))
+    facts = _golden_facts(path, n, drifted)
+    printed = {_o2_form(line) for c in facts.commands for line in c.stdout.splitlines()}
 
+    problems = JourneyRun._o2(None, facts)
+
+    assert _o2_form(output[0]) not in printed
     assert problems == [f"docs line not printed in order: {_o2_form(output[0])!r}"]
 
 
@@ -87,6 +94,10 @@ def test_a_docs_block_that_drops_a_warning_the_cli_prints_fails_o2() -> None:
     trust = next(line for line in output if "does not trust" in line)
     dropped = {**step, "docs": {**step["docs"], "output": [x for x in output if x != trust]}}
 
-    problems = JourneyRun._o2(None, _golden_facts(path, n, dropped))
+    facts = _golden_facts(path, n, dropped)
+    printed = {_o2_form(line) for c in facts.commands for line in c.stdout.splitlines()}
 
+    problems = JourneyRun._o2(None, facts)
+
+    assert _o2_form(trust) in printed, "the CLI prints the trust warning"
     assert problems == [f"extra diagnostic not in the docs block: {_o2_form(trust).strip()!r}"]
