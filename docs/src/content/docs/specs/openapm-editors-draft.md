@@ -1230,16 +1230,14 @@ holds the 1.0.0 final cut.
 
 | Requirement | Fix or deviation-text PR | Status | Blocks the final cut |
 |---|---|---|---|
-| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | Fix #6803 (resolver); amendment 0.1.101 text #6799 | Both open; 0.1.101 held for its Section 9.3 panel | y (held amendment) |
+| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | Fix #6803 (resolver); amendment 0.1.101 text #6799 | #6803 open (not signed); #6799 signed, waiting on admin, paired with #6803; 0.1.101 held for its Section 9.3 panel | y (held amendment; #6803 open) |
 | [req-rs-015](/apm/specs/openapm-v01/#req-rs-015) | Deviation text #6796 (named proxy-route exemption; the req-rs-015 text states it at the cut) | Signed, waiting on admin | n |
-| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Fix #6781 (clause (e) non-zero exit, clause (e)(4) kind classification); 0.1.93 text #4660 (landed); deviation text #6806 for the remaining clause (e)(2), (e) and (h) gaps | #6781 signed, waiting on admin; #4660 landed; #6806 open; 0.1.93 held for panel #4660 | y (held amendment; the clause (e) exit closes before the cut) |
-| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | 0.1.87: deviation text #6806; 0.1.89: amendment #6613 and adoption path #6805 (R-6613) | #6806, #6613 and #6805 open | n |
-| [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | 0.1.87: deviation text #6806 | Open | n |
-| [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | 0.1.92 and 0.1.100: deviation text #6806; conformance note #6808 | Both open | n |
-| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | 0.1.94 amendment-ahead in #6613; no deviation text yet | #6613 open | n, unless 0.1.94 misses the cut without a deviation text |
-| [req-lk-018](/apm/specs/openapm-v01/#req-lk-018) (SHOULD) | None; the partial note stands (frozen by default in CI only when a lockfile exists) | - | n |
+| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Fix #6781 (clause (e) non-zero exit, clause (e)(4) kind classification); 0.1.93 text #4660; deviation text #6806 for the remaining clause (e)(2), (e) and (h) gaps | #6781 signed, waiting on admin; #4660 landed; #6806 open (sign pending on green); 0.1.93 held for panel #4660 | y (held amendment; the clause (e) exit closes before the cut) |
+| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | 0.1.87: deviation text #6806; 0.1.89: amendment #6613 and adoption path #6805 (R-6613) | All open; #6806 sign pending on green; #6805 signs paired with #6613 | n |
+| [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | 0.1.87: deviation text #6806 | Open (sign pending on green) | n |
+| [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | 0.1.92 and 0.1.100: deviation text #6806; conformance note #6808 | Both open (sign pending on green) | n |
+| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | 0.1.94 amendment-ahead in #6613; final-cut fallback deviation text in its 0.1.94 entry (218bc4cb) | Open | y until #6613 lands with the fallback text (INT: text-needed) |
+| [req-lk-018](/apm/specs/openapm-v01/#req-lk-018) (SHOULD) | None; the partial note stands (frozen by default in CI only when a lockfile exists) | - | n (INT: a SHOULD, outside the no-unexplained-partial rule) |
 
-Rows with neither a fix nor a deviation text: req-tg-001 (0.1.94, ahead
-in #6613; the #6806 panel deferred its text as F11) and req-lk-018 (a
-SHOULD, outside the no-unexplained-PARTIAL rule for MUSTs). Their
-classification is INT's.
+Every MUST row now has a fix or a deviation-text PR. "Signed" means the
+quality sign exists; "landed" means the change is on main.
