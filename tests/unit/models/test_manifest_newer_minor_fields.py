@@ -132,3 +132,24 @@ def test_the_user_manifest_reconcile_reader_follows_the_contract(
         return
     with pytest.raises(ValueError, match=r"unknown key\(s\) future_option"):
         parse_declared_marketplaces(data, tmp_path / "apm.yml")
+
+
+@pytest.mark.parametrize("version", ["1.0.0-rc.1", "1.0.0-rc.2"])
+def test_both_published_release_candidates_read_as_exact_contracts(
+    tmp_path: Path, version: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """rc.2 is the first cut; rc.1 stays readable as an earlier rc of major 1 (#6299)."""
+    manifest = _write(tmp_path, f"{_SCHEMAS}manifest-{version}.schema.json", {})
+
+    APMPackage.from_apm_yml(manifest)
+
+    assert "newer than OpenAPM" not in capsys.readouterr().out
+
+
+def test_a_later_minor_is_read_under_rc2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    APMPackage.from_apm_yml(_write(tmp_path, NEWER, {}))
+
+    out = " ".join(capsys.readouterr().out.split())
+    assert "newer than OpenAPM 1.0.0-rc.2, the newest version this APM reads" in out

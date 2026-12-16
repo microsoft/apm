@@ -164,6 +164,23 @@ count, schema or conformance fixture. The `comma-and` case of
 `tests/fixtures/spec-conformance/resolution/semver-dialect.json` stays as
 it is.
 
+## OpenAPM 1.0.0-rc.2 notes
+
+The first 1.0.0 release candidate is rc.2, per the decision on issue #6299
+(https://github.com/microsoft/apm/issues/6299#issuecomment-7762143608).
+Its manifest resource is
+[`schemas/manifest-1.0.0-rc.2.schema.json`](/apm/specs/schemas/manifest-1.0.0-rc.2.schema.json):
+the proposed 0.1.48 constraints with an empty `targets` list admitted,
+for amendment 0.1.89. Only its `$id`, `title`, `description`, the `targets`
+description and that `minItems` differ from the rc.1 resource. The bytes
+are final at this `$id` and pinned by sha256 in
+`tests/spec_conformance/published_schema_digests.json`. It carries no
+compatibility guarantee. If the cut does not take exactly these
+constraints, the cut is numbered rc.3 or later and this `$id` is never
+reassigned. The rc.1 resource below stays published, is not listed in
+the cut, and APM keeps reading it as an earlier release candidate of
+major 1.
+
 ## OpenAPM 1.0.0-rc.1 notes
 
 Schema resource row proposed for the

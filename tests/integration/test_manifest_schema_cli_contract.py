@@ -103,7 +103,7 @@ def test_installed_cli_contract_identity_boundaries(
 
 _SCHEMAS = "https://microsoft.github.io/apm/specs/schemas/"
 _NEWER_NOTICE = (
-    "apm.yml targets OpenAPM 1.1.0, newer than OpenAPM 1.0.0-rc.1, the newest version "
+    "apm.yml targets OpenAPM 1.1.0, newer than OpenAPM 1.0.0-rc.2, the newest version "
     "this APM reads."
 )
 
@@ -187,7 +187,7 @@ def test_install_refuses_an_unknown_major_before_any_write(
     assert after == before
 
 
-@pytest.mark.parametrize("identity", [None, "v0.1.48", "1.0.0-rc.1", "0.2.0"])
+@pytest.mark.parametrize("identity", [None, "v0.1.48", "1.0.0-rc.1", "1.0.0-rc.2", "0.2.0"])
 def test_install_known_identities_and_zero_x_exact_match(
     apm_binary_path: Path, tmp_path: Path, identity: str | None
 ) -> None:

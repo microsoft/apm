@@ -114,7 +114,7 @@ releases.
 and later:
 
 - **A later version of a major APM reads installs.** For example,
-  `manifest-1.1.0.schema.json` on an APM that reads 1.0.0-rc.1. APM prints one
+  `manifest-1.1.0.schema.json` on an APM that reads 1.0.0-rc.2. APM prints one
   `[i]` line naming the newer version and reads the file under the newest
   version it knows. It ignores, and keeps, fields it does not know, and still
   refuses anything the specification marks unsafe to ignore.

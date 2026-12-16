@@ -23,7 +23,9 @@ from .openapm_schema_id import SchemaVersion, parse_schema_id, parse_version
 OPENAPM_V01_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.schema.json"
 OPENAPM_V0141_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.41.schema.json"
 OPENAPM_V0148_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.48.schema.json"
+# rc.1 stays readable as an earlier rc of major 1; rc.2 is the first cut (#6299).
 OPENAPM_1_0_0_RC1_SCHEMA_URI = f"{_SCHEMAS}manifest-1.0.0-rc.1.schema.json"
+OPENAPM_1_0_0_RC2_SCHEMA_URI = f"{_SCHEMAS}manifest-1.0.0-rc.2.schema.json"
 # Candidate working-draft contract for source replacements (issue #3180).
 # Unpublished until doc/schema/spec/release deliverables; do not claim ratified.
 SOURCE_REPLACEMENTS_V1_SCHEMA_URI = f"{_SCHEMAS}manifest-source-replacements-v1.schema.json"
@@ -43,10 +45,11 @@ _EXACT_CONTRACTS = {
     OPENAPM_V0141_SCHEMA_URI: ManifestContract.OPENAPM_V01,
     OPENAPM_V0148_SCHEMA_URI: ManifestContract.OPENAPM_V01,
     OPENAPM_1_0_0_RC1_SCHEMA_URI: ManifestContract.OPENAPM_V1,
+    OPENAPM_1_0_0_RC2_SCHEMA_URI: ManifestContract.OPENAPM_V1,
     SOURCE_REPLACEMENTS_V1_SCHEMA_URI: ManifestContract.SOURCE_REPLACEMENTS_V1,
 }
 # The newest OpenAPM version this APM reads, per major from 1 on.
-_NEWEST_KNOWN = {1: ("1.0.0-rc.1", ManifestContract.OPENAPM_V1)}
+_NEWEST_KNOWN = {1: ("1.0.0-rc.2", ManifestContract.OPENAPM_V1)}
 
 
 class UnsupportedManifestContractError(ValueError):

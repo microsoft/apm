@@ -81,10 +81,11 @@ APM's current working draft. The corrected OpenAPM v0.1 candidate uses
 Adopt that explicit URL only after the resource is published and with a CLI
 version that recognizes it; its presence in this reference does not announce
 either event. Unknown identities fail closed, not
-back to the working draft. From OpenAPM 1.0.0-rc.1
-(`manifest-1.0.0-rc.1.schema.json`), a `$schema` naming a later version of a
-major this APM reads loads under the newest version it knows, with one `[i]`
-line, and an unknown major fails before any write; see
+back to the working draft. OpenAPM 1.0.0-rc.2
+(`manifest-1.0.0-rc.2.schema.json`) is the first 1.0.0 release candidate;
+`manifest-1.0.0-rc.1.schema.json` stays readable as an earlier release
+candidate. A `$schema` naming a later version of a major this APM reads
+loads under the newest version it knows, with one `[i]` line, and an unknown major fails before any write; see
 [Newer OpenAPM manifest versions](../compatibility/#newer-openapm-manifest-versions). Explicit OpenAPM v0.1 uses the normative
 string-or-object `registries` map, not the working draft's named map plus
 `default` selector.
