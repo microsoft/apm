@@ -3206,6 +3206,36 @@ def test_a_personal_selection_a_full_run_would_make_is_never_replayed_past(
     assert _replay_refusal(bob, policy_constrains=False) == "personal harness detected"
 
 
+@pytest.mark.parametrize("linked", ["receipt-file", "apm-folder"])
+def test_a_linked_overlay_receipt_never_aborts_apm_list(tmp_path: Path, linked: str) -> None:
+    # #6608 QL FSN3C: a symlinked .git/apm or receipt is never followed. apm list names
+    # the unreadable personal layer once and still lists the team's files.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    assert bob.apm("install").returncode == 0
+    state_dir = bob.project / ".git" / "apm"
+    foreign = tmp_path / "foreign"
+    shutil.copytree(state_dir, foreign)
+    try:
+        if linked == "receipt-file":
+            (state_dir / "harness-overlay.json").unlink()
+            (state_dir / "harness-overlay.json").symlink_to(foreign / "harness-overlay.json")
+        else:
+            shutil.rmtree(state_dir)
+            state_dir.symlink_to(foreign, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a symlink")
+
+    result = bob.apm("list")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    said = [ln for ln in (result.stdout + result.stderr).splitlines() if "[!]" in ln]
+    assert [ln for ln in said if "personal overlay receipt" in ln], (said, args)
+    assert ".claude/skills/review" in result.stdout, args
+
+
 def _replay_refusal(dev: Dev, *, policy_constrains: bool) -> str | None:
     from apm_cli.install.overlay_withhold import personal_replay_refusal
     from apm_cli.models.apm_package import APMPackage
