@@ -1,0 +1,54 @@
+"""Install discloses an absolute local anchor once, when its lock entry is written (#2818 G4)."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from apm_cli.deps.lockfile import LockedDependency, LockFile
+from apm_cli.install.phases.finalize import _disclose_absolute_anchors
+from apm_cli.models.dependency.reference import DependencyReference
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-output.ci_local_path_nondisclosure")]
+
+ANCHOR = "/abs/packages/lib-b"
+
+
+def _ref(anchor: str = ANCHOR) -> DependencyReference:
+    return DependencyReference(
+        repo_url="_local/lib-b",
+        source="local",
+        is_local=True,
+        local_path="../lib-b",
+        anchored_local_path=anchor,
+    )
+
+
+def _locked(anchor: str) -> LockFile:
+    lock = LockFile()
+    lock.add_dependency(LockedDependency.from_dependency_ref(_ref(anchor), None, 2, "_local/lib-a"))
+    return lock
+
+
+def _lines(existing: LockFile | None) -> list[str]:
+    logger = MagicMock()
+    ctx = SimpleNamespace(deps_to_install=[_ref()], existing_lockfile=existing, logger=logger)
+    _disclose_absolute_anchors(ctx)
+    return [call.args[0] for call in logger.info.call_args_list]
+
+
+def test_a_newly_written_absolute_anchor_is_disclosed_once() -> None:
+    (line,) = _lines(None)
+    assert f"'../lib-b' by its absolute path {ANCHOR}:" in line
+
+
+def test_a_no_op_install_does_not_repeat_the_disclosure() -> None:
+    """The lockfile before this run already records the anchor: nothing new is written."""
+    assert _lines(_locked(ANCHOR)) == []
+
+
+def test_a_changed_absolute_anchor_is_disclosed_again() -> None:
+    (line,) = _lines(_locked("/abs/elsewhere/lib-b"))
+    assert f"by its absolute path {ANCHOR}:" in line
