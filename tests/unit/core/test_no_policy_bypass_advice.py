@@ -28,6 +28,7 @@ _DECLARES_THE_ESCAPE_HATCH = frozenset(
         ("commands/install.py", "install"),
         ("commands/lock.py", "lock"),
         ("personal/plan.py", "_project_policy"),
+        ("policy/admin_source.py", "bypass_refusal"),
         ("install/phases/policy_gate.py", "_is_policy_disabled"),
         ("policy/ci_checks.py", "_check_exec_status_current"),
         ("policy/discovery.py", "policy_disabled_by_env"),

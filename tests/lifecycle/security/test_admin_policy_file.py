@@ -363,3 +363,114 @@ def test_a_permissive_test_seam_never_loosens_a_stricter_policy(lifecycle_world:
 
     assert result.returncode == 1, _output(result)
     assert not _deployed(world, "project")
+
+
+_ROOT_ONLY = pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() != 0, reason="only root can hand a file to another owner"
+)
+
+
+@_POSIX
+@pytest.mark.parametrize(
+    "flaw",
+    ["parent-writable-by-others", pytest.param("parent-unreadable", marks=_NOT_ROOT)],
+)
+def test_an_admin_file_under_a_directory_anyone_can_change_is_refused(
+    lifecycle_world: World, flaw: str
+) -> None:
+    """Every directory above the file is checked, not only the last component, and a
+    directory APM cannot read is never taken as absent (EACCES fails closed)."""
+    world = lifecycle_world
+    admin = _admin_file(world, _deny())
+    admin.parent.chmod(0o777 if flaw == "parent-writable-by-others" else 0o000)
+    try:
+        result = _install(world, "user")
+    finally:
+        admin.parent.chmod(0o755)
+
+    said = _output(result)
+    assert result.returncode == 1, said
+    named = [line for line in said.splitlines() if "[x]" in line and admin.name in line]
+    assert len(named) == 1, said
+    assert not _deployed(world, "user")
+
+
+def test_a_missing_seam_never_lifts_the_bypass_refusal(lifecycle_world: World) -> None:
+    """The seam only adds a layer: a seam path that does not exist fails closed and
+    never turns a refused bypass into a working one."""
+    world = lifecycle_world
+    world.env[ADMIN_ENV] = str(world.root / "admin" / "absent-policy.yml")
+
+    result = _install(world, "user", "--no-policy")
+
+    said = _output(result)
+    assert result.returncode == 1, said
+    assert said.count("[x]") == 1 and ADMIN_ENV in said, said
+    assert not _deployed(world, "user")
+
+
+def _admin_chain(world: World, parent: dict, *, parent_name: str = "deny-parent.yml") -> Path:
+    """An allow-only admin leaf whose relative ``extends:`` names a sibling parent."""
+    admin = _admin_file(world, {"name": "admin", "version": "1.0", "extends": f"./{parent_name}"})
+    target = admin.parent / parent_name
+    target.write_text(yaml.safe_dump(parent), encoding="utf-8")
+    target.chmod(0o644)
+    return admin
+
+
+def test_a_relative_extends_resolves_from_the_admin_file_folder(lifecycle_world: World) -> None:
+    """A relative ``extends:`` is the admin file's sibling, never a path under the CWD."""
+    world = lifecycle_world
+    _admin_chain(world, _deny())
+
+    result = _install(world, "project")
+
+    assert result.returncode == 1, _output(result)
+    assert "denied by pattern" in _output(result), _output(result)
+    assert not _deployed(world, "project")
+
+
+@pytest.mark.parametrize("ref", ["acme/policy", "acme"])
+def test_a_shorthand_extends_deeper_in_the_admin_chain_is_refused_without_a_fetch(
+    lifecycle_world: World, ref: str
+) -> None:
+    world = lifecycle_world
+    admin = _admin_chain(world, {"name": "middle", "version": "1.0", "extends": ref})
+
+    result = _install(world, "user")
+
+    said = _output(result)
+    assert result.returncode == 1, said
+    named = [line for line in said.splitlines() if "[x]" in line and admin.name in line]
+    assert len(named) == 1 and "cross-host reference rejected" in named[0], said
+    assert world.services.egress_log() == [], world.services.egress_log()
+    assert not _deployed(world, "user")
+
+
+@_POSIX
+@pytest.mark.parametrize(
+    "flaw", ["link", "writable-by-others", pytest.param("foreign-owner", marks=_ROOT_ONLY)]
+)
+def test_an_extends_target_anyone_can_change_is_refused(lifecycle_world: World, flaw: str) -> None:
+    """Each extends target passes the same trusted read as the admin file itself."""
+    world = lifecycle_world
+    admin = _admin_chain(world, _deny(), parent_name="real-parent.yml")
+    real = admin.parent / "real-parent.yml"
+    if flaw == "link":
+        admin.write_text(
+            yaml.safe_dump({"name": "admin", "version": "1.0", "extends": "./linked.yml"}),
+            encoding="utf-8",
+        )
+        (admin.parent / "linked.yml").symlink_to(real)
+    elif flaw == "writable-by-others":
+        real.chmod(0o666)
+    else:
+        os.chown(real, 65534, 65534)
+
+    result = _install(world, "user")
+
+    said = _output(result)
+    assert result.returncode == 1, said
+    named = [line for line in said.splitlines() if "[x]" in line and admin.name in line]
+    assert len(named) == 1, said
+    assert not _deployed(world, "user")
