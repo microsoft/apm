@@ -73,6 +73,23 @@ def _rich_policy() -> ApmPolicy:
     )
 
 
+def _table_value(output: str, field: str) -> str:
+    """The Value cell of *field* in a rendered status table, folded lines joined."""
+    value, inside = [], False
+    for line in output.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) != 2:
+            inside = False if inside and line.strip().startswith("+") else inside
+            continue
+        if cells[0] == field:
+            inside = True
+        elif cells[0]:
+            inside = False
+        if inside:
+            value.append(cells[1])
+    return "".join(value)
+
+
 def _ascii_only(text: str) -> bool:
     """Return True iff every codepoint is printable ASCII (U+0020-U+007E)."""
     for ch in text:
@@ -410,6 +427,50 @@ class TestStatusPolicySourceOverride:
         assert "cache must be a YAML mapping" in data["error"]
         assert "dependencies.allow must be a YAML list" in data["error"]
         assert data["warnings"] == ["Unknown top-level policy key: 'enforcment'"]
+
+    @pytest.mark.parametrize("as_json", [False, True])
+    def test_a_pinned_policy_shows_its_schema_pin(self, runner, tmp_path, as_json):
+        """#6626: the pinned contract is a status row and a JSON key."""
+        pin = "https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json"
+        policy_file = tmp_path / "apm-policy.yml"
+        policy_file.write_text(
+            f"$schema: '{pin}'\nname: pinned\ndependencies:\n  deny: [evil/*]\n",
+            encoding="utf-8",
+        )
+        args = ["status", "--policy-source", str(policy_file)]
+        result = runner.invoke(policy_group, [*args, "--json"] if as_json else args)
+        assert result.exit_code == 0, result.output
+        if as_json:
+            data = json.loads(result.output)
+            assert data["schema_pin"] == pin
+            assert data["warnings"] == []
+        else:
+            rows = [line for line in result.output.splitlines() if "Schema pin" in line]
+            assert len(rows) == 1, result.output
+            shown = urlparse(_table_value(result.output, "Schema pin"))
+            assert (shown.hostname, shown.path) == (urlparse(pin).hostname, urlparse(pin).path)
+
+    def test_an_unpinned_policy_has_no_schema_pin(self, runner, tmp_path):
+        """Control: an unpinned policy's report is the one main renders."""
+        policy_file = tmp_path / "apm-policy.yml"
+        policy_file.write_text("name: plain\ndependencies:\n  deny: [evil/*]\n", encoding="utf-8")
+        args = ["status", "--policy-source", str(policy_file)]
+        data = json.loads(runner.invoke(policy_group, [*args, "--json"]).output)
+        assert "schema_pin" not in data
+        assert "Schema pin" not in runner.invoke(policy_group, args).output
+
+    def test_an_unknown_major_is_reported_and_fails_check(self, runner, tmp_path):
+        pin = "https://microsoft.github.io/apm/specs/schemas/policy-2.0.0.schema.json"
+        policy_file = tmp_path / "apm-policy.yml"
+        policy_file.write_text(f"$schema: '{pin}'\nname: future\n", encoding="utf-8")
+        result = runner.invoke(
+            policy_group,
+            ["status", "--check", "--policy-source", str(policy_file), "--json"],
+        )
+        assert result.exit_code == 1, result.output
+        data = json.loads(result.output)
+        assert data["outcome"] == "unsupported_schema"
+        assert "major 0" in data["error"]
 
     def test_policy_source_routes_through_chain_aware_discovery(self, runner):
         result_obj = PolicyFetchResult(

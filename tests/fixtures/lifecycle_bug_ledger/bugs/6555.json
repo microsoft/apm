@@ -1,0 +1,28 @@
+{
+  "issue": 6555,
+  "pr": 6556,
+  "fixed_in": "Unreleased",
+  "summary": "Switching apm pack --format agent-plugin to --archive in the same output directory left the earlier <name>-<version>/ directory bundle beside the new archive. Archive export now removes that directory only when it is the unchanged Agent Plugin bundle a previous export wrote (pack.format agent-plugin and files matching pack.bundle_files); any other directory is kept with a warning.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_retires_previous_directory_output",
+    "tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_failure_preserves_previous_directory_and_archive",
+    "tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_keeps_same_name_directory_without_lockfile",
+    "tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_keeps_edited_previous_directory_output",
+    "tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_keeps_a_symlinked_bundle_directory",
+    "tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_keeps_a_previous_directory_holding_a_fifo",
+    "tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_preserves_unselected_authored_skill",
+    "tests/lifecycle/scenarios/test_pack_output_replacement.py::test_an_archive_pack_replaces_the_directory_bundle_and_keeps_a_user_file",
+    "tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_keeps_a_previous_export_with_an_added_empty_folder",
+    "tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_keeps_a_previous_export_with_an_edited_lockfile"
+  ],
+  "why_missed": "the Agent Plugin exporter's tests covered each output mode on a fresh directory, and no cell switched modes in one output directory, so nothing observed what an archive export left behind or which directory it could remove; and the archive cleanup protection only knew .apm/skills, so a skill authored at the root skills/ folder (which pack takes when .apm/ authors none) was not a protected source (the [skills] case of the named cell); and the unchanged-export proof read only file hashes: it skipped folders, so an empty user folder added to a prior export passed and was deleted, and it trusted the prior apm.lock.yaml it was reading, so an edited lockfile still allowed the cleanup (now the prior lockfile must be byte-identical to the one this export staged, and every folder must hold a recorded file).",
+  "negative_control": "mutation: restore origin/main src/apm_cli/bundle/agent_plugin_exporter.py -> tests/unit/test_agent_plugin_exporter.py::test_agent_bundle_archive_retires_previous_directory_output 'assert not directory.exists()' fails (the stale agent-pack-1.2.3/ is kept); the same mutation turns the real-CLI cell test_an_archive_pack_replaces_the_directory_bundle_and_keeps_a_user_file[agent-plugin] red (agent-pack-1.2.3/ kept beside the .zip) while its [claude-plugin-control] parameter stays green"
+}

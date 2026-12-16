@@ -678,6 +678,26 @@ def marking_drift(project_root: Path) -> str | None:
     )
 
 
+def block_would_change(project_root: Path) -> bool:
+    """Whether an install that changes no lock would still rewrite (or refuse) the block.
+
+    The install fast-path diagnostic asks this before it reports a no-op (#6415): a
+    no-op run syncs the block from the unchanged lock, exactly as audit judges it.
+    """
+    return marking_drift(project_root) is not None
+
+
+def decided_noop(project_root: Path, noop: str) -> str:
+    """The fast path's decide-seam no-op, unless the block would change (#6415).
+
+    A frozen run (explicit or CI-implied; ``note_frozen_run`` has already heard the
+    disposition) never writes the block, so for it a stale block is still a no-op.
+    """
+    if not _FROZEN_RUN and block_would_change(project_root):
+        return "a change (the .gitattributes block would change)"
+    return noop
+
+
 def sync_generated_marking(project_root: Path, *, logger: Any = None) -> None:
     """Bring the managed block in line with the recorded ``apm.lock.yaml``."""
     _sync(_Target(project_root), logger=logger)
@@ -789,7 +809,7 @@ def _lock_stamp(project_root: Path) -> tuple[int, int, int] | None:
 def _exit_refused(error: GeneratedMarkingRefused) -> None:
     from ...utils.console import _rich_error
 
-    _rich_error(str(error))
+    _rich_error(str(error), symbol="error")
     sys.exit(1)
 
 
@@ -821,8 +841,8 @@ def note_frozen_run(replay: bool) -> None:
     never writes ``.gitattributes``, so a CI checkout or a bot branch stays clean,
     and a damaged file never fails it (GA14). A normal run refuses one here,
     at the frozen decision, before it deploys anything (GA10)."""
+    _FROZEN_RUN[:] = [True] if replay else []  # this run's disposition, never a past one
     if replay:
-        _FROZEN_RUN.append(True)
         if _PENDING_REFUSAL:
             _warn_refusal(_PENDING_REFUSAL.pop())
     elif _PENDING_REFUSAL:

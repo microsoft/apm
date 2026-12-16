@@ -350,10 +350,13 @@ class DeploymentReconciler:
     ) -> dict[str, PackageDeploymentClaims]:
         """Resolve legacy last-writer claims and prior carry-forward eligibility."""
         normalized_current = {owner: tuple(paths) for owner, paths in current_claims.items()}
+        # A path several packages report goes to the first: packages report in install's
+        # integration order (the precedence owner's rank), so that is the same-name
+        # winner; a later reporter only ever shipped identical bytes (#6610, #6693 review).
         last_owner: dict[str, str] = {}
         for owner, paths in normalized_current.items():
             for path in paths:
-                last_owner[path] = owner
+                last_owner.setdefault(path, owner)
 
         claims: dict[str, PackageDeploymentClaims] = {}
         for owner in package_keys:

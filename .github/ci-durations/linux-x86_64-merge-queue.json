@@ -1246,7 +1246,7 @@
 "tests/integration/test_audit_drift_exit_contract_lifecycle.py::test_plain_audit_drift_line_severity_matches_exit_code[advisory]": 8.7,
 "tests/integration/test_audit_drift_exit_contract_lifecycle.py::test_plain_audit_drift_line_severity_matches_exit_code[fail-on-drift]": 8.49,
 "tests/integration/test_audit_drift_records_parity_lifecycle.py": 26.28,
-"tests/integration/test_audit_drift_records_parity_lifecycle.py::test_a_live_package_rendering_onto_a_served_file_replays_all_live": 8.89,
+"tests/integration/test_audit_drift_records_parity_lifecycle.py::test_a_served_file_keeps_its_recorded_owner_served": 8.89,
 "tests/integration/test_audit_drift_records_parity_lifecycle.py::test_an_adopted_prompt_a_text_read_changes_gives_the_live_verdict[bare-cr]": 6.17,
 "tests/integration/test_audit_drift_records_parity_lifecycle.py::test_an_adopted_prompt_a_text_read_changes_gives_the_live_verdict[not-utf8]": 5.74,
 "tests/integration/test_audit_drift_records_parity_lifecycle.py::test_record_served_replay_gives_the_live_verdict": 13.96,

@@ -197,8 +197,15 @@ as `/tfs/` is not supported.
 export GITLAB_APM_PAT=glpat-...
 ```
 
-Use a token with `read_repository` scope. `gitlab.com` is recognized
-automatically. Register a self-managed host with `GITLAB_HOST` (one host) or
+Token scopes:
+
+- Fine-grained token: **Code: Download**, **Repository: Read** and **Commit:
+  Read** on the projects or group you install from. Add **User: Read** only if
+  you run `apm auth gitlab.com --check`.
+- Classic token: `read_repository`, plus `read_api` for commit lookups and
+  `apm auth --check`.
+
+`gitlab.com` is recognized automatically. Register a self-managed host with `GITLAB_HOST` (one host) or
 `APM_GITLAB_HOSTS` (comma-separated) so it gets GitLab tokens and API calls.
 For a single dependency on an unrecognized host, `type: gitlab` on its
 object-form entry selects GitLab's API without sending it your tokens.
