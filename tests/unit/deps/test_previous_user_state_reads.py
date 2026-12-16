@@ -1,12 +1,13 @@
-"""Only a ``-g`` writer scope reads the user-scope pair (#6330).
+"""Only a ``-g`` command reads the user pair, and only a successful one keeps it (#6330).
 
-A project install pays no extra I/O for the kept user-scope pair: opening a
-writer scope outside ``-g`` reads nothing under ``$APM_HOME``. The control
-shows a ``-g`` scope reads the lockfile and the manifest, once each.
+A project install pays no extra I/O for the kept user-scope pair. The pair
+is captured when a ``-g`` command takes the lifecycle lock and kept only when
+that command succeeds: a lockfile change followed by a failure keeps nothing.
 """
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 from pathlib import Path
@@ -76,17 +77,6 @@ def test_a_project_writer_scope_reads_nothing_of_the_user_pair(
     assert not (home / "previous").exists()
 
 
-def test_a_user_scope_writer_scope_reads_the_pair_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    home = tmp_path / "apm-home"
-    home.mkdir()
-    assert sorted(_opened_under(home, monkeypatch, user_scope=True)) == [
-        "apm.lock.yaml",
-        "apm.yml",
-    ]
-
-
 @pytest.mark.parametrize(
     ("user_scope", "expected"), [(False, []), (True, ["apm.lock.yaml", "apm.yml"])]
 )
@@ -98,3 +88,116 @@ def test_the_lifecycle_lock_reads_the_user_pair_only_for_user_scope(
     home.mkdir()
     opened = _opened_under(home, monkeypatch, user_scope=user_scope, lifecycle=True)
     assert sorted(opened) == expected
+
+
+def _commit_lockfile(home: Path, text: str) -> None:
+    """Commit *text* as the user lockfile through the real write authority."""
+    from apm_cli.deps.lockfile_write_authority import stage_lockfile
+
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(home / "apm.lock.yaml", text)
+
+
+def _changing_command(home: Path, monkeypatch: pytest.MonkeyPatch, *, fail: bool) -> None:
+    from apm_cli.install.locking import lifecycle_operation
+
+    (home / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    (home / "apm.yml").write_text("name: user\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.setenv("APM_HOME", str(home))
+    context = click.Context(click.Command("install"))
+    context.params = {"global_": True}
+    with context, contextlib.suppress(RuntimeError), lifecycle_operation():
+        # An intermediate durable lockfile commit (a native-plugin flush) ...
+        _commit_lockfile(home, "lockfile_version: '1'\nchanged: 1\n")
+        if fail:
+            raise RuntimeError("a later refusal in the same command")
+
+
+def test_a_lockfile_change_then_a_failure_keeps_no_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "apm-home"
+    home.mkdir()
+    _changing_command(home, monkeypatch, fail=True)
+    assert not (home / "previous").exists()
+
+
+def test_a_successful_changing_command_keeps_the_pair_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "apm-home"
+    home.mkdir()
+    _changing_command(home, monkeypatch, fail=False)
+    kept = home / "previous"
+    assert (kept / "apm.lock.yaml").read_text(encoding="utf-8") == "lockfile_version: '1'\n"
+    assert (kept / "apm.yml").read_text(encoding="utf-8") == "name: user\nversion: 1.0.0\n"
+
+
+def test_only_the_outermost_lifecycle_operation_keeps_the_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.install.locking import lifecycle_operation
+
+    home = tmp_path / "apm-home"
+    home.mkdir()
+    (home / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    (home / "apm.yml").write_text("name: user\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.setenv("APM_HOME", str(home))
+    context = click.Context(click.Command("install"))
+    context.params = {"global_": True}
+    with context, contextlib.suppress(RuntimeError), lifecycle_operation():
+        with lifecycle_operation():
+            _commit_lockfile(home, "changed: 1\n")
+        assert not (home / "previous").exists()  # a nested success keeps nothing
+        raise RuntimeError("the outer command fails")
+    assert not (home / "previous").exists()
+
+
+def test_a_click_exit_zero_is_a_successful_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.install.locking import lifecycle_operation
+
+    home = tmp_path / "apm-home"
+    home.mkdir()
+    (home / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    monkeypatch.setenv("APM_HOME", str(home))
+    context = click.Context(click.Command("install"))
+    context.params = {"global_": True}
+    with context, contextlib.suppress(click.exceptions.Exit), lifecycle_operation():
+        _commit_lockfile(home, "changed: 1\n")
+        context.exit(0)
+    assert (home / "previous" / "apm.lock.yaml").read_text(encoding="utf-8") == (
+        "lockfile_version: '1'\n"
+    )
+
+
+def _kept_by_oracle(tmp_path: Path, root_id: str, *, change: bool) -> frozenset[str]:
+    from tests.lifecycle.oracles import kept_previous_pair
+    from tests.utils.artifact_snapshot import ArtifactSnapshot
+
+    root = tmp_path / root_id
+    root.mkdir()
+    (root / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    before = ArtifactSnapshot.capture(root)
+    if change:
+        (root / "apm.lock.yaml").write_text("changed: 1\n", encoding="utf-8")
+    (root / "previous").mkdir()
+    (root / "previous" / "apm.lock.yaml").write_text("x\n", encoding="utf-8")
+    (root / "previous" / "stray.txt").write_text("x\n", encoding="utf-8")
+    return kept_previous_pair(root_id, before, ArtifactSnapshot.capture(root))
+
+
+def test_the_oracle_declares_the_pair_only_for_a_changed_user_lockfile(tmp_path: Path) -> None:
+    kept = _kept_by_oracle(tmp_path, "apm-home", change=True)
+    assert kept == {"previous", "previous/apm.yml", "previous/apm.lock.yaml"}
+    assert "previous/stray.txt" not in kept  # any other previous/ path stays a change
+
+
+@pytest.mark.parametrize(
+    ("root_id", "change"),
+    [("apm-home", False), ("project", True)],
+    ids=["unchanged-or-failed", "project-scope"],
+)
+def test_the_oracle_declares_nothing_otherwise(tmp_path: Path, root_id: str, change: bool) -> None:
+    assert _kept_by_oracle(tmp_path, root_id, change=change) == frozenset()

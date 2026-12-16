@@ -133,8 +133,6 @@ class _WriteScope:
 class _Writer:
     writer: LockfileWriter
     scope: _WriteScope | None = None
-    # The user-scope pair as this command found it, kept once on a changed commit (#6330).
-    previous: object | None = None
 
 
 _active_writer: ContextVar[_Writer | None] = ContextVar("apm_lockfile_writer", default=None)
@@ -254,9 +252,7 @@ def lockfile_write_scope(writer: LockfileWriter) -> Iterator[None]:
     close_durable_window()  # a previous scope's commit does not cover this one (#6457)
     for observation in _observers:
         observation.declared.append(writer)
-    from .previous_user_state import command_snapshot
-
-    active = _Writer(writer, previous=command_snapshot())
+    active = _Writer(writer)
     token = _active_writer.set(active)
     try:
         yield
@@ -437,6 +433,7 @@ def restore_lockfile_bytes(path: Path, data: bytes) -> None:
         scope.pending.pop(_key(path), None)
     atomic_write_text(path, data.decode("utf-8"), normalize_line_endings=False)
     forget_lockfile_read(path)
+    _note_published(path, data)
 
 
 def replaced_lockfile(path: Path) -> tuple[bool, bytes | None]:
@@ -701,19 +698,16 @@ def _commit(scope: _WriteScope) -> None:
             scope.pending.clear()
             scope.pending.update(batch)
         raise
+    for key, document, on_disk, _ in rendered:
+        if not on_disk:
+            _note_published(key, None if isinstance(document, _Removed) else document.encode())
     actions, scope.after_commit = scope.after_commit, []
     for action in actions:
         action()
-    # After the after-commit actions: a change they undo never replaces the kept pair.
-    _keep_previous_user_state([key for key, _ in published])
 
 
-def _keep_previous_user_state(published: list[Path]) -> None:
-    """Keep the user-scope pair this command started from, once, on a changed commit."""
-    active = _active_writer.get()
-    if active is None or active.previous is None or not published:
-        return
-    from .previous_user_state import keep
+def _note_published(path: Path, data: bytes | None) -> None:
+    """Tell the previous-generation owner what this command left at *path* (#6330)."""
+    from .previous_user_state import note_published
 
-    if keep(active.previous, published):
-        active.previous = None
+    note_published(_key(path), data)
