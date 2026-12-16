@@ -1,6 +1,6 @@
 {
   "issue": 6756,
-  "pr": 0,
+  "pr": 6760,
   "fixed_in": "Unreleased",
   "summary": "apm install that merged a Claude hook wrote the ownership sidecar .claude/apm-hooks.json, and one that configured a self-defined MCP server for Cursor wrote .cursor/mcp.json, but its output named only .claude/settings.json and no Cursor config, so journey oracle O6 found unnamed writes. The install hook line now names the sidecar beside the merged config when its bytes changed, and the MCP write line names each harness's own project config the install wrote; a repeat install that changes neither names neither.",
   "failure_modes": [
