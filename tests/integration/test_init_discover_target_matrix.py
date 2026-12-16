@@ -1,8 +1,9 @@
 """`apm init --discover --global` finds user skills for every target install -g serves (#6784).
 
-The shipped CLI, an isolated HOME. pi, hermes and antigravity place user skills
-outside ``~/.agents/skills`` (``~/.pi/agent/skills``, ``~/.hermes/skills``,
-``~/.gemini/config/skills``); discovery read none of them. The control pins the
+The shipped CLI, an isolated HOME. pi, hermes, antigravity and (behind its
+experimental flag) openclaw place user skills outside ``~/.agents/skills``
+(``~/.pi/agent/skills``, ``~/.hermes/skills``, ``~/.gemini/config/skills``,
+``~/.openclaw/skills``); discovery read none of them. The control pins the
 exact findings for the roots that already worked, at both scopes, so the fix
 changes nothing for them.
 """
@@ -55,17 +56,28 @@ def _skill(base: Path, root: str, name: str = "demo") -> None:
 
 
 @pytest.mark.parametrize(
-    "root",
-    [".pi/agent/skills", ".hermes/skills", ".gemini/config/skills"],
-    ids=["pi", "hermes", "antigravity"],
+    ("root", "flag"),
+    [
+        (".pi/agent/skills", None),
+        (".hermes/skills", None),
+        (".gemini/config/skills", None),
+        # install -g serves openclaw once its experimental flag is on; so does discovery.
+        (".openclaw/skills", "openclaw"),
+    ],
+    ids=["pi", "hermes", "antigravity", "openclaw"],
 )
 def test_discover_global_finds_the_user_skill_install_g_places(
-    tmp_path: Path, apm_binary_path: Path, root: str
+    tmp_path: Path, apm_binary_path: Path, root: str, flag: str | None
 ) -> None:
     env = _env(tmp_path)
     _skill(env.home, root)
     cwd = env.work_root / "cwd"
     cwd.mkdir()
+    if flag is not None:
+        enabled = ApmLifecycleRunner((str(apm_binary_path),)).run(
+            ("experimental", "enable", flag), cwd=cwd, env=env.subprocess_env()
+        )
+        assert enabled.returncode == 0, enabled.stdout + enabled.stderr
 
     result = _discover(env, apm_binary_path, cwd, "--global")
 
@@ -76,6 +88,74 @@ def test_discover_global_finds_the_user_skill_install_g_places(
     assert found.get(f"{root}/demo") == ("supported", "package"), sorted(found)
     assert [Path(a["path"]) for a in report["additions"]] == [_declared(report, root, "demo")]
     assert (env.home / root / "demo" / "SKILL.md").read_bytes() == _SKILL
+
+
+def test_discover_global_keeps_install_s_experimental_gate_for_openclaw(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Parity includes install's gate: with openclaw's flag off, install -g deploys
+    nothing there, so discovery records nothing under ~/.openclaw either."""
+    env = _env(tmp_path)
+    _skill(env.home, ".openclaw/skills")
+    cwd = env.work_root / "cwd"
+    cwd.mkdir()
+
+    result = _discover(env, apm_binary_path, cwd, "--global")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert not [f for f in report["findings"] if f["path"].startswith(".openclaw/")], report
+    assert report["additions"] == [], report["additions"]
+
+
+@pytest.mark.parametrize("scope", ["project", "global"])
+def test_install_places_grok_bot_skills_under_agent_data_workflows(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """The decider for grok-bot (#6784): install deploys its skills to the skills
+    mapping's folder, agent-data/workflows/<name>/SKILL.md, at both scopes."""
+    env = _env(tmp_path)
+    project = env.work_root / "project"
+    if scope == "project":
+        _skill(project / "pkgs" / "demo" / ".apm", "skills")
+        (project / "pkgs" / "demo" / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", "utf-8")
+        (project / "apm.yml").write_text(
+            "name: c\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./pkgs/demo\n", "utf-8"
+        )
+        args, base = ("install", "--target", "grok-bot", "--no-policy"), project
+    else:
+        project.mkdir(parents=True)
+        _skill(env.config_root, "skills")
+        (env.config_root / "apm.yml").write_text(
+            "name: u\nversion: 1.0.0\ndependencies:\n  apm: []\n", "utf-8"
+        )
+        args, base = ("install", "-g", "--target", "grok-bot", "--no-policy"), env.home
+
+    result = ApmLifecycleRunner((str(apm_binary_path),)).run(
+        args, cwd=project, env=env.subprocess_env()
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (base / "agent-data" / "workflows" / "demo" / "SKILL.md").read_bytes() == _SKILL
+    assert "skill(s) integrated -> agent-data/workflows/" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("scope", ["project", "global"])
+def test_discover_finds_grok_bot_skills_where_install_places_them(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    env = _env(tmp_path)
+    cwd = env.work_root / "project"
+    cwd.mkdir()
+    base = env.home if scope == "global" else cwd
+    _skill(base, "agent-data/workflows")
+
+    result = _discover(env, apm_binary_path, cwd, *(("--global",) if scope == "global" else ()))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    found = {f["path"]: (f["status"], f["kind"]) for f in report["findings"]}
+    assert found.get("agent-data/workflows/demo") == ("supported", "package"), sorted(found)
 
 
 @pytest.mark.parametrize("scope", ["project", "global"])

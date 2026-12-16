@@ -3,8 +3,8 @@
 Parity, not a parallel map: for every registered target and scope the expected root
 comes from install's own owner (``resolve_targets`` -> ``skills_rel_root``), and a
 skill folder placed there must be a ``supported`` discovery finding. A target with
-no skill folder to pin at a scope is classified from registry facts, so a new
-target cannot drop out silently: it fails :func:`test_every_target_is_classified`.
+no skill folder to pin at a scope is classified from install's resolution and the
+registry (no profile, or no skills primitive), never from a folder name.
 """
 
 from __future__ import annotations
@@ -41,12 +41,9 @@ def _exclusion(profile) -> str | None:
     """Why install's *profile* gives init no skill folder to pin, from registry facts."""
     if profile is None:
         return "install resolves no profile at this scope"
-    skills = profile.primitives.get("skills")
-    if skills is None:
+    if profile.primitives.get("skills") is None:
         return "no skills primitive"
-    if skills.subdir != "skills":
-        return f"skills land as {skills.subdir}/, not skill folders (D1)"
-    return None
+    return None  # a skills primitive is always a cell, whatever its folder is named
 
 
 def _cells() -> list[tuple[str, str]]:
@@ -115,8 +112,10 @@ def _assert_nothing_recorded(base: Path, name: str, *, user_scope: bool) -> None
 
 
 def test_every_excluded_cell_names_a_registry_reason(home: Path, tmp_path: Path) -> None:
-    """The exclusions come from install's resolution and the registry, never a hand list:
-    a new target lands in the matrix unless one of these facts holds for it."""
+    """The exclusions come from install's resolution and the registry, never a hand list
+    and never a folder name: a target with a skills primitive is always a cell."""
+    from dataclasses import replace
+
     reasons = {
         (name, scope): _exclusion(
             _install_profile(
@@ -126,6 +125,13 @@ def test_every_excluded_cell_names_a_registry_reason(home: Path, tmp_path: Path)
         for name, scope in _cells()
     }
     excluded = {cell: why for cell, why in reasons.items() if why is not None}
-    assert ("grok-bot", "project") in excluded and "D1" in excluded[("grok-bot", "project")]
     assert ("copilot-app", "user") in excluded
-    assert len(excluded) < len(reasons) // 2, excluded
+    assert ("grok-bot", "project") not in excluded and ("grok-bot", "user") not in excluded
+    # Control: a skills primitive under any folder name is never a reason to exclude.
+    grok = KNOWN_TARGETS["grok-bot"]
+    renamed = replace(grok.primitives["skills"], subdir="anything-but-skills")
+    assert _exclusion(replace(grok, primitives={**grok.primitives, "skills": renamed})) is None
+    assert set(excluded.values()) <= {
+        "install resolves no profile at this scope",
+        "no skills primitive",
+    }, excluded
