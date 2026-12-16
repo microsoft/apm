@@ -7,12 +7,35 @@ from apm_cli.core.scope import InstallScope
 EMPTY_TEAM_TARGETS = "none, the team commits no harness files"
 
 
+class HookRetirementError(RuntimeError):
+    """The empty team's migration could not disable a merge hook; nothing was deleted."""
+
+
 def declared(ctx) -> bool:
-    """Whether this install's target decision is apm.yml ``targets: []``."""
+    """Whether this project install's apm.yml declares ``targets: []``.
+
+    Read from the manifest as well as the target decision, so a ``--target`` flag
+    (which only selects the developer's own harness) never hides the empty team.
+    """
     from apm_cli.core.target_detection import declares_empty_team
 
     decision = getattr(ctx, "target_decision", None)
-    return decision is not None and declares_empty_team(decision)
+    if decision is not None and declares_empty_team(decision):
+        return True
+    if getattr(ctx, "scope", None) not in (None, InstallScope.PROJECT):
+        return False
+    package = getattr(ctx, "apm_package", None)
+    return getattr(package, "targets", None) == [] and not getattr(package, "target", None)
+
+
+def native_run_targets(ctx, names) -> list[str]:
+    """The harnesses of this run that evaluate a team native plugin row.
+
+    With an empty team every harness is the developer's own, so none does: a native
+    row the prior lockfile holds is carried whole until the explicit migration
+    (req-mf-030 (c)), and a new plugin deploys its skills loose (req-mf-030 (f)).
+    """
+    return [] if declared(ctx) else list(names)
 
 
 def lock_only(project_root, target_decision, scope: InstallScope, logger) -> bool:
@@ -46,7 +69,9 @@ def retire_team_outputs(project_root, diagnostics, logger) -> tuple[list[str], l
     """Migrate a lockfile to the empty team (req-mf-030 (d)); return ``(deleted, kept)``.
 
     Removing the last team harness is the explicit migration of the records a
-    prior lockfile holds. A file goes only when the req-lk-024 deployment
+    prior lockfile holds. Merge hooks APM wrote into harness settings are disabled
+    first (their entries and sidecars are not deployed files); if that fails,
+    ``HookRetirementError`` is raised before any file is deleted. A file goes only when the req-lk-024 deployment
     evidence (a local receipt or the locked render, never a lockfile hash alone)
     proves its bytes are the ones APM deployed; every other file stays and is
     named. A native plugin root and its harness settings retire through the
@@ -60,11 +85,18 @@ def retire_team_outputs(project_root, diagnostics, logger) -> tuple[list[str], l
     from apm_cli.core.target_detection import _NON_HARNESS_LEDGER_TARGETS
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
     from apm_cli.deps.lockfile_regular import read_lockfile_bytes
+    from apm_cli.install.manifest_reconcile import reconcile_dropped_merge_hook_targets
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
     from apm_cli.integration.targets import KNOWN_TARGETS
     from apm_cli.native_plugins.uninstall import reconcile_after_uninstall
 
+    hooks = reconcile_dropped_merge_hook_targets(project_root, [], [])
+    if hooks.get("errors"):
+        raise HookRetirementError(
+            f"{hooks['errors']} merge hook setting(s) could not be disabled, so no team "
+            "file was deleted and apm.lock.yaml is unchanged"
+        )
     path = get_lockfile_path(project_root)
     lock = LockFile.read(path)
     if lock is None:

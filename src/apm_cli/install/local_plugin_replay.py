@@ -87,7 +87,9 @@ def _replay_for(ctx: Any, source: Any, materialization: Any) -> PluginReplay | N
     if not _still_sealed(image, seal):
         return None
     dep_ref = source.dep_ref
-    target_names = [target.name for target in ctx.targets]
+    from apm_cli.install.empty_team import native_run_targets
+
+    target_names = native_run_targets(ctx, (target.name for target in ctx.targets))
     if carried_native_row(ctx.existing_lockfile, dep_key, dep_ref.target_subset, target_names):
         return None
     plan = _plan(ctx, source, materialization)

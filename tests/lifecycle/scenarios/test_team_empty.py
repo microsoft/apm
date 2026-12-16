@@ -272,3 +272,104 @@ def test_an_empty_team_deploys_a_personal_harness_and_locks_the_graph_only(
     lock = (bob.project / "apm.lock.yaml").read_text(encoding="utf-8")
     assert [f for f in _HARNESS_OUTPUT if f"{f}:" in lock] == [], args
     assert bob.status() == [], args
+
+
+def test_a_hand_edit_to_an_empty_team_keeps_the_native_plugin_record(tmp_path: Path) -> None:
+    """req-mf-030 (c), native: after a hand edit of [claude] to [], ana's claude is now
+    her own harness, yet the plugin root and its native_plugin lock record stay until
+    the explicit migration (`apm targets remove`)."""
+    world = TeamWorld(tmp_path)
+    ana = _native_plugin_team(world, "[claude]")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team on claude")
+    lock_before = world.lock_bytes(ana)
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("targets: [claude]", "targets: []"))
+
+    result = ana.apm("install")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert (ana.project / ".agents" / "plugins" / "p-native" / ".claude-plugin").is_dir(), args
+    assert world.lock_bytes(ana) == lock_before, f"hand edit dropped the native record: {args}"
+
+
+def test_a_target_flag_on_an_empty_team_natively_activates_nothing(tmp_path: Path) -> None:
+    """req-mf-030 (f): `--target claude` selects ana's own harness, never a team one, so
+    the plugin's skills still deploy loose and nothing enters the lockfile natively."""
+    ana = _native_plugin_team(TeamWorld(tmp_path), "[]")
+
+    result = ana.apm("install", "--target", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert not (ana.project / ".agents" / "plugins").exists(), args
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "packages/p-native" in lock and "native_plugin:" not in lock, args
+
+
+def test_removing_the_last_team_harness_retires_its_root_local_outputs(tmp_path: Path) -> None:
+    """req-mf-030 (d), root-local: the project's own .apm/ skills deployed for the last
+    team harness retire with it; an edited one is kept and named once."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    for name in ("house", "notes"):
+        ana.write(f".apm/skills/{name}/SKILL.md", _skill(name))
+    assert ana.apm("install").returncode == 0
+    house = ana.project / ".claude" / "skills" / "house" / "SKILL.md"
+    notes = ana.project / ".claude" / "skills" / "notes" / "SKILL.md"
+    assert house.is_file() and notes.is_file()
+    notes.write_text(_skill("notes") + "My local note.\n", encoding="utf-8")
+
+    result = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert not house.exists(), f"an unchanged root-local skill stayed deployed: {args}"
+    assert notes.is_file(), f"an edited root-local skill was deleted: {args}"
+    assert (result.stdout + result.stderr).count(".claude/skills/notes/SKILL.md") == 1, args
+    assert "local_deployed_files:" not in (ana.project / "apm.lock.yaml").read_text("utf-8")
+
+
+_SESSION_HOOK = (
+    '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hooked"}]}]}}\n'
+)
+
+
+def _hooked_team(world: TeamWorld, targets: str) -> Dev:
+    ana = _team(world, targets)
+    ana.write("packages/hooked/apm.yml", "name: hooked\nversion: 1.0.0\n")
+    ana.write("packages/hooked/.apm/hooks/session.json", _SESSION_HOOK)
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/hooked\n")
+    assert ana.apm("install").returncode in (0, 1)
+    ana.apm("approve", "hooked")
+    assert ana.apm("install").returncode == 0
+    return ana
+
+
+def test_removing_the_last_team_harness_disables_its_merge_hooks(tmp_path: Path) -> None:
+    """req-mf-030 (d), hooks: a merge hook APM wrote into the last team harness's
+    settings leaves with that harness; no hook stays enabled after the migration."""
+    ana = _hooked_team(TeamWorld(tmp_path), "[claude]")
+    settings = ana.project / ".claude" / "settings.json"
+    assert "echo hooked" in settings.read_text(encoding="utf-8")
+
+    result = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert not settings.is_file() or "echo hooked" not in settings.read_text("utf-8"), args
+
+
+def test_removing_one_of_two_team_harnesses_keeps_the_other_merge_hooks(tmp_path: Path) -> None:
+    """Negative control: narrowing [claude, copilot] to [claude] keeps claude's hook."""
+    ana = _hooked_team(TeamWorld(tmp_path), "[claude, copilot]")
+    settings = ana.project / ".claude" / "settings.json"
+    assert "echo hooked" in settings.read_text(encoding="utf-8")
+
+    result = ana.apm("targets", "remove", "copilot")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert "echo hooked" in settings.read_text(encoding="utf-8"), args

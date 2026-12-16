@@ -368,15 +368,19 @@ def _retire_team_outputs() -> None:
     """The empty team's migration (req-mf-030 (d)): retire what the lockfile recorded."""
     from apm_cli.core.command_logger import CommandLogger
     from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write_scope
-    from apm_cli.install.empty_team import retire_team_outputs
-    from apm_cli.utils.console import _rich_info, _rich_warning
+    from apm_cli.install.empty_team import HookRetirementError, retire_team_outputs
+    from apm_cli.utils.console import _rich_error, _rich_info, _rich_warning
     from apm_cli.utils.diagnostics import DiagnosticCollector
 
     diagnostics = DiagnosticCollector()
-    with lockfile_write_scope(LockfileWriter.TARGETS):
-        deleted, kept = retire_team_outputs(
-            Path.cwd(), diagnostics, CommandLogger("targets remove")
-        )
+    try:
+        with lockfile_write_scope(LockfileWriter.TARGETS):
+            deleted, kept = retire_team_outputs(
+                Path.cwd(), diagnostics, CommandLogger("targets remove")
+            )
+    except HookRetirementError as exc:
+        _rich_error(f"{exc}. Fix the hook settings above, then run: apm install")
+        raise SystemExit(1) from exc
     for path in deleted:
         _rich_info(f"Removed {path}: no team harness uses it now")
     for path in kept:
