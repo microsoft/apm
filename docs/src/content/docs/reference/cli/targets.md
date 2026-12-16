@@ -104,7 +104,7 @@ apm targets remove cursor --local   # removes its deployed files
 
 | Flag | Description |
 |------|-------------|
-| `--json` | Emit machine-readable JSON instead of the table. One object per canonical target with `target`, `status`, `source`, `deploy_dir`, `needs`. |
+| `--json` | Emit machine-readable JSON instead of the table. One object per canonical target with `target`, `status`, `source`, `deploy_dir`, `needs`, and `scope`: `team` (an active `apm.yml` target), `personal` (your harness in this clone, never in `apm.yml` or `apm.lock.yaml`), or `null` (inactive, or no `targets:` declared). |
 | `--all` | In `--json` mode, include the stable explicit-only target rows (`agent-skills`, `antigravity`, `grok-bot`, `hermes`; excluded by default). No effect on table output. |
 
 The `agent-skills` meta-target is a multi-harness fan-out for shared
@@ -144,7 +144,22 @@ Sample output in a project with `CLAUDE.md` and `.cursor/`:
 ```
 
 When `targets:` is declared in `apm.yml`, each declared target shows
-`apm.yml` as its source.
+`apm.yml` as its source. Your personal harnesses for this clone are listed
+too: each shows as active with a `yours:` source (how install picks it), and
+the table ends with one team line and one personal line. Listing reads only;
+it never saves a choice or writes a file.
+
+```
+  claude       active     apm.yml                                  .claude/
+  cursor       active     yours: saved for this clone              .cursor/
+  ...
+
+  Team (apm.yml): claude
+  Personal (this clone): cursor -- saved for this clone; never in apm.yml or apm.lock.yaml
+```
+
+Without `targets:` in `apm.yml`, no row is classified and neither line is
+printed.
 
 Machine-readable form:
 

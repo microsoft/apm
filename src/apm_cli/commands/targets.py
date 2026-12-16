@@ -4,7 +4,11 @@ A Click *group* so future sub-commands (e.g. ``apm targets add``) can be
 added without breaking the top-level ``apm targets`` invocation.
 
 When invoked without a sub-command (``apm targets``), prints the resolved
-target list for the current project.  Flags:
+target list for the current project.  When apm.yml declares ``targets:``,
+each row's ``scope`` says whether it is a team target (apm.yml, recorded in
+apm.lock.yaml) or a personal one (this developer's harness in this clone,
+never in either file), and the table ends with a team line and a
+"Personal (this clone)" line.  Listing reads only; it writes nothing.  Flags:
 
 * ``--json``  -- machine-readable JSON output
 * ``--all``   -- include *every* canonical target, marking inactive ones
@@ -41,6 +45,69 @@ def _manifest_targets(project_root: Path) -> list[str] | None:
         return declaration.restriction()
     except (OSError, ValueError) as exc:
         raise click.UsageError(f"Failed to read {APM_YML_FILENAME}: {exc}") from exc
+
+
+_PERSONAL_SECTION = "Personal (this clone)"
+
+
+def _personal_choice(project_root: Path):
+    """This clone's personal harnesses, read like install picks them; read-only (#5955).
+
+    ``None`` when apm.yml declares no team set: without one nothing is personal.
+    """
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.install import harness_overlay
+    from apm_cli.models.apm_package import APMPackage, package_target_selection
+
+    manifest = manifest_file(project_root)
+    if not manifest.is_file():
+        return None
+    try:
+        package = APMPackage.from_apm_yml(manifest)
+        split = split_declared_targets(package_target_selection(package), None)
+        if split.mode == "legacy":
+            return None
+        choice = harness_overlay.personal_choice(project_root)
+        return harness_overlay.personal_targets(split, choice)
+    except (OSError, ValueError):
+        return None
+
+
+def _mark_scope(rows: list[dict], personal, source_of) -> list[str]:
+    """Tag each row team, personal or ``None``; a personal row is active for this clone.
+
+    Without a declared team set (*personal* is ``None``) no row is classified.
+    Returns the team targets, in row order.
+    """
+    names = personal.harnesses if personal is not None else ()
+    team: list[str] = []
+    for row in rows:
+        name = row["target"]  # architecture-authority-exempt: display-row
+        if name in names:
+            row.update(status="active", source=source_of(name), needs=None)
+            row["scope"] = "personal"
+        else:
+            active = personal is not None and row["status"] == "active"
+            row["scope"] = "team" if active else None
+            if active:
+                team.append(name)
+    return team
+
+
+def _echo_scopes(team: list[str], personal) -> None:
+    """The table's two scope lines: the team's targets, then this developer's."""
+    mine = personal.harnesses
+    click.echo("")
+    click.echo(f"  Team (apm.yml): {', '.join(team) or 'none'}")
+    if mine:
+        click.echo(
+            f"  {_PERSONAL_SECTION}: {', '.join(mine)} -- {personal.source}; "
+            "never in apm.yml or apm.lock.yaml"
+        )
+    else:
+        click.echo(
+            f"  {_PERSONAL_SECTION}: none -- add one with `apm targets add <harness> --local`"
+        )
 
 
 def _deploy_destination(profile) -> str:
@@ -167,9 +234,13 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
     # whole signal whitelist on every call, so doing it inside _row turned a
     # 7-target render into 7x filesystem scans for no extra information.
     all_signals = detect_signals(project_root)
+    personal = _personal_choice(project_root)
+    personal_names = personal.harnesses if personal is not None else ()
 
     # Build per-target row data from canonical tables.
     def _active_source(name: str) -> str | None:
+        if name in personal_names:
+            return f"yours: {personal.source}"
         # Targets declared in apm.yml report the manifest, not a folder signal (#4210).
         if manifest_source is not None:
             return manifest_source
@@ -189,7 +260,9 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
     rows = [_row(name) for name in CANONICAL_TARGETS_ORDERED]
     # An enabled experimental target the project resolves as active is listed in
     # every view, as install deploys it (#5819).
-    rows += _extra_active_rows(active, rows, _active_source, with_meta=as_json and show_all)
+    rows += _extra_active_rows(
+        [*active, *personal_names], rows, _active_source, with_meta=as_json and show_all
+    )
 
     if as_json:
         if show_all:
@@ -220,9 +293,11 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
                         "meta_target": capability.meta_target,
                     },
                 ]
+        _mark_scope(rows, personal, _active_source)
         click.echo(_json.dumps(rows, indent=2))
         return
 
+    team = _mark_scope(rows, personal, _active_source)
     # Table output. Inactive rows show 'needs <path>' so the recovery
     # path is self-documenting (convergence item 6).
     click.echo(f"  {'TARGET':<12} {'STATUS':<10} {'SOURCE':<40} {'DEPLOY DIR'}")
@@ -236,6 +311,9 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
         click.echo(
             f"  {row['target']:<12} {row['status']:<10} {source_col:<40} {row['deploy_dir']}"
         )
+
+    if personal is not None:
+        _echo_scopes(team, personal)
 
     if not active:
         from apm_cli.utils.console import _rich_info

@@ -863,3 +863,111 @@ def test_a_real_move_keeps_the_receipt_under_the_full_identity(tmp_path: Path, h
     result = overlay.retire_personal(moved, keep=[])
 
     assert result.deleted == (".cursor/a.mdc",) and not (moved / ".cursor/a.mdc").exists()
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    """Every file under *root*, the git dir included, with its bytes."""
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _team_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    project = _repo(tmp_path / "p")
+    (project / "apm.yml").write_text(
+        "name: t\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(project)
+    return project
+
+
+def _listed(*args: str) -> tuple[list[str], dict[str, dict]]:
+    from click.testing import CliRunner
+
+    from apm_cli.commands.targets import targets
+
+    table = CliRunner().invoke(targets, list(args))
+    listed = CliRunner().invoke(targets, [*args, "--json"])
+    assert table.exit_code == listed.exit_code == 0, table.output + listed.output
+    return table.output.splitlines(), {row["target"]: row for row in json.loads(listed.output)}
+
+
+def test_apm_targets_lists_team_and_personal_targets_and_writes_nothing(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from apm_cli.commands.targets import targets
+
+    project = _team_project(tmp_path, monkeypatch)
+    assert CliRunner().invoke(targets, ["add", "cursor", "--local"]).exit_code == 0
+    before, home_before = _tree(project), _tree(tmp_path / "host-home")
+
+    lines, rows = _listed()
+
+    assert "  Team (apm.yml): claude" in lines
+    assert (
+        "  Personal (this clone): cursor -- saved for this clone; never in apm.yml or apm.lock.yaml"
+    ) in lines
+    assert any(line.split()[:2] == ["cursor", "active"] for line in lines)
+    assert (rows["claude"]["status"], rows["claude"]["scope"]) == ("active", "team")
+    assert (rows["cursor"]["status"], rows["cursor"]["source"], rows["cursor"]["scope"]) == (
+        "active",
+        "yours: saved for this clone",
+        "personal",
+    )
+    assert {row["scope"] for name, row in rows.items() if name not in {"claude", "cursor"}} == {
+        None
+    }
+    assert _tree(project) == before
+    assert _tree(tmp_path / "host-home") == home_before
+
+
+def test_apm_targets_names_a_harness_in_the_home_folder_as_personal_without_saving_it(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "host-home" / ".cursor").mkdir(parents=True)
+    project = _team_project(tmp_path, monkeypatch)
+    before = _tree(project)
+
+    lines, rows = _listed()
+
+    assert (rows["cursor"]["source"], rows["cursor"]["scope"]) == (
+        "yours: installed in your home folder",
+        "personal",
+    )
+    assert any(line.startswith("  Personal (this clone): cursor -- installed in") for line in lines)
+    assert overlay.read_saved_choice(project) is None
+    assert _tree(project) == before
+
+
+def test_apm_targets_shows_no_personal_line_when_none_is_found(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _team_project(tmp_path, monkeypatch)
+
+    lines, rows = _listed()
+
+    assert (
+        "  Personal (this clone): none -- add one with `apm targets add <harness> --local`"
+    ) in lines
+    assert [name for name, row in rows.items() if row["scope"] == "personal"] == []
+
+
+def test_apm_targets_without_a_team_set_classifies_nothing(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "host-home" / ".cursor").mkdir(parents=True)
+    project = _repo(tmp_path / "p")
+    (project / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (project / "CLAUDE.md").write_text("# harness\n", encoding="utf-8")
+    monkeypatch.chdir(project)
+
+    lines, rows = _listed()
+
+    assert not any("Personal (this clone)" in line or "Team (apm.yml)" in line for line in lines)
+    assert rows["claude"]["status"] == "active"
+    assert rows["cursor"]["status"] == "inactive"
+    assert {row["scope"] for row in rows.values()} == {None}
