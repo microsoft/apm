@@ -1,7 +1,7 @@
 """The unfinished-install journal, marker and record store touch disk only through owners (#6649).
 
-``install/manifest_journal.py``, ``install/unfinished_marker.py`` and
-``install/transaction.py`` read, probe, remove and rename only through
+``install/manifest_journal.py``, ``install/unfinished_marker.py``,
+``install/transaction.py`` and ``install/deploy_replay_state.py`` read, probe, remove and rename only through
 ``utils/path_security``: reads through ``read_regular_file`` (non-blocking, a
 regular file judged on its descriptor) or ``read_regular_or_none``; probes through
 ``status_or_none`` / ``present``, where only a missing path is absent and any
@@ -26,6 +26,7 @@ _MODULES = (
     "src/apm_cli/install/manifest_journal.py",
     "src/apm_cli/install/unfinished_marker.py",
     "src/apm_cli/install/transaction.py",
+    "src/apm_cli/install/deploy_replay_state.py",
 )
 _OS_CALLS = frozenset({"lstat", "rename", "replace", "unlink", "remove"})
 _OS_PATH_CALLS = frozenset({"exists", "lexists"})

@@ -208,6 +208,11 @@
       "case": "an apm_modules swapped for a link while marking is never written through",
       "regression_test": "tests/unit/install/test_unfinished_marker.py::test_an_apm_modules_swapped_for_a_link_while_marking_is_never_written_through",
       "negative_control": "mutation: mark() opens the marker by its full path -> this cell fails (the marker lands in the link's target)"
+    },
+    {
+      "case": "an unsearchable deploy store stays unfinished evidence for the gate",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_an_unsearchable_deploy_store_stays_unfinished_evidence",
+      "negative_control": "mutation: unfinished_deploy probes the store's journal with os.path.lexists -> this cell fails (the store is read as journal-less); install-deployment-journal-fs-safety now covers deploy_replay_state.py"
     }
   ],
   "regression_tests": [
@@ -254,7 +259,8 @@
     "tests/unit/install/test_manifest_journal.py::test_a_fifo_left_for_apm_yml_never_hangs_the_transaction_rollback",
     "tests/unit/test_cli_unfinished_install_gate.py::test_an_unsearchable_apm_modules_still_stops_the_reader",
     "tests/unit/install/test_unfinished_marker.py::test_an_unsearchable_record_store_is_evidence_and_keeps_the_marker",
-    "tests/unit/install/test_unfinished_marker.py::test_an_apm_modules_swapped_for_a_link_while_marking_is_never_written_through"
+    "tests/unit/install/test_unfinished_marker.py::test_an_apm_modules_swapped_for_a_link_while_marking_is_never_written_through",
+    "tests/unit/install/test_unfinished_marker.py::test_an_unsearchable_deploy_store_stays_unfinished_evidence"
   ],
   "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots"
 }

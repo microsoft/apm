@@ -7,6 +7,7 @@ and never sealed.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -19,7 +20,7 @@ from apm_cli.install.deploy_state import ensure_listable as _ensure_listable
 from apm_cli.install.deploy_state import entry_matches_expected as _entry_matches_expected
 from apm_cli.install.deploy_state import interrupted_staging as _interrupted_staging
 from apm_cli.install.deploy_state import path_state as _state
-from apm_cli.utils.path_security import PathTraversalError, user_link_policy_active
+from apm_cli.utils.path_security import PathTraversalError, unlink_in, user_link_policy_active
 
 if TYPE_CHECKING:
     from apm_cli.install.deploy_snapshot import _Replay
@@ -474,7 +475,8 @@ def put_back_lock(workspace: Any, prior: bytes | None) -> None:
     if prior is not None:
         restore_lockfile_bytes(path, prior)
         return
-    path.unlink(missing_ok=True)
+    with contextlib.suppress(FileNotFoundError):
+        unlink_in(None, path)
     forget_lockfile_read(path)
 
 
@@ -571,6 +573,7 @@ def unfinished_deploy(
     caller asks whether each one's owner still runs.
     """
     from apm_cli.install import deploy_snapshot as journal
+    from apm_cli.utils.path_security import status_or_none
 
     try:
         stores = sorted(store_parent.glob(f"{journal._STORE_PREFIX}*"))
@@ -581,9 +584,15 @@ def unfinished_deploy(
         # Replay's own filter (#6383): the stores replay would act on for this root.
         if store.is_symlink() or not store.is_dir():
             continue
-        if os.path.lexists(store / journal._RETAINED_MARKER):
+        try:  # only a missing entry is absent: an unsearchable store stays evidence (#6649)
+            retained = status_or_none(store / journal._RETAINED_MARKER) is not None
+            journaled = status_or_none(store / journal._MANIFEST) is not None
+        except OSError:
+            left.append(store)
             continue
-        if not os.path.lexists(store / journal._MANIFEST):
+        if retained:
+            continue
+        if not journaled:
             continue  # an in-memory journal: replay reclaims it, nothing to stop for
         if not journal._replays_for(store, root, workspace):
             continue
