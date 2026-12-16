@@ -261,6 +261,31 @@ def test_remediate_fills_only_the_slots_the_advice_printed(values: dict, problem
         assert _hint_filled(advice, action) == "apm config set mcp-registry-url https://mirror.test"
 
 
+def test_a_rejected_slot_value_never_runs_the_advice(tmp_path: Path) -> None:
+    """A step whose values name an unprinted slot fails before anything runs (#6745)."""
+    from types import SimpleNamespace
+
+    from tests.lifecycle.journeys.test_journeys import _JourneyModel
+
+    ran: list[str] = []
+
+    class _Model:
+        def _execute(self, line: str, world=None, scope: str = "project"):
+            ran.append(line)
+            (tmp_path / "ran.txt").write_text(line, encoding="utf-8")
+            return SimpleNamespace(result=SimpleNamespace(returncode=0, stdout="", stderr=""))
+
+    advice = "apm config set mcp-registry-url <url>"
+    action = {"advice": advice, "values": {"<url>": "https://mirror.test", "<token>": "x"}}
+    world = SimpleNamespace(project=tmp_path)
+
+    found = _JourneyModel._remediate(_Model(), world, [action], f"Run '{advice}' to fix it.")
+
+    assert found == [f"advice '{advice}' prints no slot '<token>' to fill"]
+    assert ran == []
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_effective_oracles_add_each_applying_derived_oracle_to_the_listed_ones() -> None:
     """#5510: the oracle set of a step is derived from the applies predicates; the list adds."""
     from tests.lifecycle.journeys import effective
