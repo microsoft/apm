@@ -20,8 +20,10 @@
     "tests/unit/install/test_skill_winners.py::test_an_upgraded_install_ranks_ties_like_a_fresh_one",
     "tests/unit/install/test_skill_winners.py::test_only_the_skill_folder_or_its_skill_md_makes_a_prior_owner",
     "tests/unit/install/test_skill_winners.py::test_the_first_declared_claim_wins_an_equal_depth_tie",
-    "tests/unit/install/test_skill_winners.py::test_transitive_ties_follow_the_lockfile_order"
+    "tests/unit/install/test_skill_winners.py::test_transitive_ties_follow_the_lockfile_order",
+    "tests/unit/install/test_skill_winners.py::test_same_repo_subdirectory_ties_keep_the_lockfile_order",
+    "tests/unit/install/test_skill_winners.py::test_withheld_members_grow_one_set_in_place"
   ],
-  "why_missed": "the equal-depth cells pinned the documented last-writer behavior as the oracle, so no cell compared the deployed winner with req-pr-003's first-declared rule or with the prior lock's owner; and no oracle pinned the tie rank across install, replay and uninstall (marketplace declarations and transitive packages); no oracle compared fresh-install and upgraded-install winners; the tie rank change was never run against #3288's member-ownership lifecycle cells.",
+  "why_missed": "the equal-depth cells pinned the documented last-writer behavior as the oracle, so no cell compared the deployed winner with req-pr-003's first-declared rule or with the prior lock's owner; and no oracle pinned the tie rank across install, replay and uninstall (marketplace declarations and transitive packages); no oracle compared fresh-install and upgraded-install winners; the tie rank change was never run against #3288's member-ownership lifecycle cells; precedence was ported to the skill path only; replay and uninstall kept the old ranker",
   "negative_control": "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_an_unrelated_change_announces_no_winner and the first-install half of test_the_first_declared_package_wins_an_equal_depth_collision: an install that changes no winner prints no notice line"
 }
