@@ -143,8 +143,7 @@ def with_unlocked_local_dependencies(
         complete,
         ctx.dependency_graph.dependency_tree,
         ctx.existing_lockfile,
-        # A context without a source root keeps every lock row claimed (fail-safe).
-        getattr(ctx, "source_root", None),
+        ctx.source_root,
     )
     # The CLI --skill overlay targets the named packages, never these (#4198).
     ctx.implicit_local_keys = implicit_keys
