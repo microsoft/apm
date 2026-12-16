@@ -1063,3 +1063,20 @@ def test_an_apm_modules_swapped_for_a_link_while_marking_is_never_written_throug
         mark(workspace, tmp_path / "home" / "install-snapshots" / f"manifest-{'e' * 32}.json")
 
     assert not (victim / MARKER).exists()
+
+
+@_AS_USER
+def test_an_unsearchable_deploy_store_stays_unfinished_evidence(workspace: Path, tmp_path: Path):
+    """#6649 review (deploy_replay_state.py:587): a killed install's deploy store that
+    cannot be searched is never read as having no journal: it stays unfinished evidence
+    for the gate, as one whose journal cannot be read does."""
+    from apm_cli.install.deploy_replay_state import unfinished_deploy
+
+    store = Path(_deploy(workspace, tmp_path / "home").store)
+    store.chmod(0)
+    try:
+        left = unfinished_deploy(store.parent, workspace, workspace, lambda: None)
+    finally:
+        store.chmod(0o700)
+
+    assert left == [store]
