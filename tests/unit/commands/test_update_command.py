@@ -2042,8 +2042,19 @@ def test_json_update_keeps_stray_stdout_before_the_run_off_the_document(tmp_path
             ["apm", "update", "acme/release-kit", "acme/tools", "--dry-run", "--format", "json"],
         ),
         ([], ["apm", "update", "--dry-run", "--format", "json"]),
+        # A word any shell would expand or split is never printed, on any OS: the
+        # remedy falls back to the plain form instead of quoting it.
+        (["acme/kit$HOME"], ["apm", "update", "--dry-run", "--format", "json"]),
+        (["acme/kit`x"], ["apm", "update", "--dry-run", "--format", "json"]),
+        (["acme/release-kit", "acme/my kit"], ["apm", "update", "--dry-run", "--format", "json"]),
     ],
-    ids=["two-packages", "no-selection"],
+    ids=[
+        "two-packages",
+        "no-selection",
+        "dollar-falls-back",
+        "backtick-falls-back",
+        "space-falls-back",
+    ],
 )
 def test_a_json_update_outside_a_project_prints_its_own_selection(
     tmp_path, monkeypatch, selection, printed
@@ -2066,3 +2077,4 @@ def test_a_json_update_outside_a_project_prints_its_own_selection(
     command = re.search(r"run '(apm update[^']*)' inside a project", error["message"])
     assert command is not None, error["message"]
     assert shlex.split(command.group(1)) == printed
+    assert not set('"$`') & set(error["message"])
