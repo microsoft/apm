@@ -789,20 +789,20 @@ def read_layer(scope_ctx: ScopeContext, *, max_walk_entries: int = MAX_WALK_ENTR
         lock_path=str(lock_path),
         roots=tuple(sorted({str(entry.base) for entry in entries})),
         mcp=mcp,
-        declared_mcp=_declared_mcp(lockfile, mcp),
+        declared_mcp=_declared_mcp(lockfile),
         declared_in=declared_in,
     )
 
 
-def _declared_mcp(lockfile, claims: tuple[McpClaim, ...]) -> frozenset[str]:
-    """Servers the lock records as declared (``mcp_servers``) with no write receipt (#5478).
+def _declared_mcp(lockfile) -> frozenset[str]:
+    """Servers the lock records as declared (``mcp_servers``) (#5478).
 
-    Their native entries stay the user's: ``apm list`` names the declaration,
-    never an APM claim, so nothing here grants removal.
+    Inventory applies this only to native entries no write receipt claimed, so
+    those entries stay the user's: ``apm list`` names the declaration, never an
+    APM claim, and nothing here grants removal.
     """
-    owned = {claim.name for claim in claims}
     names = getattr(lockfile, "mcp_servers", None) or ()
-    return frozenset(_printable(name) for name in names if isinstance(name, str)) - owned
+    return frozenset(_printable(name) for name in names if isinstance(name, str))
 
 
 def _is_mcp_row(record) -> bool:

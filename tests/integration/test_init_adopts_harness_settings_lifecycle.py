@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.install.verdict_record import KEY_FILE, RECORDS_DIR
 from apm_cli.lens.ci_scope import CI_ENV_VARS
 from apm_cli.utils.yaml_io import load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
@@ -147,12 +148,17 @@ def _world(
 
 
 def _changed(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> set[str]:
-    """Paths added, removed or changed, minus the lifecycle lock files a write path takes."""
+    """Paths added, removed or changed, minus the lifecycle lock files a write path takes
+    and the verified no-op record install keeps in APM home (#4977)."""
     found: set[str] = set()
     for root_id, snapshot in before.snapshots:
         delta = snapshot.diff(after.snapshot(root_id))
         for path in delta.added | delta.removed | delta.changed:
-            if not (path.endswith(".apm-lifecycle.lock") or path == ".apm-local"):
+            if not (
+                path.endswith(".apm-lifecycle.lock")
+                or path == ".apm-local"
+                or path.split("/")[:2] in ([".apm", RECORDS_DIR], [".apm", KEY_FILE])
+            ):
                 found.add(f"{root_id}:{path}")
     return found
 
@@ -318,7 +324,9 @@ def test_list_shows_an_adopted_mcp_server_as_declared_and_still_the_users(
     assert location["package"] is None, item
     text = world.run("list", phase="list-text")
     lines = [line.strip() for line in text.stdout.splitlines()]
-    assert "declared and locked; the entry stays yours" in lines, text.stdout
+    assert any(line.endswith("declared and locked; the entry stays yours") for line in lines), (
+        text.stdout
+    )
     assert "apm init --discover" not in text.stdout + text.stderr
 
 
@@ -399,7 +407,7 @@ def test_install_keeps_an_adopted_entry_holding_a_secret_value(
     assert installed.returncode != 0, output
     delta = before.diff(ArtifactSnapshot.capture(world.mcp))
     assert not (delta.added or delta.removed or delta.changed), ".mcp.json bytes changed"
-    assert "Affected: TOKEN" in output, output
+    assert "Field env.TOKEN holds a value" in output, output
     assert output.count(_SECRET) == 0
 
 
