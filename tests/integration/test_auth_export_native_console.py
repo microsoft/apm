@@ -162,6 +162,54 @@ def test_export_prints_a_helper_credential_of_no_known_shape(tmp_path: Path, apm
     assert token not in stderr
 
 
+def test_export_writes_only_the_export_line_to_a_redirected_file(
+    tmp_path: Path, apm_binary_path: Path
+):
+    out = tmp_path / "export.txt"
+    with out.open("wb") as stdout:
+        result = subprocess.run(
+            (str(apm_binary_path), "auth", "gitlab.com", "--export"),
+            cwd=tmp_path,
+            env=_env(tmp_path),
+            stdout=stdout,
+            stderr=subprocess.PIPE,
+            timeout=120,
+            check=False,
+        )
+
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    assert out.read_bytes() == (_EXPORT_LINE + os.linesep).encode()
+
+
+def _bash() -> str | None:
+    """Git Bash on Windows (never WSL's bash.exe); the system bash elsewhere."""
+    if sys.platform != "win32":
+        return shutil.which("bash")
+    git = shutil.which("git")
+    bash = Path(git).resolve().parents[1] / "bin" / "bash.exe" if git else None
+    return str(bash) if bash is not None and bash.is_file() else None
+
+
+def test_export_line_reaches_a_bash_command_substitution(tmp_path: Path, apm_binary_path: Path):
+    """The ``eval "$(apm auth <host> --export)"`` consumer, Git Bash on Windows."""
+    bash = _bash()
+    if bash is None:
+        pytest.skip("no Git Bash / bash on this host")
+    env = {**_env(tmp_path), "APM_BIN": str(apm_binary_path).replace("\\", "/")}
+
+    result = subprocess.run(
+        (bash, "-c", 'line="$("$APM_BIN" auth gitlab.com --export)"; printf "%s" "$line"'),
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    assert result.stdout.decode("utf-8").rstrip("\r") == _EXPORT_LINE
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="a native Windows console is Windows-only")
 def test_export_prints_its_line_on_a_native_windows_console(tmp_path: Path, apm_binary_path: Path):
     env = _env(tmp_path)
