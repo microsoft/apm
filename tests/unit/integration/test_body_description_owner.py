@@ -21,6 +21,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I7")]
         ("<!-- markdownlint-disable MD041 -->\n# Testing conventions\n", "Testing conventions"),
         ("<!--\nmulti-line\n-->\nUse type hints. Always.\n", "Use type hints"),
         ("<!-- x --> Use type hints. Always.\n", "Use type hints"),
+        ("<!-- a --> <!-- b --> Use type hints.\n", "Use type hints"),
+        ("<!-- a --> <!--\nstill a comment\n-->\n# Heading\n", "Heading"),
         ("<!--\nmulti-line\n--> Use type hints.\n", "Use type hints"),
         (
             "```sql\nSELECT 1;\n```\nAlways parameterize SQL queries.\n",

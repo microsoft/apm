@@ -32,10 +32,13 @@ def body_description(body: str, *, headings_only: bool = False) -> str:
             fence = text[:3]
             continue
         if in_comment or text.startswith("<!--"):
-            end = text.find("-->")
-            in_comment = end < 0
-            # Text after a comment closed on the same line still counts.
-            text = "" if in_comment else text[end + 3 :].strip()
+            # Text after comments closed on the same line still counts.
+            while True:
+                end = text.find("-->")
+                in_comment = end < 0
+                text = "" if in_comment else text[end + 3 :].strip()
+                if not text.startswith("<!--"):
+                    break
             if not text:
                 continue
         if text.startswith("#"):
