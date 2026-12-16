@@ -416,6 +416,14 @@ def _killed_journal(apm_home: Path, project: Path, path: Path, *, seal: bool = T
     return journal.store
 
 
+def _tree(root: Path) -> dict[str, bytes | None]:
+    """Every path under *root* with its bytes (``None`` for a folder): a whole-tree oracle."""
+    return {
+        entry.relative_to(root).as_posix(): None if entry.is_dir() else entry.read_bytes()
+        for entry in sorted(root.rglob("*"))
+    }
+
+
 def test_shared_config_the_ledger_does_not_claim_keeps_the_journal(
     tmp_path: Path, apm_home: Path
 ) -> None:
@@ -3486,9 +3494,11 @@ def test_a_journal_torn_by_a_kill_is_set_aside_and_replay_goes_on(
     journal = store / "journal.jsonl"
     torn = _cut(journal.read_bytes(), shape)
     journal.write_bytes(torn)
+    before = _tree(project)
 
     outcome = _replay(apm_home, project)
 
+    assert _tree(project) == before, "a set-aside journal restores nothing"
     (kept,) = outcome.retained
     assert (kept / "journal.jsonl").read_bytes() == torn
     assert [path for path, _ in outcome.kept] == [str(kept)]
@@ -3510,9 +3520,12 @@ def test_a_seal_cut_short_keeps_the_users_prior_bytes(tmp_path: Path, apm_home: 
     *complete, sealed = journal.read_bytes().rstrip(b"\n").split(b"\n")
     assert b'"sealed"' in sealed
     journal.write_bytes(b"\n".join(complete) + b"\n" + sealed[: len(sealed) // 2])
+    before = _tree(project)
 
     outcome = _replay(apm_home, project)
 
+    # The ledger never vouches the user's bytes and is not asked: nothing is restored.
+    assert _tree(project) == before, "a set-aside journal restores nothing"
     (kept,) = outcome.retained
     copies = [entry for entry in kept.iterdir() if entry.is_file() and entry.name.isdigit()]
     assert [entry.read_bytes() for entry in copies] == [prior]

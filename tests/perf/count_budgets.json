@@ -1215,7 +1215,7 @@
       "fs.scandir_calls": {
         "budget": 2032,
         "measured": 1935,
-        "reason": "1713 -> 1935: a sealed plugin image proves every member its deploy plan does not list is still a regular file with no link on the way by listing each folder on the way once per plan build (os.scandir, entry types from d_type; a package's plan is built at up to six sites) instead of lstat-ing every path component, which holds fs.lstat_calls at main's row; a member deleted or swapped after the seal is refused instead of silently left out (#6704 integrity); non-editable Linux PR CI Lifecycle Smoke run 49821436600 at ee6dc1e2 merged with main",
+        "reason": "1713 -> 1935: a sealed plugin image proves every member its deploy plan does not list is still a regular file with no link on the way by listing each folder on the way once per folder per install (#6704 presence listing; os.scandir, entry types from d_type) instead of lstat-ing every path component, which holds fs.lstat_calls at main's row; a member deleted or swapped after the seal is refused instead of silently left out (#6704 integrity); non-editable Linux PR CI Lifecycle Smoke run 49821436600 at ee6dc1e2 merged with main",
         "pr": "#6704"
       },
       "fs.stat_calls": {
