@@ -62,6 +62,7 @@ from tests.utils.local_scripted_https_proxy import (
 )
 
 pytestmark = [
+    pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
     pytest.mark.skipif(os.name == "nt", reason="posix hook scripts"),
@@ -157,6 +158,7 @@ def test_local_bundle_applies_org_policy_on_a_cold_cache(
             runner, ("install", str(bundle)), cwd=project, env=env, step="bundle-cold-cache"
         )
 
+        assert result.returncode == 0, output(result)
         assert not _hooks_deployed(project), output(result)
 
         # Control: without the org ceiling the same approved bundle deploys hooks.
@@ -817,6 +819,7 @@ def test_org_deny_all_retires_deployed_bundle_hooks(
             (project / ".claude").mkdir()
         _allow(project, _bundle_key(bundle))
         result = run_step(runner, ("install", str(bundle)), cwd=project, env=env, step="granted")
+        assert result.returncode == 0, output(result)
         assert _target_hooks_deployed(project, target), output(result)
 
         world.publish_policy({**_POLICY, "executables": {"deny_all": True}})

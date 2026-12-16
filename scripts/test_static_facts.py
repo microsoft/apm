@@ -93,11 +93,13 @@ READ_HELPERS: frozenset[tuple[str, str]] = frozenset(
         ("tests/integration/_dependency_graph_world.py", "World.locked"),
         ("tests/integration/_dependency_graph_world.py", "World.modules"),
         ("tests/integration/_marketplace_pack_kit.py", "MarketplacePackWorld.lock"),
+        ("tests/integration/_marketplace_pack_kit.py", "output"),
         ("tests/integration/_marketplace_pack_kit.py", "tree_bytes"),
         ("tests/integration/_mcp_chain_kit.py", "Chain.lock"),
         ("tests/integration/_mcp_chain_kit.py", "Chain.servers"),
         ("tests/integration/_policy_scope_kit.py", "file_digest"),
         ("tests/integration/_policy_scope_kit.py", "lock_repo_urls"),
+        ("tests/integration/_policy_scope_kit.py", "output"),
         ("tests/integration/_policy_scope_kit.py", "tree_snapshot"),
         ("tests/integration/_target_compile_kit.py", "output"),
     }
