@@ -3496,6 +3496,31 @@ def test_a_journal_torn_by_a_kill_is_set_aside_and_replay_goes_on(
     assert _replay(apm_home, project).retained == (), "a set-aside store replays again"
 
 
+def test_a_seal_cut_short_keeps_the_users_prior_bytes(tmp_path: Path, apm_home: Path) -> None:
+    """#6649, QL (TORN safety): only the after-write seal of an overwrite can be cut short
+    after the write; its before-record and the copy of the user's bytes are already whole,
+    so the set-aside store keeps them byte for byte and names itself, and replay goes on."""
+    project = tmp_path / "project"
+    edited = project / "a.md"
+    edited.parent.mkdir(parents=True)
+    prior = b"the user's own edit\n"
+    edited.write_bytes(prior)
+    store = _killed_journal(apm_home, project, edited)
+    journal = store / "journal.jsonl"
+    *complete, sealed = journal.read_bytes().rstrip(b"\n").split(b"\n")
+    assert b'"sealed"' in sealed
+    journal.write_bytes(b"\n".join(complete) + b"\n" + sealed[: len(sealed) // 2])
+
+    outcome = _replay(apm_home, project)
+
+    (kept,) = outcome.retained
+    copies = [entry for entry in kept.iterdir() if entry.is_file() and entry.name.isdigit()]
+    assert [entry.read_bytes() for entry in copies] == [prior]
+    assert [path for path, _ in outcome.kept] == [str(kept)]
+    assert edited.read_bytes() == b"killed\n"  # not applied: the next install converges it
+    assert _replay(apm_home, project).retained == ()
+
+
 @pytest.mark.parametrize("shape", ["first-line", "middle-line", "undecodable"])
 def test_a_corrupt_journal_is_kept_and_refused(tmp_path: Path, apm_home: Path, shape: str) -> None:
     """#6649, QL: a complete line that does not parse is no kill signature. The store is
