@@ -579,9 +579,13 @@ import apm_cli.adopt.lock_pin as _pin
 _pin_original = _pin.pin_in_place
 
 
+# Windows has no SIGKILL: os.kill there is TerminateProcess, exiting with this code.
+_KILL = getattr(signal, "SIGKILL", 128 + 9)
+
+
 def _pin_then_die(*args, **kwargs):
     result = _pin_original(*args, **kwargs)
-    os.kill(os.getpid(), signal.SIGKILL)
+    os.kill(os.getpid(), _KILL)
     return result
 
 
