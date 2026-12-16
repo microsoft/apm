@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import stat
 import sys
+import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -462,8 +463,8 @@ def _require_sealed_members_present(
 
     The plan lists only what it will deploy, so a removed member (a root SKILL.md,
     a prompt, a whole folder) would otherwise just be left out under the kept
-    digest. Members the plan listed were just seen; only the others are checked, one
-    lstat per path component, so a folder swapped for a link is refused too.
+    digest. Members the plan listed were just seen; only the others are checked
+    against their folders' listings, so a folder swapped for a link is refused too.
     A sealed *install_path* that now resolves to a folder without its own seal
     (unsealed, or another image's) was swapped for a link after the keep and is
     refused, never read raw or under the other seal: registry lookups, no syscall.
@@ -483,15 +484,14 @@ def _require_sealed_members_present(
     if not members:
         return
     listed = {registry.member_name(path) for path in planned}
-    listings: dict[str, dict[str, os.DirEntry] | None] = {}  # one scandir per folder
+    # This build's folder listings, drawn from the install's shared ones (below).
+    listings: dict[str, Any] = {_SHARED: _shared_listings(registry, source_root)}
     for member in sorted(members - listed):
         if not _present_without_links(source_root, member, listings):
             raise registry.changed_error(source_root / member)
 
 
-def _present_without_links(
-    root: Path, member: str, listings: dict[str, dict[str, os.DirEntry] | None]
-) -> bool:
+def _present_without_links(root: Path, member: str, listings: dict[str, Any]) -> bool:
     """Whether *member* is still a regular file under *root* with no link on the way:
     a folder or file swapped for a link, a FIFO or a directory is not what the seal
     verified. Each folder on the way is listed once per check (*listings*) and its
@@ -523,17 +523,67 @@ def _is_reparse_link(entry: os.DirEntry) -> bool:
     return is_link_stat(entry.stat(follow_symlinks=False))
 
 
+_SHARED = "\0shared"  # the listings key holding the install's shared cache
+_LISTINGS_MEMO = "sealed-presence-listings"
+
+
+def _shared_listings(registry, source_root: Path) -> dict | None:
+    """The install's folder listings for this seal of *source_root*, or None outside
+    an invocation. Keyed by the seal's token, so an APM rewrite (unseal, reseal)
+    starts afresh; the host-clock verdict is taken once per seal."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.utils.stat_token import clock_is_host
+
+    memo = invocation_memo(_LISTINGS_MEMO)
+    token = registry.seal_identity(source_root)
+    if memo is None or token is None:
+        return None
+    key = (os.fspath(source_root), token)
+    shared = memo.get(key)
+    if shared is None:
+        shared = memo.setdefault(key, {"host_clock": clock_is_host(source_root), "folders": {}})
+    return shared
+
+
 def _folder_entries(
-    root: Path, folder: str, listings: dict[str, dict[str, os.DirEntry] | None]
+    root: Path, folder: str, listings: dict[str, Any]
 ) -> dict[str, os.DirEntry] | None:
-    """*folder*'s entries keyed as seal member names fold them (case on Windows)."""
+    """*folder*'s entries keyed as seal member names fold them (case on Windows).
+
+    One lstat per folder per build; the install's earlier listing is reused only
+    while the folder's stamp is unchanged and :func:`stat_token.trusted` trusts it
+    (this host's clock, past the racy window). Otherwise the folder is listed again,
+    so a member removed between two builds by anyone is still seen.
+    """
     if folder not in listings:
-        try:
-            with os.scandir(root / folder if folder else root) as scan:
-                listings[folder] = {os.path.normcase(entry.name): entry for entry in scan}
-        except OSError:
-            listings[folder] = None
+        listings[folder] = _listing(root / folder if folder else root, listings.get(_SHARED))
     return listings[folder]
+
+
+def _listing(path: Path, shared: dict | None) -> dict[str, os.DirEntry] | None:
+    from apm_cli.utils import stat_token
+
+    try:
+        stamp = stat_token.stamp_of(os.lstat(path))
+    except OSError:
+        return None
+    key = os.fspath(path)
+    cached = None if shared is None else shared["folders"].get(key)
+    if (
+        cached is not None
+        and cached[0] == stamp
+        and stat_token.trusted(stamp, cached[1], host_clock=shared["host_clock"])
+    ):
+        return cached[2]
+    listed_at = time.time_ns()
+    try:
+        with os.scandir(path) as scan:
+            entries = {os.path.normcase(entry.name): entry for entry in scan}
+    except OSError:
+        return None
+    if shared is not None:
+        shared["folders"][key] = (stamp, listed_at, entries)
+    return entries
 
 
 def _require_sealed_members(skill_dir: Path, files: list[Path]) -> None:
