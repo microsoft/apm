@@ -61,13 +61,16 @@ def unfinished_install_advice(
     user = scope == InstallScope.USER  # its remedy is ``apm install -g`` (#6649)
     # A record keyed elsewhere that this folder's marker lists, torn so nothing in it
     # names this apm.yml any more (#6649); install sets it aside.
+    listed_intact: list[Path] = []
     for listed, exc in listed_records(workspace):
         if isinstance(exc, TORN):
             return torn_advice(listed, user)
         if exc is not None:  # a record no command may inspect: replay refuses it too
             return refused_record(listed, exc)
+        listed_intact.append(listed)
     # This workspace's own record, then any record keyed elsewhere (--root) that names
-    # the apm.yml this workspace reads.
+    # the apm.yml this workspace reads, then any its marker lists: a linked apm.yml that
+    # is not named apm.yml marks the folder it lives in, and only the marker says so.
     unreadable: list[Path] = []
     try:  # an unlistable record store may hide a --root record naming this apm.yml (#6649)
         named = workspaces_naming(manifest_file(workspace), unreadable=unreadable)
@@ -76,7 +79,7 @@ def unfinished_install_advice(
             f"An interrupted install's records cannot be listed ({exc}){stopped}. "
             f"{continue_remedy(user).sentence()}"
         )
-    for owner in dict.fromkeys([workspace, *named]):
+    for owner in dict.fromkeys([workspace, *named, *_record_workspaces(listed_intact)]):
         manifest = unfinished_manifest_advice(owner, stops=stops, user_scope=user, cwd=cwd)
         # Only a record whose own install is dead counts: a running one owns it (#6383).
         if manifest is not None and record_owner_alive(manifest_record_path(owner)):
@@ -108,6 +111,23 @@ def unfinished_install_advice(
             f"{continue_remedy(user).sentence()}"
         )
     return None
+
+
+def _record_workspaces(records: list[Path]) -> list[Path]:
+    """The workspace each listed record is keyed by, so its own check reads it (#6649).
+    Cost: one read per record a marker lists, only once that folder is marked."""
+    import json
+
+    from apm_cli.utils.path_security import read_regular_file
+
+    owners = []
+    for path in records:
+        try:
+            data = read_regular_file(path)  # sealed-source-exempt: an install record
+            owners.append(Path(json.loads(data.decode("utf-8"))["workspace"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # gone since it was listed: its install settled it
+    return owners
 
 
 def torn_advice(path: Path, user_scope: bool) -> str:

@@ -872,11 +872,12 @@ def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None
     gets the restored bytes, as :meth:`ManifestJournal.publish` writes it (R105
     as amended); renaming onto the link would replace it.
     """
-    from apm_cli.utils.atomic_io import umask_file_mode
+    from apm_cli.utils.atomic_io import entries_identity, refuse_changed, umask_file_mode
 
     if user_edit_kept(manifest_path):
         return  # the commit point kept the user's edit: nothing to put back (#6467)
     destination = _resolved(manifest_path)
+    judged = entries_identity(manifest_path, destination)  # the link and the file restored
     try:  # publish kept the file's mode, so the file on disk still carries the user's (#6398)
         mode = stat.S_IMODE(os.stat(destination).st_mode)
     except FileNotFoundError:
@@ -898,6 +899,7 @@ def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None
             unlink_in(None, Path(temporary_name))
         raise
     try:
+        refuse_changed(judged, manifest_path, destination)  # a save while it staged stays
         rename_in(None, Path(temporary_name), destination)
     except OSError as exc:
         raise OSError(

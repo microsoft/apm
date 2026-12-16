@@ -165,6 +165,18 @@ def lstat_identity(path: Path) -> tuple[int, int, int, int, int] | None:
         return None
 
 
+def entries_identity(*paths: Path) -> tuple:
+    """:func:`lstat_identity` of each of *paths*: the entries a caller judged before a write."""
+    return tuple(lstat_identity(path) for path in paths)
+
+
+def refuse_changed(judged: tuple, *paths: Path) -> None:
+    """Raise when *paths* are no longer the entries *judged* names: a save landed after the
+    caller decided to write, and publishing now would lose it (#6649)."""
+    if entries_identity(*paths) != judged:
+        raise OSError("it changed while it was being restored, so that newer save was kept")
+
+
 def _identity_at(name: str, folder_fd: int) -> tuple[int, int, int, int, int] | None:
     try:
         return entry_identity(os.stat(name, dir_fd=folder_fd, follow_symlinks=False))

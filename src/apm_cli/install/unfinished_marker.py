@@ -139,7 +139,14 @@ def mark(workspace: Path, record: Path | None = None) -> None:
             if held is None:  # the entry is still the file opened, not one swapped in since
                 _refuse_linked_marker(path, opened)
             if record is not None:
-                os.write(fd, f"{os.path.abspath(record)}\n".encode())
+                # Its own line, written whole: a short write never tears it, and a kill's
+                # unterminated tail never swallows it (#6649).
+                line = memoryview(f"\n{os.path.abspath(record)}\n".encode())
+                while line:
+                    wrote = os.write(fd, line)
+                    if not wrote:
+                        raise OSError(errno.EIO, "the install marker took no bytes", str(path))
+                    line = line[wrote:]
             os.fsync(fd)
         finally:
             os.close(fd)
