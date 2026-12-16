@@ -225,10 +225,26 @@ def test_target_narrow_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
             "project:apm.lock.yaml",
             "project:.claude/skills/p-skill*",
             "project:.claude/skills/p-child*",
+            _OVERLAY_STATE,
         ),
         label="narrow to copilot",
     )
+    _assert_left_team(scenario, "claude")
     _survives(scenario, tree, "target narrow")
+
+
+# Clone-local overlay state: the narrow records the harness the team dropped, so
+# APM's own leftovers never read as a personal harness (#5955 T13).
+_OVERLAY_STATE = "project:.git/apm/harness-overlay.json"
+
+
+def _assert_left_team(scenario: Scenario, *dropped: str) -> None:
+    """left_team names exactly *dropped*, and a following install rewrites nothing (T1)."""
+    path = scenario.world.project / ".git/apm/harness-overlay.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    assert state.get("left_team") == sorted(dropped), state
+    again = scenario.run("install")
+    assert_changes(again.changed, (), label="install after the narrow")
 
 
 _PLUGIN_ROOT = ".agents/plugins/p-native-claude-bin"
@@ -1195,12 +1211,12 @@ _TARGET_CHANGED: dict[tuple[str, str], tuple[str, ...]] = {
     ("edited", "single-narrowed"): (*_CLAUDE, _COPILOT_CHILD, _LOCK),
     ("edited", "multi-unchanged"): (),
     ("edited", "multi-widened"): ("project:.cursor",),
-    ("edited", "multi-narrowed"): (*_CLAUDE, _LOCK),
+    ("edited", "multi-narrowed"): (*_CLAUDE, _LOCK, _OVERLAY_STATE),
     ("unowned", "single-widened"): (_CLAUDE[0], _LOCK),
     ("unowned", "single-narrowed"): (_CLAUDE[0], _COPILOT_CHILD, _LOCK),
     ("unowned", "multi-unchanged"): (),
     ("unowned", "multi-widened"): ("project:.cursor",),
-    ("unowned", "multi-narrowed"): (_CLAUDE[0], _LOCK),
+    ("unowned", "multi-narrowed"): (_CLAUDE[0], _LOCK, _OVERLAY_STATE),
     ("present-provenance-unknown", "single-widened"): (*_CLAUDE, _LOCK),
     ("present-provenance-unknown", "single-narrowed"): (*_CLAUDE, _LOCK),
     ("present-provenance-unknown", "multi-unchanged"): (_LOCK,),
@@ -1217,6 +1233,8 @@ def test_a_target_change_keeps_the_users_skill(lifecycle_world, deployed, change
     scenario.source_moved()
     step = scenario.run("install", credit=[_pair(deployed, TGT=change)], keep=_KEEP)
     assert_changes(step.changed, _TARGET_CHANGED[deployed, change], label=change)
+    if _OVERLAY_STATE in _TARGET_CHANGED[deployed, change]:
+        _assert_left_team(scenario, "claude")
     scenario.finish()
 
 
