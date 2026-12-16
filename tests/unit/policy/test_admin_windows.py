@@ -601,8 +601,8 @@ def test_a_link_above_a_deeper_chain_folder_is_found_before_anything_below_it(
     """#6724 N2: for a chain file at ProgramData\\apm\\defaults\\nested\\base.yml
     with ``defaults`` a link, the walk is top-down and lstat-only first: nothing below
     the link (``defaults\\nested``, the file) is ever resolved or opened, so a link to
-    a share is never followed. Named once, absent. Cost: one lstat per folder down to
-    the link, no security read, no open."""
+    a share is never followed. Named once, absent. Cost: one lstat and one security
+    read per trusted folder above the link; nothing below it; no open."""
     from apm_cli.policy import admin_windows
 
     root = tmp_path / "ProgramData"
@@ -614,7 +614,10 @@ def test_a_link_above_a_deeper_chain_folder_is_found_before_anything_below_it(
     base = root / "apm" / "defaults" / "nested" / "base.yml"
     monkeypatch.setattr(admin_windows, "known_program_data", lambda: str(root))
     reads, inspected, opened = [], [], []
-    monkeypatch.setattr(admin_windows, "security_of_path", lambda path: reads.append(path))
+    admin_folder = (ADMINS, [admin_windows.Ace(*ace) for ace in _standard()])
+    monkeypatch.setattr(
+        admin_windows, "security_of_path", lambda path: reads.append(Path(path)) or admin_folder
+    )
     real_lstat = os.lstat
 
     def lstat(path, *args, **kwargs):
@@ -630,7 +633,8 @@ def test_a_link_above_a_deeper_chain_folder_is_found_before_anything_below_it(
 
     below = root / "apm" / "defaults"
     assert not [path for path in inspected if below in path.parents], inspected
-    assert opened == [] and reads == []
+    # R2: only the folders above the link are read, each before its child is looked up.
+    assert opened == [] and reads == [root, root / "apm"], reads
     said = capsys.readouterr().out
     assert said.count("is not admin-controlled") == 1 and "a link or junction" in said, said
 
@@ -650,6 +654,48 @@ _FOLDER_GRANTS = {
 # WRITE_DAC / WRITE_OWNER folders fail the trust walk itself, so (Q1) they refuse
 # before any open; users_may_create_in counts those rights for the trusted case.
 _USERS_MAY_CREATE = {"user-creatable"}
+
+
+def test_a_user_owned_chain_folder_is_decided_before_its_child_is_looked_up(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    """#6724 R2: the metadata pass used to lstat ``defaults\\nested`` before the trust
+    check of a user-owned ``defaults``, which its owner could swap for a share junction
+    in between. Each folder is decided before anything beneath it is looked up: the
+    user-owned ``defaults`` is named and the layer absent, and no call targets its child.
+    Cost: one lstat and one security read per folder down to ``defaults``."""
+    from apm_cli.policy import admin_windows
+
+    root = tmp_path / "ProgramData"
+    (root / "apm" / "defaults" / "nested").mkdir(parents=True)
+    base = root / "apm" / "defaults" / "nested" / "base.yml"
+    base.write_bytes(b"dependencies: {}\n")
+    facts = {
+        root: (SYSTEM, [admin_windows.Ace(*ace) for ace in _standard()]),
+        root / "apm": (ADMINS, [admin_windows.Ace(*ace) for ace in _standard()]),
+        root / "apm" / "defaults": (ALICE, [admin_windows.Ace(*ace) for ace in _standard()]),
+    }
+    monkeypatch.setattr(admin_windows, "known_program_data", lambda: str(root))
+    monkeypatch.setattr(admin_windows, "security_of_path", lambda path: facts[Path(path)])
+    inspected, opened = [], []
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        inspected.append(Path(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    _as_windows(monkeypatch)
+    monkeypatch.setattr(admin_windows, "open_no_reparse", lambda path: opened.append(path))
+
+    with pytest.raises(admin_source.AdminFileAbsent):
+        admin_source.read_trusted(base, system=True)
+
+    child = root / "apm" / "defaults" / "nested"
+    assert not [path for path in inspected if path == child or child in path.parents], inspected
+    assert opened == []
+    said = capsys.readouterr().out
+    assert "owned by a non-admin account, so the admin policy layer was skipped" in said, said
 
 
 @pytest.mark.parametrize("case", sorted(_FOLDER_GRANTS))
@@ -736,6 +782,35 @@ def test_an_absent_apm_folder_reads_absent_without_a_security_read(monkeypatch, 
 def test_an_admin_extends_outside_a_plain_local_path_is_refused_at_parse(tmp_path, ref) -> None:
     with pytest.raises(admin_source.AdminPolicyRefused):
         admin_source._refuse_host_qualified_extends(tmp_path / "policy.yml", {"extends": ref})
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "/\\server/share/base.yml",
+        "\\/server/share/base.yml",
+        "//?/UNC/server/share/base.yml",
+        "\\\\?\\UNC\\server\\share\\base.yml",
+    ],
+    ids=["slash-backslash", "backslash-slash", "slash-device-unc", "backslash-device-unc"],
+)
+def test_a_mixed_separator_unc_extends_is_refused_before_any_lookup(
+    tmp_path, monkeypatch, ref
+) -> None:
+    """#6724 R1: a UNC root spelled with mixed separators (``/\\server``) passed the
+    literal prefix test, then reached lookups against the share. Separators are
+    normalised first, so every UNC spelling is refused at parse, with no file call."""
+    calls = []
+    for name in ("lstat", "stat", "open", "scandir"):
+        real = getattr(os, name)
+        monkeypatch.setattr(
+            os, name, lambda *a, _r=real, _n=name, **k: calls.append(_n) or _r(*a, **k)
+        )
+
+    with pytest.raises(admin_source.AdminPolicyRefused):
+        admin_source._refuse_host_qualified_extends(tmp_path / "policy.yml", {"extends": ref})
+
+    assert calls == []
 
 
 @pytest.mark.parametrize(
