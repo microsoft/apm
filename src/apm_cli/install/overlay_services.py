@@ -93,7 +93,22 @@ def policy_decision(ctx, decision):
     value = decision.value if decision is not None else None
     team = [] if value is None else ([value] if isinstance(value, str) else list(value))
     names = [*team, *(name for name in personal if name not in team)]
+    if _declares_services(ctx):
+        # The MCP/LSP write may fall back to the team set: policy judges where it lands
+        # (#6608 FPpH4). cost: one projection, only for a personal run with services.
+        service = service_preflight_decision(ctx)
+        landed = (service.canonical_targets or ()) if service is not None else ()
+        names += [name for name in landed if name not in names]
     return EffectiveTargetDecision(names, decision.source if decision else "personal")
+
+
+def _declares_services(ctx) -> bool:
+    """Whether this run writes MCP or LSP config: the manifest declares a server, or the
+    lock already records one."""
+    package, lock = getattr(ctx, "apm_package", None), getattr(ctx, "existing_lockfile", None)
+    if package is not None and (package.get_mcp_dependencies() or package.get_lsp_dependencies()):
+        return True
+    return bool(lock is not None and (lock.mcp_servers or lock.lsp_servers))
 
 
 def is_personal_target(ctx, name: str) -> bool:
