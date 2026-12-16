@@ -254,3 +254,47 @@ def test_i10_x1_judges_a_removal_by_its_most_specific_link_target(
 
     assert bool(found) is flagged, found
     assert (dotfiles / "claude" / remove).exists() is False
+
+
+@pytest.mark.parametrize(
+    ("chained", "remove", "flagged"),
+    [
+        pytest.param(True, "skills/x/SKILL.md", False, id="chained-links-proven-file"),
+        pytest.param(True, "notes.md", True, id="chained-links-unrecorded-file-flags"),
+        pytest.param(False, "skills/x/SKILL.md", False, id="direct-link-control"),
+    ],
+)
+def test_i10_x1_proves_a_recorded_file_through_chained_links(
+    tmp_path: Path, chained: bool, remove: str, flagged: bool
+) -> None:
+    """I10-X1: ``home/.claude -> .config/claude`` with ``home/.config -> dotfiles`` reaches
+    the same files as a direct ``home/.claude -> dotfiles/claude``; a lock-recorded removal
+    through the chain is proven under ``uninstall -g``, an unrecorded one still flags."""
+    from apm_cli.deps.lockfile import LockFile
+    from tests.lifecycle import oracles
+
+    home, dotfiles = tmp_path / "home", tmp_path / "dotfiles"
+    (dotfiles / "claude" / "skills" / "x").mkdir(parents=True)
+    (dotfiles / "claude" / "skills" / "x" / "SKILL.md").write_text("apm\n")
+    (dotfiles / "claude" / "notes.md").write_text("mine\n")
+    home.mkdir()
+    if chained:
+        (home / ".config").symlink_to(dotfiles, target_is_directory=True)
+        (home / ".claude").symlink_to(Path(".config") / "claude", target_is_directory=True)
+    else:
+        (home / ".claude").symlink_to(dotfiles / "claude", target_is_directory=True)
+    lock = LockFile()
+    lock.local_deployed_file_hashes = {".claude/skills/x/SKILL.md": "recorded"}
+
+    def observe() -> oracles.Observation:
+        artifacts = ArtifactSnapshotSet.capture({"home": home, "dotfiles": dotfiles})
+        return oracles.Observation(None, artifacts, frozenset(), home, lock, user_scope=True)
+
+    before = observe()
+    (dotfiles / "claude" / remove).unlink()
+    after = observe()
+
+    found = oracles._CHECKS["I10"](before, after, None, None, oracles.Operation("uninstall"))
+
+    assert bool(found) is flagged, found
+    assert (dotfiles / "claude" / remove).exists() is False

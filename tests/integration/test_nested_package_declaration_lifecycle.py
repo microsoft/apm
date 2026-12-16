@@ -157,3 +157,35 @@ def test_nesting_through_a_local_root_refuses_before_any_pre_install_script(
     assert "cannot both be declared" in output, output
     assert not marker.exists(), output
     assert not (world.project / "apm.lock.yaml").exists(), output
+
+
+@pytest.mark.parametrize(
+    ("dev_entry", "code"),
+    [
+        pytest.param({"git": remote("mono")}, 0, id="dev-same-repository-production-wins"),
+        pytest.param(
+            {"git": remote("mono"), "path": "packages/x"}, 1, id="dev-subdirectory-refused"
+        ),
+    ],
+)
+def test_a_dev_root_production_already_selects_is_not_judged_as_nested(
+    tmp_path: Path, apm_binary_path: Path, dev_entry: dict, code: int
+) -> None:
+    """#6448 (#6546 review): ``dependencies`` holds test/mono aliased ``test`` (it lands at
+    ``apm_modules/test``) and ``devDependencies`` the same repository unaliased, which alone
+    would land inside it at ``apm_modules/test/mono``. The resolver skips that dev root
+    because production already selected it (production wins), so the pre-write check must
+    not refuse the install. A dev subdirectory package of it is still refused."""
+    world = _world(tmp_path, apm_binary_path, root_deps=[])
+    world.manifest([{"git": remote("mono"), "alias": "test"}])
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["devDependencies"] = {"apm": [dev_entry]}
+    dump_yaml(manifest, world.project / "apm.yml")
+
+    result = world.apm("install", NO_POLICY, expect=code)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert ("cannot both be declared" in output) is (code == 1), output
+    if code == 0:
+        assert (world.project / "apm_modules" / "test" / "apm.yml").is_file(), output
+        assert not (world.project / "apm_modules" / "test" / "mono").exists(), output
