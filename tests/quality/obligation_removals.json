@@ -3,7 +3,6 @@
   "removals": {
     "J|E02|4|O8": "#4571: oracle O8 split into O8a (remediation hint) and O8b (diagnostic advice); this step is witnessed as J|E02|4|O8a (O8a, required)",
     "J|E06|5|O8": "#4571: oracle O8 split into O8a (remediation hint) and O8b (diagnostic advice); this step is witnessed as J|E06|5|O8a (O8a, required)",
-    "J|J01|4|O10": "#5510 close-out (QL ruling): O10 twin fidelity runs only in the nightly live node and no seeded fault turns it red on the PR tier, so J01 step 4 leaves the credited universe until #6512 credits it with a killing control",
     "J|J03|4|O8": "#4571: oracle O8 split into O8a (remediation hint) and O8b (diagnostic advice); this step is witnessed as J|J03|4|O8a (O8a, required)",
     "J|J03|5|O8": "#4571: oracle O8 split into O8a (remediation hint) and O8b (diagnostic advice); this step is witnessed as J|J03|5|O8a (O8a, required)",
     "J|J03|6|O8a": "#5510 close-out: the step runs the remedy of its red step (remediate_from); O8a is witnessed on the red step, J|J03|4|O8a (required), which runs the printed advice in a copy of its state",
