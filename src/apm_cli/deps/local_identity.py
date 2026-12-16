@@ -145,12 +145,14 @@ def absolute_anchor_disclosures(refs: Iterable[Any], existing: Any = None) -> li
     Proposed OpenAPM 0.1.93 clause (h) (#2818): an anchor stays relative to the
     project unless the source lies outside the project's repository (or shares no
     bounded ancestor with it); then the lockfile records the absolute path and
-    install output must say so. A row *existing* (the lockfile before this run)
-    already records with the same anchor was disclosed when it was written, so a
-    no-op install repeats nothing. The path is rendered through
-    :func:`apm_cli.core.json_envelope.local_path_field`, so CI logs show a label.
+    install output must say so. An anchor *existing* (the lockfile before this
+    run) already records, under any key (a replacement row keeps its original
+    identity), was disclosed when it was written, so a no-op install repeats
+    nothing. Both the declared path and the anchor are rendered through
+    :func:`apm_cli.core.json_envelope.local_path_field`, so CI logs show labels.
     """
-    recorded = getattr(existing, "dependencies", None) or {}
+    rows = (getattr(existing, "dependencies", None) or {}).values()
+    recorded = {getattr(row, "anchored_local_path", None) for row in rows}
     from ..core.json_envelope import local_path_field
 
     lines: list[str] = []
@@ -162,10 +164,9 @@ def absolute_anchor_disclosures(refs: Iterable[Any], existing: Any = None) -> li
         if not _absolute_identity(anchor):
             continue
         seen.add(anchor)
-        prior = recorded.get(ref.get_unique_key())
-        if prior is not None and getattr(prior, "anchored_local_path", None) == anchor:
+        if anchor in recorded:
             continue
-        declared = getattr(ref, "local_path", None) or anchor
+        declared = local_path_field(getattr(ref, "local_path", None) or anchor, mode="text")
         lines.append(
             f"apm.lock.yaml records local package '{declared}' by its absolute path "
             f"{local_path_field(anchor, mode='text')}: it lies outside the project's "

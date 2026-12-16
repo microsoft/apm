@@ -9,11 +9,19 @@ import pytest
 
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.install.phases.finalize import _disclose_absolute_anchors
+from apm_cli.lens.ci_scope import CI_ENV_VARS
 from apm_cli.models.dependency.reference import DependencyReference
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-output.ci_local_path_nondisclosure")]
 
 ANCHOR = "/abs/packages/lib-b"
+
+
+@pytest.fixture(autouse=True)
+def _outside_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These cells read the path as written; CI renders a label instead."""
+    for name in CI_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
 
 
 def _ref(anchor: str = ANCHOR) -> DependencyReference:

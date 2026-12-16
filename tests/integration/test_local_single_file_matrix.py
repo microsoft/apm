@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 import pytest
 
+from apm_cli.lens.ci_scope import CI_ENV_VARS
 from apm_cli.utils.yaml_io import load_yaml
 from tests.integration.test_govern_core_contract import (
     _initialize_policy_remote,
@@ -805,6 +806,8 @@ def test_each_absolute_local_anchor_is_disclosed_once(
     packages.create("lib-a", dependencies=("../lib-b",), targets=("copilot",))
     scenario.factory.replace_apm_dependencies(scenario.project, ("../../packages/lib-a",))
     lock_path = scenario.project.root / "apm.lock.yaml"
+    # Outside CI first, whatever the runner sets: there the line names the path.
+    scenario.env = {key: value for key, value in scenario.env.items() if key not in CI_ENV_VARS}
 
     result = scenario.run("install", *_INSTALL)
 

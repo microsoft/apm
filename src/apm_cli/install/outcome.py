@@ -253,7 +253,8 @@ def remote_local_path_refused(ctx: InstallContext) -> bool:
     The refusal was already reported; it fails the install before the lockfile is
     written, so a refused entry never leaves a run that exits 0.
     """
-    return bool(getattr(ctx, "refused_remote_local_keys", None))
+    refused = getattr(ctx, "refused_remote_local_keys", None)
+    return isinstance(refused, (set, frozenset)) and bool(refused)
 
 
 def finalize_install_result(

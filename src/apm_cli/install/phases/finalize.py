@@ -539,9 +539,12 @@ def run(ctx: InstallContext) -> InstallResult:
 
 def _disclose_absolute_anchors(ctx: InstallContext) -> None:
     """One [i] line per absolute anchored_local_path this run writes to the lockfile (#2818 G4)."""
+    if getattr(ctx, "frozen", False):
+        return  # a --frozen replay writes no lock entry
     from apm_cli.deps.local_identity import absolute_anchor_disclosures
 
-    for line in absolute_anchor_disclosures(ctx.deps_to_install, ctx.existing_lockfile):
+    refs = getattr(ctx, "deps_to_install", None) or ()
+    for line in absolute_anchor_disclosures(refs, getattr(ctx, "existing_lockfile", None)):
         if ctx.logger is not None:
             ctx.logger.info(line, symbol="info")
         else:
