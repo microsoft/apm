@@ -275,3 +275,35 @@ def test_a_personal_only_skill_is_never_recorded_as_team_output(tmp_path: Path) 
     args = _evidence("bob", result)
     assert result.returncode == 0, args
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+
+
+_LOCAL_SKILL = "---\nname: house\ndescription: House rules\n---\nFollow the house rules.\n"
+
+
+def test_an_empty_team_outside_git_never_locks_a_new_root_local_output(
+    tmp_path: Path,
+) -> None:
+    """req-mf-030 (b)(c) without a personal overlay (a source archive): with targets: []
+    a project-local skill a new install deploys never enters apm.lock.yaml, and the
+    prior team records stay byte for byte (#6608 post_deps_local owner)."""
+    import shutil
+
+    import yaml
+
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    assert ana.apm("install").returncode == 0
+    shutil.rmtree(ana.project / ".git")
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("targets: [claude]", "targets: []"))
+    before = yaml.safe_load((ana.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    ana.write(".apm/skills/house/SKILL.md", _LOCAL_SKILL)
+
+    result = ana.apm("install", "--target", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    text = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "skills/house" not in text, f"a new root-local output entered the lock: {args}"
+    after = yaml.safe_load(text)
+    assert after.get("dependencies") == before.get("dependencies"), args
