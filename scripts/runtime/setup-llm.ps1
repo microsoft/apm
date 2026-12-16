@@ -86,12 +86,7 @@ function Install-Llm {
 
     # Test installation
     Write-Info "Testing LLM installation..."
-    try {
-        $ver = & $llmExe --version 2>&1
-        Write-Success "LLM runtime installed successfully! Version: $ver"
-    } catch {
-        Write-WarningText "LLM installed but version check failed. It may still work."
-    }
+    Assert-Runnable -Binary $llmExe -Name "LLM runtime" -Remedy "Reinstall it with 'apm runtime setup llm'."
 
     Write-Host ""
     Write-Info "Next steps:"

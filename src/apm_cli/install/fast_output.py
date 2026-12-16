@@ -369,6 +369,7 @@ def check_merged_mcp(
         mcp_gate_apm_deps,
     )
     from apm_cli.install.mcp.integration import prepare_mcp_integration
+    from apm_cli.policy.mcp_version_pinning import mcp_policy_subjects
 
     prepared = prepare_mcp_integration(
         apm_package=manifest,
@@ -388,7 +389,7 @@ def check_merged_mcp(
     )
     view = prepared.current_view
     enforce_mcp_policy(
-        list(prepared.dependencies),
+        mcp_policy_subjects(list(prepared.dependencies), manifest),
         require_deps=lambda: mcp_gate_apm_deps(manifest=manifest, lock=lock),
         brought_in_by=view.brought_in_by if view is not None else None,
         runtime=None,

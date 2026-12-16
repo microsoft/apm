@@ -117,6 +117,35 @@ steps:
       - "| WARNING    | AGENTS.md | 4:9      | U+200B     | Zero-width space |"
       - "[!] 1 warning(s) in 1 file(s) -- hidden characters detected"
     forbidden_lines: ["[x]"]
+  # Steps 10-11 (#6571): the user-scope released-source record turns unreadable (its
+  # roots list kept) on a machine with no deployment receipts. Uninstall refuses: it
+  # cannot prove the skill APM's, keeps it and names the record with the scope's own
+  # rebuild, 'apm install -g', which runs as printed and deletes nothing. The rebuild
+  # is conservative: the unproven skill stays recorded, so the uninstall keeps
+  # refusing until its own move-aside advice is followed.
+  - n: 10
+    run: [apm install -g p-skill@lifecycle-market --target claude]
+    scope: user
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
+  - n: 11
+    edit:
+      - {released_record: user, text: "{not json"}
+      - {drop_receipts: true}
+    run: [apm uninstall -g p-skill@lifecycle-market]
+    scope: user
+    exit: 1
+    files: []
+    key_lines:
+      - "could not be read; running 'apm install -g' rebuilds it conservatively (nothing is deleted)."
+      - "[x] Uninstall refused: deleting these tracked files needs deployment evidence that APM wrote them."
+    remediate:
+      - advice: apm install -g
+        outcome:
+          has: {$HOME/.claude/skills/p-skill/SKILL.md: [p-skill], $RELEASED_RECORD/user: ['"released"']}
+          lacks: {$RELEASED_RECORD/user: ["{not json"]}
+    rerun: [apm install -g]
 harness_variants:
   targets: [pi]
   replace:
@@ -133,3 +162,10 @@ harness_variants:
       key_lines:
         - "[+] lifecycle/p-skill #v1.0.0 @<SHA8> (cached)"
         - "[i] Deployed files verified against apm.lock.yaml."
+    # The kept skill sits under the harness's own user skills folder.
+    11:
+      remediate:
+        - advice: apm install -g
+          outcome:
+            has: {$HOME/.pi/agent/skills/p-skill/SKILL.md: [p-skill], $RELEASED_RECORD/user: ['"released"']}
+            lacks: {$RELEASED_RECORD/user: ["{not json"]}
