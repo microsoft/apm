@@ -36,8 +36,6 @@ from .dependency_graph import (
 )
 from .immutable_requirements import (
     ImmutableRequirementError,
-    ImmutableRequirements,
-    RangeRepick,
     ReferenceResolver,
 )
 from .local_identity import (
@@ -46,6 +44,7 @@ from .local_identity import (
     with_declaring_edge,
 )
 from .local_identity import root_local_dirs as collect_root_local_dirs
+from .range_selection import apply_range_picks, range_requirements, ranges_hold
 from .same_repo_pin import inherit_remote_parent_fields, same_repo_child_reference
 
 if TYPE_CHECKING:
@@ -825,7 +824,7 @@ class APMDependencyResolver:
         root_apm_yml: Path,
         *,
         root_package: APMPackage | None = None,
-        _forced: dict | None = None,
+        _reselect: tuple[dict, dict] | None = None,
     ) -> DependencyTree:
         """Build complete tree of all dependencies and sub-dependencies.
 
@@ -865,14 +864,7 @@ class APMDependencyResolver:
         self.replacement_index = build_replacement_index(root_package.replace_rules or [])
         consumer_root = root_package.source_path or root_apm_yml.parent
         modules_dir = self._apm_modules_dir or root_apm_yml.parent / "apm_modules"
-        requirements = ImmutableRequirements(
-            root_package.name,
-            self._reference_resolver,
-            self._existing_lockfile,
-            frozen=self._frozen,
-            update_refs=self._update_refs,
-            forced=_forced,
-        )
+        requirements = range_requirements(self, root_package, _reselect)
 
         # Queue for breadth-first traversal: (dependency_ref, depth, parent_node, is_dev)
         processing_queue: deque[tuple[DependencyReference, int, DependencyNode | None, bool]] = (
@@ -1069,7 +1061,7 @@ class APMDependencyResolver:
                 for item in work_items
                 if winner_ids[item[1].get_unique_key()] == item[0].get_id()
             ]
-            self._apply_range_picks(tree, requirements, work_items)
+            apply_range_picks(tree, requirements, work_items)
             if self._reject_shared_slots(tree, slots, ((item[1], item[2]) for item in work_items)):
                 return tree
 
@@ -1222,8 +1214,8 @@ class APMDependencyResolver:
                             processing_queue.append((sub_dep, node.depth + 1, node, is_dev))
                             queued_keys.add(queue_key)
 
-        settled = self._ranges_hold(
-            tree, requirements, winner_ids, root_apm_yml, root_package, _forced
+        settled = ranges_hold(
+            self, tree, requirements, winner_ids, (root_apm_yml, root_package, _reselect)
         )
         if settled is not None:
             return settled
@@ -1231,57 +1223,6 @@ class APMDependencyResolver:
         self._apply_edge_selections(tree)
         tree.resolution_warnings.extend(dict.fromkeys(self._marketplace_warnings))
         return tree
-
-    @staticmethod
-    def _apply_range_picks(tree, requirements, work_items) -> None:
-        """Pin each version-range diamond's winner to the release every range admits.
-
-        Only diamonds pay a tag listing (req-rs-001 clause 1, #6797): the winner
-        fetches the pick and records the forcing chain's range, and every node of
-        the package names that chain's parent as resolved_by.
-        """
-        for _node, dep_ref, _parent, _is_dev in work_items:
-            if dep_ref.ref_kind != "semver":
-                continue
-            key = dep_ref.get_unique_key()
-            try:
-                pick = requirements.pick(key)
-            except ImmutableRequirementError:
-                continue  # an empty intersection fails closed at the final range check
-            if pick is None:
-                continue
-            # The winner downloads; the package's first node is the one the lock reads.
-            first = tree.get_node(key)
-            targets = (dep_ref, _node.dependency_ref, first.dependency_ref if first else dep_ref)
-            for target in {id(ref): ref for ref in targets}.values():
-                target.range_pick = pick.version
-                target.range_constraint = pick.constraint
-                target.range_parent = pick.parent
-
-    def _ranges_hold(
-        self,
-        tree: DependencyTree,
-        requirements: ImmutableRequirements,
-        winner_ids: dict[str, str],
-        root_apm_yml: Path,
-        root_package: APMPackage,
-        forced: dict | None,
-    ) -> DependencyTree | None:
-        """``None`` when every selected release satisfies its ranges (req-rs-001); else
-        the finished tree: a recorded conflict, or one more pass with the release a
-        deeper range forced on a shallow winner that downloaded first (#6797)."""
-        try:
-            requirements.require_ranges(winner_ids)
-        except RangeRepick as repick:
-            return self.build_dependency_tree(
-                root_apm_yml,
-                root_package=root_package,
-                _forced={**(forced or {}), repick.key: repick.pick},
-            )
-        except ImmutableRequirementError as exc:
-            tree.resolution_errors.append(str(exc))
-            return tree
-        return None
 
     def _propagate_production(self, tree: DependencyTree) -> None:
         """Mark every node a production node declares production (prod wins over dev).
@@ -1565,6 +1506,9 @@ class APMDependencyResolver:
     def _should_force_recheck(self, dep_ref: DependencyReference) -> bool:
         """Delegate existing-path recheck policy to the canonical drift owner."""
         from apm_cli.drift import should_force_ref_recheck
+
+        if dep_ref.get_unique_key() in getattr(self, "_repick_keys", ()):
+            return True  # a re-selection pass fetches the lower release (#6797)
 
         locked_dep = (
             self._existing_lockfile.get_dependency(dep_ref.get_unique_key())

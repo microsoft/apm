@@ -436,14 +436,13 @@ def _tags_rows(scenario: Scenario) -> list:
     ]
 
 
-@pytest.fixture
-def minor_tags(lifecycle_world):
-    """``lifecycle/g-tags`` tagged v1.4.2 and v1.9.0 (#6797's repro), distinct commits."""
+def _publish_tags(lifecycle_world, *tags: str) -> dict[str, str]:
+    """``lifecycle/g-tags`` with one commit per *tag*, in order."""
     factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
     packages = LocalPackageFactory(lifecycle_world.root / "tag-src")
     repository = factory.create("g-tags", source_tree=skill_package(packages, "g-tags"))
     commits = {}
-    for tag in ("v1.4.2", "v1.9.0"):
+    for tag in tags:
         (repository.worktree / "skills" / "g-tags" / "SKILL.md").write_text(
             f"---\nname: g-tags\ndescription: g-tags {tag}.\n---\n\nUse g-tags {tag}.\n",
             encoding="ascii",
@@ -453,6 +452,12 @@ def minor_tags(lifecycle_world):
         commits[tag] = commit.sha
     serve_repository(lifecycle_world, "lifecycle/g-tags", repository.origin)
     return commits
+
+
+@pytest.fixture
+def minor_tags(lifecycle_world):
+    """``lifecycle/g-tags`` tagged v1.4.2 and v1.9.0 (#6797's repro), distinct commits."""
+    return _publish_tags(lifecycle_world, "v1.4.2", "v1.9.0")
 
 
 @pytest.mark.parametrize(
@@ -495,13 +500,14 @@ def test_a_diamond_one_release_satisfies_installs_the_highest_common_release(
     scenario.finish()
 
 
-def test_a_shallow_range_the_deeper_one_excludes_takes_the_highest_common_release(
+def test_a_deeper_range_that_excludes_the_root_pick_selects_it_again_lower(
     lifecycle_world, minor_tags
 ) -> None:
-    """#6797: the root declares ``g-tags#^1.2`` (its own pick, v1.9.0, downloads first)
-    and g-two needs ``<1.5`` a level deeper; the install takes v1.4.2 instead of failing,
-    and ``--frozen`` replays it."""
-    scenario, _ = _range_parents(lifecycle_world, "^1.2", "<1.5")
+    """#6797 (F1', record 7777371321): the root's ``g-tags#^1.2.0`` downloads v1.9.0
+    first; g-two's ``>=1.4.0 <1.5.0`` a level deeper excludes it, so g-tags is selected
+    again against every range seen: v1.4.2. The root row keeps its own range and no
+    resolved_by (0.1.101), and ``--frozen`` replays it."""
+    scenario, _ = _range_parents(lifecycle_world, "^1.2.0", ">=1.4.0 <1.5.0")
 
     step = scenario.run("install g-tags g-two")
 
@@ -509,9 +515,133 @@ def test_a_shallow_range_the_deeper_one_excludes_takes_the_highest_common_releas
     (row,) = _tags_rows(scenario)
     assert row.resolved_ref == "v1.4.2", step.output
     assert row.resolved_commit == minor_tags["v1.4.2"]
+    assert (row.constraint, row.resolved_by) == ("^1.2.0", None)
     scenario.assert_deployed()
     frozen = scenario.run("install --frozen")
-    assert_changes(frozen.changed, (), label="frozen replays the deeper pick")
+    assert_changes(frozen.changed, (), label="frozen replays the re-selection")
+    scenario.finish()
+
+
+def test_ranges_with_no_common_release_across_depths_fail_closed_the_same_every_run(
+    lifecycle_world,
+) -> None:
+    """#6797 (F1'): the root pins ``g-tags#1.3.0``; g-two needs ``<1.3.0`` a level
+    deeper. No release satisfies both, so the install fails closed naming both ranges,
+    identically on every run."""
+    _publish_tags(lifecycle_world, "v1.0.0", "v1.3.0")
+    scenario, _ = _range_parents(lifecycle_world, "1.3.0", "<1.3.0")
+
+    outputs = []
+    for _attempt in range(2):
+        step = scenario.run("install g-tags g-two", exit=1)
+        assert_changes(step.changed, (), label="no common release")
+        assert "No release satisfies every range (1.3.0, <1.3.0)." in step.output
+        assert "lifecycle/g-tags@<1.3.0" in step.output, "names the deeper chain"
+        outputs.append(step.output.split("[x] Cannot resolve", 1)[1].split("[x] Failed", 1)[0])
+    assert outputs[0] == outputs[1], "fails the same way on every run"
+    scenario.finish()
+
+
+def _looping_tags(lifecycle_world, loop_range: str) -> None:
+    """``lifecycle/g-tags`` v1.4.2 (no dependencies) and v1.9.0, which depends on
+    ``lifecycle/g-loop``; g-loop requires ``lifecycle/g-tags#<loop_range>``."""
+    factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
+    packages = LocalPackageFactory(lifecycle_world.root / "loop-src")
+    loop_tree = skill_package(packages, "g-loop", dependencies=(f"lifecycle/g-tags#{loop_range}",))
+    loop = factory.create("g-loop", source_tree=loop_tree)
+    factory.commit(loop, message="g-loop")
+    serve_repository(lifecycle_world, "lifecycle/g-loop", loop.origin)
+    repository = factory.create("g-tags", source_tree=skill_package(packages, "g-tags"))
+    factory.tag(repository, "v1.4.2", factory.commit(repository, message="g-tags v1.4.2"))
+    with_loop = skill_package(
+        LocalPackageFactory(lifecycle_world.root / "loop-src-2"),
+        "g-tags",
+        dependencies=("lifecycle/g-loop",),
+    )
+    (repository.worktree / "apm.yml").write_bytes((with_loop / "apm.yml").read_bytes())
+    factory.tag(repository, "v1.9.0", factory.commit(repository, message="g-tags v1.9.0"))
+    serve_repository(lifecycle_world, "lifecycle/g-tags", repository.origin)
+
+
+@pytest.mark.parametrize(
+    ("loop_range", "expected"),
+    [
+        pytest.param("<1.5", "v1.4.2", id="lower-release-drops-the-cycle"),
+        pytest.param("<1.0", None, id="no-release-left"),
+    ],
+)
+def test_a_release_whose_own_dependency_excludes_it_ends_in_one_pick_or_fails_closed(
+    lifecycle_world, loop_range, expected
+) -> None:
+    """#6797 (F1') termination: g-tags v1.9.0 pulls g-loop, which requires g-tags
+    ``loop_range``. Re-selection only lowers g-tags: v1.4.2 has no g-loop, so the
+    install settles there; with ``<1.0`` no release is left and it fails closed. Both
+    end the same way on every run, never looping."""
+    _looping_tags(lifecycle_world, loop_range)
+    scenario = _scenario(
+        lifecycle_world,
+        {"g-tags": "lifecycle/g-tags#^1.2.0"},
+        kinds={"g-tags": ("skill",)},
+    )
+
+    if expected is None:
+        for _attempt in range(2):
+            step = scenario.run("install g-tags", exit=1)
+            assert_changes(step.changed, (), label="no release left")
+            assert f"No release satisfies every range (^1.2.0, {loop_range})." in step.output
+        scenario.finish()
+        return
+    step = scenario.run("install g-tags")
+    (row,) = _tags_rows(scenario)
+    assert row.resolved_ref == expected, step.output
+    assert not [
+        r for r in scenario.lock().get_package_dependencies() if r.repo_url == "lifecycle/g-loop"
+    ]
+    again = scenario.run("install g-tags")
+    assert_changes(again.changed, (), label="settled pick repeats")
+    scenario.finish()
+
+
+@pytest.mark.parametrize(
+    ("one", "two", "forcing"),
+    [
+        # No release above the pick is admitted by any range: the shallowest-first chain.
+        pytest.param("<1.5.0", "<1.4.0", "g-one", id="no-admitted-higher-release"),
+        # v1.6.0 is admitted by g-one's union only: g-two excludes it, so g-two forces.
+        pytest.param("<1.4.0 || >=1.6.0", "<1.5.0", "g-two", id="union-range"),
+    ],
+)
+def test_the_forcing_chain_excludes_the_lowest_higher_release_a_range_admits(
+    lifecycle_world, one, two, forcing
+) -> None:
+    """#6797 panel rule 2 (0.1.101): over tags v1.0.0, v1.3.0 and v1.6.0, both ranges
+    pick v1.3.0. N is the lowest higher release some range admits; the forcing chain is
+    the shallowest, then first, range excluding N, else the shallowest, then first."""
+    _publish_tags(lifecycle_world, "v1.0.0", "v1.3.0", "v1.6.0")
+    scenario, _ = _range_parents(lifecycle_world, one, two)
+
+    step = scenario.run("install g-one g-two")
+
+    (row,) = _tags_rows(scenario)
+    assert row.resolved_ref == "v1.3.0", step.output
+    assert row.resolved_by.rsplit("/", 1)[-1] == forcing, (row.resolved_by, step.output)
+    assert row.constraint == {"g-one": one, "g-two": two}[forcing]
+    scenario.assert_deployed()
+    scenario.finish()
+
+
+def test_a_prerelease_counts_only_under_the_edge_that_opts_in(lifecycle_world) -> None:
+    """#6797 panel rule 3 (0.1.101, section 7.3.1): g-one's union names v1.1.0-beta.1,
+    so that pre-release is eligible for g-one only; g-two's plain ``^1.0.0`` never
+    admits it, so the diamond takes v1.0.0, not the beta."""
+    _publish_tags(lifecycle_world, "v1.0.0", "v1.1.0-beta.1")
+    scenario, _ = _range_parents(lifecycle_world, ">=1.1.0-beta.1 <2.0.0 || ^1.0.0", "^1.0.0")
+
+    step = scenario.run("install g-one g-two")
+
+    (row,) = _tags_rows(scenario)
+    assert row.resolved_ref == "v1.0.0", step.output
+    scenario.assert_deployed()
     scenario.finish()
 
 
@@ -565,7 +695,15 @@ def test_an_old_lock_whose_resolved_by_misnames_the_range_only_rewrites_that_pai
     assert_changes(frozen.changed, (), label="frozen keeps an old attribution")
     assert scenario.lock_path.read_bytes() == old
 
-    healed = scenario.run("install")
+    # Panel rule 4: the pair alone never re-resolves remotely. With the origin gone,
+    # a tag listing would fail; the writable install replays the lock instead.
+    origin = lifecycle_world.root / "repos" / "g-tags.git"
+    hidden = origin.with_name("g-tags.git.offline")
+    origin.rename(hidden)
+    try:
+        healed = scenario.run("install")
+    finally:
+        hidden.rename(origin)
     assert_changes(healed.changed, ("project:apm.lock.yaml",), label="attribution only")
     assert scenario.lock_path.read_bytes() == good
     scenario.assert_deployed()

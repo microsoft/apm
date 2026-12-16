@@ -79,6 +79,8 @@ class ResolutionStagingSession:
         self._staging_lock_path = self._staging_root.with_suffix(".lock")
         self._staging_lock: FileLock | None = None
         self._backups: dict[Path, Path | None] = {}
+        # Destinations a re-selection pass may replace once more (#6797, F1').
+        self._reselected: set[Path] = set()
         self._replacement_by_destination: dict[Path, Path] = {}
         self._destination_by_replacement: dict[Path, Path] = {}
         self._relocations: list[tuple[Path, Path]] = []
@@ -134,7 +136,7 @@ class ResolutionStagingSession:
         replacement = self._isolated_staging_path("replacements", resolved)
         replacement = ensure_path_within(replacement, self._staging_root)
         with self._lock:
-            if resolved in self._backups:
+            if resolved in self._backups and resolved not in self._reselected:
                 raise RuntimeError(f"Path is already staged for replacement: {resolved}")
             if resolved in self._replacement_by_destination:
                 raise RuntimeError(f"Path already has a replacement in progress: {resolved}")
@@ -165,7 +167,9 @@ class ResolutionStagingSession:
                 raise RuntimeError(f"Replacement path is not reserved by this session: {staged}")
             forget_walk()  # no walk outlives a publish; touches no file
             if resolved in self._backups:
-                raise RuntimeError(f"Path is already staged for replacement: {resolved}")
+                if resolved not in self._reselected:
+                    raise RuntimeError(f"Path is already staged for replacement: {resolved}")
+                return self._publish_reselection(staged, resolved)
             if not staged.exists():
                 raise FileNotFoundError(f"Replacement path was not materialized: {staged}")
             if not clobber:
@@ -207,6 +211,30 @@ class ResolutionStagingSession:
             self._replacement_by_destination.pop(resolved)
             self._destination_by_replacement.pop(staged)
             return resolved
+
+    def reselect(self, path: Path) -> None:
+        """Let a re-selection pass replace *path* once more (#6797, F1').
+
+        Only a destination this session already published: its backup still holds
+        the pre-install original, so a rollback restores that, never this pass's copy.
+        """
+        resolved = ensure_path_within(path, self._modules_dir)
+        with self._lock:
+            if resolved in self._backups:
+                self._reselected.add(resolved)
+
+    def _publish_reselection(self, staged: Path, resolved: Path) -> Path:
+        """Swap this session's earlier copy at *resolved* for *staged* (lock held)."""
+        if not staged.exists():
+            raise FileNotFoundError(f"Replacement path was not materialized: {staged}")
+        if resolved.exists():
+            safe_rmtree(resolved, self._modules_dir)
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        robust_replace(staged, resolved)
+        self._reselected.discard(resolved)
+        self._replacement_by_destination.pop(resolved)
+        self._destination_by_replacement.pop(staged)
+        return resolved
 
     def discard_replacement(self, replacement: Path) -> None:
         """Discard a failed prepared replacement without touching the live path."""

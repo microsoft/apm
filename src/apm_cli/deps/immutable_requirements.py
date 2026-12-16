@@ -13,7 +13,7 @@ from apm_cli.core.remediation import (
     VERSION_RANGES_CONFLICT,
     VERSION_RANGES_CONFLICT_FROZEN,
 )
-from apm_cli.marketplace.semver import SemVer, parse_semver, satisfies_range
+from apm_cli.marketplace.semver import SemVer, parse_semver, prerelease_allowed, satisfies_range
 from apm_cli.models.dependency.reference import DependencyReference
 from apm_cli.models.dependency.types import (
     GitReferenceType,
@@ -41,12 +41,13 @@ class ImmutableRequirementError(ValueError):
 
 
 class RangeRepick(ImmutableRequirementError):
-    """A selected release misses a range one release satisfies: resolve again with *pick*."""
+    """A range found after selection excludes *key*'s release: select it again (F1')."""
 
-    def __init__(self, key: str, pick: RangePick) -> None:
-        super().__init__(f"{key} resolves again at {pick.tag}")
+    def __init__(self, key: str, pick: RangePick, seen: list) -> None:
+        super().__init__(f"{key} is selected again at {pick.tag}")
         self.key = key
         self.pick = pick
+        self.seen = seen
 
 
 @dataclass(frozen=True)
@@ -113,10 +114,16 @@ class ImmutableRequirements:
         frozen: bool = False,
         update_refs: bool = False,
         forced: Mapping[str, RangePick] | None = None,
+        carried: Mapping[str, list] | None = None,
     ) -> None:
         self._root_name = root_name
-        # Picks a previous pass proved, for keys whose shallow winner downloaded first.
+        # Re-selection (#6797, F1'): picks earlier passes proved, and every range they saw.
         self._forced = dict(forced or {})
+        self._carried = {key: list(seen) for key, seen in (carried or {}).items()}
+        # One decision per diamond, from the ranges known at its shallowest reach (#6797).
+        self._picks: dict[str, RangePick | ImmutableRequirementError | None] = {}
+        # Nodes admitted through a range edge (by identity: a download renames them).
+        self._range_nodes: set[int] = set()
         self._releases: dict[str, list[tuple[SemVer, str]]] = {}
         self._resolver = resolver
         self._lockfile = lockfile
@@ -147,6 +154,7 @@ class ImmutableRequirements:
         requirement = _Requirement(replace(dep), self._chain(node), parent)
         key = dep.get_unique_key()
         if dep.ref_kind == "semver":
+            self._range_nodes.add(id(node))
             self._ranges.setdefault(key, []).append(requirement)
             if self._frozen:
                 self._check_locked_range(key)
@@ -191,52 +199,78 @@ class ImmutableRequirements:
             selected = self._selected_release(node.dependency_ref) or self._materialized_release(
                 key
             )
-            if selected is None or self._satisfies_all(key, selected[0]):
+            if selected is None:
                 continue
-            pick = self.pick(key)
-            if pick is not None and key not in self._forced:
-                raise RangeRepick(key, pick)
-            self._require_satisfied(key, *selected, from_lock=False)
+            if self._satisfies_all(key, selected[0]):
+                continue
+            if self._frozen or id(node) not in self._range_nodes:
+                # A literal pin is never re-selected (immutable); --frozen keeps the lock.
+                self._require_satisfied(key, *selected, from_lock=False)
+            self._reselect(key, selected[0])
 
     def _satisfies_all(self, key: str, version: SemVer) -> bool:
-        return all(satisfies_range(version, r.dependency.reference) for r in self._ranges[key])
+        return all(_admits(r, version) for r in self._seen(key))
+
+    def _seen(self, key: str) -> list[_Requirement]:
+        """Every range seen for *key* in this install: this pass's and earlier passes'."""
+        current = self._ranges.get(key, [])
+        carried = [r for r in self._carried.get(key, []) if r not in current]
+        return [*carried, *current]
+
+    def _reselect(self, key: str, selected: SemVer) -> None:
+        """Select *key* again against every range seen so far (F1', #6797).
+
+        Each re-selection only lowers the release, so the passes terminate; no other
+        package is searched. An empty set fails closed naming every range (clause 2).
+        """
+        seen = self._seen(key)
+        self._picks.pop(key, None)
+        pick = self._decide(key, seen, allow_single=True)
+        if pick is None:
+            raise ImmutableRequirementError(f"Cannot resolve {key}: no release tags to select.")
+        version = parse_semver(pick.version)
+        if version is None or version >= selected:
+            self._no_release(key, seen)
+        raise RangeRepick(key, pick, seen)
 
     def pick(self, key: str) -> RangePick | None:
-        """The release a diamond of version ranges resolves to, or ``None`` (one range,
-        ``--frozen``). One tag listing per package per run, only for diamonds; an empty
-        intersection fails closed naming every range and chain."""
+        """The release a diamond of version ranges resolves to (req-rs-001 clause 1).
+
+        Decided once, from the ranges collected at the package's shallowest reach:
+        ``None`` for one range. A locked release every range admits replays with the
+        chain that declares its recorded range (no tag listing); otherwise one tag
+        listing per package gives the highest release every range admits, and the
+        forcing chain is the shallowest, then first, range excluding the lowest higher
+        release any range admits. An empty intersection fails closed (clause 2).
+        """
         if key in self._forced:
             return self._forced[key]
-        ranges = self._ranges.get(key, [])
-        if len(ranges) < 2:
+        if key not in self._picks:
+            try:
+                self._picks[key] = self._decide(key, self._seen(key))
+            except ImmutableRequirementError as exc:
+                self._picks[key] = exc
+        decided = self._picks[key]
+        if isinstance(decided, ImmutableRequirementError):
+            raise decided
+        return decided
+
+    def _decide(
+        self, key: str, ranges: list[_Requirement], *, allow_single: bool = False
+    ) -> RangePick | None:
+        if len(ranges) < 2 and not allow_single:
             return None
-        if self._frozen:
-            return self._locked_pick(key, ranges)
+        locked = self._locked_choice(key, ranges)
+        if locked is not None or self._frozen:
+            return locked
         releases = self._release_list(key, ranges[0].dependency)
-        admitted = [(v, tag) for v, tag in releases if self._satisfies_all(key, v)]
+        admitted = [(v, tag) for v, tag in releases if all(_admits(r, v) for r in ranges)]
         if not admitted:
-            chains = "".join(f"\n  {r.chain}" for r in ranges)
-            spelled = ", ".join(dict.fromkeys(r.dependency.reference for r in ranges))
-            raise ImmutableRequirementError(
-                f"Cannot resolve {key}: conflicting version ranges.{chains}\n"
-                f"No release satisfies every range ({spelled}). "
-                "APM does not substitute one requirement for another.\n"
-                f"{VERSION_RANGES_CONFLICT.sentence()}"
-            )
+            self._no_release(key, ranges)
         version, tag = max(admitted, key=lambda item: item[0])
-        forcing = self._kept_pair(key, ranges, admitted)
-        if forcing is None:
-            above = [v for v, _ in releases if v > version]
-            higher = min(above) if above else None
-            bounding = [
-                r
-                for r in ranges
-                if higher is not None and not satisfies_range(higher, r.dependency.reference)
-            ]
-            forcing = (bounding or ranges)[0]
-        else:
-            version, tag = forcing[1]
-            forcing = forcing[0]
+        higher = [v for v, _ in releases if v > version and any(_admits(r, v) for r in ranges)]
+        bounding = [r for r in ranges if higher and not _admits(r, min(higher))]
+        forcing = (bounding or ranges)[0]
         from apm_cli.deps.git_semver_resolver import GitSemverResolver
 
         return RangePick(
@@ -246,29 +280,45 @@ class ImmutableRequirements:
             forcing.parent,
         )
 
-    def _locked_pick(self, key: str, ranges) -> RangePick | None:
-        """Under ``--frozen`` a diamond replays the lock's release and recorded range."""
-        locked = self._lockfile.get_dependency(key) if self._lockfile else None
-        release = _locked_release(locked) if locked is not None else None
-        if release is None or not locked.version:
-            return None
-        chain = next((r for r in ranges if r.dependency.reference == locked.constraint), ranges[0])
-        return RangePick(locked.version, release[1], locked.constraint or "", chain.parent)
+    @staticmethod
+    def _no_release(key: str, ranges: list[_Requirement]) -> None:
+        """Clause 2: no release satisfies every range; name each with its chain."""
+        chains = "".join(f"\n  {r.chain}" for r in ranges)
+        spelled = ", ".join(dict.fromkeys(r.dependency.reference for r in ranges))
+        raise ImmutableRequirementError(
+            f"Cannot resolve {key}: conflicting version ranges.{chains}\n"
+            f"No release satisfies every range ({spelled}). "
+            "APM does not substitute one requirement for another.\n"
+            f"{VERSION_RANGES_CONFLICT.sentence()}"
+        )
 
-    def _kept_pair(self, key, ranges, admitted):
-        """An existing lock row whose release every range admits and whose recorded
-        range and parent name one chain keeps both: no rewrite of an agreeing pair."""
+    def seen_ranges(self) -> dict[str, list]:
+        """Every range seen per package, carried into a re-selection pass."""
+        return {key: self._seen(key) for key in {*self._ranges, *self._carried}}
+
+    def _locked_choice(self, key: str, ranges: list[_Requirement]) -> RangePick | None:
+        """The lock's release when every range admits it and a chain declares its range:
+        an agreeing pair stays, a mismatched resolved_by moves to that chain, and no
+        remote listing runs (req-lk-009; ``--update`` re-resolves)."""
         locked = self._lockfile.get_dependency(key) if self._lockfile else None
-        if locked is None or self._update_refs:
+        if locked is None or (self._update_refs and not self._frozen) or not locked.version:
             return None
         release = _locked_release(locked)
-        if release is None or not any(release[0] == v for v, _ in admitted):
+        if release is None or not all(_admits(r, release[0]) for r in ranges):
             return None
-        for r in ranges:
-            parent = r.parent.get_unique_key() if r.parent is not None else None
-            if r.dependency.reference == locked.constraint and parent == locked.resolved_by:
-                return r, release
-        return None
+        declaring = [r for r in ranges if r.dependency.reference == locked.constraint]
+        if not declaring:
+            return None
+        chain = next(
+            (
+                r
+                for r in declaring
+                if (r.parent.get_unique_key() if r.parent is not None else None)
+                == locked.resolved_by
+            ),
+            declaring[0],
+        )
+        return RangePick(locked.version, release[1], chain.dependency.reference, chain.parent)
 
     def _release_list(self, key: str, dep: DependencyReference) -> list[tuple[SemVer, str]]:
         """Every semver release tag of *key*'s repository, listed once per run."""
@@ -479,6 +529,12 @@ class ImmutableRequirements:
         if not is_full_revision_pin(commit):
             raise ValueError("Reference did not resolve to a full commit")
         return commit.lower()
+
+
+def _admits(requirement: _Requirement, version: SemVer) -> bool:
+    """*requirement*'s range admits *version*, a pre-release only under its own opt-in."""
+    reference = requirement.dependency.reference
+    return satisfies_range(version, reference) and prerelease_allowed(version, reference)
 
 
 def _tag_release(tag: str, dep: DependencyReference) -> tuple[SemVer, str] | None:

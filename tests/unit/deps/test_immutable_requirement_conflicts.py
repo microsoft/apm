@@ -388,7 +388,12 @@ def test_a_selected_release_must_satisfy_every_declared_range(
         (diagnostic,) = graph.resolution_errors
         assert "Cannot resolve org/shared: conflicting version ranges." in diagnostic
         assert f"consumer -> org/parent@HEAD -> org/shared@{second}" in diagnostic
-        assert f"which does not satisfy {second}" in diagnostic
+        if frozen or not first.startswith("^"):
+            # --frozen keeps the lock's release; a literal tag pin is never re-selected.
+            assert f"which does not satisfy {second}" in diagnostic
+        else:
+            # #6797 (req-rs-001 clause 2): an empty intersection names every range.
+            assert f"No release satisfies every range ({first}, {second})." in diagnostic
         assert ("--frozen never rewrites it" in diagnostic) is frozen
         if first.startswith("^"):
             assert f"consumer -> org/shared@{first}" in diagnostic
@@ -424,7 +429,8 @@ def test_a_range_rewritten_to_its_tag_during_download_is_still_checked(
 
     assert not graph.is_valid()
     (diagnostic,) = graph.resolution_errors
-    assert f"Selected {tag}, which does not satisfy ^2.0.0" in diagnostic
+    # #6797 (req-rs-001 clause 2): an empty intersection names every range.
+    assert "No release satisfies every range (^1.0.0, ^2.0.0)." in diagnostic
     first = "consumer -> org/other@HEAD -> " if transitive else "consumer -> "
     assert f"{first}org/shared@^1.0.0" in diagnostic
     assert "consumer -> org/parent@HEAD -> org/shared@^2.0.0" in diagnostic
@@ -462,7 +468,8 @@ def test_a_same_depth_winner_with_a_child_is_still_checked_after_its_rewrite(
 
     assert not graph.is_valid()
     (diagnostic,) = graph.resolution_errors
-    assert f"Selected {tag}, which does not satisfy ^2.0.0" in diagnostic
+    # #6797 (req-rs-001 clause 2): an empty intersection names every range.
+    assert "No release satisfies every range (^1.0.0, ^2.0.0)." in diagnostic
     assert "consumer -> org/other@HEAD -> org/shared@^1.0.0" in diagnostic
     assert "consumer -> org/parent@HEAD -> org/shared@^2.0.0" in diagnostic
     assert sorted(path.name for path in tmp_path.iterdir()) == ["apm.yml", "apm_modules"]

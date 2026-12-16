@@ -177,8 +177,8 @@ def replay_locked_git_semver(dep_ref: DependencyReference, existing_lockfile: An
     if not (
         locked is not None
         and locked.matches_replacement(dep_ref)
-        and locked.constraint == (dep_ref.range_constraint or dep_ref.reference)
-        and (dep_ref.range_pick is None or locked.version == dep_ref.range_pick)
+        and locked.constraint == (_range_pin(dep_ref, "range_constraint") or dep_ref.reference)
+        and (_range_pin(dep_ref, "range_pick") in (None, locked.version))
         and locked.resolved_tag
         and locked.resolved_commit
         and locked.version
@@ -366,16 +366,22 @@ def maybe_resolve_git_semver(
     resolution = GitSemverResolver(ref_resolver).resolve(
         owner_repo=owner_repo,
         package_name=package_name,
-        constraint=dep_ref.range_pick or constraint,
+        constraint=_range_pin(dep_ref, "range_pick") or constraint,
         remote_url=remote_url,
     )
-    if dep_ref.range_pick is None:
+    if _range_pin(dep_ref, "range_pick") is None:
         return resolution
     from dataclasses import replace as _replace
 
     # A diamond pick (#6797): fetch the release every range admits, record the
     # forcing chain's range (constraint and resolved_by name the same chain).
-    return _replace(resolution, constraint=dep_ref.range_constraint or constraint)
+    return _replace(resolution, constraint=_range_pin(dep_ref, "range_constraint") or constraint)
+
+
+def _range_pin(dep_ref: DependencyReference, name: str) -> str | None:
+    """A version-range diamond's pin on *dep_ref* (#6797), or ``None``."""
+    value = getattr(dep_ref, name, None)
+    return value if isinstance(value, str) else None
 
 
 def get_shared_ref_resolver(
@@ -527,3 +533,25 @@ def _locked_commit(existing_lockfile: Any, dep_ref: DependencyReference) -> str 
         existing_lockfile.get_dependency(dep_ref.get_unique_key()) if existing_lockfile else None
     )
     return getattr(locked, "resolved_commit", None) or None
+
+
+def reselected(ctx: Any, dep_ref: Any) -> bool:
+    """A re-selection pass moved this package off the release already fetched (#6797)."""
+    pick = getattr(dep_ref, "range_pick", None)
+    prior = ctx.git_semver_resolutions.get(dep_ref.get_unique_key())
+    return pick is not None and prior is not None and prior.resolved_version != pick
+
+
+def prepare_fetch(ctx: Any, staging_session: Any, dep_ref: Any, install_path: Any) -> Any:
+    """Reserve *install_path*'s replacement; a re-selected package may replace its
+    earlier copy from this run once more (#6797)."""
+    if not reselected(ctx, dep_ref):
+        return staging_session.prepare_replacement(install_path)
+    from apm_cli.models.apm_package import invalidate_apm_yml_cache_entry
+
+    staging_session.reselect(install_path)
+    replacement = staging_session.prepare_replacement(install_path)
+    # The lower release rewrites apm.yml at both paths within this run.
+    for root in (install_path, replacement):
+        invalidate_apm_yml_cache_entry(root / "apm.yml")
+    return replacement

@@ -1,0 +1,91 @@
+"""Version-range diamond selection for the BFS resolver (req-rs-001, #6797).
+
+``ImmutableRequirements`` owns the decision (the pick, the forcing chain, the
+re-selection rule); these steps apply it to one resolver pass: pin each diamond's
+winner to its pick, build the pass's requirement owner, and run one more pass,
+strictly lower, when a range found after selection excludes a selected release.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from .immutable_requirements import ImmutableRequirementError, ImmutableRequirements, RangeRepick
+
+
+def apply_range_picks(tree: Any, requirements: ImmutableRequirements, work_items) -> None:
+    """Pin each version-range diamond's winner to the release every range admits.
+
+    Only diamonds pay a tag listing (req-rs-001 clause 1): the winner fetches the
+    pick and records the forcing chain's range, and the package's first node (the
+    one the lock reads) names that chain's parent as resolved_by.
+    """
+    for node, dep_ref, _parent, _is_dev in work_items:
+        if dep_ref.ref_kind != "semver":
+            continue
+        key = dep_ref.get_unique_key()
+        try:
+            pick = requirements.pick(key)
+        except ImmutableRequirementError:
+            continue  # an empty intersection fails closed at the final range check
+        if pick is None:
+            continue
+        first = tree.get_node(key)
+        targets = (dep_ref, node.dependency_ref, first.dependency_ref if first else dep_ref)
+        # A root-declared row keeps its own range and no resolved_by (0.1.101).
+        root_row = first is None or first.parent is None
+        for target in {id(ref): ref for ref in targets}.values():
+            target.range_pick = pick.version
+            target.range_constraint = None if root_row else pick.constraint
+            target.range_parent = None if root_row else pick.parent
+
+
+def range_requirements(
+    resolver: Any, root_package: Any, reselect: tuple[dict, dict] | None
+) -> ImmutableRequirements:
+    """One pass's requirement owner, carrying an earlier pass's picks and ranges."""
+    if reselect is None:
+        # A download rewrites a root range to its tag in place; a re-selection
+        # pass starts again from the declared ranges.
+        resolver._root_refs = [(d, d.reference) for d in root_package.get_apm_dependencies()]
+    return ImmutableRequirements(
+        root_package.name,
+        resolver._reference_resolver,
+        resolver._existing_lockfile,
+        frozen=resolver._frozen,
+        update_refs=resolver._update_refs,
+        forced=reselect[0] if reselect else None,
+        carried=reselect[1] if reselect else None,
+    )
+
+
+def ranges_hold(
+    resolver: Any,
+    tree: Any,
+    requirements: ImmutableRequirements,
+    winner_ids: dict[str, str],
+    rerun: tuple[Path, Any, tuple[dict, dict] | None],
+) -> Any:
+    """``None`` when every selected release satisfies every range seen; else the
+    finished tree: a recorded conflict, or one more pass that selects the package a
+    later range excluded again, strictly lower each time (F1')."""
+    root_apm_yml, root_package, reselect = rerun
+    try:
+        requirements.require_ranges(winner_ids)
+    except RangeRepick as repick:
+        for dep, reference in getattr(resolver, "_root_refs", ()):
+            dep.reference = reference
+        forced = {**(reselect[0] if reselect else {}), repick.key: repick.pick}
+        resolver._repick_keys = set(forced)
+        with resolver._download_lock:
+            resolver._downloaded_packages.clear()
+        return resolver.build_dependency_tree(
+            root_apm_yml,
+            root_package=root_package,
+            _reselect=(forced, requirements.seen_ranges()),
+        )
+    except ImmutableRequirementError as exc:
+        tree.resolution_errors.append(str(exc))
+        return tree
+    return None
