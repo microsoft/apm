@@ -1,6 +1,9 @@
 {
   "issue": 6745,
-  "pr": 6750,
+  "pr": [
+    6750,
+    6772
+  ],
   "fixed_in": "Unreleased",
   "summary": "With PROXY_REGISTRY_ONLY set and no configured MCP registry, the refusal of a direct MCP registry lookup quoted 'apm config set mcp-registry-url' without its value, so the printed advice failed when run. It now prints 'apm config set mcp-registry-url <url>' through the remediation catalog (mcp-registry-url-set); the refusal, exit code and egress are unchanged.",
   "failure_modes": [
