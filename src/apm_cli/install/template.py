@@ -294,6 +294,21 @@ def local_deployment_plan(ctx: InstallContext, local: Any) -> PackageDeploymentP
     return plan
 
 
+def _personal_claimed(ctx, skill) -> frozenset[str]:
+    """This clone's unedited personal files, claimed for this run from its overlay receipt
+    (core.deployment_personal): APM's own, like the files the lock claims (#6608)."""
+    if not ctx.personal_targets:
+        return ctx.personal_claimed
+    from apm_cli.core.deployment_personal import adopt_personal_receipts
+    from apm_cli.install.overlay_state import personal_claims
+
+    claims = personal_claims(ctx.project_root, ctx.personal_targets)
+    session = getattr(skill, "_materialization_session", None)
+    ctx.personal_claimed |= adopt_personal_receipts(session, claims, ctx.targets)
+    ctx.managed_files |= ctx.personal_claimed  # the deploy writes them as APM's, too
+    return ctx.personal_claimed
+
+
 def preflight_skill_materializations(
     ctx: InstallContext,
     prepared: list[tuple[DependencySource, Materialization]],
@@ -314,7 +329,7 @@ def preflight_skill_materializations(
     conflicts = []
     skill = ctx.integrators["skill"]
     managed = BaseIntegrator.normalize_managed_files(
-        set(ctx.managed_files) | set(ctx.old_local_deployed)
+        set(ctx.managed_files) | set(ctx.old_local_deployed) | _personal_claimed(ctx, skill)
     )
 
     def check(package_info, plan: PackageDeploymentPlan, skill_pairing=None) -> None:
