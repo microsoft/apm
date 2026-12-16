@@ -417,6 +417,18 @@ CONTROLS: tuple[Control, ...] = (
         ),
         seed_files={".agents/plugins/p/.claude-plugin/plugin.json": '{"version": "1"}\n'},
     ),
+    # #6513: an output that names no folder never passes O11 by checking nothing.
+    _control(
+        "O11",
+        "design-silent-output",
+        "the inspecting command prints no folder, so O11 has nothing to check",
+        Scenario(
+            _step(run=("apm deps list",)),
+            (Scripted(0, "[i] 1 native plugin(s) activated from .agents/plugins: p\n"),),
+            seed_files={".agents/plugins/p/.claude-plugin/plugin.json": '{"name": "p"}\n'},
+        ),
+        outputs=(Scripted(0, "[i] 1 native plugin(s) activated: p\n"),),
+    ),
     _control(
         "O12",
         "design",
