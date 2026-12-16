@@ -254,7 +254,12 @@ def remote_local_path_refused(ctx: InstallContext) -> bool:
     written, so a refused entry never leaves a run that exits 0.
     """
     refused = getattr(ctx, "refused_remote_local_keys", None)
-    return isinstance(refused, (set, frozenset)) and bool(refused)
+    if refused is None:
+        return False
+    if isinstance(refused, (set, frozenset)):
+        return bool(refused)
+    # Any other value is an unexpected record of refusals: fail closed.
+    return True
 
 
 def finalize_install_result(

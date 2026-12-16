@@ -45,3 +45,24 @@ def test_an_update_without_a_refusal_reaches_its_plan(tmp_path: Path) -> None:
 
     assert confirm_update_plan(_ctx(tmp_path, set()), None, plans.append) is False
     assert len(plans) == 1
+
+
+@pytest.mark.parametrize("unexpected", [["../escape.prompt.md"], [], "", 0, object()])
+def test_an_unexpected_record_of_refusals_fails_closed(tmp_path: Path, unexpected) -> None:
+    """A refusal record that is not a set is never read as 'nothing refused' (#2818 G5)."""
+    from apm_cli.install.outcome import remote_local_path_refused
+
+    ctx = _ctx(tmp_path, set())
+    ctx.refused_remote_local_keys = unexpected
+
+    assert remote_local_path_refused(ctx) is True
+
+
+def test_a_context_without_a_refusal_record_refuses_nothing(tmp_path: Path) -> None:
+    """Negative control: no record at all (an older caller) and an empty set refuse nothing."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.outcome import remote_local_path_refused
+
+    assert remote_local_path_refused(SimpleNamespace()) is False
+    assert remote_local_path_refused(_ctx(tmp_path, set())) is False

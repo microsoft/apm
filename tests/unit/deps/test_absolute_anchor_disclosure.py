@@ -40,9 +40,11 @@ def _locked(anchor: str) -> LockFile:
     return lock
 
 
-def _lines(existing: LockFile | None) -> list[str]:
+def _lines(existing: LockFile | None, **fields: object) -> list[str]:
     logger = MagicMock()
-    ctx = SimpleNamespace(deps_to_install=[_ref()], existing_lockfile=existing, logger=logger)
+    ctx = SimpleNamespace(
+        deps_to_install=[_ref()], existing_lockfile=existing, logger=logger, **fields
+    )
     _disclose_absolute_anchors(ctx)
     return [call.args[0] for call in logger.info.call_args_list]
 
@@ -60,3 +62,25 @@ def test_a_no_op_install_does_not_repeat_the_disclosure() -> None:
 def test_a_changed_absolute_anchor_is_disclosed_again() -> None:
     (line,) = _lines(_locked("/abs/elsewhere/lib-b"))
     assert f"by its absolute path {ANCHOR}:" in line
+
+
+def test_an_anchor_a_replacement_row_records_is_not_repeated() -> None:
+    """A replacement row keeps its original identity as its key; its anchor still counts."""
+    lock = LockFile()
+    row = LockedDependency.from_dependency_ref(_ref(), None, 1, None)
+    row.repo_url = "lifecycle/p-skill"
+    lock.dependencies["lifecycle/p-skill"] = row
+
+    assert _lines(lock) == []
+
+
+def test_a_frozen_replay_discloses_nothing() -> None:
+    """--frozen writes no lock entry, so it has nothing new to disclose."""
+    assert _lines(None, frozen=True) == []
+
+
+def test_a_context_without_install_fields_discloses_nothing() -> None:
+    """A context that carries no dependencies or prior lockfile prints no line."""
+    logger = MagicMock()
+    _disclose_absolute_anchors(SimpleNamespace(logger=logger))
+    assert logger.info.call_args_list == []
