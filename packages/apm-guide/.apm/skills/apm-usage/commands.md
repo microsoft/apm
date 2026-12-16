@@ -609,12 +609,12 @@ drift check without starting Codex or changing native state.
 
 ## Personal profiles (pilot)
 
-Skills only, one checkout. Never changes `apm.yml`, `apm.lock.yaml` or ignore rules; `apm install`, `apm audit`, `apm pack` and CI never read profile state.
+Skills only, one checkout. Never changes `apm.yml`, `apm.lock.yaml` or ignore rules; `apm install`, `apm pack` and CI never read profile state; `apm audit` leaves out exactly the recorded personal copies, so its verdict and output never depend on them.
 
 | Command | Purpose | Key flags |
 |---------|---------|-----------|
 | `apm profile save NAME SOURCE...` | Save (or replace) a private selection in `~/.apm/profiles/NAME.yml`; changes no project. `SOURCE` is a local path or a Git package pinned with `#ref` | -- |
-| `apm profile apply NAME` | Copy the selection's skills into this checkout's team skill folders. Needs a current `apm install`; refuses before any write on unpinned Git sources, policy denial anywhere in the tree, duplicate names or refs, a team skill of the same name, links, Git control files in a skill, a blocking content-scan finding, or a destination Git does not ignore or that holds tracked files; never deploys a skill's `bin/`; ignores `skills:`/`targets:` selections in a personal package's dependencies | `--dry-run` (preview, writes nothing), `-v` |
+| `apm profile apply NAME` | Copy the selection's skills into this checkout's team skill folders. Needs a current `apm install`; refuses before any write on unpinned Git sources, policy denial anywhere in the tree, duplicate names or refs, a team skill of the same name, links, Git control files in a skill, a blocking content-scan finding, or a destination Git does not ignore or that holds tracked files; never deploys a skill's `bin/`; honours `skills:`/`targets:` selections in a personal package's dependencies as `apm install` does; skills only: a package shipping any other primitive or an MCP server refuses | `--dry-run` (preview, writes nothing), `-v` |
 | `apm profile reset [NAME]` | Offline: remove unchanged copies this checkout's record owns (all profiles without `NAME`); names each file it removes, keeps and names edits. Works after the saved selection is deleted | -- |
 | `apm profile delete NAME` | Delete the saved selection; applied copies stay until `reset` | -- |
 

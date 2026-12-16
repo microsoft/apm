@@ -805,6 +805,28 @@ class TestContentTypes:
         allowed = ManifestPolicy(content_types={"allow": ["skill", "agent", "command", "Rules"]})
         assert check_content_types({"p": (root,)}, allowed).passed
 
+    @pytest.mark.parametrize("count", [10, 200])
+    def test_the_walk_never_enters_dependency_trees(self, tmp_path, monkeypatch, count):
+        """Cost: apm_modules, node_modules and .git are pruned, not walked and filtered."""
+        import os
+
+        from apm_cli.policy.content_types_check import package_content_kinds
+
+        root = self._package(tmp_path, ".apm/skills/my-a/SKILL.md")
+        for i in range(count):
+            self._package(root, f"apm_modules/dep{i}/.apm/agents/a.agent.md")
+            self._package(root, f"node_modules/m{i}/index.js")
+        real = os.scandir
+        opened: list[str] = []
+
+        def counting(path=".", *args, **kwargs):
+            opened.append(os.fspath(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "scandir", counting)
+        assert package_content_kinds(root) == {"skill"}
+        assert len(opened) <= 6, opened
+
     def test_plugin_manifest_components_at_custom_paths_count(self, tmp_path):
         from apm_cli.policy.content_types_check import package_content_kinds
 

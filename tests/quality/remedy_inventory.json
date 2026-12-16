@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 889,
+  "unmapped_ceiling": 888,
   "ceiling_history": [
     {
       "from": 848,
@@ -5918,11 +5918,17 @@
       ]
     },
     {
-      "id": "src/apm_cli/personal/store.py::load_profile | apm profile save {name}",
-      "command": "apm profile save {name}",
+      "id": "src/apm_cli/personal/store.py::load_profile | apm profile save {name} <source>...",
+      "command": "apm profile save {name} <source>...",
       "placeholders": [
+        "<source>",
         "{name}"
-      ]
+      ],
+      "catalog": [
+        "profile-save-first"
+      ],
+      "step": "J12:8",
+      "outcome": "the profile is saved under $APM_HOME/profiles/mine.yml and the refused apply then previews it"
     },
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_config_consistency | apm approve --pending{policy_note}",

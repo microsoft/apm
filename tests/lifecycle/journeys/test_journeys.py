@@ -210,6 +210,9 @@ _APM_HOME_WRITES: Mapping[str, tuple[str, ...]] = {
     ),
     "experimental": ("config.json",),
     "config": ("config.json",),
+    # A saved personal selection lives under APM_HOME (reference/cli/profile.md);
+    # only save and delete write it (_user_writes).
+    "profile": ("profiles",),
     # A trusted project lifecycle script run appends its log (reference/cli/lifecycle.md).
     "install": ("logs/scripts.log", "logs/scripts.log.lock"),
 }
@@ -833,6 +836,8 @@ class JourneyRun:
             names = (*names, *_APM_HOME_WRITES_ON_SUCCESS.get(args[0], ()))
         if args[0] == "lifecycle" and args[1:2] not in (("trust",), ("untrust",)):
             names = ()
+        if args[0] == "profile" and args[1:2] not in (("save",), ("delete",)):
+            names = ()  # apply, list and reset read saved profiles, never write them
         if not names or norm.asks_apm_help(args):
             return ()
         try:
