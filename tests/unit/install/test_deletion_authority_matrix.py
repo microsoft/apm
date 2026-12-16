@@ -27,6 +27,7 @@ and a fresh clone of it.
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -761,3 +762,20 @@ def test_a_link_on_the_records_state_path_fails_closed_and_names_itself(
     assert "no locked render deletes anything until that path is a regular folder" in output
     assert "rebuilds it" not in output, output
     assert (source / "SKILL.md").read_bytes() == _INNER
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_the_checkout_record_folder_is_made_private_by_the_store(tmp_path: Path) -> None:
+    """The released-sources folder in <git-dir>/apm is created through the store's
+    private-folder owner: owner-only (0700), like the rest of the per-clone state."""
+    from apm_cli.core.released_sources import _record_path, record_released
+
+    rel = ".claude/skills/bundle/inner"
+    root = tmp_path / "project"
+    source = _checkout_with_source(root, root, tmp_path / "render", rel)
+
+    record_released(root, [source], user_scope=False)
+
+    folder = _record_path(root, False).parent
+    assert folder == root / ".git" / "apm" / "released-sources"
+    assert folder.stat().st_mode & 0o077 == 0, oct(folder.stat().st_mode)

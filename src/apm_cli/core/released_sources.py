@@ -36,8 +36,11 @@ def record_writes() -> int:
     return _writes
 
 
-def _record_path(project_root: Path, user_scope: bool) -> Path:
-    """Where the record is written; raises ``CheckoutError`` for a checkout marker not followed."""
+def _record_path(project_root: Path, user_scope: bool, *, create: bool = False) -> Path:
+    """Where the record is written; raises ``CheckoutError`` for a checkout marker not followed.
+
+    With *create*, a checkout's record folder is made through the store's private-folder
+    owner (0700)."""
     if not user_scope:
         from apm_cli.core.git_checkout import CheckoutError, find_git_checkout
         from apm_cli.utils.paths import portable_relpath, spelling_key
@@ -49,7 +52,7 @@ def _record_path(project_root: Path, user_scope: bool) -> Path:
             folder = spelling_key(portable_relpath(checkout.project, checkout.worktree))
             key = hashlib.sha256(folder.encode("utf-8")).hexdigest()[:24]
             try:  # the per-clone state folder's one owner; a link on its path fails closed
-                return checkout_state_file(checkout, "released-sources", key=key)
+                return checkout_state_file(checkout, "released-sources", create=create, key=key)
             except ProfileError as exc:
                 raise CheckoutError(str(exc)) from exc
     return _state_record(project_root, user_scope)
@@ -153,10 +156,10 @@ def _write(project_root: Path, paths: Iterable[str], *, user_scope: bool) -> boo
     from apm_cli.integration.released_rebuild import deployment_roots
 
     try:
-        target = _record_path(project_root, user_scope)
+        target = _record_path(project_root, user_scope, create=True)
     except CheckoutError:
         return False
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(parents=True, exist_ok=True)  # the receipt-state form (no checkout)
     # Carry the roots of the record read so far (a pre-'git init' one included).
     earlier = _read_paths(
         _roots_path(_readable_record(project_root, user_scope)), "roots", project_root
