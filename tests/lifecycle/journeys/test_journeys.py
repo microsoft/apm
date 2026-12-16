@@ -1446,6 +1446,8 @@ class JourneyRun:
                 advice = _sub(action["advice"])
                 if f"'{advice}'" not in text:
                     found.append(f"advice '{advice}' is not printed")
+                # A printed <slot> runs filled, as hint advice does (#6745).
+                advice = _hint_filled(advice, action)
                 result = self._execute(advice, world).result
                 if result.returncode != 0:
                     tail = "\n".join((result.stdout + result.stderr).strip().splitlines()[-6:])
