@@ -56,6 +56,7 @@ import click
 from apm_cli.core.remediation import AUTH_TOKEN_UNEXPORTED
 
 from ..core.command_logger import CommandLogger
+from ..utils.console import emit_intentional_stdout
 
 # Scopes the token-creation page is prefilled with, per host class.
 #   GitLab: granular scope names, passed as a ?scopes= query param.
@@ -497,7 +498,7 @@ def _run_auth_for_export(host: str, check: bool, verbose: bool) -> int:
         # ``sys.stdout`` on exit, and fd 1 is back -- so this is the only
         # thing the caller's ``eval`` sees.
         for line in sink:
-            click.echo(line)
+            emit_intentional_stdout(line)
 
 
 @click.command(
