@@ -507,7 +507,8 @@
       "selectors": [
         "src/apm_cli/policy/explicit_source.py",
         "src/apm_cli/policy/selected_source.py",
-        "src/apm_cli/policy/admin_source.py"
+        "src/apm_cli/policy/admin_source.py",
+        "src/apm_cli/policy/admin_windows.py"
       ],
       "guards": ["install-deployment-explicit-policy-source-owner"]
     },
