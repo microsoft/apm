@@ -467,8 +467,7 @@ _MANIFEST_SCHEMA_PATTERN = r'get\(["\']\$schema["\']\)'
 
 
 _OPENAPM_SCHEMA_ID_OWNER = "src/apm_cli/models/openapm_schema_id.py"
-# policy/parser.py adopts the shared grammar in a follow-up to #6656 (#6626).
-_OPENAPM_SCHEMA_ID_EXEMPT = (_OPENAPM_SCHEMA_ID_OWNER, "src/apm_cli/policy/parser.py")
+_OPENAPM_SCHEMA_ID_EXEMPT = (_OPENAPM_SCHEMA_ID_OWNER,)
 _OPENAPM_SCHEMA_BASE_PATTERN = r"microsoft\.github\.io/apm/specs/schemas/"
 
 

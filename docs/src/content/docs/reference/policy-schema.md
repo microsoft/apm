@@ -93,8 +93,9 @@ instead of being silently replaced by defaults.
 $schema: https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json
 ```
 
-This APM reads policy major `0` (newest: `policy-v0.1`). The published schema
-revision [`policy-v0.1.92.schema.json`](/apm/specs/schemas/policy-v0.1.92.schema.json)
+This APM reads policy major `0` (newest: `policy-v0.1`, any `0.1.x` revision such as `policy-v0.1.92` included). Major `1` is read once OpenAPM publishes a policy `1.x` schema.
+The published schema revision
+[`policy-v0.1.92.schema.json`](/apm/specs/schemas/policy-v0.1.92.schema.json)
 documents `$schema` and `schema_required`; naming it is the same as naming
 `policy-v0.1`. APM reads any `policy-v0.1.N` identity as policy 0.1, published
 or not, so `schema_required: true` gives no protection between 0.1.N
@@ -103,9 +104,9 @@ revisions.
 | `$schema` | Result |
 |---|---|
 | absent | Same as before the field existed. |
-| `policy-v0.1` (or a patch of it) | Enforced exactly as the same file without `$schema`. |
-| a later minor of major `0`, for example `policy-v0.2` | Enforced under this APM's v0.1 rules. Unknown keys warn and are ignored. Every command that enforces policy warns once, naming the newer minor. |
-| another major, for example `policy-1.0.0`, or any value that is not a published OpenAPM policy schema URL | The policy is not loaded. Outcome `unsupported_schema` blocks every command that reads policy, whatever `policy.fetch_failure_default` says. The message names the supported major. Upgrade APM, or pin a supported schema. `--no-policy` and `APM_POLICY_DISABLE=1` still skip policy. |
+| `policy-v0.1` (or a `0.1.x` revision such as `policy-v0.1.92`) | Enforced exactly as the same file without `$schema`. |
+| a later version of a known major, for example `policy-v0.2` | Enforced under the newest rules this APM reads for that major. Unknown keys warn and are ignored. Every command that enforces policy warns once, naming the newer minor. |
+| another major, for example `policy-1.0.0-rc.2` (not yet published) or `policy-2.0.0`, or any value that is not a published OpenAPM policy schema URL | The policy is not loaded. Outcome `unsupported_schema` blocks every command that reads policy, whatever `policy.fetch_failure_default` says. The message names the supported major. Upgrade APM, or pin a supported schema. `--no-policy` and `APM_POLICY_DISABLE=1` still skip policy. |
 
 Set `schema_required: true` (only with `$schema`) to make the pinned minor
 required. An APM that reads an older minor then refuses the policy (outcome
