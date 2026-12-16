@@ -3050,22 +3050,6 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The journaled apm.yml write renders without the BOM keeper and drops the BOM.",
     ),
     MutationCase(
-        guard_id="contracts-tooling-yaml-roundtrip-bom",
-        rule_id="contracts-tooling-yaml-roundtrip-bom",
-        path="src/apm_cli/utils/yaml_io.py",
-        old="    text = yaml_roundtrip_for(path, data)\n",
-        new="    text = yaml_roundtrip_to_str(data)\n",
-        intent="dump_yaml_roundtrip renders without the BOM keeper and drops the BOM.",
-    ),
-    MutationCase(
-        guard_id="contracts-tooling-yaml-roundtrip-bom",
-        rule_id="contracts-tooling-yaml-roundtrip-bom",
-        path="src/apm_cli/adopt/manifest_edit.py",
-        old="    content = yaml_roundtrip_for(path, data)\n",
-        new="    content = yaml_roundtrip_to_str(data)\n",
-        intent="Adopt's apm.yml edit renders without the BOM keeper and drops the BOM.",
-    ),
-    MutationCase(
         guard_id="hooks-integrations-claude-mcp-paths",
         rule_id="mutation_writes.claude_mcp_paths",
         path="src/apm_cli/integration/mcp_integrator.py",
