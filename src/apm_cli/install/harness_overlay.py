@@ -696,6 +696,9 @@ def promote_personal(project_root: Path, names: Iterable[str], *, stash: bool = 
     so it still tells an edited file from APM's copy (#6608 F4).
     """
     promoted = set(names)
+    from apm_cli.compilation.personal_instructions import promote_personal_instructions
+
+    promote_personal_instructions(project_root, promoted)
     saved = read_saved_choice(project_root)
     receipt = load_receipt(project_root)
     held = {name for entry in receipt.values() for name in entry.consumers}

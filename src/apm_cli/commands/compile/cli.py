@@ -1038,22 +1038,49 @@ def _report_target_without_compile_output(
     return True
 
 
-def _compile_personal_instructions(target, dry_run: bool, source_root: Path | None) -> None:
-    """The team's instructions for your personal harnesses, after the team compile (#6672)."""
-    from ...compilation.personal_instructions import compile_personal_instructions
+def _manifest_target(root: Path):
+    """apm.yml's team target selection, or ``None`` without a manifest."""
     from ...models.apm_package import APMPackage, package_target_selection
 
-    root = (source_root or Path(".")).resolve()
     manifest = manifest_file(root)
-    if not manifest.exists():
+    return (
+        package_target_selection(APMPackage.from_apm_yml(manifest)) if manifest.exists() else None
+    )
+
+
+def _team_compile_target(target, root: Path) -> tuple[object, bool]:
+    """``(target for the shared compiler, personal only)``: a ``--target`` beyond the
+    team's ``targets:`` is deployed for you only, so it never reaches the team files."""
+    from ...core.target_detection import split_declared_targets
+
+    split = split_declared_targets(_manifest_target(root), target)
+    if split.mode == "legacy" or not split.outside:
+        return target, False
+    if not split.team:
+        return target, True
+    return list(split.team), False
+
+
+@serialized_lifecycle_unless("dry_run")
+def _compile_personal_instructions(
+    target, dry_run: bool, source_root: Path | None, *, redirected: bool, local_only: bool
+) -> None:
+    """The team's instructions for your personal harnesses, after the team compile (#6672)."""
+    from ...compilation.personal_instructions import compile_personal_instructions
+
+    root = (source_root or Path(".")).resolve()
+    if not manifest_file(root).exists():
         return
     compile_personal_instructions(
         root,
-        package_target_selection(APMPackage.from_apm_yml(manifest)),
+        _manifest_target(root),
         target,
         dry_run=dry_run,
         info=lambda message: _rich_info(message, symbol="info"),
         warn=lambda message: _rich_warning(message, symbol="warning"),
+        redirected=redirected,
+        local_only=local_only,
+        exclude=CompilationConfig.from_apm_yml(root).exclude or (),
     )
 
 
@@ -1751,23 +1778,27 @@ def compile(  # noqa: PLR0913 -- Click handler
             )
             return
 
-        _run_compilation(
-            logger,
-            target,
-            output,
-            dry_run,
-            no_links,
-            chatmode,
-            with_constitution,
-            single_agents,
-            verbose,
-            local_only,
-            clean,
-            no_dedup,
-            source_root=source_root,
-            run_scripts=run_scripts,
+        team_target, personal_only = _team_compile_target(target, source_root)
+        if not personal_only:
+            _run_compilation(
+                logger,
+                team_target,
+                output,
+                dry_run,
+                no_links,
+                chatmode,
+                with_constitution,
+                single_agents,
+                verbose,
+                local_only,
+                clean,
+                no_dedup,
+                source_root=source_root,
+                run_scripts=run_scripts,
+            )
+        _compile_personal_instructions(
+            target, dry_run, source_root, redirected=bool(root), local_only=local_only
         )
-        _compile_personal_instructions(target, dry_run, source_root)
 
     except ImportError as e:
         logger.error(f"Compilation module not available: {e}")

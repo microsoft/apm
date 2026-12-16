@@ -14,6 +14,7 @@ a dry run, user scope and a project outside git write nothing.
 from __future__ import annotations
 
 import hashlib
+import os
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -51,8 +52,16 @@ def compile_personal_instructions(
     dry_run: bool,
     info,
     warn,
+    redirected: bool = False,
+    local_only: bool = False,
+    exclude: Iterable[str] = (),
 ) -> list[str]:
-    """Write the team's instructions for each personal harness; returns the paths written."""
+    """Write the team's instructions for each personal harness; returns the paths written.
+
+    *redirected* (``apm compile --root``) writes nothing: the personal file belongs
+    to this clone, not to the output folder. *local_only* and *exclude* select the
+    same instructions the team compile renders.
+    """
     from apm_cli.lens.ci_scope import is_ci
 
     if dry_run or is_ci() or not in_git_checkout(project_root):
@@ -60,10 +69,17 @@ def compile_personal_instructions(
     personal = _personal_harnesses(project_root, manifest_target, explicit_target)
     if not personal:
         return []
-    section = _render(project_root)
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    if redirected:
+        for harness in personal:
+            name = KNOWN_TARGETS[harness].personal_instruction_file
+            if name is not None:
+                info(f"Not writing {name} for your {harness}: --root sends outputs elsewhere")
+        return []
+    section = _render(project_root, local_only=local_only, exclude=tuple(exclude))
     if not section:
         return []
-    from apm_cli.integration.targets import KNOWN_TARGETS
 
     written: list[str] = []
     for harness in personal:
@@ -92,6 +108,9 @@ def retire_personal_instructions(project_root: Path, harnesses: Iterable[str]) -
         if not isinstance(row, dict) or row.get("harness") not in set(harnesses):
             continue
         path = project_root / name
+        if name in tracked_paths(project_root, [name]) or name in lock_claims(project_root):
+            del rows[name]  # the team's file now: never edited by a personal retirement
+            continue
         text = _read(path) if contained_file(project_root, name) else None
         if text is None:
             del rows[name]
@@ -111,6 +130,23 @@ def retire_personal_instructions(project_root: Path, harnesses: Iterable[str]) -
     return RetireResult(tuple(removed), tuple(kept))
 
 
+def promote_personal_instructions(project_root: Path, harnesses: Iterable[str]) -> None:
+    """A harness the team now declares compiles its shared file: take out its personal
+    section (an unchanged one goes, an edited one is kept and named)."""
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.console import _rich_warning
+
+    for name in retire_personal_instructions(project_root, harnesses).kept_edited:
+        _rich_warning(
+            kept_note(
+                f"your {name}",
+                "you changed APM's section in it, and that harness is now the team's",
+                "Remove the section yourself if you no longer want it.",
+            ),
+            symbol="warning",
+        )
+
+
 def _personal_harnesses(project_root: Path, manifest_target, explicit_target) -> tuple[str, ...]:
     from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.install.harness_overlay import personal_choice, personal_targets
@@ -121,12 +157,16 @@ def _personal_harnesses(project_root: Path, manifest_target, explicit_target) ->
     return personal_targets(split, personal_choice(project_root)).harnesses
 
 
-def _render(project_root: Path) -> str:
+def _render(project_root: Path, *, local_only: bool, exclude: tuple[str, ...]) -> str:
     """The team's instructions as compile renders them for a root context file."""
     from apm_cli.compilation.template_builder import build_conditional_sections
-    from apm_cli.primitives.discovery import discover_primitives_with_dependencies
+    from apm_cli.primitives.discovery import (
+        discover_primitives,
+        discover_primitives_with_dependencies,
+    )
 
-    primitives = discover_primitives_with_dependencies(str(project_root))
+    discover = discover_primitives if local_only else discover_primitives_with_dependencies
+    primitives = discover(str(project_root), exclude_patterns=list(exclude) or None)
     if not primitives.instructions:
         return ""
     body = build_conditional_sections(primitives.instructions, source_dir=project_root)
@@ -152,6 +192,17 @@ def _write(project_root: Path, harness: str, name: str, section: str, warn) -> b
     rows = _rows(project_root)
     existing = _read(path)
     block = f"{MARK_START}\n{section}{MARK_END}\n"
+    if existing is None and os.path.lexists(path):
+        from apm_cli.core.remediation import kept_note
+
+        warn(
+            kept_note(
+                f"your {name}",
+                "it is not readable UTF-8 text, so the team's instructions were not written there",
+                "Fix or remove it, then run 'apm compile' again.",
+            )
+        )
+        return False
     if existing is None:
         content, created = block, True
     else:
@@ -208,16 +259,41 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _rows(project_root: Path) -> dict:
-    """This clone's recorded personal instruction files: path -> its section row."""
+def _all_rows(project_root: Path) -> dict:
+    """Every project's rows in this worktree, keyed by worktree-relative path."""
     section = _read_state(project_root).get(_STATE_KEY)
     files = section.get("files") if isinstance(section, dict) else None
     return dict(files) if isinstance(files, dict) else {}
 
 
+def _prefix(project_root: Path) -> str:
+    from apm_cli.install.overlay_state import _offset
+
+    offset = _offset(project_root)
+    return "" if offset == "." else offset + "/"
+
+
+def _rows(project_root: Path) -> dict:
+    """This project's recorded personal instruction files: project path -> its row.
+
+    Rows are kept by worktree-relative path, so two projects in one worktree (a/
+    and b/) each keep their own record and exclude line.
+    """
+    prefix = _prefix(project_root)
+    return {
+        key[len(prefix) :]: row
+        for key, row in _all_rows(project_root).items()
+        if key.startswith(prefix) and "/" not in key[len(prefix) :]
+    }
+
+
 def _save(project_root: Path, rows: dict) -> None:
     from apm_cli.install.overlay_state import load_receipt
 
+    prefix = _prefix(project_root)
+    mine = {prefix + name for name in _rows(project_root)}
+    merged = {key: row for key, row in _all_rows(project_root).items() if key not in mine}
+    merged.update({prefix + name: row for name, row in rows.items()})
     # Under "files": overlay state never stores a section that holds no files.
-    _write_state(project_root, _STATE_KEY, {"files": rows})
+    _write_state(project_root, _STATE_KEY, {"files": merged})
     sync_exclude(project_root, list(load_receipt(project_root)))

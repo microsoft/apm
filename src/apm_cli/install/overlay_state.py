@@ -243,11 +243,13 @@ def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
         for path, entry in _receipt_files(project_root).items()
         if not _owned_by(entry, identity, offset)
     ]
-    # The personal instruction file compile writes (#6672) stays excluded beside them.
+    # The personal instruction files compile writes (#6672), kept by worktree path.
     section = _read_state(project_root).get(PERSONAL_INSTRUCTIONS_KEY)
     rows = section.get("files") if isinstance(section, dict) else None
-    files = [*files, *(rows if isinstance(rows, dict) else ())]
-    rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
+    instructions = set(rows) if isinstance(rows, dict) else set()
+    rooted = sorted(
+        {*others, *instructions, *(path if offset == "." else f"{offset}/{path}" for path in files)}
+    )
     try:  # no newline translation: foreign lines and sibling blocks keep every byte
         existing = exclude.read_bytes().decode("utf-8")
     except FileNotFoundError:
