@@ -872,9 +872,18 @@ _CONFIG_ENTRIES = ["pipeline", "mcp", "bundle"]
 
 
 def _kiro_workspace(world: World, variant: str) -> None:
-    """A policy-governed project that opted into Kiro and already holds a lockfile."""
+    """A policy-governed project whose team opted into Kiro and already holds a lockfile.
+
+    The team declares kiro (#6608, rule (e) QL named): the MCP and LSP configs these
+    cells judge are the team's; a personal kiro is refused, see
+    test_team_overlay_mcp.py::test_an_mcp_server_for_a_personal_harness_is_refused.
+    """
     use_policy(world, variant)
     _seed(world)
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data["targets"] = [*(data.get("targets") or ()), "kiro"]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     (world.project / ".kiro").mkdir(exist_ok=True)
 
 
