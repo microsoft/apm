@@ -1438,7 +1438,7 @@ def _check_drift(
 
         try:
             scratch = run_replay(config, logger)
-        except (AgentPluginDeploymentBoundaryError, CodexNativeError, ServedChanged) as exc:
+        except (AgentPluginDeploymentBoundaryError, CodexNativeError) as exc:
             return (
                 CheckResult(
                     name="drift",
@@ -1448,8 +1448,8 @@ def _check_drift(
                 ),
                 [],
             )
-        except PolicyViolationError as exc:
-            # Org policy asked to block when it cannot be resolved.
+        except (PolicyViolationError, ServedChanged) as exc:
+            # Org policy asked to block, or a served destination changed (#6693).
             return (
                 CheckResult(
                     name="drift",

@@ -24,7 +24,10 @@
     "tests/unit/install/test_skill_winners.py::test_a_symlinked_folder_below_the_root_is_refused_or_claimed_as_its_target",
     "tests/integration/test_local_single_file_matrix.py::test_declaration_rename_and_same_name_conflict_preserve_identity",
     "tests/unit/install/test_skill_winners.py::test_a_retained_owner_keeps_its_file_when_the_project_is_reached_through_a_link",
-    "tests/integration/test_noop_install_lockfile_identity.py::test_a_noop_install_never_republishes_the_lockfile"
+    "tests/integration/test_noop_install_lockfile_identity.py::test_a_noop_install_never_republishes_the_lockfile",
+    "tests/integration/test_audit_drift_records_parity_lifecycle.py::test_a_served_destination_replaced_on_disk_is_refused_by_audit_and_frozen",
+    "tests/unit/install/test_drift_records.py::test_a_changed_served_destination_refuses_the_replay_by_name"
   ],
-  "negative_control": "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_distinct_names_from_two_packages_deploy_both_without_a_warning"
+  "negative_control": "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_distinct_names_from_two_packages_deploy_both_without_a_warning",
+  "note": "#6693 deleted the drift replay's all-live restart (replay_all_live, _Restarted): no input reaches it once the replay seeds the lock's recorded owners (same-name claims, skills, and the root ranked first); a link, FIFO or directory at a served destination is refused before finish(). finish() now fails closed by name (ServedDestinationChangedError)."
 }

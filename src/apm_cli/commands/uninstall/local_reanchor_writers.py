@@ -149,7 +149,7 @@ def _shallowest(candidates: Any, index: Any) -> frozenset[str]:
             depth=index.depth(key),
             node_id=key,
             names=frozenset({name}),
-            order=index.declared.get(key, SkillClaim.order),
+            order=index.rank(key)[1],
         )
         for key in candidates
     )
