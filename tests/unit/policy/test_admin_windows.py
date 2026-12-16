@@ -10,6 +10,7 @@ may write, delete or re-permission it. A check that cannot complete refuses.
 from __future__ import annotations
 
 import os
+import stat
 import sys
 import types
 from pathlib import Path
@@ -380,9 +381,10 @@ def test_a_policy_file_a_user_owns_warns_once_and_reads_absent(
             admin_source.read_trusted(policy, system=True)
 
     said = capsys.readouterr().out
-    named = [line for line in said.splitlines() if "is owned by" in line]
+    named = [line for line in said.splitlines() if "Ignored admin policy" in line]
     assert len(named) == 1, said
-    assert "[!]" in named[0] and str(policy) in named[0] and ALICE in named[0], named
+    assert "[!]" in named[0] and str(policy) in named[0] and f"owned by {ALICE}" in named[0]
+    assert "Any rules it requires are not enforced" in said, said
 
 
 def test_an_admin_folder_with_the_inherited_programdata_acl_is_trusted() -> None:
@@ -392,22 +394,64 @@ def test_an_admin_folder_with_the_inherited_programdata_acl_is_trusted() -> None
     assert trust_problem(ADMINS, entries, system=True, user=None, directory=True) is None
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX file owners")
-def test_a_posix_system_file_a_user_owns_warns_once_and_reads_absent(
-    monkeypatch, tmp_path, capsys
-) -> None:
-    """The owner rule on POSIX: a system admin file root does not own is ignored, named."""
-    policy = tmp_path / "policy.yml"
-    policy.write_bytes(b"dependencies: {}\n")
-    policy.chmod(0o644)
-    os.chown(policy, 4242, -1) if os.geteuid() == 0 else None
-    if os.lstat(policy).st_uid == 0:
-        pytest.skip("needs a file root does not own")
+class _PosixOwners(types.ModuleType):
+    """This host's os, with the owner the stat calls report replaced: every directory is
+    root's and the policy file is *file_uid*'s (the os boundary, never the owner)."""
 
+    def __init__(self, file_uid: int) -> None:
+        super().__init__("os")
+        self._file_uid = file_uid
+
+    def __getattr__(self, attr: str):
+        return getattr(os, attr)
+
+    def _owned(self, info: os.stat_result) -> os.stat_result:
+        uid = 0 if stat.S_ISDIR(info.st_mode) else self._file_uid
+        fields = list(info[:10])
+        fields[4] = uid
+        return os.stat_result(fields)
+
+    def fstat(self, fd: int) -> os.stat_result:
+        return self._owned(os.fstat(fd))
+
+    def lstat(self, path, *args, **kwargs) -> os.stat_result:
+        return self._owned(os.lstat(path, *args, **kwargs))
+
+
+_POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX file owners")
+
+
+@_POSIX
+@pytest.mark.parametrize("file_uid", [4242, 0], ids=["user-owned", "root-owned"])
+def test_a_user_owned_file_in_a_root_only_chain_is_ignored_and_named(
+    monkeypatch, tmp_path, capsys, file_uid
+) -> None:
+    """QL M2 scope ruling: a file a user owns is under that user's control wherever it
+    sits, so it is ignored with one unconditional [!]; a root-owned twin is read."""
+    folder = tmp_path / "etc-apm"
+    folder.mkdir(mode=0o755)
+    policy = folder / "policy.yml"
+    policy.write_bytes(b"required: true\n")
+    policy.chmod(0o644)
+    for parent in (folder, *folder.parents):
+        if (
+            parent.stat().st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+            and not parent.stat().st_mode & stat.S_ISVTX
+        ):
+            pytest.skip(f"{parent} is group or world writable on this host")
+    monkeypatch.setattr(admin_source, "os", _PosixOwners(file_uid))
+
+    if file_uid == 0:
+        assert admin_source.read_trusted(policy, system=True) == b"required: true\n"
+        assert "Ignored admin policy" not in capsys.readouterr().out
+        return
     with pytest.raises(admin_source.AdminFileAbsent):
         admin_source.read_trusted(policy, system=True)
     said = capsys.readouterr().out
-    assert said.count("is owned by") == 1 and str(policy) in said, said
+    lines = [line for line in said.splitlines() if "Ignored admin policy" in line]
+    assert len(lines) == 1 and "[!]" in lines[0] and str(policy) in lines[0], said
+    assert "uid 4242" in said and "not an administrator" in said, said
+    assert "Any rules it requires are not enforced; have an administrator take ownership." in said
 
 
 # R8: the Windows leaf is opened without following a reparse point, checked on the handle.
