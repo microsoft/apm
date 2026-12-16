@@ -7,6 +7,7 @@ import textwrap
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
+import pytest
 from click.testing import CliRunner
 
 from apm_cli.commands.auth import (
@@ -136,6 +137,36 @@ class TestCheckToken:
             verdict, status = check_token("ghp_x", "github.com", "github")
         assert (verdict, status) == ("rejected", 403)
 
+    @pytest.mark.parametrize(
+        "body",
+        [
+            # GitLab's answer for a fine-grained PAT without User: Read (#6757).
+            '{"error":"insufficient_granular_scope","error_description":"The token '
+            'does not have the required permissions"}',
+            # A classic PAT with only read_repository (no read_user/read_api).
+            '{"error":"insufficient_scope","error_description":"The request requires '
+            'higher privileges than provided by the access token.","scope":"api read_user"}',
+        ],
+        ids=["fine-grained", "classic"],
+    )
+    def test_gitlab_token_that_cannot_read_user_is_indeterminate(self, body):
+        """A GitLab token scoped to repositories gets 403 from GET /user; that says
+        nothing about the clones and installs it is for, so it is not rejected."""
+        with patch("requests.Session.get") as get:
+            get.return_value = MagicMock(status_code=403, text=body)
+            verdict, status = check_token("glpat-x", "gitlab.com", "gitlab")
+        assert (verdict, status) == ("indeterminate", 403)
+
+    def test_gitlab_plain_403_and_401_are_still_rejected(self):
+        """Negative control: only a scope 403 is indeterminate."""
+        with patch("requests.Session.get") as get:
+            get.return_value = MagicMock(status_code=403, text='{"message":"403 Forbidden"}')
+            forbidden = check_token("glpat-x", "gitlab.com", "gitlab")
+            get.return_value = MagicMock(status_code=401, text='{"message":"401 Unauthorized"}')
+            unauthorized = check_token("glpat-x", "gitlab.com", "gitlab")
+        assert forbidden == ("rejected", 403)
+        assert unauthorized == ("rejected", 401)
+
     def test_redirect_is_indeterminate_not_followed(self):
         """A 3xx means the probe did not actually get an answer.
 
@@ -249,6 +280,25 @@ class TestAuthFlow:
             result = self.runner.invoke(auth, ["github.com", "--check"])
         assert result.exit_code == 0
         assert "rejected" not in result.output
+
+    def test_gitlab_check_keeps_a_token_that_cannot_read_user(self):
+        """#6757: a fine-grained GitLab PAT without User: Read passes --check with exit
+        0 and one line saying what was not checked; it is never called rejected."""
+        body = '{"error":"insufficient_granular_scope"}'
+        with (
+            patch(
+                "apm_cli.commands.auth.resolve_existing_token",
+                return_value=("glpat-x", "GITLAB_APM_PAT"),
+            ),
+            patch("requests.Session.get") as get,
+            patch("apm_cli.commands.auth.is_interactive", return_value=False),
+        ):
+            get.return_value = MagicMock(status_code=403, text=body)
+            result = self.runner.invoke(auth, ["gitlab.com", "--check"])
+        assert result.exit_code == 0, result.output
+        assert "rejected" not in result.output
+        assert "the token cannot read /user; repository access is not checked" in result.output
+        assert "Paste the token" not in result.output
 
     def test_unvalidatable_credential_still_exports(self):
         """The CI path: GITHUB_TOKEN that cannot be validated must still export.
