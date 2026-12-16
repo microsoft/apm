@@ -439,3 +439,120 @@ def test_two_projects_in_one_worktree_keep_their_own_personal_files(tmp_path: Pa
     assert exclude_pattern(_LOCAL) in block, (block, args)
     assert exclude_pattern(f"sub/{_LOCAL}") in block, (block, args)
     assert not [line for line in bob.status() if _LOCAL in line], (bob.status(), args)
+
+
+def test_an_unreadable_personal_file_stays_excluded_and_named_on_removal(
+    tmp_path: Path,
+) -> None:
+    # Edited into non-UTF-8 after the compile: removal cannot find APM's section, so
+    # the file, its record and its exclude line all stay, and the file is named.
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("compile")
+    assert first.returncode == 0, _args(bob, first)
+    local = bob.project / _LOCAL
+    local.write_bytes(local.read_bytes() + b"my notes \xff\xfe\n")
+    before = local.read_bytes()
+
+    removed = bob.apm("targets", "remove", "claude", "--local")
+
+    args = _args(bob, removed)
+    assert removed.returncode == 0, args
+    assert local.read_bytes() == before, args
+    assert exclude_pattern(_LOCAL) in _exclude_block(bob), args
+    assert _LOCAL in removed.stdout + removed.stderr, args
+
+
+def test_the_personal_file_is_never_written_before_git_excludes_it(tmp_path: Path) -> None:
+    # An exclude file APM cannot update (not UTF-8): the personal file is not written,
+    # so there is never a moment where git add -A would stage it.
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    exclude = bob.project / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_bytes(b"# mine \xff\xfe\n")
+    tracked = _tracked(bob)
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert not (bob.project / _LOCAL).exists(), args
+    assert exclude.read_bytes() == b"# mine \xff\xfe\n", args
+    assert _tracked(bob) == tracked, args
+    assert _LOCAL in result.stdout + result.stderr, args
+
+
+def test_watch_mode_refuses_a_personal_target(tmp_path: Path) -> None:
+    # team [cursor]: --watch --target claude would compile the team file CLAUDE.md and
+    # never refresh CLAUDE.local.md, so it is refused before anything is written.
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="cursor")
+    before = bob.snapshot()
+
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "apm_cli.cli", "compile", "--watch", "--target", "claude"],
+            cwd=bob.project,
+            env=dict(bob.env),
+            capture_output=True,
+            text=True,
+            timeout=_BLOCKED_FOR_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("compile --watch --target claude started watching a personal target")
+
+    args = (result.returncode, result.stdout[-3000:], result.stderr[-3000:])
+    assert result.returncode != 0, args
+    assert "--watch" in result.stdout + result.stderr, args
+    assert bob.snapshot() == before, args
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="bash lifecycle command")
+def test_a_personal_only_target_runs_the_pre_compile_scripts(tmp_path: Path) -> None:
+    # The scripts that generate instructions run before the personal render too.
+    world = TeamWorld(tmp_path)
+    ana = _team(world)
+    ana.write("gen/generated.md", '---\napplyTo: "**"\n---\nGenerated rule.\n')
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [cursor]\n"
+        "lifecycle:\n  pre-compile:\n    - type: command\n"
+        '      bash: "cp gen/generated.md .apm/instructions/generated.instructions.md"\n',
+    )
+    ana.write(".gitignore", "apm_modules/\n.apm/instructions/generated.instructions.md\n")
+    ana.commit_push("generated instructions")
+    bob = world.dev("bob", harness="cursor")
+    trusted = bob.apm("lifecycle", "trust")
+    assert trusted.returncode == 0, _args(bob, trusted)
+
+    result = bob.apm("compile", "--target", "claude")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "Generated rule." in (bob.project / _LOCAL).read_text(encoding="utf-8"), args
+
+
+def test_a_context_link_in_the_personal_file_resolves_from_the_project(tmp_path: Path) -> None:
+    # The instruction links ../context/rules.context.md from its own folder; in the
+    # root-level CLAUDE.local.md that path would point outside the project.
+    world = TeamWorld(tmp_path)
+    ana = _team(world)
+    ana.write(".apm/context/rules.context.md", "---\ndescription: Rules\n---\nShared rules.\n")
+    ana.write(
+        ".apm/instructions/team.instructions.md",
+        _INSTRUCTION + "See [rules](../context/rules.context.md).\n",
+    )
+    ana.commit_push("linked context")
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    text = (bob.project / _LOCAL).read_text(encoding="utf-8")
+    assert "(../context/rules.context.md)" not in text, (text, args)
