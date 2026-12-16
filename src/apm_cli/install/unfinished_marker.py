@@ -127,7 +127,9 @@ def mark(workspace: Path, record: Path | None = None) -> None:
     ):
         if held is None:  # no folder handle (Windows): the marker itself is never a link
             _refuse_linked_marker(path)
-        fd = os.open(path if held is None else MARKER, flags, 0o644, dir_fd=held)
+        fd = os.open(  # sealed-source-exempt: writes the install's own crash marker
+            path if held is None else MARKER, flags, 0o644, dir_fd=held
+        )
         try:
             opened = os.fstat(fd)
             if not stat.S_ISREG(opened.st_mode):  # a FIFO or device planted there
@@ -452,7 +454,7 @@ _UNSUPPORTED.add(getattr(errno, "EOPNOTSUPP", errno.EINVAL))
 def _fsync_dir(folder: Path) -> None:
     if os.name == "nt":
         return  # Windows has no directory handle to flush; NTFS journals the entry
-    fd = os.open(folder, os.O_RDONLY)
+    fd = os.open(folder, os.O_RDONLY)  # sealed-source-exempt: a folder handle to flush
     try:
         _fsync_fd(fd)
     finally:
