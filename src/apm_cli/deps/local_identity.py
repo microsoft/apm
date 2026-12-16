@@ -139,15 +139,18 @@ def _absolute_identity(anchor: str) -> bool:
     return PurePosixPath(anchor).is_absolute() or PureWindowsPath(anchor).is_absolute()
 
 
-def absolute_anchor_disclosures(refs: Iterable[Any]) -> list[str]:
-    """One line per local dependency the lockfile records by an absolute anchor.
+def absolute_anchor_disclosures(refs: Iterable[Any], existing: Any = None) -> list[str]:
+    """One line per local dependency this run locks by a new absolute anchor.
 
     Proposed OpenAPM 0.1.93 clause (h) (#2818): an anchor stays relative to the
     project unless the source lies outside the project's repository (or shares no
     bounded ancestor with it); then the lockfile records the absolute path and
-    install output must say so. The path is rendered through
+    install output must say so. A row *existing* (the lockfile before this run)
+    already records with the same anchor was disclosed when it was written, so a
+    no-op install repeats nothing. The path is rendered through
     :func:`apm_cli.core.json_envelope.local_path_field`, so CI logs show a label.
     """
+    recorded = getattr(existing, "dependencies", None) or {}
     from ..core.json_envelope import local_path_field
 
     lines: list[str] = []
@@ -159,6 +162,9 @@ def absolute_anchor_disclosures(refs: Iterable[Any]) -> list[str]:
         if not _absolute_identity(anchor):
             continue
         seen.add(anchor)
+        prior = recorded.get(ref.get_unique_key())
+        if prior is not None and getattr(prior, "anchored_local_path", None) == anchor:
+            continue
         declared = getattr(ref, "local_path", None) or anchor
         lines.append(
             f"apm.lock.yaml records local package '{declared}' by its absolute path "
