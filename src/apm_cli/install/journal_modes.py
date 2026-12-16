@@ -486,7 +486,7 @@ def _close_quietly(fd: int) -> None:
 _HEADER_START = '{"format": "apm-deploy-journal"'
 
 
-def journal_lines(text: str, refusal: Any = None) -> list[Any]:
+def journal_lines(text: str) -> list[Any]:
     """A deploy journal's JSON lines, telling a kill-torn tail from corruption (#6649).
 
     The journal is write-ahead and append-only: each line is flushed before the write
@@ -495,9 +495,8 @@ def journal_lines(text: str, refusal: Any = None) -> list[Any]:
     partial last line after complete lines that all parse; a lone partial line that is
     a prefix of a journal header. CORRUPT (``ValueError``: kept and reported): any
     complete line that does not parse, or a lone line that cannot start a header.
-    *refusal* judges the complete lines before a torn tail is forgiven (why they are no
-    journal this APM replays, else ``None``): a foreign header or a malformed write event
-    stays a refusal however the last line ends, never set aside (#6649).
+    A torn tail's :class:`JournalUnparsable` carries the complete lines before it, so
+    replay judges them as it judges any journal before setting it aside (#6649).
     """
     import json
 
@@ -518,9 +517,7 @@ def journal_lines(text: str, refusal: Any = None) -> list[Any]:
             prefix = _HEADER_START.startswith(tail) or tail.startswith(_HEADER_START)
             if lone and not prefix:
                 raise ValueError(f"journal manifest is corrupt ({exc})") from None
-            if lines and refusal is not None and (problem := refusal(lines)):
-                raise ValueError(problem) from None
-            raise JournalUnparsable(f"its journal cannot be parsed ({exc})") from None
+            raise JournalUnparsable(f"its journal cannot be parsed ({exc})", lines) from None
     return lines
 
 
@@ -539,8 +536,13 @@ class JournalUnparsable(ValueError):
     """A journal whose bytes do not decode or parse: a torn write, never a trust failure.
 
     Replay sets it aside (kept, never deleted) and the install goes on (#6649); every
-    other refusal (ownership, links, format, seals) stays a refusal.
+    other refusal (ownership, links, format, seals) stays a refusal. *lines* are the
+    complete lines before a torn tail: replay checks them first (#6649).
     """
+
+    def __init__(self, message: str, lines: list[Any] | None = None) -> None:
+        super().__init__(message)
+        self.lines = lines or []
 
 
 class HomeGroupWritable(ValueError):

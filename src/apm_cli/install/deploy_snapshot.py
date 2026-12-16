@@ -432,13 +432,19 @@ class _Replay:
 
 
 def _read_manifest(
-    store: Path, *, allow_group_home: bool = False
+    store: Path, *, allow_group_home: bool = False, torn: list[Any] | None = None
 ) -> tuple[dict[str, Any], list[Any]]:
-    """Parse ``journal.jsonl``; raise ``ValueError`` when it is not a journal."""
+    """Parse ``journal.jsonl``; raise ``ValueError`` when it is not a journal. With *torn*,
+    a kill-torn tail is appended to it and the complete lines before it are returned."""
     # The store is this user's alone (#5134).
     _modes.require_private_store(store, allow_group_home=allow_group_home)
     try:  # a kill-torn tail is set aside; any other unparsable line is corrupt (#6649)
-        lines = _modes.journal_lines(_modes.read_private_journal(store / _MANIFEST), _torn_refusal)
+        lines = _modes.journal_lines(_modes.read_private_journal(store / _MANIFEST))
+    except _modes.JournalUnparsable as exc:
+        if torn is None or not exc.lines:
+            raise
+        torn.append(exc)  # its complete lines are judged as any journal's (#6649)
+        lines = exc.lines
     except OSError as exc:
         raise ValueError(f"journal manifest unreadable: {exc}") from exc
     except RecursionError:
@@ -457,17 +463,6 @@ def _refusal(header: Any) -> str | None:  # why it is no journal to replay (torn
         return "journal manifest has an unknown format or version"
     if not isinstance(header.get("root"), str) or not isinstance(header.get("workspace"), str):
         return "journal manifest names no deploy root or workspace"
-    return None
-
-
-def _torn_refusal(lines: list[Any]) -> str | None:
-    """Why lines before a torn tail are no journal to set aside: header or event (#6649)."""
-    if problem := _refusal(lines[0]):
-        return problem
-    try:
-        _parse(lines[1:])
-    except ValueError as exc:
-        return str(exc)
     return None
 
 
@@ -558,7 +553,7 @@ def _validate_unit(
     line: Any,
     store: Path,
     bases: _Bases,
-    ledger: Mapping[str, str | None],
+    ledger: Mapping[str, str | None] | None,
     events: Mapping[str, Any] | None = None,
 ) -> _Replay:
     """Check one manifest line against the store and the ledger, without applying it.
@@ -589,11 +584,11 @@ def _validate_unit(
         _links.settle_link(path, line, metadata)  # a -g link, unchanged: nothing to restore
         raise _Unproven(rel, _links.unvouched_link_reason(path, metadata))
     if kind == "absent":
-        if not metadata and (rel in ledger or any(k.startswith(f"{rel}/") for k in ledger)):
+        if not metadata and any(k == rel or k.startswith(f"{rel}/") for k in ledger or ()):
             raise _Unproven(rel, "the deployment ledger records a file the journal says was absent")
         return _Replay(rel, path, kind, None, {}, ancestors)
     copy, expected = _journaled_copy(line, store)
-    if not metadata:
+    if not metadata and ledger is not None:  # None: integrity only, nothing restored
         try:
             _check_vouched(rel, kind, expected, ledger)
         except _Unproven:
@@ -821,8 +816,9 @@ def _replay_store(
 
     An ``abort`` mark (a rollback a kill cut short) is finished against the lockfile it replaced.
     """
+    torn: list[_modes.JournalUnparsable] = []
     try:
-        header, body = _read_manifest(store)
+        header, body = _read_manifest(store, torn=torn)
         lines, seals, marks = _parse(body)
     except _modes.HomeGroupWritable as exc:
         # Left as it is, never retained: it replays once the group write is removed.
@@ -832,6 +828,10 @@ def _replay_store(
         return ReplayOutcome(0, ((str(kept := _keep(store)), str(exc)),), (kept,))
     except ValueError as exc:
         raise JournalReplayError(_keep(store), [(str(store), str(exc))], applied=False) from None
+    if torn:  # set aside once every complete unit passes replay's own unit checks (#6649)
+        if issues := _validated(lines, seals, store, bases, None)[1]:  # restores nothing
+            raise JournalReplayError(_keep(store), issues, applied=False)
+        return ReplayOutcome(0, ((str(kept := _keep(store)), str(torn[0])),), (kept,))
     put_back, prior, abort = False, None, marks.get("abort")
     try:
         if abort is not None:
@@ -893,7 +893,7 @@ def _validated(
     seals: Mapping[int, dict[str, Any]],
     store: Path,
     bases: _Bases,
-    ledger: Mapping[str, str | None],
+    ledger: Mapping[str, str | None] | None,
 ) -> tuple[list[_Replay], list[tuple[str, str]]]:
     """Validate every unit line; return the units and the issues found."""
     units: list[_Replay] = []

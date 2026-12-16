@@ -199,7 +199,7 @@ def listed(workspace: Path) -> list[Path]:
 def listed_records(workspace: Path) -> list[tuple[Path, BaseException | None]]:
     """Each record *workspace*'s marker lists that still exists, with why it cannot be
     inspected (``None`` when it can): its install has not settled (#6649)."""
-    from apm_cli.install.manifest_journal import _load
+    from apm_cli.install.manifest_journal import _load, manifest_record_path
     from apm_cli.utils.path_security import read_regular_file, status_or_none
 
     try:
@@ -216,13 +216,17 @@ def listed_records(workspace: Path) -> list[tuple[Path, BaseException | None]]:
             continue
         try:
             record = json.loads(read_regular_file(path).decode("utf-8"))
+            declared = record.get("workspace") if isinstance(record, dict) else None
+            keyed = os.path.abspath(manifest_record_path(Path(str(declared))))
+            if isinstance(declared, str) and keyed != os.path.abspath(path):
+                raise MisplacedRecord("it names another workspace than the one it is kept for")
             # The record validator replay uses: a schema it cannot use names no apm.yml.
-            _load(path, Path(str(record.get("workspace") if isinstance(record, dict) else "")))
+            _load(path, Path(str(declared or "")))
         except FileNotFoundError:
             continue  # its install removed it after the existence check: settled
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:  # a torn write
             found.append((path, exc))
-        except UnsupportedRecord as exc:  # a newer APM's journal: refused and kept, never torn
+        except (UnsupportedRecord, MisplacedRecord) as exc:  # refused and kept, never torn
             found.append((path, exc))
         except (ValueError, KeyError, TypeError) as exc:  # parses, but no record replay uses
             found.append((path, InvalidRecord(str(exc))))
@@ -240,6 +244,11 @@ class InvalidRecord(ValueError):
 class UnsupportedRecord(ValueError):
     """A record stamped with a format or version this APM does not read: a newer APM wrote
     it, so it is never torn and always refused (#6649)."""
+
+
+class MisplacedRecord(ValueError):
+    """A listed record whose declared workspace keys another record path: replay from the
+    workspace it is kept for refuses it, so it is refused and kept, never torn (#6649)."""
 
 
 # Why a listed record is torn: it names no apm.yml any more, so install sets it aside.
