@@ -935,7 +935,7 @@ def test_a_marker_line_that_climbs_out_through_a_link_is_never_read_or_set_aside
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")
 def test_settling_a_folder_never_unlinks_another_folders_marker_through_a_link(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, capsys
 ):
     """#6649 review (unfinished_marker.py:209): when S/apm_modules links to T/apm_modules,
     settling S leaves T's marker in place; only a marker reached without a link is removed."""
@@ -950,7 +950,29 @@ def test_settling_a_folder_never_unlinks_another_folders_marker_through_a_link(
 
     clear(source, lambda: False)
     kept = _marker(other).exists()
+    said = capsys.readouterr()
     clear(other, lambda: False)
 
     assert kept
+    assert "[x]" in said.out + said.err and str(_marker(source)) in said.out + said.err
     assert not _marker(other).exists()
+
+
+def test_a_marker_line_with_a_doubled_separator_is_never_read_or_set_aside(
+    tmp_path: Path, monkeypatch
+):
+    """#6649 review (manifest_journal.py:94, QL): only the exact canonical spelling of a
+    record is accepted; `store//manifest-<key>.json` is refused and its file left as is."""
+    from unittest.mock import MagicMock
+
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest
+
+    source, _deploy, killed = _killed_root_add(tmp_path, monkeypatch)
+    torn = killed.path.with_name(f"manifest-{'d' * 32}.json")
+    torn.write_bytes(b"{")
+    with open(_marker(source), "a", encoding="utf-8") as handle:
+        handle.write(f"{torn.parent}//{torn.name}\n")
+
+    replay_abandoned_manifest(source, MagicMock(), source / "apm.yml")
+
+    assert torn.read_bytes() == b"{"
