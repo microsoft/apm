@@ -1065,9 +1065,6 @@ def resolve_effective_target_decision(
     remains unrestricted in that final case because it probes user-capable
     runtimes rather than project harness markers.
     """
-    if explicit_target is not None:
-        return EffectiveTargetDecision(explicit_target, FLAG_TARGET_SOURCE)
-
     if manifest_target == [] and user_scope:
         from apm_cli.core.errors import TargetResolutionError
 
@@ -1076,6 +1073,9 @@ def resolve_effective_target_decision(
             "which has no meaning at user scope.\n"
             "Name the harnesses to install into, or remove 'targets:' to detect them."
         )
+    if explicit_target is not None:
+        return EffectiveTargetDecision(explicit_target, FLAG_TARGET_SOURCE)
+
     if manifest_target is not None:
         return EffectiveTargetDecision(manifest_target, MANIFEST_TARGET_SOURCE)
 

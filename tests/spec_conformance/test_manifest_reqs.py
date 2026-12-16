@@ -230,9 +230,13 @@ def test_every_other_empty_target_declaration_is_still_rejected(tmp_path: Path, 
 
 
 @pytest.mark.req("req-tg-008")
-def test_user_scope_empty_targets_is_rejected_before_any_write(tmp_path: Path) -> None:
+@pytest.mark.parametrize("explicit_target", [None, "claude"], ids=["no-flag", "target-flag"])
+def test_user_scope_empty_targets_is_rejected_before_any_write(
+    tmp_path: Path, explicit_target: str | None
+) -> None:
     """Control: at user scope `targets: []` has no team meaning and stays refused
-    (amendment 0.1.89 clause (g), editor's draft)."""
+    (amendment 0.1.89 clause (g), editor's draft), even when `-g --target` names a
+    harness: the manifest is validated before flag precedence applies."""
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.core.target_detection import resolve_manifest_target_decision
 
@@ -247,7 +251,7 @@ def test_user_scope_empty_targets_is_rejected_before_any_write(tmp_path: Path) -
         resolve_manifest_target_decision(
             project,
             manifest_path=user_manifest,
-            explicit_target=None,
+            explicit_target=explicit_target,
             user_scope=True,
             create_config=False,
         )

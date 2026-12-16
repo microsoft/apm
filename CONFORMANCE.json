@@ -3370,7 +3370,8 @@
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields1-expected1]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields2-expected2]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write[no-flag]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write[target-flag]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration0-selection0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration1-selection1]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration2-copilot]"
@@ -3381,7 +3382,7 @@
       "partial": "amendment-ahead deviation (INT R-6613): an empty `targets:` list is accepted in a project manifest (a declared empty team) and in a dependency package's manifest (no package-side restriction) per proposed amendment 0.1.89 (editor's draft); v0.1 requires rejection. A null or empty-string `targets:`, an empty singular `target:` and an empty `targets:` list in a user-scope manifest are still rejected",
       "section": "8.5.3",
       "status": "partial",
-      "test_count": 14,
+      "test_count": 15,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
@@ -3393,7 +3394,8 @@
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields1-expected1]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields2-expected2]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write[no-flag]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write[target-flag]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration0-selection0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration1-selection1]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration2-copilot]"

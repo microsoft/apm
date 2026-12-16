@@ -238,6 +238,18 @@ def test_split_declared_targets_modes(manifest, flag, inferred, expected) -> Non
     assert (split.team, split.outside, split.mode) == expected
 
 
+def test_a_project_empty_team_still_takes_a_target_flag(tmp_path: Path) -> None:
+    """Negative control for the user-scope refusal: at project scope `targets: []`
+    with `--target claude` is no error; the flag selects the harness."""
+    from apm_cli.core.target_detection import FLAG_TARGET_SOURCE, resolve_effective_target_decision
+
+    decision = resolve_effective_target_decision(
+        tmp_path, explicit_target="claude", manifest_target=[], create_config=False
+    )
+
+    assert (decision.value, decision.source) == ("claude", FLAG_TARGET_SOURCE)
+
+
 def test_an_empty_team_keeps_the_prior_lock_records_and_adds_none() -> None:
     """Amendment 0.1.89 req-mf-030 (c): with ``targets: []`` the team lock keeps every
     record the prior lockfile holds, even one this run did not make (its harness is now

@@ -65,10 +65,11 @@ apm targets remove copilot       # remove from apm.yml targets:
 ### Team targets and `--target`
 
 `targets:` in `apm.yml` is the team set: every developer's install deploys
-it and `apm.lock.yaml` records only it. A `--target` naming a harness
-outside that set is refused before any write (exit 2) with
-`Run 'apm targets add <name>' ...`, so a one-off personal harness never
-enters the shared lockfile.
+it and `apm.lock.yaml` records only it. In a git checkout, a `--target`
+naming a harness outside that set deploys it for you only, as a personal
+harness (below): its files stay out of git and out of `apm.lock.yaml`.
+Only `apm install --mcp` with a `--target` outside the team set is still
+refused before any write (exit 2) with `Run 'apm targets add <name>' ...`.
 
 ### Personal harnesses (`--local`)
 
@@ -184,7 +185,7 @@ Notes:
 |------|---------|
 | 0 | Table or JSON printed (including the all-inactive case). |
 | 1 | `apm targets add` / `remove`: no `apm.yml` in the current directory. |
-| 2 | `apm targets add` / `remove`: an unknown or missing harness name, or removing the last team harness. |
+| 2 | `apm targets add` / `remove`: an unknown or missing harness name, or `remove` with no `targets:` declared in `apm.yml`. |
 
 ## Related
 
