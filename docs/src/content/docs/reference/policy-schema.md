@@ -93,7 +93,14 @@ instead of being silently replaced by defaults.
 $schema: https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json
 ```
 
-This APM reads policy major `0` (newest: `policy-v0.1`, any `0.1.x` revision such as `policy-v0.1.92` included). Major `1` is read once OpenAPM publishes a policy `1.x` schema.
+This APM reads policy major `0` (newest: `policy-v0.1`) and policy major
+`1` (newest: `policy-1.0.0-rc.2`; only published major-1 ids are known).
+The published schema revision
+[`policy-v0.1.92.schema.json`](/apm/specs/schemas/policy-v0.1.92.schema.json)
+documents `$schema` and `schema_required`; naming it is the same as naming
+`policy-v0.1`. APM reads any `policy-v0.1.N` identity as policy 0.1, published
+or not, so `schema_required: true` gives no protection between 0.1.N
+revisions.
 
 | `$schema` | Result |
 |---|---|
