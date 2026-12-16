@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.agent_plugins.errors import enforce_agent_plugin_deployment_boundary
 from apm_cli.core.remediation import claude_native_switch_loose_hooks
 
-from .deployed_paths import bundle_entry_within
+from .deployed_paths import bundle_entry_within, log_package_tail, personal_target, team_paths
 from .deployed_paths import deployed_path_entry as _deployed_path_entry
 from .deployed_paths import destination_tree_lines as _destination_tree_lines
 from .deployed_paths import format_target_collapse as _format_target_collapse
@@ -40,7 +40,6 @@ from .local_bundle_paths import target_bundle_deploy_prefixes as _target_bundle_
 from .local_bundle_renderings import normalized_bundle_text as _normalized_bundle_text
 from .local_bundle_renderings import render_bundle_rule as _render_bundle_rule
 from .local_bundle_renderings import warn_superseded_renderings as _warn_superseded
-from .overlay_withhold import log_package_tail, personal_target, team_paths
 from .project_package import build_project_local_package_info
 from .skill_winners import memoized_skill_sources
 from .target_filter import announced_reconcile, retired_hook_lines

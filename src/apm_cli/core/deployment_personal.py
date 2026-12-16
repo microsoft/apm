@@ -163,6 +163,23 @@ def writing_for(*targets: str) -> Iterator[None]:
         _WRITER.reset(token)
 
 
+def personal_force_replaced(rel_path: str) -> str | None:
+    """The one line naming a file a personal harness's --force write replaces (#6608 J
+    note 1): --force may overwrite an untracked file the developer wrote, never silently."""
+    if not personal_writer(*_WRITER.get()):
+        return None
+    return f"Replaced your {rel_path.replace(chr(92), '/')} (--force)."
+
+
+def personal_writer(*targets: str) -> bool:
+    """Whether every one of *targets* is this install's personal harness (#6608 R5): its
+    writes are named on the package's personal line, never counted as the team's."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_TRACKED_PERSONAL)
+    return bool(targets) and memo is not None and set(targets) <= memo.get("writers", set())
+
+
 def protect_tracked_personal(
     paths: Iterable[str], harnesses: Iterable[str], *, unknown: str | None = None
 ) -> None:

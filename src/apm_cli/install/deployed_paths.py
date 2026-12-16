@@ -346,3 +346,31 @@ def bundle_entry_within(
         refuse_symlinked_deploy(dest, base)
         raise
     return True
+
+
+# The install tree's personal-output lines (#6608 R5). The overlay owns the decisions
+# (install/overlay_withhold); these delegators keep it out of the install verb's
+# import-time module budget.
+def personal_target(ctx: Any, target: Any) -> bool:
+    """Whether *target* is one of this run's personal harnesses (overlay_withhold)."""
+    if not getattr(ctx, "personal_targets", ()):
+        return False
+    from apm_cli.install.overlay_withhold import personal_target as decide
+
+    return decide(ctx, target)
+
+
+def team_paths(ctx: Any, paths: Any, project_root: Path) -> list:
+    """*paths* without those on folders only a personal harness writes (overlay_withhold)."""
+    if not getattr(ctx, "personal_targets", ()):
+        return list(paths)
+    from apm_cli.install.overlay_withhold import team_paths as keep
+
+    return keep(ctx, paths, project_root)
+
+
+def log_package_tail(ctx: Any, deployed: Any, changed: Any, log_integration: Any) -> None:
+    """The package's personal line or "(files unchanged)" (overlay_withhold)."""
+    from apm_cli.install.overlay_withhold import log_package_tail as log
+
+    log(ctx, deployed, changed, log_integration)

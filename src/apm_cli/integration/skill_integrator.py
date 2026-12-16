@@ -13,7 +13,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation as _remediation
-from apm_cli.core.deployment_personal import writing_for
+from apm_cli.core.deployment_personal import personal_writer, writing_for
 from apm_cli.install import skill_winners as _winners
 from apm_cli.install.deployed_paths import deployed_path_entry
 from apm_cli.install.services import enforce_agent_plugin_deployment_boundary
@@ -1328,7 +1328,9 @@ class SkillIntegrator(BaseIntegrator):
             if not target.supports("skills"):
                 continue
 
-            is_primary = primary_skill_md is None  # first successful target owns result/diagnostics
+            # The first successful TEAM target owns result/diagnostics; a personal copy is
+            # named on its package's personal line only (#6608 R5).
+            is_primary = primary_skill_md is None and not personal_writer(target.name)
             target_skill_dir = self._target_skill_dir(target, project_root, skill_name)
 
             # Security: validate name + containment + symlink rejection.

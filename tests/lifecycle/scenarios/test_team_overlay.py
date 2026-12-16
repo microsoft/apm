@@ -430,6 +430,59 @@ def test_apms_unchanged_personal_copy_with_a_crlf_member_updates(tmp_path: Path)
     assert b"line three" in notes, ("the personal copy did not update", args)
 
 
+def _bytes_by_path(dev: Dev) -> dict[str, bytes]:
+    skip = (".git/", "apm_modules/")
+    return {
+        p.relative_to(dev.project).as_posix(): p.read_bytes()
+        for p in dev.project.rglob("*")
+        if p.is_file() and not p.relative_to(dev.project).as_posix().startswith(skip)
+    }
+
+
+@pytest.mark.parametrize(
+    ("team", "personal"), [("copilot", "kiro"), ("claude", "cursor"), ("copilot", "claude")]
+)
+def test_every_integrated_line_names_a_root_the_run_wrote(
+    tmp_path: Path, team: str, personal: str
+) -> None:
+    # #6608 QL R5 class oracle (Seat J v2, C2a'): with the team's outputs committed, a
+    # personal --target run writes only personal files. Every "integrated -> <root>"
+    # line names a root under which this run wrote a file (none here), and every
+    # personal path is named exactly once, on its package's personal line.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness=team)
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write("packages/p/apm.yml", "name: p\nversion: 1.0.0\n")
+    ana.write("packages/p/.apm/instructions/p.instructions.md", _RULE)
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\ntargets: [{team}]\ndependencies:\n  apm:\n"
+        "    - path: ./packages/review\n    - path: ./packages/p\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with committed outputs")
+    bob = world.dev("bob", harness=team)
+    before, receipt = _bytes_by_path(bob), _receipt_digests(bob)
+
+    result = bob.apm("install", "--target", personal)
+
+    after = _bytes_by_path(bob)
+    changed = {p for p, data in after.items() if before.get(p) != data}
+    written = sorted(p for p, d in _receipt_digests(bob).items() if receipt.get(p) != d)
+    args = (_args(bob, result), sorted(changed), written)
+    assert result.returncode == 0, args
+    tree = [ln.strip() for ln in result.stdout.splitlines() if ln.lstrip().startswith("|--")]
+    for line in tree:
+        if "integrated ->" in line:
+            roots = [r.strip() for r in line.split("->", 1)[1].split(",")]
+            assert all(any(c.startswith(r) for c in changed) for r in roots), (line, args)
+    named = _tree_personal(result.stdout)
+    assert written and sorted(named) == written, args
+    for path in written:
+        assert sum(path in ln for ln in tree) == 1, (path, args)
+
+
 def test_an_install_that_only_writes_personal_files_says_so(tmp_path: Path) -> None:
     # #6608 QL F2: a run whose only writes are personal files never reports
     # "No changes"; the summary counts them.
@@ -1268,6 +1321,32 @@ def test_a_team_force_install_still_overwrites_a_tracked_sub_skill(tmp_path: Pat
     assert result.returncode == 0, args
     assert skill.read_text(encoding="utf-8") == _SUB, args
     assert "Not writing" not in result.stdout + result.stderr, args
+
+
+@pytest.mark.parametrize("force", [True, False], ids=["force", "plain"])
+def test_a_personal_force_names_the_untracked_file_it_replaces(tmp_path: Path, force: bool) -> None:
+    # #6608 QL (Seat J v2 note 1): --force may replace an untracked file the developer
+    # wrote where a personal harness deploys, but it says so on one [!] line; without
+    # --force the file is kept, as before.
+    rule_rel = _personal_rule_path(tmp_path)
+    world = TeamWorld(tmp_path / "team")
+    _rule_team(world, tracked_rule=None)
+    bob = world.dev("bob", harness="claude")
+    rule = bob.project / rule_rel
+    rule.parent.mkdir(parents=True, exist_ok=True)
+    rule.write_text("# my own cursor rule\n", encoding="utf-8")
+
+    result = bob.apm("install", *(["--force"] if force else []), "--target", "cursor")
+
+    args = _args(bob, result)
+    output = result.stdout + result.stderr
+    named = [ln for ln in output.splitlines() if f"Replaced your {rule_rel} (--force)." in ln]
+    if force:
+        assert rule.read_text(encoding="utf-8") != "# my own cursor rule\n", args
+        assert len(named) == 1 and "[!]" in named[0], (named, args)
+    else:
+        assert rule.read_text(encoding="utf-8") == "# my own cursor rule\n", args
+        assert named == [], args
 
 
 def test_force_still_refreshes_an_untracked_personal_rule_apm_wrote(tmp_path: Path) -> None:

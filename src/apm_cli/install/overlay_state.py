@@ -21,7 +21,9 @@ from pathlib import Path
 _STATE_NAME = "harness-overlay"
 
 
-def git_run(project_root: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
+def git_run(
+    project_root: Path, *args: str, stdin: bytes | None = None
+) -> subprocess.CompletedProcess[bytes] | None:
     """Run git in *project_root* with inert arguments; ``None`` when git cannot run."""
     from apm_cli.cache.cached_repo import inert_git_args
     from apm_cli.utils.git_env import get_git_executable, git_subprocess_env
@@ -35,6 +37,7 @@ def git_run(project_root: Path, *args: str) -> subprocess.CompletedProcess[bytes
             check=False,
             timeout=30,
             env=git_subprocess_env(),
+            input=stdin,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -414,12 +417,13 @@ def _effectively_ignored(project_root: Path, candidates: list[str]) -> frozenset
     key = (os.fspath(project_root), tuple(candidates))
     if memo is not None and key in memo:
         return memo[key]
-    # One path per line, unquoted (receipt paths hold no newline).
-    done = git_run(project_root, "-c", "core.quotePath=false", "check-ignore", "--", *candidates)
+    # The paths go through stdin, NUL-separated: no command-line limit (Windows argv).
+    stdin = b"".join(name.encode("utf-8") + b"\0" for name in candidates)
+    done = git_run(project_root, "check-ignore", "--stdin", "-z", stdin=stdin)
     if done is None or done.returncode not in (0, 1):
         found: frozenset[str] = frozenset()  # unknown: the checks report the files
     else:
-        ignored = set(done.stdout.decode("utf-8", errors="replace").splitlines())
+        ignored = set(done.stdout.decode("utf-8", errors="replace").split("\0"))
         found = frozenset(name for name in candidates if name in ignored)
     if memo is not None:
         memo[key] = found

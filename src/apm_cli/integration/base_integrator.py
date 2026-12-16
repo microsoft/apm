@@ -407,6 +407,10 @@ class BaseIntegrator:
                 _rich_warning(tracked)
             return True
         if force:
+            from apm_cli.core.deployment_personal import personal_force_replaced
+
+            if (replaced := personal_force_replaced(rel_key)) is not None:
+                diagnostics.warn(replaced) if diagnostics is not None else _rich_warning(replaced)
             return False
         rel_parts = PurePosixPath(rel_key).parts
         # Native flavour: "/" on POSIX, "C:\\" for a "C:/..." key on Windows.
