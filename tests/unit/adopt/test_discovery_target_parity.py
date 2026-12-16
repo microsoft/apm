@@ -1,0 +1,131 @@
+"""`apm init --discover` reads skills where `apm install` puts them, per target and scope (#6784).
+
+Parity, not a parallel map: for every registered target and scope the expected root
+comes from install's own owner (``resolve_targets`` -> ``skills_rel_root``), and a
+skill folder placed there must be a ``supported`` discovery finding. A target with
+no skill folder to pin at a scope is classified from registry facts, so a new
+target cannot drop out silently: it fails :func:`test_every_target_is_classified`.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from apm_cli.adopt.discovery import discover
+from apm_cli.integration.targets import (
+    KNOWN_TARGETS,
+    USER_ROOT_ENV_VARS,
+    resolve_targets,
+    scoped_profile_or_none,
+)
+
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise("P-INV-I5", "P-INV-I7"),
+]
+
+_SCOPES = ("project", "user")
+
+
+def _install_profile(base: Path, name: str, *, user_scope: bool):
+    """The profile ``apm install [--global] --target <name>`` deploys through, or None."""
+    profiles = resolve_targets(
+        base, user_scope=user_scope, explicit_target=name, create_config=False
+    )
+    return profiles[0] if profiles else None
+
+
+def _exclusion(profile) -> str | None:
+    """Why install's *profile* gives init no skill folder to pin, from registry facts."""
+    if profile is None:
+        return "install resolves no profile at this scope"
+    skills = profile.primitives.get("skills")
+    if skills is None:
+        return "no skills primitive"
+    if skills.subdir != "skills":
+        return f"skills land as {skills.subdir}/, not skill folders (D1)"
+    return None
+
+
+def _cells() -> list[tuple[str, str]]:
+    return [(name, scope) for name in KNOWN_TARGETS for scope in _SCOPES]
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for variable in set(USER_ROOT_ENV_VARS.values()):
+        monkeypatch.delenv(variable, raising=False)
+    return home
+
+
+@pytest.mark.parametrize(("name", "scope"), _cells(), ids=[f"{n}-{s}" for n, s in _cells()])
+def test_discovery_finds_a_skill_where_install_puts_it(
+    home: Path, tmp_path: Path, name: str, scope: str
+) -> None:
+    user_scope = scope == "user"
+    base = home if user_scope else tmp_path / "project"
+    base.mkdir(exist_ok=True)
+    # The harness is set up: its scoped root exists, as install's detection expects.
+    scoped = scoped_profile_or_none(KNOWN_TARGETS[name], user_scope=user_scope)
+    if scoped is not None and "skills" in scoped.primitives:
+        (base / scoped.skills_rel_root).mkdir(parents=True, exist_ok=True)
+    profile = _install_profile(base, name, user_scope=user_scope)
+    if _exclusion(profile) is not None:
+        _assert_nothing_recorded(base, name, user_scope=user_scope)
+        return
+    root = profile.skills_rel_root
+    skill = base / root / "demo"
+    skill.mkdir(parents=True, exist_ok=True)
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: d\n---\nBody\n", "utf-8")
+
+    report = discover(base, base / "apm.yml", user_scope=user_scope)
+
+    found = {f["path"]: f["status"] for f in report["findings"]}
+    assert found.get(f"{root}/demo") == "supported", (root, sorted(found))
+
+
+def _installed_roots(base: Path, *, user_scope: bool) -> set[str]:
+    """Every skill root some included target installs to at this scope."""
+    roots = set()
+    for name in KNOWN_TARGETS:
+        profile = _install_profile(base, name, user_scope=user_scope)
+        if _exclusion(profile) is None:
+            roots.add(profile.skills_rel_root)
+    return roots
+
+
+def _assert_nothing_recorded(base: Path, name: str, *, user_scope: bool) -> None:
+    """A named exclusion: its raw skill folder is an init pin only when another target
+    installs to the same root (then that target's cell covers it); else nothing is."""
+    raw = KNOWN_TARGETS[name].primitives.get("skills")
+    if raw is not None:
+        root = f"{raw.deploy_root or KNOWN_TARGETS[name].root_dir}/{raw.subdir}"
+        if root in _installed_roots(base, user_scope=user_scope):
+            return  # a shared root (e.g. .agents/skills): owned by an included cell
+        (base / root / "demo").mkdir(parents=True)
+        (base / root / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nBody\n", "utf-8")
+    report = discover(base, base / "apm.yml", user_scope=user_scope)
+    assert [f for f in report["findings"] if f["status"] == "supported"] == [], report
+
+
+def test_every_excluded_cell_names_a_registry_reason(home: Path, tmp_path: Path) -> None:
+    """The exclusions come from install's resolution and the registry, never a hand list:
+    a new target lands in the matrix unless one of these facts holds for it."""
+    reasons = {
+        (name, scope): _exclusion(
+            _install_profile(
+                home if scope == "user" else tmp_path, name, user_scope=scope == "user"
+            )
+        )
+        for name, scope in _cells()
+    }
+    excluded = {cell: why for cell, why in reasons.items() if why is not None}
+    assert ("grok-bot", "project") in excluded and "D1" in excluded[("grok-bot", "project")]
+    assert ("copilot-app", "user") in excluded
+    assert len(excluded) < len(reasons) // 2, excluded
