@@ -376,8 +376,29 @@ def test_hc_list_14(lifecycle_world: World, target, scope) -> None:
     )
 
 
-def _narrowed(world: World, target: str, other: str = "claude") -> Scene:
+def _same_root_pair() -> tuple[str, str]:
+    """(detected, opt_in): two registry harnesses deploying under one root folder, only
+    the first on auto-detect's allowlist (registry data only, never a harness name)."""
+    from apm_cli.core.target_detection import SIGNAL_SCAN_ORDER
+
+    listed = {
+        name for name, _ in harness_contract.applicable("HC-LIST-01", harness_contract.PROJECT)
+    }
+    pairs = sorted(
+        (a, b)
+        for a, first in KNOWN_TARGETS.items()
+        for b, second in KNOWN_TARGETS.items()
+        if a != b and {a, b} <= listed and first.root_dir and first.root_dir == second.root_dir
+        if a in SIGNAL_SCAN_ORDER and b not in SIGNAL_SCAN_ORDER
+    )
+    if not pairs:
+        pytest.skip("the registry has no detected/opt-in pair sharing a root folder")
+    return pairs[0]
+
+
+def _narrowed(world: World, target: str, other: str | None = None) -> Scene:
     """Team [other, target] installed, then narrowed back to [other] (project scope)."""
+    other = other or _other(target, harness_contract.PROJECT)
     scene = _installed(world, other, harness_contract.PROJECT)
     _enable_flag(world, target)
     _declare_also(scene, other, team=other)
@@ -389,36 +410,42 @@ def _narrowed(world: World, target: str, other: str = "claude") -> Scene:
 
 
 def test_dropping_grok_build_never_remembers_its_same_root_sibling(lifecycle_world: World) -> None:
-    """T13 precision (QL): left_team marks a harness by its lock records' target. grok-build
-    and grok-cloud share .grok; dropping grok-build remembers grok-build only."""
-    scene = _narrowed(lifecycle_world, "grok-build")
-    assert scene.left == {"grok-build"}, scene.left
-    assert scene.product_left_team() == {"grok-build"}, scene.product_left_team()
+    """T13 precision (QL): left_team marks a harness by its lock records' target. Two
+    harnesses share one root (grok-build and grok-cloud share .grok today); dropping the
+    detected one remembers it only."""
+    detected, _opt_in = _same_root_pair()
+    scene = _narrowed(lifecycle_world, detected)
+    assert scene.left == {detected}, scene.left
+    assert scene.product_left_team() == {detected}, scene.product_left_team()
 
 
 def test_dropping_grok_cloud_keeps_grok_build_a_personal_candidate(lifecycle_world: World) -> None:
-    """The mirror (QL, the real T13 risk): dropping grok-cloud never puts grok-build in
-    left_team, so a developer's untracked .grok still reads grok-build as personal."""
-    scene = _narrowed(lifecycle_world, "grok-cloud")
-    assert scene.product_left_team() == {"grok-cloud"}, scene.product_left_team()
-    (lifecycle_world.project / ".grok").mkdir(exist_ok=True)
+    """The mirror (QL, the real T13 risk): dropping the opt-in harness never puts its
+    detected same-root sibling in left_team, so a developer's untracked root folder still
+    reads the detected one as personal."""
+    detected, opt_in = _same_root_pair()
+    scene = _narrowed(lifecycle_world, opt_in)
+    assert scene.product_left_team() == {opt_in}, scene.product_left_team()
+    (lifecycle_world.project / KNOWN_TARGETS[detected].root_dir).mkdir(exist_ok=True)
     result = scene.apm("install")
-    assert "grok-build yours" in " ".join(result.stdout.split()), result.stdout
+    assert f"{detected} yours" in " ".join(result.stdout.split()), result.stdout
 
 
 @pytest.mark.parametrize("lock", ["legacy", "upgraded"])
 def test_a_legacy_lock_keeps_the_root_fallback_until_its_records_name_a_harness(
     lifecycle_world: World, lock: str
 ) -> None:
-    """QL: an older lock's records name no harness (flat deployed_files; a .grok/ path
-    reads "legacy"), so dropping grok-cloud falls back to the root rule (grok-build,
-    the detectable harness of .grok). One install rewrites the lock with real record
+    """QL: an older lock's records name no harness (flat deployed_files; a path under a
+    shared root reads "legacy"), so dropping the opt-in harness falls back to the root
+    rule (its detected same-root sibling). One install rewrites the lock with real record
     targets (a zero-step upgrade); from then on a narrowing remembers exactly the
     dropped harness."""
     world = lifecycle_world
-    scene = _installed(world, "claude", harness_contract.PROJECT)
-    _enable_flag(world, "grok-cloud")
-    scene.set_targets("claude", "grok-cloud")
+    detected, opt_in = _same_root_pair()
+    other = _other(opt_in, harness_contract.PROJECT)
+    scene = _installed(world, other, harness_contract.PROJECT)
+    _enable_flag(world, opt_in)
+    scene.set_targets(other, opt_in)
     scene.apm("install")
     lock_path = world.project / "apm.lock.yaml"
     data = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
@@ -427,17 +454,17 @@ def test_a_legacy_lock_keeps_the_root_fallback_until_its_records_name_a_harness(
     if lock == "upgraded":
         scene.apm("install")
         upgraded = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
-        assert any(row["target"] == "grok-cloud" for row in upgraded["deployments"])
+        assert any(row["target"] == opt_in for row in upgraded["deployments"])
 
     before = scene.product_left_team()  # the upgrade run itself still read the old lock
 
-    scene.set_targets("claude")
+    scene.set_targets(other)
     scene.apm("install")
 
     # What the narrowing run remembers: the root fallback, else exactly the dropped harness.
     added = scene.product_left_team() - before
-    assert scene.left == {"grok-cloud"}, scene.left
-    assert added == ({"grok-build"} if lock == "legacy" else scene.left), added
+    assert scene.left == {opt_in}, scene.left
+    assert added == ({detected} if lock == "legacy" else scene.left), added
 
 
 # -- HC-LIST-08 (read-only) ----------------------------------------------------
