@@ -884,8 +884,9 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
     root = ctx.project_root
     local = set(getattr(ctx, "local_deployed_files", ()) or ())
     _note_exclude(ctx, produced)
-
-    reconciled = {record.active_owner for record in records.values()}
+    reconciled = {r.active_owner for r in records.values()} | set(
+        ctx.package_completed_reintegrations
+    )
 
     def publish() -> None:
         previous = load_receipt(root)

@@ -70,8 +70,35 @@ def git_dir(project_root: Path) -> Path | None:
     return Path(done.stdout.decode("utf-8").strip())
 
 
-# Paths per `git ls-files` call: ~200 bytes each stays far below Windows' 32767-char limit.
-_LS_FILES_BATCH = 100
+# Characters of paths per `git ls-files` call: far below Windows' 32767-char command
+# line, whatever the path lengths (`ls-files` reads no pathspec from stdin).
+_LS_FILES_ARGV_CHARS = 8000
+
+
+def _ls_files(project_root: Path, wanted: list[str]) -> set[str] | None:
+    """Every path ``git ls-files -z -- <wanted>`` lists, in argv-bounded batches.
+
+    ``None`` outside any repository; raises :class:`TrackingUnknownError` when any
+    batch fails, so a partial answer is never read as complete (FGRHM).
+    """
+    listed: set[str] = set()
+    batch: list[str] = []
+    size = 0
+    for index, path in enumerate(wanted):
+        batch.append(path)
+        size += len(path) + 1
+        if index + 1 < len(wanted) and size + len(wanted[index + 1]) < _LS_FILES_ARGV_CHARS:
+            continue
+        done = git_run(project_root, "ls-files", "-z", "--", *batch)
+        batch, size = [], 0
+        if done is None:
+            raise TrackingUnknownError("git could not run")
+        if done.returncode != 0:
+            if b"not a git repository" in done.stderr:
+                return None
+            raise TrackingUnknownError(f"git ls-files exited {done.returncode}")
+        listed |= {item for item in done.stdout.decode("utf-8").split("\0") if item}
+    return listed
 
 
 def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
@@ -84,20 +111,10 @@ def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     if not wanted:
         return frozenset()
     # Paths relative to the project, not the repository root: a project in a
-    # monorepo subfolder compares like for like. Bounded batches keep every call under
-    # the Windows command-line limit (FGRHM); any failed batch fails the whole answer.
-    listed: set[str] = set()
-    for start in range(0, len(wanted), _LS_FILES_BATCH):
-        done = git_run(
-            project_root, "ls-files", "-z", "--", *wanted[start : start + _LS_FILES_BATCH]
-        )
-        if done is None:
-            raise TrackingUnknownError("git could not run")
-        if done.returncode != 0:
-            if b"not a git repository" in done.stderr:
-                return frozenset()  # outside any repository nothing is tracked
-            raise TrackingUnknownError(f"git ls-files exited {done.returncode}")
-        listed |= {path for path in done.stdout.decode("utf-8").split("\0") if path}
+    # monorepo subfolder compares like for like.
+    listed = _ls_files(project_root, wanted)
+    if listed is None:
+        return frozenset()  # outside any repository nothing is tracked
     return frozenset(
         path
         for path in wanted
@@ -117,12 +134,10 @@ def tracked_under(project_root: Path, roots: Iterable[str]) -> frozenset[str]:
     wanted = sorted({root.rstrip("/") for root in roots if root})
     if not wanted:
         return frozenset()
-    done = git_run(project_root, "ls-files", "-z", "--", *wanted)
-    if done is None:
-        raise TrackingUnknownError("git could not run")
-    if done.returncode != 0:
-        raise TrackingUnknownError(f"git ls-files exited {done.returncode}")
-    return frozenset(path for path in done.stdout.decode("utf-8").split("\0") if path)
+    listed = _ls_files(project_root, wanted)
+    if listed is None:
+        raise TrackingUnknownError("not a git repository")
+    return frozenset(listed)
 
 
 def state_path(project_root: Path, *, create: bool = False) -> Path | None:
@@ -690,9 +705,11 @@ def _root_offset(project_root: Path, root: str) -> str | None:
 
 def _worktree_root(project_root: Path) -> Path:
     """The working tree holding *project_root*: the nearest folder with a ``.git``."""
+    from apm_cli.personal.store import presence
+
     project = project_root.resolve()
     for candidate in (project, *project.parents):
-        if os.path.lexists(candidate / ".git"):
+        if presence(candidate / ".git") != "absent":  # unexaminable is not absent
             return candidate
     return project
 
