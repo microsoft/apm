@@ -14,6 +14,10 @@ steps:
   - n: 1
     run: [apm marketplace add anthropics/claude-code --ref v2.1.0]
     exit: 0
+    # O2 (#6511): the page runs the same add without --ref; its first line is this step's.
+    docs:
+      page: getting-started/coming-from.md
+      output: ["[+] Marketplace 'claude-code-plugins' registered (12 plugins)"]
     files: []
     key_lines:
       - "[+] Marketplace 'claude-code-plugins' registered (13 plugins)"

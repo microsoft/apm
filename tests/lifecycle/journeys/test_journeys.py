@@ -1965,20 +1965,9 @@ _UNCHECKED: dict[str, str] = {
     "J|J12|5|O8a": "#6510",
     "J|P04|3|O8a": "#6510",
     "J|P04|4|O8a": "#6510",
-    # #6511: O2 on a step whose docs output block is not transcribed.
-    "J|E05|2|O2": "#6511",
-    "J|J01|3|O2": "#6511",
-    "J|J01|4|O2": "#6511",
-    "J|J04|1|O2": "#6511",
-    "J|J05|1|O2": "#6511",
-    "J|J05|3|O2": "#6511",
-    "J|J06|1|O2": "#6511",
-    "J|J09|1|O2": "#6511",
-    "J|J09|2|O2": "#6511",
-    "J|J11|1|O2": "#6511",
-    "J|P01|1|O2": "#6511",
-    "J|P01|6|O2": "#6511",
-    "J|P03|8|O2": "#6511",
+    # #6752: the docs output block for the step no longer matches what the CLI prints.
+    "J|J04|1|O2": "#6752",
+    "J|J05|3|O2": "#6752",
     # #6513: O11 on a manual harness-check step with no CLI result.
     "J|J05|4|O11": "#6513",
 }
