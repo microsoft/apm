@@ -395,7 +395,34 @@ def harness_findings(root: Path, data: Any, *, user_scope: bool) -> list[dict[st
                 findings.append(finding)
     _refuse_differing_definitions(identities)
     _refuse_conflicting_markets(findings, _declared_markets(data))
+    if user_scope:
+        _refuse_unreachable_user_servers(findings)
     return findings
+
+
+def _refuse_unreachable_user_servers(findings: list[dict[str, Any]]) -> None:
+    """A user-scope server no harness it was found in can hold is reported, not adopted.
+
+    Without a capable harness it would carry no per-server ``targets:``, and
+    ``install -g`` would spread it to every user harness (record 7775267323).
+    """
+    found: dict[str, list[dict[str, Any]]] = {}
+    for finding in findings:
+        if finding.get("kind") == "mcp" and finding["status"] == "supported":
+            found.setdefault(finding["name"], []).append(finding)
+    for name, group in found.items():
+        harnesses = sorted({finding["harness"] for finding in group})
+        if _mcp_targets(set(harnesses)):
+            continue
+        for finding in group:
+            finding.update(
+                status="unsupported",
+                reason=(
+                    f"MCP server '{name}' was found only in {', '.join(harnesses)}, which "
+                    "APM cannot write MCP servers to at user scope; it is not recorded."
+                ),
+                dependency=None,
+            )
 
 
 def _identity(entry: Any) -> str:

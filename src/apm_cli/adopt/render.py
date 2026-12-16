@@ -44,6 +44,7 @@ class DiscoveryLogger(CommandLogger):
                 self.info(
                     f"plugin {finding['name']}@{finding['marketplace']['name']}: "
                     f"apm install --global also deploys it to {', '.join(finding['also_deploys'])}"
+                    f" (it was found enabled for {finding['harness']})"
                 )
         from apm_cli.models.dependency.mcp import MCPDependency
 

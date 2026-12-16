@@ -168,8 +168,11 @@ the author and target harness remain responsible for compliance.
   are never edited. With `-g`, each adopted MCP server gets its own
   `targets:` listing the user-scope harnesses it was found in (never the
   manifest-wide `targets:`), so `apm install -g` does not copy it into other
-  harnesses. A marketplace plugin dependency has no per-item `targets:`, so the
-  report names the other user harnesses `apm install -g` will deploy it to.
+  harnesses. A server found only in harnesses where APM cannot write user-scope
+  MCP (for example OpenClaw) is reported `unsupported` and not recorded. A
+  marketplace plugin dependency has no per-item `targets:`, so the report names
+  the other user harnesses `apm install -g` will deploy it to and where it was
+  found.
   A following `apm install` leaves an adopted MCP entry that matches the
   declaration (a Claude entry without `type` runs over stdio; a `copilot mcp
   add` entry with `env: {}` matches at user scope) in place and does not take
