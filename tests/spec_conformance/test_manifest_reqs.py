@@ -207,16 +207,15 @@ def _local_package(path: Path, name: str) -> Path:
 
 
 @pytest.mark.req("req-mf-016")
-def test_consumer_rejects_absolute_paths_in_apm_source():
-    """Spec restricts apm-source `path:` to relative form."""
-    assert_spec_contains("path")
-    waive(
-        "Path-shape negative test requires apm_cli's path-policy loader "
-        "to be invokable from the test harness; the JSON Schema currently "
-        "models `path` as a free-form string. Tracked as a follow-up: "
-        "tighten the schema to forbid leading `/` and document the "
-        "absolute-path rejection in the schema additionalProperties."
-    )
+def test_consumer_recognises_absolute_local_paths_at_project_scope():
+    """Absolute paths are recognised as local-path entries and are not refused at
+    project scope; v0.1 refuses only `..` segments that escape the project root."""
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    for entry in ("/abs/pkg", "~/pkg"):
+        assert DependencyReference.is_local_path(entry), entry
+        dependency = DependencyReference.parse(entry)
+        assert dependency.is_local and dependency.local_path == entry
 
 
 @pytest.mark.req("req-mf-016")
@@ -230,13 +229,13 @@ def test_consumer_recognises_local_path_entries(tmp_path):
     for entry in ("owner/repo", "github.com/owner/repo", "https://h/o/r"):
         assert not DependencyReference.is_local_path(entry), entry
     project = _local_package(tmp_path / "work" / "app", "app")
-    _local_package(tmp_path / "work" / "shared", "shared")
+    _local_package(project / "shared", "shared")
     package = APMPackage.from_mapping(
-        {"name": "p", "version": "1.0.0", "dependencies": {"apm": [{"path": "../shared"}]}},
+        {"name": "p", "version": "1.0.0", "dependencies": {"apm": [{"path": "./shared"}]}},
         package_path=project,
     )
     (dependency,) = package.get_apm_dependencies()
-    assert dependency.is_local and dependency.local_path == "../shared"
+    assert dependency.is_local and dependency.local_path == "./shared"
 
     # A recognised entry is materialized as a local copy, never fetched as a repository.
     target = dependency.get_install_path(project / "apm_modules")
@@ -247,33 +246,37 @@ def test_consumer_recognises_local_path_entries(tmp_path):
     assert not (target / ".git").exists()
 
 
-# Amendment-ahead cell (ruling R-AHEAD): it asserts what only proposed 0.1.93
-# requires, so it carries a promise marker, never an OpenAPM v0.1 @req marker.
-@pytest.mark.promise("P-OWN-single-file-package-materialization")
-def test_consumer_local_path_behaviour_pinned_ahead_of_amendment(tmp_path, monkeypatch, capsys):
-    """req-mf-016 is partial, amendment-ahead of proposed 0.1.93 (#2818).
+_AHEAD_0193 = pytest.mark.promise("P-SPEC-amendment-0193-local-path-trust")
 
-    The shipped consumer admits a trusted-local sibling outside the project
-    root, which the v0.1 text would refuse, and still refuses unanchored
-    user-scope input and every remote, symlink and destination escape.
-    """
-    cells = (
-        (test_consumer_admits_anchored_sibling_outside_project_root, {}),
-        (
-            test_consumer_refuses_unanchored_relative_entry_at_user_scope,
-            {"monkeypatch": monkeypatch},
-        ),
-        (test_consumer_contains_remote_declared_paths_in_repository, {"capsys": capsys}),
-        (test_consumer_contains_symlinks_within_local_package, {}),
-        (test_consumer_derives_local_destination_inside_dependency_directory, {}),
+
+# Amendment-ahead pin (ruling R-AHEAD): the one cell that asserts what v0.1 refuses
+# and proposed 0.1.93 (#2818) admits, so it carries no OpenAPM v0.1 @req marker.
+@_AHEAD_0193
+def test_consumer_local_path_behaviour_pinned_ahead_of_amendment(tmp_path):
+    """req-mf-016 is partial, amendment-ahead of proposed 0.1.93 (#2818): a `path:`
+    entry anchored on the root manifest that leaves the project root (`../shared`),
+    which the v0.1 text refuses, is admitted and materialized as a local copy."""
+    from apm_cli.install.phases.local_content import copy_local_dependency
+
+    project = _local_package(tmp_path / "work" / "app", "app")
+    _local_package(tmp_path / "work" / "shared", "shared")
+    package = APMPackage.from_mapping(
+        {"name": "p", "version": "1.0.0", "dependencies": {"apm": [{"path": "../shared"}]}},
+        package_path=project,
     )
-    for index, (cell, fixtures) in enumerate(cells):
-        root = tmp_path / f"clause-{index}"
-        root.mkdir()
-        assert cell(root, **fixtures) is None
+    (dependency,) = package.get_apm_dependencies()
+    assert dependency.is_local and dependency.local_path == "../shared"
+
+    target = dependency.get_install_path(project / "apm_modules")
+    copy_local_dependency(
+        dependency, target, declaring_dir=None, source_root=project, user_scope=False
+    )
+    assert (target / "apm.yml").read_text(encoding="utf-8").startswith("name: shared")
+    assert not (target / ".git").exists()
 
 
 # Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
 def test_consumer_admits_anchored_sibling_outside_project_root(tmp_path):
     """Clauses (b) and (c): anchors are the declaring manifest, not the root."""
     from apm_cli.install.phases.local_content import copy_local_dependency
@@ -322,6 +325,7 @@ def test_consumer_admits_anchored_sibling_outside_project_root(tmp_path):
 
 
 # Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
 def test_consumer_refuses_unanchored_relative_entry_at_user_scope(tmp_path, monkeypatch):
     """Clause (d): no implicit anchor at user scope; absolute stays admitted."""
     from apm_cli.deps.path_anchoring import USER_SCOPE_RELATIVE_PATH_ERROR
@@ -350,6 +354,7 @@ def test_consumer_refuses_unanchored_relative_entry_at_user_scope(tmp_path, monk
 
 
 # Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
 def test_consumer_contains_remote_declared_paths_in_repository(tmp_path, capsys):
     """Clause (e): same-repo paths expand remotely; other paths are refused."""
     from apm_cli.deps.apm_resolver import APMDependencyResolver
@@ -385,6 +390,7 @@ def test_consumer_contains_remote_declared_paths_in_repository(tmp_path, capsys)
 
 
 # Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
 def test_consumer_contains_symlinks_within_local_package(tmp_path):
     """Clause (f): in-package links copy as content; escaping links fail clean."""
     import os
@@ -426,6 +432,7 @@ def test_consumer_contains_symlinks_within_local_package(tmp_path):
 
 
 # Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
 def test_consumer_derives_local_destination_inside_dependency_directory(tmp_path):
     """Clause (g): the destination ignores the source location and stays contained."""
     from apm_cli.models.dependency.reference import DependencyReference

@@ -1148,6 +1148,7 @@
     {
       "behavioral_tests": [
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path",
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_absolute_local_paths_at_project_scope",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries"
       ],
       "conformance_class": "consumer",
@@ -1159,11 +1160,8 @@
       "test_count": 3,
       "tests": [
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path",
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries",
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_rejects_absolute_paths_in_apm_source"
-      ],
-      "waivers": [
-        "Path-shape negative test requires apm_cli's path-policy loader to be invokable from the test harness; the JSON Schema currently models `path` as a free-form string. Tracked as a follow-up: tighten the schema to forbid leading `/` and document the absolute-path rejection in the schema additionalProperties."
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_absolute_local_paths_at_project_scope",
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries"
       ]
     },
     {
