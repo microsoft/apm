@@ -30,7 +30,11 @@ from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from apm_cli.utils import executable_exclusion as _exclusion
 from apm_cli.utils import git_config_once as _config_once
-from apm_cli.utils.credential_rendering import FREE_TEXT_USERINFO, mask_scp_userinfo
+from apm_cli.utils.credential_rendering import (
+    FREE_TEXT_USERINFO,
+    gitlab_token_pattern,
+    mask_scp_userinfo,
+)
 from apm_cli.utils.git_credential_origin import git_remote_refs as git_remote_refs
 from apm_cli.utils.path_security import filesystem_containment
 from apm_cli.utils.subprocess_env import external_process_env
@@ -126,8 +130,7 @@ _SECRET_ENV_ASSIGNMENT_RE = re.compile(
 )
 _BARE_PLATFORM_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:github_pat_[A-Za-z0-9_]{20,}|"
-    r"gh[oprsu]_[A-Za-z0-9_]{6,}|"
-    r"gl(?:agent|cbt|ft|pat|ptt|rt|soat)[-_][A-Za-z0-9_-]{6,}|"
+    r"gh[oprsu]_[A-Za-z0-9_]{6,}|" + gitlab_token_pattern(min_body=6, separator="[-_]") + r"|"
     r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}|"
     r"[A-Za-z0-9]{75}AZDO[A-Za-z0-9]{5}|"
     r"[A-Za-z0-9]{52}"

@@ -7,7 +7,7 @@
   `--policy ./apm-policy.yml` replaces discovery; `--policy-add ./apm-policy.yml`
   tightens the discovered or explicitly selected base. Repeat `--policy-add` in
   order. Each named source must load. Do not combine additions with `--no-policy`.
-- **Local override:** `--policy ./path/to/apm-policy.yml`
+- **Local override:** `--policy ./path/to/apm-policy.yml`. A local policy file is passed as `./path`; a bare `owner/repo` or `host/path` is a repository reference.
 - **Selected source:** `APM_POLICY_SOURCE=<local file | https:// URL>` replaces
   Git-remote discovery for project `install`, `update`, `audit --ci` and
   `policy status` (no policy request derived from the Git remote; `extends: org`
