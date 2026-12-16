@@ -921,6 +921,8 @@ class APMDependencyResolver:
             queued_keys.add(dep_ref.get_resolution_key())
 
         # Add root devDependencies to queue (marked is_dev=True)
+        from .root_declarations import dev_root_kept
+
         root_dev_deps = root_package.get_dev_apm_dependencies()
         for dep_ref in root_dev_deps:
             if dep_ref.is_parent_repo_inheritance:
@@ -944,11 +946,8 @@ class APMDependencyResolver:
             )
             # Record before the prod-wins skip: a dev edge still selects skills.
             self._record_edge_selection(dep_ref, None)
-            key = dep_ref.get_resolution_key()
-            if key not in queued_keys:
+            if dev_root_kept(dep_ref, queued_keys):  # already queued as prod: prod wins
                 processing_queue.append((dep_ref, 1, None, True))
-                queued_keys.add(key)
-            # If already queued as prod, prod wins — skip
 
         root_local_dirs = collect_root_local_dirs(
             [item[0] for item in processing_queue], consumer_root

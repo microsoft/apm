@@ -144,6 +144,7 @@ def reject_nested_root_declarations(apm_package: Any) -> None:
     refuses before any hook, script or lock write (#6448). Marketplace
     declarations resolve later; the resolver judges those with the same wording.
     """
+    from apm_cli.deps.root_declarations import dev_root_kept
     from apm_cli.models.dependency.materialization import (
         nested_materialization_pairs,
         nested_root_declaration_message,
@@ -151,10 +152,14 @@ def reject_nested_root_declarations(apm_package: Any) -> None:
     from apm_cli.models.dependency.replacement import project_manifest_dependencies
 
     try:
+        production = project_manifest_dependencies(apm_package, include_dev=False)
         refs = project_manifest_dependencies(apm_package)
     except (ValueError, TypeError):
         return  # an unbindable or rootless replace table is the resolver's to report
-    roots = _nesting_candidates([ref for ref in refs if not ref.is_marketplace])
+    # The resolver's own root selection: a dev root production already selects is skipped.
+    selected = {ref.get_resolution_key() for ref in production}
+    kept = production + [ref for ref in refs[len(production) :] if dev_root_kept(ref, selected)]
+    roots = _nesting_candidates([ref for ref in kept if not ref.is_marketplace])
     nested = nested_materialization_pairs(roots, Path("apm_modules"))
     if nested:
         raise DirectDependencyError(

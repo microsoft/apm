@@ -1477,7 +1477,8 @@ def _fold(path: str) -> str:
 def _link_targets(artifacts: ArtifactSnapshotSet) -> dict[tuple[str, str], list[str]]:
     """``(root id, folded root-relative target) -> ["<root id>:<link>", ...]``, every
     captured link whose target lies inside a captured root (two links may share one
-    target), from the recorded readlink strings only."""
+    target), from the recorded readlink strings only. A target through other captured
+    links (chained hops) is followed to where it lands. O(links^2) per snapshot set."""
     import os
 
     from apm_cli.utils.path_security import strip_extended_prefix_text
@@ -1487,24 +1488,46 @@ def _link_targets(artifacts: ArtifactSnapshotSet) -> dict[tuple[str, str], list[
         return _fold(os.path.normpath(strip_extended_prefix_text(os.fspath(path))))
 
     roots = [(root_id, canonical(snap.root)) for root_id, snap in artifacts.snapshots]
-    targets: dict[tuple[str, str], list[str]] = {}
+    links: dict[str, tuple[str, str, str]] = {}  # link path -> (root id, link, target)
     for root_id, snapshot in artifacts.snapshots:
         for entry in snapshot.entries:
             if entry.kind != "symlink" or not entry.fingerprint:
                 continue
             link = os.path.join(canonical(snapshot.root), *entry.relative_path.split("/"))
             target = canonical(os.path.join(os.path.dirname(link), canonical(entry.fingerprint)))
-            best: tuple[str, str, str] | None = None
-            for other_id, base in roots:
-                if target == base or target.startswith(base + os.sep):
-                    rel = os.path.relpath(target, base).replace(os.sep, "/")
-                    rel = "" if rel == "." else rel
-                    if best is None or len(base) > len(best[1]):
-                        best = (other_id, base, rel)
-            if best is not None:
-                # The most specific (longest) containing root names the target.
-                key = (best[0], best[2])
-                targets.setdefault(key, []).append(f"{root_id}:{entry.relative_path}")
+            links[link] = (root_id, entry.relative_path, target)
+
+    def resolved(lexical: str) -> str:
+        # Follow captured link hops: a target, or an ancestor of it, that is itself a
+        # captured link (home/.claude -> .config/claude with home/.config -> dotfiles).
+        # A cycle keeps the lexical target.
+        target, seen = lexical, set()
+        while True:
+            hop = max(
+                (path for path in links if target == path or target.startswith(path + os.sep)),
+                key=len,
+                default=None,
+            )
+            if hop is None:
+                return target
+            if hop in seen:
+                return lexical
+            seen.add(hop)
+            target = canonical(links[hop][2] + target[len(hop) :])
+
+    targets: dict[tuple[str, str], list[str]] = {}
+    for root_id, relative_path, lexical in links.values():
+        target = resolved(lexical)
+        best: tuple[str, str, str] | None = None
+        for other_id, base in roots:
+            if target == base or target.startswith(base + os.sep):
+                rel = os.path.relpath(target, base).replace(os.sep, "/")
+                rel = "" if rel == "." else rel
+                if best is None or len(base) > len(best[1]):
+                    best = (other_id, base, rel)
+        if best is not None:
+            # The most specific (longest) containing root names the target.
+            targets.setdefault((best[0], best[2]), []).append(f"{root_id}:{relative_path}")
     return targets
 
 

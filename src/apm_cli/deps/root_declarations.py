@@ -21,6 +21,20 @@ if TYPE_CHECKING:
     from .dependency_graph import DependencyTree
 
 
+def dev_root_kept(dep_ref: DependencyReference, selected_keys: set[str]) -> bool:
+    """Production wins (#6448): a dev root is kept only while no root already selected
+    holds its resolution key; a kept root's key joins *selected_keys*.
+
+    The one rule for both the resolver's root queue and the pre-write nesting check,
+    so the check never refuses a dev root the resolver would skip.
+    """
+    key = dep_ref.get_resolution_key()
+    if key in selected_keys:
+        return False
+    selected_keys.add(key)
+    return True
+
+
 def root_declarations_refused(
     tree: DependencyTree, root_refs: list[DependencyReference], modules_dir: Path
 ) -> bool:

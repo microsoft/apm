@@ -298,3 +298,28 @@ def test_i10_x1_proves_a_recorded_file_through_chained_links(
 
     assert bool(found) is flagged, found
     assert (dotfiles / "claude" / remove).exists() is False
+
+
+def test_i10_a_link_cycle_beside_the_chain_terminates_and_still_judges(tmp_path: Path) -> None:
+    """The hop walk is cycle-guarded: ``home/a -> b`` and ``home/b -> a`` never loop, and a
+    recorded removal through ``home/.claude -> dotfiles/claude`` is still proven."""
+    from apm_cli.deps.lockfile import LockFile
+    from tests.lifecycle import oracles
+
+    home, dotfiles = _user_root_world(tmp_path)
+    (home / "a").symlink_to("b", target_is_directory=True)
+    (home / "b").symlink_to("a", target_is_directory=True)
+    lock = LockFile()
+    lock.local_deployed_file_hashes = {".claude/skills/x/SKILL.md": "recorded"}
+
+    def observe() -> oracles.Observation:
+        artifacts = ArtifactSnapshotSet.capture({"home": home, "dotfiles": dotfiles})
+        return oracles.Observation(None, artifacts, frozenset(), home, lock, user_scope=True)
+
+    before = observe()
+    (dotfiles / "claude" / "skills" / "x" / "SKILL.md").unlink()
+    after = observe()
+
+    found = oracles._CHECKS["I10"](before, after, None, None, oracles.Operation("uninstall"))
+
+    assert found == [], found
