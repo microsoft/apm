@@ -156,10 +156,12 @@ def mask_resolved_values(text: Any) -> Any:
     output keeps every byte. Cost: one ``sys.modules`` lookup per rendered text,
     then one substring scan per registered form.
     """
+    # A registry another thread is still importing has registered nothing yet.
     registry = sys.modules.get("apm_cli.utils.secret_registry")
-    if registry is None or not isinstance(text, str):
+    mask_registered = getattr(registry, "mask_registered", None)
+    if mask_registered is None or not isinstance(text, str):
         return text
-    return registry.mask_registered(text, REDACTED)
+    return mask_registered(text, REDACTED)
 
 
 def redact_secrets(text: str) -> str:

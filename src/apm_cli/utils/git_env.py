@@ -560,10 +560,9 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
     }
     env["GIT_TRACE_REDACT"] = "1"
     if "GIT_ASKPASS" in env or "SSH_ASKPASS" in env:
-        # Never an answering askpass ("echo", or one inherited): R177c. With no
-        # terminal prompt too: git falls back to /dev/tty if the askpass cannot run.
-        # APM's own askpass is left as it is, so an env that dropped GIT_ASKPASS on
-        # purpose (native helpers) does not get it back.
+        # Never an answering askpass ("echo", or one inherited): R177c. With no terminal prompt too:
+        # git falls back to /dev/tty if the askpass cannot run. APM's own askpass is left as it is,
+        # so an env that dropped GIT_ASKPASS on purpose (native helpers) does not get it back.
         ours = non_answering_askpass()
         if any(env.get(name, ours) != ours for name in ("GIT_ASKPASS", "SSH_ASKPASS")):
             set_non_answering_prompts(env)

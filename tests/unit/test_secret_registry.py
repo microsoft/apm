@@ -281,3 +281,15 @@ def test_a_raw_print_of_a_resolved_secret_is_masked_by_the_process_stream(monkey
     _RESOLUTION_POINTS[point](monkeypatch, secret)
     print(_sentence(secret))
     assert out.getvalue() == _sentence("[REDACTED]") + "\n"
+
+
+def test_a_registry_still_being_imported_masks_nothing_and_never_raises(monkeypatch):
+    """Parallel resolution: one thread imports the registry while another renders output."""
+    import sys
+    import types
+
+    from apm_cli.utils.credential_rendering import redact_secrets
+
+    monkeypatch.setitem(sys.modules, "apm_cli.utils.secret_registry", types.ModuleType("partial"))
+    text = _sentence("q-plain-word")
+    assert redact_secrets(text) == text
