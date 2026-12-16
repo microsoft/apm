@@ -71,12 +71,16 @@ def manifest_record_path(workspace: Path) -> Path:
 
 
 def workspaces_naming(
-    manifest: Path, unlistable: list[Path] | None = None, records: list[Path] | None = None
+    manifest: Path,
+    unlistable: list[Path] | None = None,
+    records: list[Path] | None = None,
+    unreadable: list[Path] | None = None,
 ) -> list[Path]:
     """The workspaces of records naming *manifest* as the apm.yml they wrote (#6383): a
     ``--root D`` install from S keys its record by D but writes S/apm.yml. A store that
     cannot be listed raises, or returns *unlistable* when given (#6649). *records*, when
-    given, is the store's listing a caller already made: no second listing (J2)."""
+    given, is the store's listing a caller already made: no second listing (J2). Each
+    record that cannot be read is appended to *unreadable*, when given: it may name it."""
     from apm_cli.utils.path_security import entries_named, read_regular_file
 
     try:
@@ -96,6 +100,8 @@ def workspaces_naming(
             named = {os.path.realpath(record["manifest"]), record.get("resolved")}
             workspace = Path(record["workspace"])
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            if unreadable is not None:
+                unreadable.append(path)
             continue  # another project's record this one cannot read: not this one's
         if target in named:
             found.append(workspace)

@@ -27,7 +27,13 @@ def unfinished_install_advice(
     ``deploys=False`` checks only the manifest record: the workspace is where the
     command reads ``apm.yml``, not where it deploys (``--root``).
     """
-    from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir, manifest_file
+    from apm_cli.core.scope import (
+        InstallScope,
+        apm_modules_linked,
+        get_apm_home,
+        get_modules_dir,
+        manifest_file,
+    )
     from apm_cli.install.deploy_replay_state import unfinished_deploy
     from apm_cli.install.journal_modes import store_owner
     from apm_cli.install.locking import record_owner_alive
@@ -58,8 +64,9 @@ def unfinished_install_advice(
             return refused_record(listed, exc)
     # This workspace's own record, then any record keyed elsewhere (--root) that names
     # the apm.yml this workspace reads.
+    unreadable: list[Path] = []
     try:  # an unlistable record store may hide a --root record naming this apm.yml (#6649)
-        named = workspaces_naming(manifest_file(workspace))
+        named = workspaces_naming(manifest_file(workspace), unreadable=unreadable)
     except OSError as exc:
         return (
             f"An interrupted install's records cannot be listed ({exc}){stopped}. "
@@ -76,6 +83,12 @@ def unfinished_install_advice(
             manifest = unfinished_manifest_advice(owner, stops=stops, user_scope=user)
         if manifest is not None:
             return manifest
+    if unreadable and apm_modules_linked(workspace):
+        # A linked apm_modules holds no marker listing, so nothing ties a --root record
+        # to this apm.yml once it cannot be read: fail closed on a dead one (#6649).
+        for path in unreadable:
+            if not record_owner_alive(path):
+                return refused_record(path, ValueError("it cannot be read"))
     if not deploys:
         return None
 

@@ -403,6 +403,36 @@ def test_settling_two_marked_folders_lists_the_journal_folder_once(
     assert len(listed) == 1, listed
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")
+def test_a_torn_root_record_stops_a_source_whose_apm_modules_is_linked(tmp_path: Path, monkeypatch):
+    """#6649 review (unfinished_marker.py:181; red at 77a4d239: S's readers went on):
+    ``apm install --root D`` from S, whose apm_modules is a link, so no marker of S can
+    list D's record. Once that record is torn nothing names S/apm.yml any more: S's
+    reader fails closed on it. An unlinked S that the record never marked is not
+    stopped by another folder's unreadable record."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source, deploy, shared = tmp_path / "S", tmp_path / "D", tmp_path / "shared"
+    for folder in (source, deploy, shared):
+        folder.mkdir()
+    (source / "apm.yml").write_bytes(_PRIOR)
+    record = manifest_record_path(deploy)
+    record.parent.mkdir(parents=True)
+    record.write_bytes(b"{")  # the kill tore D's record
+    (source / "apm_modules").mkdir()
+
+    assert unfinished_install_advice(InstallScope.PROJECT, source, stops=True) is None
+    (source / "apm_modules").rmdir()
+    (source / "apm_modules").symlink_to(shared, target_is_directory=True)
+
+    advice = unfinished_install_advice(InstallScope.PROJECT, source, stops=True)
+
+    assert advice is not None and str(record) in advice, advice
+    assert record.read_bytes() == b"{"
+
+
 def test_a_linked_apm_yml_marks_and_settles_the_folder_it_names(tmp_path: Path, monkeypatch):
     """#6649 review (manifest_journal.py:313): S/apm.yml links to T/apm.yml, so an install
     in S publishes T's file. T is marked before the record, and unmarked by the identity
