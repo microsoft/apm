@@ -104,7 +104,7 @@ def _plugin_finding(
         ref=ref,
         status="supported",
         reason=f"Enabled plugin from marketplace '{market}'; it will be recorded as {plugin_id}.",
-        dependency=plugin_id,
+        dependency={"name": name, "marketplace": market},
         marketplace={"name": market, "source": location, **({"ref": ref} if ref else {})},
     )
     return finding
@@ -173,10 +173,14 @@ def _mcp_finding(name: str, entry: Any, harness: str, where: str) -> dict[str, A
 
 
 def _declared(data: Any) -> tuple[set[str], set[str], set[str]]:
-    """Plugin references, MCP names and marketplace names the manifest already declares."""
+    """``name@marketplace`` plugin references, MCP names and marketplace names already declared."""
     dependencies = data.get("dependencies") if isinstance(data, Mapping) else None
     dependencies = dependencies if isinstance(dependencies, Mapping) else {}
-    apm = {entry for entry in dependencies.get("apm") or () if isinstance(entry, str)}
+    apm = {
+        f"{entry.get('name')}@{entry.get('marketplace')}"
+        for entry in dependencies.get("apm") or ()
+        if isinstance(entry, Mapping) and entry.get("marketplace")
+    }
     mcp = {
         str(entry.get("name") if isinstance(entry, Mapping) else entry)
         for entry in dependencies.get("mcp") or ()
@@ -230,7 +234,7 @@ def harness_findings(root: Path, data: Any, *, user_scope: bool) -> list[dict[st
 def harness_additions(findings: list[dict[str, Any]], data: Any) -> dict[str, list[Any]]:
     """The manifest entries the supported harness findings add, each named once."""
     _, _, markets = _declared(data)
-    plugins: list[str] = []
+    plugins: list[dict[str, str]] = []
     servers: list[dict[str, Any]] = []
     marketplaces: list[dict[str, str]] = []
     for finding in findings:

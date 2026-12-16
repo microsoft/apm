@@ -156,8 +156,8 @@ the author and target harness remain responsible for compliance.
   Agent Plugins in `.github/copilot/settings.json`, and each harness's MCP
   config (`.mcp.json`, `.github/mcp.json`; with `-g`, `~/.claude.json` and
   `~/.copilot/mcp-config.json`). An enabled plugin is reported with its
-  marketplace source and ref and recorded as `plugin@marketplace`, with a
-  `marketplaces:` entry. A plugin whose marketplace is not declared with a git
+  marketplace source and ref and recorded as a `name` plus `marketplace`
+  dependency, with a `marketplaces:` entry. A plugin whose marketplace is not declared with a git
   source is `unresolvable`: it is reported with the reason and never recorded,
   and the run still exits `0`. An MCP server is recorded as a self-defined
   `dependencies.mcp` entry; `env` and `headers` values are recorded by name

@@ -156,6 +156,15 @@ def _changed(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> set[str
     return found
 
 
+def _plugin_refs(deps: dict) -> list[str]:
+    """The ``name@marketplace`` of each marketplace plugin in dependencies.apm."""
+    return [
+        f"{entry['name']}@{entry['marketplace']}"
+        for entry in deps.get("apm") or []
+        if isinstance(entry, dict) and "marketplace" in entry
+    ]
+
+
 def _findings(result: CommandResult, kind: str) -> dict[str, dict]:
     report = json.loads(result.stdout)
     return {f.get("name"): f for f in report["findings"] if f.get("kind") == kind}
@@ -196,7 +205,7 @@ def test_apply_records_them_and_leaves_native_settings_untouched(
     world.run("init", "--discover", "--apply", "--yes", phase="apply")
 
     deps = world.dependencies()
-    assert f"{_PLUGIN}@{_MARKET}" in [str(entry) for entry in deps.get("apm") or []], deps
+    assert f"{_PLUGIN}@{_MARKET}" in _plugin_refs(deps), deps
     servers = [e.get("name") if isinstance(e, dict) else e for e in deps.get("mcp") or []]
     assert _SERVER in servers, deps
     for snapshot, path in zip(native, (world.settings, world.mcp), strict=True):
@@ -227,7 +236,7 @@ def test_an_unresolvable_plugin_is_reported_with_its_reason_and_not_recorded(
     assert "nowhere" in orphan["reason"], orphan
 
     world.run("init", "--discover", "--apply", "--yes", phase="apply")
-    recorded = [str(e) for e in world.dependencies().get("apm") or []]
+    recorded = _plugin_refs(world.dependencies())
     assert f"{_PLUGIN}@{_MARKET}" in recorded, recorded
     assert not any("orphan" in entry for entry in recorded), recorded
 

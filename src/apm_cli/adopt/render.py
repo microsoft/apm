@@ -33,7 +33,11 @@ class DiscoveryLogger(CommandLogger):
             )
             self.info(f"{finding['status']}: {subject} -- {finding['reason']}")
         for entry in report["additions"]:
-            shown = entry if isinstance(entry, str) else f"path: {entry['path']}"
+            shown = (
+                f"{entry['name']}@{entry['marketplace']}"
+                if "marketplace" in entry
+                else f"path: {entry['path']}"
+            )
             self.info(f"apm.yml dependencies.apm: {shown}")
         for entry in report.get("mcp_additions") or ():
             self.info(f"apm.yml dependencies.mcp: {entry['name']}")
