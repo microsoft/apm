@@ -31,7 +31,7 @@
     },
     "manifest-1.0.0-rc.2.schema.json": {
       "$id": "https://microsoft.github.io/apm/specs/schemas/manifest-1.0.0-rc.2.schema.json",
-      "sha256": "cbd2e3c945455ae20d597b2da7b0e25ea1f33bad1763377a9d40e99e56a9a00e"
+      "sha256": "bb40ca7c3731317008f698afbb8c3234755b51541e899de3d9cd8dc2f7825413"
     },
     "manifest-source-replacements-v1.schema.json": {
       "$id": "https://microsoft.github.io/apm/specs/schemas/manifest-source-replacements-v1.schema.json",
