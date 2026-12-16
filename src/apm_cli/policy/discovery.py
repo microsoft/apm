@@ -872,10 +872,6 @@ def _resolve_and_persist_chain(
 
     cache_key = leaf_cache_ref if leaf_source else ""
     if cache_key and stale_ancestor is None:
-        local_files = {
-            **_opened_files.chain_file_identities(chain_sources),
-            **_opened_files.identities([*(discovery_opened or ()), *opened]),
-        }
         _write_cache(
             cache_key,
             merged,
@@ -884,7 +880,10 @@ def _resolve_and_persist_chain(
             raw_bytes_hash=fetch_result.raw_bytes_hash,
             warnings=fetch_result.warnings,
             rule_origins=fetch_result.rule_origins,
-            local_files=_opened_files.without_file_leaf(local_files, leaf_source),
+            local_files={
+                **_opened_files.chain_file_identities(chain_sources),
+                **_opened_files.identities([*(discovery_opened or ()), *opened]),
+            },
         )
 
     fetch_result.policy = merged

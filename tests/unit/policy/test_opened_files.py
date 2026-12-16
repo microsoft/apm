@@ -117,22 +117,34 @@ def test_a_cache_written_before_local_file_tracking_is_a_miss(monkeypatch, tmp_p
     assert discovery._read_cache_entry(ref, project) is None
 
 
-def test_a_file_leaf_keys_its_ancestors_but_not_itself(monkeypatch, tmp_path) -> None:
-    """A file leaf is re-read from disk every run, so its cache entry, read only when
-    the same ref resolves remotely, is keyed by its local ancestors alone."""
+def test_a_deleted_file_leaf_never_enforces_as_its_remote_namesake(monkeypatch, tmp_path) -> None:
+    """QL #6657: ref R read first as a local file (X), then, with the file gone, as the
+    remote repo it names (Y), must enforce Y, never the deleted file's X; restored, X."""
     from apm_cli.policy import discovery
 
     project = _isolated_cache(monkeypatch, tmp_path)
     monkeypatch.chdir(project)
-    parent = project / "policies" / "strict.yml"
-    parent.parent.mkdir()
-    parent.write_text(_ALLOW.format(name="strict"), encoding="utf-8")
-    leaf_ref = "policies/leaf.yml"
-    leaf = project / leaf_ref
-    leaf.write_text("name: leaf\nextends: policies/strict.yml\n", encoding="utf-8")
-    discovery.discover_policy_with_chain(project, policy_override=leaf_ref, no_cache=True)
-    leaf.unlink()
+    (project / "base.yml").write_text(_ALLOW.format(name="base"), encoding="utf-8")
+    ref = "acme/policy-repo"
+    leaf = project / ref
+    leaf.parent.mkdir()
+    local_x = "name: local\nversion: 1.0.0\nenforcement: block\nextends: base.yml\n"
+    leaf.write_text(local_x, encoding="utf-8")
+    remote_y = "name: remote\nversion: 1.0.0\nenforcement: warn\n"
+    fetched: list[str] = []
 
-    assert discovery._read_cache_entry(leaf_ref, project) is not None
-    parent.write_text(_ALLOW.format(name="edited"), encoding="utf-8")
-    assert discovery._read_cache_entry(leaf_ref, project) is None
+    def remote(repo_ref, path):
+        fetched.append(repo_ref)
+        return remote_y, None
+
+    monkeypatch.setattr(discovery, "_fetch_github_contents", remote)
+
+    cold = discovery.discover_policy_with_chain(project, policy_override=ref)
+    leaf.unlink()
+    warm = discovery.discover_policy_with_chain(project, policy_override=ref)
+    leaf.write_text(local_x, encoding="utf-8")
+    restored = discovery.discover_policy_with_chain(project, policy_override=ref)
+
+    assert cold.policy.enforcement == "block"
+    assert (warm.policy.enforcement, warm.cached, fetched) == ("warn", False, [ref])
+    assert restored.policy.enforcement == "block"

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import json
 import os
 import shutil
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from unittest.mock import patch
@@ -20,6 +23,12 @@ from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import GitCommit, LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackage, LocalPackageFactory
+from tests.utils.local_scripted_https_proxy import (
+    ScriptedHttpsProxy,
+    ScriptedRequest,
+    ScriptedResponse,
+    local_scripted_https_proxy,
+)
 
 pytestmark = [
     pytest.mark.e2e,
@@ -29,6 +38,8 @@ pytestmark = [
 
 _POLICY_SOURCE = "dev.azure.com/contoso/apm/apm-policy"
 _POLICY_REMOTE = "https://dev.azure.com/contoso/project/_git/govern-contract"
+_REMOTE_PAT = "govern-contract-remote-pat"
+_REMOTE_HOST = _POLICY_SOURCE.split("/", 1)[0]
 _POLICY_DIAGNOSTIC = f"Policy: org:{_POLICY_SOURCE} (cached"
 _EXPECTED_BUNDLE_FILES = {
     "instructions/govern-rules.instructions.md",
@@ -45,6 +56,9 @@ class _PolicyMatrix:
     """Structured cold and warm evidence for one project state."""
 
     cold_status: dict[str, object]
+    warm_fetch_status: dict[str, object]
+    warm_fetch_requests: int
+    warm_cached_requests: int
     warm_status: dict[str, object]
     cold_audit: dict[str, object]
     warm_audit: dict[str, object]
@@ -231,6 +245,27 @@ def _json_output(result: CommandResult) -> dict[str, object]:
     return payload
 
 
+@contextlib.contextmanager
+def _remote_policy(
+    project_root: Path, leaf_text: str, *, env: dict[str, str]
+) -> Iterator[tuple[dict[str, str], ScriptedHttpsProxy]]:
+    """Serve *leaf_text* at R's remote meaning: its host's contents API."""
+    host, repo_path = _POLICY_SOURCE.split("/", 1)
+    route = f"/api/v3/repos/{repo_path}/contents/apm-policy.yml"
+    body = json.dumps(
+        {"encoding": "base64", "content": base64.b64encode(leaf_text.encode()).decode()}
+    ).encode()
+
+    def contents(request: ScriptedRequest) -> ScriptedResponse:
+        if request.path != route:
+            return ScriptedResponse(404)
+        return ScriptedResponse(200, {"Content-Type": "application/json"}, body)
+
+    tls = project_root.parent / f"{project_root.name}-remote-tls"
+    with local_scripted_https_proxy(tls, {host: contents}) as proxy:
+        yield {**proxy.child_environment(env), "ADO_APM_PAT": _REMOTE_PAT}, proxy
+
+
 def _run_policy_matrix(
     runner: ApmLifecycleRunner,
     project_root: Path,
@@ -261,27 +296,45 @@ def _run_policy_matrix(
     )
     cold_cache_policy, cold_cache_metadata = _policy_cache_bytes(project_root, env=env)
 
+    # The file at R is gone, so R now names the remote repository; the remote
+    # serves the same leaf and the product fetches and caches it itself.
+    remote_leaf = leaf.read_text(encoding="utf-8")
     leaf.unlink()
-    warm_status = _run_expected(
-        runner,
-        _policy_status_args(cold=False),
-        expected_returncode=expected_status_returncode,
-        scenario_id=f"{scenario_id}-warm-status",
-        cwd=project_root,
-        env=env,
-    )
-    warm_audit = _run_expected(
-        runner,
-        _audit_args(cold=False),
-        expected_returncode=expected_audit_returncode,
-        scenario_id=f"{scenario_id}-warm-audit",
-        cwd=project_root,
-        env=env,
-    )
+    with _remote_policy(project_root, remote_leaf, env=env) as (remote_env, proxy):
+        warm_fetch_status = _run_expected(
+            runner,
+            _policy_status_args(cold=False),
+            expected_returncode=expected_status_returncode,
+            scenario_id=f"{scenario_id}-warm-fetch-status",
+            cwd=project_root,
+            env=remote_env,
+        )
+        warm_fetch_requests = len(proxy.requests_to(_REMOTE_HOST))
+        proxy.clear()
+        warm_status = _run_expected(
+            runner,
+            _policy_status_args(cold=False),
+            expected_returncode=expected_status_returncode,
+            scenario_id=f"{scenario_id}-warm-status",
+            cwd=project_root,
+            env=remote_env,
+        )
+        warm_audit = _run_expected(
+            runner,
+            _audit_args(cold=False),
+            expected_returncode=expected_audit_returncode,
+            scenario_id=f"{scenario_id}-warm-audit",
+            cwd=project_root,
+            env=remote_env,
+        )
+        warm_cached_requests = len(proxy.requests_to(_REMOTE_HOST))
     warm_cache_policy, warm_cache_metadata = _policy_cache_bytes(project_root, env=env)
 
     return _PolicyMatrix(
         cold_status=_json_output(cold_status),
+        warm_fetch_status=_json_output(warm_fetch_status),
+        warm_fetch_requests=warm_fetch_requests,
+        warm_cached_requests=warm_cached_requests,
         warm_status=_json_output(warm_status),
         cold_audit=_json_output(cold_audit),
         warm_audit=_json_output(warm_audit),
@@ -680,11 +733,26 @@ def _assert_policy_cache_contract(matrix: _PolicyMatrix) -> None:
     assert matrix.cold_status["outcome"] == "found"
     assert matrix.cold_status["cached"] is False
     assert matrix.cold_status["enforcement"] == "block"
+    # The file at R is gone: R's remote is fetched once, then served from cache
+    # (was: the deleted file's cached composition served as R's remote, #6475).
+    assert matrix.warm_fetch_status["cached"] is False
+    assert matrix.warm_fetch_requests > 0
+    assert matrix.warm_cached_requests == 0
     assert matrix.warm_status["outcome"] == "found"
     assert matrix.warm_status["cached"] is True
     assert matrix.warm_status["enforcement"] == "block"
     assert matrix.cold_cache_policy == matrix.warm_cache_policy
-    assert matrix.cold_cache_metadata == matrix.warm_cache_metadata
+    # Was byte-equal metadata: the deleted file's entry, never rewritten. R's
+    # fetched remote now rewrites it with the same chain, keyed without the leaf.
+    cold_meta = json.loads(matrix.cold_cache_metadata)
+    warm_meta = json.loads(matrix.warm_cache_metadata)
+    for key in ("repo_ref", "chain_refs", "schema_version", "warnings", "fingerprint"):
+        assert warm_meta.get(key) == cold_meta.get(key), key
+    assert warm_meta.get("local_files") == {
+        path: identity
+        for path, identity in cold_meta["local_files"].items()
+        if not Path(path).as_posix().endswith(_POLICY_SOURCE)
+    }
 
     cached_policy = load_yaml_str(matrix.cold_cache_policy.decode("utf-8"))
     assert cached_policy["dependencies"]["require_pinned_constraint"] is True
@@ -720,6 +788,7 @@ def _assert_policy_observations_equal(matrix: _PolicyMatrix, *, enforcement: str
         "source": f"file:{_POLICY_SOURCE}",
         "enforcement": enforcement,
     }
+    # The org: label now carries R's fetched remote, not the deleted file (#6475).
     assert warm_policy == {**cold_policy, "source": f"org:{_POLICY_SOURCE}"}
     assert matrix.cold_audit == {
         **matrix.warm_audit,
