@@ -366,3 +366,29 @@ def test_a_skills_config_edited_past_the_size_limit_is_refused_not_ignored(
 
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
         discover_skills(member.parent)
+
+
+def test_a_sealed_skills_config_parses_as_its_unsealed_twin(tmp_path: Path) -> None:
+    """Sealed and unsealed reads accept the same encodings: a UTF-8-BOM config the
+    plain read ignores is ignored when sealed too, so a kept image discovers the
+    same skills as the bytes it was copied from."""
+    from apm_cli.integration.skill_discovery import discover_skills
+    from apm_cli.utils.sealed_files import seal_image
+
+    files = {
+        "skills.sh.json": b'\xef\xbb\xbf{"paths": ["custom"]}',
+        "custom/x/SKILL.md": b"---\nname: x\ndescription: custom\n---\nbody\n",
+    }
+    roots = []
+    for base in ("apm_modules/_local/kit", "plain/kit"):
+        root = tmp_path / base
+        for rel, data in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(data)
+        roots.append(root)
+    digests = {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()}
+    seal_image(roots[0], {}, digests, owner="kit")
+
+    sealed, plain = discover_skills(roots[0]), discover_skills(roots[1])
+    assert sealed.subpaths() == plain.subpaths()
+    assert sealed.warnings == plain.warnings
