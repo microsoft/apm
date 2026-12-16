@@ -60,7 +60,8 @@ _STATE_FILES = ("apm.yml", "apm.lock.yaml")
 _NOTICE = (
     "policy uses schema 0.9, newer than this APM supports (0.1); "
     "unknown fields are ignored. "
-    "Upgrade APM to a release that reads OpenAPM policy schema 0.9."
+    "Upgrade APM to a release that reads OpenAPM policy schema 0.9, or set $schema "
+    "to a published policy schema this APM reads (policy-v0.1)."
 )
 
 

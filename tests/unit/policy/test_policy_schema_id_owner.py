@@ -172,3 +172,33 @@ def test_the_published_rc2_policy_id_is_enforced_as_without_it() -> None:
 
     assert pinned == unpinned
     assert pinned_warnings == unpinned_warnings
+
+
+def test_a_not_published_refusal_names_the_published_pins() -> None:
+    """0.1.100: the remedy names the published ids this APM reads, not an upgrade."""
+    from urllib.parse import urlparse
+
+    with pytest.raises(UnsupportedPolicySchemaError) as caught:
+        _load(f"{_SCHEMAS}policy-1.0.0-rc.1.schema.json")
+    message = str(caught.value)
+    parsed = [urlparse(word) for word in message.split()]
+    named = {url.path for url in parsed if url.scheme == "https"}
+
+    assert "Set $schema to a published policy schema this APM reads" in message
+    assert "Upgrade APM" not in message
+    assert named >= {
+        "/apm/specs/schemas/policy-v0.1.schema.json",
+        "/apm/specs/schemas/policy-1.0.0-rc.2.schema.json",
+    }, message
+
+
+def test_a_major_1_newer_notice_names_the_major_1_pin() -> None:
+    """0.1.100: the notice names the newest published pin of the named major."""
+    _, warnings = _load(f"{_SCHEMAS}policy-1.1.0.schema.json")
+
+    assert warnings == [
+        "policy uses schema 1.1.0, newer than this APM supports (1.0.0-rc.2); "
+        "unknown fields are ignored. Upgrade APM to a release that reads OpenAPM "
+        "policy schema 1.1.0, or set $schema to a published policy schema this APM "
+        "reads (policy-1.0.0-rc.2)."
+    ]

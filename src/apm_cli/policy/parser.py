@@ -148,6 +148,29 @@ def _unpublished(version: SchemaVersion) -> bool:
 _SCHEMA_ATTR = "_apm_policy_schema"
 
 
+def _published_pins() -> str:
+    """The published policy schema URLs this APM reads, newest major last."""
+    from ..models.openapm_schema_id import SCHEMA_BASE
+
+    names = [_POLICY_SCHEMA_ID] + [
+        f"policy-{text}.schema.json" for text in sorted(_PUBLISHED_FROM_MAJOR_1)
+    ]
+    return " or ".join(SCHEMA_BASE + name for name in names)
+
+
+def _published_pin(major: int) -> str:
+    """The newest published policy schema id stem this APM reads for *major*."""
+    if major == 0:
+        return _POLICY_SCHEMA_ID.removesuffix(".schema.json")
+    from ..models.openapm_schema_id import parse_version
+
+    newest = max(_PUBLISHED_FROM_MAJOR_1, key=lambda text: parse_version(text).sort_key())
+    return f"policy-{newest}"
+
+
+_PIN_PUBLISHED = "or pin a published policy schema this APM reads"
+
+
 def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
     """Validate the ``$schema`` pin; raise when this APM cannot read the contract.
 
@@ -157,9 +180,9 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
         return None
     pin = data["$schema"]
     majors = " or ".join(f"major {major}" for major in sorted(_NEWEST_KNOWN))
-    from ..models.openapm_schema_id import SCHEMA_BASE, parse_schema_id
+    from ..models.openapm_schema_id import parse_schema_id
 
-    remedy = f"Upgrade APM, or set $schema to {SCHEMA_BASE}{_POLICY_SCHEMA_ID}"
+    pins = _published_pins()
     version = parse_schema_id(pin, "policy")
     if version is not None and version.major in _NEWEST_KNOWN and _unpublished(version):
         version = None
@@ -167,25 +190,28 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
         shown = printable_ascii_text(pin if isinstance(pin, str) else _type_name(pin))
         raise UnsupportedPolicySchemaError(
             f"apm-policy.yml $schema {shown!r} is not a published OpenAPM policy "
-            f"schema; this APM supports policy {majors}. {remedy}"
+            f"schema; this APM supports policy {majors}. Set $schema to a published "
+            f"policy schema this APM reads: {pins}"
         )
     if version.major not in _NEWEST_KNOWN:
         raise UnsupportedPolicySchemaError(
             f"apm-policy.yml $schema {printable_ascii_text(pin)} targets OpenAPM policy "
-            f"major {version.major}; this APM supports policy {majors}. {remedy}"
+            f"major {version.major}; this APM supports policy {majors}. Upgrade APM, "
+            f"{_PIN_PUBLISHED}: {pins}"
         )
     if _newer_than_reader(version):
         reader = _NEWEST_KNOWN[version.major]
         named = f"{version.major}.{version.minor}" if version.major == 0 else version.text
-        upgrade = f"Upgrade APM to a release that reads OpenAPM policy schema {named}."
+        upgrade = f"Upgrade APM to a release that reads OpenAPM policy schema {named}"
         if data.get("schema_required") is True:
             raise UnsupportedPolicySchemaError(
                 f"policy '{_policy_label(data)}' requires OpenAPM policy schema "
-                f"{named}; this APM reads {reader}. {upgrade}"
+                f"{named}; this APM reads {reader}. {upgrade}."
             )
         warnings.append(
             f"policy uses schema {named}, newer than this APM supports "
-            f"({reader}); unknown fields are ignored. {upgrade}"
+            f"({reader}); unknown fields are ignored. {upgrade}, or set $schema to a "
+            f"published policy schema this APM reads ({_published_pin(version.major)})."
         )
     return version
 

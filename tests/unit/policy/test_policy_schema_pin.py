@@ -232,7 +232,8 @@ def test_a_newer_minor_is_announced_once_across_extends_and_phases(
     assert lines == [
         "[!] policy uses schema 0.3, newer than this APM supports (0.1); "
         "unknown fields are ignored. Upgrade APM to a release that reads "
-        "OpenAPM policy schema 0.3."
+        "OpenAPM policy schema 0.3, or set $schema to a published policy schema "
+        "this APM reads (policy-v0.1)."
     ], out
 
 
@@ -501,7 +502,8 @@ def test_status_shows_one_newest_notice_across_extends(tmp_path: Path, cache_roo
     assert notices == [
         "policy uses schema 0.3, newer than this APM supports (0.1); "
         "unknown fields are ignored. Upgrade APM to a release that reads "
-        "OpenAPM policy schema 0.3."
+        "OpenAPM policy schema 0.3, or set $schema to a published policy schema "
+        "this APM reads (policy-v0.1)."
     ], result.warnings
 
 
@@ -525,7 +527,8 @@ def test_a_trust_reader_announces_the_newer_minor_once(
     assert lines == [
         "[!] policy uses schema 0.9, newer than this APM supports (0.1); "
         "unknown fields are ignored. Upgrade APM to a release that reads "
-        "OpenAPM policy schema 0.9."
+        "OpenAPM policy schema 0.9, or set $schema to a published policy schema "
+        "this APM reads (policy-v0.1)."
     ], out
 
 
