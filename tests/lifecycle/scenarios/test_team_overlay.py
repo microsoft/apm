@@ -463,15 +463,15 @@ def test_a_personal_harness_on_the_shared_skills_root_never_takes_the_teams_file
     assert not [p for p in files if p.startswith(".agents/skills/")], (files, args)
 
 
-@pytest.mark.parametrize("policy", ["none", "deny"])
+@pytest.mark.parametrize("policy", ["none", "warn", "deny"])
 def test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named(
     tmp_path: Path, policy: str
 ) -> None:
     # #5955 INT (c) / #6608 (iv): copilot (team) owns .agents/skills/review from one
     # package; another team package scoped to codex ships a different "review" skill
     # that only Bob's personal codex would write to the same path. It is withheld with
-    # one [!] naming the path and the remedy (rc 0; QL), or refused (rc 1) under
-    # unmanaged_files: deny. The team's bytes and lock never move either way.
+    # one [!] naming the path and the remedy (rc 0, also under unmanaged_files: warn;
+    # QL), or refused (rc 1) under unmanaged_files: deny. The team's bytes and lock never move either way.
     world = TeamWorld(tmp_path)
     ana = _team_project(world, declared=("copilot",))
     ana.write("packages/mine/apm.yml", "name: mine\nversion: 1.0.0\ntargets: [codex]\n")
@@ -484,10 +484,11 @@ def test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named(
     bob = world.dev("bob", harness="codex")
     team_skill = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
     team_bytes, lock_before = team_skill.read_bytes(), world.lock_bytes(bob)
-    if policy == "deny":
-        source = tmp_path / "deny-policy.yml"
+    if policy != "none":
+        source = tmp_path / f"{policy}-policy.yml"
         source.write_text(
-            'name: deny\nversion: "1.0"\nenforcement: block\nunmanaged_files:\n  action: deny\n',
+            f'name: {policy}\nversion: "1.0"\nenforcement: block\n'
+            f"unmanaged_files:\n  action: {policy}\n",
             encoding="utf-8",
         )
         bob.env["APM_POLICY_SOURCE"] = str(source)
@@ -498,14 +499,14 @@ def test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named(
     assert result.returncode == (1 if policy == "deny" else 0), args
     assert team_skill.read_bytes() == team_bytes, args
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
-    named = [
-        line
-        for line in f"{result.stdout}\n{result.stderr}".splitlines()
-        if ".agents/skills/review" in line
-    ]
+    output = f"{result.stdout}\n{result.stderr}"
+    named = [line for line in output.splitlines() if ".agents/skills/review" in line]
+    collision = [line for line in named if "Not deploying your codex" in line]
+    if policy != "deny":
+        assert len(collision) == 1 and collision[0].lstrip().startswith("[!]"), (named, args)
+        assert "apm targets add codex" in collision[0] and "[x]" not in output, (named, args)
     if policy == "none":
-        assert len(named) == 1 and named[0].lstrip().startswith("[!]"), (named, args)
-        assert "apm targets add codex" in named[0] and "[x]" not in result.stdout, (named, args)
+        assert named == collision, (named, args)
     state = bob.project / ".git" / "apm" / "harness-overlay.json"
     files = (
         json.loads(state.read_text("utf-8")).get("receipt", {}).get("files", {})
