@@ -712,7 +712,7 @@ def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
             given = raw_args[at + 1]
         if given:  # where the command writes: a link resolved, as Click's resolve_path does
             roots.append(Path(os.path.realpath(os.path.join(cwd, given))))
-    linked = [manifest_referent_workspace(root) for root in roots if root != get_apm_home()]
+    linked = [manifest_referent_workspace(root) for root in roots]  # the user's apm.yml too
     return any(workspace_marked(root) for root in [*roots, *filter(None, linked)])
 
 

@@ -493,9 +493,7 @@ def reads_user_workspace(verb: str | None, raw_args: list[str]) -> bool:
 
         if not is_ci():
             return True
-    for arg in raw_args:
-        if arg == "--":
-            return False
+    for arg in raw_args:  # past a "--" too: it may be an option's value (``--file --``)
         if arg in ("--global", "--all") or (arg[:1] == "-" and arg[1:2] != "-" and "g" in arg):
             return True
     return False

@@ -136,16 +136,19 @@ def candidate_workspaces(
     cwd: Path,
     discovered: Path | None = None,
 ) -> list[tuple[Any, Path | None, bool]]:
-    """:func:`_selected_workspaces`, plus the folder each project candidate's linked
-    apm.yml names: an install run there marked it, and this command reads its apm.yml
-    (#6649). Only that apm.yml is read there, so its deploy journals are not."""
-    from apm_cli.core.scope import InstallScope, manifest_referent_workspace
+    """:func:`_selected_workspaces`, plus the folder each candidate's linked apm.yml
+    names (the user manifest's too): an install run there marked it, and this command
+    reads its apm.yml (#6649). Only that apm.yml is read there, not its deploy journals."""
+    from apm_cli.core.scope import InstallScope, get_apm_home, manifest_referent_workspace
 
     selected = _selected_workspaces(command, params, cwd, discovered)
     referents = [
-        manifest_referent_workspace(cwd if workspace is None else workspace)
+        manifest_referent_workspace(
+            workspace
+            if workspace is not None
+            else (get_apm_home() if scope == InstallScope.USER else cwd)
+        )
         for scope, workspace, _deploys in selected
-        if scope == InstallScope.PROJECT
     ]
     named = {workspace for _scope, workspace, _deploys in selected}
     extra = [(InstallScope.PROJECT, r, False) for r in dict.fromkeys(referents) if r]

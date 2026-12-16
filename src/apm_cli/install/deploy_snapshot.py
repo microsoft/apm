@@ -438,21 +438,26 @@ def _read_manifest(
     # The store is this user's alone (#5134).
     _modes.require_private_store(store, allow_group_home=allow_group_home)
     try:  # a kill-torn tail is set aside; any other unparsable line is corrupt (#6649)
-        lines = _modes.journal_lines(_modes.read_private_journal(store / _MANIFEST), _STAMP)
+        lines = _modes.journal_lines(_modes.read_private_journal(store / _MANIFEST), _refusal)
     except OSError as exc:
         raise ValueError(f"journal manifest unreadable: {exc}") from exc
     except RecursionError:
         raise ValueError("journal manifest is nested too deeply") from None
     except UnicodeDecodeError as exc:  # the journal is ASCII JSON: never a kill's tail
         raise ValueError(f"journal manifest is corrupt ({exc})") from None
-    if not isinstance(lines[0], dict):
-        raise ValueError("journal manifest has no header")
-    header = lines[0]
-    if header.get("format") != _FORMAT or header.get("version") != _VERSION:
-        raise ValueError("journal manifest has an unknown format or version")
+    if problem := _refusal(lines[0]):
+        raise ValueError(problem)
+    return lines[0], lines[1:]
+
+
+def _refusal(header: Any) -> str | None:  # why it is no journal to replay (torn or not)
+    if not isinstance(header, dict):
+        return "journal manifest has no header"
+    if (header.get("format"), header.get("version")) != _STAMP:
+        return "journal manifest has an unknown format or version"
     if not isinstance(header.get("root"), str) or not isinstance(header.get("workspace"), str):
-        raise ValueError("journal manifest names no deploy root or workspace")
-    return header, lines[1:]
+        return "journal manifest names no deploy root or workspace"
+    return None
 
 
 def _parse(lines: list[Any]) -> tuple[list[Any], dict[int, dict[str, Any]], dict[str, Any]]:
