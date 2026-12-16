@@ -27,6 +27,10 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import driver
+from tests.lifecycle.commit_oracle import (
+    assert_deployed_bytes_are_the_locked_commits,
+    commit_mismatches,
+)
 from tests.lifecycle.scenarios._kit import serve_repository, skill_package
 from tests.lifecycle.world import use_policy
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
@@ -301,3 +305,51 @@ def test_a_same_version_pin_at_another_commit_fetches_that_commit(lifecycle_worl
     assert deployed.read_text(encoding="ascii").endswith("Use D.\n"), output
     text = lock.read_text(encoding="utf-8")
     assert f"resolved_commit: {d.sha}" in text and c.sha not in text, output
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
+def test_a_restart_never_reuses_a_staged_copy_for_another_selector(lifecycle_world) -> None:
+    """#6797 class C (Copilot local_content:622): g-a@2 declares ``g-a<2`` and then
+    g-b#v2.0.0; g-a@1 declares g-b#v1.0.0. The restart re-selects g-a to v1, so the
+    final request is g-b#v1.0.0: the copy staged for v2.0.0 in the first pass is never
+    reused, and v1.0.0's tree is deployed and locked."""
+    labels: dict[str, str] = {}
+    _repo(lifecycle_world, "g-b", {"v1.0.0": (), "v2.0.0": ()}, labels)
+    _repo(
+        lifecycle_world,
+        "g-a",
+        {
+            "v1.0.0": ("lifecycle/g-b#v1.0.0",),
+            "v2.0.0": ("lifecycle/g-a#<2.0.0", "lifecycle/g-b#v2.0.0"),
+        },
+        labels,
+    )
+    use_policy(lifecycle_world, "allow")
+
+    result = driver.run(lifecycle_world, ("install", "lifecycle/g-a#>=1.0.0"))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-b" / "SKILL.md"
+    assert deployed.read_text(encoding="ascii").endswith("Use g-b v1.0.0.\n"), output
+    b1 = next(sha for sha, label in labels.items() if label == "g-b:v1.0.0")
+    assert f"resolved_commit: {b1}" in (lifecycle_world.project / "apm.lock.yaml").read_text()
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
+def test_the_commit_oracle_catches_a_planted_mismatch(lifecycle_world) -> None:
+    """Negative control for the commit oracle: after a correct install, plant another
+    release's bytes in a deployed skill file. The oracle names the dependency, the file
+    and both hashes; before the plant it reports nothing."""
+    labels: dict[str, str] = {}
+    use_policy(lifecycle_world, "allow")
+    (install,) = _remote_diamond(lifecycle_world, labels)
+    assert driver.run(lifecycle_world, install).returncode == 0
+    assert commit_mismatches(lifecycle_world) == []
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-tags" / "SKILL.md"
+    deployed.write_text(deployed.read_text(encoding="ascii").replace("v1.9.0", "v1.4.2"), "ascii")
+
+    problems = commit_mismatches(lifecycle_world)
+
+    assert len(problems) == 1 and problems[0].startswith("lifecycle/g-tags "), problems
+    assert ".agents/skills/g-tags/SKILL.md" in problems[0], problems

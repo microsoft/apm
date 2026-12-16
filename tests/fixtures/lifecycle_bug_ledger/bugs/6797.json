@@ -48,7 +48,11 @@
     "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_carried_literal_still_binds_a_literal_only_identity",
     "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_lock_row_without_its_commit_is_never_a_replay",
     "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_same_version_pin_at_another_commit_fetches_that_commit",
-    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_long_release_history_settles_in_a_loop_not_nested_passes"
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_long_release_history_settles_in_a_loop_not_nested_passes",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_carried_range_binds_a_literal_selected_identity",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_carried_pin_binds_a_range_selected_identity",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cached_respelled_replay_is_still_checked_by_a_deeper_range",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_lock_from_another_replacement_contract_is_never_replayed"
   ],
   "negative_control": "tests/lifecycle/scenarios/test_graph_version.py::test_compatible_version_ranges_still_resolve: a diamond whose selected release already satisfies every range keeps its versions and a byte-identical lockfile"
 }

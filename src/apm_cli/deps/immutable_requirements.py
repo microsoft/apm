@@ -270,6 +270,40 @@ class ImmutableRequirements:
                     self._require_satisfied(key, *selected, from_lock=False)
                 self._reselect(key, selected[0], len(self._seq))
         self._require_carried_literals()
+        self._validate_final(nodes, winner_ids)
+
+    def _validate_final(self, nodes: dict, winner_ids: Mapping[str, str]) -> None:
+        """Class A guard (#6797): every finally-selected identity satisfies every range
+        and literal it carries from earlier passes, whatever edge kind reaches it now.
+        An unestablished version or commit never counts as compatible."""
+        for key, carried in self._carried.items():
+            node = nodes.get(winner_ids.get(key, ""))
+            if node is None or not carried:
+                continue
+            dep = node.dependency_ref
+            current = self._first.get(key) or next(iter(self._ranges.get(key, [])), None)
+            chain = current.chain if current is not None else key
+            selected = self._selected_release(dep) or self._materialized_release(key)
+            commit = (
+                self._release_sha(key, selected[1], dep)
+                if selected is not None
+                else (self._commit(current) if current is not None else None)
+            )
+            if selected is None and commit is not None:
+                listed = self._release_list(key, dep)
+                selected = next(((v, t) for v, t, sha, _p in listed if sha == commit), None)
+            ranges = [r for r in carried if r.dependency.ref_kind == "semver"]
+            if ranges and (selected is None or not all(_admits(r, selected[0]) for r in ranges)):
+                tag = selected[1] if selected is not None else "an unestablished release"
+                every = "".join(f"\n  {r.chain}" for r in [*ranges, *self._ranges.get(key, [])])
+                missed = ", ".join(dict.fromkeys(r.dependency.reference for r in ranges))
+                raise _ranges_conflict(
+                    key, every, f"Selected {tag}, which does not satisfy {missed}."
+                )
+            for literal in (r for r in carried if r.dependency.ref_kind != "semver"):
+                other = self._commit(literal, chain)
+                if other is not None and commit != other:
+                    self._require_equal(literal.chain, other, chain, commit or "unknown", key)
 
     def _require_carried_literals(self) -> None:
         """A literal seen in an earlier pass stays considered (0.1.101): this pass's
@@ -442,6 +476,8 @@ class ImmutableRequirements:
             return None
         if not locked.resolved_commit:
             return None  # a row without its commit is never a replay: it re-resolves
+        if not all(locked.matches_replacement(r.dependency) for r in ranges):
+            return None  # another source contract (a fork removed or added) re-resolves
         release = _locked_release(locked)
         if release is None or not all(_admits(r, release[0]) for r in ranges):
             return None

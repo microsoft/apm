@@ -1,0 +1,6 @@
+{
+  "id": "resolution.deployed_bytes_are_the_locked_commit",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Every deployed file of a git dependency is the file at the commit apm.lock.yaml records for it, and that commit is the one the resolver selected; a mismatch is refused, never written."
+}

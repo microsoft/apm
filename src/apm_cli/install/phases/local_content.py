@@ -621,7 +621,15 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
             # The tag this run fetched, as a download rewrites it: the next level's ranges
             # check that release (the declared range stays in the resolution record).
             dep_ref.reference = cached.resolved_tag
-        return True
+            return True
+        # Any other request reuses the staged copy only for the selector it was fetched
+        # for (Copilot local_content:622): a changed tag or branch re-stages and fetches.
+        staged = ctx.__dict__.setdefault("_staged_selectors", {})
+        if staged.get(install_path) == dep_ref.reference:
+            return True
+        staged[install_path] = dep_ref.reference
+        staging_session.reselect(install_path)
+        return False
     if staging_session.owns_path(install_path):
         return True
     source_dir = local_dependency_source_dir(

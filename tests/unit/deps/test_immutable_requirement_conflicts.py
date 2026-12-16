@@ -843,6 +843,13 @@ def test_conflicting_literals_queued_after_the_excluding_edge_are_discarded_unse
 _SENTINEL = "org/sentinel"
 
 
+def _sha(key: str, tag: str) -> str:
+    """A distinct, stable commit per (identity, tag) in the release-graph harness."""
+    import hashlib
+
+    return hashlib.sha256(f"{key}@{tag}".encode()).hexdigest()[:40]
+
+
 def _release_graph(tmp_path: Path, roots: list[str], deps: dict) -> tuple:
     """Resolve *roots* over releases ``deps[(key, tag)] -> edges``; return the graph, the
     number of resolver passes (restarts + 1) and the final tag per identity. Passes are
@@ -853,9 +860,9 @@ def _release_graph(tmp_path: Path, roots: list[str], deps: dict) -> tuple:
     def listing(dep):
         key = dep.get_unique_key()
         return [
-            RemoteRef(name=tag, ref_type=GitReferenceType.TAG, commit_sha=tag[1] * 40)
+            RemoteRef(name=tag, ref_type=GitReferenceType.TAG, commit_sha=_sha(k, tag))
             for k, tag in deps
-            if k == key
+            if k == key and tag and not tag.isalnum()
         ]
 
     refs = Mock()
@@ -1192,3 +1199,124 @@ def test_a_long_release_history_settles_in_a_loop_not_nested_passes(tmp_path) ->
     assert final["org/shared"] == "v1.0.0", final
     assert 2 < passes <= count + 2, passes
     assert (tmp_path / "apm_modules" / "org" / "shared" / "apm.yml").is_file()
+
+
+def test_a_carried_range_binds_a_literal_selected_identity(tmp_path) -> None:
+    """#6797 class A (Copilot :244): a@2 declares shared ``<2.0.0`` before its own
+    ``a<2`` edge re-selects a to v1; a@1 pins shared at the tag v2.0.0. The ``<2.0.0``
+    range was seen and stays considered, so the final validator refuses v2.0.0 under
+    clause 2, naming the range."""
+    deps = {
+        ("org/a", "v2.0.0"): ["org/shared#<2.0.0", "org/a#<2.0.0"],
+        ("org/a", "v1.0.0"): ["org/shared#v2.0.0"],
+        ("org/shared", "v2.0.0"): [],
+        ("org/shared", "v1.0.0"): [],
+    }
+
+    graph, _passes, _final = _release_graph(tmp_path, ["org/a#>=1.0.0"], deps)
+
+    assert not graph.is_valid()
+    diagnostic = "\n".join(graph.resolution_errors)
+    assert "conflicting version ranges" in diagnostic, diagnostic
+    assert "org/a@v2.0.0 -> org/shared@<2.0.0" in diagnostic, diagnostic
+    assert not (tmp_path / "apm.lock.yaml").exists()
+
+
+def test_a_carried_pin_binds_a_range_selected_identity(tmp_path) -> None:
+    """#6797 class A (Copilot :281): a@2 pins org/shared at v1.0.0's commit before
+    ``a<2`` re-selects a to v1; a@1 needs shared ``^1.0.0``, whose highest release
+    v1.1.0 has another commit. The carried pin stays considered: the final validator compares
+    the selected commit with it and fails closed, naming both."""
+    pin = _sha("org/shared", "v1.0.0")
+    deps = {
+        ("org/a", "v2.0.0"): [f"org/shared#{pin}", "org/a#<2.0.0"],
+        ("org/a", "v1.0.0"): ["org/shared#^1.0.0"],
+        ("org/shared", "v1.0.0"): [],
+        ("org/shared", "v1.1.0"): [],
+        ("org/shared", pin): [],
+    }
+
+    graph, _passes, _final = _release_graph(tmp_path, ["org/a#>=1.0.0"], deps)
+
+    assert not graph.is_valid()
+    diagnostic = "\n".join(graph.resolution_errors)
+    assert f"org/a@v2.0.0 -> org/shared@{pin}" in diagnostic, diagnostic
+    assert not (tmp_path / "apm.lock.yaml").exists()
+
+
+def test_a_cached_respelled_replay_is_still_checked_by_a_deeper_range(tmp_path) -> None:
+    """#6797 class A (Copilot :248): the lock holds org/shared v1.4.0 under ``^1.2.0``;
+    the shallow ranges ``>=1.2.0 <2.0.0`` and ``<1.9`` replay it from the existing
+    install (no download), and org/deep -> org/mid then needs ``<1.4``. The replayed
+    selection is known, so the deeper range excludes it and shared is re-selected:
+    v1.3.0, the highest release every range admits."""
+    modules = tmp_path / "apm_modules" / "org"
+    _manifest(modules / "other", "other", ["org/shared#>=1.2.0 <2.0.0"])
+    _manifest(modules / "parent", "parent", ["org/shared#<1.9"])
+    _manifest(modules / "deep", "deep", ["org/mid"])
+    _manifest(modules / "mid", "mid", ["org/shared#<1.4"])
+    _manifest(modules / "shared", "shared-v1.4.0", [])  # the cached replay
+    _manifest(tmp_path, "consumer", ["org/other", "org/parent", "org/deep"])
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="org/shared",
+            resolved_ref="v1.4.0",
+            resolved_commit="c" * 40,
+            version="1.4.0",
+            constraint="^1.2.0",
+            resolved_by="org/other",
+            depth=2,
+        )
+    )
+    tags = (("v1.3.0", "b"), ("v1.4.0", "c"), ("v1.6.0", "d"))
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=_tag_download("v1.6.0", tags),
+        reference_resolver=_tag_resolver(tags),
+        existing_lockfile=lock,
+    ).resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    node = graph.dependency_tree.get_node("org/shared")
+    assert (node.dependency_ref.range_tag, node.dependency_ref.range_sha) == ("v1.3.0", "b" * 40)
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.3.0"
+
+
+def test_a_lock_from_another_replacement_contract_is_never_replayed(tmp_path) -> None:
+    """#6797 class C (Copilot :435): the lock row was written while a replacement rule
+    routed org/shared to a fork (v1.4.0 there). The rule is gone, so that row is another
+    source contract: the ``^1.0.0``/``<1.5`` diamond re-resolves upstream (v1.3.0) and
+    never requests the fork's v1.4.0."""
+    from types import SimpleNamespace
+
+    _project(tmp_path, "^1.0.0", "<1.5", transitive=True)
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="org/shared",
+            resolved_ref="v1.4.0",
+            resolved_commit="f" * 40,
+            version="1.4.0",
+            constraint="^1.0.0",
+            resolved_by="org/other",
+            depth=2,
+            replacement=SimpleNamespace(rule="fork", requests={}),
+        )
+    )
+    tags = (("v1.3.0", "b"), ("v1.6.0", "d"))
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=_tag_download("v1.6.0", tags),
+        reference_resolver=_tag_resolver(tags),
+        existing_lockfile=lock,
+    ).resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    node = graph.dependency_tree.get_node("org/shared")
+    assert (node.dependency_ref.range_tag, node.dependency_ref.range_sha) == ("v1.3.0", "b" * 40)
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.3.0"
