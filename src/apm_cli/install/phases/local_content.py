@@ -374,15 +374,6 @@ def materialize_local_package_for_replay(
     return materialize_local_package(dep_ref, dep_ref.get_install_path(modules_dir), base_dir)
 
 
-def copier_skips(name: str) -> bool:
-    """Whether the local copier leaves *name* (and everything under it) out of an image.
-
-    The one rule for what the copier writes: the copier and the keep proof
-    (:func:`keeps_unchanged_local_image`) both read it.
-    """
-    return is_vcs_metadata_name(name)
-
-
 def _copy_tree_dereferencing_validated(
     src: Path, dst: Path, pkg_root: Path, *, _visited: set[Path] | None = None
 ) -> None:
@@ -435,7 +426,7 @@ def _copy_tree_dereferencing_validated(
         ) from exc
 
     for entry in entries:
-        if copier_skips(entry.name):
+        if is_vcs_metadata_name(entry.name):
             # Repository state (remotes, hooks, objects), never package content.
             continue
         dst_entry = dst / entry.name
@@ -653,11 +644,14 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
         return False
     if install_path.is_symlink() or not install_path.is_dir():
         return False
+    from apm_cli.core.invocation_memo import invocation_active
     from apm_cli.deps.lockfile import records_framed_content_hashes
     from apm_cli.install.source_helpers import package_digests
+    from apm_cli.utils import sealed_files
     from apm_cli.utils.content_hash import framed_package_digests
 
-    if not source.is_dir():
+    # The seal that binds the kept bytes lives for one command (as for plugins).
+    if not source.is_dir() or not invocation_active():
         return False  # a single-file package is synthesized, so it is recopied
     try:
         written = _copier_view(source, source_side=True)
@@ -674,7 +668,13 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
         if records_framed_content_hashes(lockfile)
         else package_digests(ctx, install_path)
     )
-    ctx.kept_local_images[dep_key] = digests
+    # Every reader that deploys a member takes only bytes hashing to its digest
+    # here (sealed_files.read_sealed), so the recorded digests always describe the
+    # deployed bytes: a member changed after this check is refused, nothing recorded.
+    token = sealed_files.seal_image(
+        install_path, {}, files, owner=dep_ref.get_display_name(), key=dep_key
+    )
+    ctx.kept_local_images[dep_key] = (digests, token)
     return True
 
 
@@ -682,12 +682,16 @@ def kept_local_image(ctx, dep_key: str, install_path: Path):
     """The digests of the image resolve kept for *dep_key* this run, or None (#6704).
 
     Integrate then keeps that image (no delete, no copy) and records these digests
-    instead of hashing it a second time.
+    instead of hashing it a second time, while the seal resolve put on its members
+    still holds; deploy reads each member through that seal.
     """
+    from apm_cli.utils import sealed_files
+
     kept = getattr(ctx, "kept_local_images", None)
     if not isinstance(kept, dict) or dep_key not in kept or not install_path.is_dir():
         return None
-    return kept[dep_key]
+    digests, token = kept[dep_key]
+    return digests if sealed_files.seal_of(install_path, dep_key) is token else None
 
 
 _Entry = tuple[str, int, "str | None"]
@@ -696,12 +700,16 @@ _Entry = tuple[str, int, "str | None"]
 def _copier_view(root: Path, *, source_side: bool) -> dict[str, _Entry] | None:
     """``{rel: (kind, mode, sha256)}`` of every folder and file the copier writes.
 
-    One walk, no link followed, each file hashed in fixed-size chunks (constant
-    memory). On the source side the entries :func:`copier_skips` names are left
-    out, as the copier leaves them; in an image one means it is not the copier's
-    output. A link, a special file or an unreadable folder proves nothing (the
-    copier dereferences links), so the view is None and the image is recopied;
-    so is a hard-linked image file.
+    One walk, no link followed. Each file is read once through the path-security
+    owner (``O_NOFOLLOW``, ``S_ISREG`` on the open descriptor) and hashed in
+    fixed-size chunks; its mode and link count come from that descriptor, so a
+    file swapped for a link mid-walk is refused, never read through. On the source
+    side the entries the copier leaves out
+    (:func:`apm_cli.security.gate.is_vcs_metadata_name`, the rule the copier itself
+    reads) are left out; in an image one means it is not the copier's output. A
+    link, a special file or an unreadable folder proves nothing (the copier
+    dereferences links), so the view is None and the image is recopied; so is a
+    hard-linked image file.
     """
     view: dict[str, _Entry] = {}
     pending = [(os.fspath(root), "")]
@@ -709,27 +717,40 @@ def _copier_view(root: Path, *, source_side: bool) -> dict[str, _Entry] | None:
         directory, prefix = pending.pop()
         with os.scandir(directory) as children:
             for child in children:
-                if copier_skips(child.name):
+                if is_vcs_metadata_name(child.name):
                     if source_side:
                         continue
                     return None
-                info = child.stat(follow_symlinks=False)
                 rel = prefix + child.name
-                if getattr(info, "st_reparse_tag", 0):
+                if child.is_symlink():
                     return None
-                if stat.S_ISDIR(info.st_mode):
+                if child.is_dir(follow_symlinks=False):
+                    info = child.stat(follow_symlinks=False)
+                    if getattr(info, "st_reparse_tag", 0):
+                        return None
                     view[rel] = ("dir", stat.S_IMODE(info.st_mode), None)
                     pending.append((child.path, rel + "/"))
-                elif stat.S_ISREG(info.st_mode) and (source_side or info.st_nlink <= 1):
-                    view[rel] = ("file", stat.S_IMODE(info.st_mode), _file_sha256(child.path))
-                else:
+                    continue
+                read = _read_file(child.path)
+                if read is None or not (source_side or read[1] <= 1):
                     return None
+                view[rel] = ("file", read[0], read[2])
     return view
 
 
-def _file_sha256(path: str) -> str:
-    with open(path, "rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
+def _read_file(path: str) -> tuple[int, int, str] | None:
+    """``(mode, link count, sha256)`` of the regular file at *path*, read without
+    following a link; None when it is not one (a link, a special file)."""
+    from apm_cli.utils.path_security import open_regular_file
+
+    try:
+        handle = open_regular_file(Path(path))
+    except OSError:
+        return None
+    with handle:
+        opened = os.fstat(handle.fileno())
+        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+    return stat.S_IMODE(opened.st_mode), opened.st_nlink, digest
 
 
 def _as_copied(view: dict[str, _Entry]) -> dict[str, _Entry]:
