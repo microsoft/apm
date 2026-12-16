@@ -10,6 +10,7 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J10]",
     "tests/unit/install/phases/test_finalize_user_compile.py::TestHintNamesTheDeclarationCompileNeeds::test_an_undeclared_target_is_declared_before_compiling",
     "tests/unit/install/phases/test_finalize_user_compile.py::TestHintNamesTheDeclarationCompileNeeds::test_declared_and_undeclared_targets_get_one_hint_each",
     "tests/unit/install/phases/test_finalize_user_compile.py::TestHintNamesTheDeclarationCompileNeeds::test_a_singular_target_is_respelled_before_compiling",

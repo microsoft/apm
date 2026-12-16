@@ -9,6 +9,7 @@
     "routing.authorized_targets_only"
   ],
   "regression_tests": [
+    "tests/integration/test_compile_file_type_rule_placement_e2e.py::test_a_sole_escaped_comma_pattern_is_placed_like_a_listed_one",
     "tests/unit/compilation/test_compile_apply_to_escaped_comma.py::test_compile_places_a_sole_escaped_pattern_like_a_listed_one",
     "tests/unit/compilation/test_compile_apply_to_escaped_comma.py::test_compile_falls_back_to_the_decoded_directory_of_a_sole_escaped_pattern",
     "tests/unit/compilation/test_apply_to_escaped_comma_matching.py::test_a_pattern_matches_alone_as_in_a_list"

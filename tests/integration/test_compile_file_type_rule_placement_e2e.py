@@ -166,3 +166,44 @@ def test_a_single_star_rule_is_not_placed_in_a_subfolder(
         for sentinel in rules
     }
     assert placed == {"SINGLE-STAR-RULE": ["src"], "DOUBLE-STAR-RULE": ["src/api"]}, placed
+
+
+def test_a_sole_escaped_comma_pattern_is_placed_like_a_listed_one(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5939: applyTo ["data/q1,q2.csv"] is stored as the sole pattern data/q1\\,q2.csv;
+    the installed compile decodes it, matches the file and places the rule next to it,
+    with no "matched no files" warning, exactly as the listed form does."""
+    project = tmp_path / "project"
+    (project / "data").mkdir(parents=True)
+    (project / "data" / "q1,q2.csv").write_text("q\n", encoding="utf-8")
+    (project / "src").mkdir()
+    (project / "src" / "main.py").write_text("print(1)\n", encoding="utf-8")
+    instructions = project / ".apm" / "instructions"
+    instructions.mkdir(parents=True)
+    (instructions / "csv.instructions.md").write_text(
+        f'---\ndescription: csv\napplyTo: ["data/q1,q2.csv"]\n---\n\n{_sentinel("csv")}\n',
+        encoding="utf-8",
+    )
+    (project / "apm.yml").write_text("name: placement\nversion: 1.0.0\n", encoding="utf-8")
+    home = tmp_path / "home"
+    env = {
+        "HOME": str(home),
+        "APM_HOME": str(home / ".apm"),
+        "PATH": "/usr/bin:/bin",
+        "APM_DISABLE_UPDATE_CHECK": "1",
+    }
+
+    result = subprocess.run(
+        [str(apm_binary_path), "compile", "--local-only"],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "matched no files" not in output, output
+    assert _sentinel("csv") in (project / "data" / "AGENTS.md").read_text(encoding="utf-8")

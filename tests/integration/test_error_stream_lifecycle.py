@@ -91,3 +91,81 @@ def test_piped_output_is_not_hard_wrapped(apm_binary_path: Path, tmp_path: Path)
     line = next((item for item in lines if head in item), "")
     # The whole sentence, its long path and its remediation stay on one line.
     assert "Restore the source or correct the dependency path, then" in line, "\n".join(lines)
+
+
+def test_a_resolution_error_prints_once_through_the_installed_cli(
+    apm_binary_path: Path, tmp_path: Path
+) -> None:
+    """#5272: a failed dependency resolution names its cause once; the install summary
+    points back at it instead of printing the cause and its remedy again."""
+    project, environment = _project(tmp_path)
+    dump_yaml(
+        {
+            "name": "consumer",
+            "version": "1.0.0",
+            "targets": ["copilot"],
+            "dependencies": {
+                "apm": [{"name": "missing-plugin", "marketplace": "missing-marketplace"}]
+            },
+        },
+        project / "apm.yml",
+    )
+
+    run = _apm(apm_binary_path, project, environment, "install", "--no-policy")
+
+    output = run.stdout + run.stderr
+    assert run.returncode == 1, output
+    causes = [line for line in output.splitlines() if "missing-marketplace" in line]
+    assert len(causes) == 1, output
+    assert "Dependency resolution failed (see the error above)." in output, output
+
+
+def test_a_rejected_install_argv_writes_nothing_and_prints_no_interruption(
+    apm_binary_path: Path, tmp_path: Path
+) -> None:
+    """#6736: an argv the pure checks reject fails with Click's usage error before the
+    root redirect or any write, so there is no "Install interrupted" line."""
+    project, environment = _project(tmp_path)
+    before = (project / "apm.yml").read_bytes()
+    argv = ("install", "--root", "new-root", "--mcp", "x", "--url", "http://a")
+
+    run = _apm(apm_binary_path, project, environment, *argv, "--transport", "stdio")
+
+    output = run.stdout + run.stderr
+    assert run.returncode == 2, output
+    assert "stdio transport doesn't accept --url" in run.stderr, output
+    assert "Install interrupted" not in output, output
+    assert not (project / "new-root").exists()
+    assert sorted(path.name for path in project.iterdir()) == ["apm.yml"]
+    assert (project / "apm.yml").read_bytes() == before
+
+
+def test_view_registry_names_the_apm_yml_refusal_not_a_missing_registry(
+    apm_binary_path: Path, tmp_path: Path
+) -> None:
+    """#6569: `apm view --registry NAME` on a project whose apm.yml cannot be used names
+    that refusal (here the YAML error's location), as install does, and never reports
+    the registry as not configured or quotes a value from the file."""
+    project, environment = _project(tmp_path)
+    enable = _apm(apm_binary_path, project, environment, "experimental", "enable", "registries")
+    assert enable.returncode == 0, enable.stdout + enable.stderr
+    (project / "apm.yml").write_text(
+        "name: p\nversion: 0.1.0\nenv:\n  API_KEY: [ViewOnlyValue1234\n", encoding="utf-8"
+    )
+
+    run = _apm(
+        apm_binary_path,
+        project,
+        environment,
+        "view",
+        "acme/web-skills",
+        "versions",
+        "--registry",
+        "corp",
+    )
+
+    output = run.stdout + run.stderr
+    assert run.returncode == 1, output
+    assert "Failed to parse apm.yml: invalid YAML at line 4" in output, output
+    assert "not configured" not in output, output
+    assert "ViewOnlyValue1234" not in output, output

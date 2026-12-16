@@ -12,6 +12,7 @@
   "why_missed": "no view cell ran --registry against an apm.yml that the manifest parser refuses, or with the registries feature off",
   "note": "PR-keyed",
   "regression_tests": [
+    "tests/integration/test_error_stream_lifecycle.py::test_view_registry_names_the_apm_yml_refusal_not_a_missing_registry",
     "tests/unit/test_view_command.py::TestDisplayRegistryVersions::test_an_unreadable_project_registry_names_the_refusal",
     "tests/unit/test_view_command.py::TestDisplayRegistryVersions::test_a_malformed_registries_block_is_named",
     "tests/unit/test_view_command.py::TestDisplayRegistryVersions::test_a_disabled_registries_feature_is_named_not_a_parse_failure",

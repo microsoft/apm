@@ -10,6 +10,7 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
+    "tests/integration/test_error_stream_lifecycle.py::test_a_rejected_install_argv_writes_nothing_and_prints_no_interruption",
     "tests/integration/test_architecture_outcome_guards.py::test_a_usage_error_before_any_work_prints_no_interruption_banner",
     "tests/integration/test_architecture_outcome_guards.py::test_a_rejected_argv_has_no_side_effects",
     "tests/integration/test_architecture_outcome_guards.py::test_a_usage_error_after_the_install_wrote_keeps_the_elapsed_line",
