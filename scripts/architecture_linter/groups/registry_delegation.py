@@ -19,6 +19,9 @@ from scripts.architecture_linter.checks.registry_console_streams import (
 from scripts.architecture_linter.checks.registry_harness_literals import (
     RULES as _HARNESS_LITERAL_RULES,
 )
+from scripts.architecture_linter.checks.registry_init_discovery_profiles import (
+    RULES as _INIT_DISCOVERY_PROFILE_RULES,
+)
 from scripts.architecture_linter.checks.registry_intentional_stdout import (
     RULES as _INTENTIONAL_STDOUT_RULES,
 )
@@ -79,6 +82,7 @@ RULES = (
     + _PERSONAL_STATE_RULES
     + _TERMINATION_REQUEST_RULES
     + _RUNTIME_SETUP_RUNNABLE_RULES
+    + _INIT_DISCOVERY_PROFILE_RULES
 )
 COLLECTORS = (
     _OWNER_COLLECTORS

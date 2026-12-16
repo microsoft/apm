@@ -55,6 +55,15 @@ def directory_marker(module: str) -> str | None:
     return next((m for prefix, m in DIRECTORY_MARKERS.items() if module.startswith(prefix)), None)
 
 
+def behavioral_marker(module: str, tree: ast.Module) -> str | None:
+    """The one behavioral marker *module* carries: declared in its ``pytestmark``,
+    else the one its directory applies; None when it has none or several."""
+    declared = sorted(module_markers(tree) & BEHAVIORAL_MARKERS)
+    implied = directory_marker(module)
+    resolved = declared or ([implied] if implied else [])
+    return resolved[0] if len(resolved) == 1 else None
+
+
 def directory_conflict_message(module: str, declared: Sequence[str], implied: str) -> str:
     return (
         f"{module}: declares {sorted(declared)} but its directory determines '{implied}'. "

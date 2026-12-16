@@ -90,6 +90,18 @@ def cowork_skills_dir() -> Path | None:
     return root
 
 
+def configured_cowork_skills_dir() -> Path | None:
+    """The skills folder the resolver selects, as written (#6784).
+
+    The same ordered sources as :func:`resolve_copilot_cowork_skills_dir`, through
+    one selection: the winner made absolute against the working directory, as
+    install resolves it, with links kept, so a caller that must refuse a linked
+    location (init's discovery) sees the link. ``None`` when no source selects one.
+    """
+    selected = _selected_cowork_skills_dir()
+    return None if selected is None else selected[0]
+
+
 def resolve_copilot_cowork_skills_dir() -> Path | None:
     """Locate the Cowork skills directory on the current machine.
 
@@ -110,6 +122,19 @@ def resolve_copilot_cowork_skills_dir() -> Path | None:
             message lists the candidates and instructs the user to set the
             env var.
     """
+    selected = _selected_cowork_skills_dir()
+    if selected is None:
+        return None
+    path, resolves = selected
+    return path.resolve() if resolves else path
+
+
+def _selected_cowork_skills_dir() -> tuple[Path, bool] | None:
+    """The one ordered source list: env, config, then auto-detection (#6784).
+
+    Returns the winning path as written, made absolute without resolving links, and
+    whether install resolves it (an explicit or Windows source) or keeps it (macOS).
+    """
     # --- env-var override ---
     env_override = os.environ.get("APM_COPILOT_COWORK_SKILLS_DIR")
     if env_override:
@@ -124,7 +149,7 @@ def resolve_copilot_cowork_skills_dir() -> Path | None:
             raise CoworkResolutionError(
                 f"APM_COPILOT_COWORK_SKILLS_DIR contains a traversal sequence: {exc}"
             ) from exc
-        return Path(env_override).expanduser().resolve()
+        return Path(os.path.abspath(Path(env_override).expanduser())), True
 
     # --- persisted config value ---
     from apm_cli.config import get_copilot_cowork_skills_dir
@@ -142,7 +167,7 @@ def resolve_copilot_cowork_skills_dir() -> Path | None:
             raise CoworkResolutionError(
                 f"copilot_cowork_skills_dir config contains a traversal sequence: {exc}"
             ) from exc
-        return Path(config_value).expanduser().resolve()
+        return Path(os.path.abspath(Path(config_value).expanduser())), True
 
     # --- Windows auto-detection ---
     if sys.platform == "win32":
@@ -161,7 +186,7 @@ def resolve_copilot_cowork_skills_dir() -> Path | None:
                     raise CoworkResolutionError(
                         f"{_env_name} contains a traversal sequence: {exc}"
                     ) from exc
-                return _win_skills.resolve()
+                return Path(os.path.abspath(_win_skills)), True
         return None
 
     # --- macOS auto-detection ---
@@ -182,7 +207,7 @@ def resolve_copilot_cowork_skills_dir() -> Path | None:
             f'"{candidates[0] / _COPILOT_COWORK_SKILLS_SUBDIR}"'
         )
 
-    return candidates[0] / _COPILOT_COWORK_SKILLS_SUBDIR
+    return candidates[0] / _COPILOT_COWORK_SKILLS_SUBDIR, False
 
 
 # ---------------------------------------------------------------------------

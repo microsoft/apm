@@ -1,0 +1,19 @@
+{
+  "issue": 6764,
+  "pr": 6766,
+  "fixed_in": "Unreleased",
+  "summary": "After apm install deployed a Claude Code plugin package, apm list showed the plugin APM enabled in .claude/settings.json as untracked with no APM package and origin unknown, although the lock records it (native_plugin). The APM layers now carry each lock-recorded native plugin as a claim, so the join names its package and judges the entry as APM's ('edits not tracked': recorded, not byte-verified); a plugin enabled by hand stays untracked.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "APM layers carried deployed files and MCP claims but never the lock's native_plugin records",
+  "regression_tests": [
+    "tests/integration/test_list_names_native_plugin_package.py::test_list_names_the_package_of_a_plugin_apm_enabled",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J05]",
+    "tests/integration/test_list_native_plugin_attribution_lifecycle.py::test_list_attributes_only_the_apm_enabled_claude_plugin"
+  ],
+  "negative_control": "mutation: src/apm_cli/lens/inventory.py join drops the plugins.get(...) claim branch -> tests/integration/test_list_names_native_plugin_package.py::test_list_names_the_package_of_a_plugin_apm_enabled fails on \"assert 'untracked' == 'edits not tracked'\"; the hand-enabled plugin with no lock record stays untracked in the same cell. Installed-CLI cells (#6764 reopen): J05 step 7 runs apm list after the install and its frozen replay, with key lines naming the plugin's package ('edits not tracked ... commit-commands@main'). test_list_attributes_only_the_apm_enabled_claude_plugin compares a multi-harness world against a golden captured with #6766's src reverted. With #6766's src reverse-applied on main, it fails at line 145 ('no Claude settings section'): the Claude and Copilot entries of one plugin id fold into one row. With _judged looking every harness's entry up as a Claude claim, it fails at line 173: the Copilot rows change. The one named difference from the pre-fix golden is the Copilot plugin rows' JSON files field ('only copy' -> 'not compared'), now that the Claude entry is its own row."
+}
