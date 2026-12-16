@@ -678,6 +678,15 @@ def marking_drift(project_root: Path) -> str | None:
     )
 
 
+def block_would_change(project_root: Path) -> bool:
+    """Whether an install that changes no lock would still rewrite (or refuse) the block.
+
+    The install fast-path diagnostic asks this before it reports a no-op (#6415): a
+    no-op run syncs the block from the unchanged lock, exactly as audit judges it.
+    """
+    return marking_drift(project_root) is not None
+
+
 def sync_generated_marking(project_root: Path, *, logger: Any = None) -> None:
     """Bring the managed block in line with the recorded ``apm.lock.yaml``."""
     _sync(_Target(project_root), logger=logger)
@@ -789,7 +798,7 @@ def _lock_stamp(project_root: Path) -> tuple[int, int, int] | None:
 def _exit_refused(error: GeneratedMarkingRefused) -> None:
     from ...utils.console import _rich_error
 
-    _rich_error(str(error))
+    _rich_error(str(error), symbol="error")
     sys.exit(1)
 
 
