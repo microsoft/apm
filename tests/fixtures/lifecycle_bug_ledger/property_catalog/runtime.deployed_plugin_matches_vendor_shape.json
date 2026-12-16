@@ -1,0 +1,6 @@
+{
+  "id": "runtime.deployed_plugin_matches_vendor_shape",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A plugin APM deploys for a harness has the layout and manifest shape that harness reads."
+}
