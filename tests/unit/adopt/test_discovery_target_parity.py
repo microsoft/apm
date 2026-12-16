@@ -9,6 +9,7 @@ registry (no profile, or no skills primitive), never from a folder name.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -165,3 +166,118 @@ def test_every_excluded_cell_names_a_registry_reason(home: Path, tmp_path: Path)
     }, excluded
     # Resolving every target's profile wrote nothing outside the isolated HOME.
     assert sorted(path.name for path in tmp_path.iterdir()) == ["home"]
+
+
+_SKILL_BODY = b"---\nname: shared\ndescription: d\n---\nBody\n"
+
+
+def _link(kind: str, link: Path, target: Path) -> None:
+    """A directory symlink, or (Windows only) a junction, at *link*."""
+    if kind == "junction":
+        if os.name != "nt":
+            pytest.skip("junctions exist only on Windows")
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+        return
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create directory symlinks")
+
+
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+@pytest.mark.parametrize("variable", ["ONEDRIVECOMMERCIAL", "ONEDRIVE"])
+def test_a_linked_windows_onedrive_folder_stays_unsafe(
+    home: Path, monkeypatch: pytest.MonkeyPatch, variable: str, kind: str
+) -> None:
+    """#6784 review: Cowork's Windows auto-detection picks %ONEDRIVECOMMERCIAL% or
+    %ONEDRIVE%; a link or junction there is checked as the folder the variable names,
+    never as its target, so the linked skills are unsafe and apply refuses."""
+    import sys
+
+    from apm_cli.adopt.materialize import apply_report
+
+    real = home / "OneDrive-real"
+    skill = real / "Documents" / "Cowork" / "skills" / "shared"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    _link(kind, home / "OneDrive-link", real)
+    monkeypatch.delenv("APM_COPILOT_COWORK_SKILLS_DIR")
+    for name in ("ONEDRIVECOMMERCIAL", "ONEDRIVE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(variable, str(home / "OneDrive-link"))
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    found = {f["path"]: f["status"] for f in report["findings"]}
+    onedrive = {path: status for path, status in found.items() if path.startswith("OneDrive")}
+    assert onedrive and set(onedrive.values()) == {"unsafe"}, found
+    with pytest.raises(ValueError, match="Unsafe paths"):
+        apply_report(report)
+    assert not (home / "apm.yml").exists()
+    assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
+
+
+@pytest.mark.parametrize(
+    "source", ["env", "relative-env", "config", "ONEDRIVECOMMERCIAL", "ONEDRIVE", "macos"]
+)
+def test_the_lexical_cowork_folder_is_the_one_install_resolves(
+    home: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """One ordered source list: for every source the lexical folder discovery checks is
+    absolute and resolves to exactly the folder install deploys to (#6784)."""
+    import sys
+
+    from apm_cli import config
+    from apm_cli.integration.copilot_cowork_paths import (
+        configured_cowork_skills_dir,
+        resolve_copilot_cowork_skills_dir,
+    )
+
+    folder = home / "chosen" / "Documents" / "Cowork" / "skills"
+    folder.mkdir(parents=True)
+    monkeypatch.delenv("APM_COPILOT_COWORK_SKILLS_DIR")
+    for name in ("ONEDRIVECOMMERCIAL", "ONEDRIVE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(home)
+    if source == "env":
+        monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", str(folder))
+    elif source == "relative-env":
+        monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", "chosen/Documents/Cowork/skills")
+    elif source == "config":
+        config.set_copilot_cowork_skills_dir(str(folder))
+    elif source == "macos":
+        monkeypatch.setattr(sys, "platform", "darwin")
+        tenant = home / "Library" / "CloudStorage" / "OneDrive-Contoso"
+        (tenant / "Documents" / "Cowork" / "skills").mkdir(parents=True)
+        folder = tenant / "Documents" / "Cowork" / "skills"
+    else:
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setenv(source, str(home / "chosen"))
+
+    lexical = configured_cowork_skills_dir()
+    installed = resolve_copilot_cowork_skills_dir()
+
+    assert lexical is not None and lexical.is_absolute(), lexical
+    assert installed is not None and lexical.resolve() == installed.resolve() == folder.resolve()
+    assert folder.is_dir()
+
+
+def test_a_relative_cowork_override_is_read_where_install_resolves_it(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6784 review: install resolves a relative APM_COPILOT_COWORK_SKILLS_DIR from the
+    working directory; discovery reads the same folder, never names it outside HOME."""
+    skill = home / "cowork-skills" / "shared"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    monkeypatch.chdir(home)
+    monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", "cowork-skills")
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    found = {f["path"]: f["status"] for f in report["findings"]}
+    assert found.get("cowork-skills/shared") == "supported", found
+    assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
