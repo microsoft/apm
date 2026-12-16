@@ -762,7 +762,9 @@ class DependencyReference(ProviderCoordinateMixin):
                 )
             _MARKETPLACE_KEYS = {"name", "marketplace", "version"}
             unknown = set(entry.keys()) - _MARKETPLACE_KEYS
-            if unknown:
+            from ..manifest_contract import unknown_fields_ignored
+
+            if unknown and not unknown_fields_ignored():
                 raise ValueError(
                     f"Unknown keys in marketplace dependency: {sorted(unknown)}. "
                     f"Allowed keys: {sorted(_MARKETPLACE_KEYS)}"

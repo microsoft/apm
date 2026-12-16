@@ -476,6 +476,22 @@ def test_deploy_selection_cannot_bypass_owner(path: str, original: str, replacem
     assert any(item.rule_id == rule for item in report.violations)
 
 
+def test_a_multiline_required_marker_read_is_caught() -> None:
+    """A marker read split across lines, beside a kept owner call, never escapes (#6685)."""
+    path = "src/apm_cli/mcp_env_reference.py"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    original = "and registry_field_is_required(data)\n"
+    assert source.count(original) == 1
+    mutated = source.replace(
+        original,
+        'and data.get(\n                        "isRequired", True\n                    ) is not False\n',
+    )
+    rule = "mutation_writes.mcp_required_marker"
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(item.rule_id == rule and item.path == path for item in report.violations)
+
+
 @pytest.mark.parametrize(
     ("path", "original"),
     [
@@ -3173,6 +3189,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Kiro re-derives the remote transport from the raw legacy key.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-mcp-required-marker",
+        rule_id="mutation_writes.mcp_required_marker",
+        path="src/apm_cli/adapters/client/gemini.py",
+        old="    required = registry_required_marker(entry)\n",
+        new='    required = entry.get("is_required", entry.get("isRequired"))\n',
+        intent="Gemini re-reads two marker spellings in its own precedence instead of asking the owner.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-mcp-server-table-shape",
         rule_id="mutation_writes.mcp_server_table_shape",
         path="src/apm_cli/adapters/client/copilot.py",
@@ -4935,6 +4959,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="enabled = loaded.get(ENABLED_KEY)",
         new='enabled = loaded.get("enabledPlugins")',
         intent="A module outside the native settings owner spells an activation key again.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-openapm-schema-id-grammar",
+        rule_id="registry_delegation.openapm_schema_id_grammar",
+        path="src/apm_cli/models/manifest_contract.py",
+        old="from .openapm_schema_id import SCHEMA_BASE as _SCHEMAS\n",
+        new='_SCHEMAS = "https://microsoft.github.io/apm/specs/schemas/"\n',
+        intent="The manifest negotiator spells the schema base URL instead of the shared grammar.",
     ),
     MutationCase(
         guard_id="registry-delegation-output-diagnostics",
@@ -6701,12 +6733,32 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         intent="The update plan keeps the resolver's branch for an unpinned dependency.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-update-plan-recorded-ref",
+        rule_id="contracts-tooling-update-plan-recorded-ref",
+        path="src/apm_cli/install/plan.py",
+        old="    if old_index is None:\n        named = frozenset(old_names)\n",
+        new="    if old_index is None:\n        package_primitive_index(Path(), '')\n"
+        "        named = frozenset(old_names)\n",
+        intent="The pure plan module walks a package tree itself instead of plan_inputs (#6331).",
+    ),
+    MutationCase(
         guard_id="install-deployment-provenance-state",
         rule_id="install-deployment-provenance-state",
         path="src/apm_cli/install/skill_path_migration.py",
         old="    plans = _release_declared_sources(plans, project_root, user_scope, result)\n",
         new="",
         intent="The migration deletion owner stops keeping declared local sources (#6553).",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-apm-home-resolution",
+        rule_id="registry_delegation.apm_home_resolution",
+        path="src/apm_cli/install/local_edits.py",
+        old="user_scope = is_user_workspace(lockfile.parent)",
+        new="user_scope = lockfile.parent.resolve() == get_apm_home().resolve()",
+        intent=(
+            "The frozen restore tip decides user scope with its own resolved-path comparison, "
+            "not core/scope.is_user_workspace (#6713)."
+        ),
     ),
 )
 

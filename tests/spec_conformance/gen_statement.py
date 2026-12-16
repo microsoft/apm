@@ -95,6 +95,16 @@ PARTIAL_CONFORMANCE = {
         "an entry whose dependency reference names a registry proxy host is exempt from the "
         "reachability verification even without a consumer proxy configuration; tracked in #5021"
     ),
+    # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.87 before adoption.
+    "req-mf-005": (
+        "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted under `target:`, "
+        "which v0.1 requires rejecting; every other unregistered value is rejected"
+    ),
+    "req-tg-008": (
+        "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical "
+        "`targets:` tokens, which v0.1 does not register; every other unregistered token is "
+        "rejected"
+    ),
 }
 
 

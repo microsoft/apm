@@ -776,8 +776,6 @@
     "HC-DEPLOY-01.hooks|gemini|user": "#3616",
     "HC-DEPLOY-01.hooks|kiro|project": "#3616",
     "HC-DEPLOY-01.hooks|kiro|user": "#3616",
-    "HC-DEPLOY-01.hooks|windsurf|project": "#3616",
-    "HC-DEPLOY-01.hooks|windsurf|user": "#3616",
     "HC-DEPLOY-01.instructions|antigravity|project": "#3616",
     "HC-DEPLOY-01.instructions|claude|project": "#3616",
     "HC-DEPLOY-01.instructions|claude|user": "#3616",

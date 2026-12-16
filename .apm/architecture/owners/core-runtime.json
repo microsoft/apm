@@ -218,6 +218,13 @@
         "registry-delegation-personal-state-readers",
         "registry-delegation-personal-state-readers-audit"
       ]
+    },
+    {
+      "id": "openapm-schema-id-grammar",
+      "decision": "OpenAPM schema $id grammar: the published schema base URL, parsing <kind>-[v]MAJOR.MINOR[.PATCH][-rc.N].schema.json identities and ordering their versions, shared by the manifest and policy $schema negotiators",
+      "owner": "models/openapm_schema_id.py (SCHEMA_BASE, SchemaVersion, parse_version, parse_schema_id); used by models/manifest_contract.py; policy/parser.py adopts it after #6656",
+      "selectors": ["src/apm_cli/models/openapm_schema_id.py"],
+      "guards": ["registry-delegation-openapm-schema-id-grammar"]
     }
   ]
 }

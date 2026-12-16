@@ -79,6 +79,7 @@ from apm_cli.integration.hook_native_formats import (
     copilot_events,
     representable_hooks,
     require_claude_native_events,
+    retired_hook_target,
     validate_copilot_payload,
 )
 from apm_cli.integration.hook_ownership import (
@@ -221,10 +222,6 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "userPromptSubmitted": "userPromptSubmitted",
         **dict.fromkeys(("SessionStart", "sessionStart"), "sessionStart"),
         **dict.fromkeys(("Stop", "AgentStop", "agentStop"), "agentStop"),
-        "PreTaskExecution": "preTaskExecution",
-        "preTaskExecution": "preTaskExecution",
-        "PostTaskExecution": "postTaskExecution",
-        "postTaskExecution": "postTaskExecution",
     },
     "claude": {
         # Copilot hooks-reference alias pairs -> documented Claude events.
@@ -276,12 +273,8 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "PreTaskExecution": "PreTaskExec",
         "preTaskExecution": "PreTaskExec",
         "PreTaskExec": "PreTaskExec",
-        "PostTaskExecution": "PostTaskExec",
-        "postTaskExecution": "PostTaskExec",
-        "PostTaskExec": "PostTaskExec",
-        "PostFileCreate": "PostFileCreate",
-        "PostFileSave": "PostFileSave",
-        "PostFileDelete": "PostFileDelete",
+        **dict.fromkeys(("PostTaskExecution", "postTaskExecution", "PostTaskExec"), "PostTaskExec"),
+        **{event: event for event in ("PostFileCreate", "PostFileSave", "PostFileDelete")},
     },
 }
 
@@ -397,10 +390,12 @@ _MERGE_HOOK_TARGETS: dict[str, _MergeHookConfig] = {
         event_container_key="apm",
         named_containers=True,
     ),
+}
+# Targets APM once merged hooks into but no harness reads (Windsurf, #6694). Only the
+# retirement paths read this table (test_only_retirement_reads_the_retired_hook_table).
+_RETIRED_HOOK_TARGETS: dict[str, _MergeHookConfig] = {
     "windsurf": _MergeHookConfig(
-        config_filename="hooks.json",
-        target_key="windsurf",
-        require_dir=True,
+        config_filename="hooks.json", target_key="windsurf", require_dir=True
     ),
 }
 
@@ -1105,8 +1100,10 @@ class HookIntegrator(BaseIntegrator):
             ):
                 continue
 
-            hooks, _ = representable_hooks(rewritten, "copilot", {}, (package_name, hook_file))
             event_map = _HOOK_EVENT_MAP.get("copilot", {})
+            hooks, _ = representable_hooks(
+                rewritten, "copilot", event_map, (package_name, hook_file)
+            )
             # A drift replay keeps a retired renderer's inputs; a no-op elsewhere (#6382).
             note_render_inputs(
                 "copilot",
@@ -1731,6 +1728,8 @@ class HookIntegrator(BaseIntegrator):
         """
         if dep_targets_active and (not allowed_targets or target.name not in allowed_targets):
             raise AssertionError(f"BUG: target {target.name} bypassed chokepoint filter")
+        if retired_hook_target(target.name):  # The harness never read the file (#6694).
+            return HookIntegrationResult(0, 0, 0, [])
         if target.name == "copilot":
             return self.integrate_package_hooks(
                 package_info,

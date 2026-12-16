@@ -36,8 +36,9 @@ def _check(pin: str, output: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_the_pinned_version_is_accepted() -> None:
-    result = _check("1.0.122", "GitHub Copilot CLI 1.0.122.")
+@pytest.mark.parametrize("output", ["GitHub Copilot CLI 1.0.122.", "v1.0.122"])
+def test_the_pinned_version_is_accepted(output: str) -> None:
+    result = _check("1.0.122", output)
     assert result.returncode == 0, result.stderr
 
 
@@ -51,6 +52,10 @@ def test_the_pinned_version_is_accepted() -> None:
         "GitHub Copilot CLI 11.0.122",
         "GitHub Copilot CLI 1.0.122-rc.1",
         "GitHub Copilot CLI 1.0.122.1",
+        # #6732 review: the pin must be the whole token, not a build suffix.
+        "2.0.0-1.0.122",
+        "2.0.0+1.0.122.",
+        "x1.0.122",
         "GitHub Copilot CLI: no platform package found. Reinstall with "
         "`npm install -g @github/copilot` to fetch the package for your platform.",
         "",
