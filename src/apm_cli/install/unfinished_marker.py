@@ -93,8 +93,8 @@ def listed(workspace: Path) -> list[Path]:
         text = read_regular_file(marker_path(workspace)).decode("utf-8", errors="replace")
     except FileNotFoundError:
         return []
-    names = [Path(line) for line in dict.fromkeys(text.splitlines()) if line]
-    return [path for path in names if is_record_path(path)]
+    lines = [line for line in dict.fromkeys(text.splitlines()) if line]
+    return [Path(line) for line in lines if is_record_path(line)]  # the raw spelling
 
 
 def listed_records(workspace: Path) -> list[tuple[Path, BaseException | None]]:
@@ -205,12 +205,36 @@ def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:
     if journals_left() or not _removals_flushed():
         return  # a marker kept for nothing costs a reader one APM-home read, no more
     path = marker_path(workspace)
-    with contextlib.suppress(FileNotFoundError):
-        path.unlink()
+    try:
+        _unlink_marker(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:  # through a link it is another folder's marker (#6649)
+        from apm_cli.utils.console import _rich_error
+
+        _rich_error(f"APM left the install marker {path} in place: {exc}", symbol="error")
+        return
     if path.parent in _CREATED:
         _CREATED.discard(path.parent)
         with contextlib.suppress(OSError):
             path.parent.rmdir()  # only when empty; never a folder this run did not create
+
+
+def _unlink_marker(path: Path) -> None:
+    """Remove the marker at *path*, never through a link in ``apm_modules`` or the marker:
+    unlinked by name in the ``apm_modules`` folder opened without following links."""
+    from apm_cli.utils.path_security import has_symlink_component
+
+    if has_symlink_component(path.parent.parent, path, raise_on_error=True):
+        raise OSError(errno.ELOOP, "an install marker is never removed through a link", str(path))
+    if os.unlink not in os.supports_dir_fd or not hasattr(os, "O_DIRECTORY"):
+        path.unlink()  # Windows: the link check above is the guard
+        return
+    folder = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        os.unlink(path.name, dir_fd=folder)
+    finally:
+        os.close(folder)
 
 
 def _removals_flushed() -> bool:

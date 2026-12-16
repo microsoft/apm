@@ -89,12 +89,13 @@ def workspaces_naming(manifest: Path) -> list[Path]:
     return found
 
 
-def is_record_path(path: Path) -> bool:
-    """Whether *path* is a record's own name (no owner lock, no kept copy) in APM home's store."""
-    path, key = Path(os.path.abspath(path)), Path(path).name[len(_PREFIX) : -len(".json")]
+def is_record_path(path: Path | str) -> bool:
+    """Whether *path* is exactly a record's canonical name in APM home's store (#6649)."""
+    raw = str(path)
+    path, key = Path(os.path.abspath(raw)), Path(raw).name[len(_PREFIX) : -len(".json")]
     store = Path(os.path.abspath(_record_path(Path(".")).parent))
     named = path.name == f"{_PREFIX}{key}.json" and len(key) == 32  # _record_path's shape
-    return path.parent == store and named and not key.strip("0123456789abcdef")
+    return raw == str(path) and path.parent == store and named and not key.strip("0123456789abcdef")
 
 
 def _write(path: Path, record: dict[str, Any], *, own: bool = False) -> None:

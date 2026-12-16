@@ -173,6 +173,16 @@
       "case": "a same-size save between the rename and the ownership check, mtime set back, is never credited to APM's write",
       "regression_test": "tests/unit/utils/test_atomic_io.py::test_a_save_between_the_rename_and_the_check_is_never_credited_to_the_write",
       "negative_control": "mutation: _report_written credits a path stat matching dev, ino, mtime and size -> this cell fails (the user's save becomes APM's token); test_a_write_left_alone_is_credited_to_the_write stays green"
+    },
+    {
+      "case": "a marker line accepted only in its exact canonical spelling: one climbing out through a link is never read or set aside",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_marker_line_that_climbs_out_through_a_link_is_never_read_or_set_aside",
+      "negative_control": "mutation: is_record_path checks only the normalized path -> this cell fails (the external file is renamed to .unreadable); test_a_marker_line_with_a_doubled_separator_is_never_read_or_set_aside covers a doubled separator"
+    },
+    {
+      "case": "settling a folder never unlinks another folder's marker through a linked apm_modules",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_settling_a_folder_never_unlinks_another_folders_marker_through_a_link",
+      "negative_control": "mutation: clear() unlinks the marker by path -> this cell fails (T's marker is removed); clearing T itself still removes it"
     }
   ],
   "regression_tests": [
@@ -211,7 +221,10 @@
     "tests/unit/install/test_manifest_journal.py::test_a_user_save_equal_to_the_staged_bytes_is_never_restored_over",
     "tests/unit/install/test_unfinished_marker.py::test_an_unreadable_marker_is_refusal_evidence_not_an_empty_one",
     "tests/unit/install/test_manifest_journal.py::test_an_in_place_save_with_its_mtime_restored_is_the_users",
-    "tests/unit/utils/test_atomic_io.py::test_a_save_between_the_rename_and_the_check_is_never_credited_to_the_write"
+    "tests/unit/utils/test_atomic_io.py::test_a_save_between_the_rename_and_the_check_is_never_credited_to_the_write",
+    "tests/unit/install/test_unfinished_marker.py::test_a_marker_line_that_climbs_out_through_a_link_is_never_read_or_set_aside",
+    "tests/unit/install/test_unfinished_marker.py::test_a_marker_line_with_a_doubled_separator_is_never_read_or_set_aside",
+    "tests/unit/install/test_unfinished_marker.py::test_settling_a_folder_never_unlinks_another_folders_marker_through_a_link"
   ],
   "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots"
 }
