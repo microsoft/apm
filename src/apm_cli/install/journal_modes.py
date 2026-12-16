@@ -486,7 +486,7 @@ def _close_quietly(fd: int) -> None:
 _HEADER_START = '{"format": "apm-deploy-journal"'
 
 
-def journal_lines(text: str) -> list[Any]:
+def journal_lines(text: str, stamp: tuple[str, int] | None = None) -> list[Any]:
     """A deploy journal's JSON lines, telling a kill-torn tail from corruption (#6649).
 
     The journal is write-ahead and append-only: each line is flushed before the write
@@ -495,6 +495,8 @@ def journal_lines(text: str) -> list[Any]:
     partial last line after complete lines that all parse; a lone partial line that is
     a prefix of a journal header. CORRUPT (``ValueError``: kept and reported): any
     complete line that does not parse, or a lone line that cannot start a header.
+    *stamp* is the ``(format, version)`` this APM reads: a complete header naming another
+    stays a refusal however the last line ends, never a torn tail set aside (#6649).
     """
     import json
 
@@ -515,6 +517,9 @@ def journal_lines(text: str) -> list[Any]:
             prefix = _HEADER_START.startswith(tail) or tail.startswith(_HEADER_START)
             if lone and not prefix:
                 raise ValueError(f"journal manifest is corrupt ({exc})") from None
+            head = lines[0] if lines and isinstance(lines[0], dict) else {}
+            if lines and stamp is not None and (head.get("format"), head.get("version")) != stamp:
+                raise ValueError("journal manifest has an unknown format or version") from None
             raise JournalUnparsable(f"its journal cannot be parsed ({exc})") from None
     return lines
 

@@ -64,8 +64,7 @@ _STORE_PREFIX = "deploy-"
 _RETAINED_PREFIX = "retained-"
 _RETAINED_MARKER = "RETAINED"
 _MANIFEST = "journal.jsonl"
-_FORMAT = "apm-deploy-journal"
-_VERSION = 2  # 2 records modes (#5111); version 1 readers refuse it
+_FORMAT, _VERSION = _STAMP = ("apm-deploy-journal", 2)  # 2 records modes (#5111)
 _KINDS = ("absent", "file", "dir", "symlink")
 _COPY_NAME = re.compile(r"[0-9]+")
 _CROSSES = "kept: a parent directory is a symbolic link"
@@ -439,7 +438,7 @@ def _read_manifest(
     # The store is this user's alone (#5134).
     _modes.require_private_store(store, allow_group_home=allow_group_home)
     try:  # a kill-torn tail is set aside; any other unparsable line is corrupt (#6649)
-        lines = _modes.journal_lines(_modes.read_private_journal(store / _MANIFEST))
+        lines = _modes.journal_lines(_modes.read_private_journal(store / _MANIFEST), _STAMP)
     except OSError as exc:
         raise ValueError(f"journal manifest unreadable: {exc}") from exc
     except RecursionError:

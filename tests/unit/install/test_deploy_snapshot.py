@@ -3539,6 +3539,31 @@ def test_a_corrupt_journal_is_kept_and_refused(tmp_path: Path, apm_home: Path, s
     assert (project / "a.md").read_bytes() == b"killed\n"
 
 
+def test_a_journal_a_newer_apm_wrote_is_refused_however_its_last_line_ends(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#6649 review (deploy_snapshot.py:442; red at c46b883c: set aside as torn): a
+    complete header naming a version this APM cannot read, followed by a cut-short last
+    line, is still a journal this APM must not interpret. The store is kept and the
+    install refused, never continued over its deploy."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    project = tmp_path / "project"
+    store = _killed_journal(apm_home, project, project / "a.md")
+    journal = store / "journal.jsonl"
+    header, _rest = journal.read_bytes().split(b"\n", 1)
+    newer = json.loads(header)
+    newer["version"] = 999
+    journal.write_bytes(json.dumps(newer, sort_keys=True).encode() + b'\n{"path":')
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+
+    assert "unknown format or version" in " ".join(r for _p, r in kept.value.issues)
+    assert list((apm_home / "install-snapshots").iterdir()), "the journal was not kept"
+    assert (project / "a.md").read_bytes() == b"killed\n"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX owner and mode bits")
 def test_a_journal_found_not_private_as_it_is_read_stays_a_refusal(
     tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
