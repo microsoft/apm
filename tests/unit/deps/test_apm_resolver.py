@@ -485,7 +485,8 @@ if __name__ == "__main__":
 
 
 class TestIsRemoteParentHeuristic(unittest.TestCase):
-    """_is_remote_parent must NOT misclassify _local/<name> as remote (#940)."""
+    """_is_remote_parent classifies the declarer by its reference, never by the
+    package's ``source`` string (req-mf-016 (e), #2818; #940 for ``_local/``)."""
 
     def setUp(self):
         from apm_cli.deps.apm_resolver import APMDependencyResolver
@@ -493,24 +494,27 @@ class TestIsRemoteParentHeuristic(unittest.TestCase):
         self.resolver = APMDependencyResolver()
 
     def test_local_underscore_prefix_is_local(self):
-        from apm_cli.models.apm_package import APMPackage
+        from apm_cli.models.apm_package import APMPackage, DependencyReference
 
         pkg = APMPackage(name="specialized", version="1.0.0")
         pkg.source = "_local/specialized"
-        self.assertFalse(self.resolver._is_remote_parent(pkg))
+        local = DependencyReference.parse("./specialized")
+        self.assertFalse(self.resolver._is_remote_parent(local, pkg))
 
     def test_owner_repo_slash_is_remote(self):
-        from apm_cli.models.apm_package import APMPackage
+        from apm_cli.models.apm_package import APMPackage, DependencyReference
 
         pkg = APMPackage(name="thing", version="1.0.0")
-        pkg.source = "microsoft/apm-sample-package"
-        self.assertTrue(self.resolver._is_remote_parent(pkg))
+        pkg.source = "_local/thing"
+        remote = DependencyReference.parse("microsoft/apm-sample-package")
+        self.assertTrue(self.resolver._is_remote_parent(remote, pkg))
 
     def test_no_source_is_local(self):
         from apm_cli.models.apm_package import APMPackage
 
         pkg = APMPackage(name="root", version="1.0.0")
-        self.assertFalse(self.resolver._is_remote_parent(pkg))
+        self.assertFalse(self.resolver._is_remote_parent(None, None))
+        self.assertTrue(self.resolver._is_remote_parent(None, pkg))
 
 
 class TestSignatureFallback(unittest.TestCase):

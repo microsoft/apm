@@ -708,6 +708,68 @@ def test_remote_parent_cannot_adopt_local_file_or_erase_prior_ownership(
     assert not (root / "apm_modules" / "_local" / outside.name).exists()
 
 
+def _install_remote_parent_declaring(scenario: _Scenario, child: str) -> CommandResult:
+    """Install a consumer whose only dependency is a remote package declaring *child*."""
+    root = scenario.project.root
+    parent = LocalPackageFactory(scenario.isolated.package_root).create(
+        "remote-parent", dependencies=({"path": child},), targets=("copilot",)
+    )
+    repositories = LocalGitRepositoryFactory(scenario.isolated.repository_root, env=scenario.env)
+    repository = repositories.create("remote-parent", source_tree=parent.root)
+    repositories.commit(repository, message="remote parent declaring a local path")
+    remote = "fixture-local-file/remote-parent"
+    scenario.factory.replace_apm_dependencies(scenario.project, (f"{remote}#main",))
+    git = shutil.which("git")
+    assert git is not None
+    subprocess.run(
+        (git, "init", "--quiet", str(root)),
+        env=scenario.env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    server_factory = LocalGitHttpServerFactory(
+        scenario.isolated.repository_root, real_git=Path(git), env=scenario.env
+    )
+    token = "fixture-remote-parent-token"
+    with server_factory.start(
+        (repository,), private_repositories=(repository,), password=token
+    ) as server:
+        shim = GitCredentialShimFactory(scenario.isolated.root / "shim").create(
+            base_env=scenario.env,
+            real_git=Path(git),
+            remote_map={remote: server.remote_url(repository)},
+            credential="must-not-reach-helper",
+            gh_credential=token,
+        )
+        scenario.env = _child_environment(scenario.isolated, shim, proxy_url=server.proxy_url)
+        scenario.env["APM_TEST_LOOPBACK_PORTS"] = str(urlparse(server.proxy_url).port)
+        return scenario.run("install", *_INSTALL, "--parallel-downloads", "0")
+
+
+def test_a_remote_parent_refusal_names_no_filesystem_location(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#2818 G3, proposed OpenAPM 0.1.93 clause (e): refusing a path a remote package
+    declares names the declared path, the declaring package and a fixed reason code,
+    and never a resolved location on the consumer's filesystem."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    outside = scenario.isolated.home / "private.md"
+    outside.write_bytes(_content("consumer-only bytes"))
+    child = f"../../../../../home/{outside.name}"
+
+    result = _install_remote_parent_declaring(scenario, child)
+
+    diagnostic = " ".join((result.stdout + result.stderr).split())
+    assert f"Refusing to install local_path dependency '{child}'" in diagnostic, diagnostic
+    assert "declared by remote package 'remote-parent'" in diagnostic, diagnostic
+    for location in {str(tmp_path), str(tmp_path.resolve()), str(scenario.project.root)}:
+        assert location not in diagnostic, diagnostic
+    assert "(reason: outside-repository)" in diagnostic, diagnostic
+    assert outside.read_bytes() == _content("consumer-only bytes")
+
+
 @pytest.mark.parametrize(("kind", "directory"), _KINDS)
 def test_nested_file_anchors_and_redirected_root(
     tmp_path: Path, apm_binary_path: Path, kind: str, directory: str

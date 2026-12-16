@@ -4,21 +4,99 @@ A remote package may list files of its own repository (``./prompts/x.prompt.md``
 The resolver expands each into a virtual dependency on the parent's repository.
 That child must come from the same snapshot as its parent: it is fetched at the
 commit the parent resolved at, so the commit its lock row records is the commit
-its bytes came from. Only when no full parent commit is known does the child
-keep the parent's selector, and its row then stays unpinned.
+its bytes came from. :func:`same_repo_child_reference` names that commit, or the
+parent's selector where only the child's identity is needed; an install fetches
+through :func:`pin_same_repo_child`, which refuses a child it cannot pin.
+
+Which declarer may name a local path at all is decided here too (req-mf-016,
+proposed OpenAPM 0.1.93 clause (e), #2818): by the kind of reference the
+declaring package was fetched through, never by a string its metadata carries.
+A refusal states a fixed reason and code, never a filesystem location.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from ..utils.path_security import PathTraversalError
 from .revision_pins import is_full_revision_pin
 
 if TYPE_CHECKING:
     from ..models.apm_package import DependencyReference
     from .lockfile import LockFile
+
+
+class DeclarerKind(Enum):
+    """The kind of reference a package that declares a ``path:`` entry was fetched through."""
+
+    PROJECT = "project"
+    LOCAL = "local"
+    REGISTRY = "registry"
+    GIT = "git"
+    UNKNOWN = "unknown"
+
+
+def declarer_kind(
+    parent_dep: DependencyReference | None, *, declared_by_package: bool
+) -> DeclarerKind:
+    """Classify the declarer of a ``path:`` entry by the reference it was fetched through.
+
+    No reference is the root project only when no declaring package is named
+    either; a package without the reference it came through is of unknown kind.
+    """
+    if parent_dep is None:
+        return DeclarerKind.UNKNOWN if declared_by_package else DeclarerKind.PROJECT
+    if parent_dep.is_local or parent_dep.source == "local":
+        return DeclarerKind.LOCAL
+    if parent_dep.source == "registry":
+        return DeclarerKind.REGISTRY
+    if parent_dep.source in (None, "git") and "/" in (parent_dep.repo_url or ""):
+        return DeclarerKind.GIT
+    return DeclarerKind.UNKNOWN
+
+
+def names_consumer_paths(kind: DeclarerKind) -> bool:
+    """True when a declarer of *kind* may name paths on the consumer's filesystem."""
+    return kind in (DeclarerKind.PROJECT, DeclarerKind.LOCAL)
+
+
+class RemotePathRefusal(PathTraversalError):
+    """A refused remote-declared ``path:`` entry, with a reason that names no location."""
+
+    def __init__(self, reason: str, code: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.code = code
+
+
+REGISTRY_DECLARER = ("registry packages cannot declare same-repo local paths", "registry-declarer")
+UNKNOWN_DECLARER = (
+    "the declaring package was not fetched through a git reference",
+    "unknown-declarer",
+)
+NO_GIT_PARENT = ("remote local dependency has no eligible git parent", "no-git-parent")
+NO_PATH = ("remote local dependency has no path", "no-path")
+ABSOLUTE_PATH = ("absolute paths inside remote packages are not allowed", "absolute-path")
+OUTSIDE_REPOSITORY = (
+    "the path resolves outside the declaring package's repository",
+    "outside-repository",
+)
+NO_RESOLVED_COMMIT = (
+    "the declaring package's commit is not known, so the path cannot be fetched "
+    "from the same snapshot",
+    "no-resolved-commit",
+)
+
+
+def refusal_detail(exc: Exception) -> str:
+    """The fixed diagnostic detail for a refusal; a path guard's own message is never shown."""
+    reason, code = (
+        (exc.reason, exc.code) if isinstance(exc, RemotePathRefusal) else OUTSIDE_REPOSITORY
+    )
+    return f"{reason} (reason: {code})."
 
 
 def inherit_remote_parent_fields(
@@ -113,3 +191,30 @@ def same_repo_child_reference(
     ):
         return locked.resolved_commit.strip().lower()
     return parent_dep.reference
+
+
+def pin_same_repo_child(
+    parent_dep: DependencyReference,
+    child: DependencyReference,
+    *,
+    resolve: Callable[[DependencyReference], Any] | None,
+) -> DependencyReference:
+    """Return *child* fetched at a full commit of *parent_dep*, or refuse it.
+
+    A child still at the parent's selector is pinned to the commit that
+    selector resolves to now, recorded on the parent so its own fetch uses it.
+    When no full commit can be known the child is refused: it is never fetched
+    at a moving selector.
+    """
+    if is_full_revision_pin(child.reference):
+        return child
+    try:
+        resolved = resolve(parent_dep) if resolve is not None else None
+    except Exception:
+        resolved = None
+    commit = _full_commit(resolved)
+    if commit is None:
+        raise RemotePathRefusal(*NO_RESOLVED_COMMIT)
+    parent_dep.resolved_reference = resolved
+    parent_dep.fetch_commit = commit
+    return replace(child, reference=commit, pinned_by_parent=True)

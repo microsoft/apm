@@ -126,6 +126,18 @@ PREFIX = "gitlab.com/acme/agents-marketplace/plugins/"
 
 def _resolve(tmp_path: Path, manifests: dict[str, str]):
     """Resolve a consumer of ``plugins/guild``; the plugin is fetched at COMMIT."""
+    graph, fetched, _ = _resolve_with(tmp_path, manifests)
+    return graph, fetched
+
+
+def _resolve_with(
+    tmp_path: Path,
+    manifests: dict[str, str],
+    *,
+    parent_commit: str | None = COMMIT,
+    reference_resolver=None,
+):
+    """Resolve as :func:`_resolve`, the plugin fetched at *parent_commit*; return the resolver too."""
     project_root = tmp_path / "consumer"
     project_root.mkdir()
     (project_root / "apm.yml").write_text(
@@ -139,9 +151,9 @@ def _resolve(tmp_path: Path, manifests: dict[str, str]):
         fetched.append(dep_ref.reference)
         install_path = dep_ref.get_install_path(apm_modules_dir)
         install_path.mkdir(parents=True, exist_ok=True)
-        if dep_ref.virtual_path == "plugins/guild":
+        if dep_ref.virtual_path == "plugins/guild" and parent_commit is not None:
             dep_ref.resolved_reference = ResolvedReference(
-                "default", GitReferenceType.BRANCH, COMMIT, "default"
+                "default", GitReferenceType.BRANCH, parent_commit, "default"
             )
         body = manifests.get(dep_ref.virtual_path, "")
         (install_path / "apm.yml").write_text(f"name: p\nversion: 1.0.0\n{body}")
@@ -151,8 +163,23 @@ def _resolve(tmp_path: Path, manifests: dict[str, str]):
         apm_modules_dir=project_root / "apm_modules",
         download_callback=download_callback,
         max_parallel=1,
+        reference_resolver=reference_resolver,
     )
-    return resolver.resolve_dependencies(project_root), fetched
+    return resolver.resolve_dependencies(project_root), fetched, resolver
+
+
+class _Origin:
+    """A reference resolver: the parent's selector resolves to *commit*, or fails."""
+
+    def __init__(self, commit: str | None) -> None:
+        self.commit = commit
+        self.calls: list[str | None] = []
+
+    def resolve_git_reference(self, dep: DependencyReference) -> ResolvedReference:
+        self.calls.append(dep.reference)
+        if self.commit is None:
+            raise RuntimeError("origin unreachable")
+        return ResolvedReference("default", GitReferenceType.BRANCH, self.commit, "default")
 
 
 def test_a_self_listed_file_is_fetched_at_the_plugin_commit(tmp_path: Path) -> None:
@@ -182,3 +209,34 @@ def test_the_inherited_marker_survives_nested_same_repo_children(tmp_path: Path)
         assert node is not None, path
         assert node.dependency_ref.reference == COMMIT, path
         assert node.dependency_ref.pinned_by_parent, path
+
+
+def test_a_same_repo_file_with_no_knowable_commit_is_refused(tmp_path: Path) -> None:
+    """#2818 G2, proposed OpenAPM 0.1.93 clause (e)(2): when the plugin's commit is not
+    known and its selector cannot be resolved, the file is refused, never fetched at the
+    moving selector."""
+    manifests = {"plugins/guild": "dependencies:\n  apm:\n    - ./prompts/review.prompt.md\n"}
+    origin = _Origin(commit=None)
+    graph, fetched, resolver = _resolve_with(
+        tmp_path, manifests, parent_commit=None, reference_resolver=origin
+    )
+
+    assert graph.dependency_tree.get_node(PREFIX + "guild/prompts/review.prompt.md") is None
+    assert fetched == [None]
+    assert resolver._rejected_remote_local_keys == {"./prompts/review.prompt.md"}
+    assert origin.calls == [None]
+
+
+def test_a_same_repo_file_is_pinned_when_the_selector_resolves_now(tmp_path: Path) -> None:
+    """Negative control for G2: with no commit from the fetch, the plugin's selector
+    resolved now pins the file to that full commit."""
+    manifests = {"plugins/guild": "dependencies:\n  apm:\n    - ./prompts/review.prompt.md\n"}
+    graph, fetched, _ = _resolve_with(
+        tmp_path, manifests, parent_commit=None, reference_resolver=_Origin(commit=REFRESHED)
+    )
+
+    child = graph.dependency_tree.get_node(PREFIX + "guild/prompts/review.prompt.md")
+    assert child is not None
+    assert child.dependency_ref.reference == REFRESHED
+    assert child.dependency_ref.pinned_by_parent
+    assert fetched == [None, REFRESHED]
