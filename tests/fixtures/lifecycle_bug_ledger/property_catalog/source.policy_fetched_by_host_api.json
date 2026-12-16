@@ -1,0 +1,6 @@
+{
+  "id": "source.policy_fetched_by_host_api",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "An accepted policy source form is fetched by its host's own API, or refused."
+}
