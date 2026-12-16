@@ -700,6 +700,20 @@ ignores the personal choice and deploys the team set only. APM ships
 this ahead of adoption (ruling R-AHEAD): CONFORMANCE reports req-tg-001
 partial with an amendment-ahead 0.1.94 note until the cut adopts it.
 
+Final-cut fallback: if OpenAPM 1.0.0 is cut without 0.1.94, the
+conformance statement carries for req-tg-001, in place of its
+amendment-ahead note: "Beside a declared or inferred team target set in a
+git working copy, APM deploys a personal target chosen by `--target`
+naming a target outside the team set, a choice saved for the working copy
+outside version control, the user's configured default, the session
+marker of a harness installed in the user's home, a harness folder in the
+user's home, or an untracked project folder; OpenAPM 1.0.0 req-tg-001
+admits none of these as a selection signal (amendment 0.1.94, not adopted
+in 1.0.0). APM records no personal output in the lockfile, writes it only
+to paths that a rule which is not itself version-controlled excludes, and
+still activates a team target only by its registered detection
+predicate."
+
 ### 0.1.96 (errata): Section 7.3.1 comma range list
 
 [Section 7.3.1](/apm/specs/openapm-v01/#731-semver-dialect-normative) of
