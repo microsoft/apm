@@ -35,7 +35,6 @@ from apm_cli.utils.github_host import (
     is_github_hostname,
     is_valid_fqdn,
 )
-from apm_cli.utils.secret_registry import register_secret
 
 logger = logging.getLogger(__name__)
 
@@ -369,6 +368,8 @@ class GitHubTokenManager:
                 return None
             if username is not None and not _is_valid_credential_username(username):
                 username = None
+            from apm_cli.utils.secret_registry import register_secret
+
             register_secret(password, username=username)
             return GitHelperCredential(
                 host=host,
@@ -488,6 +489,8 @@ class GitHubTokenManager:
 
             token = result.stdout.strip()
             if token and GitHubTokenManager._is_valid_credential_token(token):
+                from apm_cli.utils.secret_registry import register_secret
+
                 register_secret(token)
                 return token
             return None
@@ -533,6 +536,8 @@ class GitHubTokenManager:
         source = self.get_token_env_var_for_purpose(purpose, env)
         if source is None:
             return None
+        from apm_cli.utils.secret_registry import register_secret
+
         register_secret(env[source])
         return env[source]
 
@@ -647,6 +652,8 @@ class GitHubTokenManager:
             for token_var in token_vars:
                 if env.get(token_var):
                     tokens[token_var] = env[token_var]
+                    from apm_cli.utils.secret_registry import register_secret
+
                     register_secret(env[token_var])
         return tokens
 

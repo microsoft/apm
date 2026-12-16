@@ -115,14 +115,27 @@ _CREDENTIAL_KEY_SEGMENTS = frozenset({"token", "password", "secret", "pat", "api
 _CREDENTIAL_KEY_SUFFIXES = ("-token", "_token", "-password", "_password", "-secret", "_secret")
 
 
+def mask_resolved_values(text: Any) -> Any:
+    """The output sink owner (#6768): *text* with every resolved credential value
+    (``utils/secret_registry.py``) replaced by ``[REDACTED]``; any other value as is.
+
+    Every output sink renders through it: the console helpers, the logging filter
+    (via :func:`redact_secrets`), the JSON document, captured child-process
+    diagnostics and the process output stream. Only a resolution point imports
+    the registry, so a run that resolved no credential never loads it and its
+    output keeps every byte. Cost: one ``sys.modules`` lookup per rendered text,
+    then one substring scan per registered form.
+    """
+    registry = sys.modules.get("apm_cli.utils.secret_registry")
+    if registry is None or not isinstance(text, str):
+        return text
+    return registry.mask_registered(text, REDACTED)
+
+
 def redact_secrets(text: str) -> str:
     """Replace every resolved credential value, and every credential-shaped substring,
     in *text* with ``[REDACTED]``."""
-    # Only a resolution point imports the registry, so a run that resolved no
-    # credential never loads it (``apm list`` keeps its import budget).
-    registry = sys.modules.get("apm_cli.utils.secret_registry")
-    if registry is not None:
-        text = registry.mask_registered(text, REDACTED)
+    text = mask_resolved_values(text)
     flagged = _SECRET_FLAG_RE.sub(lambda match: f"{match.group(1)}{match.group(2)}{REDACTED}", text)
     return SECRET_RE.sub(REDACTED, flagged)
 
@@ -1147,7 +1160,7 @@ class _MaskingStream:
         self._known = known
 
     def _mask(self, text: Any) -> Any:
-        text = mask_declared_values(text)
+        text = mask_declared_values(mask_resolved_values(text))
         if self._known and isinstance(text, str):
             text = mask_known_values(text, self._known)
         return text

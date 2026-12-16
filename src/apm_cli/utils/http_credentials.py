@@ -25,8 +25,6 @@ from typing import Any
 
 import requests
 
-from .secret_registry import register_secret
-
 CREDENTIAL_HEADER_NAMES: tuple[str, ...] = (
     "Authorization",
     "PRIVATE-TOKEN",
@@ -437,6 +435,8 @@ def split_url_credentials(url: str) -> tuple[str, dict[str, str]]:
     )
     user = urllib.parse.unquote(parts.username or "")
     password = urllib.parse.unquote(parts.password or "")
+    from apm_cli.utils.secret_registry import register_secret
+
     register_secret(password, username=user)
     token = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
     return stripped, {"Authorization": f"Basic {token}"}

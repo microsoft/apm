@@ -262,4 +262,6 @@ def _point_stdout_fd_at_stderr() -> int | None:
 
 def emit(doc: dict) -> None:
     """Write *doc* to stdout as one ASCII-only JSON document."""
-    click.echo(json.dumps(doc, indent=2, ensure_ascii=True))
+    from ..utils.credential_rendering import mask_resolved_values
+
+    click.echo(mask_resolved_values(json.dumps(doc, indent=2, ensure_ascii=True)))

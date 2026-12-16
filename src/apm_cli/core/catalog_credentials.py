@@ -28,8 +28,6 @@ import urllib.parse
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
-from ..utils.secret_registry import register_secret
-
 TOKEN_PREFIX = "APM_MARKETPLACE_TOKEN_"  # noqa: S105 -- variable name prefix
 USER_PREFIX = "APM_MARKETPLACE_USER_"
 PASS_PREFIX = "APM_MARKETPLACE_PASS_"  # noqa: S105 -- variable name prefix
@@ -197,8 +195,11 @@ def resolve_catalog_credential(
     token = environ.get(variables.token) or ""
     user = environ.get(variables.user)
     password = environ.get(variables.password)
-    register_secret(token)
-    register_secret(password, username=user)
+    if token or password:
+        from apm_cli.utils.secret_registry import register_secret
+
+        register_secret(token)
+        register_secret(password, username=user)
     if not token and user is None and password is None:
         return anonymous_catalog_credential(marketplace, binding_url, bound=True)
     require_unambiguous_name(marketplace, peer_names)
