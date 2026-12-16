@@ -21,7 +21,6 @@ from apm_cli.lens.readers.sources import ScanContext, _lookup, parse_document, r
 from apm_cli.lens.readers.walk import read_file
 from apm_cli.native_plugins.settings import ENABLED_KEY, MARKETPLACES_KEY
 from apm_cli.utils.credential_rendering import (
-    holds_plain_reference,
     literal_remainder,
     note_declared_value,
     redact_secrets,
@@ -255,7 +254,7 @@ def _credential_field(entry: Any) -> str | None:
         for key in ("env", "environment", "headers", "http_headers")
         if isinstance(entry.get(key), Mapping)
         for value in entry[key].values()
-        if isinstance(value, str) and value and not holds_plain_reference(value)
+        if isinstance(value, str) and value and not reference_only(value)
     ]
     for field in ("command", "args", "url", "httpUrl", "serverUrl", "cwd"):
         copied = entry.get(field)
