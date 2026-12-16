@@ -544,47 +544,56 @@ class TestSignatureAcceptsParentPkg:
 
 
 class TestResolverIsRemoteParent:
-    """_is_remote_parent classifies parent packages correctly."""
+    """_is_remote_parent classifies the declarer by the reference it was fetched
+    through; the package's ``source`` string never decides (req-mf-016 (e), #2818)."""
 
     def test_none_parent_is_not_remote(self) -> None:
         from apm_cli.deps.apm_resolver import APMDependencyResolver
+        from apm_cli.models.apm_package import APMPackage
 
-        assert APMDependencyResolver._is_remote_parent(None) is False
+        assert APMDependencyResolver._is_remote_parent(None, None) is False
+        unknown = APMPackage(name="orphan", version="1.0.0", source="./path/to/pkg")
+        assert APMDependencyResolver._is_remote_parent(None, unknown) is True
 
     def test_local_prefix_is_not_remote(self) -> None:
         from apm_cli.deps.apm_resolver import APMDependencyResolver
-        from apm_cli.models.apm_package import APMPackage
+        from apm_cli.models.apm_package import APMPackage, DependencyReference
 
-        pkg = APMPackage(name="local-pkg", version="1.0.0", source="_local/local-pkg")
-        assert APMDependencyResolver._is_remote_parent(pkg) is False
+        pkg = APMPackage(name="local-pkg", version="1.0.0", source="owner/repo")
+        local = DependencyReference.parse("./local-pkg")
+        assert APMDependencyResolver._is_remote_parent(local, pkg) is False
 
     def test_https_url_source_is_remote(self) -> None:
         from apm_cli.deps.apm_resolver import APMDependencyResolver
-        from apm_cli.models.apm_package import APMPackage
+        from apm_cli.models.apm_package import APMPackage, DependencyReference
 
-        pkg = APMPackage(name="remote-pkg", version="1.0.0", source="https://github.com/owner/repo")
-        assert APMDependencyResolver._is_remote_parent(pkg) is True
+        pkg = APMPackage(name="remote-pkg", version="1.0.0", source="_local/remote-pkg")
+        remote = DependencyReference.parse("https://github.com/owner/repo")
+        assert APMDependencyResolver._is_remote_parent(remote, pkg) is True
 
     def test_owner_slash_repo_source_is_remote(self) -> None:
         from apm_cli.deps.apm_resolver import APMDependencyResolver
-        from apm_cli.models.apm_package import APMPackage
+        from apm_cli.models.apm_package import APMPackage, DependencyReference
 
-        pkg = APMPackage(name="remote-pkg", version="1.0.0", source="owner/repo")
-        assert APMDependencyResolver._is_remote_parent(pkg) is True
+        pkg = APMPackage(name="remote-pkg", version="1.0.0", source="mystery-kind")
+        remote = DependencyReference.parse("owner/repo")
+        assert APMDependencyResolver._is_remote_parent(remote, pkg) is True
 
     def test_git_at_source_is_remote(self) -> None:
         from apm_cli.deps.apm_resolver import APMDependencyResolver
-        from apm_cli.models.apm_package import APMPackage
+        from apm_cli.models.apm_package import APMPackage, DependencyReference
 
-        pkg = APMPackage(name="remote", version="1.0.0", source="git@github.com:owner/repo.git")
-        assert APMDependencyResolver._is_remote_parent(pkg) is True
+        pkg = APMPackage(name="remote", version="1.0.0", source="./remote")
+        remote = DependencyReference.parse("git@github.com:owner/repo.git")
+        assert APMDependencyResolver._is_remote_parent(remote, pkg) is True
 
     def test_dot_slash_source_is_not_remote(self) -> None:
         from apm_cli.deps.apm_resolver import APMDependencyResolver
-        from apm_cli.models.apm_package import APMPackage
+        from apm_cli.models.apm_package import APMPackage, DependencyReference
 
-        pkg = APMPackage(name="local", version="1.0.0", source="./path/to/pkg")
-        assert APMDependencyResolver._is_remote_parent(pkg) is False
+        pkg = APMPackage(name="local", version="1.0.0", source="https://github.com/o/r")
+        local = DependencyReference.parse("./path/to/pkg")
+        assert APMDependencyResolver._is_remote_parent(local, pkg) is False
 
 
 class TestResolverComputeDepSourcePath:

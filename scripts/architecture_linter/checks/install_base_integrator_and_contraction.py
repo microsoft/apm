@@ -1602,6 +1602,8 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
             ),
             "src/apm_cli/install/skill_path_migration.py": (
                 "if not evidence.authorizes(plan.src_path, abs_path, rendered_as=plan.dst_path):",
+                # The one deletion owner keeps every declared source first (#6553).
+                "plans = _release_declared_sources(plans, project_root, user_scope, result)",
             ),
         }
     )

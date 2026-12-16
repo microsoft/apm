@@ -206,6 +206,7 @@ def _is_policy_empty(policy: ApmPolicy) -> bool:
             policy.mcp.transport.allow is not None,
             policy.mcp.self_defined != "warn",
             policy.mcp.trust_transitive is not None,
+            policy.mcp.require_pinned_version,
             policy.compilation.target.allow is not None,
             policy.compilation.target.enforce is not None,
             policy.compilation.strategy.enforce is not None,
@@ -294,3 +295,13 @@ def _detect_garbage(
         )
 
     return None  # Not garbage -- proceed with normal parsing
+
+
+def _unsupported_schema(error: str, source_label: str, exc: Exception) -> PolicyFetchResult:
+    """The always-blocking result for a policy contract this APM cannot read (#6626)."""
+    from .outcome_routing import UNSUPPORTED_SCHEMA_OUTCOME
+
+    warnings = list(getattr(exc, "warnings", ()) or ())
+    return PolicyFetchResult(
+        error=error, source=source_label, outcome=UNSUPPORTED_SCHEMA_OUTCOME, warnings=warnings
+    )

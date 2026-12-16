@@ -1601,7 +1601,7 @@ def _shown_path(path: Path) -> str:
     return _ascii(absolute.as_posix())
 
 
-def _hook_lines(hook_file: Path) -> tuple[str, ...]:
+def _hook_lines(hook_file: Path, data: Any = None, *, read: bool = True) -> tuple[str, ...]:
     """``<event>: <command>`` for each distinct command *hook_file* runs (#6255).
 
     Pairs are deduplicated on their raw values, then each goes through the one
@@ -1611,20 +1611,31 @@ def _hook_lines(hook_file: Path) -> tuple[str, ...]:
     """
     import logging
 
-    from apm_cli.hook_contract import display_hook_command, walk_hook_commands
+    from apm_cli.hook_contract import display_hook_command, walk_hook_commands, walk_hook_handlers
     from apm_cli.integration.hook_source_selection import _parse_hook_json
     from apm_cli.utils.credential_rendering import COMMAND_TRUNCATED
 
-    data = _parse_hook_json(hook_file, logger=logging.getLogger(__name__))
+    if read:
+        data = _parse_hook_json(hook_file, logger=logging.getLogger(__name__))
     if data is None:
         # It deploys nothing either (same parser), but a review never shows nothing.
         return (f"commands could not be listed; full text in {_shown_path(hook_file)}",)
     pairs = list(dict.fromkeys((d.event, d.command) for d in walk_hook_commands(data) if d.command))
+    # A prompt or agent handler runs no shell; it is still named (#6261).
+    others = list(
+        dict.fromkeys(
+            (handler.event, kind)
+            for handler in walk_hook_handlers(data)
+            if (kind := handler.value.get("type")) in ("prompt", "agent")
+        )
+    )
+    entries = [*pairs, *((event, None, kind) for event, kind in others)]
     lines = [
-        f"{_ascii(event)}: {display_hook_command(command)}"
-        for event, command in pairs[:HOOK_LINES_SHOWN]
+        f"{_ascii(entry[0])}: "
+        + (display_hook_command(entry[1]) if entry[1] is not None else f"[{entry[2]} hook]")
+        for entry in entries[:HOOK_LINES_SHOWN]
     ]
-    hidden = len(pairs) - len(lines)
+    hidden = len(entries) - len(lines)
     cut = sum(1 for line in lines if line.endswith(COMMAND_TRUNCATED))
     notes = [f"{hidden} not shown"] if hidden else []
     notes += [f"{cut} cut at the display bound"] if cut else []
@@ -1648,7 +1659,10 @@ def package_pins(
     resolves the registry entry, so it fails offline rather than pinning
     something unverified.
     """
+    import logging
+
     from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.hook_source_selection import _parse_hook_json
 
     root = install_path.resolve()
     if native:
@@ -1658,12 +1672,14 @@ def package_pins(
         return [native_plugin_pin(root), *(pin for pin in split if pin.fingerprint is not None)]
     pins: list[PinnedItem] = []
     for hook_file in HookIntegrator().find_hook_files(root):
+        # One read serves the commands shown and the pin that binds them (#6261).
+        document = _parse_hook_json(hook_file, logger=logging.getLogger(__name__))
         try:
-            fingerprint = hook_file_fingerprint(root, hook_file)
+            fingerprint = hook_file_fingerprint(root, hook_file, document=document)
             error = None
         except (UnfingerprintableError, OSError, ValueError) as exc:
             fingerprint, error = None, str(exc)
-        lines = _hook_lines(hook_file) or ("no commands",)
+        lines = _hook_lines(hook_file, document, read=False) or ("no commands",)
         pins.append(
             PinnedItem(
                 EXEC_TYPE_HOOKS,

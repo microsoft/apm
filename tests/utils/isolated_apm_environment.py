@@ -274,6 +274,11 @@ _STRIPPED_ENV_PREFIXES = _APM_AUTH_ENV_PREFIXES + _GIT_CONFIG_INJECTION_PREFIXES
 ISOLATED_USER_ROOT_ENV_NAMES = frozenset(
     variable.env_var.upper() for variable in USER_ROOT_VARIABLES.values()
 )
+# Harness state an inherited variable would redirect to the machine's real files:
+# the Copilot desktop app resolver prefers APM_COPILOT_APP_DB over HOME, so a
+# developer's value would let a test write workflows into their real app database.
+# Stripped like the user roots above; a test may still pin one through overrides.
+ISOLATED_HARNESS_STATE_ENV_NAMES = frozenset({"APM_COPILOT_APP_DB"})
 DURABLE_ENVIRONMENT_ROOTS = (
     "HOME",
     "USERPROFILE",
@@ -326,6 +331,7 @@ def _should_strip_inherited(name: str) -> bool:
     return (
         normalized_name in _PROTECTED_OVERRIDE_NAMES
         or normalized_name in ISOLATED_USER_ROOT_ENV_NAMES
+        or normalized_name in ISOLATED_HARNESS_STATE_ENV_NAMES
         or normalized_name.startswith(_STRIPPED_ENV_PREFIXES)
     )
 

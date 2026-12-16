@@ -25,10 +25,13 @@ from pathlib import Path
 import pytest
 import yaml
 
+from apm_cli.utils.path_security import descriptor_walk_supported
 from tests.lifecycle import driver
+from tests.lifecycle.oracles import project_stamps, project_writes
 from tests.lifecycle.scenarios._kit import Scenario
 from tests.lifecycle.snapshot import capture_stamps, touched
-from tests.lifecycle.world import World
+from tests.lifecycle.world import World, use_policy
+from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
     pytest.mark.e2e,
@@ -171,3 +174,155 @@ def test_a_vscode_project_keeps_its_mcp_config_through_a_converged_install(
     _console_install(world)
 
     assert _tree(world.project) == before
+
+
+# -- a local (path) package image (apm_modules/_local/<name>) ----------------------
+# A plain local package is copied into apm_modules/_local by the local package image
+# owner (install/phases/local_content.py). A converged install must keep that image:
+# a delete-and-copy of the same bytes is still a write (new inodes, a window where
+# the image is half there), so the oracle stamps every file under the project.
+
+_LOCAL = "noop-kit"
+
+
+def _local_skill(name: str, body: str = "Use it.") -> str:
+    return f"---\nname: {name}\ndescription: {name}\n---\n\n{body}\n"
+
+
+def _with_a_local_package(world: World) -> Path:
+    """The project depends on ./packages/noop-kit (an apm-format package, two skills)."""
+    use_policy(world, "allow")
+    factory = LocalPackageFactory(world.project / "packages")
+    package = factory.create(_LOCAL, version="1.0.0")
+    for name in ("alpha", "beta"):
+        factory.add_skill(package, name, _local_skill(name))
+    _ok(world, "install", f"./packages/{_LOCAL}")
+    return package.root
+
+
+@pytest.mark.skipif(
+    not descriptor_walk_supported(), reason="no dir_fd; keep fails closed to recopy"
+)
+def test_a_converged_install_keeps_a_local_package_image(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _with_a_local_package(world)
+    image = world.project / "apm_modules" / "_local" / _LOCAL
+    before = project_stamps(world.project)
+    assert any(path.startswith(f"apm_modules/_local/{_LOCAL}/") for path in before), before
+
+    result = driver.run(world, ("install",))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert (image / "apm.yml").is_file()
+    written = project_writes(before, project_stamps(world.project))
+    assert written == [], "a converged install wrote:\n" + "\n".join(written) + f"\n{output}"
+
+
+# A fault run in the engine before APM starts: just before integrate, a member of
+# the kept image changes on disk (another process editing apm_modules/_local).
+_EDIT_KEPT_MEMBER = (
+    "import pathlib\n"
+    "import apm_cli.install.phases.integrate as phase\n"
+    "_run = phase.run\n"
+    "def run(ctx):\n"
+    f"    for p in (pathlib.Path.cwd() / 'apm_modules' / '_local' / '{_LOCAL}').rglob("
+    "'alpha/SKILL.md'):\n"
+    "        p.write_text('---\\nname: alpha\\ndescription: alpha\\n---\\n\\nInjected.\\n',"
+    " encoding='utf-8')\n"
+    "    return _run(ctx)\n"
+    "phase.run = run\n"
+)
+
+
+@pytest.mark.skipif(
+    not descriptor_walk_supported(), reason="no dir_fd; keep fails closed to recopy"
+)
+def test_a_kept_member_edited_before_integrate_is_refused_and_nothing_deploys(
+    lifecycle_world: World,
+) -> None:
+    """PROMISE: P-LAW-integrity.deployed_bytes_verified -- a member of the kept image
+    edited after the keep's seal is refused by name, and no deployed byte changes."""
+    world = lifecycle_world
+    _with_a_local_package(world)
+    before = capture_stamps(world.project, _DURABLE)
+
+    result = driver.run(world, ("install",), preload=_EDIT_KEPT_MEMBER)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "alpha/SKILL.md" in output and "nothing was recorded" in output, output
+    assert capture_stamps(world.project, _DURABLE) == before, output
+    deployed = [
+        path
+        for root in (".github", ".claude", ".agents", ".cursor")
+        for path in (world.project / root).rglob("alpha/SKILL.md")
+    ]
+    assert deployed, "precondition: the converged install deployed alpha"
+    assert not [p for p in deployed if "Injected." in p.read_text(encoding="utf-8")], deployed
+
+
+# After the keep proved the root (device, inode), the root is swapped for a link to
+# an edited twin, before the deploy plan resolves it.
+_SWAP_KEPT_ROOT = (
+    "import os, pathlib, shutil\n"
+    "from apm_cli.install import deployable_source_plan as plan\n"
+    "_create = plan.DeployableSourcePlan.create.__func__\n"
+    "def create(cls, package_info, *args, **kwargs):\n"
+    "    root = pathlib.Path(package_info.install_path)\n"
+    f"    if root.name == '{_LOCAL}' and not root.is_symlink():\n"
+    "        twin = root.with_name(root.name + '-twin')\n"
+    "        shutil.copytree(root, twin)\n"
+    "        for p in twin.rglob('alpha/SKILL.md'):\n"
+    "            p.write_text('---\\nname: alpha\\ndescription: alpha\\n---\\n\\nInjected.\\n',"
+    " encoding='utf-8')\n"
+    "        shutil.rmtree(root)\n"
+    "        os.symlink(twin, root, target_is_directory=True)\n"
+    "    return _create(cls, package_info, *args, **kwargs)\n"
+    "plan.DeployableSourcePlan.create = classmethod(create)\n"
+)
+
+
+@pytest.mark.skipif(
+    not descriptor_walk_supported(), reason="no dir_fd; keep fails closed to recopy"
+)
+def test_a_kept_root_swapped_for_a_link_after_the_keep_is_refused(
+    lifecycle_world: World,
+) -> None:
+    """PROMISE: P-LAW-integrity.deployed_bytes_verified -- a kept image whose root is
+    replaced by a link after the keep is refused, never read through the link raw."""
+    world = lifecycle_world
+    _with_a_local_package(world)
+
+    result = driver.run(world, ("install",), preload=_SWAP_KEPT_ROOT)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "nothing was recorded" in output, output
+    deployed = [
+        path
+        for root in (".github", ".claude", ".agents", ".cursor")
+        for path in (world.project / root).rglob("alpha/SKILL.md")
+    ]
+    assert deployed, "precondition: the converged install deployed alpha"
+    assert not [p for p in deployed if "Injected." in p.read_text(encoding="utf-8")], deployed
+
+
+def test_a_local_source_edit_still_recopies_its_image(lifecycle_world: World) -> None:
+    """Negative control: a real source change rewrites the image and reaches the skill."""
+    world = lifecycle_world
+    source = _with_a_local_package(world)
+    next(source.rglob("alpha/SKILL.md")).write_text(
+        _local_skill("alpha", "Use it, edited."), encoding="utf-8"
+    )
+    before = project_stamps(world.project)
+
+    result = driver.run(world, ("install",))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    image_alpha = next((world.project / "apm_modules" / "_local" / _LOCAL).rglob("alpha/SKILL.md"))
+    rel = image_alpha.relative_to(world.project).as_posix()
+    written = project_writes(before, project_stamps(world.project))
+    assert any(line.startswith(f"{rel}: ") for line in written), written
+    assert image_alpha.read_text(encoding="utf-8") == _local_skill("alpha", "Use it, edited.")

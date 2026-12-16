@@ -36,6 +36,35 @@ NOT_SET = "Not set"
 REDACTED = "[REDACTED]"
 INVALID_URL_PLACEHOLDER = "<redacted-url>"
 
+# Every GitLab token prefix GitLab documents
+# (https://docs.gitlab.com/security/tokens/#token-prefixes). A routable token is
+# ``<prefix><base64url payload>.<version>.<payload length><crc32>``, so a whole token
+# runs on through ``.`` and ``-``; it ends on a letter, digit, ``_`` or ``-``, so a
+# sentence's closing period stays outside it. The one owner of the GitLab token shape.
+GITLAB_TOKEN_PREFIXES = (
+    "glpat-",
+    "gloas-",
+    "gldt-",
+    "glrt-",
+    "glrtr-",
+    "glcbt-",
+    "gljsrt-",
+    "glptt-",
+    "glft-",
+    "glimt-",
+    "glagent-",
+    "glwt-",
+    "glsoat-",
+    "glffct-",
+)
+
+
+def gitlab_token_pattern(min_body: int = 20, separator: str = "-") -> str:
+    """A regex fragment for one whole GitLab token whose body has at least *min_body* chars."""
+    names = sorted((prefix[2:-1] for prefix in GITLAB_TOKEN_PREFIXES), key=len, reverse=True)
+    return rf"gl(?:{'|'.join(names)}){separator}[A-Za-z0-9_.-]{{{min_body - 1},}}[A-Za-z0-9_-]"
+
+
 # Keyword + ``:``/``=`` separator redacts any value (optionally after an auth
 # scheme word). Keyword + whitespace only redacts token-shaped values (>= 16
 # chars) so prose such as "bearer token acquisition failed" stays readable.
@@ -59,6 +88,7 @@ SECRET_RE = re.compile(
     r"|"
     r"\b(?:github_pat_[A-Za-z0-9_]{20,}|gh[psour]_[A-Za-z0-9_]{20,})\b"
     r"|"
+    r"\b" + gitlab_token_pattern() + r"|"
     r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"
     r")",
     re.IGNORECASE,

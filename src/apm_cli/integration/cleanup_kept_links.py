@@ -26,6 +26,14 @@ def keep_rejected_path(
         target = os.readlink(path)
     except OSError:
         target = "an unreadable target"
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    # Cleanup and the lockfile reconcile judge the same path in one run: name it once.
+    memo = invocation_memo("kept_links")
+    if memo is not None:
+        if path.as_posix() in memo:
+            return
+        memo[path.as_posix()] = True
     shown = f"~/{stale_path}" if user_scope else stale_path
     diagnostics.warn(
         kept_note(

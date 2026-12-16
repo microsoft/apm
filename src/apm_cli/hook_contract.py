@@ -113,6 +113,11 @@ def parse_hook_source(document: object) -> HookSourceDocument:
     return HookSourceDocument(commands=_walk_hook_commands(document, strict=True))
 
 
+def walk_hook_handlers(document: object) -> tuple[HookHandlerDeclaration, ...]:
+    """Locate every handler while tolerating unrelated malformed legacy entries."""
+    return _walk_hook_handlers(document, strict=False)
+
+
 def walk_hook_commands(document: object) -> tuple[HookCommandDeclaration, ...]:
     """Locate valid commands while tolerating unrelated malformed legacy entries."""
     return _walk_hook_commands(document, strict=False)

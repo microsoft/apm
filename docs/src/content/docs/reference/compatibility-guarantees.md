@@ -21,16 +21,15 @@ These three rules apply to every surface below:
   windows still apply.
 - **Excluded:** anything documented as experimental, including the features
   behind [`apm experimental`](../experimental/), APM's internal Python modules,
-  and changes harness vendors make on their side. Planned: a check that
-  experimental commands and flags stay behind the opt-in
-  ([#6302](https://github.com/microsoft/apm/issues/6302)).
+  and changes harness vendors make on their side. Experimental targets,
+  configuration keys and options marked `[experimental]` stay behind their
+  opt-in; checked by
+  [`test_experimental_gates_lifecycle.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_experimental_gates_lifecycle.py).
 
 Earlier deprecations keep their [announced removal targets](../#deprecations),
-subject to their release conditions. [Context files](../primitive-types/#migrate-context-files)
-still work. Their [removal](https://github.com/microsoft/apm/issues/6035#issuecomment-7698490841)
-is postponed until a migration preserves relative links, and is not scheduled.
-Removal also requires a decision on reclassifying context files, a reviewed
-scope that supersedes the original and [migration notes](https://github.com/microsoft/apm/issues/6272).
+subject to their release conditions. [Context files](../primitive-types/#reference-files)
+are no longer deprecated: they are reference files linked from instructions, and
+no removal is planned ([#6035](https://github.com/microsoft/apm/issues/6035)).
 
 Current and planned checks:
 
@@ -103,6 +102,12 @@ Current and planned checks:
   print a JSON array. They keep that shape, as an implicit schema version 1.
   Wrapping either in an object is a breaking change: it follows the minor
   rule, and the new shape is schema version 2.
+- **Published schema:** `apm audit --ci --format json` reports validate
+  against
+  [`audit-ci-output-v1.schema.json`](/apm/specs/schemas/audit-ci-output-v1.schema.json)
+  ([example](/apm/specs/examples/audit-ci-output-v1.example.json)).
+  Its bytes never change: a removed or renamed key, a changed type or a new
+  enum value ships as a new schema at a new URL, with `schema_version` 2.
 - **Enforced by:**
   [`test_json_output_shapes.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_json_output_shapes.py)
   pins the keys, value types and `schema_version` of every JSON output,
