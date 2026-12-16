@@ -102,7 +102,7 @@ steps:
       - {append: .gitignore, text: "\nmine-pkg/\n.agents/skills/my-*/\n"}
     run: [apm profile apply mine]
     exit: 1
-    files: [.gitignore]
+    files: []
     key_lines:
       - "No saved profile 'mine'."
       - "Run 'apm profile save mine <source>...' to save it first."
