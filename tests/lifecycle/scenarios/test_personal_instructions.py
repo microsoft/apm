@@ -1,0 +1,228 @@
+"""apm compile writes a personal harness's instructions to its own local file (#6672).
+
+The team decides which harnesses it compiles for (apm.yml ``targets:``). A developer
+whose harness the team does not declare gets the team's instructions only where
+that harness reads personal, uncommitted, project-local instructions. For 1.0 that
+is Claude Code's ``CLAUDE.local.md``, in an APM-managed section, kept out of git by
+APM's ``.git/info/exclude`` block. Every other personal harness gets one ``[i]``
+line and no file. Team files and ``apm.lock.yaml`` never change.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from apm_cli.install.overlay_state import exclude_pattern
+from tests.lifecycle.team_world import Dev, TeamWorld
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise("P-INV-I5", "P-INV-I7"),
+]
+
+_RULE = "Always write the failing test first."
+_INSTRUCTION = f'---\napplyTo: "**"\ndescription: Team rule\n---\n{_RULE}\n'
+_LOCAL = "CLAUDE.local.md"
+_NO_FILE = "has no personal instruction file"
+_BLOCK_START = "# >>> APM-managed personal harness files"
+_BLOCK_END = "# <<< APM-managed personal harness files"
+
+
+def _team(world: TeamWorld, *, targets: str = "cursor", claude_md: bool = True) -> Dev:
+    """Ana sets up a project whose team compiles for *targets*, and pushes it."""
+    ana = world.dev("ana", harness=targets)
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write(".apm/instructions/team.instructions.md", _INSTRUCTION)
+    ana.write("apm.yml", f"name: team\nversion: 1.0.0\ntargets: [{targets}]\n")
+    if claude_md:
+        ana.write("CLAUDE.md", "# Team\n")
+    setup = ana.apm("compile")
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    ana.commit_push("team setup")
+    return ana
+
+
+def _tracked(dev: Dev) -> dict[str, str]:
+    """Every file git tracks in *dev*'s checkout, with its sha256."""
+    tracked = set(dev.git("ls-files").stdout.split())
+    return {path: digest for path, digest in dev.snapshot().items() if path in tracked}
+
+
+def _exclude_block(dev: Dev) -> list[str]:
+    exclude = dev.project / ".git" / "info" / "exclude"
+    lines = exclude.read_text(encoding="utf-8").splitlines() if exclude.is_file() else []
+    if _BLOCK_START not in lines:
+        return []
+    start = lines.index(_BLOCK_START)
+    return lines[start + 1 : lines.index(_BLOCK_END, start)]
+
+
+def _args(dev: Dev, result) -> tuple:
+    return (dev.name, result.returncode, result.stdout[-3000:], result.stderr[-3000:])
+
+
+def test_a_personal_claude_gets_the_teams_instructions_in_claude_local_md(
+    tmp_path: Path,
+) -> None:
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    tracked = _tracked(bob)
+    lock = world.lock_bytes(bob)
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    local = bob.project / _LOCAL
+    assert local.is_file(), args
+    assert _RULE in local.read_text(encoding="utf-8"), args
+    assert _tracked(bob) == tracked, args
+    assert world.lock_bytes(bob) == lock, args
+    assert exclude_pattern(_LOCAL) in _exclude_block(bob), args
+    assert bob.status() == [], (bob.status(), args)
+    bob.git("add", "-A")
+    assert bob.git("diff", "--cached", "--name-only").stdout.strip() == "", args
+
+
+def test_your_own_lines_survive_and_removal_takes_only_apms_section(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("compile")
+    assert first.returncode == 0, _args(bob, first)
+    local = bob.project / _LOCAL
+    assert local.is_file(), _args(bob, first)
+    local.write_text(local.read_text(encoding="utf-8") + "\nmy own line\n", encoding="utf-8")
+
+    again = bob.apm("compile")
+    removed = bob.apm("targets", "remove", "claude", "--local")
+
+    args = (_args(bob, again), _args(bob, removed))
+    assert again.returncode == 0 and removed.returncode == 0, args
+    text = local.read_text(encoding="utf-8") if local.is_file() else ""
+    assert "my own line" in text, args
+    assert _RULE not in text, args
+
+
+def test_an_edited_apm_section_is_kept_and_named_on_removal(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("compile")
+    assert first.returncode == 0, _args(bob, first)
+    local = bob.project / _LOCAL
+    assert local.is_file(), _args(bob, first)
+    edited = local.read_text(encoding="utf-8").replace(_RULE, f"{_RULE} (my tweak)")
+    local.write_text(edited, encoding="utf-8")
+
+    removed = bob.apm("targets", "remove", "claude", "--local")
+
+    args = _args(bob, removed)
+    assert removed.returncode == 0, args
+    assert local.read_text(encoding="utf-8") == edited, args
+    assert _LOCAL in removed.stdout + removed.stderr, args
+
+
+def test_your_own_claude_local_md_without_apms_markers_is_never_overwritten(
+    tmp_path: Path,
+) -> None:
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    mine = bob.write(_LOCAL, "# My notes\nkeep me\n")
+    before = mine.read_bytes()
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert mine.read_bytes() == before, args
+    assert _LOCAL in result.stdout + result.stderr, args
+
+
+def test_a_personal_harness_without_a_local_file_gets_one_line_and_no_file(
+    tmp_path: Path,
+) -> None:
+    world = TeamWorld(tmp_path)
+    _team(world, targets="claude")
+    bob = world.dev("bob", harness="cursor")
+    before = bob.snapshot()
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    lines = [line for line in result.stdout.splitlines() if _NO_FILE in line]
+    assert len(lines) == 1 and lines[0].startswith("[i]") and "cursor" in lines[0], args
+    assert bob.snapshot() == before, args
+
+
+@pytest.mark.parametrize("claude_md", ["absent", "untracked"])
+def test_claude_local_md_is_withheld_where_it_would_silence_agents_md(
+    tmp_path: Path, claude_md: str
+) -> None:
+    # Claude Code stops reading AGENTS.md once a CLAUDE.local.md exists, unless the
+    # repository tracks a CLAUDE.md: writing it would hide the team's instructions.
+    world = TeamWorld(tmp_path)
+    ana = _team(world, claude_md=False)
+    if not (ana.project / "AGENTS.md").is_file():
+        ana.write("AGENTS.md", "# Team agents\n")
+        ana.commit_push("agents")
+    bob = world.dev("bob", harness="claude")
+    if claude_md == "untracked":
+        bob.write("CLAUDE.md", "# untracked\n")
+    before = bob.snapshot()
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert bob.snapshot() == before, args
+    lines = [line for line in result.stdout.splitlines() if _LOCAL in line]
+    assert len(lines) == 1 and lines[0].startswith("[i]") and "AGENTS.md" in lines[0], args
+
+
+def test_a_tracked_claude_local_md_is_withheld_and_byte_identical(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana = _team(world)
+    ana.write(_LOCAL, "# committed by the team\n")
+    ana.commit_push("tracked local")
+    bob = world.dev("bob", harness="claude")
+    before = (bob.project / _LOCAL).read_bytes()
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / _LOCAL).read_bytes() == before, args
+    assert _RULE not in (bob.project / _LOCAL).read_text(encoding="utf-8"), args
+    assert _LOCAL in result.stdout + result.stderr, args
+
+
+def test_audit_and_ci_never_depend_on_the_personal_file(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    plain_before = bob.apm("audit")
+    ci_before = bob.apm("audit", "--ci")
+
+    compiled = bob.apm("compile")
+    plain_after = bob.apm("audit")
+    ci_after = bob.apm("audit", "--ci")
+    ci = world.ci()
+    ci_compile = ci.apm("compile")
+
+    args = (_args(bob, compiled), _args(ci, ci_compile))
+    assert (bob.project / _LOCAL).is_file(), args
+    assert (plain_after.returncode, plain_after.stdout) == (
+        plain_before.returncode,
+        plain_before.stdout,
+    ), args
+    assert (ci_after.returncode, ci_after.stdout) == (ci_before.returncode, ci_before.stdout)
+    assert ci_compile.returncode == 0, args
+    assert not (ci.project / _LOCAL).exists(), args
+    assert _NO_FILE not in ci_compile.stdout, args
