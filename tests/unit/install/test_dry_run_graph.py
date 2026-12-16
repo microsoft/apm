@@ -206,7 +206,6 @@ def test_positional_preview_resolves_full_graph_before_selection(
         deps_to_install=complete,
         only_packages=["../parent"],
         existing_lockfile=None,
-        source_root=consumer.root,
     )
     _apply_only_filter(install)
     # The pipeline also locks declared locals the lock lacks (#4198); so does the preview.

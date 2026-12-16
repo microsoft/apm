@@ -1,6 +1,5 @@
 """Selective-update plan facts produced by the resolve phase."""
 
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +20,6 @@ def test_run_records_complete_keys_before_only_filter(monkeypatch):
     ctx = SimpleNamespace(
         only_packages=["acme/selected"],
         existing_lockfile=None,
-        source_root=Path.cwd(),  # no lockfile: the root is never read
         frozen=False,  # resolve reads InstallService.frozen_disposition (#5669)
         deps_to_install=[],
         dependency_graph=SimpleNamespace(
