@@ -357,7 +357,7 @@ class DeployableSourcePlan:
         if plugin_bin_deployable:
             add_tree(source_root / "bin")
             add_file(source_root / ".claude-plugin" / "plugin.json")
-        _require_sealed_members_present(source_root, paths)
+        _require_sealed_members_present(source_root, paths, Path(package_info.install_path))
 
         return cls(
             source_root=source_root,
@@ -454,18 +454,27 @@ def _require_sealed_skills(
             raise registry.changed_error(source_root / member)
 
 
-def _require_sealed_members_present(source_root: Path, planned: Iterable[str]) -> None:
+def _require_sealed_members_present(
+    source_root: Path, planned: Iterable[str], install_path: Path
+) -> None:
     """Refuse a sealed image that lost any member after its seal (#6704).
 
     The plan lists only what it will deploy, so a removed member (a root SKILL.md,
     a prompt, a whole folder) would otherwise just be left out under the kept
     digest. Members the plan listed were just seen; only the others are checked, one
     lstat per path component, so a folder swapped for a link is refused too.
+    A sealed *install_path* that now resolves to an unsealed folder (its root was
+    swapped for a link after the keep) is refused, never read raw: two registry
+    lookups, no syscall.
     """
     from apm_cli.utils.sealed_probe import loaded_sealed_files
 
     registry = loaded_sealed_files()
     members = None if registry is None else registry.members_under(source_root)
+    if members is None and registry is not None:
+        sealed = registry.members_under(install_path)
+        if sealed:
+            raise registry.changed_error(install_path / sorted(sealed)[0])
     if not members:
         return
     listed = {registry.member_name(path) for path in planned}
