@@ -1083,3 +1083,37 @@ def test_a_reanchor_predicts_the_first_claimant_of_a_same_name_agent(tmp_path, m
     monkeypatch.setattr("apm_cli.integration.cleanup._render_locked", render)
 
     assert carried_writers(lock, plan, tmp_path, str, {"acme/b": 2}) == {}
+
+
+class _CountingSet(set):
+    """A withheld set that counts how often a check walks it."""
+
+    walks = 0
+
+    def __iter__(self):
+        type(self).walks += 1
+        return super().__iter__()
+
+
+def test_keeping_a_skipped_member_never_scans_the_withheld_set(tmp_path) -> None:
+    """#6693 review: keeping a skipped member is one O(1) membership check through the
+    locator codec, never a scan of every withheld path (O(N^2) across N members)."""
+    from apm_cli.install.skill_winners import keeps_skipped_member
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+
+    root = tmp_path / "project"
+    skills = root / ".claude" / "skills" / "review"
+    integrator = SkillIntegrator()
+    integrator._materialization_session = SimpleNamespace(root=root)
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    integrator._skill_targets = [KNOWN_TARGETS["claude"]]
+    withheld = _CountingSet(
+        integrator._skill_path_entry(skills / f"w{index}.md", root) for index in range(50)
+    )
+    integrator.skill_tie_withheld = withheld
+    _CountingSet.walks = 0
+
+    assert not keeps_skipped_member(integrator, skills / "w7.md")
+    assert keeps_skipped_member(integrator, skills / "own.md")
+    assert _CountingSet.walks == 0

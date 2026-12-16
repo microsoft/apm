@@ -248,3 +248,70 @@ def test_an_older_lock_keeps_its_recorded_owner_through_a_cold_audit(
     assert (consumer / "apm.lock.yaml").read_bytes() == lock
     after = {path: data for path, data in tree_bytes(consumer).items() if path != "apm.yml"}
     assert after == files_before
+
+
+def test_an_older_lock_keeps_its_recorded_owner_through_a_frozen_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6693 review (frozen seed): a lock written when beta won keeps beta's files
+    through `apm install --frozen` after alpha moves first in apm.yml; a frozen install
+    reproduces the lock, so the hash check passes and nothing changes."""
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    deps = [{"git": remote_url(name), "ref": _publish(world, name)} for name in ("alpha", "beta")]
+    consumer = world.consumer("consumer", targets=_TARGETS, deps=deps[::-1])
+    text, sources, lock, tree = _install(world, consumer)
+    assert sources and set(sources.values()) == {"beta"}, text
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["dependencies"]["apm"] = deps
+    dump_yaml(manifest, consumer / "apm.yml")
+    files_before = {path: data for path, data in tree.items() if path != "apm.yml"}
+
+    frozen = world.apm(consumer, "install", "--frozen", "--no-policy", expect=None)
+
+    said = output(frozen)
+    assert frozen.returncode == 0, said
+    assert _sources(consumer) == sources, said
+    assert (consumer / "apm.lock.yaml").read_bytes() == lock
+    after = {path: data for path, data in tree_bytes(consumer).items() if path != "apm.yml"}
+    assert after == files_before
+
+
+def _publish_shared(world: MarketplacePackWorld, name: str, source: str) -> str:
+    """A package whose same-name primitives carry *source*, so two packages can ship
+    byte-identical copies."""
+    root = world.isolated.package_root / name
+    write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\ndescription: {name}\n")
+    write(
+        root / ".apm" / "agents" / "reviewer.agent.md",
+        f"---\nname: reviewer\ndescription: Reviewer\n---\nSOURCE={source}\n",
+    )
+    _, commit = world.publish(name, root)
+    return commit.sha
+
+
+def test_a_retained_shared_owner_outranks_a_named_install_whatever_the_lock_order(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6693 review (rank seed): beta and alpha ship identical agents and both retain the
+    file; declared [beta, gamma, alpha], a named `apm install gamma` never takes the file,
+    because beta outranks gamma, even though the lock lists alpha before beta."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    shas = {
+        "beta": _publish_shared(world, "beta", "shared"),
+        "gamma": _publish_shared(world, "gamma", "gamma"),
+        "alpha": _publish_shared(world, "alpha", "shared"),
+    }
+    deps = [{"git": remote_url(name), "ref": shas[name]} for name in ("beta", "gamma", "alpha")]
+    consumer = world.consumer("consumer", targets=("claude",), deps=deps)
+    text, sources, lock, tree = _install(world, consumer)
+    assert set(sources.values()) == {"shared"}, text
+
+    named = world.apm(consumer, "install", "--no-policy", f"{remote_url('gamma')}#{shas['gamma']}")
+
+    said = output(named)
+    assert named.returncode == 0, said
+    assert _sources(consumer) == sources, said
+    assert tree_bytes(consumer) == tree, said
+    assert (consumer / "apm.lock.yaml").read_bytes() == lock, said
