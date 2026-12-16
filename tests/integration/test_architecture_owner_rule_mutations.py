@@ -3062,6 +3062,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The journaled apm.yml write renders without the BOM keeper and drops the BOM.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-body-description",
+        rule_id="hooks-integrations-body-description",
+        path="src/apm_cli/integration/agent_integrator.py",
+        old="    return body_description(body, headings_only=True) or name",
+        new=(
+            '    first = next((line.strip() for line in body.splitlines() if line.strip()), "")\n'
+            '    return first.lstrip("#").strip() or name'
+        ),
+        intent="The Codex agent derives its description from the first line again.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-claude-mcp-paths",
         rule_id="mutation_writes.claude_mcp_paths",
         path="src/apm_cli/integration/mcp_integrator.py",
