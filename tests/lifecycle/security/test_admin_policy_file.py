@@ -217,6 +217,7 @@ def test_the_test_seam_says_so_once_on_every_command(lifecycle_world: World) -> 
 
     result = _install(world, "user")
 
+    assert result.returncode == 0, _output(result)
     lines = [line for line in _output(result).splitlines() if ADMIN_ENV in line]
     assert len(lines) == 1 and lines[0].lstrip().startswith("[!]"), _output(result)
     assert str(admin) in lines[0], lines
