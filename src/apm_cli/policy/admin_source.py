@@ -564,9 +564,11 @@ def _local_extends_path(ref: str) -> bool:
     Never ``~`` (another account's home), a UNC share, a ``\\\\?\\`` or ``\\\\.\\``
     device path, a drive-relative ``C:x`` path or shorthand (#6724 review L2).
     """
-    if ref.startswith(("./", "../", ".\\", "..\\")):
+    # Either separator spells a UNC root: ``/\\server`` and ``\\/server`` too (R1).
+    spelled = ref.replace("\\", "/")
+    if spelled.startswith(("./", "../")):
         return True
-    if ref.startswith(("~", "\\\\", "//")) or (
+    if spelled.startswith(("~", "//")) or (
         len(ref) > 1 and ref[1] == ":" and ref[2:3] not in ("\\", "/")
     ):
         return False

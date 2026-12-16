@@ -152,17 +152,19 @@ def directory_chain_problem(path: Path) -> tuple[Path, str] | None:
     """The first folder from the ProgramData known folder down to *path*'s folder that is
     not admin-only, with why, or ``None``.
 
-    First an ``lstat``-only walk, top-down: a folder is inspected only after every folder
-    above it exists and is no link, so no path below a link is ever resolved (#6724 N2).
-    A missing folder is :data:`MISSING_PROBLEM`; a link (even a dangling one) is
-    :data:`LINK_PROBLEM`; any other ``lstat`` failure is a problem (S5). Only then are
-    the folders' owners and access lists read. A file outside ProgramData has each of
-    its ancestors checked instead.
+    Top-down, each folder is decided before anything beneath it is looked up (#6724 R2):
+    its ``lstat`` (missing is :data:`MISSING_PROBLEM`, a link even dangling is
+    :data:`LINK_PROBLEM`, any other failure is :data:`UNINSPECTED`), then its owner and
+    rights. A folder another account controls could be swapped for a junction, so no
+    lookup ever goes through one. The known folder's own child is the one lookup made
+    before the known folder's security read (no non-administrator can replace the known
+    folder), so a machine without ``apm`` costs no security read (L4). A file outside
+    ProgramData has each of its ancestors checked instead.
     """
     import os
 
-    chain = _chain(path)
-    for directory in chain:
+    unread: list[Path] = []
+    for index, directory in enumerate(_chain(path)):
         try:
             info = os.lstat(directory)
         except FileNotFoundError:
@@ -171,15 +173,27 @@ def directory_chain_problem(path: Path) -> tuple[Path, str] | None:
             return directory, f"{UNINSPECTED} ({exc.strerror or exc})"
         if is_link(info):
             return directory, LINK_PROBLEM
-    for directory in chain:
-        try:
-            owner, aces = security_of_path(directory)
-        except (AttributeError, OSError, ValueError) as exc:
-            return directory, f"cannot have its owner and permissions checked ({exc})"
-        problem = trust_problem(owner, aces, system=True, user=None, directory=True)
+        unread.append(directory)
+        if index == 0:
+            continue  # the known folder is read with its child, which must exist (L4)
+        for folder in unread:
+            problem = _folder_problem(folder)
+            if problem is not None:
+                return folder, problem
+        unread.clear()
+    for folder in unread:
+        problem = _folder_problem(folder)
         if problem is not None:
-            return directory, problem
+            return folder, problem
     return None
+
+
+def _folder_problem(directory: Path) -> str | None:
+    try:
+        owner, aces = security_of_path(directory)
+    except (AttributeError, OSError, ValueError) as exc:
+        return f"cannot have its owner and permissions checked ({exc})"
+    return trust_problem(owner, aces, system=True, user=None, directory=True)
 
 
 # FILE_ADD_FILE, generic write, generic all, and WRITE_DAC / WRITE_OWNER (an account
