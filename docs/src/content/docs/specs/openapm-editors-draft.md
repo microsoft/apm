@@ -23,17 +23,47 @@ sequence of OpenAPM v0.1 until the next cut.
 
 | Number | Issue | Class | Requirement IDs affected | Status |
 |--------|-------|-------|--------------------------|--------|
+| 0.1.48 | #3223 | Substantive, not behavior-neutral (Section 9.2): structural validator outcomes change; prose requirement text unchanged | [req-mf-011](/apm/specs/openapm-v01/#req-mf-011), [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) (validator outcomes only) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
 | 0.1.87 | #5772 | Substantive, not behavior-neutral (Section 9.2) | req-mf-005, req-tg-008, req-tg-001 (verdicts only, no text change) | Proposed, not adopted |
 | 0.1.88 | #5542 | Additive: optional policy field `mcp.require_pinned_version` | None (no requirement ID, keyword or statement count changes) | Proposed; pending editor decision, not adopted |
 | 0.1.91 | #6300 | Errata, behavior-neutral (Section 9.4) | None (informative note after Section 8.3.1) | Adopted by the editor, 2026-12-15 |
 | 0.1.92 | #6626, #6638 | minor | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | Proposed |
-| 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Proposed: Section 9.3 panel and public comment pending |
+| 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
 | 0.1.99 | #6298 | Deprecation notice (removal scheduled at the next major) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
-| 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Proposed: Section 9.3 panel and public comment pending |
+| 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
 
 ## Amendment text
+
+### 0.1.48: corrected manifest schema candidate
+
+Amendment for issue #3223 (scope record
+https://github.com/microsoft/apm/issues/3223#issuecomment-6303079384).
+Status: adopted for OpenAPM 1.0.0 final by maintainer decision of
+2026-12-16. Review panels are not run before 1.0, so no Section 9.3
+panel or public comment period was held for it. The resource it selects,
+[`schemas/manifest-v0.1.48.schema.json`](/apm/specs/schemas/manifest-v0.1.48.schema.json),
+is already published and keeps its bytes. The OpenAPM 1.0.0-rc.2 cut
+carried it marked "pending Section 9.3 panel; not adopted".
+
+Amendment text, as recorded in OpenAPM v0.1 Appendix D (proposed
+2026-10-21):
+
+Schema correction candidate for issue #3223; existing prose requirement text (req-mf-011, req-mf-012) and statement count are unchanged. The structural validator validation outcomes change as described below. Selects a distinct manifest resource for Sections 4.3.2, 4.3.6 and 4.4. Compared with the old structural validators, Git plus subpath, registry ID plus registry/version, registry MCP objects and valid self-defined MCP objects can newly pass; incomplete registry identities, empty source fields, invalid MCP field types and missing transport/command/URL or whitespace-command violations can newly fail. Git/id conflicts remain rejected. These are observable validator changes, not behavior-neutral schema errata under Section 9.4. The old v0.1 and 0.1.41 URLs, IDs and bytes remain unchanged; no field or feature is removed from the prose contract. Existing requirements, statement count (129: 124 MUST, 5 SHOULD), working-draft behavior and runtime safeguards are unchanged. Section 9.3 non-author review and the subsequent 14-day public comment period remain pending; product scope acceptance is not ratification. Section 9.2 classification of this correction is pending human determination under the Section 9.3 amendment process. In-tree selection proves neither public deployment nor released CLI support.
+
+At adoption the editor records what the panel would have determined:
+
+- Class: substantive under Section 9.2, because structural validator
+  outcomes change in both directions. The prose requirement text, every
+  requirement verdict and the statement count are unchanged, so a
+  consumer that conforms to the req-mf-011 and req-mf-012 prose is
+  unaffected, and the Section 9.5 migration window does not apply.
+- The Appendix D row above reads, at the cut, with its sentences on
+  pending Section 9.3 review and pending classification replaced by this
+  adoption status.
+- A later withdrawal is no longer open for 1.0.0; `manifest-v0.1.48`
+  keeps its bytes and its `$id`.
 
 ### 0.1.87 (proposed): Section 4.2.1 canonical target set
 
@@ -178,12 +208,10 @@ described in [OpenAPM 1.0.0-rc.2 notes](#openapm-100-rc2-notes).
 
 Proposed amendment for accepted issue #2818 (scope record
 https://github.com/microsoft/apm/issues/2818#issuecomment-6278511521).
-Status: proposed. The Section 9.3 panel of two qualified non-author
-reviewers (implementation, and consumer and integrator experience) and
-the 14-day public comment period are pending; neither is waived, and
-issue-scope acceptance is not specification adoption. OpenAPM v0.1
-keeps the current req-mf-016 text until a published version adopts
-this amendment.
+Status: adopted for OpenAPM 1.0.0 final by maintainer decision of
+2026-12-16. Review panels are not run before 1.0, so no Section 9.3
+panel or public comment period was held for it. OpenAPM v0.1 keeps the
+current req-mf-016 text; OpenAPM 1.0.0 final carries this amendment.
 
 Proposed replacement for Section 4.3.5 of OpenAPM v0.1:
 
@@ -624,9 +652,29 @@ with consequential edits to req-rs-010, req-lk-009 and req-rs-004; clause
 3 (nest mode) is unchanged. Class: substantive under Section 9.2, because
 it restates which release is selected when ranges meet, which chain
 `resolved_by` names, when a multi-chain row is replayed, and the
-fail-closed diagnostic. The statement count is unchanged. The scope record
-asks for its Section 9.3 panel before OpenAPM 1.0.0 final, so the rc.2 cut
-carries it as held.
+fail-closed diagnostic. The statement count is unchanged.
+
+Status: adopted for OpenAPM 1.0.0 final by maintainer decision of
+2026-12-16. Review panels are not run before 1.0, so no Section 9.3
+panel or public comment period was held for it. Under Section 9.2 the
+change is additive for installs that work today: they resolve the same
+releases, commits and deployments, only installs that fail today may now
+succeed, and a lockfile row may have its `resolved_by`, `constraint` or
+`depth` repaired. It removes nothing and makes no succeeding install
+fail, so the Section 9.5 migration window does not apply.
+
+Determinism check, done by the editor in place of the panel: (a) for a
+given root manifest, release manifests and candidate tag lists, clause 1
+fixes the traversal schedule, each selection, chain order and the
+attributable chain, so two conforming implementations record identical
+selected releases and identical `resolved_by` values; (b) an OpenAPM
+v0.1 `apm.lock.yaml` replays under `--frozen` with the same result,
+because Replay forbids remote re-resolution and a frozen failure solely
+on a `resolved_by`, `constraint` or `depth` that differs; (c) a deeper
+bounding range that is not recorded cannot make a frozen replay differ:
+replay rebuilds the considered constraints from the manifests of the
+locked releases, which still declare that range, and the locked release
+satisfies it because it was selected under it.
 
 Clauses 1 and 2 of req-rs-001 to read:
 
@@ -924,7 +972,8 @@ recorded on that row.
 - **To settle:** a v0.1 Appendix D row still marked (proposed) names it,
   and the editor has not yet ruled on that row. In the PROPOSED column a
   ruled row carries its ruling: (adopted), (experimental appendix) or
-  (held for panel); rulings are recorded on issue #6299. Every v0.1
+  (held for panel, until the 2026-12-16 decision below); rulings are
+  recorded on issue #6299. Every v0.1
   PROPOSED row is now ruled (ruling sheets
   https://github.com/microsoft/apm/issues/6299#issuecomment-7764437687 and
   https://github.com/microsoft/apm/issues/6299#issuecomment-7764976008), so
@@ -936,13 +985,12 @@ recorded on that row.
   appendix or withdrawn.
 - **Withdrawn:** the requirement is retired at the cut; its ID is never
   reassigned.
-- **Held for its Section 9.3 panel:** a row whose scope record demands
-  the Section 9.3 panel and public comment: 0.1.48 (panel #6759),
-  0.1.93 (panel #4660) and 0.1.101 (PR #6799; Section 9.3 panel not
-  yet convened). Such a row reads "held: pending Section 9.3 panel
-  (#N); not adopted". The rc.2 cut
-  carries it marked "pending Section 9.3 panel; not adopted", and
-  OpenAPM 1.0.0 is not cut until its panel adopts or withdraws it.
+- **Held for its Section 9.3 panel:** a row whose scope record demanded
+  the Section 9.3 panel and public comment. The rc.2 cut carried 0.1.48,
+  0.1.93 and 0.1.101 marked "pending Section 9.3 panel; not adopted". By
+  maintainer decision of 2026-12-16, review panels are not run before
+  1.0, so all three are adopted for OpenAPM 1.0.0 final without a Section
+  9.3 panel or comment period, and no row is held at the final cut.
 - **Experimental appendix:** adopted into the appendix outside the
   compatibility guarantee (0.1.54, source replacements); readers keep
   their current behavior.
@@ -969,10 +1017,10 @@ Seed totals:
 |---|---:|
 | carried unchanged | 132 |
 | to settle | 0 |
-| revised | 7 |
+| revised | 12 |
 | revised; to settle | 0 |
-| carried; verdict note | 3 |
-| held for its Section 9.3 panel | 7 |
+| carried; verdict note | 5 |
+| held for its Section 9.3 panel | 0 |
 | experimental appendix | 4 |
 | new | 4 |
 | Total | 157 |
@@ -989,12 +1037,12 @@ Seed totals:
 | [req-mf-008](/apm/specs/openapm-v01/#req-mf-008) | MUST | 4.3.3 | consumer | - | - | carried unchanged |
 | [req-mf-009](/apm/specs/openapm-v01/#req-mf-009) | MUST | 4.3.4 | consumer | - | - | carried unchanged |
 | [req-mf-010](/apm/specs/openapm-v01/#req-mf-010) | MUST | 4.3.2 | consumer | - | - | carried unchanged |
-| [req-mf-011](/apm/specs/openapm-v01/#req-mf-011) | MUST | 4.3.2 | consumer | - | 0.1.48 (held: pending Section 9.3 panel (#6759); not adopted) | held for its Section 9.3 panel |
-| [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) | MUST | 4.3.6 | consumer | - | 0.1.48 (held: pending Section 9.3 panel (#6759); not adopted) | held for its Section 9.3 panel |
+| [req-mf-011](/apm/specs/openapm-v01/#req-mf-011) | MUST | 4.3.2 | consumer | - | 0.1.48 (adopted without a panel, 2026-12-16; validator outcomes only) | carried; verdict note |
+| [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) | MUST | 4.3.6 | consumer | - | 0.1.48 (adopted without a panel, 2026-12-16; validator outcomes only) | carried; verdict note |
 | [req-mf-013](/apm/specs/openapm-v01/#req-mf-013) | MUST | 4.5 | consumer | - | - | carried unchanged |
 | [req-mf-014](/apm/specs/openapm-v01/#req-mf-014) | MUST | 4.2.3 | producer | - | - | carried unchanged |
 | [req-mf-015](/apm/specs/openapm-v01/#req-mf-015) | MUST | 4.2.3 | producer | - | - | carried unchanged |
-| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | MUST | 4.3.5 | consumer | 0.1.93 pending registry entry (PR #4660): changed MUST | - | held for its Section 9.3 panel |
+| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | MUST | 4.3.5 | consumer | 0.1.93: changed MUST | - | revised |
 | [req-mf-017](/apm/specs/openapm-v01/#req-mf-017) | MUST | 4.7 | producer | - | - | carried unchanged |
 | [req-mf-018](/apm/specs/openapm-v01/#req-mf-018) | MUST | 4.6.1 | consumer | - | - | carried unchanged |
 | [req-mf-019](/apm/specs/openapm-v01/#req-mf-019) | MUST | 4.2.4 | consumer | - | 0.1.67 (adopted) | carried unchanged |
@@ -1019,7 +1067,7 @@ Seed totals:
 | [req-lk-006](/apm/specs/openapm-v01/#req-lk-006) | MUST | 5.5 | consumer | - | 0.1.56 (adopted), 0.1.80 (adopted) | carried unchanged |
 | [req-lk-007](/apm/specs/openapm-v01/#req-lk-007) | SHOULD | 5.5 | consumer | - | - | carried unchanged |
 | [req-lk-008](/apm/specs/openapm-v01/#req-lk-008) | MUST | 5.6 | consumer | - | - | carried unchanged |
-| [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) | MUST | 5.6 | consumer | 0.1.101 pending registry entry (PR #6799): revised MUST, multi-chain replay | - | held for its Section 9.3 panel |
+| [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) | MUST | 5.6 | consumer | 0.1.101: revised MUST, multi-chain replay | - | revised |
 | [req-lk-010](/apm/specs/openapm-v01/#req-lk-010) | MUST | 5.6 | consumer | - | - | carried unchanged |
 | [req-lk-011](/apm/specs/openapm-v01/#req-lk-011) | MUST | 5.2 | consumer | - | - | carried unchanged |
 | [req-lk-012](/apm/specs/openapm-v01/#req-lk-012) | MUST | 5.2 | consumer | - | 0.1.56 (adopted), 0.1.77 (adopted), 0.1.80 (adopted) | carried unchanged |
@@ -1058,16 +1106,16 @@ Seed totals:
 | [req-pl-020](/apm/specs/openapm-v01/#req-pl-020) | MUST | 6.8.1 | governance | - | 0.1.42 (adopted) | carried unchanged |
 | [req-pl-021](/apm/specs/openapm-v01/#req-pl-021) | MUST | 6.1 | governance | - | 0.1.55 (adopted), 0.1.85 (adopted) | carried unchanged |
 | [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) | MUST | 6.1 | governance | - | 0.1.85 (adopted) | carried unchanged |
-| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | MUST | 7.2 | consumer | 0.1.101 pending registry entry (PR #6799): revised MUST, clauses 1 and 2 | - | held for its Section 9.3 panel |
+| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | MUST | 7.2 | consumer | 0.1.101: revised MUST, clauses 1 and 2 | - | revised |
 | [req-rs-002](/apm/specs/openapm-v01/#req-rs-002) | MUST | 7.3 | consumer | - | - | carried unchanged |
 | [req-rs-003](/apm/specs/openapm-v01/#req-rs-003) | MUST | 7.3 | consumer | - | - | carried unchanged |
-| [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) | MUST | 7.5 | consumer | 0.1.101 pending registry entry (PR #6799): revised MUST, multi-chain replay | 0.1.79 (adopted) | held for its Section 9.3 panel |
+| [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) | MUST | 7.5 | consumer | 0.1.101: revised MUST, multi-chain replay | 0.1.79 (adopted) | revised |
 | [req-rs-005](/apm/specs/openapm-v01/#req-rs-005) | MUST | 7.6 | consumer | - | - | carried unchanged |
 | [req-rs-006](/apm/specs/openapm-v01/#req-rs-006) | MUST | 7.2 | consumer | - | - | carried unchanged |
 | [req-rs-007](/apm/specs/openapm-v01/#req-rs-007) | MUST | 7.3 | consumer | 0.1.96 (errata, text unchanged) | - | carried; verdict note |
 | [req-rs-008](/apm/specs/openapm-v01/#req-rs-008) | MUST | 7.1 | consumer | - | - | carried unchanged |
 | [req-rs-009](/apm/specs/openapm-v01/#req-rs-009) | MUST | 7.5.1 | consumer | - | - | carried unchanged |
-| [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) | MUST | 7.2 | consumer | 0.1.101 pending registry entry (PR #6799): revised MUST, every range named | - | held for its Section 9.3 panel |
+| [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) | MUST | 7.2 | consumer | 0.1.101: revised MUST, every range named | - | revised |
 | [req-rs-011](/apm/specs/openapm-v01/#req-rs-011) | MUST | 7.7 | consumer | - | - | carried unchanged |
 | [req-rs-012](/apm/specs/openapm-v01/#req-rs-012) | MUST | 7.7 | consumer | - | - | carried unchanged |
 | [req-rs-013](/apm/specs/openapm-v01/#req-rs-013) | MUST | 7.2 | consumer | - | - | carried unchanged |
@@ -1224,20 +1272,39 @@ One line for every MUST row that the APM conformance statement reports
 as partial on main at 6bc5a94b, plus req-lk-018 (a SHOULD) and req-tg-001,
 which PR #6613 makes partial (0.1.94). Each line names the change that
 discharges the partial: a landed fix, a fix PR, or a PR that states the
-requirement's final-cut deviation text. Status is landed, signed and
-waiting on an admin merge, or open. The last column says whether the row
-holds the 1.0.0 final cut.
+requirement's final-cut deviation text. Status is landed, approved and
+awaiting merge, or open. The last column says whether the row holds the
+1.0.0 final cut.
 
 | Requirement | Fix or deviation-text PR | Status | Blocks the final cut |
 |---|---|---|---|
-| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | Fix #6803 (resolver); amendment 0.1.101 text #6799 | #6803 open (not signed); #6799 signed, waiting on admin, paired with #6803; 0.1.101 held for its Section 9.3 panel | y (held amendment; #6803 open) |
-| [req-rs-015](/apm/specs/openapm-v01/#req-rs-015) | Deviation text #6796 (named proxy-route exemption; the req-rs-015 text states it at the cut) | Signed, waiting on admin | n |
-| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Fix #6781 (clause (e) non-zero exit, clause (e)(4) kind classification); 0.1.93 text #4660; deviation text #6806 for the remaining clause (e)(2), (e) and (h) gaps | #6781 signed, waiting on admin; #4660 landed; #6806 open (sign pending on green); 0.1.93 held for panel #4660 | y (held amendment; the clause (e) exit closes before the cut) |
-| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | 0.1.87: deviation text #6806; 0.1.89: amendment #6613 and adoption path #6805 (R-6613) | All open; #6806 sign pending on green; #6805 signs paired with #6613 | n |
-| [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | 0.1.87: deviation text #6806 | Open (sign pending on green) | n |
-| [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | 0.1.92 and 0.1.100: deviation text #6806; conformance note #6808 | Both open (sign pending on green) | n |
-| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | 0.1.94 amendment-ahead in #6613; final-cut fallback deviation text in its 0.1.94 entry (218bc4cb) | Open | y until #6613 lands with the fallback text (INT: text-needed) |
-| [req-lk-018](/apm/specs/openapm-v01/#req-lk-018) (SHOULD) | None; the partial note stands (frozen by default in CI only when a lockfile exists) | - | n (INT: a SHOULD, outside the no-unexplained-partial rule) |
+| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | Fix #6803 (resolver); amendment 0.1.101 text #6799, adopted at the cut | #6803 open; #6799 approved, awaiting merge, paired with #6803 | y until #6803 and #6799 land (no panel; adopted at the cut) |
+| [req-rs-015](/apm/specs/openapm-v01/#req-rs-015) | Deviation text #6796 (named proxy-route exemption; the req-rs-015 text states it at the cut) | Approved, awaiting merge | n |
+| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Fix #6781 (clause (e) non-zero exit, clause (e)(4) kind classification); 0.1.93 text #4660; deviation text #6806 for the remaining clause (e)(2), (e) and (h) gaps | #6781 approved, awaiting merge; #4660 landed; #6806 open; 0.1.93 adopted at the cut | y until #6781 lands (the clause (e) exit closes before the cut; no panel) |
+| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | 0.1.87: deviation text #6806; 0.1.89: amendment #6613 and adoption path #6805 (R-6613) | All open; #6805 lands paired with #6613 | n |
+| [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | 0.1.87: deviation text #6806 | Open | n |
+| [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | 0.1.92 and 0.1.100: deviation text #6806; conformance note #6808 | Both open | n |
+| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | 0.1.94 amendment-ahead in #6613; final-cut fallback deviation text in its 0.1.94 entry (218bc4cb) | Open | y until #6613 lands with the fallback text (text needed) |
+| [req-lk-018](/apm/specs/openapm-v01/#req-lk-018) (SHOULD) | None; the partial note stands (frozen by default in CI only when a lockfile exists) | - | n (a SHOULD, outside the no-unexplained-partial rule) |
 
-Every MUST row now has a fix or a deviation-text PR. "Signed" means the
-quality sign exists; "landed" means the change is on main.
+Every MUST row now has a fix or a deviation-text PR. "Approved,
+awaiting merge" means review is complete; "landed" means the change is
+on main.
+
+**Adoption basis for the amendments held for Section 9.3.** By
+maintainer decision of 2026-12-16, review panels are not run before 1.0:
+0.1.48, 0.1.93 and 0.1.101 are adopted for OpenAPM 1.0.0 final without a
+Section 9.3 panel or comment period, and none of them gates the cut on a
+panel. The 0.1.48, 0.1.93 and 0.1.101 registry rows above carry this status, and
+the ledger rows and seed totals above give their dispositions. The
+registry rows the editor applies at the cut (0.1.48's row and entry are
+folded in from PR #6759, which closes unmerged):
+
+| Amendment | Issue | Class | Requirements affected | Status |
+|--------|-------|-------|--------------------------|--------|
+| 0.1.48 | #3223 | Substantive, not behavior-neutral (Section 9.2): structural validator outcomes change; prose requirement text unchanged | [req-mf-011](/apm/specs/openapm-v01/#req-mf-011), [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) (validator outcomes only) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) (text folded from PR #6759) |
+| 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) (text PR #4660; record https://github.com/microsoft/apm/issues/2818#issuecomment-7781376821) |
+| 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) (text PR #6799; record https://github.com/microsoft/apm/issues/6797#issuecomment-7781387133) |
+
+Each amendment's Appendix D row cites the same decision in place of a
+panel approval.
