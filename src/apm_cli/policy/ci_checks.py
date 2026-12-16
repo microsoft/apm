@@ -1910,8 +1910,7 @@ def run_baseline_checks(
         result.checks.append(check)
         return fail_fast and not check.passed
 
-    # Check 2: Ref consistency (external manifest <-> lockfile identity)
-    #
+    # Check 2: Ref consistency (external manifest <-> lockfile identity).
     # External-boundary identity checks MUST surface before internal
     # reconciliation checks (Check 3, deployment-ledger-owners) because the
     # latter's remedy assumes the lockfile's identity claims are legitimate.
