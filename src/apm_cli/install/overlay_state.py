@@ -18,6 +18,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from apm_cli.utils.pinned_delete import folder_identity, prune_empty_parents, unlink_in
+
 _STATE_NAME = "harness-overlay"
 
 
@@ -362,15 +364,16 @@ class RetireResult:
     kept_edited: tuple[str, ...] = ()
     kept_unknown: tuple[str, ...] = ()  # kept because git could not say what it tracks
     unknown: str = ""
+    kept_moved: tuple[str, ...] = ()  # its folder changed between the check and the delete
 
     def unknown_lines(self) -> list[str]:
-        """One kept line per file retirement kept because tracking was unknown (#6608)."""
+        """One kept line per file retirement kept for a reason other than an edit (#6608)."""
         from apm_cli.core.remediation import kept_note
 
         return [
             kept_note(path, f"git could not say whether it is tracked ({self.unknown})")
             for path in self.kept_unknown
-        ]
+        ] + [kept_note(path, "its folder changed while APM checked it") for path in self.kept_moved]
 
 
 def _root_identity(project_root: Path) -> list:
@@ -842,6 +845,7 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     remaining: dict[str, ReceiptEntry] = {}
     deleted: list[str] = []
     edited: list[str] = []
+    moved: list[str] = []
     for name, entry in sorted(receipt.items()):
         if name in tracked:
             continue
@@ -853,6 +857,7 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
             edited.append(name)
             remaining[name] = entry
             continue
+        pinned = folder_identity(path.parent)  # the delete runs in this folder only (C3e)
         current = file_digest(path)
         if current is None:
             continue
@@ -860,22 +865,14 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
             edited.append(name)
             remaining[name] = entry
             continue
-        path.unlink()
+        if not unlink_in(path, pinned):
+            moved.append(name)
+            remaining[name] = entry
+            continue
         deleted.append(name)
-        _prune_empty_parents(project_root, path.parent)
+        prune_empty_parents(project_root, path.parent)
     save_receipt(project_root, remaining)
-    return RetireResult(tuple(deleted), tuple(edited))
-
-
-def _prune_empty_parents(project_root: Path, folder: Path) -> None:
-    root = project_root.resolve()
-    current = folder
-    while current.resolve() != root and root in current.resolve().parents:
-        try:
-            current.rmdir()
-        except OSError:
-            return
-        current = current.parent
+    return RetireResult(tuple(deleted), tuple(edited), kept_moved=tuple(moved))
 
 
 def live_owners(lockfile) -> set[str]:
