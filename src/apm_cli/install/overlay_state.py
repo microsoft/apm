@@ -249,7 +249,13 @@ def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
 
 
 def exclude_pattern(relative: str) -> str:
-    """An exact, anchored gitignore pattern for one repository-relative file."""
+    """An exact, anchored gitignore pattern for one repository-relative file.
+
+    A name holding CR or LF has no single-line pattern: it is refused, never split
+    (#6608 FK1qS), so publication fails closed and no receipt is written.
+    """
+    if "\n" in relative or "\r" in relative:
+        raise ValueError(f"cannot exclude a file whose name holds a line break: {relative!r}")
     escaped = "".join(f"\\{char}" if char in _PATTERN_SPECIALS else char for char in relative)
     if escaped.endswith(" "):
         escaped = escaped[:-1] + "\\ "
@@ -470,9 +476,22 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
 def _effectively_ignored(project_root: Path, candidates: list[str]) -> frozenset[str]:
     """The *candidates* git itself ignores (#6608 _heD): an exclude line is not proof, as
     a ``.gitignore`` negation or a force-added (tracked) path keeps it while git stages
-    the file. One batched ``check-ignore`` per invocation; any failure counts none."""
+    the file. Any failure counts none."""
+    rules = ignore_rules(project_root, candidates) or {}
+    return frozenset(name for name in candidates if not stageable_rule(rules.get(name)))
+
+
+def stageable_rule(rule: tuple[str, str, str] | None) -> bool:
+    """Whether git would stage a path whose last matching ignore *rule* this is."""
+    return rule is None or not rule[2] or rule[2].startswith("!")
+
+
+def ignore_rules(project_root: Path, candidates: list[str]) -> dict | None:
+    """Git's last matching ignore rule ``(source, line, pattern)`` for each candidate,
+    empty fields when none matches or git tracks it; ``None`` when git cannot say.
+    One batched ``check-ignore`` per invocation and candidate set (#6608 _heD, C3d)."""
     if not candidates:
-        return frozenset()
+        return {}
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo("overlay-check-ignore")
@@ -481,12 +500,11 @@ def _effectively_ignored(project_root: Path, candidates: list[str]) -> frozenset
         return memo[key]
     # The paths go through stdin, NUL-separated: no command-line limit (Windows argv).
     stdin = b"".join(name.encode("utf-8") + b"\0" for name in candidates)
-    done = git_run(project_root, "check-ignore", "--stdin", "-z", stdin=stdin)
-    if done is None or done.returncode not in (0, 1):
-        found: frozenset[str] = frozenset()  # unknown: the checks report the files
-    else:
-        ignored = set(done.stdout.decode("utf-8", errors="replace").split("\0"))
-        found = frozenset(name for name in candidates if name in ignored)
+    done = git_run(project_root, "check-ignore", "--stdin", "-z", "-v", "-n", stdin=stdin)
+    found: dict | None = None  # unknown: the checks report the files
+    if done is not None and done.returncode in (0, 1):
+        fields = done.stdout.decode("utf-8", errors="replace").split("\0")
+        found = {fields[i + 3]: tuple(fields[i : i + 3]) for i in range(0, len(fields) - 3, 4)}
     if memo is not None:
         memo[key] = found
     return found

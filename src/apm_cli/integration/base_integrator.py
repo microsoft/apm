@@ -389,24 +389,22 @@ class BaseIntegrator:
                 f"Refusing deployment through a symlinked destination: {rel_path}. "
                 "Replace the symlink with a regular file or remove it, then retry."
             )
+        from apm_cli.core.deployment_personal import line_break_personal_refusal
+
+        if (unexcludable := line_break_personal_refusal(rel_path)) is not None:
+            diagnostics.warn(unexcludable) if diagnostics is not None else _rich_warning(
+                unexcludable
+            )
+            return True
         if managed_files is None:
             managed_files = set()
-        if not target_path.exists():
-            return False
         # managed_files is pre-normalized at the call site  -- O(1) lookup
         rel_key = rel_path.replace("\\", "/")
-        from apm_cli.core.deployment_personal import tracked_personal_refusal
-
         managed = rel_key in managed_files
-        # A personal deploy never writes over a file git tracks, even with --force (F-E),
-        # nor over its own output once that was force-added to git (8eXZ).
-        tracked = tracked_personal_refusal(rel_key, target_path, force=force, managed=managed)
-        if tracked is not None:
-            if diagnostics is not None:
-                diagnostics.warn(tracked)
-            else:
-                _rich_warning(tracked)
+        if BaseIntegrator.keeps_tracked(target_path, rel_key, managed, force, diagnostics):
             return True
+        if not target_path.exists():
+            return False
         if managed:
             return False
         if force:
@@ -443,6 +441,21 @@ class BaseIntegrator:
                 f"Skipping {rel_path} -- local file exists (not managed by APM). "
                 f"{LOCAL_FILE_UNMANAGED.sentence()}"
             )
+        return True
+
+    @staticmethod
+    def keeps_tracked(
+        target_path: Path, rel_key: str, managed: bool, force: bool, diagnostics=None
+    ) -> bool:
+        """Whether a personal deploy keeps *target_path* because git tracks it (F-E), even
+        with --force, and even when it was deleted from the tree (a pending deletion), or
+        it is its own output force-added to git (8eXZ). Names the kept path once."""
+        from apm_cli.core.deployment_personal import tracked_personal_refusal
+
+        tracked = tracked_personal_refusal(rel_key, target_path, force=force, managed=managed)
+        if tracked is None:
+            return False
+        diagnostics.warn(tracked) if diagnostics is not None else _rich_warning(tracked)
         return True
 
     @staticmethod

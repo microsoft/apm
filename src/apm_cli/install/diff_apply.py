@@ -577,14 +577,14 @@ def _refuse_plugin_packages(project_root: Path, lock: Any, targets: Any) -> None
         raise Decline("plugin package")
 
 
-def _refuse_target_switch(project_root: Path, targets: Any) -> tuple[Any, Any]:
+def _refuse_target_switch(project_root: Path, targets: Any, policy: Any) -> tuple[Any, Any]:
     """Replay only the targets the install would choose now (#6370) and the saved personal
     harnesses it already deployed (#6608); returns the ``(manifest, resolved)`` it read."""
     from click import ClickException
 
     from apm_cli.core.scope import manifest_file
     from apm_cli.install.fast_output import install_targets
-    from apm_cli.install.overlay_withhold import unserved_personal, unstated_receipt
+    from apm_cli.install.overlay_withhold import personal_replay_refusal, policy_constrains_targets
     from apm_cli.models.apm_package import APMPackage
 
     try:
@@ -594,9 +594,9 @@ def _refuse_target_switch(project_root: Path, targets: Any) -> tuple[Any, Any]:
         raise Decline("target set") from None  # the full run reports it
     if set(resolved.targets) != {t.name for t in targets}:
         raise Decline("target set")
-    # A harness saved since the last run, or a --target override to retire (#6608).
-    if unserved_personal(project_root, manifest) or unstated_receipt(project_root, manifest):
-        raise Decline("personal harness set changed")
+    constrains = policy_constrains_targets(policy)
+    if why := personal_replay_refusal(project_root, manifest, policy_constrains=constrains):
+        raise Decline(why)
     return manifest, resolved
 
 
@@ -831,7 +831,7 @@ def try_apply(
             project_root, lock, targets, getattr(fetch, "policy", None)
         ):
             raise Decline(reason)  # the native plugin phases are not settled (#6361)
-        chosen = _refuse_target_switch(project_root, targets)
+        chosen = _refuse_target_switch(project_root, targets, getattr(fetch, "policy", None))
         _refuse_plugin_packages(project_root, lock, targets)
         _refuse_claude_carried_rules(project_root, targets, lock)
         if frozen_disposition.replay:  # the frozen preflight owner, before any decision

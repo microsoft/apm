@@ -11,6 +11,7 @@ known reason and turns green when the overlay lands.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -395,6 +396,36 @@ def test_audit_suppresses_a_personal_file_only_when_git_ignores_it(
     assert f"/{rel}" in (_exclude_block(bob) or []), args
     line = next(ln for ln in audit.stdout.splitlines() if "| unmanaged-files" in ln)
     assert ("1 unmanaged file(s) found" in line) is (state != "plain-exclude"), (line, args)
+
+
+def test_an_install_names_the_personal_file_a_gitignore_negation_keeps_stageable(
+    tmp_path: Path,
+) -> None:
+    # #6608 C3d (privacy): a team .gitignore negation outranks .git/info/exclude, so a
+    # personal file APM writes and excludes stays stageable by `git add -A`. The install
+    # names that path and the negating rule on one [!] line and never calls it ignored;
+    # the other personal file stays ignored (the control).
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    negated, control = ".agents/skills/review/SKILL.md", ".agents/skills/review/notes.md"
+    ana.write("packages/review/notes.md", "Notes.\n")
+    ana.write(".gitignore", f"apm_modules/\n!/{negated}\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team re-includes one skill file")
+    bob = world.dev("bob", harness="cursor")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert {negated, control} <= set(_receipt_digests(bob)), args
+    lines = (result.stdout + result.stderr).splitlines()
+    named = [ln for ln in lines if "[!]" in ln and negated in ln]
+    assert len(named) == 1 and not [ln for ln in lines if "[!]" in ln and control in ln], args
+    assert f".gitignore:2:!/{negated}" in named[0] and "ignored" not in named[0], (named, args)
+    status = bob.git("status", "--porcelain", "--untracked-files=all").stdout
+    assert negated in status and control not in status, (status, args)
+    assert bob.git("check-ignore", "-q", control, check=False).returncode == 0, args
 
 
 @KnownFailure(
@@ -1061,6 +1092,47 @@ def test_a_personal_harness_on_the_shared_skills_root_never_takes_the_teams_file
     assert not [p for p in files if p.startswith(".agents/skills/")], (files, args)
 
 
+def test_a_personal_only_skill_on_the_teams_shared_root_stays_the_personal_harness(
+    tmp_path: Path,
+) -> None:
+    # #6608 C3d (#6613 review, harness_overlay:882): team [copilot]; a dependency
+    # restricted to [codex] deploys a skill into the shared .agents/skills root only
+    # for Bob's personal codex. The team plan has no such output, so it is codex's
+    # (receipt), never copilot's in the team lock, and retiring copilot keeps it.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/solo/SKILL.md", _SKILL.replace("review", "solo"))
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/solo\n      targets: [codex]\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup with a codex-only dependency")
+    bob = world.dev("bob", harness="codex")
+    lock_before = world.lock_bytes(bob)
+    rel = ".agents/skills/solo/SKILL.md"
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / rel).is_file(), args
+    assert rel not in (world.lock_bytes(bob) or b"").decode("utf-8"), args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    files = json.loads(state.read_text("utf-8"))["receipt"]["files"] if state.is_file() else {}
+    assert files.get(rel, {}).get("harness") == "codex", (files, args)
+    widen = bob.apm("targets", "add", "claude")
+    retire = (bob.apm("targets", "remove", "copilot"), bob.apm("install"))
+    after = (args, _args(bob, widen), *(_args(bob, r) for r in retire))
+    assert widen.returncode == 0 and all(r.returncode == 0 for r in retire), after
+    assert (bob.project / rel).is_file(), after
+    assert rel not in (world.lock_bytes(bob) or b"").decode("utf-8"), after
+
+
 def test_a_personal_output_equal_to_the_teams_file_stays_the_teams(tmp_path: Path) -> None:
     # #6608 R11 (#5955 (c) as reachable): a personal agent-skills deploy under
     # copilot's team root renders the team's own path and bytes, so the file is the
@@ -1269,6 +1341,38 @@ def test_a_personal_target_never_overwrites_a_tracked_team_rule(
     named = [line for line in (result.stdout + result.stderr).splitlines() if rule_rel in line]
     assert len(named) == 1 and "[!]" in named[0], (named, args)
     assert rule_rel not in bob.git("status", "--porcelain").stdout, args
+
+
+@pytest.mark.parametrize("kind", ["rule", "skill"])
+def test_a_personal_target_never_recreates_a_tracked_file_deleted_from_the_tree(
+    tmp_path: Path, kind: str
+) -> None:
+    # #6608 C3d (Copilot on base_integrator.py:403): a tracked team file removed from the
+    # working tree (a pending deletion, still in the index) is still git's: a personal
+    # Cursor deploy never recreates it, a rule or a whole skill folder. One [!] names it.
+    if kind == "rule":
+        rel = _personal_rule_path(tmp_path)
+        world = TeamWorld(tmp_path / "team")
+        _rule_team(world, tracked_rule=rel)
+    else:
+        rel = ".agents/skills/review/SKILL.md"
+        world = TeamWorld(tmp_path / "team")
+        _shared_skill_team(world, "claude")
+    bob = world.dev("bob", harness="cursor")
+    deleted = bob.project / rel
+    if kind == "rule":
+        deleted.unlink()
+    else:
+        shutil.rmtree(deleted.parent)
+    named_path = rel if kind == "rule" else ".agents/skills/review"
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert not deleted.exists(), args
+    named = [line for line in (result.stdout + result.stderr).splitlines() if named_path in line]
+    assert len(named) == 1 and "[!]" in named[0], (named, args)
+    assert f" D {rel}" in bob.git("status", "--porcelain").stdout, args
 
 
 def _shared_skill_team(world: TeamWorld, team: str) -> Dev:
@@ -2070,6 +2174,60 @@ def test_target_all_never_writes_a_personal_mcp_file(tmp_path: Path) -> None:
     assert "lit" in (bob.project / ".mcp.json").read_text(encoding="utf-8"), args
 
 
+def test_a_home_harness_stays_team_when_target_narrows_a_singular_target_all(
+    tmp_path: Path,
+) -> None:
+    # #6608 C3d (red at 941cc3d0): `target: all` kept the sentinel in the split, so a
+    # --target run turned a home Claude personal (and team roots could not resolve 'all').
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="cursor")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntarget: all\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "Traceback" not in result.stdout + result.stderr, args
+    selection = [line for line in result.stdout.splitlines() if "Targets:" in line]
+    assert selection and all("yours" not in line for line in selection), (selection, args)
+    assert "personal file" not in result.stdout, args
+    assert not (bob.project / ".claude" / "skills" / "review").exists(), args
+    oracles.harness_receives(bob, "cursor", ["review"], args=args)
+
+
+def test_a_personal_harness_mcp_entry_never_refuses_a_team_only_mcp_write(
+    tmp_path: Path,
+) -> None:
+    # #6608 C3d (red at 941cc3d0): the MCP collision preflight judged the personal
+    # cursor harness the service write leaves out, so a conflicting cursor entry
+    # refused an install that never writes it.
+    world = TeamWorld(tmp_path)
+    _mcp_team(world, cursor_file=False)
+    bob = world.dev("bob", harness="claude")
+    cursor_mcp = bob.project / ".cursor" / "mcp.json"
+    bob.write(
+        ".cursor/mcp.json",
+        '{\n  "mcpServers": {\n    "lit": {\n      "command": "/bin/false"\n    }\n  }\n}\n',
+    )
+    mine = cursor_mcp.read_bytes()
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert cursor_mcp.read_bytes() == mine, args
+    # Negative control: the team's own MCP file still gets the server.
+    assert "lit" in (bob.project / ".mcp.json").read_text(encoding="utf-8"), args
+
+
 def test_an_install_that_retires_an_edited_personal_file_names_it_once(tmp_path: Path) -> None:
     # #6608 item 8 (red at 782054ff: install kept the edited file without a word).
     world = TeamWorld(tmp_path)
@@ -2351,3 +2509,105 @@ def test_a_kept_promoted_edit_locks_this_runs_render_when_the_package_moved(
     frozen = carol.apm("install", "--frozen")
     assert frozen.returncode == 0, (_args(bob, promoted), _args(carol, frozen))
     assert (carol.project / edited_rel).read_bytes() == source.read_bytes(), _args(carol, frozen)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX file name can hold a newline")
+def test_a_personal_file_name_with_a_newline_is_withheld_never_split_into_exclude_lines(
+    tmp_path: Path,
+) -> None:
+    # #6608 QL FK1qS (security): a package-controlled name holding CR/LF cannot be one
+    # exact exclude line; split, its middle line would be an unanchored pattern that
+    # hides an unrelated file while the personal copy stays committable. The personal
+    # deploy withholds it with one [!] line; the exclude never gains a secrets.txt line.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n.agents/\n.claude/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write("packages/p/.apm/instructions/a\nsecrets.txt\nb.instructions.md", _RULE)
+    ana.write("packages/p/apm.yml", "name: p\nversion: 1.0.0\n")
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/p\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+    bob.write("secrets.txt", "local only\n")
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    common = bob.git("rev-parse", "--git-common-dir").stdout.strip()
+    exclude = bob.project / common / "info" / "exclude"
+    text = exclude.read_text("utf-8") if exclude.is_file() else ""
+    assert not [line for line in text.splitlines() if "secrets.txt" in line], text
+    status = bob.git("status", "--porcelain", "--untracked-files=all").stdout
+    assert "secrets.txt" in status, status
+    rules = bob.project / ".cursor" / "rules"
+    written = [p.name for p in rules.iterdir()] if rules.is_dir() else []
+    assert not [name for name in written if "\n" in name or "\r" in name], written
+    said = (result.stdout + result.stderr).splitlines()
+    assert [line for line in said if "[!]" in line and "line break" in line], args
+
+
+def _replay_refusal(dev: Dev, *, policy_constrains: bool) -> str | None:
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+    from apm_cli.models.apm_package import APMPackage
+
+    manifest = APMPackage.from_apm_yml(dev.project / "apm.yml")
+    return personal_replay_refusal(dev.project, manifest, policy_constrains=policy_constrains)
+
+
+def test_a_target_policy_never_replays_past_a_saved_personal_harness(tmp_path: Path) -> None:
+    # #6608 QL FK1rW (policy bypass): after a full install with personal cursor saved,
+    # a replay would skip the policy's judgement of cursor; a policy that constrains
+    # targets declines the replay so the full run judges the personal harness.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("targets", "add", "cursor", "--local").returncode == 0
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    assert (bob.project / ".git" / "apm" / "harness-overlay.json").is_file()
+
+    assert _replay_refusal(bob, policy_constrains=True) == "policy judges a personal harness"
+    assert _replay_refusal(bob, policy_constrains=False) is None
+
+
+def test_a_deleted_personal_output_is_never_replayed_as_converged(tmp_path: Path) -> None:
+    # #6608 QL FK1tR (false credit): the receipt alone is no proof; a personal skill
+    # deleted after its deploy declines the replay, so the full run restores it.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("targets", "add", "cursor", "--local").returncode == 0
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    personal = sorted(state["receipt"]["files"])
+    assert personal, state
+    (bob.project / personal[0]).unlink()
+
+    assert _replay_refusal(bob, policy_constrains=False) == "personal output missing"
+    again = bob.apm("install")
+    assert again.returncode == 0 and (bob.project / personal[0]).exists(), _args(bob, again)
+
+
+def test_a_home_harness_installed_after_a_team_only_install_is_never_replayed_past(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #6608 QL FK1tR: a team-only install saves no choice; a harness installed in the
+    # home folder later is what a full run detects, so the replay declines for it.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(bob.home))
+    assert _replay_refusal(bob, policy_constrains=False) is None
+    (bob.home / ".cursor").mkdir()
+
+    assert _replay_refusal(bob, policy_constrains=False) == "personal harness detected"

@@ -1028,16 +1028,16 @@ class SkillIntegrator(BaseIntegrator):
                                 f"{_remediation.LOCAL_FILE_UNMANAGED.sentence()}"
                             )
                         else:
-                            try:
-                                from apm_cli.utils.console import _rich_warning
+                            from apm_cli.utils.console import _rich_warning
 
-                                _rich_warning(
-                                    f"Skipping skill '{sub_name}' -- local skill exists (not managed by APM). "
-                                    f"{_remediation.LOCAL_FILE_UNMANAGED.sentence()}"
-                                )
-                            except ImportError:
-                                pass
+                            _rich_warning(
+                                f"Skipping skill '{sub_name}' -- local skill exists (not managed by APM). "
+                                f"{_remediation.LOCAL_FILE_UNMANAGED.sentence()}"
+                            )
                         continue  # SKIP: protect user content
+            elif BaseIntegrator.keeps_tracked(target, rel_path, False, force, diagnostics):
+                rewriter._skill_can_complete = False  # a deleted tracked skill stays deleted (F-E)
+                continue
 
             copied = rewriter._copy_skill_bundle(
                 sub_skill_path,
@@ -1371,8 +1371,9 @@ class SkillIntegrator(BaseIntegrator):
             session_owned = resolved in self._native_skill_session_owners
             target_existed = skill_dir_has_content(target_skill_dir)
             owned = {rel_path} if session_owned else collision_managed
+            mine = rel_path in owned
             # A would-be collision equal to this install's output is adopted (#3994).
-            may_adopt = target_existed and not force and rel_path not in owned
+            may_adopt = target_existed and not force and not mine
             unchanged = may_adopt and tree_equals_install_output(
                 self, package_path, target_skill_dir, native_ignore
             )
@@ -1381,6 +1382,8 @@ class SkillIntegrator(BaseIntegrator):
                 kept = collides and self.check_collision(
                     target_skill_dir, rel_path, owned, force, diagnostics=diagnostics
                 )
+                if not (target_existed or kept):  # a deleted tracked skill stays deleted (F-E)
+                    kept = self.keeps_tracked(target_skill_dir, rel_path, mine, force, diagnostics)
             if kept:
                 self._skill_can_complete = False
                 continue

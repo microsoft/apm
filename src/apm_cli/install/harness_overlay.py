@@ -84,6 +84,7 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     new_harness_hints,
     note_personal_changes,
     note_withheld_hooks,
+    planned_harness,
     protect_tracked_outputs,
     retire_unstated,
     share_remedy,
@@ -861,24 +862,22 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
 
     team: dict = {}
     produced: dict[str, ReceiptEntry] = {}
-    owners = _team_root_owners(ctx)
-    team_names = set(owners.values())
+    harness_of = planned_harness(ctx, _team_root_owners(ctx), personal)
     for key, record in records.items():
         target = canonical_target_token(record.locator.target)
-        owner = None if target in team_names else _team_owner(record.locator.value, owners)
-        if owner is None and target not in personal:
+        writer = harness_of(record, target)
+        if writer == target and target not in personal:
             team[key] = record
             continue
-        if owner is not None:
-            # P3: a path a current team harness claims (a shared root such as
-            # .agents/skills) is the team's, recorded for that team harness.
-            claimed = _retarget(record, owner)
+        if writer not in personal:
+            # P3: a team-planned path on a team root (e.g. .agents/skills) is the team's.
+            claimed = _retarget(record, writer)
             team.setdefault(claimed.locator.key, claimed)
             continue
         digest, stamp, at = stamped_digest(ctx.project_root / record.locator.value)
         if digest is not None:
             produced[record.locator.value] = _with_consumer(
-                produced.get(record.locator.value), target, digest, record.active_owner, (stamp, at)
+                produced.get(record.locator.value), writer, digest, record.active_owner, (stamp, at)
             )
     produced = _with_readers(produced, personal)
     root = ctx.project_root

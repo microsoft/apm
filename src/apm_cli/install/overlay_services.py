@@ -58,6 +58,21 @@ def team_service_decision(ctx, decision, package):
     )
 
 
+def service_preflight_decision(ctx):
+    """The decision the MCP/LSP preflights judge: the service write's own projection.
+
+    Projected once per target decision, so the collision and projected-write
+    preflights reach the destinations the service write uses (#6608 C3d).
+    """
+    decision = ctx.target_decision
+    memo = getattr(ctx, "_service_preflight_decision", None)
+    if isinstance(memo, tuple) and memo[0] is decision:
+        return memo[1]
+    projected = team_service_decision(ctx, decision, getattr(ctx, "apm_package", None))
+    ctx._service_preflight_decision = (decision, projected)
+    return projected
+
+
 def _profile(name: str) -> str:
     """The primitive profile *name* deploys with (itself for a harness target)."""
     from apm_cli.core.target_catalog import get_target_capability

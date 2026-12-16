@@ -8,6 +8,7 @@ decides the run, this module records those withholds and names each once
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -177,6 +178,39 @@ def personal_target(ctx, target) -> bool:
     """Whether *target* is one of this run's personal harnesses: its writes are named on
     the package's personal line only, never counted in a team "integrated" line (R5)."""
     return getattr(target, "name", target) in (getattr(ctx, "personal_targets", ()) or ())
+
+
+def planned_harness(ctx, owners, personal):
+    """``(record, target) -> harness`` whose plan holds the record's output (#6608 C3d).
+
+    A path on a team harness's root (a shared root such as .agents/skills) is that
+    team harness's only when the record's package deploys to it; a dependency that
+    apm.yml ``targets:`` restricts to personal harnesses stays theirs, whichever
+    sharer the write was tagged for. *owners* maps team roots to team harnesses.
+    """
+    from apm_cli.core.target_detection import canonical_target_token
+    from apm_cli.install.harness_overlay import _team_owner, _under, team_read_roots
+    from apm_cli.install.package_resolution import effective_dependency_selection
+
+    package = getattr(ctx, "apm_package", None)
+    deps = {d.get_unique_key(): d for d in (package.get_all_apm_dependencies() if package else ())}
+    team = set(owners.values())
+
+    def harness_of(record, target: str) -> str:
+        subset = effective_dependency_selection(deps.get(record.active_owner)).target_subset
+        allowed = None if subset is None else {canonical_target_token(n) for n in subset}
+        path = record.locator.value
+        if target not in team:
+            owner = _team_owner(path, owners)
+            return owner if owner and (allowed is None or owner in allowed) else target
+        if allowed is None or target in allowed:
+            return target
+        sharers = sorted(allowed & (team | set(personal)))
+        return next(
+            (n for n in sharers if any(_under(path, r) for r in team_read_roots([n]))), target
+        )
+
+    return harness_of
 
 
 def team_paths(ctx, paths, project_root: Path) -> list:
@@ -366,6 +400,57 @@ def retire_unstated(ctx, gone: set[str]) -> None:
     name_kept_personal(ctx, retired)
 
 
+def policy_constrains_targets(policy) -> bool:
+    """Whether an org policy restricts compilation targets (enforce or allow)."""
+    target = getattr(getattr(policy, "compilation", None), "target", None)
+    return target is not None and bool(target.enforce or target.allow is not None)
+
+
+def personal_replay_refusal(project_root: Path, manifest, *, policy_constrains: bool) -> str | None:
+    """Why a replay cannot stand in for this run's personal deploy, else ``None``
+    (#6608 FK1rW, FK1tR): the one check before both replay branches. *manifest* may be
+    ``None``: it is read only once something personal exists.
+
+    cost: one receipt read; one stat per personal receipt row, and the home probe (one
+    stat per known harness) only when no choice is saved; nothing more when nothing is
+    personal.
+    """
+    from apm_cli.install.harness_overlay import detected_choice, read_saved_choice
+    from apm_cli.install.overlay_state import load_receipt
+
+    receipt = load_receipt(project_root)
+    saved = read_saved_choice(project_root)
+    found = (
+        () if saved is not None else detected_choice(project_root, probe_untracked=False).harnesses
+    )
+    if not (receipt or saved or found):
+        return None
+    if manifest is None:
+        from apm_cli.core.scope import manifest_file
+        from apm_cli.models.apm_package import APMPackage
+
+        manifest = APMPackage.from_apm_yml(manifest_file(project_root))
+    if unserved_personal(project_root, manifest) or unstated_receipt(project_root, manifest):
+        return "personal harness set changed"
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.models.apm_package import package_target_selection
+
+    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    if split.mode == "legacy":
+        return None
+    team = {*split.team, *(split.declared or ())}
+    served = {name for entry in receipt.values() for name in entry.consumers}
+    if set(found) - team - served:
+        return "personal harness detected"
+    if not (served or set(saved or ()) - team):
+        return None
+    if policy_constrains:
+        return "policy judges a personal harness"
+    if any(not os.path.lexists(project_root / path) for path in receipt):
+        return "personal output missing"
+    return None
+
+
 def unstated_receipt(project_root: Path, manifest) -> set[str]:
     """For a replay (no --target): receipted harnesses a full run would retire."""
     from apm_cli.core.target_detection import split_declared_targets
@@ -425,9 +510,45 @@ def note_personal_changes(ctx, previous, current, deleted) -> None:
     record = getattr(getattr(ctx, "logger", None), "record_personal_changes", None)
     if record is not None and written + len(deleted):
         record(written + len(deleted))
-    from apm_cli.install.overlay_state import name_shared_exclusion
+    added = set(current) - set(previous)  # named by name_stageable_personal, once published
+    ctx.personal_added = {*(getattr(ctx, "personal_added", ()) or ()), *added}
 
-    name_shared_exclusion(ctx, sorted(set(current) - set(previous)))
+
+def name_stageable_personal(ctx) -> None:
+    """Once this run's personal files are published, name each one git would still
+    stage (#6608 C3d): a ``.gitignore`` negation outranks the exclude block, so such a
+    path is never called ignored. One batched check-ignore; none without personal targets."""
+    if not getattr(ctx, "personal_targets", ()) or not getattr(ctx, "logger", None):
+        return
+    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+    from apm_cli.install.frozen_withdrawal import after_frozen_verdict
+
+    def check() -> None:
+        from apm_cli.install.overlay_state import (
+            contained_file,
+            ignore_rules,
+            load_receipt,
+            name_shared_exclusion,
+            stageable_rule,
+        )
+
+        root = ctx.project_root
+        personal = sorted(path for path in load_receipt(root) if contained_file(root, path))
+        rules = ignore_rules(root, personal)
+        exposed = [p for p in personal if rules is not None and stageable_rule(rules.get(p))]
+        for path in exposed:
+            source, line, pattern = (rules or {}).get(path) or ("", "", "")
+            why = (
+                f"{source}:{line}:{pattern} re-includes it"
+                if pattern
+                else "no ignore rule matches it or git tracks it"
+            )
+            ctx.logger.warning(f"{path} is not kept out of git: {why}, so git can stage it.")
+        added = set(getattr(ctx, "personal_added", ()) or ()) - set(exposed)
+        name_shared_exclusion(ctx, sorted(added))
+
+    if not after_frozen_verdict(check):
+        after_lockfile_commit(check)
 
 
 def _read_hinted(project_root: Path) -> set[str]:

@@ -193,6 +193,21 @@ def personal_force_replaced(rel_path: str, target_path: Path | None = None) -> s
     return f"Replaced your {key} (--force)."
 
 
+def line_break_personal_refusal(rel_path: str) -> str | None:
+    """The one line for a personal file whose name holds CR or LF, else ``None`` (#6608
+    FK1qS): such a name is no single exact exclude line, so a personal harness never
+    writes it (split, its middle line would hide an unrelated file)."""
+    if "\n" not in rel_path and "\r" not in rel_path:
+        return None
+    if not personal_writer(*_WRITER.get()):
+        return None
+    shown = rel_path.replace("\\", "/").replace("\r", "\\r").replace("\n", "\\n")
+    return (
+        f"Not writing {shown} for you: its name holds a line break, so APM cannot keep "
+        "a personal copy of it out of commits. Rename the file in its package."
+    )
+
+
 def tracked_mark(rel_path: str) -> bool:
     """Whether git tracks *rel_path* under this run's personal roots (the F-E marks)."""
     from apm_cli.core.invocation_memo import invocation_memo
@@ -238,14 +253,18 @@ def tracked_personal_refusal(
 
     memo = invocation_memo(_TRACKED_PERSONAL)
     key = rel_path.replace("\\", "/")
+    # A tracked file deleted from the tree is still marked: its pending deletion is kept.
+    present = target_path is None or target_path.exists()
     if managed and (memo is None or memo.get("unknown") is not None):
         return None  # APM's own record: only a path git now tracks is refused (8eXZ)
     if memo is None:
-        if not force or target_path is None or not _git_tracks(target_path):
+        if not force or target_path is None or not present or not _git_tracks(target_path):
             return None
     elif not (writer := _WRITER.get()) or not set(writer) <= memo.get("writers", set()):
         return None
     elif (reason := memo.get("unknown")) is not None:
+        if not present:
+            return None
         # An existing file that is not APM's own record reaches here only (QL).
         return (
             f"Not writing {key}: git could not report which files it tracks ({reason}), "
