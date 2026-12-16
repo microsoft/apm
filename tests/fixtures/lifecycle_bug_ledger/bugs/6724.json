@@ -15,6 +15,7 @@
   "regression_tests": [
     "tests/lifecycle/security/test_admin_policy_file.py::test_a_required_admin_file_that_cannot_load_fails_closed_with_one_error",
     "tests/lifecycle/security/test_admin_policy_file.py::test_a_host_qualified_extends_in_the_admin_file_is_refused_without_a_fetch",
-    "tests/lifecycle/security/test_admin_policy_file.py::test_a_shorthand_extends_in_the_admin_file_is_refused_without_a_fetch"
+    "tests/lifecycle/security/test_admin_policy_file.py::test_a_shorthand_extends_in_the_admin_file_is_refused_without_a_fetch",
+    "tests/lifecycle/security/test_admin_policy_file.py::test_no_policy_bypasses_an_optional_admin_require_on_a_dependency_free_project"
   ]
 }

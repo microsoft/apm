@@ -432,33 +432,71 @@ def test_policy_org_without_an_org_policy_still_enforces_the_admin_file(
     assert "denied by pattern" in _output(denied), _output(denied)
 
 
+_ADMIN_REQUIRE = {
+    "name": "admin",
+    "version": "1.0",
+    "enforcement": "block",
+    "dependencies": {"require": ["acme/needed"]},
+}
+
+
+def _empty_manifest(world: World, scope: str) -> Path:
+    root = world.apm_home if scope == "user" else world.project
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "apm.yml").write_text("name: empty\nversion: 1.0.0\n", encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("state", ["fresh", "converged"])
+@pytest.mark.parametrize("scope", ["project", "user"])
 @pytest.mark.parametrize("command", [["install"], ["lock"]], ids=["install", "lock"])
 def test_an_admin_require_is_enforced_on_a_dependency_free_project(
-    lifecycle_world: World, command: list[str]
+    lifecycle_world: World, command: list[str], scope: str, state: str
 ) -> None:
     """#6724 T3: a project with no dependencies skips the package policy gate, and the
     standalone check ran only for --policy or a selected source, so a machine policy's
     dependencies.require went unenforced against an empty manifest. An admin layer now
-    counts for the standalone check, in install and lock alike."""
+    counts for the standalone check, in install and lock alike, at project and user
+    scope: a converged ``lock -g`` took the no-work path before the policy gate."""
     world = lifecycle_world
-    world.project.mkdir(parents=True, exist_ok=True)
-    (world.project / "apm.yml").write_text("name: empty\nversion: 1.0.0\n", encoding="utf-8")
-    _admin_file(
-        world,
-        {
-            "name": "admin",
-            "version": "1.0",
-            "enforcement": "block",
-            "dependencies": {"require": ["acme/needed"]},
-        },
-    )
+    root = _empty_manifest(world, scope)
+    lock = root / "apm.lock.yaml"
+    if state == "converged":
+        assert driver.run(world, command, scope=scope).returncode == 0
+    before = lock.read_bytes() if lock.exists() else None
+    _admin_file(world, _ADMIN_REQUIRE)
 
-    result = driver.run(world, command, scope="project")
+    result = driver.run(world, command, scope=scope)
 
     said = _output(result)
     assert result.returncode != 0, said
     assert "acme/needed" in said, said
-    assert not (world.project / "apm.lock.yaml").exists()
+    assert (lock.read_bytes() if lock.exists() else None) == before
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("command", [["install"], ["lock"]], ids=["install", "lock"])
+def test_no_policy_bypasses_an_optional_admin_require_on_a_dependency_free_project(
+    lifecycle_world: World, command: list[str], scope: str
+) -> None:
+    """#6724 T3 regression: the standalone check never forwarded --no-policy, so an
+    authorized bypass of an optional machine policy failed on an empty manifest. The
+    bypass works with its warning; the same flag under ``required: true`` is still
+    refused, naming the file."""
+    world = lifecycle_world
+    _empty_manifest(world, scope)
+    _admin_file(world, _ADMIN_REQUIRE)
+
+    bypassed = driver.run(world, [*command, "--no-policy"], scope=scope)
+    admin = _admin_file(world, {**_ADMIN_REQUIRE, "required": True})
+    refused = driver.run(world, [*command, "--no-policy"], scope=scope)
+
+    said = _output(bypassed)
+    assert bypassed.returncode == 0, said
+    assert said.count("Policy enforcement disabled by --no-policy") == 1, said
+    assert "acme/needed" not in said, said
+    assert refused.returncode == 1, _output(refused)
+    assert admin.name in _output(refused) and "--no-policy is refused" in _output(refused)
 
 
 #: Every command that honours APM_POLICY_DISABLE=1 (#6724 review): the deprecated
