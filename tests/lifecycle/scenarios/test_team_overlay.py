@@ -2359,6 +2359,68 @@ def _mcp_team(world: TeamWorld, *, cursor_file: bool) -> Dev:
     return ana
 
 
+def _lsp_team(world: TeamWorld, team: str) -> Dev:
+    """Ana's team *team* declares one root LSP server beside a skill package."""
+    from tests.lifecycle.world.packages import INERT_COMMAND
+
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\ntargets: [{team}]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        f"  lsp:\n    - name: root-lsp\n      command: {INERT_COMMAND}\n"
+        "      args: [--stdio]\n      extensionToLanguage:\n        .fixture: fixture\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup with an LSP server")
+    return ana
+
+
+def test_a_personal_target_without_lsp_support_never_fails_the_team_lsp_write(
+    tmp_path: Path,
+) -> None:
+    # #6608 QL FPpKp (false red): the LSP capability preflight judged --target cursor,
+    # which the LSP write leaves out; the team's claude serves the server.
+    world = TeamWorld(tmp_path)
+    _lsp_team(world, "claude")
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "no effective target supports LSP" not in result.stdout + result.stderr, args
+    assert (bob.project / ".claude" / "skills" / "apm-lsp").is_dir(), args
+
+
+def test_a_target_policy_judges_where_the_team_lsp_write_lands(tmp_path: Path) -> None:
+    # #6608 QL FPpH4 (security): with team copilot, --target claude is personal and the
+    # LSP write falls back to copilot (.github/lsp.json); a claude-only policy judges
+    # that write too, so the install refuses and the disallowed file is never written.
+    world = TeamWorld(tmp_path)
+    _lsp_team(world, "copilot")
+    bob = world.dev("bob", harness="claude")
+    lsp = bob.project / ".github" / "lsp.json"
+    before = lsp.read_bytes() if lsp.is_file() else None
+    policy = tmp_path / "claude-only.yml"
+    policy.write_text(
+        'name: claude-only\nversion: "1.0"\nenforcement: block\n'
+        "compilation:\n  target:\n    allow:\n      - claude\n",
+        encoding="utf-8",
+    )
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = bob.apm("install", "--target", "claude")
+
+    args = _args(bob, result)
+    assert result.returncode != 0, args
+    assert (lsp.read_bytes() if lsp.is_file() else None) == before, args
+    assert "copilot" in result.stdout + result.stderr, args
+
+
 def test_outside_git_an_undeclared_target_gets_its_mcp_servers_as_before(tmp_path: Path) -> None:
     # #6608 review :857: no overlay outside git, so MCP/LSP keep legacy semantics.
     world = TeamWorld(tmp_path)
