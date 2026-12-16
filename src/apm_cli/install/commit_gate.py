@@ -883,7 +883,8 @@ def check_before_release(ctx: InstallContext, lockfile: LockFile | None) -> None
         dry_run=ctx.dry_run,
         source=getattr(getattr(ctx, "policy_fetch", None), "source", None),
         projected_writes=_projected_config_writes(ctx, policy),
-        personal_files=tuple(getattr(ctx, "personal_outputs", ()) or ()),
+        # This run's own personal files and the clone's receipted ones adoption proved.
+        personal_files=tuple({*ctx.personal_outputs, *ctx.personal_claimed}),
     )
 
 

@@ -1270,10 +1270,11 @@ def _check_unmanaged_files(
                 if f.endswith("/"):
                     deployed_dir_prefixes.append(cleaned + "/")
 
-    # A personal harness's files are tracked in this clone's overlay receipt (#6608).
-    from apm_cli.install.overlay_state import personal_outputs
+    # Personal files are never locked, but receipt-proven ones APM keeps out of git are
+    # APM's, not unmanaged (#5955 (c)); an install adds the ones it proved or wrote.
+    from apm_cli.install.overlay_state import excluded_personal_files
 
-    deployed |= personal_outputs(project_root, personal_files)
+    deployed |= {*personal_files, *excluded_personal_files(project_root)}
     dir_prefix_tuple = tuple(deployed_dir_prefixes)
 
     scan = unmanaged_scan.scan_governed_files(project_root, policy.directories)
