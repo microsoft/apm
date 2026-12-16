@@ -280,6 +280,19 @@ def test_hc_list_13(lifecycle_world: World, target, scope) -> None:
 # -- HC-LIST-14 (mutating; its own world) --------------------------------------
 
 
+def _declare_also(scene: Scene, name: str, *, team: str) -> None:
+    """Widen the team by *name* (#6608): an undeclared --target harness is personal
+    (receipted, never locked; test_team_overlay pins that reading). The team is the
+    declared one, else the harness this world installed (the lock's, inferred)."""
+    if scene.scope != harness_contract.PROJECT:
+        return
+    manifest = yaml.safe_load((scene.manifest_root / "apm.yml").read_text(encoding="utf-8"))
+    declared = (manifest or {}).get("targets")
+    current = list(declared) if declared is not None else [team]
+    if name not in current:
+        scene.set_targets(*current, name)
+
+
 def _other(target: str, scope: str) -> str:
     """Another in-all target whose recorded paths differ (registry data only)."""
     root = KNOWN_TARGETS[target].root_dir
@@ -298,6 +311,8 @@ def test_hc_list_14(lifecycle_world: World, target, scope) -> None:
     scene = _installed(lifecycle_world, other, scope)
     narrow = scene.expected_paths()
     _enable_flag(lifecycle_world, target)
+    _declare_also(scene, other, team=other)
+    _declare_also(scene, target, team=other)
     scene.apm("install", "--target", f"{other},{target}")
     widened = scene.expected_paths()
     assert set(widened) - set(narrow), f"adding {target} deployed nothing for it"
@@ -327,6 +342,8 @@ def test_hc_list_08(lifecycle_world: World, target, scope) -> None:
     other = _other(target, scope)
     scene = _installed(lifecycle_world, target, scope)
     written = scene.expected_paths()
+    _declare_also(scene, target, team=target)
+    _declare_also(scene, other, team=target)
     scene.apm("install", "--target", f"{target},{other}")
     both = scene.expected_paths()
     assert set(both) - set(written), f"adding {other} deployed nothing for it"
@@ -731,7 +748,11 @@ def test_hc_list_12(lifecycle_world: World, target, scope) -> None:
     result, opens = _watched_list(scene, "list", "-f", "json")
     assert _profile_of(result, package) == f"personal:{_PROFILE}"
     assert opens["profiles"] == []
-    assert opens["record"] == [os.path.realpath(_record_dir(scene) / "personal-skills.json")]
+    # This declared world keeps an overlay state file: list reads it too (#6608).
+    assert opens["record"] == sorted(
+        os.path.realpath(_record_dir(scene) / name)
+        for name in ("harness-overlay.json", "personal-skills.json")
+    )
     scene.check_witness("HC-LIST-12", before, result, Evidence(json_equal={"@items": expected}))
 
 

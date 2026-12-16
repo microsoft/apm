@@ -560,7 +560,7 @@ def _run_split(ctx) -> TargetSplit | None:
         return None
     return split_declared_targets(
         package_target_selection(package),
-        ctx.target_override,
+        getattr(ctx, "target_override", None),
         user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
     )
 
