@@ -301,7 +301,9 @@ def open_no_reparse(path) -> int:
         if not kernel32.GetFileInformationByHandleEx(
             handle, 0, ctypes.byref(info), ctypes.sizeof(info)
         ):
-            raise OSError(errno.EACCES, "GetFileInformationByHandleEx failed")
+            # The open succeeded: an inspection failure is EIO and refuses, never the
+            # ignorable denied-open EACCES (#6724 S6).
+            raise OSError(errno.EIO, "GetFileInformationByHandleEx failed")
         if info.FileAttributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
             raise OSError(errno.ELOOP, "a reparse point", str(path))
         return msvcrt.open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
