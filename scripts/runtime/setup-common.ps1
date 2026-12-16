@@ -72,7 +72,35 @@ function Save-File {
     if ($Headers.Count -gt 0) {
         $params["Headers"] = $Headers
     }
-    Invoke-WebRequest @params
+    # Retry transient failures only (no HTTP response, 408, 429, 5xx), like
+    # curl --retry in setup-common.sh; a 404 or other client error fails at once.
+    $maxAttempts = 3
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        try {
+            Invoke-WebRequest @params
+            return
+        } catch {
+            $status = $null
+            if ($_.Exception.Response) {
+                $status = [int]$_.Exception.Response.StatusCode
+            }
+            $transient = ($null -eq $status) -or ($status -eq 408) -or ($status -eq 429) -or ($status -ge 500)
+            if (Test-Path -LiteralPath $Output) {
+                Remove-Item -LiteralPath $Output -Force -ErrorAction SilentlyContinue
+            }
+            $reason = $_.Exception.Message.TrimEnd('.')
+            if (-not $transient) {
+                Write-ErrorText "Download of $Description failed (not retried): $reason"
+                throw
+            }
+            if ($attempt -eq $maxAttempts) {
+                Write-ErrorText "Download of $Description failed after $maxAttempts attempts: $reason"
+                throw
+            }
+            Write-Info "Download of $Description failed (attempt $attempt of $maxAttempts): $reason. Retrying..."
+            Start-Sleep -Seconds (2 * $attempt)
+        }
+    }
 }
 
 # Verify binary exists
