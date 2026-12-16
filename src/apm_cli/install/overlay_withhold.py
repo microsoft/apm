@@ -188,3 +188,35 @@ def unserved_personal(project_root: Path, manifest) -> list[str]:
     team = {*split.team, *(split.declared or ())}
     served = {entry.harness for entry in load_receipt(project_root).values()}
     return [name for name in saved if name not in team and name not in served]
+
+
+def unstated_personal(project_root: Path, personal: Iterable[str], team: Iterable[str]) -> set[str]:
+    """Receipted harnesses this run does not deploy, the clone never saved and the
+    team does not own: a --target override (#6608 :634), retired once not stated."""
+    from apm_cli.install.harness_overlay import read_saved_choice
+    from apm_cli.install.overlay_state import load_receipt
+
+    receipted = {name for entry in load_receipt(project_root).values() for name in entry.consumers}
+    saved = set(read_saved_choice(project_root) or ())
+    return receipted - set(personal) - saved - set(team)
+
+
+def retire_unstated(ctx, gone: set[str]) -> None:
+    """Retire the personal files only *gone* harnesses use; edited ones are kept and named."""
+    from apm_cli.install.overlay_state import load_receipt, retire_personal
+
+    root = ctx.project_root
+    keep = {path for path, entry in load_receipt(root).items() if not entry.consumers <= gone}
+    local = set(getattr(ctx, "local_deployed_files", ()) or ())
+    name_kept_personal(ctx, retire_personal(root, keep | local).kept_edited)
+
+
+def unstated_receipt(project_root: Path, manifest) -> set[str]:
+    """For a replay (no --target): receipted harnesses a full run would retire."""
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.models.apm_package import package_target_selection
+
+    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    if split.mode == "legacy":
+        return set()
+    return unstated_personal(project_root, (), {*split.team, *(split.declared or ())})

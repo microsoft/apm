@@ -739,28 +739,40 @@ def test_a_removed_local_source_retires_its_personal_copy(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize("mode", ["frozen", "ci"])
-def test_ci_and_frozen_refuse_an_out_of_team_target(tmp_path: Path, mode: str) -> None:
-    # #6608 review :634: a team-only replay never deploys an unrecorded harness.
+def test_ci_and_frozen_honour_a_stated_out_of_team_target(tmp_path: Path, mode: str) -> None:
+    # #6608 review :634 (INT/QL ruling): CI and --frozen detect nothing (T7) but honour
+    # a stated --target: deployed for this developer and receipted, apm.yml and the
+    # lock stay the team's (T1), named once (T6); a later run without it retires it.
     world = TeamWorld(tmp_path)
     _team_project(world)
-    bob = world.dev("bob", harness="claude")
-    assert bob.apm("install").returncode == 0
-    lock_before = world.lock_bytes(bob)
+    bob = world.dev("bob", harness=("claude", "codex"))
     if mode == "ci":
         bob.env["CI"] = "true"
-    argv = ("install", "--target", "cursor") + (("--frozen",) if mode == "frozen" else ())
+    frozen = ("--frozen",) if mode == "frozen" else ()
+    first = bob.apm("install", *frozen)
+    assert first.returncode == 0, _args(bob, first)
+    # No detection: codex in Bob's home is not deployed in this mode.
+    assert not (bob.project / ".agents").exists(), _args(bob, first)
+    assert not (bob.project / ".codex").exists(), _args(bob, first)
+    lock_before = world.lock_bytes(bob)
+    manifest_before = (bob.project / "apm.yml").read_bytes()
 
-    result = bob.apm(*argv)
+    result = bob.apm("install", "--target", "cursor", *frozen)
 
-    args = _args(bob, result)
+    args = (_args(bob, first), _args(bob, result))
     text = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 2, args
-    assert "--target cursor is not a team target" in text and "apm targets add cursor" in text, args
-    assert not (bob.project / ".cursor").exists(), args
+    assert result.returncode == 0, args
+    assert text.count("is outside this project's team targets") == 1, args
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
-    # Negative control: a team harness under the same mode still installs.
-    team = bob.apm(*argv[:1], "--target", "claude", *argv[3:])
-    assert team.returncode == 0, _args(bob, team)
+    assert (bob.project / "apm.yml").read_bytes() == manifest_before, args
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    receipt = state["receipt"]["files"]
+    cursor = [bob.project / p for p, e in receipt.items() if e["harness"] == "cursor"]
+    assert cursor and all(p.is_file() for p in cursor), (receipt, args)
+    # Retirement finds them: the next run without --target removes them, no orphan.
+    plain = bob.apm("install", *frozen)
+    assert plain.returncode == 0, _args(bob, plain)
+    assert not any(p.exists() for p in cursor), _args(bob, plain)
 
 
 def test_narrowing_the_team_keeps_the_former_team_harness_local_lock_records(

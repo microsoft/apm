@@ -65,7 +65,10 @@ it and `apm.lock.yaml` records only it. In a git checkout, a `--target`
 naming a harness outside that set deploys it as a personal harness (see
 below): it never enters the shared lockfile. Outside a git checkout there
 are no personal harnesses, and `--target` behaves as it did before team
-targets. CI and `--frozen` installs deploy the team set only.
+targets. CI and `--frozen` installs detect no personal harness: only a
+harness named with `--target` deploys for you, `apm.yml` and
+`apm.lock.yaml` stay unchanged, and the next install without that
+`--target` removes its files.
 
 ### Personal harnesses (`--local`)
 

@@ -62,7 +62,9 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     merged_config_files,
     name_kept_personal,
     note_withheld_hooks,
+    retire_unstated,
     share_remedy,
+    unstated_personal,
     withheld_kinds,
 )
 
@@ -639,16 +641,13 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     split = _run_split(ctx)
     if user_scope or split is None or split.mode == "legacy":
         return ()
-    # CI and --frozen replay the team's lock only (the #5955 record's team-only
-    # replay contract): no personal harness, no probe and no clone-state write.
-    from apm_cli.install.service import InstallService
-
-    if is_ci() or InstallService.frozen_disposition(ctx).replay:
-        _refuse_outside_team_replay(ctx, split)
-        return ()
     # Outside git the overlay is off: no personal state and no APM_HOME write (I5).
     if _checkout(ctx.project_root) is None:
         return ()
+    from apm_cli.install.service import InstallService
+
+    if is_ci() or InstallService.frozen_disposition(ctx).replay:
+        return _stated_override(ctx, split)
     if is_previewing():
         return _preview_personal(ctx, split)
     promote_personal(ctx.project_root, split.team)
@@ -675,20 +674,29 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     return personal.harnesses
 
 
-def _refuse_outside_team_replay(ctx, split: TargetSplit) -> None:
-    """CI and --frozen deploy the team set only: an out-of-team --target is refused
-    before any harness write, never deployed without personal bookkeeping."""
-    outside = [name for name in split.outside if name not in {*split.team, *(split.declared or ())}]
-    if not outside:
-        return
-    message = (
-        f"--target {', '.join(outside)} is not a team target of this project, and CI and "
-        f"--frozen installs deploy the team's harnesses only; nothing was deployed. "
-        f"{share_remedy(outside[0])}"
-    )
-    if ctx.logger:
-        ctx.logger.error(message)
-    raise SystemExit(2)
+def _stated_override(ctx, split: TargetSplit) -> tuple[str, ...]:
+    """CI and --frozen detect nothing (T7) and keep the lock the team's (T1): only a
+    harness the command names with --target outside the team set deploys, receipted
+    like any personal harness (a later run without it retires it), named once (T6)."""
+    personal = personal_targets(split, PersonalChoice((), ""))
+    if personal.source != SOURCE_FLAG or not personal.harnesses:
+        return ()
+    from apm_cli.integration.write_seam import is_previewing
+
+    harnesses = personal.harnesses
+    if not is_previewing():
+        harnesses = _withhold_tracked_merges(ctx, harnesses)
+        if harnesses:
+            _withhold_imported_hooks(ctx, split.team, harnesses)
+    if harnesses and ctx.logger:
+        _record_hint(
+            ctx,
+            f"--target {', '.join(harnesses)} is outside this project's team "
+            "targets: deployed for you only; apm.yml and apm.lock.yaml are unchanged.",
+        )
+    ctx.personal_targets = harnesses
+    ctx.personal_source = SOURCE_FLAG if harnesses else ""
+    return harnesses
 
 
 def _preview_personal(ctx, split: TargetSplit) -> tuple[str, ...]:
@@ -790,7 +798,12 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
     """
     _name_import_withholds(ctx)
     personal = set(getattr(ctx, "personal_targets", ()) or ())
+    split = _run_split(ctx)
+    team_set = () if split is None else {*split.team, *(split.declared or ())}
+    gone = unstated_personal(ctx.project_root, personal, team_set) if split else set()
     if not personal:
+        if gone:  # a --target override no longer stated: its files go (#6608 :634)
+            _after_commit(ctx, lambda: retire_unstated(ctx, gone))
         return records
     from apm_cli.core.target_detection import canonical_target_token
 
@@ -830,7 +843,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
         keep = {
             path
             for path, entry in previous.items()
-            if not entry.consumers <= personal
+            if not entry.consumers <= personal | gone
             # The project's own .apm/ outputs are reconciled every run (kept via
             # `local` while produced), so a removed local source is retired.
             or (entry.owner not in reconciled | {"."} and (not entry.owner or entry.owner in alive))
