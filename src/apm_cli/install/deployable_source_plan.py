@@ -478,31 +478,45 @@ def _require_sealed_members_present(
     if not members:
         return
     listed = {registry.member_name(path) for path in planned}
-    seen: dict[str, int | None] = {}  # one lstat per distinct path in this check
+    listings: dict[str, dict[str, os.DirEntry] | None] = {}  # one scandir per folder
     for member in sorted(members - listed):
-        if not _present_without_links(source_root, member, seen):
+        if not _present_without_links(source_root, member, listings):
             raise registry.changed_error(source_root / member)
 
 
-def _present_without_links(root: Path, member: str, seen: dict[str, int | None]) -> bool:
+def _present_without_links(
+    root: Path, member: str, listings: dict[str, dict[str, os.DirEntry] | None]
+) -> bool:
     """Whether *member* is still a regular file under *root* with no link on the way:
     a folder or file swapped for a link, a FIFO or a directory is not what the seal
-    verified. Each distinct component is lstat'd once per check (*seen*), so members
-    sharing a folder do not repeat its lstat."""
+    verified. Each folder on the way is listed once per check (*listings*) and its
+    entries' types come from that listing, so no component is lstat'd."""
     parts = member.split("/")
-    for index in range(len(parts)):
-        relative = "/".join(parts[: index + 1])
-        if relative not in seen:
-            try:
-                seen[relative] = os.lstat(root / relative).st_mode
-            except OSError:
-                seen[relative] = None
-        mode = seen[relative]
-        if mode is None or stat.S_ISLNK(mode):
+    folder = ""
+    for index, part in enumerate(parts):
+        entries = _folder_entries(root, folder, listings)
+        entry = None if entries is None else entries.get(part)
+        if entry is None or entry.is_symlink():
             return False
-        if index == len(parts) - 1 and not stat.S_ISREG(mode):
+        if index == len(parts) - 1:
+            return entry.is_file(follow_symlinks=False)
+        if not entry.is_dir(follow_symlinks=False):
             return False
-    return True
+        folder = f"{folder}/{part}" if folder else part
+    return False
+
+
+def _folder_entries(
+    root: Path, folder: str, listings: dict[str, dict[str, os.DirEntry] | None]
+) -> dict[str, os.DirEntry] | None:
+    """*folder*'s entries keyed as seal member names fold them (case on Windows)."""
+    if folder not in listings:
+        try:
+            with os.scandir(root / folder if folder else root) as scan:
+                listings[folder] = {os.path.normcase(entry.name): entry for entry in scan}
+        except OSError:
+            listings[folder] = None
+    return listings[folder]
 
 
 def _require_sealed_members(skill_dir: Path, files: list[Path]) -> None:
