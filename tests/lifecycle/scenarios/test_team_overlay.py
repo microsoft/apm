@@ -2285,3 +2285,41 @@ def _local_files(world: TeamWorld, dev: Dev) -> list[str]:
 
     lock = yaml.safe_load((world.lock_bytes(dev) or b"").decode("utf-8")) or {}
     return list(lock.get("local_deployed_files") or [])
+
+
+def test_an_update_that_removes_a_packages_last_skill_retires_its_personal_copy(
+    tmp_path: Path,
+) -> None:
+    # #6608 Copilot FGRFb: a package the run reconciles to ZERO records (its last skill
+    # removed, its manifest kept) is still reconciled, so its personal copy is retired.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    ana.write("packages/notes/apm.yml", "name: notes\nversion: 1.0.0\n")
+    ana.write("packages/notes/.apm/skills/notes/SKILL.md", _SKILL.replace("review", "notes"))
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/notes\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("notes package")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    notes = [bob.project / p for p in state["receipt"]["files"] if "/notes/" in p]
+    review = [bob.project / p for p in state["receipt"]["files"] if "/review/" in p]
+    assert notes and review and all(p.is_file() for p in notes + review), _args(bob, first)
+    shutil.rmtree(ana.project / "packages" / "notes" / ".apm" / "skills")
+    ana.write("packages/notes/apm.yml", "name: notes\nversion: 1.0.1\n")
+    dropped = ana.apm("install")
+    assert dropped.returncode == 0, _args(ana, dropped)
+    ana.commit_push("notes drops its last skill")
+    bob.pull()
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    assert not any(p.exists() for p in notes), args
+    receipt = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    assert not [p for p in receipt["receipt"]["files"] if "/notes/" in p], args
+    # Negative control: the package that still ships its skill keeps its personal copy.
+    assert all(p.is_file() for p in review), args
