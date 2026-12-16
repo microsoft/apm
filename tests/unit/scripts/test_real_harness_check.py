@@ -164,6 +164,51 @@ _RUNTIME = {"mcp_initialized": True, "mcp_tools_listed": True, "hook_fired": Tru
 
 
 @pytest.mark.parametrize(
+    ("recorded", "problem"),
+    [
+        ({"install": 1, "audit": 1, "audit_rc": 0}, None),
+        (None, "expected apm reports"),
+        ({"install": 1, "audit": 0, "audit_rc": 0}, "got {'install': 1, 'audit': 0"),
+        ({"install": 1, "audit": 1, "audit_rc": 1}, "'audit_rc': 1"),
+    ],
+    ids=["reported-at-install-and-audit", "never-recorded", "audit-silent", "audit-exit-changed"],
+)
+def test_a_strict_cell_fails_unless_apm_reports_the_policy_at_install_and_audit(
+    tmp_path: Path, recorded: dict | None, problem: str | None
+) -> None:
+    # #6411 (folded into #6431): the named report at install AND audit, exit codes unchanged.
+    out = tmp_path / "out"
+    expected = tmp_path / "expected.json"
+    reports = {"install": 1, "audit": 1, "audit_rc": 0}
+    cell = "claude-strict-remote-only-apm-user-cold"
+    expected.write_text(
+        json.dumps({"cells": {cell: {"verdict": "DOES NOT LOAD", "reports": reports}}}),
+        encoding="utf-8",
+    )
+    _cell(out, cell, "DOES NOT LOAD", **({"apm_reports": recorded} if recorded else {}))
+
+    problems = probe.check(out, expected)
+
+    if problem is None:
+        assert problems == []
+    else:
+        assert len(problems) == 1 and problem in problems[0], problems
+
+
+def test_committed_strict_apm_cells_pin_the_policy_report() -> None:
+    """The remote-only apm cells report at install and audit; a permissive file never does."""
+    expected = json.loads(
+        (Path(probe.__file__).with_name("expected.json")).read_text(encoding="utf-8")
+    )["cells"]
+    for scope in probe.SCOPES:
+        for cache in strict_cells.CACHES:
+            blocked = expected[f"claude-strict-remote-only-apm-{scope}-{cache}"]["reports"]
+            assert blocked == {"install": 1, "audit": 1, "audit_rc": 0}
+            open_ = expected[f"claude-strict-permissive-apm-{scope}-{cache}"]["reports"]
+            assert open_ == {"install": 0, "audit": 0, "audit_rc": 0}
+
+
+@pytest.mark.parametrize(
     ("sig", "evidence", "verdict"),
     [
         ({**_RUNTIME, "init_plugin": True, "init_skill": True}, {"init": {}}, "LOADS"),

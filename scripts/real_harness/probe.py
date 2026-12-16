@@ -1580,6 +1580,13 @@ def check(
             problems.append(
                 f"{cell}: expected {want['verdict']}{issue}, got {verdict}: {row['reason']}"
             )
+        if want is not None and want.get("reports") is not None:
+            # What apm says about the cell, separate from what the harness loads (#6411).
+            got = row.get("apm_reports")
+            if got is None:
+                problems.append(f"{cell}: expected apm reports {want['reports']}, none recorded")
+            elif {key: got.get(key) for key in want["reports"]} != want["reports"]:
+                problems.append(f"{cell}: expected apm reports {want['reports']}, got {got}")
     for cell in sorted(expected):
         if cell not in seen and cell.startswith(require or ("\0",)):
             problems.append(f"{cell}: missing; expected {expected[cell]['verdict']}, no cell ran")
