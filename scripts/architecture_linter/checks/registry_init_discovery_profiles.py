@@ -20,9 +20,7 @@ RULE_INIT_DISCOVERY_PROFILES = "registry_delegation.init_discovery_user_profiles
 GUARD_INIT_DISCOVERY_PROFILES = "registry-delegation-init-discovery-user-profiles"
 _DISCOVERY = "src/apm_cli/adopt/discovery.py"
 _ADOPT = "src/apm_cli/adopt/"
-_OWNER_CALL = (
-    "root, user_scope=user_scope, explicit_target=list(KNOWN_TARGETS), create_config=False"
-)
+_OWNER_CALL = "root, user_scope=user_scope, explicit_target=name, create_config=False,"
 # Only the scan may skip root validation; install's own resolution stays strict.
 _SCAN_SAFE = re.compile(r"validate_project_roots\s*=\s*False")
 _SECOND_ROOT = re.compile(

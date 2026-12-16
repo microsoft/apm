@@ -23,6 +23,7 @@ from apm_cli.integration.targets import (
 )
 from apm_cli.models.dependency import DependencyReference
 from apm_cli.models.validation import validate_apm_package
+from apm_cli.utils.path_security import PathTraversalError
 
 from .manifest_edit import local_directory, package_entry, read_manifest
 from .safety import MAX_DEPTH, MAX_ENTRIES, checked_file, checked_path, checked_tree
@@ -32,11 +33,18 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
     """Invert scope-resolved profiles, including legacy skill roots, once per path."""
     # Read every target where `apm install [-g]` places it: the same scope-resolved
     # profiles (resolve_targets), never a second expansion (#6784).
-    # A scan reports a linked target root as unsafe below, rather than aborting.
-    profiles = resolve_targets(
-        root, user_scope=user_scope, explicit_target=list(KNOWN_TARGETS), create_config=False,
-        validate_project_roots=False,
-    )  # fmt: skip
+    # A scan reports a linked target root as unsafe below, rather than aborting, and an
+    # unresolvable user root (a relative CODEX_HOME) skips only that target, as install's
+    # scans do (scoped_profile_or_none).
+    profiles = []
+    for name in KNOWN_TARGETS:
+        try:
+            profiles += resolve_targets(
+                root, user_scope=user_scope, explicit_target=name, create_config=False,
+                validate_project_roots=False,
+            )  # fmt: skip
+        except PathTraversalError:
+            continue
     if not user_scope:  # install refuses a dynamic user-only root at project scope
         profiles = [profile for profile in profiles if profile.project_scope_supported]
     profiles = profiles + resolve_skill_layout(profiles, legacy_skill_paths=True)
