@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import textwrap
 from pathlib import Path
+from urllib.parse import urlparse
 
 import jsonschema
 import pytest
@@ -65,7 +66,10 @@ def test_the_release_candidate_carries_the_revision_constraints() -> None:
     rc2 = json.loads(_RC2.read_text(encoding="utf-8"))
     identity = ("$id", "title", "description")
 
-    assert rc2["$id"].endswith("/policy-1.0.0-rc.2.schema.json")
+    parsed = urlparse(rc2["$id"])
+    assert (parsed.scheme, parsed.hostname) == ("https", "microsoft.github.io")
+    assert parsed.path == "/apm/specs/schemas/policy-1.0.0-rc.2.schema.json"
+    assert not (parsed.query or parsed.fragment)
     assert {k: v for k, v in rc2.items() if k not in identity} == {
         k: v for k, v in revision.items() if k not in identity
     }
