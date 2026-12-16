@@ -33,10 +33,10 @@ def _cell(verdict: object, env: str = "normal", harness: str = "claude") -> dict
     }
 
 
-def _record(verdict: object = "LOADS", *, session: bool = True, **kw) -> dict:
-    return er.build_record(
-        _cell(verdict, **kw), artifact=ARTIFACT, run=RUN, session=session, now=NOW
-    )
+def _record(verdict: object = "LOADS", *, session: bool = True, pin: str = "", **kw) -> dict:
+    cell = _cell(verdict, **kw)
+    pin = pin or ("2.1.326" if cell["harness"] == "claude" else "1.0.122")
+    return er.build_record(cell, artifact=ARTIFACT, run=RUN, pin=pin, session=session, now=NOW)
 
 
 def test_a_session_run_records_the_artifact_harness_conditions_and_run() -> None:
