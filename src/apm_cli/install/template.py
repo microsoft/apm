@@ -306,7 +306,10 @@ def _personal_claimed(ctx, skill) -> frozenset[str]:
 
     claims = {**promoted, **personal_claims(ctx.project_root, ctx.personal_targets)}
     session = getattr(skill, "_materialization_session", None)
-    ctx.personal_claimed |= adopt_personal_receipts(session, claims, ctx.targets)
+    kept: set[str] = set()
+    ctx.personal_claimed |= adopt_personal_receipts(session, claims, ctx.targets, kept)
+    if kept and ctx.logger is not None and hasattr(ctx.logger, "record_kept_edited"):
+        ctx.logger.record_kept_edited(kept)  # the deploy keeps and names each one (#6608)
     ctx.managed_files |= ctx.personal_claimed  # the deploy writes them as APM's, too
     return ctx.personal_claimed
 

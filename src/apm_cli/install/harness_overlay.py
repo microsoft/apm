@@ -779,12 +779,9 @@ def keep_edited_promoted(ctx, conflicts) -> list:
     for conflict in conflicts:
         claim = promoted.get(conflict.path)
         current = file_digest(ctx.project_root / conflict.path) if claim else None
-        if (
-            conflict.untrusted
-            or claim is None
-            or current is None
-            or claim[1] == f"sha256:{current}"
-        ):
+        # A receipt-proven personal file stays the developer's edit even when a pulled
+        # team lock claims its path without a baseline here (untrusted, #6608 widen).
+        if claim is None or current is None or claim[1] == f"sha256:{current}":
             remaining.append(conflict)
         elif conflict.path not in kept:
             kept.append(conflict.path)
@@ -794,7 +791,7 @@ def keep_edited_promoted(ctx, conflicts) -> list:
     if kept and ctx.diagnostics is not None:
         ctx.diagnostics.retract_skips(kept)
     if kept and ctx.logger is not None and hasattr(ctx.logger, "record_kept_edited"):
-        ctx.logger.record_kept_edited(len(kept))
+        ctx.logger.record_kept_edited(kept)
     return remaining
 
 

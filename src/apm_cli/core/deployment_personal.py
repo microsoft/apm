@@ -20,7 +20,10 @@ from typing import Any
 
 
 def adopt_personal_receipts(
-    session: Any, claims: Mapping[str, tuple], targets: Sequence[Any]
+    session: Any,
+    claims: Mapping[str, tuple],
+    targets: Sequence[Any],
+    kept: set[str] | None = None,
 ) -> frozenset[str]:
     """Claim *claims* (project-relative path -> (owner, ``sha256:`` digest, stat token,
     verified_at)); return the lock values claimed, with their skill folders. They
@@ -28,7 +31,8 @@ def adopt_personal_receipts(
 
     The bytes are proven without hashing when the file still shows the token the
     overlay recorded with its digest and that token had aged out of the racy window
-    (:mod:`apm_cli.utils.stat_token`); otherwise the file is hashed once.
+    (:mod:`apm_cli.utils.stat_token`); otherwise the file is hashed once. A locked
+    path whose receipted copy the developer edited is bound and added to *kept*.
     """
     from apm_cli.install.deployed_paths import deployed_path_entry, skill_dir_entry
 
@@ -45,23 +49,42 @@ def adopt_personal_receipts(
         except (RuntimeError, ValueError):
             continue
         claim = claims.get(value)
-        if claim is None or session._claims.get(value):
+        locked = session._claims.get(value)
+        # A path the lock already claims is adopted only while this installation holds
+        # no valid binding for it: a teammate's lock for a harness that joined the team,
+        # whose locked output this clone's receipt proves byte-identical (R11, #6608).
+        if claim is None or (
+            locked
+            and session._bindings.get(key) == [record.active_owner, session._claim_signature(value)]
+        ):
             continue
         owner, content_hash, stamp, verified_at = claim
         if record.active_owner != owner or record.content_hash != content_hash:
             continue
+        if locked and not any(_same_claim(entry, owner, content_hash) for entry in locked):
+            continue  # the lock claims the path for another owner or other bytes: it wins
         path = Path(physical)
         held = _token_holds(path, stamp, verified_at) or session._holds(path, record)
-        if held:
-            session._claims[value] = [record]
+        if held or locked:
+            # An edited copy of a locked path is still this clone's write: bound, the
+            # deploy sees the edit and keeps it, never an unprovable baseline.
+            session._claims[value] = locked or [record]
             session._bindings[key] = [owner, session._claim_signature(value)]
             session._migrated[key], session._dirty = value, True
+        if held:
             adopted.add(value)
+        elif locked and kept is not None and os.path.lexists(path):
+            kept.add(value)
         # A skill folder is APM's while each receipted member in it is unedited or gone
         # (a gone member is redeployed); one edited member keeps the folder the user's.
         for folder in skill_dir_entry(path, session.root, record.locator.target, targets):
             folders[folder] = folders.get(folder, True) and (held or not os.path.lexists(path))
     return frozenset(adopted | {folder for folder, apm in folders.items() if apm})
+
+
+def _same_claim(entry: Any, owner: str, content_hash: str) -> bool:
+    recorded = getattr(entry, "content_hash", None)
+    return getattr(entry, "active_owner", None) == owner and recorded in (None, content_hash)
 
 
 def _token_holds(path: Path, stamp: tuple[int, ...], verified_at: int) -> bool:
