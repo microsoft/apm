@@ -43,14 +43,14 @@ native YAML type are rejected; for example, `cache` must be a mapping and
 `dependencies.allow` must be a list.
 
 `$schema` (optional) pins the published policy schema the file targets. This
-APM reads policy major 0 (`policy-v0.1`, any 0.1.x revision; the revision `policy-v0.1.92.schema.json` documents both fields); major 1 is read once OpenAPM publishes a policy 1.x schema. With no `$schema`, or
-`policy-v0.1`, the policy is enforced exactly as without the pin. A later version of a known
-major is enforced under the newest rules this APM reads, and every command that enforces policy warns once. Any
-other major, or a value that is not a published OpenAPM policy schema URL,
-gives outcome `unsupported_schema`, which always blocks. The message names
-the supported major. `apm policy status` shows the pin as `Schema pin`
+APM reads policy major 0 (`policy-v0.1`, any 0.1.x revision; the revision `policy-v0.1.92.schema.json` documents both fields) and policy major 1 (`policy-1.0.0-rc.2`, published ids only). With no `$schema`,
+`policy-v0.1` or `policy-1.0.0-rc.2`, the policy is enforced exactly as without the pin. A later version of a known
+major (`policy-v0.2`, `policy-1.1.0`) is enforced under the newest rules this APM reads, and every command that enforces policy warns once. Any
+other major, an unpublished major-1 id (`policy-1.0.0-rc.1`), a major-1 id with a `v` prefix or without PATCH,
+or a value outside the schema identity grammar, gives outcome `unsupported_schema`, which always blocks. The message names
+the supported majors. `apm policy status` shows the pin as `Schema pin`
 (`schema_pin` in JSON). Add `schema_required: true` (only with `$schema`) to require that
-minor: an older APM refuses the policy (`unsupported_schema`, always blocks,
+version: an older APM refuses the policy (`unsupported_schema`, always blocks,
 offline) and names the APM release to install, and any unknown top-level or
 nested key refuses the policy. Without it, unknown keys at any level warn
 (`Unknown policy key: 'mcp.transpot' (ignored; did you mean 'mcp.transport'?)`); `x-` keys stay silent.

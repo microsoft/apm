@@ -103,7 +103,7 @@ def test_a_later_minor_pin_loads_with_one_warning(schema: str, newer: str) -> No
 @pytest.mark.parametrize(
     ("schema", "major"),
     [
-        (f"{_SCHEMAS}policy-1.0.0.schema.json", "1"),
+        (f"{_SCHEMAS}policy-2.0.0.schema.json", "2"),
         (f"{_SCHEMAS}policy-v2.0.schema.json", "2"),
         (f"{_SCHEMAS}policy-10.3.1.schema.json", "10"),
     ],
@@ -114,7 +114,7 @@ def test_an_unknown_major_refuses_to_load_naming_the_supported_major(
     with pytest.raises(UnsupportedPolicySchemaError) as caught:
         load_policy(_doc(schema))
     message = str(caught.value)
-    assert f"major {major}" in message and "major 0" in message, message
+    assert f"major {major}" in message and "major 0 or major 1" in message, message
     assert "upgrade apm" in message.lower(), message
     assert isinstance(caught.value, PolicyValidationError)
 
@@ -155,11 +155,11 @@ def test_a_local_policy_with_an_unknown_major_is_unsupported_schema(
     tmp_path: Path, cache_root: Path
 ) -> None:
     path = tmp_path / "apm-policy.yml"
-    path.write_text(_doc(f"{_SCHEMAS}policy-1.0.0.schema.json"), encoding="utf-8")
+    path.write_text(_doc(f"{_SCHEMAS}policy-2.0.0.schema.json"), encoding="utf-8")
     result = _load_from_file(path)
     assert result.outcome == "unsupported_schema"
     assert result.policy is None
-    assert "major 0" in (result.error or "")
+    assert "major 0 or major 1" in (result.error or "")
 
 
 def test_the_pin_survives_the_policy_cache(cache_root: Path) -> None:
@@ -196,7 +196,7 @@ def test_the_leaf_pin_survives_an_extends_merge(tmp_path: Path, cache_root: Path
 def test_a_parent_with_an_unknown_major_blocks_the_chain(tmp_path: Path, cache_root: Path) -> None:
     parent = tmp_path / "parent.yml"
     parent.write_text(
-        f"$schema: '{_SCHEMAS}policy-1.0.0.schema.json'\nname: parent\n", encoding="utf-8"
+        f"$schema: '{_SCHEMAS}policy-2.0.0.schema.json'\nname: parent\n", encoding="utf-8"
     )
     leaf = tmp_path / "leaf.yml"
     leaf.write_text(f"name: leaf\nextends: '{parent}'\n", encoding="utf-8")
