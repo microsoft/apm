@@ -137,21 +137,29 @@ def test_a_legacy_lock_digest_comes_from_the_bytes_the_keep_verified(
     """A v1-3 lock records the legacy stream, which reads the image once more: a
     manifest edited between the keep's verified read and that pass would be recorded
     under the edited digest while the seal serves the verified bytes, so the image
-    is recopied instead."""
-    from apm_cli.utils.content_hash import compute_package_digests
+    is recopied instead.
 
+    The edit happens at the I/O boundary: the verified pass reads by descriptor
+    (``os.open`` with ``dir_fd``), the legacy pass by path (``Path.read_bytes``), so
+    the manifest's bytes change on disk just before that path read.
+    """
     source = _source(tmp_path, _FILES)
     image = _image(tmp_path, source)
+    manifest = image / "apm.yml"
+    real_read_bytes = Path.read_bytes
+    edited: list[Path] = []
 
-    def edit_then_hash(ctx, path, exclude=()):
-        # The legacy pass, with the manifest edited just before it reads.
-        (image / "apm.yml").write_text("name: noop-kit\nversion: 9.9.9\n", encoding="utf-8")
-        return compute_package_digests(path, exclude=exclude, legacy=True)
+    def read_bytes(path: Path) -> bytes:
+        if path == manifest and not edited:
+            edited.append(path)
+            path.write_text("name: noop-kit\nversion: 9.9.9\n", encoding="utf-8")
+        return real_read_bytes(path)
 
-    monkeypatch.setattr("apm_cli.install.source_helpers.package_digests", edit_then_hash)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
     ctx = _ctx(framed=False)
 
     assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert edited == [manifest]  # the legacy pass ran and saw the edited bytes
     assert ctx.kept_local_images == {}
 
 
