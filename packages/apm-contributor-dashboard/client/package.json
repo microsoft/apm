@@ -12,7 +12,7 @@
     "terser": "^5.51.4"
   },
   "devDependencies": {
-    "vite": "^6.4.5",
+    "vite": "^6.4.6",
     "vite-plugin-solid": "^2.10.0"
   }
 }
