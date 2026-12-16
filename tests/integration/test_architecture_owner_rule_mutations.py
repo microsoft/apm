@@ -4832,7 +4832,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="registry-delegation-checkout-state-owner",
         rule_id="registry_delegation.checkout_state_owner",
         path="src/apm_cli/core/released_sources.py",
-        old='            return checkout_state_file(checkout.git_dir, f"released-sources/{key}")\n',
+        old='            return checkout_state_file(\n                checkout.git_dir, f"released-sources/{key}", refuse_links=refuse_links\n            )\n',
         new='            return checkout.git_dir / "apm" / "released-sources" / f"{key}.json"\n',
         intent="The released-sources record builds its own <git-dir>/apm path again.",
     ),
