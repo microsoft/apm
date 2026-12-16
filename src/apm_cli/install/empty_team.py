@@ -85,12 +85,31 @@ def retire_team_outputs(
     native owner, which keeps and names a root whose bytes changed. Every
     deployed harness output record leaves the lockfile; MCP and LSP rows stay.
     The caller holds the lockfile writer scope.
+
+    All or nothing: the lockfile's writability is checked before any change,
+    and every hook setting, sidecar, deleted file and the lockfile itself are
+    journaled at the write seam, so a failure at any step, the lockfile commit
+    included, puts each of them back (the caller restores apm.yml).
     """
+    from apm_cli.deps.lockfile import ensure_lockfile_writable, get_lockfile_path
+    from apm_cli.install.transaction import journaled_apply
+
+    path = get_lockfile_path(project_root)
+    ensure_lockfile_writable(path)
+    with journaled_apply(project_root, until_lockfile_commits=True) as journal:
+        journal.record(path)
+        return _retire_journaled(project_root, path, diagnostics, logger)
+
+
+def _retire_journaled(
+    project_root, path, diagnostics, logger
+) -> tuple[list[str], list[str], list[str]]:
+    """:func:`retire_team_outputs`' changes, made inside its journal."""
     from apm_cli.claude_plugins.registrar import native_ownership
     from apm_cli.core.deployment_state import DeploymentLedger, drop_deployed_harness_output
     from apm_cli.core.scope import InstallScope
     from apm_cli.core.target_detection import _NON_HARNESS_LEDGER_TARGETS
-    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.deps.lockfile import LockFile
     from apm_cli.deps.lockfile_regular import read_lockfile_bytes
     from apm_cli.install.manifest_reconcile import reconcile_dropped_merge_hook_targets
     from apm_cli.integration.base_integrator import BaseIntegrator
@@ -110,7 +129,6 @@ def retire_team_outputs(
         portable_relpath(Path(changed), project_root)
         for changed in dict.fromkeys(hooks.get("changed_paths", ()))
     ]
-    path = get_lockfile_path(project_root)
     lock = LockFile.read(path)
     if lock is None:
         return [], [], hook_files

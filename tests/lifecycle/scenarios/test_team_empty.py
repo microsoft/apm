@@ -422,6 +422,57 @@ def test_removing_one_of_two_team_harnesses_keeps_the_other_merge_hooks(tmp_path
     assert "echo hooked" in settings.read_text(encoding="utf-8"), args
 
 
+def test_a_malformed_later_hook_config_leaves_every_file_byte_identical(tmp_path: Path) -> None:
+    """req-mf-030 (d), all or nothing: when a later harness's hook config is malformed,
+    the hooks already disabled in an earlier harness's settings are put back too."""
+    ana = _hooked_team(TeamWorld(tmp_path), "[claude, codex]")
+    codex = ana.project / ".codex" / "hooks.json"
+    assert "echo hooked" in (ana.project / ".claude" / "settings.json").read_text("utf-8")
+    assert codex.is_file(), sorted(ana.snapshot())
+    codex.write_text("{ not json", encoding="utf-8")
+    before = ana.snapshot()
+
+    refused = ana.apm("targets", "remove", "claude", "codex")
+
+    args = _evidence("ana", refused)
+    assert refused.returncode == 1, args
+    assert "Fix the hook settings above" in refused.stdout + refused.stderr, args
+    assert ana.snapshot() == before, args
+
+
+_FAILING_LOCK_WRITE = """
+import os as _os
+
+_real_replace = _os.replace
+
+
+def _replace(src, dst, *args, **kwargs):
+    if _os.path.basename(_os.fspath(dst)) == "apm.lock.yaml":
+        raise OSError(28, "No space left on device", _os.fspath(dst))
+    return _real_replace(src, dst, *args, **kwargs)
+
+
+_os.replace = _replace
+"""
+
+
+def test_a_failed_lockfile_write_leaves_every_file_byte_identical(tmp_path: Path) -> None:
+    """req-mf-030 (d), all or nothing: a lockfile write that fails after the hooks were
+    disabled and the files deleted puts every change back, apm.yml included."""
+    from tests.lifecycle import driver
+
+    ana = _hooked_team(TeamWorld(tmp_path), "[claude]")
+    assert (ana.project / ".claude" / "skills" / "review" / "SKILL.md").is_file()
+    before = ana.snapshot()
+
+    failed = driver.run(ana, ("targets", "remove", "claude"), preload=_FAILING_LOCK_WRITE)
+
+    args = _evidence("ana", failed)
+    assert failed.returncode == 1, args
+    assert "apm.lock.yaml" in failed.stderr, args
+    assert ana.snapshot() == before, args
+
+
 def test_a_refused_hook_retirement_names_the_removal_that_finishes_it(tmp_path: Path) -> None:
     """req-mf-030 (d): a merge hook that cannot be disabled stops the migration with every
     team file in place, and the printed retry, run once the settings are fixed, finishes it.

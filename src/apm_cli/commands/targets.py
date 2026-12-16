@@ -385,18 +385,33 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
         deleted, kept, hook_files = retire_team_outputs(
             Path.cwd(), diagnostics, CommandLogger("targets remove")
         )
-    except HookRetirementError as exc:
+    except Exception as exc:
+        # The migration journal already put every other file back (all or nothing).
         from apm_cli.core.team_targets import restore_team_manifest
 
         if original is not None:
             restore_team_manifest(Path.cwd(), original)
         again = " ".join(printable_ascii_text(name) for name in names)
+        if isinstance(exc, HookRetirementError):
+            fix = "Fix the hook settings above"
+            reason = str(exc)
+        else:
+            fix = "Fix the problem above"
+            reason = (
+                f"The migration failed ({printable_ascii_text(str(exc))}), so no team file "
+                "was changed and apm.lock.yaml is unchanged"
+            )
         _rich_error(
-            f"{exc}, and apm.yml keeps its team targets. "
-            f"Fix the hook settings above, then run: apm targets remove {again}",
+            f"{reason}, and apm.yml keeps its team targets. "
+            f"{fix}, then run: apm targets remove {again}",
             symbol="error",
         )
         raise SystemExit(1) from exc
+    if original is not None:  # a failed lockfile commit puts apm.yml back too
+        from apm_cli.core.team_targets import restore_team_manifest
+        from apm_cli.deps.lockfile_write_authority import unless_lockfile_commits
+
+        unless_lockfile_commits(lambda: restore_team_manifest(Path.cwd(), original))
     for path in hook_files:
         _rich_info(f"Disabled APM's hooks in {path}: no team harness uses them now")
     for path in deleted:

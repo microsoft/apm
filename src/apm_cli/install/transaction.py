@@ -44,7 +44,9 @@ class ApplyRestoreIncomplete(Exception):
 
 
 @contextlib.contextmanager
-def journaled_apply(contain: Path) -> Iterator[DeployJournal]:
+def journaled_apply(
+    contain: Path, *, until_lockfile_commits: bool = False
+) -> Iterator[DeployJournal]:
     """Journal one verified fast apply (install/diff_apply.py) like an install's deploys.
 
     The caller records each path it creates; every path written at the
@@ -54,6 +56,11 @@ def journaled_apply(contain: Path) -> Iterator[DeployJournal]:
     any path behind raises :class:`ApplyRestoreIncomplete`. Call it under the
     lifecycle lock, after the install entry replayed any journal a killed
     install left (#4863).
+
+    *until_lockfile_commits* keeps the journal past a successful block while
+    the command's writer scope holds a staged lockfile: a commit that fails, or
+    a command abandoned before it, restores every recorded path too, and the
+    commit discards the journal.
     """
     from apm_cli.core.scope import get_apm_home
     from apm_cli.install.deploy_snapshot import DeployJournal
@@ -78,7 +85,26 @@ def journaled_apply(contain: Path) -> Iterator[DeployJournal]:
             raise ApplyRestoreIncomplete(issues) from exc
         raise
     write_seam.stop_listening(seam)
+    if until_lockfile_commits and _defer_to_lockfile_commit(journal):
+        return
     journal.discard()
+
+
+def _defer_to_lockfile_commit(journal: DeployJournal) -> bool:
+    """Bind *journal* to the staged lockfile: restored unless it commits, else discarded."""
+    from apm_cli.deps.lockfile_write_authority import (
+        after_lockfile_commit,
+        unless_lockfile_commits,
+    )
+
+    def put_back() -> None:
+        journal.restore()
+        journal.discard()
+
+    if not unless_lockfile_commits(put_back):
+        return False
+    after_lockfile_commit(journal.discard)
+    return True
 
 
 def journaled_local_bundle(install: Callable[..., Any]) -> Callable[..., Any]:
