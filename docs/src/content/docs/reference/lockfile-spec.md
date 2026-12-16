@@ -362,7 +362,8 @@ directory or its parents, as with `/work/app` and `/work/lib` or `~/work/app`
 and `~/work/lib`.
 Otherwise the path is absolute: a package in another repository, or sharing only
 `/`, a drive root, your home directory or one of its parents, or on another
-drive. Lockfiles written before this rule
+drive. `apm install` prints one `[i]` line for each such absolute path (in CI, a
+`[local-path]` label instead of the path). Lockfiles written before this rule
 keep working with `--frozen`; the next `apm install` re-keys those rows in
 place, keeping their owners. Entries for non-default hosts prefix the key with the lowercased
 host (`host/owner/repo`), so `github.com/team/skills` and

@@ -22,7 +22,10 @@ fields without prompts.
 
 With `--discover`, inventories existing skill and package
 directories in recognized layouts. It
-does not copy, translate, or execute their content. Add `--apply` (or `--write`)
+does not copy, translate, or execute their content. It reads each target's
+skills where `apm install` places them, at either scope (for example
+`agent-data/workflows/` for grok-bot, and with `--global` `~/.pi/agent/skills`
+or `~/.hermes/skills`). Add `--apply` (or `--write`)
 to merge missing local package references into `apm.yml`; `--apply` implies
 `--discover`. At project scope it also pins each accepted skill folder in place in
 `apm.lock.yaml` (its `local_path`), deploying nothing. The skill is declared, not
@@ -157,7 +160,10 @@ the author and target harness remain responsible for compliance.
   stays in place untouched. Discovery checks root files and known target
   directories (for example `.claude/`, including their subdirectories); it does
   not search the rest of the project tree, so a file such as `sub/CLAUDE.md` is
-  not listed.
+  not listed. A target root that an environment variable places outside the
+  home folder (for example `HERMES_HOME` or `CODEX_HOME`) is named once as
+  `unsupported` and not scanned; Copilot Cowork with more than one OneDrive
+  folder is named with its `APM_COPILOT_COWORK_SKILLS_DIR` remedy.
 - **Structured reports:** JSON and YAML reports include `scope`, `root`,
   `manifest`, `findings`, `additions`, and `applied`; JSON also carries
   `schema_version` (`1`). Each finding includes its
