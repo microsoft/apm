@@ -2667,6 +2667,33 @@ def test_a_personal_skill_asset_with_a_newline_is_withheld_never_written(tmp_pat
     assert [line for line in said if "[!]" in line and "line break" in line], args
 
 
+@pytest.mark.parametrize("source", ["config-default", "untracked-folder"])
+def test_a_personal_selection_a_full_run_would_make_is_never_replayed_past(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    # #6608 C3d :425: with no saved choice, the full run also selects the `apm config`
+    # default and an untracked harness folder; the replay owner reads the same sources.
+    # A home harness outranks a project folder, so that cell's developer has none.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude" if source == "config-default" else ())
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(bob.home))
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+    assert _replay_refusal(bob, policy_constrains=False) is None
+    if source == "config-default":
+        (tmp_path / "apm-home").mkdir()
+        (tmp_path / "apm-home" / "config.json").write_text(
+            '{"install_target": "cursor"}', encoding="utf-8"
+        )
+    else:
+        (bob.project / ".cursor" / "rules").mkdir(parents=True)
+
+    assert _replay_refusal(bob, policy_constrains=False) == "personal harness detected"
+
+
 def _replay_refusal(dev: Dev, *, policy_constrains: bool) -> str | None:
     from apm_cli.install.overlay_withhold import personal_replay_refusal
     from apm_cli.models.apm_package import APMPackage
