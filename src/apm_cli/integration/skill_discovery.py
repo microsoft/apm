@@ -1174,6 +1174,9 @@ class _Walk:
             block = read_frontmatter_prefix(skill_md, self.limits.max_frontmatter_bytes)
             metadata = loads_frontmatter(block).metadata if block else {}
         except Exception as exc:  # any unreadable or malformed SKILL.md is skipped by name
+            from apm_cli.utils.sealed_probe import reraise_integrity
+
+            reraise_integrity(exc)  # an edited sealed member is refused, never skipped
             self._skip(subpath, str(exc))
             return None
         if not isinstance(metadata, dict):

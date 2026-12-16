@@ -9,8 +9,8 @@ parts:
   calls ``read_sealed``: every seal-aware read goes through the probe
   (``read_package_text``, ``read_package_bytes``, ``verified_bytes``);
 * in ``src/apm_cli/integration/`` and ``src/apm_cli/install/`` the raw file
-  reads (``open``, ``read_text``, ``read_bytes``, ``os.open``, ``os.read``,
-  ``shutil.copy*``) are count-pinned per file in
+  reads (``open`` and any ``.open``, ``read_text``, ``read_bytes``,
+  ``os.read``, ``shutil.copy*``) are count-pinned per file in
   ``.apm/architecture/sealed-source-reader-baseline.json``. Most of them read
   lockfiles, targets and state, never a package source; a new one fails, so a
   new deploy-path reader cannot skip the probe unnoticed. A file under its count
@@ -59,7 +59,12 @@ def raw_read_calls(tree: ast.AST) -> list[ast.Call]:
             found.append(node)
         elif isinstance(func, ast.Attribute):
             owner = func.value.id if isinstance(func.value, ast.Name) else None
-            if func.attr in _READ_METHODS or func.attr in _MODULE_READS.get(owner, ()):
+            # ``.open`` on any object: a Path, os, io, gzip or a zip archive.
+            if (
+                func.attr in _READ_METHODS
+                or func.attr == "open"
+                or func.attr in _MODULE_READS.get(owner, ())
+            ):
                 found.append(node)
     return found
 
