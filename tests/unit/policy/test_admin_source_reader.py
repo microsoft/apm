@@ -103,3 +103,25 @@ def test_a_link_loop_above_the_admin_file_is_refused_not_a_crash(tmp_path) -> No
 
     with pytest.raises(admin_source.AdminPolicyRefused, match="too many levels of links"):
         admin_source.read_trusted(tmp_path / "loop" / "admin.yml", system=False)
+
+
+def test_an_absent_admin_file_costs_no_open(tmp_path, monkeypatch) -> None:
+    """No admin file: one lstat, no open (the install-noop budget's invariant)."""
+    opened = []
+    real_open = os.open
+    monkeypatch.setattr(os, "open", lambda *a, **k: opened.append(a[0]) or real_open(*a, **k))
+
+    with pytest.raises(admin_source.AdminFileAbsent):
+        admin_source.read_trusted(tmp_path / "apm" / "policy.yml", system=True)
+
+    assert opened == [], opened
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX links")
+def test_a_dangling_link_at_the_admin_path_is_refused_never_absent(tmp_path) -> None:
+    (tmp_path / "policy.yml").symlink_to(tmp_path / "gone.yml")
+
+    with pytest.raises(admin_source.AdminPolicyRefused, match="is a link") as raised:
+        admin_source.read_trusted(tmp_path / "policy.yml", system=False)
+
+    assert not isinstance(raised.value, admin_source.AdminFileAbsent)
