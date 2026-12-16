@@ -903,13 +903,13 @@ _VARIABLE_REFERENCE_RE = re.compile(r"\$\{[^}]*\}")
 def url_holds_literal_credential(url: str) -> bool:
     """Whether *url* carries userinfo or a literal query value; ``${VAR}`` values do not count.
 
-    Its credential components are recorded for output masking either way, so a
-    caller that reports the URL never prints them.
+    Its literal credential components are recorded for output masking either way,
+    so a caller that reports the URL never prints them; ``${VAR}`` values are not.
     """
-    note_declared_source(url)
     try:
         parts = urlsplit(url)
     except ValueError:
+        note_declared_source(url)
         return True
     literal = [
         (name, value)
@@ -917,6 +917,8 @@ def url_holds_literal_credential(url: str) -> bool:
         if not _VARIABLE_REFERENCE_RE.fullmatch(value)
     ]
     bare = urlunsplit(parts._replace(query=urlencode(literal)))
+    # Only the literal-bearing form is recorded: a ``${VAR}`` value stays readable.
+    note_declared_source(bare)
     return redact_url_userinfo(bare) != bare
 
 

@@ -75,13 +75,8 @@ def write_manifest(
         if data.get("marketplaces") is None:
             data["marketplaces"] = []  # ``marketplaces: null`` is the accepted empty form
         data["marketplaces"].extend(marketplaces)
-    for key, entries in (("apm", additions), ("mcp", mcp)):
-        if entries:
-            if data.get("dependencies") is None:
-                data["dependencies"] = {}
-            if data["dependencies"].get(key) is None:
-                data["dependencies"][key] = []
-            data["dependencies"][key].extend(entries)
+    _extend_group(data, "apm", additions)
+    _extend_group(data, "mcp", mcp)
     _accepted_by_install(data, path)
     content = yaml_roundtrip_for(path, data)
     checked_path(path.parent, root)
@@ -103,3 +98,14 @@ def _accepted_by_install(data: Any, path: Path) -> None:
         )
     except (TypeError, ValueError) as exc:
         raise ValueError(f"The merged apm.yml would not install: {exc}") from exc
+
+
+def _extend_group(data: Any, kind: str, entries: list[Any]) -> None:
+    """Append *entries* to ``dependencies.<kind>``; a null group is the empty list."""
+    if not entries:
+        return
+    if data.get("dependencies") is None:
+        data["dependencies"] = {}
+    if data["dependencies"].get(kind) is None:
+        data["dependencies"][kind] = []
+    data["dependencies"][kind].extend(entries)
