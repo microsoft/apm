@@ -604,3 +604,62 @@ def test_install_routing_names_a_nested_unknown_key_once(
     out = capsys.readouterr()
     lines = [line for line in (out.out + out.err).splitlines() if "mcp.transpot" in line]
     assert lines == ["[!] Unknown policy key: 'mcp.transpot'"], out
+
+
+# -- third review round (T-A #6716) -----------------------------------------------
+
+
+@pytest.mark.parametrize("key", ["a\n[x] forged", "caf\u00e9", "bell\x07"])
+def test_an_unknown_key_is_rendered_escaped(key: str) -> None:
+    """(3) A key never forges a line, a terminal control or non-ASCII output."""
+    _policy, warnings = load_policy(json.dumps({"name": "p", "mcp": {key: 1}}))
+    named = [w for w in warnings if w.startswith("Unknown policy key")]
+    assert len(named) == 1, warnings
+    assert "\n" not in named[0] and named[0].isascii(), named
+    assert all(" " <= ch <= "~" for ch in named[0]), named
+
+
+def test_a_plain_unknown_key_is_rendered_verbatim() -> None:
+    """Control: an ordinary key keeps its exact name."""
+    _policy, warnings = load_policy(json.dumps({"name": "p", "mcp": {"transpot": 1}}))
+    assert "Unknown policy key: 'mcp.transpot'" in warnings
+
+
+def test_a_policy_whose_only_rule_is_misspelled_still_names_the_key(
+    tmp_path: Path, cache_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """(2) An empty-by-typo policy is exactly when the warning matters."""
+    leaf = tmp_path / "leaf.yml"
+    leaf.write_text("name: leaf\nmcp:\n  transpot:\n    allow: [stdio]\n", encoding="utf-8")
+    result = discover_policy_with_chain(tmp_path, policy_override=str(leaf), no_cache=True)
+    assert result.outcome == "empty", result
+    route_discovery_outcome(result, logger=InstallLogger(), fetch_failure_default="warn")
+    out = capsys.readouterr()
+    lines = [line for line in (out.out + out.err).splitlines() if "mcp.transpot" in line]
+    assert lines == ["[!] Unknown policy key: 'mcp.transpot'"], out
+
+
+def test_an_empty_policy_without_unknown_keys_names_nothing(
+    tmp_path: Path, cache_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Control: an empty policy with only known keys prints no key warning."""
+    leaf = tmp_path / "leaf.yml"
+    leaf.write_text("name: leaf\n", encoding="utf-8")
+    result = discover_policy_with_chain(tmp_path, policy_override=str(leaf), no_cache=True)
+    route_discovery_outcome(result, logger=InstallLogger(), fetch_failure_default="warn")
+    out = capsys.readouterr()
+    assert "Unknown policy key" not in out.out + out.err
+
+
+def test_audit_prints_each_load_warning_once(capsys: pytest.CaptureFixture[str]) -> None:
+    """(4) A parent and leaf naming the same key print it once."""
+    from apm_cli.commands.audit import _announce_policy_load_notices
+
+    warning = "Unknown policy key: 'mcp.transpot'"
+    fetch = discovery.PolicyFetchResult(
+        policy=load_policy(_yaml(_PLAIN))[0], outcome="found", warnings=[warning, warning]
+    )
+    _announce_policy_load_notices(fetch)
+    out = capsys.readouterr()
+    assert out.err.splitlines() == [f"[!] {warning}"], out
+    assert out.out == ""

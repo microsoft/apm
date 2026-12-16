@@ -522,6 +522,8 @@ def test_policy_schema_cannot_gain_a_second_reader() -> None:
     assert {item.path for item in clean.violations} == set()
     assert {item.rule_id for item in report.violations} == {rule_id}
     assert {item.path for item in report.violations} == {path}
+    # The mutant lives only in the override: the owner's file on disk is untouched.
+    assert (ROOT / path).read_text(encoding="utf-8") == original
 
 
 @pytest.mark.parametrize("case", MUTATIONS, ids=CASE_IDS)

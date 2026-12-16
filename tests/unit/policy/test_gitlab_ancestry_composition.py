@@ -359,6 +359,9 @@ def test_an_unreadable_contract_refuses_instead_of_serving_the_stale_composition
     """#6636 (1): an unknown major in the leaf or an ancestor is never a refresh failure."""
     projects = {"acme/apm-policy": _ACME, "acme/dept-a/team-x/apm-policy": _TEAM}
     _discover(project, _GitLab(projects))
+    cache_dir = discovery._get_cache_dir(project)
+    cached = {path.name: path.read_text("utf-8") for path in cache_dir.glob("*.yml")}
+    assert cached, "the first discovery cached the composition"
     later = time.time() + 2 * discovery.DEFAULT_CACHE_TTL
     unreadable = f"$schema: '{_SCHEMAS}policy-1.0.0.schema.json'\n{projects[level]}"
 
@@ -368,3 +371,6 @@ def test_an_unreadable_contract_refuses_instead_of_serving_the_stale_composition
     assert result.outcome == "unsupported_schema", result
     assert result.policy is None
     assert "major 0" in (result.error or "")
+    # The refusal never rewrites the cached composition it declined to serve.
+    after = {path.name: path.read_text("utf-8") for path in cache_dir.glob("*.yml")}
+    assert after == cached
