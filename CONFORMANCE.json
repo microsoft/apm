@@ -2078,6 +2078,7 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_resolution_reqs.py::test_equal_depth_transitive_skills_go_to_the_first_in_lockfile_order",
         "tests/unit/primitives/test_discovery_parser.py::test_first_declared_dependency_wins_over_name_order"
       ],
       "conformance_class": "consumer",
@@ -2085,9 +2086,10 @@
       "keyword": "MUST",
       "section": "8.3",
       "status": "active",
-      "test_count": 2,
+      "test_count": 3,
       "tests": [
         "tests/spec_conformance/test_resolution_reqs.py::test_consumer_rejects_primitive_collisions",
+        "tests/spec_conformance/test_resolution_reqs.py::test_equal_depth_transitive_skills_go_to_the_first_in_lockfile_order",
         "tests/unit/primitives/test_discovery_parser.py::test_first_declared_dependency_wins_over_name_order"
       ]
     },
