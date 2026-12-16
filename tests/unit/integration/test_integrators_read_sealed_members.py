@@ -281,3 +281,53 @@ def test_a_skills_config_edited_after_the_seal_is_refused_not_ignored(tmp_path: 
 
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
         discover_skills(member.parent)
+
+
+def test_a_skill_front_matter_edited_after_the_seal_is_refused_at_selection(
+    tmp_path: Path,
+) -> None:
+    """Discovery reads SKILL.md's front matter to name and select the skill."""
+    from apm_cli.integration.skill_discovery import read_frontmatter_prefix
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, "skills/a/SKILL.md", "---\nname: a\n---\nbody\n")
+    assert read_frontmatter_prefix(member, 4096) == "---\nname: a\n---\n"
+    member.write_text("---\nname: b\n---\nbody\n", encoding="utf-8")
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_frontmatter_prefix(member, 4096)
+
+
+def test_two_skill_folders_are_compared_in_their_sealed_bytes(tmp_path: Path) -> None:
+    """Discovery dedupes two folders of one package only when their bytes match: a
+    member edited to equal its twin is refused, never deduped under the kept digest."""
+    from apm_cli.integration.skill_discovery import _same_bytes
+    from apm_cli.utils.sealed_files import SealedImageChangedError, seal_image
+
+    image = tmp_path / "apm_modules" / "_local" / "kit"
+    first, second = image / "a" / "SKILL.md", image / "b" / "SKILL.md"
+    for path, text in ((first, "one\n"), (second, "two\n")):
+        path.parent.mkdir(parents=True)
+        path.write_text(text, encoding="utf-8")
+    digests = {
+        rel: hashlib.sha256((image / rel).read_bytes()).hexdigest()
+        for rel in ("a/SKILL.md", "b/SKILL.md")
+    }
+    seal_image(image, {}, digests, owner="kit")
+    second.write_text("one\n", encoding="utf-8")
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        _same_bytes(first, second, 4)
+
+
+def test_the_drift_replay_reads_a_kept_member_in_its_sealed_bytes(tmp_path: Path) -> None:
+    from apm_cli.install.drift_records import _plain_bytes
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, ".apm/prompts/p.prompt.md", _ORIGINAL)
+    image = member.parents[2]
+    assert _plain_bytes(member, image) == _ORIGINAL.encode()
+    member.write_text(_ORIGINAL.replace("kept", "edited"), encoding="utf-8")
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        _plain_bytes(member, image)
