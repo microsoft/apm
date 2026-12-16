@@ -279,6 +279,11 @@ def test_a_shared_root_personal_copy_is_personal_to_audit(scene: Scene) -> None:
 
     clean = scene.apm("audit", "--ci", expect=None)
     assert not {path for _, path in _audit_findings(clean.stdout)} & {rel}
+    # I3: install --frozen shares the receipt-orphan predicate, so it agrees: the
+    # proven personal copy is never a leftover it refuses on or removes.
+    frozen = scene.apm("install", "--frozen", expect=None)
+    assert rel not in frozen.stdout + frozen.stderr
+    assert file.is_file(), frozen.stdout + frozen.stderr
 
     original = file.read_bytes()
     file.write_bytes(original + b"\nmy own edit\n")
