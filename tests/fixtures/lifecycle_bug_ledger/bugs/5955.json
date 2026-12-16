@@ -24,8 +24,10 @@
     "tests/lifecycle/scenarios/test_team_overlay.py::test_target_all_never_writes_a_personal_mcp_file",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_shared_local_output_stays_while_another_personal_harness_uses_it",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_removed_local_source_retires_its_personal_copy",
-    "tests/lifecycle/scenarios/test_team_overlay.py::test_ci_and_frozen_refuse_an_out_of_team_target"
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_ci_and_frozen_refuse_an_out_of_team_target",
+    "tests/integration/test_harness_overlay.py::test_a_reused_inode_in_a_new_worktree_of_the_same_repo_retires_nothing",
+    "tests/integration/test_harness_overlay.py::test_a_reused_inode_with_another_project_retires_nothing"
   ],
-  "why_missed": "no test ran a second developer's install against a committed team lockfile, so --target was only ever checked as an explicit selection, never as a team-state write. For the personal overlay (#6608), the safety matrix varied operations, not the team-vs-personal claim on a SHARED root (.agents/skills) or a team-refused artifact, so a team-locked file could be receipted personal and retired. The personal-overlay cells covered one personal harness, one package and in-git CI-off runs only. Late round: shared-consumer cells covered dependency outputs, not the project's own .apm/ outputs, and the CI/frozen cells used no explicit --target.",
+  "why_missed": "no test ran a second developer's install against a committed team lockfile, so --target was only ever checked as an explicit selection, never as a team-state write. For the personal overlay (#6608), the safety matrix varied operations, not the team-vs-personal claim on a SHARED root (.agents/skills) or a team-refused artifact, so a team-locked file could be receipted personal and retired. The personal-overlay cells covered one personal harness, one package and in-git CI-off runs only. Late round: shared-consumer cells covered dependency outputs, not the project's own .apm/ outputs, and the CI/frozen cells used no explicit --target. Receipt identity was inode-only: no cell reused a deleted project's folder inode in a new worktree or clone, so a foreign receipt could retire its files.",
   "negative_control": "tests/lifecycle/scenarios/test_team_lock.py::test_a_declared_target_given_by_flag_installs_and_locks"
 }
