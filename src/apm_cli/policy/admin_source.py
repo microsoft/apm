@@ -133,8 +133,7 @@ def _refuse_untrusted_stat(info: os.stat_result, where: str, owners: set[int]) -
         )
 
 
-class _LinkedParent(Exception):
-    """A directory above the admin file is a link; resolve parents and walk again."""
+_MAX_LINK_HOPS = 40
 
 
 def _is_link_errno(exc: OSError) -> bool:
@@ -153,29 +152,52 @@ def _open_failure(exc: OSError, where: Path) -> Exception:
     return AdminPolicyRefused(f"{where} cannot be read ({exc.strerror})")
 
 
-def _open_trusted_parent(directory: Path, owners: set[int]) -> int:
-    """Open *directory* one component at a time from ``/`` without following a link,
-    refusing any directory a non-administrator owns or can write."""
+def _open_trusted_parent(directory: Path, owners: set[int]) -> tuple[int, Path]:
+    """Open *directory* top-down from ``/``, one component at a time, never following a
+    link blindly: a directory link is read (readlinkat) from its containing directory,
+    which has already passed the trust check, and the walk continues at its target,
+    checked the same way. Returns the descriptor and the path it resolved to."""
     current = Path(directory.anchor)
     descriptor = os.open(current, _DIR_FLAGS)
+    pending, hops = list(directory.parts[1:]), 0
     try:
         _refuse_untrusted_stat(os.fstat(descriptor), str(current), owners)
-        for name in directory.parts[1:]:
-            current = current / name
+        while pending:
+            name = pending.pop(0)
+            if name in ("", "."):
+                continue
             try:
                 child = os.open(name, _DIR_FLAGS | _NOFOLLOW, dir_fd=descriptor)
             except OSError as exc:
-                failure = _open_failure(exc, current)
-                if isinstance(failure, AdminPolicyRefused) and _is_link_errno(exc):
-                    raise _LinkedParent(str(current)) from exc
-                raise failure from exc
+                if not _is_link_errno(exc):
+                    raise _open_failure(exc, current / name) from exc
+                hops += 1
+                target = _read_dir_link(descriptor, current / name, hops)
+                if target.is_absolute():
+                    os.close(descriptor)
+                    current = Path(target.anchor)
+                    descriptor = os.open(current, _DIR_FLAGS)
+                    _refuse_untrusted_stat(os.fstat(descriptor), str(current), owners)
+                pending[:0] = list(target.parts[1:] if target.is_absolute() else target.parts)
+                continue
             os.close(descriptor)
             descriptor = child
+            current = current.parent if name == ".." else current / name
             _refuse_untrusted_stat(os.fstat(descriptor), str(current), owners)
-        return descriptor
+        return descriptor, current
     except BaseException:
         os.close(descriptor)
         raise
+
+
+def _read_dir_link(descriptor: int, where: Path, hops: int) -> Path:
+    """The target of the directory link *where*, read from its trusted parent."""
+    if hops > _MAX_LINK_HOPS:
+        raise AdminPolicyRefused(f"{where} has too many levels of links")
+    try:
+        return Path(os.readlink(where.name, dir_fd=descriptor))
+    except OSError as exc:
+        raise AdminPolicyRefused(f"{where} is not a directory") from exc
 
 
 def _windows_trusted(descriptor: int, path: Path, *, system: bool) -> None:
@@ -188,9 +210,9 @@ def read_trusted(path: Path, *, system: bool) -> bytes:
     administrator and writable by no one else, a regular file. Raises
     :class:`AdminFileAbsent` only for ENOENT; any other failure refuses.
 
-    Parent links are resolved first (``/var`` -> ``/private/var`` on macOS); the
-    resolved path is then opened component by component with ``O_NOFOLLOW``, so
-    what is read lies only in directories an administrator controls.
+    A parent link (``/var`` -> ``/private/var`` on macOS) is followed only after the
+    directory holding it passed the check, so neither the link nor its target can be
+    changed by anyone but an administrator.
     """
     path = Path(os.path.abspath(path))
     if os.name == "nt":
@@ -208,13 +230,7 @@ def read_trusted(path: Path, *, system: bool) -> bytes:
         finally:
             os.close(descriptor)
     owners = _owners(system)
-    parent = path.parent
-    try:
-        directory = _open_trusted_parent(parent, owners)
-    except _LinkedParent:
-        # Only now resolve parent links; the resolved path is walked the same way.
-        parent = Path(os.path.realpath(parent))
-        directory = _open_trusted_parent(parent, owners)
+    directory, parent = _open_trusted_parent(path.parent, owners)
     shown = parent / path.name
     try:
         try:
