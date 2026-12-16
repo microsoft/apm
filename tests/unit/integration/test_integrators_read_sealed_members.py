@@ -164,3 +164,48 @@ def test_a_canvas_copied_from_an_edited_member_is_refused(tmp_path: Path) -> Non
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
         write_seam.copyfile(member, target)
     assert not target.exists()
+
+
+def test_a_sealed_prompt_edited_to_match_a_local_target_is_refused_not_adopted(
+    tmp_path: Path,
+) -> None:
+    """The adoption check compares the source with an existing target: it must read
+    the sealed member's verified bytes, so a member edited after the keep to equal a
+    locally edited target is refused, never adopted under the earlier digest."""
+    from datetime import datetime
+
+    from apm_cli.integration.prompt_integrator import PromptIntegrator
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.models.apm_package import (
+        APMPackage,
+        GitReferenceType,
+        PackageInfo,
+        ResolvedReference,
+    )
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, ".apm/prompts/sample.prompt.md", _ORIGINAL)
+    image = member.parents[2]
+    edited = _ORIGINAL.replace("kept", "locally edited")
+    target = tmp_path / ".github" / "prompts" / "sample.prompt.md"
+    target.parent.mkdir(parents=True)
+    target.write_text(edited, encoding="utf-8")
+    member.write_text(edited, encoding="utf-8")
+    package = APMPackage(name="kit", version="1.0.0", package_path=image, source="./kit")
+    info = PackageInfo(
+        package=package,
+        install_path=image,
+        resolved_reference=ResolvedReference(
+            original_ref="main",
+            ref_type=GitReferenceType.BRANCH,
+            resolved_commit="abc123",
+            ref_name="main",
+        ),
+        installed_at=datetime.now().isoformat(),
+    )
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        PromptIntegrator().integrate_prompts_for_target(
+            KNOWN_TARGETS["copilot"], info, tmp_path, force=False, managed_files=None
+        )
+    assert target.read_text(encoding="utf-8") == edited

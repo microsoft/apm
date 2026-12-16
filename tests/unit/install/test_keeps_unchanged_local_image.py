@@ -163,6 +163,37 @@ def test_a_legacy_lock_digest_comes_from_the_bytes_the_keep_verified(
     assert ctx.kept_local_images == {}
 
 
+@_KEEPS
+@pytest.mark.parametrize("removed", ["entrypoint", "folder"])
+def test_a_kept_skill_removed_before_deploy_is_refused(tmp_path: Path, removed: str) -> None:
+    """The deploy plan lists skills by walking the image: a sealed skill whose
+    SKILL.md or whole folder is gone after the keep is a change after the seal, so it
+    is refused, never silently left out under the kept digest."""
+    import shutil
+
+    from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    assert keeps_unchanged_local_image(_ctx(), _dep(), source, image) is True
+    skill = image / "skills" / "a"
+    if removed == "folder":
+        shutil.rmtree(skill)
+    else:
+        (skill / "SKILL.md").unlink()
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        DeployableSourcePlan.create(
+            SimpleNamespace(install_path=image),
+            [SimpleNamespace(primitives={"skills": object()})],
+            skill_subset=None,
+            hooks_approved=False,
+            canvas_approved=False,
+            skip_bin=True,
+        )
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 def test_a_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
     """chmod +x on a source file changes what the copier writes, so the image is recopied."""
