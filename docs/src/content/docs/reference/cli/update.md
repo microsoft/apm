@@ -132,6 +132,24 @@ apm update
 - **No-op and service-only repair.** An accepted update with no dependency ref changes still reconciles missing MCP/LSP config. A manifest with only MCP/LSP dependencies also uses `apm update` as a configuration repair pass; `--dry-run` previews this without writing.
 - **Empty caches are restored.** If the lockfile expects dependencies but `apm_modules/` has no materialized packages, an otherwise unchanged update restores the cache from the same refs and reports `Restored dependency cache without changing refs.` No confirmation is required because dependency refs do not move.
 
+### Roll back a user-scope update
+
+A project rolls back through git: check out the earlier `apm.yml` and
+`apm.lock.yaml`, then run `apm install --no-frozen`. The user scope is usually
+not in git, so when `apm install -g`, `apm update -g` or `apm uninstall -g`
+commits a changed `$APM_HOME/apm.lock.yaml`, APM keeps the pair it started
+from in `$APM_HOME/previous/`. One generation is kept: the next changing
+command replaces it. A failed or unchanged run, and every project command,
+leaves it as it was.
+
+```bash
+cp ~/.apm/previous/apm.yml ~/.apm/previous/apm.lock.yaml ~/.apm/
+apm install -g
+```
+
+The reinstall deploys the earlier locked versions, from the cache when they
+are still there.
+
 ### Missing annotated revision-pin tags
 
 When a revision-pinned dependency has no eligible stable annotated semver tag,

@@ -2,7 +2,7 @@
   "issue": 6717,
   "pr": 6717,
   "fixed_in": "Unreleased",
-  "summary": "apm update -g kept no earlier user-scope apm.yml and apm.lock.yaml, so a bad global update had no way back; the previous pair is now kept under ~/.apm/previous/ for a restore and reinstall.",
+  "summary": "apm install -g, update -g and uninstall -g kept no earlier user-scope apm.yml and apm.lock.yaml, so a bad global change had no way back; a committed change to the user lockfile now keeps the pair it started from under ~/.apm/previous/ (one generation) for a restore and reinstall.",
   "failure_modes": [
     "transaction"
   ],
@@ -11,7 +11,10 @@
   ],
   "why_missed": "rollback was proven only for projects (#5749), where git holds the earlier manifest and lockfile; no cell updated a user-scope package and tried to go back",
   "regression_tests": [
-    "tests/integration/test_global_update_rollback_lifecycle.py::test_update_g_keeps_the_previous_user_manifest_and_lock_for_a_rollback"
+    "tests/integration/test_global_update_rollback_lifecycle.py::test_update_g_keeps_the_previous_user_manifest_and_lock_for_a_rollback",
+    "tests/integration/test_global_update_rollback_lifecycle.py::test_failed_and_unchanged_runs_leave_the_kept_pair_and_a_second_change_replaces_it",
+    "tests/integration/test_global_update_rollback_lifecycle.py::test_uninstall_g_keeps_the_pair_and_a_project_install_never_does"
   ],
-  "note": "PR-keyed: #6330"
+  "note": "PR-keyed: #6330",
+  "negative_control": "drop the _keep_previous_user_state call in src/apm_cli/deps/lockfile_write_authority.py::_commit -> all three cells fail on the kept-pair assertion"
 }

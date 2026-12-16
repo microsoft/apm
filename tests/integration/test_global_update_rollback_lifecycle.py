@@ -102,3 +102,59 @@ def test_update_g_keeps_the_previous_user_manifest_and_lock_for_a_rollback(
         shutil.copyfile(kept / name, user_root / name)
     scene.ok("install", "--global", "--no-policy", *_TARGETS)
     assert _deployed(home) == deployed_v1
+
+
+def _run(scene: _Scene, *args: str, cwd: Path | None = None) -> CommandResult:
+    return scene.runner.run(
+        args, scenario_id="-".join(args[:2]), cwd=cwd or scene.isolated.work_root, env=scene.env
+    )
+
+
+def _kept(user_root: Path) -> dict[str, bytes]:
+    kept = user_root / "previous"
+    return {name: (kept / name).read_bytes() for name in _KEPT if (kept / name).is_file()}
+
+
+def test_failed_and_unchanged_runs_leave_the_kept_pair_and_a_second_change_replaces_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    scene, repositories, remote, published = _scene(tmp_path, apm_binary_path)
+    user_root = scene.isolated.config_root
+    scene.ok("install", "--global", "--no-policy", _URL, *_TARGETS)
+    assert _kept(user_root) == {}  # a first install has no earlier lockfile to keep
+    published.write_text(_V2, encoding="utf-8")
+    repositories.commit(remote, message="Publish user-dep v2")
+    scene.ok("update", "--global", "--yes", *_TARGETS)
+    first = _kept(user_root)
+    assert set(first) == set(_KEPT)
+
+    scene.ok("update", "--global", "--yes", *_TARGETS)  # unchanged: nothing to keep
+    assert _kept(user_root) == first
+    failed = _run(scene, "install", "--global", "--no-policy", "test/no-such-package", *_TARGETS)
+    assert failed.returncode != 0, failed.stdout + failed.stderr
+    assert _kept(user_root) == first
+
+    current = {name: (user_root / name).read_bytes() for name in _KEPT}
+    published.write_text(_V1, encoding="utf-8")
+    repositories.commit(remote, message="Publish user-dep v3")
+    scene.ok("update", "--global", "--yes", *_TARGETS)
+    assert _kept(user_root) == current  # one generation: the pair before this change
+
+
+def test_uninstall_g_keeps_the_pair_and_a_project_install_never_does(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    scene, _, _, _ = _scene(tmp_path, apm_binary_path)
+    user_root = scene.isolated.config_root
+    scene.ok("install", "--global", "--no-policy", _URL, *_TARGETS)
+    installed = {name: (user_root / name).read_bytes() for name in _KEPT}
+
+    project = LocalPackageFactory(scene.isolated.work_root).create("consumer", targets=("claude",))
+    added = _run(scene, "install", "--no-policy", _URL, cwd=project.root)
+    assert added.returncode == 0, added.stdout + added.stderr
+    assert (project.root / "apm.lock.yaml").is_file()
+    assert _kept(user_root) == {}
+    assert not (project.root / "previous").exists()
+
+    scene.ok("uninstall", "--global", "test/user-dep")
+    assert _kept(user_root) == installed

@@ -133,6 +133,8 @@ class _WriteScope:
 class _Writer:
     writer: LockfileWriter
     scope: _WriteScope | None = None
+    # The user-scope pair as this command found it, kept once on a changed commit (#6330).
+    previous: object | None = None
 
 
 _active_writer: ContextVar[_Writer | None] = ContextVar("apm_lockfile_writer", default=None)
@@ -252,7 +254,9 @@ def lockfile_write_scope(writer: LockfileWriter) -> Iterator[None]:
     close_durable_window()  # a previous scope's commit does not cover this one (#6457)
     for observation in _observers:
         observation.declared.append(writer)
-    active = _Writer(writer)
+    from .previous_user_state import capture
+
+    active = _Writer(writer, previous=capture())
     token = _active_writer.set(active)
     try:
         yield
@@ -697,6 +701,18 @@ def _commit(scope: _WriteScope) -> None:
             scope.pending.clear()
             scope.pending.update(batch)
         raise
+    _keep_previous_user_state([key for key, _ in published])
     actions, scope.after_commit = scope.after_commit, []
     for action in actions:
         action()
+
+
+def _keep_previous_user_state(published: list[Path]) -> None:
+    """Keep the user-scope pair this command started from, once, on a changed commit."""
+    active = _active_writer.get()
+    if active is None or active.previous is None or not published:
+        return
+    from .previous_user_state import keep
+
+    if keep(active.previous, published):
+        active.previous = None
