@@ -32,7 +32,7 @@ _MEMBERS: dict[str, str] = {}
 _STAMPS: dict[str, tuple[int, ...]] = {}
 # A stamp is trusted only for a file last written at least this long before its
 # seal: inside one coarse mtime tick (FAT, SMB) a same-size edit keeps the stamp
-# (racy git). Such a member is hashed once at its first read, then trusted.
+# (racy git). Such a member is hashed at every read until its tick has passed.
 _RACY_NS = 2_000_000_000
 _TRUSTED: set[str] = set()
 _ROOTS: dict[str, str] = {}
@@ -271,9 +271,11 @@ def read_sealed(path: str | Path) -> bytes | None:
         return data
     if hashlib.sha256(data).hexdigest() != digest:
         raise changed_error(path)
-    if matches:
+    # Verified once, the stamp is trusted for later reads only after its timestamp
+    # tick has passed: inside it a same-size edit can keep the whole stamp.
+    if matches and time.time_ns() - stamp[3] >= _RACY_NS:
         with _LOCK:
-            _TRUSTED.add(member)  # verified once: later reads of these bytes need no hash
+            _TRUSTED.add(member)
     return data
 
 

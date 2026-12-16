@@ -450,3 +450,46 @@ def test_a_member_edited_while_it_is_read_is_refused(
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
         read_sealed(member)
     assert edited
+
+
+@_KEEPS
+def test_the_kept_manifest_is_served_from_its_verified_bytes(tmp_path: Path) -> None:
+    """The keep seals the manifest's verified bytes: an edit to apm.yml after the keep
+    is never parsed under the kept digest (yaml_io.sealed_bytes serves the seal)."""
+    from apm_cli.utils.yaml_io import sealed_bytes
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    manifest = image / "apm.yml"
+    verified = manifest.read_bytes()
+    manifest.write_text("name: changed\nversion: 9.9.9\n", encoding="utf-8")
+
+    assert sealed_bytes(manifest) == verified
+
+
+@_KEEPS
+def test_a_racy_member_is_not_trusted_after_one_read_inside_its_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A member written within one timestamp tick of the seal is hashed at every read
+    until the tick has passed: on a coarse-timestamp filesystem a same-size edit in
+    that tick keeps the whole stamp (simulated at the os.fstat boundary)."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    member = image / "skills" / "a" / "SKILL.md"
+    assert read_sealed(member) == member.read_bytes()  # racy: hashed, verified
+    coarse = os.stat(member)
+    original = member.read_bytes()
+    with open(member, "r+b") as handle:  # same inode, same size, same tick
+        handle.write(b"x" * len(original))
+    real_fstat = os.fstat
+    monkeypatch.setattr(os, "fstat", lambda fd: coarse if fd >= 0 else real_fstat(fd))
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_sealed(member)
