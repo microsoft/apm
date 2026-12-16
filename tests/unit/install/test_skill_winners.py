@@ -1174,13 +1174,15 @@ class _CountingRow:
 @pytest.mark.parametrize("skills", [1, 8])
 def test_recorded_skill_owners_cost_one_lock_pass_whatever_the_tied_skills(skills: int) -> None:
     """#6693 review: with K tied skills, honoring the recorded owners reads each lock row
-    once, and announcing winner changes reads each of its two locks once (was K each)."""
+    once, announcing winner changes reads each of its two locks once, and a named install's
+    member decision reads each retained provider's row once (was K each)."""
     from types import SimpleNamespace
 
     from apm_cli.install.skill_winners import (
         SkillWinners,
         announce_winner_changes,
         honor_recorded_winners,
+        member_writers,
     )
 
     names = [f"s{index}" for index in range(skills)]
@@ -1188,7 +1190,7 @@ def test_recorded_skill_owners_cost_one_lock_pass_whatever_the_tied_skills(skill
         key: _CountingRow(f".claude/skills/{name}/SKILL.md" for name in names)
         for key in ("alpha", "beta")
     }
-    lock = SimpleNamespace(dependencies=rows)
+    lock = SimpleNamespace(dependencies=rows, get_dependency=rows.get)
     winners = SkillWinners(
         winners={name: "alpha" for name in names}, tied={name: ("alpha", "beta") for name in names}
     )
@@ -1202,3 +1204,9 @@ def test_recorded_skill_owners_cost_one_lock_pass_whatever_the_tied_skills(skill
     assert honored == len(rows)
     assert _CountingRow.reads - honored == 2 * len(rows)
     assert warned == []
+    announced = _CountingRow.reads
+    # A named install reads no tied provider's sources: each keeps what the lock records.
+    decided = member_writers(winners, listings={}, lockfile=lock)
+
+    assert _CountingRow.reads - announced == len(rows)
+    assert all(decided[name].writer("SKILL.md", ".claude/skills") == "alpha" for name in names)
