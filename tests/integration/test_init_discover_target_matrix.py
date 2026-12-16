@@ -36,12 +36,10 @@ def _env(tmp_path: Path) -> IsolatedApmEnvironment:
     return IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
 
 
-def _discover(env: IsolatedApmEnvironment, apm: Path, cwd: Path, *flags: str) -> dict:
-    result: CommandResult = ApmLifecycleRunner((str(apm),)).run(
+def _discover(env: IsolatedApmEnvironment, apm: Path, cwd: Path, *flags: str) -> CommandResult:
+    return ApmLifecycleRunner((str(apm),)).run(
         (*_DISCOVER, *flags), cwd=cwd, env=env.subprocess_env()
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return json.loads(result.stdout)
 
 
 def _declared(report: dict, root: str, name: str) -> Path:
@@ -69,7 +67,10 @@ def test_discover_global_finds_the_user_skill_install_g_places(
     cwd = env.work_root / "cwd"
     cwd.mkdir()
 
-    report = _discover(env, apm_binary_path, cwd, "--global")
+    result = _discover(env, apm_binary_path, cwd, "--global")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
 
     found = {f["path"]: (f["status"], f["kind"]) for f in report["findings"]}
     assert found.get(f"{root}/demo") == ("supported", "package"), sorted(found)
@@ -89,7 +90,10 @@ def test_discover_findings_for_the_roots_that_already_worked_are_unchanged(
     for index, root in enumerate(_WORKING):
         _skill(base, root, f"demo{index}")
 
-    report = _discover(env, apm_binary_path, cwd, *(("--global",) if scope == "global" else ()))
+    result = _discover(env, apm_binary_path, cwd, *(("--global",) if scope == "global" else ()))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
 
     assert report["scope"] == scope
     expected = sorted(enumerate(_WORKING), key=lambda item: item[1])
