@@ -40,6 +40,11 @@ pty = pytest.importorskip("pty")  # no pseudo-terminals on Windows
 
 _HOOK = '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo guard"}]}]}}\n'
 _QUESTION = b"[y/N]"
+_SKILL = b"---\nname: tool\ndescription: a tool skill\n---\nRun run.sh.\n"
+# A hook that runs the tool skill's own script.
+_SKILL_HOOK = _HOOK.replace(
+    '"command":"echo guard"', '"command":"bash ${CLAUDE_PLUGIN_ROOT}/.apm/skills/tool/run.sh"'
+)
 _HOLD_S = 3.0  # the question stays up this long before it is answered
 _CURSOR_UP = b"\x1b[1A"
 _ANSI = re.compile(
@@ -55,7 +60,7 @@ class _Run:
 
 
 def _world(
-    tmp_path: Path, names: tuple[str, ...] = ("hooky",)
+    tmp_path: Path, names: tuple[str, ...] = ("hooky",), *, hook: str = _HOOK
 ) -> tuple[Path, dict[str, str], bytes]:
     """A project depending on ``acme/<name>#v1.0.0`` git packages with one hook each.
 
@@ -76,7 +81,12 @@ def _world(
         hooks = package.root / ".apm" / "hooks"
         hooks.mkdir(parents=True, exist_ok=True)
         command = "echo guard" if name == "hooky" else f"echo guard-{name}"
-        (hooks / "guard.json").write_bytes(_HOOK.replace("echo guard", command).encode("ascii"))
+        (hooks / "guard.json").write_bytes(hook.replace("echo guard", command).encode("ascii"))
+        if name == "hooky" and hook == _SKILL_HOOK:  # the hook runs the skill's script
+            tool = package.root / ".apm" / "skills" / "tool"
+            tool.mkdir(parents=True)
+            (tool / "SKILL.md").write_bytes(_SKILL)
+            (tool / "run.sh").write_bytes(b"echo tool\n")
         repository = repositories.create(name, source_tree=package.root)
         commit = repositories.commit(repository, message=f"{name} 1.0.0")
         repositories.tag(repository, "v1.0.0", commit)
@@ -292,6 +302,68 @@ def test_an_approved_hook_changed_while_a_later_question_is_open_never_deploys(
     else:
         assert _deployed_hook_commands(project) == ["echo guard", "echo guard-hookz"], text
         assert parked not in text
+
+
+def test_a_dropped_hook_keeps_the_skill_files_it_shares(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A hook parked at the write takes only its own files, never a skill's (#6802).
+
+    ``hooky``'s hook runs its tool skill's script; the hook changes while
+    ``hookz`` is asked, so it is parked, and the skill still deploys whole.
+    """
+    project, env, _ = _world(tmp_path, ("hooky", "hookz"), hook=_SKILL_HOOK)
+    hook = project / "apm_modules" / "acme" / "hooky" / ".apm" / "hooks" / "guard.json"
+
+    def swap_a() -> None:
+        hook.write_bytes(_SKILL_HOOK.replace("bash ", "sh ").encode("ascii"))
+
+    run = _answering(
+        apm_binary_path,
+        ("install",),
+        project,
+        env,
+        b"y\n",
+        (_QUESTION,),
+        _HOLD_S,
+        then=((b"y\n", swap_a),),
+    )
+
+    text = run.output.decode("utf-8", "replace")
+    assert run.code == 0, text
+    skill = project / ".claude" / "skills" / "tool"
+    assert (skill / "SKILL.md").read_bytes() == _SKILL, text
+    assert (skill / "run.sh").read_bytes() == b"echo tool\n", text
+    # The parked hook's own copy is absent.
+    assert not (project / ".claude" / "hooks" / "hooky").exists(), text
+    assert "(acme/hooky): definition changed since approval" in text
+
+
+_SWAP_SITE = Path(__file__).resolve().parents[1] / "utils" / "write_phase_swap"
+
+
+@pytest.mark.xfail(
+    strict=True, reason="#6807 S1: the write re-reads checked bytes; S2 adds write_approved"
+)
+def test_a_hook_changed_after_its_last_check_never_deploys(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The bytes a hook deploys are the bytes its pin was checked against (#6802).
+
+    The hook file changes at the I/O boundary as the write phase first opens it,
+    after every admission check passed on the approved bytes.
+    """
+    project, env, _ = _world(tmp_path)
+    env["PYTHONPATH"] = str(_SWAP_SITE)
+    env["APM_TEST_SWAP_SUFFIX"] = "acme/hooky/.apm/hooks/guard.json"
+    env["APM_TEST_SWAP_BYTES"] = _HOOK.replace("echo guard", "echo swapped")
+
+    run = _install_answering(apm_binary_path, project, env, b"y\n")
+
+    text = run.output.decode("utf-8", "replace")
+    assert run.code == 0, text
+    assert "echo swapped" not in _deployed_hook_commands(project), text
+    assert "(acme/hooky): definition changed since approval" in text
 
 
 def test_a_non_interactive_install_parks_without_a_question(

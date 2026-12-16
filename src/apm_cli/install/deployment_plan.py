@@ -429,12 +429,13 @@ def prepare_package_deployment(  # noqa: PLR0913
         if native_claude_plugin is not None and not native_claude_plugin.parked
         else None
     )
-    source_plan = DeployableSourcePlan.create(
+    # The same plan is rebuilt, hook files judged again, when its package is written.
+    plan_sources = partial(
+        DeployableSourcePlan.create,
         package_info,
         projection_targets,
         skill_subset=skill_subset,
         hooks_approved=hooks,
-        hook_file_admitted=hook_filter,
         canvas_approved=canvas or is_first_party,
         skip_bin=skip_bin,
         diagnostics=diagnostics,
@@ -458,6 +459,9 @@ def prepare_package_deployment(  # noqa: PLR0913
             skip_bin=skip_bin,
         ),
     )
+    source_plan = DeployableSourcePlan.create(
+        *plan_sources.args, **plan_sources.keywords, hook_file_admitted=hook_filter
+    )
     if hook_filter is not None and not hooks:
         # No pinned hook file was admitted, so the source plan never asks the
         # filter: name the parked files here. A deny is named by the skip line.
@@ -472,7 +476,11 @@ def prepare_package_deployment(  # noqa: PLR0913
     )
     if hook_filter is not None and hook_filter.parked:
         report(hook_filter, hooks=hooks)
-    recheck = None if hook_filter is None else partial(_recheck_hook_pins, hook_filter, report)
+    recheck = (
+        None
+        if hook_filter is None
+        else partial(_recheck_hook_pins, hook_filter, report, plan_sources)
+    )
     return PackageDeploymentPlan(
         selection,
         approvals,
@@ -513,7 +521,10 @@ def _report_parked_hooks(
 
 
 def _recheck_hook_pins(
-    hook_filter: Any, report: Callable[..., None], source: DeployableSourcePlan
+    hook_filter: Any,
+    report: Callable[..., None],
+    plan_sources: Callable[..., DeployableSourcePlan],
+    source: DeployableSourcePlan,
 ) -> DeployableSourcePlan:
     """Drop and name every planned hook file whose bytes no longer match its pin (#6802).
 
@@ -521,12 +532,6 @@ def _recheck_hook_pins(
     question holds the run open, so the earlier verdict on read bytes is not
     enough: each hook file is judged again as it is when its package is written.
     """
-    from dataclasses import replace
-
-    from apm_cli.utils.paths import portable_relpath
-
-    from .deployable_source_plan import _select_admitted_hook_sources
-
     selection = source.hook_source_selection
     if selection is None:
         return source
@@ -536,11 +541,11 @@ def _recheck_hook_pins(
     ]
     if all(now(path) for path in planned):
         return source
-    names = sorted({*selection.descriptor_files, *selection.bundle_files})
-    kept = _select_admitted_hook_sources(source.source_root, names, now)
-    dropped = {portable_relpath(path, source.source_root) for path in selection.files - kept.files}
+    # Rebuilt, not subtracted: a file another primitive authorizes (a skill's
+    # script a hook also runs) stays planned when the hook is dropped.
+    rebuilt = plan_sources(hook_file_admitted=now)
     report(now, hooks=True)
-    return replace(source, paths=source.paths - dropped, hook_source_selection=kept)
+    return rebuilt
 
 
 def carry_kept_loose_into_replay(
