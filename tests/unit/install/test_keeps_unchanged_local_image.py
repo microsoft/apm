@@ -26,6 +26,15 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-idempotency.byte_stab
 _KEY = "packages/noop-kit"
 
 
+@pytest.fixture(autouse=True)
+def _one_command():
+    """The keep seals the image for one command, as an install runs inside one."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    with invocation_scope():
+        yield
+
+
 def _lock(*, framed: bool) -> SimpleNamespace:
     row = SimpleNamespace(content_hash="sha256:recorded", content_hash_framed=framed)
     return SimpleNamespace(
@@ -40,7 +49,7 @@ def _ctx(*, framed: bool = True) -> SimpleNamespace:
 
 
 def _dep() -> SimpleNamespace:
-    return SimpleNamespace(get_unique_key=lambda: _KEY)
+    return SimpleNamespace(get_unique_key=lambda: _KEY, get_display_name=lambda: "noop-kit")
 
 
 def _source(root: Path, files: dict[str, str]) -> Path:
@@ -207,17 +216,23 @@ def test_a_file_swapped_for_a_link_during_the_walk_is_not_read_through(
     assert ctx.kept_local_images == {}
 
 
-def test_an_image_edited_after_the_keep_is_not_handed_to_integrate(tmp_path: Path) -> None:
-    """The kept digests describe the image as resolve saw it; an edit before integrate
-    reads them makes integrate recopy instead of recording stale digests."""
-    from apm_cli.install.phases.local_content import kept_local_image
+def test_an_image_edited_after_the_keep_is_refused_where_it_is_deployed(
+    tmp_path: Path,
+) -> None:
+    """The kept digests describe the image as resolve saw it, so the lock digest must
+    equal the deployed bytes' hash: a member edited before deploy reads it is refused
+    by the deploy reader (nothing recorded), never deployed under the stale digest."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
 
     source = _source(tmp_path, _FILES)
     image = _image(tmp_path, source)
     ctx = _ctx()
     assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
-    assert kept_local_image(ctx, _KEY, image) is not None
+    unchanged = image / "apm.yml"
     edited = image / "skills" / "a" / "SKILL.md"
     edited.write_text("edited after resolve\n", encoding="utf-8")
 
-    assert kept_local_image(ctx, _KEY, image) is None
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_sealed(edited)
+    # Control: an unchanged member is served as verified.
+    assert read_sealed(unchanged) == unchanged.read_bytes()
