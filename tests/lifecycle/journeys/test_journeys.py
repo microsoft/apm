@@ -87,6 +87,9 @@ Journey YAML schema (``schema: 1``)
                                  # placeholder takes the journey value below
           values: {<value>: a}   # run[0] is the advice with these values
           outcome: {has: {}}     # optional: durable state after the step (see remediate)
+        advice_in_step:          # O8a when one command prints advice a later one runs
+          advice: apm audit --strip        # printed as '<advice>', then run as printed
+          rerun: [apm audit --strip --dry-run]  # read-only, after the step: no advice
     known_cells:                 # STRICT expected failures on main
       - id: <slug>
         law: FORBID              # I1-I9, O1-O13, KEY (key line missing), FORBID
@@ -124,7 +127,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import tempfile
 import warnings
@@ -193,7 +195,7 @@ _STEP_KEYS = {
     "n", "run", "exit", "edit", "cold_cache", "chdir", "converged", "drift", "git_clean",
     "files", "key_lines", "forbidden_lines", "docs", "help_docs", "remediate", "rerun",
     "remediate_from", "note", "scope", "env", "file_lines", "diagnose", "fresh_home",
-    "promises", "hint",
+    "promises", "hint", "advice_in_step",
 }  # fmt: skip
 # O8 is split (#4571): O8a remediation advice, O8b diagnostic advice.
 _O_IDS = frozenset({*(f"O{i}" for i in range(1, 14) if i != 8), "O8a", "O8b"})
@@ -973,7 +975,9 @@ class JourneyRun:
         if (step.get("docs") or {}).get("commands"):
             wanted.add("O13")
         if not any(c.result.returncode for c in facts.apm):
-            wanted -= _ADVICE_LAWS  # O8a and O8b apply to red steps only
+            # O8b applies to red steps only; O8a also to a warning step that declares
+            # the remedy its warning prints (#6510).
+            wanted -= _ADVICE_LAWS - ({"O8a"} if _follows_advice(step) else set())
         checks.update({law: check for law, check in optional.items() if law in wanted})
         found: list[tuple[str, str]] = []
         for law, check in checks.items():
@@ -1246,26 +1250,91 @@ class JourneyRun:
     def _o8a(self, facts: _StepFacts) -> list[str]:
         """Remediation: follow the printed advice in a copy; the failing command then passes."""
         step = facts.step
+        if step.get("advice_in_step"):
+            return self._o8a_in_step(facts)
+        if step.get("hint") and not step.get("remediate"):
+            return self._o8a_hint(facts)
         if not step.get("remediate"):
             if not re.search(r"'apm [^']+'", facts.text):
                 return ["the red step prints no 'apm ...' advice to follow"]
             return ["red step names O8a but has no remediate actions"]
-        copy = self.world.root / f"o8-{self.journey['id']}-{step['n']}"
-        shutil.copytree(self.world.project, copy, symlinks=True)
-        # The advice runs where the step failed: under the step's own environment (CI=true).
+        # The advice runs where the step failed, under the step's own environment (CI=true),
+        # in a full clone of the world: advice such as 'apm lifecycle trust' writes
+        # APM_HOME, which a later step must not inherit (#6510).
         env = {**self.world.env, **{k: str(v) for k, v in (step.get("env") or {}).items()}}
-        probe = replace(self.world, project=copy, env=env)
+        destination = self.world.root.parent / f"o8a-{self.world.root.name}-{step['n']}"
+        probe = clone(replace(self.world, env=env), destination)
+        # A warning step exits 0 already: the advice must also clear the warning (#6510).
+        red = any(c.result.returncode for c in facts.apm)
+        warned = [] if red else _advice_lines(facts.text, step["remediate"])
         try:
             found = self._remediate(probe, step["remediate"], facts.text)
+            if not red and not warned:
+                found.append("the warning step prints no line carrying its advice")
             rerun = step.get("rerun") or [c.line for c in facts.apm if c.result.returncode]
             for line in rerun:
-                result = self._execute(line, probe).result
+                ran = self._execute(line, probe)
+                result = ran.result
                 if result.returncode != 0:
                     found.append(f"after the advice {line!r} still exits {result.returncode}")
+                # Cleared means the remedy is no longer printed: a warning whose wording or
+                # count changed but still carries the remedy has not converged.
+                printed = f"{ran.stdout}\n{ran.stderr}" if warned else ""
+                found += [
+                    f"after the advice {line!r} still warns: {w!r}"
+                    for w in _advice_lines(printed, step["remediate"])
+                ]
                 facts.record("O8a", Evidence(exit=0), result)
         finally:
             with contextlib.suppress(OSError):
-                remove_tree(copy)
+                remove_tree(probe.root)
+        return found
+
+    def _o8a_hint(self, facts: _StepFacts) -> list[str]:
+        """Remediation in place (#6510): this step ran the advice an earlier step printed,
+        as printed; its outcome holds and the printing step's warning is gone."""
+        hint = facts.step["hint"]
+        printed, missing = self._hint(hint)
+        found = [missing] if missing else []
+        found += _outcome_problems(self.world, hint.get("outcome"), printed or hint["advice"])
+        warned = _advice_lines(self._printed(hint["from"]), [{"advice": hint["advice"]}])
+        if not warned:
+            found.append(f"step {hint['from']} prints no line carrying the advice")
+        found += [
+            f"the advice did not clear step {hint['from']}'s warning: {line!r}"
+            for line in _advice_lines(facts.text, [{"advice": hint["advice"]}])
+        ]
+        facts.record("O8a", Evidence(exit=0))
+        return found
+
+    def _o8a_in_step(self, facts: _StepFacts) -> list[str]:
+        """Remediation within one step (#6510): an earlier command prints the advice, a
+        later one runs it as printed and exits 0, and a read-only rerun after the step
+        no longer prints it."""
+        spec = facts.step["advice_in_step"]
+        advice = _sub(spec["advice"])
+        streams = [f"{c.stdout}\n{c.stderr}" for c in facts.commands]
+        printer = next((i for i, text in enumerate(streams) if f"'{advice}'" in text), None)
+        if printer is None:
+            return [f"no command of the step prints the advice {advice!r}"]
+        found: list[str] = []
+        ran = [c for c in facts.commands[printer + 1 :] if c.line == advice]
+        if not ran:
+            found.append(f"no later command runs the advice {advice!r} as printed")
+        elif ran[0].result.returncode != 0:
+            found.append(f"the advice {advice!r} exited {ran[0].result.returncode}")
+        if not spec.get("rerun"):
+            found.append("an in-step advice needs a read-only rerun after the step")
+        for line in spec.get("rerun") or ():
+            rerun = self._execute(line)
+            if rerun.result.returncode != 0:
+                found.append(f"after the advice {line!r} exits {rerun.result.returncode}")
+            printed = f"{rerun.stdout}\n{rerun.stderr}"
+            found += [
+                f"after the advice {line!r} still warns: {w!r}"
+                for w in _advice_lines(printed, [{"advice": advice}])
+            ]
+            facts.record("O8a", Evidence(exit=0), rerun.result)
         return found
 
     def _o8b(self, facts: _StepFacts) -> list[str]:
@@ -1868,6 +1937,28 @@ def _sub(text: str) -> str:
     return str(text).replace("{release}", RELEASE_TAG)
 
 
+def _warns_with_remedy(step: Mapping) -> bool:
+    """A step that warns with 'apm ...' advice, declaring the remedy and the rerun it clears."""
+    return bool(step.get("remediate")) and bool(step.get("rerun"))
+
+
+def _follows_advice(step: Mapping) -> bool:
+    """O8a beyond a red step: a warning step with its remedy, a step running the advice
+    an earlier step printed (``hint``) or one of its own commands printed
+    (``advice_in_step``) (#6510)."""
+    return _warns_with_remedy(step) or bool(step.get("hint") or step.get("advice_in_step"))
+
+
+def _advice_lines(text: str, actions) -> list[str]:
+    """The output lines that print a remedy's 'apm ...' advice, as printed (#6510)."""
+    advice = [_sub(a["advice"]) for a in actions or () if isinstance(a, dict) and "advice" in a]
+    return [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and any(f"'{a}'" in line for a in advice)
+    ]
+
+
 def _exits(step: dict) -> list[int]:
     expected = step["exit"]
     return list(expected) if isinstance(expected, list) else [expected] * len(step["run"])
@@ -1977,13 +2068,6 @@ _NODE = "tests/lifecycle/journeys/test_journeys.py::test_journey[{}]"
 # refuses a row the runner now credits (drop the row when its issue lands) and a
 # row that names no catalogue cell.
 _UNCHECKED: dict[str, str] = {
-    # #6510: O8a on a step that follows advice printed by an exit-0 (warning) step.
-    "J|E02|3|O8a": "#6510",
-    "J|E03|2|O8a": "#6510",
-    "J|J12|4|O8a": "#6510",
-    "J|J12|5|O8a": "#6510",
-    "J|P04|3|O8a": "#6510",
-    "J|P04|4|O8a": "#6510",
     # #6511: O2 on a step whose docs output block is not transcribed.
     "J|E05|2|O2": "#6511",
     "J|J01|3|O2": "#6511",
@@ -2014,6 +2098,8 @@ def _credited(step: dict, law: str) -> bool:
         return True
     if law == "O2":
         return any(str(line).strip() != "..." for line in docs.get("output") or ())
+    if law == "O8a" and _follows_advice(step):
+        return True
     if law in _ADVICE_LAWS:
         return any(
             line.split()[0] == "apm" and code != 0
@@ -2175,17 +2261,14 @@ def test_an_in_place_remediation_failure_fails_the_executing_step(tmp_path: Path
 def test_o8a_follows_the_advice_under_the_failing_steps_environment(tmp_path: Path) -> None:
     """A CI-context remedy is credited only when it runs, and its rerun passes, under the
     step's own environment: a frozen-context restore must observe CI=true (#6699)."""
-    from dataclasses import dataclass
     from types import SimpleNamespace
 
-    @dataclass
-    class _World:
-        root: Path
-        project: Path
-        env: dict
+    from tests.lifecycle.world.contract import World
 
-    project = tmp_path / "project"
-    project.mkdir()
+    root = tmp_path / "world"
+    project, home = root / "project", root / "home"
+    project.mkdir(parents=True)
+    (home / ".apm").mkdir(parents=True)
     ran = tmp_path / "ran.log"  # what each command observed, as durable state
 
     def execute(line, world=None):
@@ -2199,7 +2282,7 @@ def test_o8a_follows_the_advice_under_the_failing_steps_environment(tmp_path: Pa
         return []
 
     stub = SimpleNamespace(
-        world=_World(tmp_path, project, {"HOME": str(tmp_path)}),
+        world=World(root, project, home, home / ".apm", {"HOME": str(home)}, {}, None),
         journey={"id": "J0"},
         _remediate=remediate,
         _execute=execute,
@@ -2210,7 +2293,9 @@ def test_o8a_follows_the_advice_under_the_failing_steps_environment(tmp_path: Pa
         "remediate": [{"advice": "apm install --no-frozen"}],
         "rerun": ["apm install --frozen"],
     }
-    facts = SimpleNamespace(step=step, text="", apm=[], record=lambda *_args: None)
+    # The step failed (#6510: a step with no failing command is a warning step).
+    red = SimpleNamespace(result=SimpleNamespace(returncode=1))
+    facts = SimpleNamespace(step=step, text="", apm=[red], record=lambda *_args: None)
 
     assert JourneyRun._o8a(stub, facts) == []
     assert ran.read_text(encoding="ascii").splitlines() == [
@@ -2218,6 +2303,71 @@ def test_o8a_follows_the_advice_under_the_failing_steps_environment(tmp_path: Pa
         "apm install --frozen CI=true",
     ]
     assert "CI" not in stub.world.env
+
+
+_WARNING = "[!] Skipped 1 untrusted project script(s). Run 'apm lifecycle trust' to allow them."
+
+
+@pytest.mark.parametrize(
+    ("works", "expected"),
+    [(True, 0), (False, 1), ("recount", 1)],
+    ids=["True-0", "False-1", "recount"],
+)
+def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
+    tmp_path: Path, works: bool | str, expected: int
+) -> None:
+    """#6510: following a warning step's advice counts only when the rerun no longer warns;
+    a remedy that changes nothing still exits 0, so exit 0 alone proves nothing."""
+    from types import SimpleNamespace
+
+    from tests.lifecycle.world.contract import World
+
+    root = tmp_path / "world"
+    project, apm_home = root / "project", root / "home" / ".apm"
+    project.mkdir(parents=True)
+    apm_home.mkdir(parents=True)
+    world = World(root, project, root / "home", apm_home, {"APM_HOME": str(apm_home)}, {}, None)
+    live_trust = apm_home / "scripts-trust.json"
+    live_trust.write_bytes(b'{"projects": {}}\n')  # the journey's own trust state
+
+    def execute(line, world=None):
+        # Like 'apm lifecycle trust': the trust record lives in APM_HOME, not the project.
+        trust = Path(world.env["APM_HOME"]) / "scripts-trust.json"
+        if line == "apm lifecycle trust" and works:
+            trust.write_text(str(world.project), encoding="utf-8")
+        warns = not trust.exists() or trust.read_text(encoding="utf-8") != str(world.project)
+        out = _WARNING if warns else "[*] Installed 1 APM dependency."
+        if works == "recount" and line == "apm install":
+            # The same remedy under a changed count: not cleared (#6746 review).
+            out = _WARNING.replace("Skipped 1", "Skipped 2")
+        result = SimpleNamespace(returncode=0, stdout=out, stderr="")
+        return SimpleNamespace(result=result, stdout=out, stderr="")
+
+    def remediate(world, actions, text):
+        for action in actions:
+            execute(action["advice"], world)
+        return []
+
+    stub = SimpleNamespace(
+        world=world,
+        journey={"id": "P0"},
+        _remediate=remediate,
+        _execute=execute,
+    )
+    step = {
+        "n": 3,
+        "remediate": [{"advice": "apm lifecycle trust"}],
+        "rerun": ["apm install"],
+    }
+    green = SimpleNamespace(result=SimpleNamespace(returncode=0))
+    facts = SimpleNamespace(step=step, text=_WARNING, apm=[green], record=lambda *_a: None)
+
+    problems = JourneyRun._o8a(stub, facts)
+
+    assert len(problems) == expected, problems
+    assert all("still warns" in problem for problem in problems), problems
+    assert live_trust.read_bytes() == b'{"projects": {}}\n', "the advice runs in a clone"
+    assert not (tmp_path / "o8a-world-3").exists(), "the clone is removed"
 
 
 def test_a_hint_runs_the_printed_path_not_the_normalized_transcript(tmp_path: Path) -> None:
