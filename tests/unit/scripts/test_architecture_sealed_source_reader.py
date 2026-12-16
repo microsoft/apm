@@ -46,3 +46,12 @@ def test_a_marked_raw_read_with_a_reason_is_not_counted() -> None:
 def test_a_marker_without_a_reason_fails() -> None:
     marked = '        content = source.read_text(encoding="utf-8")  # sealed-source-exempt:\n'
     assert _messages(marked) == ["sealed-source-exempt needs a reason after the colon"]
+
+
+def test_a_path_open_read_of_a_package_source_fails() -> None:
+    messages = _messages(
+        '        with source.open(encoding="utf-8") as handle:\n'
+        "            content = handle.read()\n"
+    )
+    assert len(messages) == 1
+    assert "utils/sealed_probe" in messages[0]

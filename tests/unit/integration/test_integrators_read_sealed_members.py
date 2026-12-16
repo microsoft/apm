@@ -331,3 +331,22 @@ def test_the_drift_replay_reads_a_kept_member_in_its_sealed_bytes(tmp_path: Path
 
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
         _plain_bytes(member, image)
+
+
+@pytest.mark.parametrize("layout", ["skills/a/SKILL.md", ".apm/skills/a/SKILL.md"])
+def test_an_edited_sealed_skill_is_refused_by_discovery_and_selection_not_skipped(
+    tmp_path: Path, layout: str
+) -> None:
+    """Discovery and APM-layout selection tolerate an unreadable SKILL.md: the
+    sealed-image refusal must pass through, never skip the skill or drop its name."""
+    from apm_cli.integration.skill_discovery import discover_skills
+    from apm_cli.integration.skill_selection import _apm_layout_skills
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, layout, "---\nname: a\ndescription: kept\n---\nbody\n")
+    image = tmp_path / "apm_modules" / "_local" / "kit"
+    member.write_text("---\nname: b\ndescription: kept\n---\nbody\n", encoding="utf-8")
+
+    read = discover_skills if layout.startswith("skills/") else _apm_layout_skills
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read(image)
