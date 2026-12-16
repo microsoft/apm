@@ -232,6 +232,9 @@ policy: other sources only tighten it.
   link or can be written by anyone but its administrator owner. It opens the file
   without following links. A file it cannot read, parse or validate, or whose
   `extends:` parent is missing, also stops the command with one error naming it.
+  On macOS, an extended ACL that grants access to anyone but root or the `wheel`
+  and `admin` groups is refused too, on the file or any folder above it; remove it
+  with `chmod -N` (MDM tools sometimes add one).
 - **A local leaf.** `extends:` may name only a local file. A URL, a host-qualified
   reference, or `owner/repo` and `org` shorthand is refused when the file is read,
   before any request. Distribute the full policy file instead.

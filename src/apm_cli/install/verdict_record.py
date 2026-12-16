@@ -492,6 +492,25 @@ def _inputs(
                     digest.file(f"governed:{here}/{entry.name}", entry.path)
 
 
+def governs_outside_target_roots(directories) -> bool:
+    """Whether an ``unmanaged_files.directories`` list reaches past the keyed target
+    roots (#6724 T2, N1). The scanner resolves an entry, so ``.github/../custom`` is
+    ``custom/``: any entry that is not already canonical (``..``, ``.``, empty
+    segments, absolute, a drive or backslashes) counts as outside, never recorded."""
+    for entry in directories:
+        text = str(entry)
+        parts = text.strip("/").split("/")
+        if (
+            "\\" in text
+            or ":" in text
+            or text.startswith("//")
+            or any(part in ("", ".", "..") for part in parts)
+            or parts[0] not in _GOVERNED_DIRS
+        ):
+            return True
+    return False
+
+
 def _key_policy_files(digest: _Digest, policy_files: list[str]) -> None:
     """Every policy file the recorded run's loader opened, by content (#5547, #6475).
 
@@ -524,7 +543,7 @@ def _key_admin_policy(digest: _Digest) -> None:
     enforced = admin_source.enforced_admin_identity()
     if enforced is not None and enforced != identity:
         raise ValueError("admin policy changed after the run enforced it")
-    if any(str(d).strip("/").split("/")[0] not in _GOVERNED_DIRS for d in governed):
+    if governs_outside_target_roots(governed):
         raise ValueError("admin policy governs unmanaged files outside the target roots")
     digest.put("admin-policy", repr(identity).encode("utf-8", "surrogateescape"))
 

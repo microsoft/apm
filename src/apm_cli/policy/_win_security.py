@@ -276,7 +276,9 @@ def open_no_reparse(path) -> int:
     if handle in (None, wintypes.HANDLE(-1).value):
         code = ctypes.get_last_error()
         missing = code in (2, 3)  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
-        raise OSError(errno.ENOENT if missing else errno.EACCES, f"CreateFileW failed ({code})")
+        # Only ERROR_ACCESS_DENIED is EACCES (#6724 N3 reads it); anything else is EIO.
+        kind = errno.ENOENT if missing else errno.EACCES if code == 5 else errno.EIO
+        raise OSError(kind, f"CreateFileW failed ({code})")
 
     class _BasicInfo(ctypes.Structure):
         _fields_ = [

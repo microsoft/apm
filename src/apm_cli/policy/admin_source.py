@@ -135,6 +135,10 @@ def _owners(system: bool) -> set[int]:
     return {0} if system else {0, os.geteuid()}
 
 
+#: Groups an extended ACL may grant on macOS beside the owners: wheel and admin (S1).
+_ADMIN_GIDS = frozenset({0, 80})
+
+
 def _refuse_untrusted_stat(info: os.stat_result, where: str, owners: set[int]) -> None:
     if info.st_uid not in owners:
         raise AdminPolicyRefused(f"{where} is not owned by an administrator")
@@ -156,7 +160,7 @@ def _refuse_untrusted(
     if sys.platform == "darwin":
         from ._mac_acl import extended_acl_problem
 
-        problem = extended_acl_problem(descriptor)
+        problem = extended_acl_problem(descriptor, frozenset(owners), _ADMIN_GIDS)
         if problem is not None:
             raise AdminPolicyRefused(f"{where} {problem}")
 
@@ -300,17 +304,11 @@ def _windows_folders(path: Path, *, system: bool) -> tuple[Path, str] | None:
     if not system:
         _refuse_linked_folders(path)
         return None
-    try:
-        os.lstat(path.parent)
-    except FileNotFoundError as exc:
-        raise AdminFileAbsent(str(path)) from exc
-    except OSError as exc:
-        raise AdminPolicyRefused(
-            f"{path.parent} cannot be inspected ({exc.strerror or exc})"
-        ) from exc
     from . import admin_windows
 
     failure = admin_windows.directory_chain_problem(path)
+    if failure is not None and failure[1] == admin_windows.MISSING_PROBLEM:
+        raise AdminFileAbsent(str(path))
     if failure is not None and failure[1] == admin_windows.LINK_PROBLEM:
         _name_untrusted_folder(*failure)
         raise AdminFileAbsent(str(path))
@@ -334,6 +332,25 @@ def _refuse_linked_folders(path: Path) -> None:
             ) from exc
         if admin_windows.is_link(info):
             raise AdminPolicyRefused(f"{path}: folder {folder} {admin_windows.LINK_PROBLEM}")
+
+
+def _ignore_unopenable(path: Path) -> None:
+    """A system file this account cannot open, in a folder where users may create files,
+    may be a user's plant with a private access list (#6724 N3): named once, absent,
+    never a refusal that fails every other user closed. In an admin-only folder, and
+    for a file named on purpose, the denied open still refuses."""
+    if str(path) not in _UNTRUSTED_FOLDERS_NAMED:
+        _UNTRUSTED_FOLDERS_NAMED.add(str(path))
+        from apm_cli.utils.console import _rich_warning
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        _rich_warning(
+            f"Ignored admin policy {printable_ascii_text(str(path))}: it cannot be "
+            "opened, and users may create files in its folder; an administrator must "
+            "make the folder admin-only.",
+            symbol="warning",
+        )
+    raise AdminFileAbsent(str(path))
 
 
 def _name_untrusted_folder(folder: Path, problem: str) -> None:
@@ -387,6 +404,12 @@ def _read_trusted(path: Path, *, system: bool) -> bytes:
 
             if folder is not None and exc.errno == errno.ENOENT:
                 _name_untrusted_folder(*folder)
+            if (
+                system
+                and exc.errno == errno.EACCES
+                and admin_windows.users_may_create_in(path.parent)
+            ):
+                _ignore_unopenable(path)
             raise _open_failure(exc, path) from exc
         try:
             _windows_trusted(descriptor, path, system=system, folder=folder)
@@ -646,15 +669,23 @@ def with_admin_layer(discover):
             # it routes, and the admin restrictions still apply or the command blocks.
             below = discovery_failure_result(exc)
         override = options.get("policy_override")
-        if override and below.policy is None:
+        if below.policy is None and override and _override_is_required(override, project_root):
             from .selected_source import selected_source_failure
 
             # An explicit --policy that cannot load stays a blocking component: the
             # admin layer never stands in for the source the caller named (#6724 S3).
+            # ``org`` is discovery, not a named source, unless it replaces a selection
+            # (the owner's rule, N4): there the admin layer still stands.
             return selected_source_failure(below, override)
         return compose_admin_layer(project_root, admin, below)
 
     return composed
+
+
+def _override_is_required(override: str, project_root: Path) -> bool:
+    from .explicit_source import audit_policy_is_required
+
+    return audit_policy_is_required(override, Path(project_root))
 
 
 def discover_admin_layer(

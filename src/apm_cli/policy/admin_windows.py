@@ -118,42 +118,69 @@ def is_link(info) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
 
 
-def directory_chain_problem(path: Path) -> tuple[Path, str] | None:
-    """The first folder from the ProgramData known folder down to *path*'s folder that is
-    not admin-only, with why, or ``None``; the first missing folder ends the walk.
+#: A folder on the way down does not exist: the layer is absent (#6724 N2).
+MISSING_PROBLEM = "does not exist"
 
-    Every folder is inspected with ``lstat``: only ``FileNotFoundError`` is absence, any
-    other failure is a problem (#6724 S5). A link (even a dangling one) is never followed
-    (S2): it wins over an earlier problem, so a caller that sees no link may look below.
-    A file outside ProgramData has each of its ancestors checked instead.
-    """
-    import os
 
+def _chain(path: Path) -> list[Path]:
     root = program_data_dir()
     folder = Path(path).parent
     try:
         below = folder.relative_to(root).parts
-        chain = [root, *(root.joinpath(*below[: depth + 1]) for depth in range(len(below)))]
+        return [root, *(root.joinpath(*below[: depth + 1]) for depth in range(len(below)))]
     except ValueError:
-        chain = [*reversed(folder.parents), folder]
-    found: tuple[Path, str] | None = None
+        return [*reversed(folder.parents), folder]
+
+
+def directory_chain_problem(path: Path) -> tuple[Path, str] | None:
+    """The first folder from the ProgramData known folder down to *path*'s folder that is
+    not admin-only, with why, or ``None``.
+
+    First an ``lstat``-only walk, top-down: a folder is inspected only after every folder
+    above it exists and is no link, so no path below a link is ever resolved (#6724 N2).
+    A missing folder is :data:`MISSING_PROBLEM`; a link (even a dangling one) is
+    :data:`LINK_PROBLEM`; any other ``lstat`` failure is a problem (S5). Only then are
+    the folders' owners and access lists read. A file outside ProgramData has each of
+    its ancestors checked instead.
+    """
+    import os
+
+    chain = _chain(path)
     for directory in chain:
         try:
             info = os.lstat(directory)
         except FileNotFoundError:
-            break
+            return directory, MISSING_PROBLEM
         except OSError as exc:
             return directory, f"cannot be inspected ({exc.strerror or exc})"
         if is_link(info):
             return directory, LINK_PROBLEM
-        if found is not None:
-            continue  # only links matter below a problem: no further security read
+    for directory in chain:
         try:
             owner, aces = security_of_path(directory)
         except (AttributeError, OSError, ValueError) as exc:
-            found = directory, f"cannot have its owner and permissions checked ({exc})"
-            continue
+            return directory, f"cannot have its owner and permissions checked ({exc})"
         problem = trust_problem(owner, aces, system=True, user=None, directory=True)
         if problem is not None:
-            found = directory, problem
-    return found
+            return directory, problem
+    return None
+
+
+# FILE_ADD_FILE, generic write, generic all: rights that let an account create a file.
+_CREATE_RIGHTS = 0x2 | 0x40000000 | 0x10000000
+
+
+def users_may_create_in(folder: Path) -> bool:
+    """Whether an account other than an administrator may create a file in *folder*
+    (#6724 N3); a folder whose access list cannot be read counts as admin-only, so the
+    caller refuses. Cost: one folder security read, only on a denied open."""
+    try:
+        _owner, aces = security_of_path(folder)
+    except (AttributeError, OSError, ValueError):
+        return False
+    if aces is None:
+        return True
+    return any(
+        ace.kind == "allow" and ace.mask & _CREATE_RIGHTS and ace.sid not in _ADMIN_SIDS
+        for ace in aces
+    )
