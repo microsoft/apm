@@ -646,3 +646,24 @@ def test_a_root_through_a_link_is_checked_where_the_command_writes(
     assert result.exit_code == 1, result.output
     assert "An interrupted" in result.output, result.output
     assert sorted(p.name for p in target.iterdir()) == before
+
+
+def test_the_gate_leaves_the_home_manifest_warning_to_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (cli.py:803; red at 77a4d239: the gate's discovery printed it too):
+    ``apm lock`` from a folder below a home holding a stray apm.yml says "Not using"
+    exactly once, from the command, however often the gate looks for the project."""
+    from apm_cli.cli import cli
+
+    home = tmp_path / "home"
+    fresh = home / "work" / "fresh"
+    fresh.mkdir(parents=True)
+    (home / "apm.yml").write_text("name: stray\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+    monkeypatch.chdir(fresh)
+
+    result = CliRunner().invoke(cli, ["lock"])
+
+    assert " ".join(result.output.split()).count("Not using") == 1, result.output

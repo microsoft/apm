@@ -800,7 +800,7 @@ def _discovered_project(verb: str | None, cwd):
         return None
     from apm_cli.commands._helpers import discover_project_manifest
 
-    return discover_project_manifest(cwd)[0]
+    return discover_project_manifest(cwd, quiet=True)[0]  # the command warns, once
 
 
 def _audit_reports_unfinished(advice: str, info) -> None:
