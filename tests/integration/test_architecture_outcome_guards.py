@@ -626,17 +626,49 @@ def test_an_archive_with_an_mcp_only_flag_is_refused_before_any_extraction(
     assert list(temp_root.iterdir()) == []
 
 
-def test_the_bootstrap_target_preflight_leaves_no_bundle_extraction(
+def test_the_bootstrap_target_preflight_never_extracts_an_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Its probe only asks whether the path is a bundle; the bundle path extracts its own copy."""
+    """Its probe only asks whether the path looks like a bundle, valid or corrupt archive alike."""
+    import tempfile
+
     from apm_cli.install.manifest_helpers import preflight_bootstrap_targets
 
     archive, temp_root = _archive_bundle(tmp_path, monkeypatch)
+    corrupt = archive.with_name("corrupt.tar.gz")
+    corrupt.write_bytes(b"not a tarball")
+    extractions: list[object] = []
+    real_mkdtemp = tempfile.mkdtemp
 
-    targets = preflight_bootstrap_targets((archive.name,), None, mcp_name=None, global_=False)
+    def counted(*args, **kwargs):
+        extractions.append(kwargs.get("prefix"))
+        return real_mkdtemp(*args, **kwargs)
 
-    assert targets is None
+    monkeypatch.setattr(tempfile, "mkdtemp", counted)
+
+    for probe in (archive, corrupt):
+        assert (
+            preflight_bootstrap_targets((probe.name,), None, mcp_name=None, global_=False) is None
+        )
+    assert extractions == []
+    assert list(temp_root.iterdir()) == []
+
+
+def test_an_archive_bundle_install_leaves_no_extraction_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The success path: the local-bundle install alone extracts the archive and removes it."""
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    archive, temp_root = _archive_bundle(tmp_path, monkeypatch)
+    monkeypatch.setattr("apm_cli.cli._check_and_notify_updates", lambda: None)
+
+    result = CliRunner().invoke(cli, ["install", archive.name, "--target", "copilot"])
+
+    assert result.exit_code == 0, result.output
+    assert "Installed 1 file(s) from local bundle" in result.output
     assert list(temp_root.iterdir()) == []
 
 
