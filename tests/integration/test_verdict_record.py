@@ -2245,3 +2245,25 @@ def test_a_nested_directory_link_present_before_recording_is_never_recorded(
     _record()
 
     assert not (_home(project) / "verdicts").exists()
+
+
+@pytest.mark.parametrize("change", ["added", "tightened", "none"])
+def test_an_admin_policy_file_change_misses_the_replay(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys, change: str
+) -> None:
+    """#6724 review: the machine policy file is a verdict input, so adding or tightening
+    it never replays the success recorded before; an unchanged one still hits."""
+    from apm_cli.policy import admin_source
+
+    admin = project.parent / "etc" / "policy.yml"
+    admin.parent.mkdir()
+    monkeypatch.setattr(admin_source, "system_admin_policy_path", lambda: admin)
+    monkeypatch.delenv(admin_source.SEAM_ENV, raising=False)
+    if change != "added":
+        admin.write_text("dependencies:\n  deny: []\n", encoding="utf-8")
+    _record()
+    capsys.readouterr()
+    if change != "none":
+        admin.write_text("dependencies:\n  deny: [o/p]\n", encoding="utf-8")
+
+    assert verdict_record.replay(["install"]) is (change == "none")
