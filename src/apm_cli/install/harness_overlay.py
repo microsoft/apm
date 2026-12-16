@@ -54,7 +54,7 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
     in_git_checkout,
     load_receipt,
     lock_claims,
-    lock_locators,
+    lock_owners,
     personal_claims,
     personal_entries,
     render_exclude,
@@ -293,16 +293,12 @@ def _remember_left_team(project_root: Path, team: Iterable[str]) -> None:
     """Remember harnesses whose outputs the lock holds but the team no longer
     declares: what APM leaves in their folder is never a personal signal. A record
     names its harness, so a shared deploy root (codex's .agents/skills) counts (T13)."""
-    from apm_cli.integration.targets import KNOWN_TARGETS
-
-    locators = lock_locators(project_root)
-    recorded = {locator.value.split("/", 1)[0] for locator in locators}
-    owners = {locator.target for locator in locators} & set(KNOWN_TARGETS)
+    owners, legacy = lock_owners(project_root)
     team_set = set(team)
     gone = {
         name
         for name in {*_known_harnesses(), *owners}
-        if name not in team_set and (name in owners or _project_dir(name) in recorded)
+        if name not in team_set and (name in owners or _project_dir(name) in legacy)
     }
     known = set(_read_state(project_root).get("left_team") or ())
     if gone - known:

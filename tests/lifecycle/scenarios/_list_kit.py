@@ -122,6 +122,11 @@ class Scene:
     target: str
     scope: str
     package: Path
+    # The oracle's own record of who left the team, never product state: harnesses
+    # an install deployed while declared (so the lock records them, T13) that a later
+    # set_targets dropped.
+    installed: set[str] = dataclasses.field(default_factory=set)
+    left: set[str] = dataclasses.field(default_factory=set)
 
     @property
     def manifest_root(self) -> Path:
@@ -139,6 +144,11 @@ class Scene:
 
     def apm(self, *args: str, expect: int | None = 0) -> CommandResult:
         result = driver.run(self.world, args, scope=self.scope)
+        if args and args[0] == "install" and result.returncode == 0:
+            declared = set(self._declared())
+            flag = args[args.index("--target") + 1] if "--target" in args else None
+            # The team harnesses this run deployed (and the lock now records).
+            self.installed |= declared & set(flag.split(",")) if flag else declared
         if expect is not None:
             assert result.returncode == expect, (
                 f"[{self.target}/{self.scope}] apm {' '.join(args)} exited "
@@ -152,9 +162,16 @@ class Scene:
             roots["apm-home"] = self.world.apm_home
         return ArtifactSnapshotSet.capture(roots)
 
+    def _declared(self) -> tuple[str, ...]:
+        manifest = self.manifest_root / "apm.yml"
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+        return tuple(data.get("targets") or ())
+
     def set_targets(self, *targets: str) -> None:
         manifest = self.manifest_root / "apm.yml"
         data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+        dropped = set(data.get("targets") or ()) & self.installed
+        self.left = (self.left | dropped) - set(targets)
         data["targets"] = list(targets)
         manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
 
@@ -168,7 +185,11 @@ class Scene:
         declared = (manifest or {}).get("targets")
         if declared is None or self.target in declared:
             return False
-        return self.target not in (_overlay_state(self.world).get("left_team") or ())
+        return self.target not in self.left
+
+    def product_left_team(self) -> set[str]:
+        """The product's own left_team, checked against :attr:`left`, never used as it."""
+        return set(_overlay_state(self.world).get("left_team") or ())
 
     def recorded(self, personal: bool | None = None) -> list[str]:
         """The deploy-root-relative paths the install recorded for the package: the lock

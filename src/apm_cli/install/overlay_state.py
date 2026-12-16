@@ -479,6 +479,19 @@ def lock_locators(project_root: Path) -> tuple:
     return tuple(record.locator for record in ledger.records.values())
 
 
+def lock_owners(project_root: Path) -> tuple[frozenset[str], frozenset[str]]:
+    """The registry harnesses apm.lock.yaml's records name (aliases canonical), and the
+    top-level roots of records that name none (an older lock's shared-root paths)."""
+    from apm_cli.core.deployment_ledger import UNATTRIBUTED_TARGET
+    from apm_cli.core.target_detection import canonical_target_token
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    locators = lock_locators(project_root)
+    owners = {canonical_target_token(loc.target) for loc in locators} & set(KNOWN_TARGETS)
+    legacy = {loc.value.split("/", 1)[0] for loc in locators if loc.target == UNATTRIBUTED_TARGET}
+    return frozenset(owners), frozenset(legacy)
+
+
 def lock_claims(project_root: Path) -> frozenset[str]:
     """Every path apm.lock.yaml records: the team's files, whichever harness wrote them."""
     return frozenset(locator.value for locator in lock_locators(project_root))
