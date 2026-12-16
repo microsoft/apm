@@ -166,8 +166,9 @@ def directory_chain_problem(path: Path) -> tuple[Path, str] | None:
     return None
 
 
-# FILE_ADD_FILE, generic write, generic all: rights that let an account create a file.
-_CREATE_RIGHTS = 0x2 | 0x40000000 | 0x10000000
+# FILE_ADD_FILE, generic write, generic all, and WRITE_DAC / WRITE_OWNER (an account
+# that may rewrite or take the folder's access list can grant itself the rest).
+_CREATE_RIGHTS = 0x2 | 0x40000000 | 0x10000000 | 0x40000 | 0x80000
 
 
 def users_may_create_in(folder: Path) -> bool:
@@ -180,7 +181,11 @@ def users_may_create_in(folder: Path) -> bool:
         return False
     if aces is None:
         return True
+    # An inherit-only entry applies to the folder's children, never to the folder.
     return any(
-        ace.kind == "allow" and ace.mask & _CREATE_RIGHTS and ace.sid not in _ADMIN_SIDS
+        ace.kind == "allow"
+        and not ace.inherit_only
+        and ace.mask & _CREATE_RIGHTS
+        and ace.sid not in _ADMIN_SIDS
         for ace in aces
     )
