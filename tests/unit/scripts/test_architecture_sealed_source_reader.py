@@ -55,3 +55,18 @@ def test_a_path_open_read_of_a_package_source_fails() -> None:
     )
     assert len(messages) == 1
     assert "utils/sealed_probe" in messages[0]
+
+
+@pytest.mark.parametrize(
+    "imported",
+    [
+        "        from shutil import copyfile as clone\n"
+        '        clone(source, source.with_suffix(".bak"))\n',
+        '        import shutil as sh\n        sh.copyfile(source, source.with_suffix(".bak"))\n',
+    ],
+    ids=["from-import", "module-alias"],
+)
+def test_a_reader_bound_by_import_is_counted(imported: str) -> None:
+    messages = _messages(imported + _OLD)
+    assert len(messages) == 1
+    assert "utils/sealed_probe" in messages[0]
