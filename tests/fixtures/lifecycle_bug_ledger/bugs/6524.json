@@ -13,6 +13,7 @@
   "why_missed": "no cell covered addresses with '/', '?', '#' or a space before the last '@', or the scp form",
   "note": "PR-keyed",
   "regression_tests": [
+    "tests/integration/test_error_stream_lifecycle.py::test_an_address_with_a_slash_before_its_userinfo_at_is_refused_unprinted",
     "tests/unit/utils/test_shared_redactor_routing.py::test_userinfo_is_masked_whatever_it_holds",
     "tests/unit/utils/test_shared_redactor_routing.py::test_address_entry_points_refuse_what_main_cannot_use",
     "tests/unit/utils/test_shared_redactor_routing.py::test_registry_and_publish_errors_name_no_address_part",

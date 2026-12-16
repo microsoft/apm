@@ -169,3 +169,70 @@ def test_view_registry_names_the_apm_yml_refusal_not_a_missing_registry(
     assert "Failed to parse apm.yml: invalid YAML at line 4" in output, output
     assert "not configured" not in output, output
     assert "ViewOnlyValue1234" not in output, output
+
+
+def test_an_address_with_a_slash_before_its_userinfo_at_is_refused_unprinted(
+    apm_binary_path: Path, tmp_path: Path
+) -> None:
+    """#6524: a registry address whose user-info holds an unencoded '/' before its last
+    '@' is refused with the percent-encoding hint, and no part of that user-info is
+    printed (the shared address formatter)."""
+    project, environment = _project(tmp_path)
+    enable = _apm(apm_binary_path, project, environment, "experimental", "enable", "registries")
+    assert enable.returncode == 0, enable.stdout + enable.stderr
+    (project / "apm.yml").write_text(
+        "name: p\nversion: 0.1.0\nregistries:\n"
+        "  corp:\n    url: https://Tok0q/Ss0q@reg.example/apm\n",
+        encoding="utf-8",
+    )
+
+    run = _apm(
+        apm_binary_path,
+        project,
+        environment,
+        *("view", "acme/web-skills", "versions", "--registry", "corp"),
+    )
+
+    output = run.stdout + run.stderr
+    assert run.returncode == 1, output
+    assert "percent-encode '/', '?' or '#' in the URL's user-info part" in output, output
+    for part in ("Tok0q", "Ss0q"):
+        assert part not in output, output
+
+
+@pytest.mark.parametrize(
+    "schema_line",
+    [
+        pytest.param("", id="default"),
+        pytest.param(
+            "$schema: https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.schema.json\n",
+            id="openapm-v0.1",
+        ),
+    ],
+)
+def test_a_mistyped_registry_key_is_named_under_either_contract(
+    apm_binary_path: Path, tmp_path: Path, schema_line: str
+) -> None:
+    """#4252: under the default and the OpenAPM v0.1 manifest contract alike, a mistyped
+    registries.<name> key is refused naming the key and the registry, and an x- vendor
+    key is ignored."""
+    project, environment = _project(tmp_path)
+    enable = _apm(apm_binary_path, project, environment, "experimental", "enable", "registries")
+    assert enable.returncode == 0, enable.stdout + enable.stderr
+    (project / "apm.yml").write_text(
+        f"{schema_line}name: p\nversion: 0.1.0\nregistries:\n  corp:\n"
+        "    url: https://reg.example/apm\n    tokn: x\n    x-acme-note: 1\n",
+        encoding="utf-8",
+    )
+
+    run = _apm(
+        apm_binary_path,
+        project,
+        environment,
+        *("view", "acme/web-skills", "versions", "--registry", "corp"),
+    )
+
+    output = " ".join((run.stdout + run.stderr).split())
+    assert run.returncode == 1, output
+    assert "Registry 'corp' has unknown fields: ['tokn']" in output, output
+    assert "x-acme-note" not in output, output

@@ -418,3 +418,24 @@ def test_a_quoted_script_name_runs_in_every_runner_shell(tmp_path: Path) -> None
         (project / "marker").unlink(missing_ok=True)
         subprocess.run([*shell, command], cwd=project, check=True, timeout=60)
         assert (project / "marker").read_text(encoding="utf-8").strip() == "ran", shell
+
+
+def test_gemini_hooks_land_on_the_events_gemini_cli_runs(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6644: through the installed CLI, UserPromptSubmit, PreCompact and Stop deploy as
+    Gemini CLI's BeforeAgent, PreCompress and per-turn AfterAgent; an event with no
+    Gemini equivalent (SubagentStop) is skipped with one warning, never a dead key."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    events = ("UserPromptSubmit", "PreCompact", "Stop", "SubagentStop")
+    _package(world.project / "vendor" / "p", {event: [_hook(_OK)] for event in events})
+    (world.project / ".gemini").mkdir()
+    _manifest(world, ["gemini"])
+
+    result = world.apm("install")
+
+    text = _output(result)
+    assert result.returncode == 0, text
+    settings = json.loads((world.project / ".gemini" / "settings.json").read_text("utf-8"))
+    assert sorted(settings["hooks"]) == ["AfterAgent", "BeforeAgent", "PreCompress"], settings
+    assert text.count("event 'SubagentStop' is not a Gemini CLI hook event") == 1, text

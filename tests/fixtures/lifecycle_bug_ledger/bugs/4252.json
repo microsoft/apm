@@ -9,6 +9,7 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
+    "tests/integration/test_error_stream_lifecycle.py::test_a_mistyped_registry_key_is_named_under_either_contract",
     "tests/unit/test_apm_yml_registries.py::TestRegistryEntryKeys::test_mistyped_key_is_rejected_naming_key_and_registry",
     "tests/unit/test_apm_yml_registries.py::TestRegistryEntryKeys::test_extension_key_is_accepted",
     "tests/spec_conformance/test_manifest_behavior_reqs.py::test_registry_entry_rejects_typos_but_keeps_vendor_keys"

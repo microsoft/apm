@@ -85,6 +85,16 @@ SCENARIOS: dict[str, Scenario] = {
         "Replace 'target: claude' with "
         "'targets: [claude]'.",
     ),
+    # #6588: the printed rewrite keeps every x- vendor entry the user declared.
+    "manifest-target-key-vendor": Scenario(
+        {"apm.yml": _MANIFEST + "target: [copilot, x-acme-agent]\n"},
+        ("compile", "--dry-run"),
+        "stderr",
+        "[!] apm.yml uses the deprecated 'target:' key; 'target:' will be removed in "
+        "v0.43.0 or later (not before 2027-02-17) in favor of 'targets:'. "
+        "Replace 'target: [copilot, x-acme-agent]' with "
+        "'targets: [copilot, x-acme-agent]'.",
+    ),
     "manifest-compilation-target": Scenario(
         {"apm.yml": _MANIFEST + "targets: [claude]\ncompilation:\n  target: claude\n"},
         ("compile", "--dry-run"),

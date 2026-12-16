@@ -10,6 +10,7 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
+    "tests/integration/test_deprecation_warnings_installed_cli.py::test_deprecation_warning_text_stream_and_visibility[manifest-target-key-vendor]",
     "tests/unit/test_init_command.py::TestInitTargetPrompt::test_init_reinit_of_a_singular_target_keeps_every_declared_target",
     "tests/unit/models/test_manifest_targets.py::test_the_target_rewrite_keeps_every_declared_vendor_entry",
     "tests/unit/install/phases/test_finalize_user_compile.py::TestHintNamesTheDeclarationCompileNeeds::test_a_respelled_singular_target_keeps_its_vendor_entries"
