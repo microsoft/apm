@@ -31,13 +31,23 @@ def written_at(stamp: tuple[int, ...]) -> int:
     return max(stamp[3], stamp[4])
 
 
-# On Windows st_ctime is the creation time, not the change time, so an in-place edit
-# with its mtime restored keeps the whole token: a token is never trusted there.
-CTIME_IS_CHANGE_TIME = os.name != "nt"
+def platform_ctime_is_change_time() -> bool:
+    """Whether ``st_ctime`` moves on every change here. Not on Windows, where it is the
+    creation time: an in-place edit with its mtime restored keeps the whole token."""
+    return os.name != "nt"
 
 
-def trusted(stamp: tuple[int, ...], verified_at: int) -> bool:
+def trusted(
+    stamp: tuple[int, ...], verified_at: int, *, ctime_is_change_time: bool | None = None
+) -> bool:
     """Whether bytes verified at *verified_at* (``time.time_ns()`` taken before they
     were read) still describe a file showing *stamp*: written a full window earlier,
-    on a platform whose ctime moves on every change (otherwise the caller hashes)."""
-    return CTIME_IS_CHANGE_TIME and len(stamp) == 5 and written_at(stamp) <= verified_at - RACY_NS
+    where ctime moves on every change (otherwise the caller hashes).
+
+    *ctime_is_change_time* defaults to :func:`platform_ctime_is_change_time`; a caller
+    states it to judge another platform's rule.
+    """
+    if ctime_is_change_time is None:
+        ctime_is_change_time = platform_ctime_is_change_time()
+    racy = len(stamp) != 5 or written_at(stamp) > verified_at - RACY_NS
+    return ctime_is_change_time and not racy
