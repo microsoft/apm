@@ -1,6 +1,9 @@
 {
   "issue": 6431,
-  "pr": 6450,
+  "pr": [
+    6450,
+    6755
+  ],
   "fixed_in": "Unreleased",
   "summary": "When Claude Code's per-home marketplace entry names another checkout of the project, apm install and apm audit say which checkout name-resolved sessions load: [i] for identical plugins, [!] with a runnable remedy when they differ; APM never edits that entry; the [!] line also says where plugin hooks run: sessions started in this checkout load its plugin files and skills but run hooks from the checkout that last started a session (#6431 amendment 2).",
   "failure_modes": [
