@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.agent_plugins.errors import enforce_agent_plugin_deployment_boundary
 from apm_cli.core.remediation import claude_native_switch_loose_hooks
 
+from . import deployed_paths as _paths
 from .deployed_paths import bundle_entry_within
 from .deployed_paths import deployed_path_entry as _deployed_path_entry
 from .deployed_paths import destination_tree_lines as _destination_tree_lines
@@ -102,17 +103,6 @@ def _label_and_deploy_dir(prim_name: str, mapping, target, deploy_dir: str) -> t
     if prim_name == "canvas":
         return "canvas extension(s)", deploy_dir
     return prim_name, deploy_dir
-
-
-def _written_paths(prim_name: str, deploy_dir: str, result: Any) -> list[str]:
-    """The per-kind line's paths: *deploy_dir*, plus a merged hook's changed sidecar (#6756)."""
-    if (
-        prim_name == "hooks"
-        and deploy_dir.endswith(".json")
-        and getattr(result, "sidecar_changed", False) is True
-    ):
-        return [deploy_dir, f"{deploy_dir.rsplit('/', 1)[0]}/apm-hooks.json"]
-    return [deploy_dir]
 
 
 def _emit_integration_hints(prim_name: str, info: dict, log_integration) -> None:
@@ -453,6 +443,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     # (per the 1/2/3+ collapse rule), not one per target.
     # Structure: { prim_name: {"files": int, "adopted": int, "label": str, "paths": [str]} }
     _per_kind: dict[str, dict[str, Any]] = {}
+    _hook_state: list[str] = []  # sidecar-only hook writes (#6756)
     _hooks_registered = 0
     _hooks_retired = 0  # merged hook entries retired this run (#5541)
 
@@ -587,6 +578,7 @@ def integrate_package_primitives(  # noqa: PLR0913
                 logger.hook_entries_retired(
                     package_name, retired_hook_lines(_retired, project_root, scope)
                 )
+            _hook_state += _paths.hook_state_paths(_prim_name, _target, _int_result)
             if _int_result.files_integrated <= 0 and _adopted <= 0:
                 continue
             _agg_files += _int_result.files_integrated
@@ -607,7 +599,7 @@ def integrate_package_primitives(  # noqa: PLR0913
                 _agg_hook_payloads.extend(
                     p for p in getattr(_int_result, "display_payloads", []) or []
                 )
-            _agg_paths.extend(_written_paths(_prim_name, _deploy_dir, _int_result))
+            _agg_paths.extend(_paths.written_paths(_prim_name, _deploy_dir, _int_result))
 
         if _agg_files > 0 or _agg_adopted > 0:
             _per_kind[_prim_name] = {
@@ -652,6 +644,7 @@ def integrate_package_primitives(  # noqa: PLR0913
                 logger,
             )
         _emit_integration_hints(_prim_name, _info, _log_integration)
+    _paths.log_hook_state(_log_integration, _hook_state, _verbose)
 
     getattr(integrators.skill, "serve_natively", lambda _harnesses: None)(
         frozenset(native_target_names)

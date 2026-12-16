@@ -70,7 +70,8 @@ class MergeKeeps:
         before = sidecar_path.read_bytes() if sidecar_path.is_file() else None
         if data:  # kept records alone still keep the file (an emptied descriptor)
             write_hook_sidecar(sidecar_path, data, project_root, user_scope)
-            return sidecar_path.read_bytes() != before
+            # A preview writes nothing, so a sidecar that did not exist still does not.
+            return (sidecar_path.read_bytes() if sidecar_path.is_file() else None) != before
         if sidecar_path.exists():
             remove_hook_sidecar(sidecar_path)
             return True
