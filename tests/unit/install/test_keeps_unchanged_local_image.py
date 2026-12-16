@@ -21,10 +21,17 @@ from apm_cli.install.phases.local_content import (
     _copy_tree_dereferencing_validated,
     keeps_unchanged_local_image,
 )
+from apm_cli.utils.path_security import descriptor_walk_supported
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-idempotency.byte_stable")]
 
 _KEY = "packages/noop-kit"
+
+# Without dir_fd (Windows) the keep fails closed: every image is recopied. Cells that
+# need a kept image are skipped there with this reason, never passed silently.
+_KEEPS = pytest.mark.skipif(
+    not descriptor_walk_supported(), reason="no dir_fd; keep fails closed to recopy"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -79,6 +86,7 @@ def _age(image: Path) -> None:
 _FILES = {"apm.yml": "name: noop-kit\nversion: 1.0.0\n", "skills/a/SKILL.md": "use a\n"}
 
 
+@_KEEPS
 def test_an_image_the_copier_would_write_now_is_kept(tmp_path: Path) -> None:
     source = _source(tmp_path, _FILES)
     image = _image(tmp_path, source)
@@ -164,6 +172,7 @@ def test_an_image_differing_in_a_file_the_copier_writes_is_recopied(
     assert ctx.kept_local_images == {}
 
 
+@_KEEPS
 def test_an_image_equal_in_every_file_the_copier_writes_is_kept(tmp_path: Path) -> None:
     """Negative control: the same __pycache__ and .apm-pin bytes keep the image."""
     files = {**_FILES, "__pycache__/helper.cpython-312.pyc": "x\n", ".apm-pin": "pin\n"}
@@ -231,6 +240,7 @@ def test_a_file_swapped_for_a_link_during_the_walk_is_not_read_through(
     assert ctx.kept_local_images == {}
 
 
+@_KEEPS
 def test_an_image_edited_after_the_keep_is_refused_where_it_is_deployed(
     tmp_path: Path,
 ) -> None:
@@ -253,6 +263,7 @@ def test_an_image_edited_after_the_keep_is_refused_where_it_is_deployed(
     assert read_sealed(unchanged) == unchanged.read_bytes()
 
 
+@_KEEPS
 def test_an_unchanged_kept_member_is_served_without_hashing_it_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -282,6 +293,7 @@ def test_an_unchanged_kept_member_is_served_without_hashing_it_again(
     assert made == []
 
 
+@_KEEPS
 def test_a_same_size_edit_inside_one_mtime_tick_after_the_keep_is_refused(
     tmp_path: Path,
 ) -> None:
@@ -305,6 +317,7 @@ def test_a_same_size_edit_inside_one_mtime_tick_after_the_keep_is_refused(
         read_sealed(member)
 
 
+@_KEEPS
 def test_an_in_place_rewrite_with_its_mtime_restored_is_refused(tmp_path: Path) -> None:
     """An old (trusted) member rewritten in place with the same size and its mtime put
     back with os.utime keeps inode, size and mtime; its ctime moves, so the stamp no
@@ -377,4 +390,27 @@ def test_a_folder_swapped_for_a_link_during_the_walk_is_not_followed(
 
     assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
     assert swapped, "the folder was never swapped"
+    assert ctx.kept_local_images == {}
+
+
+def test_without_dir_fd_the_keep_fails_closed_and_reads_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows has no dir_fd, so the walk cannot be pinned: the keep refuses before
+    listing or opening anything, and the image is recopied (the behaviour before #6704)."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    monkeypatch.setattr(os, "supports_dir_fd", frozenset())
+    walked = []
+    real_scandir = os.scandir
+
+    def _counted(directory):
+        walked.append(directory)
+        return real_scandir(directory)
+
+    monkeypatch.setattr(os, "scandir", _counted)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert walked == []
     assert ctx.kept_local_images == {}

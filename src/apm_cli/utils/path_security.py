@@ -1544,19 +1544,15 @@ def read_regular_file(path: Path, *, follow_links: bool = False) -> bytes:
         os.close(descriptor)
 
 
-# A platform fact, taken once at import.
-_DESCRIPTOR_WALK = (
-    hasattr(os, "O_NOFOLLOW")
-    and hasattr(os, "O_DIRECTORY")
-    and os.open in os.supports_dir_fd
-    and os.scandir in os.supports_fd
-)
-
-
 def descriptor_walk_supported() -> bool:
     """Whether folders can be opened no-follow and their children opened relative to
     them (POSIX ``openat``); Windows has no ``dir_fd``."""
-    return _DESCRIPTOR_WALK
+    return (
+        hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+        and "open" in {getattr(fn, "__name__", "") for fn in os.supports_dir_fd}
+        and "scandir" in {getattr(fn, "__name__", "") for fn in os.supports_fd}
+    )
 
 
 def open_directory_at(name: str | Path, dir_fd: int | None = None) -> int:

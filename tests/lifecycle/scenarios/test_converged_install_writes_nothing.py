@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from apm_cli.utils.path_security import descriptor_walk_supported
 from tests.lifecycle import driver
 from tests.lifecycle.oracles import project_stamps, project_writes
 from tests.lifecycle.scenarios._kit import Scenario
@@ -199,6 +200,9 @@ def _with_a_local_package(world: World) -> Path:
     return package.root
 
 
+@pytest.mark.skipif(
+    not descriptor_walk_supported(), reason="no dir_fd; keep fails closed to recopy"
+)
 def test_a_converged_install_keeps_a_local_package_image(lifecycle_world: World) -> None:
     world = lifecycle_world
     _with_a_local_package(world)
