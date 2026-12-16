@@ -684,7 +684,9 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    Under this schedule, for a given root manifest, release manifests and
 >    candidate tag lists, the selected releases, and whether the install
 >    succeeds, MUST NOT depend on fetch order or on the spelling of
->    equivalent ranges. Note (informative):
+>    equivalent ranges; this covers selection under this clause, while
+>    replay equality (below) compares ranges character by character, as
+>    req-rs-004 does. Note (informative):
 >    declaration order can change which ranges are seen, through
 >    re-selection, and so can change the outcome.
 >
@@ -726,9 +728,10 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    entry the consumer MUST record the forcing chain's parent `repo_url`
 >    as `resolved_by` (Section 5.2) and the forcing chain's final-edge
 >    range, verbatim, as `constraint`, so that the two name the same
->    chain. A root-declared entry records no `resolved_by` and keeps its
->    own declared range as `constraint`, even when a deeper range forces
->    the selected release. In both cases `depth` (Section 5.2) is the
+>    chain. A root-declared entry records no `resolved_by` and records as
+>    `constraint` the range of its first root manifest edge in queue order
+>    (its own declared range), even when a deeper range forces the
+>    selected release. In both cases `depth` (Section 5.2) is the
 >    identity's shallowest reach in the final resolution, not the forcing
 >    chain's depth. Note (informative):
 >    a discarded range can hold a release below what the attributable
@@ -759,16 +762,17 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    MUST repair its other fields from the lockfile and manifests alone,
 >    without the candidate tag list: a pair that already names one
 >    attributable chain is kept, even if another chain would also qualify
->    as the forcing chain; a transitive pair naming two different chains
->    takes `constraint` from the
+>    as the forcing chain; any other transitive pair, including one that
+>    names two different chains or one live chain that is not
+>    attributable, takes `constraint` from the
 >    shallowest, then first, live chain whose parent is the locked
 >    `resolved_by` and that is attributable, or, when no attributable
 >    chain has that parent, is rewritten to the shallowest, then first,
 >    attributable chain; a root-declared row drops `resolved_by` and takes
->    the root's declared range; `depth` becomes the shallowest reach.
->    N-based attribution applies when the identity is resolved, not when
->    it is replayed. A row that is not replayed is resolved and recorded
->    as this clause states.
+>    the range of its first root manifest edge in queue order; `depth`
+>    becomes the shallowest reach. N-based attribution applies when the
+>    identity is resolved, not when it is replayed. A row that is not
+>    replayed is resolved and recorded as this clause states.
 >
 >    Note (informative): the highest release the shallowest, then first,
 >    chain admits on its own is the selected release whenever it satisfies
@@ -783,9 +787,13 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    root-to-conflict chain, in chain order, and
 >    marking each discarded range as discarded with the release that
 >    declared it, as `<owner>/<repo>@<tag>`
->    ([req-rs-010](/apm/specs/openapm-v01/#req-rs-010)). The quoted phrase
->    fixes the diagnostic's meaning, not its literal text.
->    Silent first-wins resolution MUST NOT be substituted.
+>    ([req-rs-010](/apm/specs/openapm-v01/#req-rs-010)). Because the
+>    diagnostic can be required before the traversal ends, "discarded" in
+>    it means declared by a release that, at the point of failure, is no
+>    longer the selected release of its identity; an identity still queued
+>    and unselected declares no range. The quoted phrase fixes the
+>    diagnostic's meaning, not its literal text. Silent first-wins
+>    resolution MUST NOT be substituted.
 
 At the cut, the Section 7.4 lockfile fragment and its lead-in are
 replaced, because under clause 1 the current fragment (a root-declared
@@ -819,14 +827,14 @@ In the narrative example above it, `[>=1.5.0, <2.0.0]` is corrected to
 Compatibility note (informative), restated from the scope record: installs
 that succeed today resolve the same releases, commits and deployments.
 Their lockfiles are byte-identical, except that a row whose `resolved_by`
-and `constraint` name two different chains, a root-declared row that
-records a deeper range or a `resolved_by`, or a row whose `depth` is not
-the identity's shallowest reach is repaired by the next non-frozen install
-that writes the lockfile; a pair that already names one attributable chain
-is kept. A replayed row and a freshly resolved row for the same release
-can name different qualifying live chains in `resolved_by` and
-`constraint`; `resolved_tag`, `resolved_commit` and deployments are the
-same. An identity that a re-selection leaves
+and `constraint` do not name one attributable chain, a root-declared row
+that records a deeper range or a `resolved_by`, or a row whose `depth` is
+not the identity's shallowest reach is repaired by the next non-frozen
+install that writes the lockfile; a pair that already names one
+attributable chain is kept. A replayed row and a freshly resolved row for
+the same release can name different qualifying live chains in
+`resolved_by` and `constraint`; `resolved_tag`, `resolved_commit` and
+deployments are the same. An identity that a re-selection leaves
 outside the final resolution is no longer deployed or locked. Clause 1
 fixes replay, repair and frozen behavior for such a row normatively.
 Installs that fail today may now succeed when a release satisfies every
@@ -849,15 +857,15 @@ is one level shallower, as `resolved_by` and `constraint`. A root-declared
 entry records its own range and no `resolved_by`. `depth` is the
 shallowest reach. A replayed row keeps its release and is repaired from
 local data; a frozen install fails closed when a later range excludes it.
-Outcomes do not depend on fetch order or range spelling; declaration order
-can change them, through re-selection. Clause 2 fails closed when no
-release satisfies every range, naming every range and its chain, discarded
-ranges marked. Requirements-manifest note for req-rs-010: every range
-clause 2 names is listed, in chain order, discarded ranges marked with the
-declaring release.
-Requirements-manifest note for req-lk-009 and req-rs-004: multi-chain
-replay equality is as req-rs-001 clause 1 defines. The statement count is
-unchanged.
+Fresh selections do not depend on fetch order or range spelling (replay
+equality stays character-based); declaration order can change them,
+through re-selection. Clause 2 fails closed when no release satisfies
+every range, naming every range and its chain, discarded ranges marked.
+Requirements-manifest note for req-rs-010: every range clause 2 names is
+listed, in chain order, discarded ranges marked with the declaring
+release. Requirements-manifest note for req-lk-009 and req-rs-004:
+multi-chain replay equality is as req-rs-001 clause 1 defines. The
+statement count is unchanged.
 
 req-rs-010 to read, at the cut, with its sentence "Both chains MUST be
 named;" replaced by: "Every range that req-rs-001 clause (2) names MUST be
@@ -869,12 +877,14 @@ req-rs-010 is unchanged.
 req-lk-009 to read, at the cut, with this sentence appended: "For an
 identity reached by more than one chain, the current constraint, its
 equality with the locked `constraint`, and the frozen-install outcome are
-as [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) clause (1) Replay defines."
-req-rs-004 to read, at the cut, with this sentence appended: "For an
-identity reached by more than one chain, the manifest's current range is
-as [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) clause (1) Replay defines, and a difference
-that clause permits in `resolved_by`, `constraint` or `depth` MUST NOT
-trigger re-resolution." The rest of each requirement is unchanged.
+as [req-rs-001](/apm/specs/openapm-v01/#req-rs-001)
+clause (1) Replay defines." req-rs-004 to read, at the cut, with this
+sentence appended: "For an identity reached by more than one chain, the
+manifest's current range is as
+[req-rs-001](/apm/specs/openapm-v01/#req-rs-001)
+clause (1) Replay defines, and a difference that clause permits in
+`resolved_by`, `constraint` or `depth` MUST NOT trigger re-resolution."
+The rest of each requirement is unchanged.
 
 ## OpenAPM 1.0.0-rc.2 cut: migration ledger (seed)
 
