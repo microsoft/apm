@@ -458,10 +458,18 @@ _MANIFEST_SCHEMA_OWNERS = (
     "src/apm_cli/agent_plugins/loader.py",
     "src/apm_cli/agent_plugins/validation.py",
     "src/apm_cli/install/primitive_classification.py",
+    # The org policy contract pin (#6626): apm-policy.yml's own schema boundary.
+    "src/apm_cli/policy/parser.py",
 )
 
 
 _MANIFEST_SCHEMA_PATTERN = r'get\(["\']\$schema["\']\)'
+
+
+_OPENAPM_SCHEMA_ID_OWNER = "src/apm_cli/models/openapm_schema_id.py"
+# policy/parser.py adopts the shared grammar in a follow-up to #6656 (#6626).
+_OPENAPM_SCHEMA_ID_EXEMPT = (_OPENAPM_SCHEMA_ID_OWNER, "src/apm_cli/policy/parser.py")
+_OPENAPM_SCHEMA_BASE_PATTERN = r"microsoft\.github\.io/apm/specs/schemas/"
 
 
 _LIFECYCLE_DOC = "docs/src/content/docs/concepts/how-apm-works.md"
@@ -1120,8 +1128,9 @@ def _check_manifest_schema_negotiation(provider: FactsProvider) -> Iterable[Viol
 
     The legacy shell expression was accidentally over-escaped and could not
     match a real ``.get("$schema")`` call.  The semantic rule applies the
-    intended expression while allowing the manifest-contract owner and the two
-    Agent Plugin contract readers that own their distinct schema boundary.
+    intended expression while allowing the manifest-contract owner, the Agent
+    Plugin contract readers and the policy parser, each owning a distinct
+    schema boundary.
     """
     rule_id = "registry_delegation.manifest_schema_negotiation"
     return line_pattern_violations(
@@ -1130,6 +1139,23 @@ def _check_manifest_schema_negotiation(provider: FactsProvider) -> Iterable[Viol
         paths=_python_paths(provider, under=_SRC, exclude=_MANIFEST_SCHEMA_OWNERS),
         pattern=_MANIFEST_SCHEMA_PATTERN,
         message="manifest schema negotiation belongs in models/manifest_contract.py",
+        exempt_marker=EXEMPT_MARKER,
+    )
+
+
+def _check_openapm_schema_id_grammar(provider: FactsProvider) -> Iterable[Violation]:
+    """The OpenAPM schema ``$id`` grammar belongs in ``models/openapm_schema_id.py``.
+
+    A module that spells the published schema base URL builds or parses
+    ``$id`` versions itself instead of calling the shared grammar (#6625).
+    """
+    rule_id = "registry_delegation.openapm_schema_id_grammar"
+    return line_pattern_violations(
+        provider,
+        rule_id=rule_id,
+        paths=_python_paths(provider, under=_SRC, exclude=_OPENAPM_SCHEMA_ID_EXEMPT),
+        pattern=_OPENAPM_SCHEMA_BASE_PATTERN,
+        message="the OpenAPM schema $id grammar belongs in models/openapm_schema_id.py",
         exempt_marker=EXEMPT_MARKER,
     )
 
@@ -1325,6 +1351,13 @@ RULES: tuple[Rule, ...] = (
         guard_ids=(),
         description="Manifest schema negotiation belongs in models/manifest_contract.py.",
         check=_check_manifest_schema_negotiation,
+    ),
+    Rule(
+        id="registry_delegation.openapm_schema_id_grammar",
+        group=GROUP,
+        guard_ids=("registry-delegation-openapm-schema-id-grammar",),
+        description="The OpenAPM schema $id grammar belongs in models/openapm_schema_id.py.",
+        check=_check_openapm_schema_id_grammar,
     ),
     Rule(
         id="registry_delegation.lifecycle_docs_aggregate",

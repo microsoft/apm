@@ -1,0 +1,11 @@
+# apm journey golden v1: J07 step 5
+$ apm deps update acme/release-kit
+[exit 0]
+--- stdout
+[!] 'apm deps update' is deprecated. Run 'apm update' to refresh dependencies with the supported command. 'apm update' now supports -g/--global, [PACKAGES]..., --force, --parallel-downloads, --target, and --legacy-skill-paths, plus an interactive plan, --dry-run, and --yes.
+[>] Updating 1 package(s)...
+[i] Targets: copilot  (source: apm.yml)
+  [+] acme/release-kit #<SHA40> @<SHA8> (cached)
+  |-- (files unchanged)
+[*] All packages already at latest refs.
+--- stderr

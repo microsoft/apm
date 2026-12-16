@@ -99,7 +99,7 @@ from ..install.errors import (
 from ..install.helpers.gitattributes import keeps_generated_marking
 from ..install.locking import serialized_lifecycle
 from ..install.lsp.integration import LspPreflight
-from ..install.plan import UpdatePlan, render_plan_text
+from ..install.plan import UpdatePlan, primitive_change_details, render_plan_text
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
 from ._helpers import (
     UnknownPackageError,
@@ -432,11 +432,13 @@ def _enforce_policy_without_changes(
     from apm_cli.install.pipeline_entry import enforce_declared_policy
 
     from ..models.dependency.replacement import project_manifest_dependencies
+    from ..policy.mcp_version_pinning import mcp_policy_subjects
 
+    mcp_subjects = mcp_policy_subjects(apm_package.get_all_mcp_dependencies(), apm_package)
     enforce_declared_policy(
         manifest_root(get_deploy_root(scope), user_scope=scope is _Scope.USER),
         list(project_manifest_dependencies(apm_package)),
-        list(apm_package.get_all_mcp_dependencies()) or None,
+        mcp_subjects or None,
         logger,
         dry_run=dry_run,
         verified_sources=verified_sources,
@@ -1486,7 +1488,9 @@ def _run_dep_update_locked(
         plan_state.plan = plan
         _announce_subdir_migrations(logger, subdir_migrations)
 
-        revision_plan = render_revision_pin_update_plan(revision_pin_updates)
+        revision_plan = render_revision_pin_update_plan(
+            revision_pin_updates, primitive_change_details(plan)
+        )
         if revision_plan:
             _rich_echo(revision_plan)
             _rich_echo("")

@@ -11,6 +11,7 @@ from typing import ClassVar
 
 from ...core.command_logger import library_logger
 from ...core.token_manager import GitHubTokenManager
+from ...mcp_required_marker import registry_field_is_required
 from ...mcp_transport import canonical_remote_transport
 from ...models.dependency.mcp import TrustedEnvLiteral
 from ...registry.client import SimpleRegistryClient
@@ -24,7 +25,6 @@ from .base import (
     MCPClientAdapter,
     _has_env_placeholder,
     _stringify_env_literal,
-    registry_field_is_required,
 )
 from .base import (
     _translate_env_placeholder as _translate_env_placeholder,

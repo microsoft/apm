@@ -82,6 +82,7 @@ LINKED_REASON = "a folder on its path is a link APM did not create"
 EXTRA_FILES_REASON = "it holds files APM did not write there"
 OUTSIDE_ROOT_REASON = "it is not inside its legacy skill folder"
 UNVERIFIED_REASON = "it is not byte-identical to the copy APM wrote to {dst}"
+SOURCE_KEPT_REASON = "it holds a local source apm.yml declares"
 
 
 def _warn_kept_user_folder(path: str, reason: str) -> None:
@@ -333,6 +334,7 @@ def execute_migration(
     *,
     evidence: DeploymentEvidence,
     verify_canonical: bool = False,
+    user_scope: bool = False,
 ) -> MigrationResult:
     """Delete legacy files and update lockfile ``deployed_files`` in place.
 
@@ -352,6 +354,7 @@ def execute_migration(
     Returns a :class:`MigrationResult` summarizing what happened.
     """
     result = MigrationResult()
+    plans = _release_declared_sources(plans, project_root, user_scope, result)
 
     for plan in plans:
         abs_path = project_root / plan.src_path
@@ -551,10 +554,22 @@ def run_skill_path_migration(ctx: Any) -> None:
                 )
         return
     from apm_cli.install.phases.cleanup import deployment_evidence
-
-    result = execute_migration(
-        plans, ctx.existing_lockfile, ctx.project_root, evidence=deployment_evidence(ctx)
+    from apm_cli.integration.protected_sources import (
+        forget_resolved_sources,
+        note_resolved_sources,
     )
+
+    token = note_resolved_sources(ctx)  # a new transitive local source counts (#6553)
+    try:
+        result = execute_migration(
+            plans,
+            ctx.existing_lockfile,
+            ctx.project_root,
+            evidence=deployment_evidence(ctx),
+            user_scope=user_scope,
+        )
+    finally:
+        forget_resolved_sources(token)
     total = len(result.deleted) + len(result.skipped_no_file)
     if total > 0:
         # H3: suppress info when quiet.
@@ -569,6 +584,37 @@ def run_skill_path_migration(ctx: Any) -> None:
             f"  {len(result.failed)} file(s) could not be deleted (will retry next install)",
             symbol="warning",
         )
+
+
+def _release_declared_sources(
+    plans: list[MigrationPlan], project_root: Path, user_scope: bool, result: MigrationResult
+) -> list[MigrationPlan]:
+    """The plans left once every plan whose removal could delete a declared local source
+    is kept, named once per legacy folder, with that source's receipts retired (#6553).
+
+    The one deletion owner (:func:`execute_migration`) calls this before any delete, so
+    every migration entrypoint (install, bundle install) is covered by construction:
+    a ``--legacy-skill-paths`` source deployed onto itself, and an unrecorded legacy
+    folder holding a declared source below it, are never removed.
+    """
+    from apm_cli.integration.protected_sources import (
+        guards_removal,
+        retire_held_source_receipts,
+    )
+
+    held = {p.src_path for p in plans if guards_removal(project_root, p.src_path, user_scope)}
+    if not held:
+        return plans
+    retire_held_source_receipts(project_root, sorted(held), user_scope)
+    roots = legacy_skill_roots(user_scope=user_scope)
+    named: set[str] = set()
+    for plan in plans:
+        folder = _legacy_folder(plan.src_path, roots)
+        if plan.src_path in held and folder not in named:
+            named.add(folder)
+            _warn_kept(folder, SOURCE_KEPT_REASON)
+    result.kept.extend(sorted(held))
+    return [p for p in plans if p.src_path not in held]
 
 
 def _link_target(path: Path) -> str:
@@ -795,6 +841,7 @@ def migrate_bundle_legacy_skills(
                 project_root,
                 evidence=migration_evidence,
                 verify_canonical=user_scope,
+                user_scope=user_scope,
             )
             migration_diagnostics.render_summary()
             _total = len(_mig_result.deleted) + len(_mig_result.skipped_no_file)

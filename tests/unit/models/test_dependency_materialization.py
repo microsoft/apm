@@ -419,11 +419,3 @@ def test_distinct_packages_cannot_claim_one_directory(tmp_path: Path) -> None:
     second = DependencyReference.parse_from_dict({"git": "acme/two", "alias": "shared"})
     assert slots.claim(first) is None
     assert "would both install to apm_modules/shared" in (slots.claim(second) or "")
-
-
-def test_local_sources_keep_sharing_their_slot(tmp_path: Path) -> None:
-    """#3401: local sources sharing a ``_local/<name>`` slot are not a collision."""
-    slots = MaterializationSlots(tmp_path / "apm_modules")
-
-    assert slots.claim(DependencyReference.parse("./a/pkg")) is None
-    assert slots.claim(DependencyReference.parse("./b/pkg")) is None

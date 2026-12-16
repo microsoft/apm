@@ -132,11 +132,15 @@ repository and never run APM, so a clone must work as checked out. Treat them li
 
 | Files | Commit? |
 |---|---|
-| `apm.yml`, `apm.lock.yaml`, `.gitignore`, and `.apm/` if you author primitives | Always |
+| `apm.yml`, `apm.lock.yaml`, `.gitignore`, `.gitattributes`, and `.apm/` if you author primitives | Always |
 | Native plugins and settings: `.agents/plugins/`, `.claude/settings.json`, `.github/copilot/settings.json`, MCP configs such as `.mcp.json` | Always |
 | Compiled root files: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md` | Always |
 | Deployed skills, agents, instructions, prompts and hooks under `.github/`, `.claude/`, `.agents/` and other harness folders | Yes, by default |
 | `apm_modules/` | Never; APM adds it to `.gitignore` |
+
+APM marks the deployed files as generated in a block it keeps at the top of `.gitattributes`, so
+GitHub collapses them in pull request diffs. Commit that block with the files; see
+[Mark deployed files as generated](../../consumer/install-packages/#mark-deployed-files-as-generated).
 
 A deployed file can link to package resources under `apm_modules/`, for example an agent that
 reads a package's context file. A fresh clone does not have those resources until

@@ -372,9 +372,7 @@ class WorldServices:
         self.proxy.clear()
         self.ado_auth_required = False
         self.routes.clear()
-        for slug, refs in self._ref_snapshots.items():
-            revisions.restore_refs(self._repositories.get(slug) or self._unserved[slug], refs)
-        self._ref_snapshots.clear()
+        self.restore_revisions()
         for slug in self._published:
             self._repositories.pop(slug, None)
         self._published.clear()
@@ -382,6 +380,12 @@ class WorldServices:
         self._overridden.clear()
         for slug in list(self._unserved):
             self.restore(slug)
+
+    def restore_revisions(self) -> None:
+        """Move every ref ``publish_revision`` changed back to where it was."""
+        for slug, refs in self._ref_snapshots.items():
+            revisions.restore_refs(self._repositories.get(slug) or self._unserved[slug], refs)
+        self._ref_snapshots.clear()
 
     def require_ado_auth(self, required: bool = True) -> None:
         """Make dev.azure.com refuse anonymous git and REST requests with 401."""
@@ -767,14 +771,18 @@ class WorldServices:
                 return ScriptedResponse(200, {"Content-Type": "text/plain"}, content)
         return _not_found()
 
-    def _registry(self, request: ScriptedRequest) -> ScriptedResponse:
+    def registry_documents(self) -> dict[str, dict]:
+        """Every MCP registry server document this world serves, by name."""
         document = {
             "name": REGISTRY_SERVER,
             "description": "Lifecycle world registry server",
             "version": "1.0.0",
             "remotes": [{"transport_type": "http", "url": REGISTRY_REMOTE}],
         }
-        documents = {REGISTRY_SERVER: document, **self.mcp_servers}
+        return {REGISTRY_SERVER: document, **self.mcp_servers}
+
+    def _registry(self, request: ScriptedRequest) -> ScriptedResponse:
+        documents = self.registry_documents()
         path = urlsplit(request.target).path
         if path == "/v0.1/servers":
             summaries = [
