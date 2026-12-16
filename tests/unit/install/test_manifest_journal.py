@@ -95,6 +95,38 @@ def test_control_and_ansi_bytes_in_a_recorded_package_never_reach_the_terminal(
     assert "./x?[31mred?" in message
 
 
+def test_an_apm_yml_back_at_its_prior_bytes_stops_readers_and_replay_keeps_it(
+    workspace: Path,
+) -> None:
+    """#6649 G1 (red at abb8d074: no advice, so apm compile wrote into the half-applied
+    project): apm.yml at the record's prior bytes is the killed add's staged publish, or
+    a user's revert. A reader stops on both; install replay keeps exactly those bytes."""
+    from apm_cli.install.manifest_journal import unfinished_manifest_advice
+
+    manifest = workspace / "apm.yml"
+    added = (_PRIOR + b"dependencies:\n  apm: [./x]\n").decode()
+
+    def staged_publish() -> None:  # killed before its publish reached disk
+        ManifestJournal(manifest, workspace, _PRIOR, ["./x"]).expect(added)
+
+    def user_revert() -> None:  # published, killed, then the user put the prior bytes back
+        _killed_add(workspace, ["./x"])
+        manifest.write_bytes(_PRIOR)
+
+    for left_by in (staged_publish, user_revert):
+        left_by()
+        assert manifest.read_bytes() == _PRIOR
+        advice = unfinished_manifest_advice(workspace)
+        assert advice is not None, left_by.__name__
+        assert "which holds its bytes from before it, so this command stopped" in advice
+        assert "apm install ./x" in advice
+        logger = MagicMock()
+        replay_abandoned_manifest(workspace, logger, manifest)
+        assert manifest.read_bytes() == _PRIOR  # replay's outcome is the bytes on disk
+        assert "kept its bytes from before that install" in logger.warning.call_args.args[0]
+        assert unfinished_manifest_advice(workspace) is None  # replayed: readers go on
+
+
 def test_a_kill_between_publication_and_seal_still_restores(workspace: Path) -> None:
     """The writer names its bytes before it publishes them; no seal is needed (#5454)."""
     journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])

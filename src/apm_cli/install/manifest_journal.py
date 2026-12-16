@@ -802,8 +802,9 @@ def unfinished_manifest_advice(
     any other command reading the project stops on it, changes nothing, and
     names the command whose one rerun converges. ``None`` when no record
     replay would act on is left: none, a committed or changed lock, or an
-    ``apm.yml`` the killed command did not write. ``stops=False`` words it for a
-    command that reports what it finds instead (``apm audit``).
+    ``apm.yml`` it neither wrote nor left as before it. Its prior bytes still stop a
+    reader: a publish it staged, or a user's revert, which install replay keeps (#6649).
+    ``stops=False`` words it for a command that reports what it finds (``apm audit``).
     """
     from apm_cli.core.remediation import (
         INTERRUPTED_ADD_RETRY,
@@ -832,7 +833,9 @@ def unfinished_manifest_advice(
         current = read_regular_or_none(wrote, follow_links=True)
     except OSError:
         current = None
-    if current == record["prior"] or current is None or _digest(current) not in record["written"]:
+    if current != record["prior"] and (
+        current is None or _digest(current) not in record["written"]
+    ):
         return None
     fix = _interrupted(record)
     retry = (
@@ -841,10 +844,12 @@ def unfinished_manifest_advice(
         else INTERRUPTED_ADD_RETRY.bind(packages=_retry(record))
     )
     stopped = ", so this command stopped without reading it" if stops else ""
-    return (
-        f"An interrupted '{fix}' left {target.name} declaring what it never locked or "
-        f"deployed{stopped}. {retry.sentence()}"
+    left = (
+        f"never finished what it began in {target.name}, which holds its bytes from before it"
+        if current == record["prior"]
+        else f"left {target.name} declaring what it never locked or deployed"
     )
+    return f"An interrupted '{fix}' {left}{stopped}. {retry.sentence()}"
 
 
 def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None:
