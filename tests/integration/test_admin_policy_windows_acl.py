@@ -54,12 +54,41 @@ def test_a_file_another_account_can_write_is_refused(tmp_path) -> None:
 
 @pytest.mark.windows_compat
 @_WINDOWS
-def test_a_system_file_a_standard_user_owns_is_refused(tmp_path) -> None:
-    from apm_cli.policy.admin_windows import trusted_file_problem
+def test_a_system_file_a_standard_user_owns_is_not_an_admin_policy(tmp_path) -> None:
+    """#6724 review M2: a user-owned system file is named by its owner, never trusted."""
+    from apm_cli.policy.admin_windows import file_verdict
 
-    with _owned_by_me(tmp_path).open("rb") as handle:
-        problem = trusted_file_problem(handle.fileno(), system=True)
-    assert problem is not None and "not owned" in problem, problem
+    policy = _owned_by_me(tmp_path)
+    with policy.open("rb") as handle:
+        owner, problem = file_verdict(handle.fileno(), system=True)
+    assert owner is not None and owner.startswith("S-1-") and problem is None, (owner, problem)
+    assert policy.is_file()
+
+
+@pytest.mark.windows_compat
+@_WINDOWS
+def test_a_file_planted_under_the_inherited_programdata_acl_is_not_an_admin_policy() -> None:
+    """#6724 review M2, the real case: ProgramData lets Users create files in a new
+    folder (inherited WD/AD); that folder stays admin-only, and a file a user planted
+    there is named by its owner, so it is ignored, never refused for everyone."""
+    import shutil
+    import uuid
+
+    from apm_cli.policy.admin_windows import directory_chain_problem, file_verdict, program_data_dir
+
+    folder = program_data_dir() / f"apm-test-{uuid.uuid4().hex[:8]}"
+    folder.mkdir()
+    try:
+        policy = folder / "policy.yml"
+        assert directory_chain_problem(policy) is None
+        policy.write_text("dependencies: {}\n", encoding="utf-8")
+        _icacls(policy, "/setowner", os.environ["USERNAME"])
+        with policy.open("rb") as handle:
+            owner, problem = file_verdict(handle.fileno(), system=True)
+        assert owner is not None and problem is None, (owner, problem)
+        assert policy.is_file()
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 @pytest.mark.windows_compat

@@ -206,14 +206,32 @@ def _windows_trusted(descriptor: int, path: Path, *, system: bool) -> None:
     """The Windows owner and ACL check on the open file (#6724 threads 2 and 3)."""
     from . import admin_windows
 
-    problem = admin_windows.trusted_file_problem(descriptor, system=system)
+    owner, problem = admin_windows.file_verdict(descriptor, system=system)
+    if owner is not None:
+        _ignore_user_owned(path, owner)
     if problem is not None:
         raise AdminPolicyRefused(f"{path} {problem}")
     _windows_trusted_folders(path, system=system)
 
 
-#: Untrusted folders already named this process: the [!] prints once per folder.
+#: Untrusted folders and user-owned files already named this process: one [!] each.
 _UNTRUSTED_FOLDERS_NAMED: set[str] = set()
+
+
+def _ignore_user_owned(path: Path, owner: str) -> None:
+    """A system policy file a non-administrator owns is never an admin policy, wherever it
+    is (#6724 review M2): name it and its owner once, and read the layer as absent."""
+    if str(path) not in _UNTRUSTED_FOLDERS_NAMED:
+        _UNTRUSTED_FOLDERS_NAMED.add(str(path))
+        from apm_cli.utils.console import _rich_warning
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        _rich_warning(
+            f"{printable_ascii_text(str(path))} is owned by {printable_ascii_text(owner)}, not "
+            "an administrator, so it is not an admin policy; ask an administrator to remove it",
+            symbol="warning",
+        )
+    raise AdminFileAbsent(str(path))
 
 
 def _windows_trusted_folders(path: Path, *, system: bool, absent: bool = False) -> None:
@@ -223,8 +241,8 @@ def _windows_trusted_folders(path: Path, *, system: bool, absent: bool = False) 
     With no file there (*absent*), no working admin policy can live in that folder, so
     one [!] names it and the layer stays absent: no cross-user denial of service.
     """
-    if not system:
-        return
+    if not system or (absent and not os.path.lexists(path.parent)):
+        return  # no folder there: nothing to name, no security read
     from . import admin_windows
 
     failure = admin_windows.directory_chain_problem(path)
@@ -258,8 +276,11 @@ def read_trusted(path: Path, *, system: bool) -> bytes:
     """
     path = Path(os.path.abspath(path))
     if os.name == "nt":
+        from . import admin_windows
+
         try:
-            descriptor = os.open(path, _FILE_FLAGS)
+            # Never through a reparse point, checked on the handle, not the path (R8).
+            descriptor = admin_windows.open_no_reparse(path)
         except OSError as exc:
             import errno
 
@@ -269,7 +290,7 @@ def read_trusted(path: Path, *, system: bool) -> bytes:
             raise _open_failure(exc, path) from exc
         try:
             info = os.fstat(descriptor)
-            if not stat.S_ISREG(info.st_mode) or os.path.islink(path):
+            if not stat.S_ISREG(info.st_mode):
                 raise AdminPolicyRefused(f"{path} is not a regular file")
             _windows_trusted(descriptor, path, system=system)
             with os.fdopen(descriptor, "rb", closefd=False) as handle:
@@ -286,7 +307,17 @@ def read_trusted(path: Path, *, system: bool) -> bytes:
     except OSError:
         pass  # EACCES, ENOTDIR, ELOOP and the rest: the walk names the refusal
     owners = _owners(system)
-    directory, parent = _open_trusted_parent(path.parent, owners)
+    try:
+        directory, parent = _open_trusted_parent(path.parent, owners)
+    except AdminPolicyRefused:
+        # Under any chain, a file root does not own is no admin policy: absent, named.
+        try:
+            info = os.lstat(path)
+        except OSError:
+            info = None
+        if info is not None:
+            _ignore_if_user_owned(path, info, system)
+        raise
     shown = parent / path.name
     try:
         try:
@@ -299,8 +330,21 @@ def read_trusted(path: Path, *, system: bool) -> bytes:
         info = os.fstat(handle.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise AdminPolicyRefused(f"{shown} is not a regular file")
+        _ignore_if_user_owned(shown, info, system)
         _refuse_untrusted_stat(info, str(shown), owners)
         return handle.read()
+
+
+def _ignore_if_user_owned(path: Path, info: os.stat_result, system: bool) -> None:
+    """The owner rule on POSIX: a system admin file root does not own is ignored, named."""
+    if system and stat.S_ISREG(info.st_mode) and info.st_uid != 0:
+        import pwd
+
+        try:
+            owner = pwd.getpwuid(info.st_uid).pw_name
+        except KeyError:
+            owner = f"uid {info.st_uid}"
+        _ignore_user_owned(path, owner)
 
 
 @dataclass(frozen=True)
@@ -362,10 +406,18 @@ def admin_policy_files() -> list[AdminPolicyFile]:
 
 
 def _local_extends_path(ref: str) -> bool:
-    """An explicit local file path: absolute, ``~``, ``./`` or ``../`` (never shorthand)."""
+    """A plain local file path: absolute, or ``./`` / ``../`` relative to the admin file.
+
+    Never ``~`` (another account's home), a UNC share, a ``\\\\?\\`` or ``\\\\.\\``
+    device path, a drive-relative ``C:x`` path or shorthand (#6724 review L2).
+    """
     if ref.startswith(("./", "../", ".\\", "..\\")):
         return True
-    return Path(ref).expanduser().is_absolute()
+    if ref.startswith(("~", "\\\\", "//")) or (
+        len(ref) > 1 and ref[1] == ":" and ref[2:3] not in ("\\", "/")
+    ):
+        return False
+    return Path(ref).is_absolute()
 
 
 def _refuse_host_qualified_extends(path: Path, document: object) -> None:

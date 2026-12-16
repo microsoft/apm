@@ -16,6 +16,7 @@ from typing import NamedTuple
 from ._win_security import (
     current_user_sid,
     known_program_data,
+    open_no_reparse,  # noqa: F401  -- the OS leaf open admin_source reads through
     security_of_fd,
     security_of_path,
 )
@@ -82,6 +83,19 @@ def trust_problem(
         if ace.mask & rights and ace.sid not in trusted:
             return f"is writable by {ace.sid}; an administrator must remove that access"
     return None
+
+
+def file_verdict(fd: int, *, system: bool) -> tuple[str | None, str | None]:
+    """``(owner, None)`` when a non-administrator owns the open system file *fd* (it is
+    not an admin policy), else ``(None, why it is untrusted or None)``; one security read."""
+    try:
+        owner, aces = security_of_fd(fd)
+        user = None if system else current_user_sid()
+    except (AttributeError, OSError, ValueError) as exc:
+        return None, f"cannot have its owner and permissions checked ({exc})"
+    if system and owner not in _ADMIN_SIDS:
+        return owner, None
+    return None, trust_problem(owner, aces, system=system, user=user)
 
 
 def trusted_file_problem(fd: int, *, system: bool) -> str | None:

@@ -108,7 +108,7 @@ def test_the_known_folder_is_the_real_programdata(monkeypatch, tmp_path) -> None
     assert program_data_dir() == real and real.is_dir() and str(tmp_path) not in str(real)
 
 
-@pytest.mark.parametrize("problem", ["not owned by an administrator", None])
+@pytest.mark.parametrize("problem", ["writable by S-1-5-32-545", None])
 def test_the_trusted_reader_refuses_what_the_windows_check_refuses(
     monkeypatch, tmp_path, problem
 ) -> None:
@@ -119,11 +119,11 @@ def test_the_trusted_reader_refuses_what_the_windows_check_refuses(
     policy = tmp_path / "policy.yml"
     policy.write_bytes(b"dependencies: {}\n")
     asked = []
-    owner = ADMINS if problem is None else ALICE
+    extra = () if problem is None else (_ace(USERS, 0x2),)
 
     def security_of(fd: int):
         asked.append(os.fstat(fd).st_ino)
-        return owner, [admin_windows.Ace(*ace) for ace in _standard()]
+        return ADMINS, [admin_windows.Ace(*ace) for ace in _standard(*extra)]
 
     # Only the security API reads are replaced; the trust decision runs for real.
     monkeypatch.setattr(admin_windows, "security_of_fd", security_of)
@@ -142,7 +142,7 @@ def test_the_trusted_reader_refuses_what_the_windows_check_refuses(
     if problem is None:
         assert admin_source.read_trusted(policy, system=True) == b"dependencies: {}\n"
     else:
-        with pytest.raises(admin_source.AdminPolicyRefused, match="not owned by an administrator"):
+        with pytest.raises(admin_source.AdminPolicyRefused, match="writable by S-1-5-32-545"):
             admin_source.read_trusted(policy, system=True)
     assert asked == [policy.stat().st_ino]
 
