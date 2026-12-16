@@ -329,6 +329,46 @@ def test_several_onedrive_tenants_name_cowork_and_keep_discovering(
     assert after.get(shared) == "supported", after
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the cell needs a directory symlink")
+@pytest.mark.parametrize("source", ["env", "config"])
+def test_a_linked_cowork_skills_dir_under_home_stays_unsafe(
+    tmp_path: Path, apm_binary_path: Path, source: str
+) -> None:
+    """#6784 review: a Cowork skills folder chosen by APM_COPILOT_COWORK_SKILLS_DIR or the
+    persisted config that is a link under HOME is checked as configured, not as the folder
+    it resolves to: its skills stay unsafe and --apply refuses."""
+    env = _env(tmp_path)
+    _skill(env.home / "real-cowork", ".", "shared")
+    linked = env.home / "linked-cowork"
+    linked.symlink_to(env.home / "real-cowork", target_is_directory=True)
+    cwd = env.work_root / "cwd"
+    cwd.mkdir()
+    run_env = {**env.subprocess_env()}
+    run_env.pop("APM_COPILOT_COWORK_SKILLS_DIR", None)
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    enabled = runner.run(("experimental", "enable", "copilot-cowork"), cwd=cwd, env=run_env)
+    assert enabled.returncode == 0, enabled.stdout + enabled.stderr
+    if source == "env":
+        run_env["APM_COPILOT_COWORK_SKILLS_DIR"] = str(linked)
+    else:
+        chosen = runner.run(
+            ("config", "set", "copilot-cowork-skills-dir", str(linked)), cwd=cwd, env=run_env
+        )
+        assert chosen.returncode == 0, chosen.stdout + chosen.stderr
+
+    result = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=run_env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    found = {f["path"]: f["status"] for f in json.loads(result.stdout)["findings"]}
+    cowork = {path: status for path, status in found.items() if "cowork" in path.split("/")[0]}
+    assert cowork and set(cowork.values()) == {"unsafe"}, found
+    applied = runner.run(
+        ("init", "--discover", "--apply", "--yes", "--global"), cwd=cwd, env=run_env
+    )
+    assert applied.returncode != 0, applied.stdout + applied.stderr
+    assert not (env.config_root / "apm.yml").exists()
+
+
 @pytest.mark.parametrize(
     ("variable", "native"),
     [("CODEX_HOME", "agents/reviewer.toml"), ("CLAUDE_CONFIG_DIR", "agents/reviewer.md")],
