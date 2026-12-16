@@ -841,8 +841,8 @@ def note_frozen_run(replay: bool) -> None:
     never writes ``.gitattributes``, so a CI checkout or a bot branch stays clean,
     and a damaged file never fails it (GA14). A normal run refuses one here,
     at the frozen decision, before it deploys anything (GA10)."""
+    _FROZEN_RUN[:] = [True] if replay else []  # this run's disposition, never a past one
     if replay:
-        _FROZEN_RUN.append(True)
         if _PENDING_REFUSAL:
             _warn_refusal(_PENDING_REFUSAL.pop())
     elif _PENDING_REFUSAL:
