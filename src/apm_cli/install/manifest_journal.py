@@ -484,6 +484,8 @@ def restore_overwrites_user(path: Any) -> bool:
     True for an edit a commit point kept, and for an apm.yml this command journaled
     whose bytes on disk (through whatever link now names them) are not ones this
     command wrote: the user edited or relinked it meanwhile (#6467; replay uses its record).
+    Only a missing file may be restored unproven: one that cannot be read is kept, and
+    named, since nothing proves its bytes are this command's (#6649).
     """
     from apm_cli.utils.atomic_io import published_status  # the write token's own source
 
@@ -494,10 +496,19 @@ def restore_overwrites_user(path: Any) -> bool:
         return False  # not journaled here: the caller's own restore stands
     try:
         current = published_status(_resolved(named))
-    except OSError:
+        wrote = _WRITTEN.get(_write_token(current))  # equal bytes alone prove nothing
+        return wrote is None or _regular_or_none(named) != wrote
+    except (FileNotFoundError, NotADirectoryError):
         return False
-    wrote = _WRITTEN.get(_write_token(current))  # equal bytes alone prove nothing (#6649)
-    return wrote is None or _regular_or_none(named) != wrote
+    except OSError as exc:
+        from apm_cli.utils.console import _rich_warning
+
+        _rich_warning(
+            f"Kept {named} as it is: it cannot be read ({exc.strerror or exc}), so APM "
+            "cannot prove it wrote those bytes. Check it before you retry.",
+            symbol="warning",
+        )
+        return True
 
 
 # The apm.yml paths this process journals; each published one's write token -> bytes (#6649).

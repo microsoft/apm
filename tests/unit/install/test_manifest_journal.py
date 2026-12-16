@@ -1205,6 +1205,35 @@ def test_the_file_apm_published_stays_apms_where_stat_and_fstat_disagree(
     assert (workspace / "apm.yml").read_bytes() == _NEW
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or getattr(os, "geteuid", lambda: 0)() == 0,
+    reason="POSIX permissions, as a non-root user",
+)
+def test_a_published_apm_yml_that_cannot_be_read_is_kept_and_named(
+    workspace: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#6649 review (manifest_journal.py:498; red at 457eeb48: a restore overwrote it):
+    the user edits the published apm.yml and makes it unreadable before the command
+    fails. Nothing proves those bytes are APM's, so no restore replaces the file, and
+    the warning names it."""
+    from apm_cli.install.manifest_journal import restore_overwrites_user
+
+    manifest = workspace / "apm.yml"
+    journal = _begun(ManifestJournal(manifest, workspace, _PRIOR, ["./x"]))
+    journal.publish(_NEW.decode())
+    publish_staged_manifest(journal)
+    manifest.write_bytes(b"name: proj\nversion: 9.9.9\n")  # the user's edit
+    manifest.chmod(0)
+    try:
+        kept = restore_overwrites_user(manifest)
+    finally:
+        manifest.chmod(0o644)
+
+    assert kept is True
+    assert manifest.read_bytes() == b"name: proj\nversion: 9.9.9\n"
+    assert str(manifest) in " ".join(capsys.readouterr().out.split())
+
+
 @pytest.mark.skipif(os.name == "nt", reason="st_ctime_ns is the creation time on Windows")
 def test_an_in_place_save_with_its_mtime_restored_is_the_users(workspace: Path) -> None:
     """#6649 (QL on 214e387e): the write token carries the change time, so a user's
