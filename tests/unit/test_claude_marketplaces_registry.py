@@ -666,9 +666,11 @@ def test_a_checkout_with_different_plugins_names_where_its_hooks_run(
     of the checkout the per-home entry names. The one [!] line says so."""
     _plugin(env, "kit", "v2\n")
     other = _other_checkout(tmp_path, "v1\n")
+    before = _registry(tmp_path).read_bytes()
 
     logger = _sync_with(env, monkeypatch, claude=True)
 
+    assert _registry(tmp_path).read_bytes() == before  # the report never edits the entry
     assert len(logger.warnings) == 1, logger.warnings
     line = logger.warnings[0]
     assert (

@@ -19,17 +19,17 @@
     "tests/integration/test_claude_known_marketplace_lifecycle.py::test_a_clone_with_different_plugins_warns_and_audit_reports_it",
     "tests/integration/test_claude_known_marketplace_lifecycle.py::test_an_entry_of_the_same_name_naming_another_directory_is_kept",
     "tests/integration/test_claude_known_marketplace_lifecycle.py::test_two_clones_of_one_project_never_overwrite_each_other",
+    "tests/unit/scripts/test_real_harness_check.py::test_a_blocked_strict_session_never_exempts_the_apm_report",
+    "tests/unit/scripts/test_real_harness_check.py::test_a_failed_remedy_makes_the_shared_remedy_row_a_problem",
+    "tests/unit/scripts/test_real_harness_check.py::test_a_name_resolved_session_must_load_the_named_checkouts_copy",
+    "tests/unit/scripts/test_real_harness_check.py::test_a_strict_cell_fails_unless_apm_reports_the_policy_at_install_and_audit",
+    "tests/unit/scripts/test_real_harness_check.py::test_committed_shared_home_rows_pin_the_other_checkout_reports",
+    "tests/unit/scripts/test_real_harness_check.py::test_committed_strict_apm_cells_pin_the_policy_report",
     "tests/unit/test_claude_marketplaces_registry.py::test_a_checkout_with_different_plugins_names_where_its_hooks_run",
     "tests/unit/test_claude_marketplaces_registry.py::test_an_entry_this_checkout_owns_says_nothing",
     "tests/unit/test_claude_marketplaces_registry.py::test_another_checkout_with_different_plugins_warns_with_the_remedy",
-    "tests/unit/test_claude_marketplaces_registry.py::test_same_plugin_folders_behind_another_catalog_are_not_the_same_plugins",
-    "tests/unit/scripts/test_real_harness_check.py::test_a_strict_cell_fails_unless_apm_reports_the_policy_at_install_and_audit",
-    "tests/unit/scripts/test_real_harness_check.py::test_committed_strict_apm_cells_pin_the_policy_report",
-    "tests/unit/scripts/test_real_harness_check.py::test_a_name_resolved_session_must_load_the_named_checkouts_copy",
-    "tests/unit/scripts/test_real_harness_check.py::test_committed_shared_home_rows_pin_the_other_checkout_reports",
-    "tests/unit/scripts/test_real_harness_check.py::test_a_blocked_strict_session_never_exempts_the_apm_report",
-    "tests/unit/scripts/test_real_harness_check.py::test_a_failed_remedy_makes_the_shared_remedy_row_a_problem"
+    "tests/unit/test_claude_marketplaces_registry.py::test_same_plugin_folders_behind_another_catalog_are_not_the_same_plugins"
   ],
-  "why_missed": "P-OWN-claude-native-plugin-registration only checked that apm install registers this checkout's entry and never overwrites another's, so no oracle asked which checkout Claude's name-resolved sessions load. Folded #6411: the real-harness strict cells judged only whether the harness loaded the plugin, never what apm install and apm audit said about the blocking managed policy (#6744); and every J29 clone ran under its own HOME, so no cell shared one per-home known_marketplaces.json between two checkouts.",
+  "why_missed": "P-OWN-claude-native-plugin-registration only checked that apm install registers this checkout's entry and never overwrites another's, so no oracle asked which checkout Claude's name-resolved sessions load; amendment 2 (#6755): the record assumed checkout-local loading for every primitive and no real-harness cell exercised hooks across two checkouts. Folded #6411: the real-harness strict cells judged only whether the harness loaded the plugin, never what apm install and apm audit said about the blocking managed policy (#6744); and every J29 clone ran under its own HOME, so no cell shared one per-home known_marketplaces.json between two checkouts.",
   "negative_control": "mutation: src/apm_cli/native_plugins/claude_marketplaces.py:408 insert 'return None' in shared_marketplace_report -> tests/unit/test_claude_marketplaces_registry.py::test_another_checkout_with_different_plugins_warns_with_the_remedy 'assert len(logger.warnings) == 1' fails (no warning)"
 }
