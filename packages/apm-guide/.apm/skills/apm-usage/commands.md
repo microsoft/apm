@@ -615,7 +615,7 @@ Skills only, one checkout. Never changes `apm.yml`, `apm.lock.yaml` or ignore ru
 |---------|---------|-----------|
 | `apm profile save NAME SOURCE...` | Save (or replace) a private selection in `~/.apm/profiles/NAME.yml`; changes no project. `SOURCE` is a local path or a Git package pinned with `#ref` | -- |
 | `apm profile apply NAME` | Copy the selection's skills into this checkout's team skill folders. Needs a current `apm install`; refuses before any write on unpinned Git sources, policy denial anywhere in the tree, duplicate names or refs, a team skill of the same name, links, Git control files in a skill, a blocking content-scan finding, or a destination Git does not ignore or that holds tracked files; never deploys a skill's `bin/`; ignores `skills:`/`targets:` selections in a personal package's dependencies | `--dry-run` (preview, writes nothing), `-v` |
-| `apm profile reset [NAME]` | Offline: remove unchanged copies this checkout's record owns (all profiles without `NAME`); keeps and names edits. Works after the saved selection is deleted | -- |
+| `apm profile reset [NAME]` | Offline: remove unchanged copies this checkout's record owns (all profiles without `NAME`); names each file it removes, keeps and names edits. Works after the saved selection is deleted | -- |
 | `apm profile delete NAME` | Delete the saved selection; applied copies stay until `reset` | -- |
 
 `apm list` shows personal copies as `personal:NAME`. The per-checkout record is `<git-dir>/apm/personal-skills.json`.

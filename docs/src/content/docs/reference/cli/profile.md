@@ -102,8 +102,8 @@ by `reset`.
 `NAME` (all profiles without `NAME`). It reads only this checkout's record,
 so it works offline and after the saved selection is deleted. It removes a
 file only if its bytes are unchanged and no team install or other profile
-claims it. Edited files, and files you added, are kept and named. Running it
-again changes nothing.
+claims it. It prints each file it removes; edited files, and files you added,
+are kept and named. Running it again changes nothing.
 
 ## apm profile delete
 
