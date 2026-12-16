@@ -123,7 +123,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import tempfile
 import warnings
@@ -1240,11 +1239,12 @@ class JourneyRun:
             if not re.search(r"'apm [^']+'", facts.text):
                 return ["the red step prints no 'apm ...' advice to follow"]
             return ["red step names O8a but has no remediate actions"]
-        copy = self.world.root / f"o8-{self.journey['id']}-{step['n']}"
-        shutil.copytree(self.world.project, copy, symlinks=True)
-        # The advice runs where the step failed: under the step's own environment (CI=true).
+        # The advice runs where the step failed, under the step's own environment (CI=true),
+        # in a full clone of the world: advice such as 'apm lifecycle trust' writes
+        # APM_HOME, which a later step must not inherit (#6510).
         env = {**self.world.env, **{k: str(v) for k, v in (step.get("env") or {}).items()}}
-        probe = replace(self.world, project=copy, env=env)
+        destination = self.world.root.parent / f"o8a-{self.world.root.name}-{step['n']}"
+        probe = clone(replace(self.world, env=env), destination)
         # A warning step exits 0 already: the advice must also clear the warning (#6510).
         red = any(c.result.returncode for c in facts.apm)
         warned = [] if red else _advice_lines(facts.text, step["remediate"])
@@ -1265,7 +1265,7 @@ class JourneyRun:
                 facts.record("O8a", Evidence(exit=0), result)
         finally:
             with contextlib.suppress(OSError):
-                remove_tree(copy)
+                remove_tree(probe.root)
         return found
 
     def _o8a_hint(self, facts: _StepFacts) -> list[str]:
@@ -2307,22 +2307,22 @@ def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
 ) -> None:
     """#6510: following a warning step's advice counts only when the rerun no longer warns;
     a remedy that changes nothing still exits 0, so exit 0 alone proves nothing."""
-    from dataclasses import dataclass
     from types import SimpleNamespace
 
-    @dataclass
-    class _World:
-        root: Path
-        project: Path
-        env: dict
+    from tests.lifecycle.world.contract import World
 
-    project = tmp_path / "project"
-    project.mkdir()
+    root = tmp_path / "world"
+    project, apm_home = root / "project", root / "home" / ".apm"
+    project.mkdir(parents=True)
+    apm_home.mkdir(parents=True)
+    world = World(root, project, root / "home", apm_home, {"APM_HOME": str(apm_home)}, {}, None)
 
     def execute(line, world=None):
+        # Like 'apm lifecycle trust': the trust record lives in APM_HOME, not the project.
+        trust = Path(world.env["APM_HOME"]) / "scripts-trust.json"
         if line == "apm lifecycle trust" and works:
-            (world.project / "trusted").write_text("1\n", encoding="ascii")
-        warns = not (world.project / "trusted").exists()
+            trust.write_text(str(world.project), encoding="utf-8")
+        warns = not trust.exists() or trust.read_text(encoding="utf-8") != str(world.project)
         out = _WARNING if warns else "[*] Installed 1 APM dependency."
         result = SimpleNamespace(returncode=0, stdout=out, stderr="")
         return SimpleNamespace(result=result, stdout=out, stderr="")
@@ -2333,7 +2333,7 @@ def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
         return []
 
     stub = SimpleNamespace(
-        world=_World(tmp_path, project, {}),
+        world=world,
         journey={"id": "P0"},
         _remediate=remediate,
         _execute=execute,
@@ -2350,7 +2350,8 @@ def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
 
     assert len(problems) == expected, problems
     assert all("still warns" in problem for problem in problems), problems
-    assert not (project / "trusted").exists(), "the advice runs in a copy, never in place"
+    assert not (apm_home / "scripts-trust.json").exists(), "the advice runs in a clone of the world"
+    assert not (tmp_path / "o8a-world-3").exists(), "the clone is removed"
 
 
 _APPROVE = "Review each definition, then run 'apm approve <package>' to pin its executables."
