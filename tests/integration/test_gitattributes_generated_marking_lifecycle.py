@@ -1216,6 +1216,12 @@ def test_a_path_a_surviving_package_still_needs_keeps_its_line(
 def test_gitattributes_is_never_recorded_in_the_lock(tmp_path: Path, apm_binary_path: Path) -> None:
     """#6415: the block APM writes is never an APM-deployed file in apm.lock.yaml,
     through install, a repeat, uninstall and prune."""
+    # Control: the oracle sees a claim in either place the lock records one.
+    for recorded in (
+        b"local_deployed_files:\n- .gitattributes\n",
+        b"dependencies:\n- repo_url: o/r\n  deployed_files:\n  - .gitattributes\n",
+    ):
+        assert any(c.endswith(".gitattributes") for c in _deployed_claims(recorded)), recorded
     world = _World(tmp_path, apm_binary_path)
     world.depend(world.alpha, world.beta)
     lock_path = world.root / "apm.lock.yaml"
