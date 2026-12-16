@@ -952,3 +952,36 @@ def test_a_copilot_user_entry_omits_only_apm_s_id_and_an_empty_env(
     assert result is expected
     written = json.loads(Path(client.get_config_path()).read_text(encoding="utf-8"))
     assert written["mcpServers"]["managed"] == native
+
+
+@pytest.mark.parametrize("module_name", ["cursor", "gemini", "kiro"])
+def test_an_adapter_never_inherits_copilot_s_user_scope_defaults(
+    tmp_path: Path, monkeypatch, module_name: str
+) -> None:
+    """Cursor, Gemini and Kiro subclass the Copilot adapter but declare no unowned defaults:
+    their own rendered entry stays matching at user scope (QL: keyed by target AND scope)."""
+    import importlib
+
+    from apm_cli.adapters.client.copilot import CopilotClientAdapter
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    module = importlib.import_module(f"apm_cli.adapters.client.{module_name}")
+    (adapter,) = [
+        cls
+        for cls in vars(module).values()
+        if isinstance(cls, type)
+        and issubclass(cls, CopilotClientAdapter)
+        and cls.__module__ == module.__name__
+    ]
+    client = adapter(project_root=tmp_path, user_scope=True)
+    Path(client.get_config_path()).parent.mkdir(parents=True, exist_ok=True)
+    native = client.render_server_config(
+        MCPIntegrator._build_self_defined_info(MCPDependency.from_dict(_ADOPTED))
+    )
+
+    result = _compare_managed_claude(client, _ADOPTED, native, _ADOPTED, managed=False)
+
+    assert result is NativeMcpConnectionState.MATCHING_FOREIGN
+    written = json.loads(Path(client.get_config_path()).read_text(encoding="utf-8"))
+    assert written[client.mcp_servers_key]["managed"] == native

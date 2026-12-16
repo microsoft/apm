@@ -490,11 +490,22 @@ def _serve_marketplace(world: _World, tmp_path: Path) -> dict:
 
 @pytest.mark.parametrize("cell", _CELLS, ids=[f"{h}-{s}" for h, s in _CELLS])
 def test_install_after_apply_locks_them_and_leaves_native_settings_untouched(
-    tmp_path: Path, apm_binary_path: Path, cell: tuple[str, str]
+    tmp_path: Path,
+    apm_binary_path: Path,
+    apm_engine_command: tuple[str, ...],
+    cell: tuple[str, str],
 ) -> None:
-    """Done-when: a following apm install succeeds and the lockfile records them."""
+    """Done-when: a following apm install succeeds and the lockfile records them.
+
+    The catalog transport preload rides on sitecustomize, which a frozen binary never
+    loads, so this cell drives the engine command (as the marketplace lifecycles do).
+    """
     world = _world(tmp_path, apm_binary_path, cell, plugins={f"{_PLUGIN}@{_MARKET}": True})
-    world = dataclasses.replace(world, env=_serve_marketplace(world, tmp_path))
+    world = dataclasses.replace(
+        world,
+        env=_serve_marketplace(world, tmp_path),
+        runner=ApmLifecycleRunner(apm_engine_command),
+    )
     native = (ArtifactSnapshot.capture(world.settings), ArtifactSnapshot.capture(world.mcp))
 
     world.run("init", "--discover", "--apply", "--yes", phase="apply")
@@ -509,3 +520,53 @@ def test_install_after_apply_locks_them_and_leaves_native_settings_untouched(
     for snapshot, path in zip(native, (world.settings, world.mcp), strict=True):
         delta = snapshot.diff(ArtifactSnapshot.capture(path))
         assert not (delta.added or delta.removed or delta.changed), f"{path} bytes changed"
+
+
+_TOKEN = "tok-adopt-sentinel-8c2f41"
+
+
+@pytest.mark.promise("P-LAW-auth.credentials_isolated")
+def test_a_literal_credential_in_harness_settings_never_leaves_the_native_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Record 7775267323 (secrets by name only, mask by value): a token in a URL query,
+    URL userinfo, an argument, an env value or a marketplace source is never printed,
+    reported or written to apm.yml; credential-bearing items are named, not adopted;
+    an existing ${VAR} reference is kept verbatim."""
+    world = _world(tmp_path, apm_binary_path, ("claude", "project"), plugins={})
+    servers = {
+        "query": {"type": "http", "url": f"https://mcp.example/mcp?api_key={_TOKEN}"},
+        "userinfo": {"type": "http", "url": f"https://user:{_TOKEN}@mcp.example/mcp"},
+        "flag": {"command": "srv", "args": ["--token", _TOKEN]},
+        "envvalue": {"command": "srv", "env": {"API_TOKEN": _TOKEN}},
+        "refs": {
+            "type": "http",
+            "url": "https://mcp.example/mcp?key=${API_KEY}",
+            "headers": {"Authorization": "Bearer ${TOKEN}"},
+        },
+    }
+    world.mcp.write_text(json.dumps({"mcpServers": servers}, indent=2) + "\n")
+    settings = json.loads(world.settings.read_text())
+    settings["enabledPlugins"] = {"kit@vault": True}
+    settings["extraKnownMarketplaces"]["vault"] = {
+        "source": {"source": "git", "url": f"https://u:{_TOKEN}@git.example/vault.git"}
+    }
+    world.settings.write_text(json.dumps(settings, indent=2) + "\n")
+
+    report = world.run("init", "--discover", "--format", "json", phase="discover")
+    applied = world.run("init", "--discover", "--apply", "--yes", phase="apply")
+
+    manifest = world.manifest().read_text(encoding="utf-8")
+    for text in (report.stdout, report.stderr, applied.stdout, applied.stderr, manifest):
+        assert _TOKEN not in text, text
+    findings = json.loads(report.stdout)["findings"]
+    found = {f["name"]: f for f in findings if f.get("kind") in ("plugin", "mcp")}
+    for name, field in (("query", "url"), ("userinfo", "url"), ("flag", "args")):
+        assert found[name]["status"] == "unsupported", found[name]
+        assert field in found[name]["reason"] and found[name]["dependency"] is None
+    assert found["kit"]["status"] == "unsupported", found["kit"]
+    recorded = {e["name"]: e for e in load_yaml(world.manifest())["dependencies"]["mcp"]}
+    assert set(recorded) == {"envvalue", "refs"}, recorded
+    assert recorded["envvalue"]["env"] == {"API_TOKEN": "${API_TOKEN}"}
+    assert recorded["refs"]["url"] == "https://mcp.example/mcp?key=${API_KEY}"
+    assert recorded["refs"]["headers"] == {"Authorization": "Bearer ${TOKEN}"}
