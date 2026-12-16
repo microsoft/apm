@@ -89,18 +89,38 @@ def listed(binary: str, project: Path, env: dict[str, str]) -> dict:
             check=False,
         )
         assert result.returncode == 0, result.stdout + result.stderr
-        out[key] = _masked(result.stdout, project, Path(env["HOME"]))
-    data = json.loads(out["json"])
+        out[key] = result.stdout
+    roots = _roots(project, Path(env["HOME"]))
+    # JSON is decoded first, so escaped separators never hide a root (Windows).
+    data = _masked_value(json.loads(out["json"]), roots)
     data.pop("apm_version")
-    return {"text": out["text"], "json": data}
+    return {"text": _masked(out["text"], roots), "json": data}
 
 
-def _masked(text: str, project: Path, home: Path) -> str:
+def _roots(project: Path, home: Path) -> list[tuple[str, str]]:
+    """Every spelling of the two roots, longest first, with its mark."""
+    forms = []
     for path, mark in ((project, "<PROJECT>"), (home, "<HOME>")):
-        forms = {str(path), str(path.resolve()), os.path.realpath(path)}
-        for form in sorted(forms, key=len, reverse=True):
-            text = text.replace(form, mark)
+        for form in {str(path), str(path.resolve()), os.path.realpath(path)}:
+            forms += [(form, mark), (form.replace("\\", "/"), mark)]
+    return sorted(set(forms), key=lambda pair: len(pair[0]), reverse=True)
+
+
+def _masked(text: str, roots: list[tuple[str, str]]) -> str:
+    for form, mark in roots:
+        text = text.replace(form, mark)
     return text
+
+
+def _masked_value(value, roots: list[tuple[str, str]]):
+    if isinstance(value, dict):
+        return {key: _masked_value(item, roots) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_masked_value(item, roots) for item in value]
+    if isinstance(value, str):
+        masked = _masked(value, roots)
+        return masked.replace("\\", "/") if masked.startswith(("<PROJECT>", "<HOME>")) else masked
+    return value
 
 
 def _sections(text: str) -> list[str]:
@@ -159,6 +179,9 @@ def test_list_attributes_only_the_apm_enabled_claude_plugin(
     )
     assert _other_sections(text) == _other_sections(golden["text"]), text
     assert _totals_without_claude(data) == _totals_without_claude(golden["json"]), data
+    # The text footer prints the same totals: its untracked count is the JSON one.
+    assert _footer_untracked(text) == data["summary"]["copies"]["untracked"], text
+    assert _footer_untracked(golden["text"]) == golden["json"]["summary"]["copies"]["untracked"]
 
 
 def _copilot_plugins(items: list[dict]) -> list[dict]:
@@ -189,13 +212,26 @@ def _other_sections(text: str) -> list[str]:
 
 
 def _totals_without_claude(data: dict) -> dict:
-    """The summary counts, less every location of a Claude settings plugin entry."""
-    copies = dict(data["summary"]["copies"])
+    """The whole summary, less what each Claude settings plugin entry adds to it."""
+    summary = json.loads(json.dumps(data["summary"]))
+    copies, apm = summary["copies"], summary["apm"]
     for item in data["items"]:
-        if _is_claude_plugin(item):
-            for location in item["locations"]:
-                copies["total"] -= 1
-                copies["project_scope"] -= 1
-                key = location["status"].replace(" ", "_")
-                copies[key] -= 1
-    return copies
+        if not _is_claude_plugin(item):
+            continue
+        summary["items"] -= 1
+        for location in item["locations"]:
+            summary["locations"] -= 1
+            copies["total"] -= 1
+            copies["project_scope"] -= 1
+            copies[location["status"].replace(" ", "_")] -= 1
+            if location["status"] == "untracked":
+                summary["not_apm"] -= 1
+            elif location["status"] == "edits not tracked":
+                apm["unverifiable"] -= 1
+    return summary
+
+
+def _footer_untracked(text: str) -> int:
+    """The untracked count the text totals footer prints."""
+    (line,) = [line for line in text.splitlines() if "untracked (no APM package)." in line]
+    return int(line.split()[0])
