@@ -164,13 +164,20 @@ def _open_failure(exc: OSError, where: Path) -> Exception:
     return AdminPolicyRefused(f"{where} cannot be read ({exc.strerror})")
 
 
+def _open_anchor(anchor: Path) -> int:
+    try:
+        return os.open(anchor, _DIR_FLAGS)
+    except OSError as exc:
+        raise _open_failure(exc, anchor) from exc
+
+
 def _open_trusted_parent(directory: Path, owners: set[int]) -> tuple[int, Path]:
     """Open *directory* top-down from ``/``, one component at a time, never following a
     link blindly: a directory link is read (readlinkat) from its containing directory,
     which has already passed the trust check, and the walk continues at its target,
     checked the same way. Returns the descriptor and the path it resolved to."""
     current = Path(directory.anchor)
-    descriptor = os.open(current, _DIR_FLAGS)
+    descriptor = _open_anchor(current)
     pending, hops = list(directory.parts[1:]), 0
     try:
         _refuse_untrusted_stat(os.fstat(descriptor), str(current), owners)
@@ -184,11 +191,12 @@ def _open_trusted_parent(directory: Path, owners: set[int]) -> tuple[int, Path]:
                 if not _is_link_errno(exc):
                     raise _open_failure(exc, current / name) from exc
                 hops += 1
-                target = _read_dir_link(descriptor, current / name, hops)
+                target = _read_dir_link(descriptor, current / name, hops, owners)
                 if target.is_absolute():
                     os.close(descriptor)
+                    descriptor = -1  # never closed twice, whatever the next open does
                     current = Path(target.anchor)
-                    descriptor = os.open(current, _DIR_FLAGS)
+                    descriptor = _open_anchor(current)
                     _refuse_untrusted_stat(os.fstat(descriptor), str(current), owners)
                 pending[:0] = list(target.parts[1:] if target.is_absolute() else target.parts)
                 continue
@@ -198,14 +206,25 @@ def _open_trusted_parent(directory: Path, owners: set[int]) -> tuple[int, Path]:
             _refuse_untrusted_stat(os.fstat(descriptor), str(current), owners)
         return descriptor, current
     except BaseException:
-        os.close(descriptor)
+        if descriptor >= 0:
+            os.close(descriptor)
         raise
 
 
-def _read_dir_link(descriptor: int, where: Path, hops: int) -> Path:
-    """The target of the directory link *where*, read from its trusted parent."""
+def _read_dir_link(descriptor: int, where: Path, hops: int, owners: set[int]) -> Path:
+    """The target of the directory link *where*, read from its trusted parent. In a
+    shared sticky directory (``/tmp``) anyone may create a link, so there the link
+    itself must belong to a trusted owner (#6724 R7)."""
     if hops > _MAX_LINK_HOPS:
         raise AdminPolicyRefused(f"{where} has too many levels of links")
+    holder = os.fstat(descriptor).st_mode
+    if holder & stat.S_ISVTX and holder & (stat.S_IWGRP | stat.S_IWOTH):
+        try:
+            link_owner = os.stat(where.name, dir_fd=descriptor, follow_symlinks=False).st_uid
+        except OSError as exc:
+            raise _open_failure(exc, where) from exc
+        if link_owner not in owners:
+            raise AdminPolicyRefused(f"{where} is a link another user placed in a shared directory")
     try:
         return Path(os.readlink(where.name, dir_fd=descriptor))
     except OSError as exc:
