@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -363,6 +363,7 @@ class DeployableSourcePlan:
         if plugin_bin_deployable:
             add_tree(source_root / "bin")
             add_file(source_root / ".claude-plugin" / "plugin.json")
+        _require_sealed_members_present(source_root, paths)
 
         return cls(
             source_root=source_root,
@@ -498,6 +499,25 @@ def _require_sealed_layout_skills(
 
 def _key_of(path: Path) -> str:
     return os.path.normcase(os.path.normpath(os.fspath(path)))
+
+
+def _require_sealed_members_present(source_root: Path, planned: Iterable[str]) -> None:
+    """Refuse a sealed image that lost any member after its seal (#6704).
+
+    The plan lists only what it will deploy, so a removed member (a root SKILL.md,
+    a prompt, a whole folder) would otherwise just be left out under the kept
+    digest. Members the plan listed were just seen; only the others are checked.
+    """
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
+    members = None if registry is None else registry.members_under(source_root)
+    if not members:
+        return
+    listed = {registry.member_name(path) for path in planned}
+    for member in sorted(members - listed):
+        if not os.path.lexists(source_root / member):
+            raise registry.changed_error(source_root / member)
 
 
 def _require_sealed_members(skill_dir: Path, files: list[Path]) -> None:
