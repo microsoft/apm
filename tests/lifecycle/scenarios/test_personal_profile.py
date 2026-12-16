@@ -1538,3 +1538,18 @@ def test_a_non_skill_item_in_a_selection_refuses_before_any_write(
     output = refused.stdout + refused.stderr
     assert f"ships {named}" in output and "personal profiles deploy skills only" in output
     assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+def test_reset_names_every_file_it_removes(lifecycle_world: World) -> None:
+    """A mutating command names its writes (O6): each removed copy has its own output line."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A", "my-a2": "MINE-A2"})
+    _run(a, "profile", "save", "mine", str(pkg))
+    _run(a, "profile", "apply", "mine")
+    before = _tree(a.project)
+    reset = _run(_offline(a), "profile", "reset", "mine")
+    removed = sorted(set(before) - set(_tree(a.project)))
+    lines = [line.strip() for line in reset.stdout.splitlines()]
+    assert removed == [".claude/skills/my-a/SKILL.md", ".claude/skills/my-a2/SKILL.md"]
+    assert [line for line in lines if line in removed] == removed
+    assert f"removed {len(removed)} file(s), kept 0." in reset.stdout
