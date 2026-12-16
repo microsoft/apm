@@ -563,6 +563,31 @@ def test_a_name_resolved_session_must_load_the_named_checkouts_copy(tmp_path: Pa
     assert upgrade_cells.by_name_verdict("v1", at(first), first)[0] == "DOES NOT LOAD"
 
 
+@pytest.mark.parametrize("exit_code", [1, 124], ids=["remedy-fails", "remedy-times-out"])
+def test_a_failed_remedy_makes_the_shared_remedy_row_a_problem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int
+) -> None:
+    # VL: a failed or timed-out 'claude plugin marketplace remove' is an ERROR row,
+    # never a later session read as the remedy working.
+    cell = upgrade_cells.UpgradeCell(tmp_path / "cells", "claude", "upgrade", "project")
+    failed = subprocess.CompletedProcess(["claude"], exit_code, "", "no such marketplace")
+    monkeypatch.setattr(cell, "run", lambda *args, **kwargs: failed)
+
+    reason = cell.apply_remedy(tmp_path)
+
+    assert reason is not None and f"exit {exit_code}" in reason, reason
+    cell.add_row("shared-remedy", "ERROR", reason)
+    out = tmp_path / "out"
+    _cell(out, cell.rows[0]["cell"], cell.rows[0]["verdict"])
+    expected = tmp_path / "expected.json"
+    expected.write_text(
+        json.dumps({"cells": {"claude-upgrade-shared-remedy-project": {"verdict": "LOADS"}}}),
+        encoding="utf-8",
+    )
+    problems = probe.check(out, expected)
+    assert len(problems) == 1 and "expected LOADS, got ERROR" in problems[0], problems
+
+
 def test_shared_reports_count_each_kind_of_other_checkout_line() -> None:
     warn = f"[!] x lists marketplace 'm' at /a, {upgrade_cells.SHARED_WARN}. Sessions ..."
     info = f"[i] x lists marketplace 'm' at /a, {upgrade_cells.SHARED_INFO}, so ..."

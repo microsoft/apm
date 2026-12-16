@@ -489,6 +489,20 @@ class UpgradeCell(probe.Cell):
         seen = self.observe(step, cwd, self.home)
         self.add_row(step, *by_name_verdict(want, seen, checkout), seen)
 
+    def apply_remedy(self, checkout: Path) -> str | None:
+        """Run the printed remedy; the reason it failed (exit or timeout), else None."""
+        proc = self.run(
+            "shared-remedy-remove",
+            ["claude", "plugin", "marketplace", "remove", self.marketplace()],
+            checkout,
+            extra_env={"HOME": str(self.home)},
+            timeout=90,
+        )
+        if proc.returncode == 0:
+            return None
+        tail = probe._tail(proc.stdout + proc.stderr, 400)
+        return f"the printed remedy failed (exit {proc.returncode}): {tail}"
+
     def shared_steps(self) -> None:
         """#6431: checkouts of one project under one HOME (see the module docstring)."""
         different = self.shared_checkout("different", "HEAD~1")
@@ -510,13 +524,10 @@ class UpgradeCell(probe.Cell):
             self.add_row("shared-identical", "ERROR", "apm install in the third checkout failed")
         else:
             self.session_row("shared-identical", "v2", identical, self.home)
-        market = self.marketplace()
-        self.run(
-            "shared-remedy-remove",
-            ["claude", "plugin", "marketplace", "remove", market],
-            different,
-            extra_env={"HOME": str(self.home)},
-        )
+        failed = self.apply_remedy(different)
+        if failed:
+            self.add_row("shared-remedy", "ERROR", failed)
+            return
         if self.apm("shared-remedy-install", ["install", "--no-policy"], different).returncode:
             self.add_row("shared-remedy", "ERROR", "apm install after the remedy failed")
             return
