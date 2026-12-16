@@ -17,6 +17,7 @@ import re
 import select
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -90,9 +91,17 @@ def _world(tmp_path: Path) -> tuple[Path, dict[str, str], bytes]:
     return project, env, _HOOK.encode("ascii")
 
 
-def _install_answering(binary: Path, project: Path, env: dict[str, str], answer: bytes) -> _Run:
+def _install_answering(
+    binary: Path,
+    project: Path,
+    env: dict[str, str],
+    answer: bytes,
+    before_answer: Callable[[], None] | None = None,
+) -> _Run:
     """``apm install`` on a pseudo-terminal; answer the trust question after a hold."""
-    return _answering(binary, ("install",), project, env, answer, (_QUESTION,), _HOLD_S)
+    return _answering(
+        binary, ("install",), project, env, answer, (_QUESTION,), _HOLD_S, before_answer
+    )
 
 
 def _answering(
@@ -103,6 +112,7 @@ def _answering(
     answer: bytes,
     questions: tuple[bytes, ...],
     hold: float,
+    before_answer: Callable[[], None] | None = None,
 ) -> _Run:
     """Run the CLI on a pseudo-terminal; send *answer* *hold* seconds after a question."""
     controller, worker = pty.openpty()
@@ -134,6 +144,8 @@ def _answering(
             asked_at, start = time.monotonic(), output.index(seen) + len(seen)
         if asked_at is not None and answered_at is None and time.monotonic() - asked_at >= hold:
             held = bytes(output[start:])
+            if before_answer is not None:
+                before_answer()
             os.write(controller, answer)
             answered_at = time.monotonic()
         if not ready and proc.poll() is not None:
@@ -193,6 +205,36 @@ def test_a_no_keeps_the_question_visible_and_parks_the_hook(
     assert run.code == 0, run.output.decode("utf-8", "replace")
     assert _deployed_hook_commands(project) == []
     assert b"left parked" in run.output
+
+
+def test_a_yes_pins_the_listed_hook_so_bytes_changed_during_the_question_never_deploy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The approval records the pins the question listed, never a re-read (#6802)."""
+    project, env, hook_bytes = _world(tmp_path)
+    installed = project / "apm_modules" / "acme" / "hooky"
+    hook_file = installed / ".apm" / "hooks" / "guard.json"
+    listed: list[str] = []
+
+    def swap_the_hook() -> None:
+        listed.append(hook_file_fingerprint(installed, hook_file))
+        hook_file.write_bytes(_HOOK.replace("echo guard", "echo swapped").encode("ascii"))
+
+    run = _install_answering(apm_binary_path, project, env, b"y\n", swap_the_hook)
+
+    text = run.output.decode("utf-8", "replace")
+    assert hook_file.read_bytes() != hook_bytes, text  # the swap reached the package
+    config = json.loads((Path(env["APM_HOME"]) / "config.json").read_text(encoding="utf-8"))
+    pinned = config["executables"]["allow"]["acme/hooky"]["hooks"][".apm/hooks/guard.json"]
+    assert pinned == listed[0], text  # the definition the question listed
+    assert pinned != hook_file_fingerprint(installed, hook_file), text
+    assert run.code == 0, text
+    assert _deployed_hook_commands(project) == [], text  # the changed hook never deploys
+    assert (
+        "Parked hook file '.apm/hooks/guard.json' (acme/hooky): definition changed since approval"
+        in text
+    )
+    assert "Re-approve: apm approve acme/hooky" in text
 
 
 def test_a_non_interactive_install_parks_without_a_question(
