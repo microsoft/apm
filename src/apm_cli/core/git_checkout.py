@@ -115,20 +115,37 @@ def _walk_to_checkout(project: Path) -> GitCheckout | None:
     point back at it. A ``.git`` that is a link is refused before anything is
     resolved, so no checkout can reach another checkout's state.
     """
-    project = Path(os.path.realpath(project))
-    for candidate in (project, *project.parents):
+    import stat
+
+    from apm_cli.utils.path_security import is_link_stat
+    from apm_cli.utils.paths import nearest_git_entry
+    from apm_cli.utils.realpath import resolve_path
+
+    # The nearest ``.git`` comes from the walk repository_root shares (one lstat per
+    # folder, once per process); only that marker is lstat'd again here, and a cached
+    # entry that is gone takes one fresh walk. The resolved project has no link on its
+    # path, so a ``.git`` folder that is not a link is its own resolved form.
+    project = resolve_path(Path(project))
+    candidate = nearest_git_entry(project)
+    if candidate is None:
+        return None
+    marker = candidate / ".git"
+    try:
+        info = os.lstat(marker)
+    except FileNotFoundError:
+        nearest_git_entry.cache_clear()
+        candidate = nearest_git_entry(project)
+        if candidate is None:
+            return None
         marker = candidate / ".git"
-        if _linked_marker(marker):
-            raise CheckoutError(f"The checkout marker {marker} is a link; it is not followed.")
-        if marker.is_dir():
-            return GitCheckout(
-                project=project, git_dir=Path(os.path.realpath(marker)), worktree=candidate
-            )
-        if os.path.lexists(marker):
-            return GitCheckout(
-                project=project, git_dir=_linked_worktree(candidate, marker), worktree=candidate
-            )
-    return None
+        info = os.lstat(marker)
+    if is_link_stat(info):
+        raise CheckoutError(f"The checkout marker {marker} is a link; it is not followed.")
+    if stat.S_ISDIR(info.st_mode):
+        return GitCheckout(project=project, git_dir=marker, worktree=candidate)
+    return GitCheckout(
+        project=project, git_dir=_linked_worktree(candidate, marker), worktree=candidate
+    )
 
 
 def checkout_state_file(git_dir: Path, name: str, *, refuse_links: bool = True) -> Path:

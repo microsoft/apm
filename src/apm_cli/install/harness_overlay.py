@@ -76,6 +76,7 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     merged_config_files,
     name_conflict_withholds,
     name_kept_personal,
+    name_personal_mcp,
     name_stated_override,
     new_harness_hints,
     note_personal_changes,
@@ -554,6 +555,7 @@ def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]
                 _record_withheld(ctx, name, path, kind)
     ctx.personal_withheld = withheld
     protect_tracked_outputs(ctx, harnesses)
+    name_personal_mcp(ctx, [name for name in harnesses if "mcp" not in withheld.get(name, ())])
     return harnesses
 
 

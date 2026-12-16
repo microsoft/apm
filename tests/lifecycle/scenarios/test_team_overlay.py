@@ -185,6 +185,41 @@ def test_a_package_install_with_a_personal_target_never_claims_the_files_unchang
     assert text.count(flag) == 1, args
 
 
+def test_a_ci_install_leaves_a_saved_personal_target_untouched(tmp_path: Path) -> None:
+    # #6608 QL R2c/R13 pin: CI=true never writes personal files and never touches a
+    # SAVED personal target: its files, receipt and exclude block keep their bytes.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    added = bob.apm("targets", "add", "cursor", "--local")
+    assert added.returncode == 0, _args(bob, added)
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    files = _receipted(bob, "cursor")
+    assert files and all(p.is_file() for p in files), _args(bob, first)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    before = (
+        {p: p.read_bytes() for p in files},
+        state.read_bytes(),
+        _exclude_block(bob),
+        world.lock_bytes(bob),
+    )
+    bob.env["CI"] = "true"
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    after = (
+        {p: p.read_bytes() for p in files if p.is_file()},
+        state.read_bytes(),
+        _exclude_block(bob),
+        world.lock_bytes(bob),
+    )
+    assert after == before, args
+    assert "Removed" not in result.stdout + result.stderr, args
+
+
 def test_an_install_that_only_writes_personal_files_says_so(tmp_path: Path) -> None:
     # #6608 QL F2: a run whose only writes are personal files never reports
     # "No changes"; the summary counts them.
@@ -446,6 +481,39 @@ def test_a_personal_target_never_adds_servers_to_a_tracked_mcp_file(tmp_path: Pa
     assert result.returncode == 0, args
     assert (bob.project / ".cursor" / "mcp.json").read_bytes() == shared, args
     assert " .cursor/mcp.json" not in "\n".join(bob.status()), (bob.status(), args)
+
+
+@pytest.mark.parametrize("harness", ["kiro", "cursor"])
+def test_a_personal_target_names_the_mcp_servers_it_does_not_get(
+    tmp_path: Path, harness: str
+) -> None:
+    # #6608 QL R9 (Seat J): MCP config is written for the team's targets only, so a
+    # personal --target with an MCP dependency names that once, never silently, and
+    # writes no personal MCP config.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+        "      command: /bin/true\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with an mcp server")
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install", "--target", harness)
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    text = " ".join((result.stdout + result.stderr).split())
+    line = f"MCP servers are not configured for {harness}:"
+    assert text.count(line) == 1, args
+    receipt = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    assert not [p for p in receipt["receipt"]["files"] if "mcp" in p.lower()], args
 
 
 _SESSION_HOOK = (

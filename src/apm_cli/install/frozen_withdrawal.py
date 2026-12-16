@@ -284,11 +284,23 @@ def kept_lines(kept: Mapping[str, str]) -> list[str]:
     ]
 
 
-def refusal_tip(kept: Mapping[str, str]) -> str:
-    """The refusal's tip: what was withdrawn, and how to record the deployment."""
-    removed = "the other unrecorded files were" if kept else "the unrecorded files were"
+def refusal_tip(
+    kept: Mapping[str, str], *, removed: bool = True, stayed: Sequence[str] = ()
+) -> str:
+    """The refusal's tip: what was withdrawn, and how to record the deployment.
+
+    It says files were removed only when some were (#6608 R15), and names an unrecorded
+    file that stays in place (a personal copy this install did not write).
+    """
+    if removed:
+        done = "the other unrecorded files were" if kept else "the unrecorded files were"
+        done = f"{done} removed again"
+    else:
+        done = "no file was removed"
+    if stayed:
+        done = f"{done}, {', '.join(stayed)} {'stays' if len(stayed) == 1 else 'stay'} as it was"
     return (
-        f"Tip: {removed} removed again and apm.lock.yaml is unchanged. "
+        f"Tip: {done} and apm.lock.yaml is unchanged. "
         f"{remediation.FROZEN_LOCKFILE_WITHHELD.sentence()}"
     )
 
@@ -313,13 +325,22 @@ def refuse_unrecorded_deployments(
         journal=getattr(withheld, "journal", None),
         receipts_after=_receipts(deploy_root, lockfile_dir, user_scope=user_scope),
     )
+    outer = _outermost(unclaimed)
     reasons = [
         f"  - {path} is deployed by this install but not recorded in apm.lock.yaml"
-        for path in _outermost(unclaimed)
+        for path in outer
     ]
     reasons += kept_lines(outcome.kept)
+    gone = {Path(path).as_posix() for path in outcome.removed}
+    stayed = [
+        path
+        for path in outer
+        if path not in outcome.kept
+        and not any(g == path or g.startswith(f"{path}/") or g.endswith(f"/{path}") for g in gone)
+        and os.path.lexists(deploy_root / path)
+    ]
     return FrozenInstallError(
         "--frozen: apm.lock.yaml does not record everything this install deploys.",
         reasons=reasons,
-        tip=refusal_tip(outcome.kept),
+        tip=refusal_tip(outcome.kept, removed=bool(outcome.removed), stayed=stayed),
     )

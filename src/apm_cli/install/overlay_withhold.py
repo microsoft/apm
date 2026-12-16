@@ -102,6 +102,23 @@ def _withhold_imported_hooks(ctx, team: Iterable[str], harnesses: tuple[str, ...
         }
 
 
+def name_personal_mcp(ctx, harnesses) -> None:
+    """Say once that the run's MCP servers are not configured for its personal harnesses
+    (#6608 R9): MCP config is written for the team's targets only, never silently."""
+    package = getattr(ctx, "apm_package", None)
+    servers = package.get_mcp_dependencies() if package is not None else ()
+    if not harnesses or not servers or not getattr(ctx, "logger", None):
+        return
+    if not getattr(ctx, "install_mcp", True):
+        return
+    names = ", ".join(harnesses)
+    _record_hint(
+        ctx,
+        f"MCP servers are not configured for {names}: a personal target gets the "
+        "package's files, and APM writes MCP config only for the team's targets.",
+    )
+
+
 def protect_tracked_outputs(ctx, harnesses) -> None:
     """A personal harness never writes over a file git tracks where it deploys (#6608
     F-E): every primitive folder of each harness, --force or not. The collision check
