@@ -147,6 +147,20 @@ def _refuse_untrusted_stat(info: os.stat_result, where: str, owners: set[int]) -
         )
 
 
+def _refuse_untrusted(
+    descriptor: int, where: str, owners: set[int], info: os.stat_result | None = None
+) -> None:
+    """The owner and mode check on an open descriptor, and on macOS its extended ACL,
+    which can grant a user write on a root-owned 0644 entry (#6724 S1)."""
+    _refuse_untrusted_stat(info or os.fstat(descriptor), where, owners)
+    if sys.platform == "darwin":
+        from ._mac_acl import extended_acl_problem
+
+        problem = extended_acl_problem(descriptor)
+        if problem is not None:
+            raise AdminPolicyRefused(f"{where} {problem}")
+
+
 _MAX_LINK_HOPS = 40
 
 
@@ -182,7 +196,7 @@ def _open_trusted_parent(directory: Path, owners: set[int]) -> tuple[int, Path]:
     descriptor = _open_anchor(current)
     pending, hops = list(directory.parts[1:]), 0
     try:
-        _refuse_untrusted_stat(os.fstat(descriptor), str(current), owners)
+        _refuse_untrusted(descriptor, str(current), owners)
         while pending:
             name = pending.pop(0)
             if name in ("", "."):
@@ -199,13 +213,13 @@ def _open_trusted_parent(directory: Path, owners: set[int]) -> tuple[int, Path]:
                     descriptor = -1  # never closed twice, whatever the next open does
                     current = Path(target.anchor)
                     descriptor = _open_anchor(current)
-                    _refuse_untrusted_stat(os.fstat(descriptor), str(current), owners)
+                    _refuse_untrusted(descriptor, str(current), owners)
                 pending[:0] = list(target.parts[1:] if target.is_absolute() else target.parts)
                 continue
             os.close(descriptor)
             descriptor = child
             current = current.parent if name == ".." else current / name
-            _refuse_untrusted_stat(os.fstat(descriptor), str(current), owners)
+            _refuse_untrusted(descriptor, str(current), owners)
         return descriptor, current
     except BaseException:
         if descriptor >= 0:
@@ -284,6 +298,7 @@ def _windows_folders(path: Path, *, system: bool) -> tuple[Path, str] | None:
     refused; with no file, no working admin policy can live there: no cross-user denial.
     """
     if not system:
+        _refuse_linked_folders(path)
         return None
     try:
         os.lstat(path.parent)
@@ -300,6 +315,25 @@ def _windows_folders(path: Path, *, system: bool) -> tuple[Path, str] | None:
         _name_untrusted_folder(*failure)
         raise AdminFileAbsent(str(path))
     return failure
+
+
+def _refuse_linked_folders(path: Path) -> None:
+    """A file named on purpose (the seam) must exist, so a folder link above it refuses
+    the layer the way absence does, before the leaf opens and with nothing below the link
+    opened (#6724 S2, QL's required rule). Cost: one lstat per ancestor."""
+    from . import admin_windows
+
+    for folder in [*reversed(path.parents)]:
+        try:
+            info = os.lstat(folder)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise AdminPolicyRefused(
+                f"{folder} cannot be inspected ({exc.strerror or exc})"
+            ) from exc
+        if admin_windows.is_link(info):
+            raise AdminPolicyRefused(f"{path}: folder {folder} {admin_windows.LINK_PROBLEM}")
 
 
 def _name_untrusted_folder(folder: Path, problem: str) -> None:
@@ -394,7 +428,7 @@ def _read_trusted(path: Path, *, system: bool) -> bytes:
         if not stat.S_ISREG(info.st_mode):
             raise AdminPolicyRefused(f"{shown} is not a regular file")
         _ignore_if_user_owned(shown, info, system)
-        _refuse_untrusted_stat(info, str(shown), owners)
+        _refuse_untrusted(handle.fileno(), str(shown), owners, info)
         return handle.read()
 
 
@@ -427,14 +461,19 @@ def _always(_result: object) -> bool:
 def _read_layers() -> tuple[_AdminRead, ...]:
     """Each admin layer on its own: a refused seam never hides the system file. Read
     once per invocation (#6724 R10): every reader sees the same checked bytes."""
-    import yaml
-
     notice = seam_notice()
     if notice is not None:
         from apm_cli.utils.console import _rich_warning
 
         # The one [!] per invocation (this read is memoized), on stderr (#6724 T6).
         _rich_warning(notice, symbol="warning", err=True)
+    return _layers_snapshot()
+
+
+def _layers_snapshot() -> tuple[_AdminRead, ...]:
+    """The admin layers read now, silently: :func:`_read_layers` without its notice."""
+    import yaml
+
     reads = []
     for path, label, system in _candidates():
         try:
@@ -762,27 +801,50 @@ def forget_enforced_admin_identity() -> None:
 
 def admin_governed_directories() -> tuple[str, ...]:
     """Every ``unmanaged_files.directories`` entry of the admin layers' chains (T2)."""
+    return _governed_of(_read_layers(), _chain_of)
+
+
+def _governed_of(reads, chain_of) -> tuple[str, ...]:
     found: list[str] = []
-    for read in _read_layers():
+    for read in reads:
         if read.layer is None:
             continue
-        for _path, _raw, policy, _warnings in _chain_of(read.layer, read.raw).files:
+        for _path, _raw, policy, _warnings in chain_of(read.layer, read.raw).files:
             found.extend(str(d) for d in (policy.unmanaged_files.directories or ()))
     return tuple(found)
+
+
+def admin_record_inputs() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(admin_identity(), admin_governed_directories())`` for the verdict recorder,
+    from ONE silent snapshot (#6724 U2): replay and settlement run outside the
+    invocation scope, where nothing is memoized, so reading through the public pair
+    re-read each chain and printed the seam notice per call. The command's own read
+    prints the one notice. Cost: one read of each layer and chain file per call."""
+    chains: dict[int, _Chain] = {}
+
+    def chain_of(layer: AdminPolicyFile, raw: bytes) -> _Chain:
+        return chains.setdefault(id(layer), _chain_of.__wrapped__(layer, raw))
+
+    reads = _layers_snapshot()
+    return _identity_of(reads, chain_of), _governed_of(reads, chain_of)
 
 
 def admin_identity() -> tuple[str, ...]:
     """What the admin layers are made of: each chain file's path and the sha256 of the
     bytes read through :func:`read_trusted`, or a refused layer's refusal. Any edit an
     administrator makes to any file in a chain changes it (#6724 thread 10)."""
+    return _identity_of(_read_layers(), _chain_of)
+
+
+def _identity_of(reads, chain_of) -> tuple[str, ...]:
     import hashlib
 
     identity = []
-    for read in _read_layers():
+    for read in reads:
         if read.refused is not None:
             identity.append(f"refused {read.refused.label}: {read.refused}")
             continue
-        chain = _chain_of(read.layer, read.raw)
+        chain = chain_of(read.layer, read.raw)
         for path, raw, _policy, _warnings in chain.files:
             identity.append(f"{path} {hashlib.sha256(raw).hexdigest()}")
         unusable = chain.refused or (chain.stop.error if chain.stop is not None else None)

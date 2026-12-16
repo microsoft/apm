@@ -2021,8 +2021,10 @@ def audit(  # noqa: PLR0913 -- Click handler
     from ._helpers import exit_if_policy_bypass_refused, refuse_policy_with_no_policy
 
     # A required admin policy file refuses every bypass, in every audit mode,
-    # whatever else is passed (#6724 R2): --policy only adds a layer.
-    exit_if_policy_bypass_refused(bool(no_policy))
+    # whatever else is passed (#6724 R2): --policy only adds a layer. In --format json
+    # the refusal is the JSON error document too (#6724 U1).
+    with _json_error_envelope(output_format):
+        exit_if_policy_bypass_refused(bool(no_policy))
     refuse_policy_with_no_policy(policy_source, bool(no_policy))
 
     # -- CI mode: lockfile consistency gate -------------------------

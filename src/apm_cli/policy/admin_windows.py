@@ -113,7 +113,8 @@ def trusted_file_problem(fd: int, *, system: bool) -> str | None:
 LINK_PROBLEM = "is a link or junction, which an admin policy folder never is"
 
 
-def _is_link(info) -> bool:
+def is_link(info) -> bool:
+    """A symlink, or a Windows reparse point (a junction)."""
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
 
 
@@ -143,7 +144,7 @@ def directory_chain_problem(path: Path) -> tuple[Path, str] | None:
             break
         except OSError as exc:
             return directory, f"cannot be inspected ({exc.strerror or exc})"
-        if _is_link(info):
+        if is_link(info):
             return directory, LINK_PROBLEM
         if found is not None:
             continue  # only links matter below a problem: no further security read

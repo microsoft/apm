@@ -518,8 +518,7 @@ def _key_admin_policy(digest: _Digest) -> None:
     from apm_cli.policy import admin_source
 
     try:
-        identity = admin_source.admin_identity()
-        governed = admin_source.admin_governed_directories()
+        identity, governed = admin_source.admin_record_inputs()  # silent (#6724 U2)
     except Exception as exc:
         raise ValueError("admin policy identity") from exc
     enforced = admin_source.enforced_admin_identity()
