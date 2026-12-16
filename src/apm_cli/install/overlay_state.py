@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from apm_cli.install.overlay_withhold import exclude_bytes
-from apm_cli.utils.pinned_delete import folder_identity, prune_empty_parents, unlink_in
+from apm_cli.utils.pinned_delete import prune_empty_parents, retire_file
 
 _STATE_NAME = "harness-overlay"
 
@@ -864,16 +864,12 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
             edited.append(name)
             remaining[name] = entry
             continue
-        pinned = folder_identity(path.parent)  # the delete runs in this folder only (C3e)
-        current = file_digest(path)
-        if current is None:
+        # Hashed and deleted inside the folder held from the root down (C3e, C3f).
+        outcome = retire_file(project_root, name, entry.sha256)
+        if outcome == "missing":
             continue
-        if current != entry.sha256:
-            edited.append(name)
-            remaining[name] = entry
-            continue
-        if not unlink_in(path, pinned):
-            moved.append(name)
+        if outcome != "deleted":
+            (edited if outcome == "edited" else moved).append(name)
             remaining[name] = entry
             continue
         deleted.append(name)
