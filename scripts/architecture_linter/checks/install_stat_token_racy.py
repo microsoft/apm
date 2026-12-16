@@ -24,15 +24,20 @@ _OWNER = "src/apm_cli/utils/stat_token.py"
 _SCANNED_PREFIX = "src/apm_cli/"
 _ORDERING = (ast.Lt, ast.LtE, ast.Gt, ast.GtE)
 _RACY_TOKENS = frozenset({"ctime", "racy"})
-# (path, enclosing function) -> why it may still compare, named for QL (#6608).
+# (path, enclosing function) -> reason. Both predate the owner; each routes through
+# stat_token.trusted() in the follow-up right after #6608 (QL), which deletes this map.
+_FOLLOW_UP = "routes through stat_token after #6608; Windows ctime is creation time"
 _LEGACY: dict[tuple[str, str], str] = {
     ("src/apm_cli/install/read_set.py", "_racy"): (
-        "read-set replay grain (RACY_GRAIN_NS); predates utils/stat_token.py"
+        f"read-set replay grain (RACY_GRAIN_NS); {_FOLLOW_UP}"
     ),
     ("src/apm_cli/install/deploy_replay_state.py", "_racy"): (
-        "lockfile journal opened_ns rule (#6383); predates utils/stat_token.py"
+        f"lockfile journal opened_ns rule (#6383); {_FOLLOW_UP}"
     ),
 }
+# Exactly this many exceptions: a third cannot join silently, and the follow-up
+# lowers it to zero together with the map.
+_LEGACY_PIN = 2
 
 
 def _is_racy_identifier(name: str) -> bool:
@@ -71,6 +76,15 @@ def check_stat_token_racy(provider: FactsProvider) -> tuple[Violation, ...]:
     """Refuse a racy timestamp comparison outside the stat-token owner."""
     rule_id = GUARD_RACY_STAMP
     findings: list[Violation] = []
+    if len(_LEGACY) != _LEGACY_PIN:
+        findings.append(
+            violation(
+                rule_id,
+                "scripts/architecture_linter/checks/install_stat_token_racy.py",
+                f"the racy allowlist holds {len(_LEGACY)} exceptions, pinned at {_LEGACY_PIN}; "
+                "route a new site through utils/stat_token.py instead",
+            )
+        )
     for path in provider.inventory:
         if not path.endswith(".py") or not path.startswith(_SCANNED_PREFIX) or path == _OWNER:
             continue
