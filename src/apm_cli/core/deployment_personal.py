@@ -247,11 +247,17 @@ def personal_writer(*targets: str) -> bool:
 
 
 def protect_tracked_personal(
-    paths: Iterable[str], harnesses: Iterable[str], *, unknown: str | None = None
+    paths: Iterable[str],
+    harnesses: Iterable[str],
+    *,
+    unknown: str | None = None,
+    refused: str | None = None,
 ) -> None:
     """Mark the files git tracks where this install's personal *harnesses* deploy
     (#6608 F-E): no write for one of them goes over such a file, --force or not.
-    *unknown* is why git could not say: then every existing file is kept (QL)."""
+    *unknown* is why git could not say: then every existing file is kept (QL).
+    *refused* is why the exclude block could not be established: then every personal
+    destination is withheld, APM's own records too (FN7M0, FPpIu)."""
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo(_TRACKED_PERSONAL)
@@ -260,12 +266,15 @@ def protect_tracked_personal(
         memo.setdefault("writers", set()).update(harnesses)
         if unknown is not None:
             memo["unknown"] = unknown
+        if refused is not None:
+            memo["refused"] = refused
 
 
 def tracked_personal_refusal(
     rel_path: str, target_path: Path | None = None, *, force: bool = False, managed: bool = False
 ) -> str | None:
-    """The one line for a tracked file a personal harness's write keeps, else ``None``.
+    """The one line for a tracked file a personal harness's write keeps, else ``None``;
+    ``""`` withholds a personal write the run already named (no exclude block).
 
     A team write keeps its own --force semantics. With no invocation scope the marks
     cannot exist, so the guard fails closed (QL): under --force it asks git directly.
@@ -276,6 +285,9 @@ def tracked_personal_refusal(
     key = rel_path.replace("\\", "/")
     # A tracked file deleted from the tree is still marked: its pending deletion is kept.
     present = target_path is None or target_path.exists()
+    writers = memo.get("writers", set()) if memo is not None else set()
+    if memo is not None and memo.get("refused") and set(_WRITER.get() or {""}) <= writers:
+        return ""  # no exclude block: the run named it once (FN7M0, FPpIu)
     if managed and (memo is None or memo.get("unknown") is not None):
         return None  # APM's own record: only a path git now tracks is refused (8eXZ)
     if memo is None:  # an absent path is probed too: a pending deletion is git's (FN7Lz)

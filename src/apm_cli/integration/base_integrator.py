@@ -466,7 +466,8 @@ class BaseIntegrator:
         tracked = tracked_personal_refusal(rel_key, target_path, force=force, managed=managed)
         if tracked is None:
             return False
-        diagnostics.warn(tracked) if diagnostics is not None else _rich_warning(tracked)
+        if tracked:
+            diagnostics.warn(tracked) if diagnostics is not None else _rich_warning(tracked)
         return True
 
     @contextmanager
