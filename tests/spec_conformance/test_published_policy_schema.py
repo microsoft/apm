@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import textwrap
+from pathlib import Path
 
 import jsonschema
 import pytest
@@ -21,6 +22,7 @@ pytestmark = [pytest.mark.component, pytest.mark.promise("P-DOC-policy-schema-pi
 _SCHEMAS = PUBLIC_SPEC_DIR / "schemas"
 _REVISION = _SCHEMAS / "policy-v0.1.92.schema.json"
 _RC2 = _SCHEMAS / "policy-1.0.0-rc.2.schema.json"
+_LEDGER = Path(__file__).with_name("published_schema_digests.json")
 _PUBLISHED = pytest.mark.parametrize("path", [_REVISION, _RC2], ids=["v0.1.92", "1.0.0-rc.2"])
 _BODY = textwrap.dedent(
     """\
@@ -67,3 +69,17 @@ def test_the_release_candidate_carries_the_revision_constraints() -> None:
     assert {k: v for k, v in rc2.items() if k not in identity} == {
         k: v for k, v in revision.items() if k not in identity
     }
+
+
+def test_the_reader_knows_exactly_the_ledgered_major_1_policy_ids() -> None:
+    """The digest ledger is the one source of the published major-1 policy ids."""
+    from apm_cli.models.openapm_schema_id import SCHEMA_BASE, parse_schema_id, parse_version
+    from apm_cli.policy import parser
+
+    ledger = json.loads(_LEDGER.read_text(encoding="utf-8"))["schemas"]
+    versions = [parse_schema_id(SCHEMA_BASE + name, "policy") for name in ledger]
+    major_1 = {v.text for v in versions if v is not None and v.major >= 1}
+
+    assert major_1 == parser._PUBLISHED_FROM_MAJOR_1
+    newest = max(major_1, key=lambda text: parse_version(text).sort_key())
+    assert parser._NEWEST_KNOWN[1] == newest

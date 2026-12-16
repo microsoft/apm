@@ -84,15 +84,28 @@ def test_an_unknown_major_refuses_naming_the_supported_majors(schema: str, major
     assert f"major {major}" in message and "supports policy major 0 or major 1." in message, message
 
 
-def test_an_unpublished_major_1_id_at_or_below_the_reader_refuses_as_not_published() -> None:
+@pytest.mark.parametrize(
+    "schema",
+    [
+        f"{_SCHEMAS}policy-1.0.0-rc.1.schema.json",
+        f"{_SCHEMAS}policy-1.0.schema.json",
+        f"{_SCHEMAS}policy-1.0-rc.3.schema.json",
+        f"{_SCHEMAS}policy-v1.0.0-rc.2.schema.json",
+        f"{_SCHEMAS}policy-v1.1.0.schema.json",
+    ],
+    ids=["below-reader", "no-patch", "no-patch-rc", "v-prefix-published", "v-prefix-later"],
+)
+def test_a_major_1_id_outside_the_published_form_refuses_as_not_published(schema: str) -> None:
+    """Below the reader, without PATCH, or v-prefixed: never a published major-1 id."""
     with pytest.raises(UnsupportedPolicySchemaError) as caught:
-        _load(f"{_SCHEMAS}policy-1.0.0-rc.1.schema.json")
+        _load(schema)
     assert "is not a published OpenAPM policy schema" in str(caught.value)
 
 
 _NEWER_MAJOR_1 = [
-    (f"{_SCHEMAS}policy-1.0.schema.json", "1.0"),
-    (f"{_SCHEMAS}policy-1.0-rc.3.schema.json", "1.0-rc.3"),
+    (f"{_SCHEMAS}policy-1.0.0-rc.3.schema.json", "1.0.0-rc.3"),
+    (f"{_SCHEMAS}policy-1.0.0.schema.json", "1.0.0"),
+    (f"{_SCHEMAS}policy-1.1.0.schema.json", "1.1.0"),
 ]
 
 

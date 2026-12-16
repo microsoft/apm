@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://microsoft.github.io/apm/specs/schemas/policy-1.0.0-rc.2.schema.json",
   "title": "OpenAPM Policy (apm-policy.yml) 1.0.0-rc.2",
-  "description": "JSON Schema (Draft 2020-12) for OpenAPM 1.0.0-rc.2 policy documents, the first release candidate for 1.0.0. It carries no compatibility guarantee; the guarantee starts at 1.0.0. Its constraints equal policy schema revision 0.1.92. Where this schema and the OpenAPM 1.0.0-rc.2 prose disagree, the prose is authoritative.",
+  "description": "JSON Schema (Draft 2020-12) for OpenAPM 1.0.0-rc.2 policy documents, a release candidate for 1.0.0. It carries no compatibility guarantee; the guarantee starts at 1.0.0. Its constraints equal policy schema revision 0.1.92. Where this schema and the OpenAPM 1.0.0-rc.2 prose disagree, the prose is authoritative.",
   "type": "object",
   "properties": {
     "$schema": {

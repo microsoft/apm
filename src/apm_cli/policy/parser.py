@@ -111,7 +111,8 @@ class UnsupportedPolicySchemaError(PolicyValidationError):
 # 7762636920).
 _NEWEST_KNOWN = {0: "0.1", 1: "1.0.0-rc.2"}
 # From major 1 on, only the policy versions #6299 published are known (by
-# version text, no v prefix): an unpublished id at or below the newest fails closed.
+# version text; no v prefix, PATCH required): any other major-1 id at or below
+# the newest, or without PATCH, fails closed.
 _PUBLISHED_FROM_MAJOR_1: frozenset[str] = frozenset({"1.0.0-rc.2"})
 _POLICY_SCHEMA_ID = "policy-v0.1.schema.json"
 
@@ -140,7 +141,8 @@ def _unpublished(version: SchemaVersion) -> bool:
     """A major-1 id #6299 never published, at or below the newest this APM reads."""
     if version.major == 0 or (not version.v_prefix and version.text in _PUBLISHED_FROM_MAJOR_1):
         return False
-    return version.v_prefix or not _newer_than_reader(version)
+    # A published major-1 id has no v prefix and always carries PATCH.
+    return version.v_prefix or version.patch is None or not _newer_than_reader(version)
 
 
 _SCHEMA_ATTR = "_apm_policy_schema"
