@@ -297,7 +297,7 @@ def compare_native_mcp_connection(
                 logger.debug("Unusable locked declaration for %s", name)
         comparable = client.managed_server_config(native)
         matches_baseline = any(client.json_identical(comparable, render) for render in renders)
-    if _pending_retirement(client, stored_config, native, native_hash, removal=removal):
+    if _pending_retirement(client, name, stored_config, native, native_hash, removal=removal):
         # A claim the declaration no longer targets (#4864): only the fingerprint of
         # what APM wrote there proves it, never a render of the current declaration.
         matches_baseline = proves_managed_fingerprint(
@@ -455,21 +455,46 @@ def compare_native_mcp_connection(
     return NativeMcpConnectionState.UPDATE_MANAGED
 
 
+# The lockfile's pending-retirement rows a removal or audit is judging, as
+# (runtime, server): each is proven by its recorded fingerprint only (#4864).
+_PENDING_ROWS: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
+    "apm_pending_mcp_rows", default=frozenset()
+)
+
+
+@contextmanager
+def judging_pending_rows(rows: Mapping[str, Iterable[str]]) -> Iterator[None]:
+    """Judge the lockfile's pending rows *rows* (runtime -> servers) by fingerprint alone."""
+    token = _PENDING_ROWS.set(
+        frozenset((runtime, name) for runtime, names in rows.items() for name in names)
+    )
+    try:
+        yield
+    finally:
+        _PENDING_ROWS.reset(token)
+
+
 def _pending_retirement(
-    client: Any, stored_config: Any, native: object, native_hash: str | None, *, removal: bool
+    client: Any,
+    name: str,
+    stored_config: Any,
+    native: object,
+    native_hash: str | None,
+    *,
+    removal: bool,
 ) -> bool:
-    """Whether a removal judges a claim its declaration no longer targets on *client*."""
-    if not isinstance(stored_config, dict):
+    """Whether a removal judges a pending retirement: a lock row marked pending, or a
+    claim its declaration no longer targets on *client*. Only the fingerprint proves it;
+    without one nothing does, so the entry is kept."""
+    if not removal or not isinstance(native, dict):
+        return False
+    if (client.target_name, name) in _PENDING_ROWS.get():
+        return True
+    if native_hash is None or not isinstance(stored_config, dict):
         return False
     # architecture-authority-exempt: dependency-target-subset
     targets = stored_config.get("targets")
-    return (
-        removal
-        and native_hash is not None
-        and isinstance(native, dict)
-        and isinstance(targets, list)
-        and client.target_name not in targets
-    )
+    return isinstance(targets, list) and client.target_name not in targets
 
 
 def managed_unsupported_connection(

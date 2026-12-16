@@ -26,11 +26,12 @@
     "tests/lifecycle/upgrade/test_mcp_pending_retirement_mixed_version.py::test_the_previous_release_never_rewrites_an_entry_a_pending_row_keeps",
     "tests/integration/test_native_mcp_collision_lifecycle.py::test_audit_and_frozen_read_a_pending_retirement_with_or_without_a_write_receipt",
     "tests/integration/test_native_mcp_collision_lifecycle.py::test_audit_fails_an_mcp_row_no_claim_or_pending_retirement_covers",
-    "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_dropped_claim_is_reported_without_this_machine_s_records"
+    "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_dropped_claim_is_reported_without_this_machine_s_records",
+    "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_pending_retirement_without_declared_targets_is_judged_by_its_fingerprint"
   ],
   "pr": [
     6655
   ],
-  "why_missed": "every retirement cell kept this machine's write receipts, so no cell ran the next complete install on a fresh clone or another developer's machine, where only the committed lockfile speaks for the deselected runtime and it no longer recorded anything there",
+  "why_missed": "every retirement cell kept this machine's write receipts, so no cell ran the next complete install on a fresh clone or another developer's machine, where only the committed lockfile speaks for the deselected runtime and it no longer recorded anything there; the fingerprint-only proof keyed on the stored declaration's server-level targets:, so a pending row whose declaration names none (a harness switch through apm.yml) fell back to render-based proof and a hand edit equal to the new declaration's render was retired",
   "negative_control": "mutation: src/apm_cli/install/mcp/pending_retirement.py:38 `if not any(pending.values()):` -> `if True:` (no pending row is judged) -> tests/integration/test_native_mcp_collision_lifecycle.py::test_a_refused_deselection_retires_on_a_machine_without_its_write_receipt[project|user] red at line 1369: the restored claude entry stays; the receipt cells stay green"
 }

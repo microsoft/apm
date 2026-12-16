@@ -65,7 +65,7 @@ def pending_mcp_verdicts(
     """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.factory import ClientFactory
-    from apm_cli.install.mcp.ownership import _native_config_key
+    from apm_cli.install.mcp.ownership import _native_config_key, judging_pending_rows
     from apm_cli.install.mcp.removal_proof import _existing_servers, mcp_removal_conflicts
 
     hashes = DeploymentLedgerCodec.mcp_native_hashes(lock)
@@ -82,9 +82,10 @@ def pending_mcp_verdicts(
             stored = lock.mcp_configs.get(name)
             if _native_config_key(client, name, stored_config=stored) not in existing:
                 continue
-            conflicts = mcp_removal_conflicts(
-                client, {name}, lock.mcp_configs, {name: hashes.get(runtime, {}).get(name)}
-            )
+            with judging_pending_rows({runtime: {name}}):
+                conflicts = mcp_removal_conflicts(
+                    client, {name}, lock.mcp_configs, {name: hashes.get(runtime, {}).get(name)}
+                )
             display = _display(runtime, project_root, user_scope)
             verdicts.append((runtime, name, display, not conflicts))
     return verdicts
@@ -102,22 +103,24 @@ def _retire(
     """Remove *name*'s entry on *runtime* when its fingerprint proves it; False when kept."""
     from apm_cli.core.scope import InstallScope
     from apm_cli.install.errors import RequiredIntegrationError
+    from apm_cli.install.mcp.ownership import judging_pending_rows
     from apm_cli.integration.mcp_integrator import MCPIntegrator
 
     kept: builtins.set = set()
     try:
-        MCPIntegrator.remove_stale(
-            {name},
-            runtime,
-            None,
-            project_root=project_root,
-            user_scope=user_scope,
-            scope=InstallScope.USER if user_scope else InstallScope.PROJECT,
-            fail_on_write_error=True,
-            stored_configs=written.mcp_configs,
-            native_hashes={runtime: {name: content_hash}},
-            kept=kept,
-        )
+        with judging_pending_rows({runtime: {name}}):
+            MCPIntegrator.remove_stale(
+                {name},
+                runtime,
+                None,
+                project_root=project_root,
+                user_scope=user_scope,
+                scope=InstallScope.USER if user_scope else InstallScope.PROJECT,
+                fail_on_write_error=True,
+                stored_configs=written.mcp_configs,
+                native_hashes={runtime: {name: content_hash}},
+                kept=kept,
+            )
     except RequiredIntegrationError:
         _warn_kept(name, runtime, content_hash, project_root, user_scope, logger)
         return False

@@ -1467,6 +1467,67 @@ def test_audit_fails_an_mcp_row_no_claim_or_pending_retirement_covers(
     assert scenario.path("claude").read_bytes() == claude_before
 
 
+def _switch_harness(scenario: _Scenario, edit: dict[str, Any]) -> dict:
+    """A harness switch through apm.yml: ``notes`` (no server-level ``targets:``)
+    deploys to claude, the user edits it there to the URL the next declaration
+    names, then apm.yml moves to codex with that declaration. The retirement is
+    refused and the lock keeps claude's fingerprint as a pending row whose stored
+    declaration names no target. Returns APM's original claude render."""
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest["targets"] = ["claude"]
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    scenario.declare([_http()])
+    _success(scenario.run("install", "--no-policy"))
+    original = scenario.servers("claude")["notes"]
+    scenario.edit("claude", "notes", {**original, **edit})
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest["targets"] = ["codex"]
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    scenario.declare([_http(_UPDATED)])
+    refused = scenario.run("install", "--no-policy")
+    output = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, output
+    lock = scenario.lock()
+    assert "notes" in lock._pending_mcp_retirements.get("claude", set()), lock
+    assert "targets" not in lock.mcp_configs["notes"], lock.mcp_configs
+    return original
+
+
+@pytest.mark.parametrize("state", ["hand-edited", "restored"])
+def test_a_pending_retirement_without_declared_targets_is_judged_by_its_fingerprint(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    state: str,
+) -> None:
+    """#4864 (T-B' #6726): after a harness switch the pending claude row's stored
+    declaration names no target, and the user's hand edit equals the new
+    declaration's render. Only the recorded fingerprint proves the entry: the
+    hand-edited entry is kept with one warning on every machine, and the entry
+    restored to APM's render is retired."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    original = _switch_harness(scenario, {"url": _UPDATED})
+    if state == "restored":
+        scenario.edit("claude", "notes", original)
+    claude_before = scenario.path("claude").read_bytes()
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+
+    audit = scenario.audit("--no-fail-fast")
+    result = scenario.run("install", "--no-policy")
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    output = " ".join((result.stdout + result.stderr).split())
+    _success(result)
+    if state == "restored":
+        assert reported.count(_PENDING_NOTE) == 1, reported
+        assert "notes" not in scenario.servers("claude"), output
+        return
+    assert audit.returncode == 1, reported
+    assert _PENDING_NOTE not in reported, reported
+    assert scenario.path("claude").read_bytes() == claude_before, output
+    assert output.count("[!] Kept MCP server 'notes'") == 1, output
+
+
 def test_a_lockless_restart_never_retires_a_refused_deselection_s_leftover(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
