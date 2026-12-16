@@ -353,6 +353,74 @@ def test_a_named_install_of_an_identical_loser_keeps_the_recorded_winner(
     assert (world.project / "apm.lock.yaml").read_bytes() == lock
 
 
+# kind -> (source path in the package, deployed path for copilot, content of package *name*)
+_FORCED_KINDS = {
+    "agent": (
+        ".apm/agents/reviewer.agent.md",
+        ".github/agents/reviewer.agent.md",
+        lambda name: f"---\nname: reviewer\ndescription: R\n---\nSOURCE={name}\n",
+    ),
+    "prompt": (
+        ".apm/prompts/deploy.prompt.md",
+        ".github/prompts/deploy.prompt.md",
+        lambda name: f"---\ndescription: D\n---\nSOURCE={name}\n",
+    ),
+    "instruction": (
+        ".apm/instructions/style.instructions.md",
+        ".github/instructions/style.instructions.md",
+        lambda name: f"---\napplyTo: '**'\ndescription: S\n---\nSOURCE={name}\n",
+    ),
+    "skill": (
+        ".apm/skills/helper/SKILL.md",
+        ".agents/skills/helper/SKILL.md",
+        lambda name: f"---\nname: helper\ndescription: H\n---\nSOURCE={name}\n",
+    ),
+    "canvas": (
+        ".apm/extensions/board/extension.mjs",
+        ".github/extensions/board/extension.mjs",
+        lambda name: f"export default 'SOURCE={name}';\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("a_first", [True, False], ids=["a-first", "b-first"])
+@pytest.mark.parametrize("kind", sorted(_FORCED_KINDS))
+def test_a_forced_install_records_the_package_whose_same_name_bytes_are_on_disk(
+    tmp_path: Path, apm_binary_path: Path, kind: str, a_first: bool
+) -> None:
+    """#6693 review (QL oracle): a and b ship the same-name *kind* with different bytes.
+    Under `install --force`, in either declaration order, the first declared writes it,
+    the other skips it, and the lock records the package whose bytes are on disk."""
+    source, rel, content = _FORCED_KINDS[kind]
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    for name in ("a", "b"):
+        root = world.project / "vendor" / name
+        write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+        write(root / source, content(name))
+    deps = ["./vendor/a", "./vendor/b"] if a_first else ["./vendor/b", "./vendor/a"]
+    manifest = {
+        "name": "proj",
+        "version": "1.0.0",
+        "targets": ["copilot"],
+        "dependencies": {"apm": deps},
+        "executables": {"allow": {dep: {"canvas": True} for dep in deps}},
+    }
+    dump_yaml(manifest, world.project / "apm.yml")
+    if kind == "canvas":
+        world.apm("experimental", "enable", "canvas")
+    winner = deps[0].rsplit("/", 1)[1]
+
+    installed = world.apm("install", "--force")
+
+    said = installed.stdout + installed.stderr
+    assert f"SOURCE={winner}" in (world.project / rel).read_text(encoding="utf-8"), said
+    assert _agent_owners(world.project, rel) == (
+        (f"_local/{winner}",),
+        (f"./vendor/{winner}",),
+        f"./vendor/{winner}",
+    ), said
+
+
 def test_an_older_lock_keeps_its_recorded_owner_through_a_cold_audit(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
