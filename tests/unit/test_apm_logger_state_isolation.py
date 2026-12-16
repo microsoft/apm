@@ -79,3 +79,32 @@ def test_a_disabled_logger_does_not_leak_into_the_next_test(
             "FAILED test_inner.py::test_b_malformed_sidecar_is_still_recorded"
             in result.stdout.str()
         )
+
+
+def test_a_logger_created_inside_the_block_is_reset_to_notset() -> None:
+    """#6720 review: a logger the test created and re-levelled keeps no level."""
+    import logging
+
+    from tests.utils.logger_state import apm_logger_state_restored
+
+    name = "apm_cli.tests_logger_state_probe.created"
+    assert name not in logging.root.manager.loggerDict
+    with apm_logger_state_restored():
+        logging.getLogger(name).setLevel(logging.ERROR)
+    assert logging.getLogger(name).level == logging.NOTSET
+    assert logging.getLogger(name).disabled is False
+
+
+def test_a_cli_level_on_a_placeholder_parent_is_undone() -> None:
+    """#6720 review: ``apm_cli`` may exist only as a PlaceHolder (its children were
+    created first); the CLI's setLevel(WARNING) on it must not outlive the test."""
+    import logging
+
+    from tests.utils.logger_state import apm_logger_state_restored
+
+    parent = "apm_cli.tests_logger_state_probe.parent"
+    logging.getLogger(f"{parent}.child")
+    assert isinstance(logging.root.manager.loggerDict[parent], logging.PlaceHolder)
+    with apm_logger_state_restored():
+        logging.getLogger(parent).setLevel(logging.WARNING)
+    assert logging.getLogger(parent).level == logging.NOTSET

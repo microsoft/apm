@@ -25,14 +25,16 @@ def _apm_loggers() -> dict[str, logging.Logger]:
 def apm_logger_state_restored() -> Iterator[None]:
     """Restore every ``apm_cli`` logger's ``disabled`` flag and level on exit.
 
-    A logger first created during the block is left enabled.
+    A logger first created during the block (or one that was only a
+    ``PlaceHolder``, such as ``apm_cli`` before the CLI sets its level) is left
+    enabled at ``NOTSET``: no ``apm_cli`` module sets a level at import.
     """
     before = {name: (logger.disabled, logger.level) for name, logger in _apm_loggers().items()}
     try:
         yield
     finally:
         for name, logger in _apm_loggers().items():
-            disabled, level = before.get(name, (False, logger.level))
+            disabled, level = before.get(name, (False, logging.NOTSET))
             logger.disabled = disabled
             if logger.level != level:
                 logger.setLevel(level)
