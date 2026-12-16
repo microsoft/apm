@@ -111,6 +111,37 @@ def test_list_names_the_package_of_a_plugin_apm_enabled(
     assert "untracked" in hand_row and "no APM package" in hand_row, text
 
 
+@pytest.mark.parametrize(
+    ("declared", "targets"),
+    [(["copilot"], []), (None, ["copilot"])],
+    ids=["declared-copilot", "legacy-targets-copilot"],
+)
+def test_a_record_apm_enabled_only_in_copilot_never_claims_the_claude_entry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    declared: list[str] | None,
+    targets: list[str],
+) -> None:
+    """A lock record APM enabled only for Copilot (``native_declared``, or an older row's
+    targets) claims no Claude entry: a hand-added Claude settings entry with the same id
+    stays untracked (#6764 review)."""
+    project = _project(tmp_path, monkeypatch)
+    lock = LockFile.read(project / "apm.lock.yaml")
+    (row,) = lock.dependencies.values()
+    row.native_declared = declared
+    row.target_subset = targets
+    lock.write(project / "apm.lock.yaml")
+
+    listed = _list("-f", "json")
+
+    assert listed.exit_code == 0, listed.output
+    claude = _plugin(json.loads(listed.stdout)["items"], "commit-commands")
+    (location,) = claude["locations"]
+    assert location["status"] == "untracked", claude
+    assert location["package"] is None, claude
+    assert "package" not in claude["source"], claude
+
+
 def test_list_names_the_package_after_claude_cached_the_plugin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
