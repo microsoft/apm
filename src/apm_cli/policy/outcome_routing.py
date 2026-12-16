@@ -521,7 +521,15 @@ def resolve_trust_policy(
     miss report (for read-only replays whose command reports it);
     ``raise_blocking_errors=False`` serves dry-run previews. *fetch_result*
     is a discovery the caller already holds, from :func:`discover_trust_policy`.
+    A bypass a required admin policy file refuses raises, naming the file.
     """
+    from .discovery import refuse_disabled_under_required_admin
+
+    refusal = refuse_disabled_under_required_admin(no_policy=no_policy)
+    if refusal is not None:
+        from apm_cli.install.errors import PolicyViolationError
+
+        raise PolicyViolationError(refusal)
     if no_policy:
         return None
     from .project_config import read_project_fetch_failure_default

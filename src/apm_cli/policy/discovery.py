@@ -240,6 +240,21 @@ def policy_disabled_by_env(*, requested: bool = False) -> bool:
     return required_admin_file() is None
 
 
+def refuse_disabled_under_required_admin(*, no_policy: bool) -> str | None:
+    """The one refusal line when ``--no-policy`` or ``APM_POLICY_DISABLE=1`` meets an
+    admin policy file that sets ``required: true`` (#3703 slice 2), or ``None``.
+
+    The only caller of the admin layer's refusal: every command and the install
+    policy gate ask here, so no bypass route skips it (#6724 review, QL ruling 4).
+    """
+    requested = policy_disabled_by_env(requested=True)
+    if not (no_policy or requested):
+        return None
+    from .admin_source import bypass_refusal
+
+    return bypass_refusal(no_policy=no_policy, disabled_by_env=requested)
+
+
 @memoized_per_invocation("policy-chain", keep=keep_policy_answer)
 def discover_policy_with_chain(
     project_root: Path,
@@ -293,6 +308,14 @@ def discover_policy_with_chain(
     # global disable switch.
     if policy_disabled_by_env():
         return PolicyFetchResult(outcome="disabled")
+    refusal = refuse_disabled_under_required_admin(no_policy=False)
+    if refusal is not None:
+        # A refused switch never resolves silently: the result always blocks, naming it.
+        from .admin_source import ADMIN_FILE_LABEL
+        from .selected_source import selected_source_failure
+
+        refused = PolicyFetchResult(error=refusal, outcome="cache_miss_fetch_fail")
+        return selected_source_failure(refused, "", label=ADMIN_FILE_LABEL)
 
     from .admin_source import compose_admin_layer, discover_admin_layer
 

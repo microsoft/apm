@@ -267,14 +267,14 @@ def _is_policy_disabled(ctx: InstallContext) -> bool:
     A required admin policy file refuses both, on every route into this gate
     (``deps update`` included), with the one line that names the file.
     """
-    from apm_cli.policy.admin_source import bypass_refusal
-    from apm_cli.policy.discovery import policy_disabled_by_env
+    from apm_cli.policy.discovery import (
+        policy_disabled_by_env,
+        refuse_disabled_under_required_admin,
+    )
 
     logger = ctx.logger
     no_policy = bool(getattr(ctx, "no_policy", False))
-    refusal = bypass_refusal(
-        no_policy=no_policy, disabled_by_env=policy_disabled_by_env(requested=True)
-    )
+    refusal = refuse_disabled_under_required_admin(no_policy=no_policy)
     if refusal is not None:
         raise PolicyViolationError(refusal)
 
