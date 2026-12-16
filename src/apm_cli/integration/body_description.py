@@ -12,7 +12,9 @@ from __future__ import annotations
 import re
 
 _SENTENCE_END = re.compile(r"\.(?:\s|$)")
-_FENCES = ("```", "~~~")
+# CommonMark: a fence is 3+ backticks or 3+ tildes; it closes on a line of the
+# same character, at least as long, with nothing after it.
+_FENCE_OPEN = re.compile(r"(`{3,}|~{3,})")
 
 
 def body_description(body: str, *, headings_only: bool = False) -> str:
@@ -26,10 +28,12 @@ def body_description(body: str, *, headings_only: bool = False) -> str:
     for line in body.splitlines():
         text = line.strip()
         if fence:
-            fence = "" if text.startswith(fence) else fence
+            closes = text.startswith(fence) and not text.strip(fence[0])
+            fence = "" if closes else fence
             continue
-        if text[:3] in _FENCES:
-            fence = text[:3]
+        opener = None if in_comment else _FENCE_OPEN.match(text)
+        if opener:
+            fence = opener.group(1)
             continue
         if in_comment or text.startswith("<!--"):
             # Text after comments closed on the same line still counts.
