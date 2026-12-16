@@ -68,3 +68,9 @@ def test_is_newer_counts_a_missing_patch_as_zero(named: str, known: str, newer: 
     left, right = parse_version(named), parse_version(known)
     assert left is not None and right is not None
     assert is_newer(left, right) is newer
+
+
+@pytest.mark.parametrize("kind", ["manifest", "policy"])
+def test_an_overlong_numeric_component_is_not_an_id(kind: str) -> None:
+    assert parse_schema_id(f"{SCHEMA_BASE}{kind}-1.0.{'9' * 5000}.schema.json", kind) is None
+    assert parse_schema_id(f"{SCHEMA_BASE}{kind}-1.0.999999999.schema.json", kind) is not None
