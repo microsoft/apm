@@ -51,11 +51,12 @@ def carried_writers(
             f"{label(next(iter(plan.renames)))} stays, but the packages that share its deployed "
             "files could not be rendered offline to prove their writers"
         )
-    rank = _install_rank(post)
     from ...core.scope import manifest_root
-    from ...install.skill_winners import project_declaration_order
+    from ...install.skill_winners import PrecedenceIndex, project_declaration_order
 
     declared = project_declaration_order(manifest_root(project_root, user_scope=False), post)
+    # The one precedence owner (install/skill_winners.py) predicts every writer.
+    index = PrecedenceIndex.from_lock(post, declared)
     records = _file_records(post)
     skill_roots = _skill_roots()
 
@@ -74,16 +75,12 @@ def carried_writers(
             continue
         skill = _skill_name(path, skill_roots)
         candidates = rendered if skill is None else skill_providers[skill]
-        if any(key not in rank for key in candidates):
+        if any(not index.ranks(key) for key in candidates):
             raise refuse(path, "has a writer APM cannot order")
         if skill is not None and skill not in eligible_by_skill:
-            eligible_by_skill[skill] = _shallowest(candidates, rank, declared)
+            eligible_by_skill[skill] = _shallowest(candidates, index)
         eligible = candidates if skill is None else eligible_by_skill[skill]
-        writer = (
-            _same_name_writer(rendered, eligible, rank, declared)
-            if skill is None
-            else _first_declared_writer(rendered, eligible, rank, declared)
-        )
+        writer = index.first(key for key in rendered if key in eligible)
         if writer is None:
             # Only a deeper provider of the skill ships this member: install would not write it.
             raise refuse(path, "would change its writer")
@@ -128,13 +125,11 @@ def _skill_providers(providers: dict, skill_roots: dict) -> dict[str, frozenset[
     return {skill: frozenset(keys) for skill, keys in index.items()}
 
 
-def _shallowest(
-    candidates: Any, rank: dict[str, tuple[int, int]], declared: dict[str, int] | None = None
-) -> frozenset[str]:
+def _shallowest(candidates: Any, index: Any) -> frozenset[str]:
     """The providers of one skill that may write it: the one the owner picks.
 
     The one owner decides (``select_skill_winners``, #5832): none deeper than the
-    shallowest, and at equal depth the first declared (#6300).
+    shallowest, and at equal depth the first declared (#6300), ranked by *index*.
     """
     from ...install.skill_winners import SkillClaim, select_skill_winners
 
@@ -142,39 +137,15 @@ def _shallowest(
     winners = select_skill_winners(
         SkillClaim(
             dep_key=key,
-            depth=rank[key][0],
+            depth=index.depth(key),
             node_id=key,
             names=frozenset({name}),
-            order=(declared or {}).get(key, SkillClaim.order),
+            order=index.declared.get(key, SkillClaim.order),
         )
         for key in candidates
     )
     deeper = set(winners.shadowed.get(name, ()))
     return frozenset(key for key in candidates if key not in deeper)
-
-
-def _same_name_writer(
-    rendered: Any, eligible: Any, rank: dict[str, tuple[int, int]], declared: dict[str, int]
-) -> str | None:
-    """A non-skill path's writer: the package a fresh install lets claim it first, through
-    the same-name precedence owner (``same_name_winners.path_winner``, #6610)."""
-    from ...integration.same_name_winners import path_winner
-
-    writers = [key for key in rendered if key in eligible]
-    return path_winner(writers, {key: rank[key][0] for key in writers}, declared)
-
-
-def _first_declared_writer(
-    rendered: Any, eligible: Any, rank: dict[str, tuple[int, int]], declared: dict[str, int]
-) -> str | None:
-    """A skill member's writer: the first in skill rank among eligible packages that render it.
-
-    At equal depth the first declared owns every path it ships and a later tie only
-    its unique members (#3288, #6300); the order is ``select_skill_winners``'s.
-    """
-    writers = [key for key in rendered if key in eligible]
-    order = lambda key: (rank[key][0], declared.get(key, 1 << 30), key)  # noqa: E731
-    return min(writers, key=order) if writers else None
 
 
 def _carriable(claims: list, path: str, skill_roots: dict[str, set[str]]) -> bool:
@@ -291,23 +262,6 @@ def _render_providers(post: Any, project_root: Path) -> dict[str, dict[str, str]
         records=False,
     )
     return None if scratch is None else providers
-
-
-def _install_rank(post: Any) -> dict[str, tuple[int, int]]:
-    """Each lock key's (depth, position in install's integration order)."""
-    from ...deps.apm_resolver import _select_dependency_winners
-    from ...deps.dependency_graph import DependencyNode
-
-    nodes = [
-        DependencyNode(package=None, dependency_ref=row.to_dependency_ref(), depth=row.depth)
-        for key, row in post.dependencies.items()
-        if key != "."
-    ]
-    ordered, _winners = _select_dependency_winners(nodes)
-    return {
-        node.dependency_ref.get_unique_key(): (node.depth, index)
-        for index, node in enumerate(ordered)
-    }
 
 
 def _file_records(post: Any) -> dict[str, list]:

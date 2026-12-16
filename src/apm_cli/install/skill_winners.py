@@ -20,6 +20,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,48 @@ def declaration_order(manifest_dependencies, lockfile=None, resolved=()) -> dict
     for offset, (_depth, _repo_url, key) in enumerate(ranked_entries):
         order.setdefault(key, len(deps) + offset)
     return order
+
+
+@dataclass(frozen=True)
+class PrecedenceIndex:
+    """The one same-name precedence for skills, agents, prompts and instructions (#5832,
+    #6300, #6610, OpenAPM req-pr-003), for install, uninstall rebuild, re-anchor and
+    replay alike.
+
+    Packages rank by ``(depth, declared index, unique key)``, a total order: the
+    shallowest first, then the first declared (:func:`declaration_order`), then the key.
+    Built once per decision; ranking a key is O(1).
+    """
+
+    depths: Mapping[str, int] = field(default_factory=dict)
+    declared: Mapping[str, int] = field(default_factory=dict)
+
+    def rank(self, key: str) -> tuple[int, int, str]:
+        return (self.depths.get(key, UNRANKED_DEPTH), self.declared.get(key, UNRANKED_DEPTH), key)
+
+    def depth(self, key: str) -> int:
+        return self.depths.get(key, UNRANKED_DEPTH)
+
+    def ranks(self, key: str) -> bool:
+        """Whether *key* has a depth this index knows."""
+        return key in self.depths
+
+    def first(self, keys: Iterable[str]) -> str | None:
+        """The key that wins among *keys*, or ``None`` when there is none."""
+        return min(keys, key=self.rank, default=None)
+
+    def ordered(self, keys: Iterable[str]) -> list[str]:
+        return sorted(keys, key=self.rank)
+
+    @classmethod
+    def from_lock(cls, lockfile: Any, declared: Mapping[str, int]) -> PrecedenceIndex:
+        """The lock as the current graph (uninstall, re-anchor, replay): its depths."""
+        depths = {
+            key: row.depth
+            for key, row in (lockfile.dependencies.items() if lockfile is not None else ())
+            if key != "." and isinstance(row.depth, int)
+        }
+        return cls(depths, dict(declared))
 
 
 def project_declaration_order(project_root, lockfile=None) -> dict[str, int]:

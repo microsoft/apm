@@ -15,7 +15,7 @@ the same rank.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -177,16 +177,6 @@ def replay_in_rank(
         yield from (entry for _, entry in sorted(enumerate(prepared), key=rank))
     finally:
         _REPLAY.reset(token)
-
-
-def path_winner(candidates: Iterable[str], depths: Mapping[str, int], declared: Mapping[str, int]):
-    """The package a fresh install leaves a same-name path with: the first to claim it in
-    integration order, shallowest first, then declaration rank (#6610). Uninstall's
-    re-anchor predicts writers through this, never its own ranking."""
-    ranked_keys = sorted(
-        candidates, key=lambda key: (depths.get(key, _UNRANKED), declared.get(key, _UNRANKED), key)
-    )
-    return ranked_keys[0] if ranked_keys else None
 
 
 def seed_recorded_owners(lockfile: Any, render_root: Path) -> None:
