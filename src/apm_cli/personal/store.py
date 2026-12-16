@@ -359,8 +359,13 @@ def read_record(checkout: Checkout) -> Record:
     path = checkout.record_path
     if _record_linked(checkout):
         return Record(problem="linked")
-    if not os.path.lexists(path):
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
         return Record()
+    except OSError:
+        # Only a missing record is absent: one that cannot be examined is (#6608 A1).
+        return Record(problem="unreadable")
     try:
         if path.stat().st_size > _MAX_RECORD_BYTES:
             raise ValueError("too large")
