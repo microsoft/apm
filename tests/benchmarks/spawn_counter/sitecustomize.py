@@ -24,6 +24,11 @@ engine invariants, not budget rows.
 ``APM_PERF_COUNT_MASKS=1`` counts the output masking of resolved credential values
 (#6768): ``secret_mask_calls`` (texts rendered while a value is registered) and
 ``secret_mask_scans`` (one substring scan per registered form per text), in ``calls``.
+
+``APM_PERF_PIN_CLOCK=1`` makes ``time.time()`` whole seconds (rule (e)). A verdict
+record hashes ``repr()`` of its timestamps, whose width follows the clock's last
+digits, so hashed_bytes moves by two bytes per character. With the pin every
+timestamp has one width, and two runs hash the same bytes.
 """
 
 import atexit
@@ -33,6 +38,22 @@ import sys
 import threading
 
 _LOG = os.environ.get("APM_PERF_SPAWN_LOG")
+
+
+def whole_seconds(clock):
+    """*clock* truncated to whole seconds: ``repr()`` of each reading and of a whole
+    number of seconds added to it has one width (until the year 2286)."""
+
+    def pinned():
+        return float(int(clock()))
+
+    return pinned
+
+
+if os.environ.get("APM_PERF_PIN_CLOCK") == "1":
+    import time
+
+    time.time = whole_seconds(time.time)
 
 if _LOG:
     _counts = {}
@@ -364,4 +385,5 @@ def _chain_next_sitecustomize():
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
 
 
-_chain_next_sitecustomize()
+if __name__ == "sitecustomize":  # a test loading this file by path chains nothing
+    _chain_next_sitecustomize()
