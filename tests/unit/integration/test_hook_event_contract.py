@@ -275,26 +275,39 @@ def test_a_no_hooks_harness_retires_an_older_local_bundles_hooks_too(tmp_path) -
     assert not sidecar.exists()
 
 
-def test_a_no_hooks_harness_retires_the_hooks_an_older_apm_wrote(tmp_path) -> None:
-    """#6694: the next install removes APM's Windsurf hook entries; the user's stay."""
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_no_hooks_harness_retires_the_hooks_an_older_apm_wrote(
+    tmp_path, monkeypatch, scope
+) -> None:
+    """#6694: the next install removes APM's Windsurf hook entries; the user's stay.
+
+    Retirement edits the file as a merged config (retirement_hook_config) even though
+    is_merged_hook_config no longer names it for the edit hint: only APM's claimed
+    entry goes, the user's entry is kept as it was, never the whole file (QL)."""
     import json
 
+    from apm_cli.install.local_edits import is_merged_hook_config
     from apm_cli.install.manifest_reconcile import reconcile_dropped_merge_hook_targets
 
+    user = scope == "user"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = tmp_path / ("home" if user else "proj")
+    target = KNOWN_TARGETS["windsurf"].for_scope(user_scope=user)
     # What an older APM left: its entry plus the sidecar claim, beside the user's own entry.
-    project = tmp_path / "proj"
-    (project / ".windsurf").mkdir(parents=True)
+    config = root / target.root_dir / "hooks.json"
+    config.parent.mkdir(parents=True)
     apm = {"matcher": "", "hooks": [{"type": "command", "command": "echo apm"}]}
-    mine = {"hooks": [{"type": "command", "command": "echo mine"}]}
-    config = project / ".windsurf" / "hooks.json"
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine"}]}
     config.write_text(json.dumps({"hooks": {"PreToolUse": [apm, mine]}}))
-    sidecar = project / ".windsurf" / "apm-hooks.json"
+    sidecar = config.parent / "apm-hooks.json"
     sidecar.write_text(json.dumps({"PreToolUse": [{**apm, "_apm_source": "pkg"}]}))
 
-    reconcile_dropped_merge_hook_targets(project, [KNOWN_TARGETS["windsurf"]], None)
+    reconcile_dropped_merge_hook_targets(root, [target], None, user_scope=user)
 
+    assert config.exists(), "the user's file is edited, never removed"
     assert json.loads(config.read_text())["hooks"] == {"PreToolUse": [mine]}
     assert not sidecar.exists()
+    assert not is_merged_hook_config(f"{target.root_dir}/hooks.json")
 
 
 def test_only_retirement_reads_the_retired_hook_table() -> None:

@@ -7,7 +7,7 @@
     "T-8a": {"ceiling": 0, "burn_down": "1.0.0"},
     "T-8b": {"ceiling": 1, "burn_down": "1.0.0"},
     "T-8c": {"ceiling": 3, "burn_down": "1.0.0"},
-    "harness": {"ceiling": 443, "burn_down": "1.0.0"}
+    "harness": {"ceiling": 441, "burn_down": "1.0.0"}
   },
   "bumps": [
     {"lane": "T-8a", "from": 15, "to": 68, "reason": "#5510 wave 1: O1, O6 and O9 ids derived from their applies predicates (argv, else the step's cmd) enter as pending (runner checks them in wave 2)"},
