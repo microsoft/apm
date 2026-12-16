@@ -161,6 +161,8 @@ class InstallContext:
     ref_freshness_policy: RefFreshnessPolicy | None = None  # resolve
     callback_downloaded: dict[str, Any] = field(default_factory=dict)  # resolve
     callback_failures: set[str] = field(default_factory=set)  # resolve
+    # Local paths refused for their declarer (req-mf-016 (e), #2818): they fail the install.
+    refused_remote_local_keys: set[str] = field(default_factory=set)  # resolve
     # Digests of each local copy an update resolved, taken before validation
     # normalizes it: the content install would lock (#5463).
     local_copy_digests: dict[str, Any] = field(default_factory=dict)  # resolve
@@ -217,6 +219,9 @@ class InstallContext:
     resolved_local_plugins: dict[str, Any] = field(default_factory=dict)
     # Unchanged local plugins whose cached image proved itself this run (#5838).
     sealed_local_plugins: dict[str, Any] = field(default_factory=dict)
+    # Plain local packages whose image resolve proved equal to its source this run,
+    # with the image's digests: integrate keeps and records them, no recopy (#6704).
+    kept_local_images: dict[str, Any] = field(default_factory=dict)
     # dep_key -> ((value, "sha256:<hex>"), ...) a replay verified against sealed bytes:
     # the lock records these instead of re-reading the deployed files (#5838).
     package_verified_hashes: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)

@@ -711,6 +711,8 @@ install-deployment-skill-adoption-baseline
 install-deployment-skill-adoption-trusted-receipt
 install-deployment-selection-merge
 install-deployment-server-name-rule
+install-deployment-same-name-claim-seed
+install-deployment-same-name-precedence
 install-deployment-locked-skill-subset-reconstruction
 install-deployment-lsp-capability-gate
 install-deployment-lsp-lifecycle
@@ -720,6 +722,7 @@ install-deployment-manifest-snapshot
 install-deployment-manifest-text-read
 install-deployment-package-hash-writer
 install-deployment-sealed-registry-probe
+install-deployment-sealed-source-reader
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
@@ -877,8 +880,10 @@ registry_delegation.experimental_target_hints
 registry_delegation.harness_name_literals
 registry_delegation.harness_user_root_resolution
 registry_delegation.host_backend_dispatch
+registry_delegation.init_discovery_user_profiles
 registry_delegation.install_layering
 registry_delegation.install_target_selection
+registry_delegation.intentional_stdout
 registry_delegation.json_error_source_free
 registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate
@@ -896,6 +901,7 @@ registry_delegation.personal_state_readers
 registry_delegation.policy_ref_redaction
 registry_delegation.policy_target_projection
 registry_delegation.process_interrupt_signals
+registry_delegation.project_scope_eligibility
 registry_delegation.root_cli_output_mode
 registry_delegation.runtime_descriptors
 registry_delegation.runtime_setup_runnable

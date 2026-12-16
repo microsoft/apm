@@ -1368,6 +1368,15 @@ MCP_REGISTRY_URL_SET = _entry(
     "apm config set mcp-registry-url <url>",
     "use your proxied MCP registry (replace <url>)",
 )
+# A same-repository path child whose declarer's fetch and lock row record no full
+# commit is refused (req-mf-016 (e)(2), #2818); an update resolves and pins it. The
+# declarer may be transitive, which 'apm update <package>' cannot name, so the
+# remedy refreshes the project.
+SAME_REPO_CHILD_UNPINNED = _entry(
+    "same-repo-child-unpinned",
+    "apm update",
+    "pin it to the commit its declaring package's ref resolves to",
+)
 # -- end W3 deps-compilation --
 # -- W3 plugins-runtime --
 # Advice printed by adapters/, agent_plugins/, claude_plugins/, codex_plugins/,

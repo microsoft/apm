@@ -35,7 +35,9 @@ eval "$(apm auth github.com --export)"
 ```
 
 `apm auth` does not register a marketplace or install anything; it only
-resolves or helps you create a token for `HOST`.
+resolves or helps you create a token for `HOST`. With `--export`, stdout is
+exactly one LF-terminated `export VAR='<token>'` line with the real token;
+narration goes to stderr.
 
 ## Token precedence chain
 

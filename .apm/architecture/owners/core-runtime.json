@@ -30,6 +30,7 @@
       ],
       "guards": [
         "registry-delegation-install-target-selection",
+        "registry-delegation-project-scope-eligibility",
         "registry-delegation-audit-target-selection",
         "registry-delegation-policy-target-projection"
       ]
@@ -77,6 +78,7 @@
       "guards": [
         "registry-delegation-console-construction",
         "registry-delegation-console-streams",
+        "registry-delegation-intentional-stdout",
         "registry-delegation-json-error-source-free"
       ]
     },

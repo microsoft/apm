@@ -8,10 +8,10 @@ too, since copy2 and ``os.utime`` restore an old ``mtime`` while ``ctime`` moves
 The window follows the filesystem's timestamp grain, read from the token's own
 ``ctime`` (user space cannot set it): sub-millisecond digits mean a fine-grained
 filesystem, whose ticks are kernel clock ticks, so a short window holds; a
-coarse one (FAT, HFS+, exFAT) keeps the full window. The short window also needs
-a filesystem this host's clock stamps (:func:`clock_is_host`): a network server
-stamps with its own clock, and a skew past the short window would trust a racy
-token.
+coarse one (FAT, HFS+, exFAT) keeps the full window. Any trust needs a
+filesystem this host's clock stamps (:func:`clock_is_host`): a network server
+stamps with its own clock, and a skew can make a fresh write look old by any
+amount, so on network filesystems every read is hashed.
 This is the one owner of that rule; a caller never compares timestamps itself.
 """
 
@@ -112,7 +112,8 @@ def trusted(
     were read) still describe a file showing *stamp*: written a full
     :func:`racy_window_ns` earlier, where ctime moves on every change (otherwise
     the caller hashes). *host_clock* is the caller's :func:`clock_is_host` for the
-    file's filesystem; left False, the full window applies.
+    file's filesystem; left False, nothing is trusted: a server that stamps with
+    its own clock can make a fresh write look old by any skew, so every read hashes.
 
     *ctime_is_change_time* defaults to :func:`platform_ctime_is_change_time`; a caller
     states it to judge another platform's rule.
@@ -121,4 +122,4 @@ def trusted(
         ctime_is_change_time = platform_ctime_is_change_time()
     window = racy_window_ns(stamp, host_clock=host_clock) if len(stamp) == 5 else RACY_NS
     racy = len(stamp) != 5 or written_at(stamp) > verified_at - window
-    return ctime_is_change_time and not racy
+    return host_clock and ctime_is_change_time and not racy

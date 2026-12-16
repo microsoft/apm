@@ -32,9 +32,11 @@ steps:
   - n: 2
     run: [apm lock export --format cyclonedx -o sbom.json]
     exit: 0
+    # O2 (#6511): the page that shows this command's output.
     docs:
-      page: reference/cli/lock.md
+      page: enterprise/drift-detection.md
       commands: [apm lock export --format cyclonedx -o sbom.json]
+      output: ["[+] SBOM written to sbom.json (format=cyclonedx)"]
     files: [sbom.json]
     key_lines: ["[+] SBOM written to sbom.json (format=cyclonedx)"]
   - n: 3

@@ -85,22 +85,28 @@ outside `skills/<name>/` installs only when you name it with `--skill`.
 Register the same marketplace with APM, then install plugins by the same `name@marketplace`:
 
 ```bash frame="terminal"
-apm marketplace add anthropics/claude-code
+apm marketplace add anthropics/claude-code --ref v2.1.328
 apm install commit-commands@claude-code-plugins
 ```
 
 ```text frame="none"
 [+] Marketplace 'claude-code-plugins' registered (12 plugins)
 ...
-  [+] github.com/anthropics/claude-plugins-official/plugins/commit-commands#main
-  |-- 3 commands integrated -> .claude/commands/
+  [+] github.com/anthropics/claude-plugins-official/plugins/commit-commands #main @1a2c79d4
+...
+[!] APM did not list marketplace 'apm-p-<id>' for Claude Code: Claude Code does not trust <PROJECT> yet. Open the folder in Claude and accept the trust prompt, then run 'apm install' to list the project's marketplace for Claude Code.
+1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot). Start a new session, or run /reload-plugins in Claude, to load them.
+...
+  [!] [anthropics/claude-plugins-official/plugins/commit-commands] installed as a native plugin. Native plugins are reported not to load in git worktrees, in non-interactive claude -p runs (including claude-code-action) and in Copilot CLI 1.0.106.
+[*] Installed 1 APM dependency in 2.3s.
 ```
 
 APM uses the name the marketplace declares, so `name@marketplace` matches what you typed in
 Claude Code. It records the plugin's git source in `apm.yml` and its commit in the lockfile,
-and writes the plugin's commands, skills and agents into `.claude/`. Claude Code then loads
-them as project files, so `/plugin` does not list the plugin. Pin the marketplace with
-`--ref` or `owner/repo#tag`, as APM's warning suggests. Details:
+copies the plugin whole to `.agents/plugins/commit-commands/`, and declares it in
+`.claude/settings.json` and `.github/copilot/settings.json`, so Claude Code loads the
+publisher's plugin as is. `--ref` pins the marketplace to a tag (`owner/repo#tag` works
+too); without one, APM warns that the default branch can move. Details:
 [Install plugins](../../consumer/install-plugins/) and
 [Install from a marketplace](../../consumer/installing-from-marketplaces/).
 

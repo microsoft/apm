@@ -15,9 +15,13 @@ steps:
   - n: 1
     run: [apm targets]
     exit: 0
+    # O2 (#6511): the page's sample is another project's state; its table header is this one's.
     docs:
       page: reference/cli/targets.md
       commands: [apm targets]
+      output:
+        - "  TARGET       STATUS     SOURCE                                   DEPLOY DIR"
+        - "  ------------ ---------- ---------------------------------------- ----------"
     files: []
     key_lines: ["claude       active", "copilot      active", "apm.yml"]
   - n: 2
