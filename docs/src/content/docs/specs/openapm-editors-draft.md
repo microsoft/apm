@@ -694,9 +694,9 @@ Seed totals:
 
 | Disposition | Rows |
 |---|---:|
-| carried unchanged | 136 |
+| carried unchanged | 135 |
 | to settle | 0 |
-| revised | 7 |
+| revised | 8 |
 | revised; to settle | 0 |
 | carried; verdict note | 3 |
 | held for its Section 9.3 panel | 3 |
@@ -818,7 +818,7 @@ Seed totals:
 | [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | MUST | 8.5.3 | consumer | 0.1.87 (verdict only); 0.1.89 pending registry entry (PR #6613): revised; 0.1.99 (deprecation; text change scheduled for 1.0.0, none in rc.2) | - | revised |
 | [req-tg-009](/apm/specs/openapm-v01/#req-tg-009) | MUST | 8.5.1 | consumer | - | - | carried unchanged |
 | [req-tg-010](/apm/specs/openapm-v01/#req-tg-010) | MUST | 8.5.4 | consumer | - | - | carried unchanged |
-| [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) | MUST | 8.5.5 | consumer | - | - | carried unchanged |
+| [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) | MUST | 8.5.5 | consumer | 0.1.89 pending registry entry (PR #6613): back-reference (reconciliation, PR #6805) | - | revised |
 | [req-tg-012](/apm/specs/openapm-v01/#req-tg-012) | MUST | 8.5.6 | consumer | - | - | carried unchanged |
 | [req-tg-013](/apm/specs/openapm-v01/#req-tg-013) | MUST | 8.5.7 | consumer | - | 0.1.74 (adopted) | carried unchanged |
 | [req-tg-014](/apm/specs/openapm-v01/#req-tg-014) | MUST | 8.5.8 | consumer | - | - | carried unchanged |
@@ -886,7 +886,7 @@ panel ran on PR #6613 for two rounds and recommended fold-and-ship at 7.5
 the signer's dispositions follow it
 (https://github.com/microsoft/apm/pull/6613#issuecomment-7742087918). So
 no ledger row is held for 0.1.89: req-mf-030 is new, and req-tg-008,
-req-lk-020, req-lk-021 and req-na-002 are revised.
+req-lk-020, req-lk-021, req-na-002 and req-tg-011 are revised.
 
 **Still needed for adoption.**
 
@@ -945,7 +945,7 @@ fills the date):
 
 | Amendment | Issue | Class | Requirements affected | Status |
 |--------|-------|-------|--------------------------|--------|
-| 0.1.89 | #6615 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | req-mf-030 (new); [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (revised in place); back-references in [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), [req-lk-021](/apm/specs/openapm-v01/#req-lk-021) and [req-na-002](/apm/specs/openapm-v01/#req-na-002); Section 8.4 lead sentence (revised in place; adding `targets:` is verdict-neutral) | Adopted by the editor at the rc.2 cut, YYYY-MM-DD; advisory panels PR #6613 (amendment) and PR #6805 (adoption reconciliation) |
+| 0.1.89 | #6615 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | req-mf-030 (new); [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (revised in place); back-references in [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), [req-lk-021](/apm/specs/openapm-v01/#req-lk-021), [req-na-002](/apm/specs/openapm-v01/#req-na-002) and [req-tg-011](/apm/specs/openapm-v01/#req-tg-011); Section 8.4 lead sentence (revised in place; adding `targets:` is verdict-neutral) | Adopted by the editor at the rc.2 cut, YYYY-MM-DD; advisory panels PR #6613 (amendment) and PR #6805 (adoption reconciliation) |
 
 With 0.1.89 alone the statement count is 154 (149 MUST, 5 SHOULD). With
 0.1.100 also adopted at the cut it is 157 (151 MUST, 6 SHOULD), and the
@@ -957,7 +957,7 @@ already revises the three places in v0.1 that reject an empty list: the
 Section 4.2 `targets` row ("non-empty list"), req-tg-008 ("a null or empty
 `targets:` value ... MUST be rejected") and Appendix A, which selects
 `manifest-v0.1.89.schema.json` in place of the resources whose `targets`
-list carries `minItems: 1`. Three passages still conflict with `targets:
+list carries `minItems: 1`. Four passages still conflict with `targets:
 []`:
 
 1. Section 8.4, opening sentence: "When the user has not specified a
@@ -1031,8 +1031,9 @@ list carries `minItems: 1`. Three passages still conflict with `targets:
    activation for a personal target follows 0.1.89 clause (f)", adopting
    0.1.94 forbids project-scope native activation for the personal targets
    of any team, not only an empty one. The 0.1.94 entry records that
-   effect, and it was accepted by the #6608 scope owner, INT, 16 Dec. The req-na-002 back-reference then adds "or a personal target
-   under amendment 0.1.94".
+   effect, and it was accepted by the #6608 scope owner, INT, 16 Dec. The
+   req-na-002 back-reference then adds "or a personal target under
+   amendment 0.1.94".
 3. req-tg-008 term (a), "the project's currently active targets", names no
    target for an empty team. The effective target intersection would then
    be empty for the personal output that clause (e) permits, and a
@@ -1043,6 +1044,20 @@ list carries `minItems: 1`. Three passages still conflict with `targets:
    adopted, term (a) also includes the personal targets that 0.1.94 admits
    beside any team target set, and the 0.1.94 entry (PR #6608) states
    this.
+4. req-tg-011 says that when "an earlier operation registered the
+   dependency but the current effective target intersection no longer
+   selects that native lifecycle, the consumer MUST retire the
+   dependency's consumer-owned catalog, activation, and ownership
+   entries". For a project that changes to `targets: []`, clause (c) of
+   req-mf-030 instead preserves that state unchanged until the clause (d)
+   migration or removal of the owning dependency, as shipped APM does (a
+   prior native row is carried until the migration, PR #6613). At adoption
+   req-tg-011 gains: "For a project manifest that declares an empty
+   `targets:` list, the consumer retires a registration that an earlier
+   operation made for a team target only under clause (d) of
+   req-mf-030 or [req-lk-024](/apm/specs/openapm-v01/#req-lk-024); until then clause (c)
+   of req-mf-030 preserves it, and the retirement duty above does not
+   apply to it."
 
 Checked and not in conflict:
 
@@ -1066,11 +1081,13 @@ Checked and not in conflict:
   marketplace entry and activation entries are removed only under clause
   (d) or req-lk-024, and the lockfile written by that removal no longer
   holds the record;
-- req-tg-011 and req-tg-013: clause (f) as reconciled above makes
-  req-tg-011 govern a schema-bearing Agent Plugins v1 dependency of an
-  empty team, and it admits a req-tg-013 registration only where that
-  registration writes solely to paths that clause (e) admits, so no
-  registration writes a tracked settings file for an empty team;
+- req-tg-011 and req-tg-013: for new output, clause (f) as reconciled
+  above makes req-tg-011 govern a schema-bearing Agent Plugins v1
+  dependency of an empty team, and it admits a req-tg-013 registration
+  only where that registration writes solely to paths that clause (e)
+  admits, so no registration writes a tracked settings file for an empty
+  team; the req-tg-011 retirement duty for a prior registration is
+  reconciled in item 4 above;
 - Section 10.18: activation still derives only from the lockfile, clause
   (f) adds no activation path, and the req-na-002 back-reference keeps the
   root-digest drift check on the committed roots that a preserved record
