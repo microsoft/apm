@@ -590,9 +590,10 @@ def test_apply_over_a_legacy_apm_lock_keeps_its_untranslated_mcp_stamp(
 
     onboarding.run(_APPLY, "apply-over-pre-037-lock")
 
-    written = (onboarding.root / "apm.lock.yaml").read_text(encoding="utf-8")
-    pinned = LockFile.read(onboarding.root / "apm.lock.yaml")
-    assert pinned.apm_version == "0.36.0", written
+    lock_path = onboarding.root / "apm.lock.yaml"
+    assert "legacy-srv" in lock_path.read_text(encoding="utf-8")
+    pinned = LockFile.read(lock_path)
+    assert pinned.apm_version == "0.36.0", lock_path.read_text(encoding="utf-8")
     assert pinned.mcp_target_servers == {"copilot": ["legacy-srv"]}
     assert _REFERENCE in pinned.dependencies
 
@@ -744,7 +745,13 @@ def test_apply_over_a_legacy_hashed_lock_names_a_remedy_that_converges(
     said = " ".join((refused.stdout + refused.stderr).split())
     assert refused.returncode == 1, said
     assert _LEGACY_REMEDY in said and said.count("[x]") == 1, said
-    assert_snapshot_set_unchanged(before, onboarding.artifacts())
+    # Project state is untouched; HOME gains only the lifecycle locks every apply takes
+    # before it reads the lock (install/locking.py acquire_lifecycle_lock), as at :151.
+    assert_only_snapshot_paths_changed(
+        before,
+        onboarding.artifacts(),
+        {"home": {".apm/.apm-lifecycle.lock", *_DEPLOYMENT_ROOT_LOCK_PATHS}},
+    )
     # The remedy, exactly as printed, then apply again: the pin is written.
     onboarding.run(("install", "--no-policy"), "remedy")
     assert load_yaml(lock_path)["lockfile_version"] == "4", lock_path.read_text("utf-8")

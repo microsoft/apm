@@ -35,7 +35,7 @@ steps:
   - n: 3
     run: [apm init --discover --apply --yes]
     exit: 0
-    files: [apm.yml]
+    files: [apm.yml, apm.lock.yaml]
     key_lines:
       - "[i] apm.yml dependencies.apm: path: ./.claude/skills/review"
       - "[*] Updated consumer apm.yml. Run 'apm install' separately."

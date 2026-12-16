@@ -82,16 +82,12 @@ def pin_local_skills(
     origin = source if source is not None else lock_path
     existing = LockFile.read(origin) if origin.exists() else None
     lock = existing or LockFile()
-    rows: dict[str, LockedDependency] = {}
+    new: dict[str, DependencyReference] = {}
     for reference in references:
         key = reference.get_unique_key()
-        if key not in rows and not lock.has_dependency(key):
-            row = LockedDependency.from_dependency_ref(
-                reference, resolved_commit=None, depth=1, resolved_by=None
-            )
-            row.content_hash = _fingerprint(lock_path.parent / reference.local_path)
-            rows[key] = row
-    if not rows:
+        if key not in new and not lock.has_dependency(key):
+            new[key] = reference
+    if not new:
         return False
     if existing is not None and not existing.framed_content_hashes:
         # A legacy stream holds no pin: upgrade it first (apm install promotes it), unless
@@ -111,9 +107,17 @@ def pin_local_skills(
             "CI is set and apm.lock.yaml exists, so discovery leaves it unchanged. "
             "Apply discovery outside CI, then commit apm.yml and apm.lock.yaml."
         )
-    for row in rows.values():
+    for reference in new.values():
+        row = LockedDependency.from_dependency_ref(
+            reference, resolved_commit=None, depth=1, resolved_by=None
+        )
+        row.content_hash = _fingerprint(lock_path.parent / reference.local_path)
         lock.add_dependency(row)
-    if not lock.write(lock_path, pending_manifest=manifest):
+    # A legacy apm.lock is this write's baseline, as for install: its carried pre-0.37
+    # MCP claims keep the stamp that records their meaning.
+    legacy = existing is not None and origin != lock_path
+    baseline = {"existing_lockfile": LockFile.read(origin)} if legacy else {}
+    if not lock.write(lock_path, pending_manifest=manifest, **baseline):
         return False
     flush_lockfile_writes()
     return True

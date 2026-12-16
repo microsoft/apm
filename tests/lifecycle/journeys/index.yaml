@@ -1847,6 +1847,7 @@ journeys:
     forbidden_lines: []
     files:
     - apm.yml with local path deps
+    - apm.lock.yaml with each consented skill pinned in place
     oracles:
     - O6
     - O9
