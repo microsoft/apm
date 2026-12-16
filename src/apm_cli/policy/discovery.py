@@ -944,21 +944,10 @@ def _discover_policy(
     must always be treated fail-closed by callers.
     """
     if policy_override:
-        # A URL is never shadowed by a checkout file such as ``https:/host/p.yml``.
-        is_url = policy_override.startswith(("http://", "https://"))
         path = _expand_policy_path(policy_override)
-        if (refused := _ref_kind.ambiguous_policy_ref(policy_override, path)) is not None:
-            return refused
-        if not is_url and path.exists() and path.is_file():
-            return _load_from_file(path, expected_hash=expected_hash)
-        if not is_url and _is_unambiguous_local_policy_path(policy_override):
-            kind = "path is not a file" if path.exists() else "file not found"
-            return PolicyFetchResult(
-                error=f"Policy {kind}: {policy_override}",
-                source=f"file:{policy_override}",
-                outcome="absent",
-                not_found=True,
-            )
+        load = lambda file: _load_from_file(file, expected_hash=expected_hash)  # noqa: E731
+        if (local := _ref_kind.local_override(policy_override, path, load=load)) is not None:
+            return local
         if policy_override.startswith("http://"):
             return PolicyFetchResult(
                 error="Refusing plaintext http:// policy URL -- use https://",
@@ -998,13 +987,7 @@ def _discover_policy(
     )
 
 
-def _is_unambiguous_local_policy_path(ref: str) -> bool:
-    """True when *ref* can only be a local path (``owner/name.yml`` stays a repo ref)."""
-    if ref.startswith(("https://", "http://")):
-        return False
-    if ref.startswith((".", "/", "~")) or "\\" in ref or Path(ref).is_absolute():
-        return True
-    return "/" not in ref and ref.lower().endswith((".yml", ".yaml"))
+_is_unambiguous_local_policy_path = _ref_kind.unambiguous_local_path
 
 
 def _load_from_file(path: Path, *, expected_hash: str | None = None) -> PolicyFetchResult:

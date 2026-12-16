@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import json
 import os
@@ -23,12 +22,8 @@ from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import GitCommit, LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackage, LocalPackageFactory
-from tests.utils.local_scripted_https_proxy import (
-    ScriptedHttpsProxy,
-    ScriptedRequest,
-    ScriptedResponse,
-    local_scripted_https_proxy,
-)
+from tests.utils.local_scripted_https_proxy import ScriptedHttpsProxy
+from tests.utils.remote_policy_leaf import remote_policy_leaf
 
 pytestmark = [
     pytest.mark.e2e,
@@ -202,37 +197,60 @@ def _policy_cache_bytes(
     project_root: Path,
     *,
     env: dict[str, str],
+    repo_ref: str,
 ) -> tuple[bytes, bytes]:
-    """Return the sole persisted merged-policy and metadata byte images."""
+    """Return the merged-policy and metadata byte images of the one entry for *repo_ref*."""
     from apm_cli.policy.discovery import _get_cache_dir
 
     with patch.dict(os.environ, env, clear=True):
         cache_root = _get_cache_dir(project_root)
-    metadata_paths = tuple(cache_root.glob("*.meta.json"))
-    policy_paths = tuple(cache_root.glob("*.yml"))
-    assert len(metadata_paths) == 1
-    assert len(policy_paths) == 1
-    return policy_paths[0].read_bytes(), metadata_paths[0].read_bytes()
+    metadata_paths = [
+        path
+        for path in cache_root.glob("*.meta.json")
+        if json.loads(path.read_bytes()).get("repo_ref") == repo_ref
+    ]
+    assert len(metadata_paths) == 1, sorted(p.name for p in cache_root.iterdir())
+    policy_path = cache_root / f"{metadata_paths[0].name.removesuffix('.meta.json')}.yml"
+    return policy_path.read_bytes(), metadata_paths[0].read_bytes()
 
 
-def _policy_status_args(*, cold: bool) -> tuple[str, ...]:
+def _cache_entries(project_root: Path, *, env: dict[str, str]) -> dict[str, Path]:
+    """Each policy cache entry's metadata path, by ``repo_ref``."""
+    from apm_cli.policy.discovery import _get_cache_dir
+
+    with patch.dict(os.environ, env, clear=True):
+        cache_root = _get_cache_dir(project_root)
+    return {
+        json.loads(path.read_bytes()).get("repo_ref"): path
+        for path in cache_root.glob("*.meta.json")
+    }
+
+
+def _cache_repo_refs(project_root: Path, *, env: dict[str, str]) -> set[str]:
+    """Every ``repo_ref`` the policy cache holds an entry for."""
+    return set(_cache_entries(project_root, env=env))
+
+
+def _policy_status_args(*, cold: bool, source: str = _POLICY_SOURCE) -> tuple[str, ...]:
     """Return public status arguments for one discovery temperature."""
     args = (
         "policy",
         "status",
         "--policy-source",
-        _POLICY_SOURCE,
+        source,
         "--json",
         "--check",
     )
     return (*args, "--no-cache") if cold else args
 
 
-def _audit_args(*, cold: bool, policy_source: bool = True) -> tuple[str, ...]:
+def _audit_args(
+    *, cold: bool, policy_source: bool = True, source: str = _POLICY_SOURCE
+) -> tuple[str, ...]:
     """Return structured public audit arguments for the Govern matrix."""
     args = ["audit", "--ci", "--no-fail-fast", "--no-drift", "--format", "json"]
     if policy_source:
-        args.extend(("--policy", _POLICY_SOURCE))
+        args.extend(("--policy", source))
     if cold:
         args.append("--no-cache")
     return tuple(args)
@@ -250,20 +268,9 @@ def _remote_policy(
     project_root: Path, leaf_text: str, *, env: dict[str, str]
 ) -> Iterator[tuple[dict[str, str], ScriptedHttpsProxy]]:
     """Serve *leaf_text* at R's remote meaning: its host's contents API."""
-    host, repo_path = _POLICY_SOURCE.split("/", 1)
-    route = f"/api/v3/repos/{repo_path}/contents/apm-policy.yml"
-    body = json.dumps(
-        {"encoding": "base64", "content": base64.b64encode(leaf_text.encode()).decode()}
-    ).encode()
-
-    def contents(request: ScriptedRequest) -> ScriptedResponse:
-        if request.path != route:
-            return ScriptedResponse(404)
-        return ScriptedResponse(200, {"Content-Type": "application/json"}, body)
-
     tls = project_root.parent / f"{project_root.name}-remote-tls"
-    with local_scripted_https_proxy(tls, {host: contents}) as proxy:
-        yield {**proxy.child_environment(env), "ADO_APM_PAT": _REMOTE_PAT}, proxy
+    with remote_policy_leaf(_POLICY_SOURCE, leaf_text, tls, env, pat=_REMOTE_PAT) as served:
+        yield served
 
 
 def _run_policy_matrix(
@@ -277,10 +284,17 @@ def _run_policy_matrix(
     expected_status_returncode: int = 0,
 ) -> _PolicyMatrix:
     """Evaluate the same real project from local source and merged cache."""
+    # Each matrix starts without R's entry from an earlier matrix on this
+    # project, so the warm leg shows the cold file entry never answers R.
+    if (stale := _cache_entries(project_root, env=env).get(_POLICY_SOURCE)) is not None:
+        stale.with_name(stale.name.removesuffix(".meta.json") + ".yml").unlink()
+        stale.unlink()
     leaf = _write_policy_leaf(project_root, strict_policy)
+    # The cold leg reads the file by its path form; bare R is a repository (#6475).
+    cold_source = f"./{_POLICY_SOURCE}"
     cold_status = _run_expected(
         runner,
-        _policy_status_args(cold=True),
+        _policy_status_args(cold=True, source=cold_source),
         expected_returncode=expected_status_returncode,
         scenario_id=f"{scenario_id}-cold-status",
         cwd=project_root,
@@ -288,13 +302,18 @@ def _run_policy_matrix(
     )
     cold_audit = _run_expected(
         runner,
-        _audit_args(cold=True),
+        _audit_args(cold=True, source=cold_source),
         expected_returncode=expected_audit_returncode,
         scenario_id=f"{scenario_id}-cold-audit",
         cwd=project_root,
         env=env,
     )
-    cold_cache_policy, cold_cache_metadata = _policy_cache_bytes(project_root, env=env)
+    file_key = f"file:{os.path.realpath(leaf)}"
+    cold_cache_policy, cold_cache_metadata = _policy_cache_bytes(
+        project_root, env=env, repo_ref=file_key
+    )
+    # The file's entry is keyed by its resolved path: it can never answer R.
+    assert file_key in _cache_repo_refs(project_root, env=env)
 
     # The file at R is gone, so R now names the remote repository; the remote
     # serves the same leaf and the product fetches and caches it itself.
@@ -328,7 +347,10 @@ def _run_policy_matrix(
             env=remote_env,
         )
         warm_cached_requests = len(proxy.requests_to(_REMOTE_HOST))
-    warm_cache_policy, warm_cache_metadata = _policy_cache_bytes(project_root, env=env)
+    warm_cache_policy, warm_cache_metadata = _policy_cache_bytes(
+        project_root, env=env, repo_ref=_POLICY_SOURCE
+    )
+    assert {file_key, _POLICY_SOURCE} <= _cache_repo_refs(project_root, env=env)
 
     return _PolicyMatrix(
         cold_status=_json_output(cold_status),
@@ -735,6 +757,7 @@ def _assert_policy_cache_contract(matrix: _PolicyMatrix) -> None:
     assert matrix.cold_status["enforcement"] == "block"
     # The file at R is gone: R's remote is fetched once, then served from cache
     # (was: the deleted file's cached composition served as R's remote, #6475).
+    # The cold "./R" entry never answers the R lookup: it misses and fetches.
     assert matrix.warm_fetch_status["cached"] is False
     assert matrix.warm_fetch_requests > 0
     assert matrix.warm_cached_requests == 0
@@ -743,10 +766,12 @@ def _assert_policy_cache_contract(matrix: _PolicyMatrix) -> None:
     assert matrix.warm_status["enforcement"] == "block"
     assert matrix.cold_cache_policy == matrix.warm_cache_policy
     # Was byte-equal metadata: the deleted file's entry, never rewritten. R's
-    # fetched remote now rewrites it with the same chain, keyed without the leaf.
+    # fetched remote now writes its own entry with the same chain; only the
+    # key differs (the file entry is keyed by its resolved path, #6475).
     cold_meta = json.loads(matrix.cold_cache_metadata)
     warm_meta = json.loads(matrix.warm_cache_metadata)
-    for key in ("repo_ref", "chain_refs", "schema_version", "warnings", "fingerprint"):
+    assert cold_meta["repo_ref"] != warm_meta["repo_ref"] == _POLICY_SOURCE
+    for key in ("chain_refs", "schema_version", "warnings", "fingerprint"):
         assert warm_meta.get(key) == cold_meta.get(key), key
     assert warm_meta.get("local_files") == {
         path: identity

@@ -10,6 +10,7 @@ a ``.yml``/``.yaml`` name) reads as a file. A local file leaf is cached under
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 from .discovery_support import PolicyFetchResult
@@ -35,6 +36,40 @@ def ambiguous_policy_ref(ref: str, path: Path) -> PolicyFetchResult | None:
         source=f"file:{ref}",
         outcome="cache_miss_fetch_fail",
     )
+
+
+def unambiguous_local_path(ref: str) -> bool:
+    """True when *ref* can only be a local path (``owner/name.yml`` stays a repo ref)."""
+    if ref.startswith(("https://", "http://")):
+        return False
+    if ref.startswith((".", "/", "~")) or "\\" in ref or Path(ref).is_absolute():
+        return True
+    return "/" not in ref and ref.lower().endswith((".yml", ".yaml"))
+
+
+def local_override(
+    ref: str, path: Path, *, load: Callable[[Path], PolicyFetchResult]
+) -> PolicyFetchResult | None:
+    """The result of a ``--policy`` *ref* read as a local file, or None for a remote ref.
+
+    An ambiguous ref is refused; a URL is never shadowed by a checkout file
+    such as ``https:/host/p.yml``; a clear path that names no file is absent.
+    """
+    if (refused := ambiguous_policy_ref(ref, path)) is not None:
+        return refused
+    if ref.startswith(("http://", "https://")):
+        return None
+    if path.is_file():
+        return load(path)
+    if unambiguous_local_path(ref):
+        kind = "path is not a file" if path.exists() else "file not found"
+        return PolicyFetchResult(
+            error=f"Policy {kind}: {ref}",
+            source=f"file:{ref}",
+            outcome="absent",
+            not_found=True,
+        )
+    return None
 
 
 def leaf_cache_key(leaf_source: str, cache_ref: str) -> str:
