@@ -12,7 +12,13 @@ import yaml
 from ..core.deprecations import deprecation_message
 from ..mcp_transport import POLICY_TRANSPORTS, canonical_transport_names
 from ..models.extension_keys import is_extension_key
-from ..models.openapm_schema_id import SCHEMA_BASE, SchemaVersion, parse_schema_id, parse_version
+from ..models.openapm_schema_id import (
+    SCHEMA_BASE,
+    SchemaVersion,
+    is_newer,
+    parse_schema_id,
+    parse_version,
+)
 from ..utils.diagnostics import printable_ascii_text
 from ..utils.yaml_io import load_yaml_str
 from .schema import (
@@ -103,7 +109,12 @@ class UnsupportedPolicySchemaError(PolicyValidationError):
 # known major loads under these rules plus the forward-compatibility rules
 # (req-pl-009), and any other major is refused.
 POLICY_SCHEMA_URI = f"{SCHEMA_BASE}policy-v0.1.schema.json"
-_NEWEST_KNOWN = {0: "0.1", 1: "1.0.0-rc.2"}
+# Major 1 joins, with its published ids, in the PR that publishes a policy
+# 1.x schema (record 7762636920); until then a major-1 id is an unknown major.
+_NEWEST_KNOWN = {0: "0.1"}
+# From major 1 on, only the policy ids #6299 published are known: an unpublished
+# id at or below the newest fails closed as unknown.
+_PUBLISHED_FROM_MAJOR_1: frozenset[str] = frozenset()
 
 
 def _reads(version: SchemaVersion) -> SchemaVersion:
@@ -116,9 +127,17 @@ def _reads(version: SchemaVersion) -> SchemaVersion:
 
 def _newer_than_reader(version: SchemaVersion) -> bool:
     known = _reads(version)
-    if version.patch is None or known.patch is None:
+    if version.major == 0:
+        # Every published 0.1.x revision (policy-v0.1.92) reads as 0.1.
         return (version.major, version.minor) > (known.major, known.minor)
-    return version.sort_key() > known.sort_key()
+    return is_newer(version, known)
+
+
+def _unpublished(pin: str, version: SchemaVersion) -> bool:
+    """A major-1 id #6299 never published, at or below the newest this APM reads."""
+    if version.major == 0 or pin in _PUBLISHED_FROM_MAJOR_1:
+        return False
+    return version.v_prefix or not _newer_than_reader(version)
 
 
 _SCHEMA_ATTR = "_apm_policy_schema"
@@ -135,6 +154,8 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
     majors = " or ".join(f"major {major}" for major in sorted(_NEWEST_KNOWN))
     remedy = f"Upgrade APM, or set $schema to {POLICY_SCHEMA_URI}"
     version = parse_schema_id(pin, "policy")
+    if version is not None and version.major in _NEWEST_KNOWN and _unpublished(pin, version):
+        version = None
     if version is None:
         shown = printable_ascii_text(pin if isinstance(pin, str) else _type_name(pin))
         raise UnsupportedPolicySchemaError(
@@ -148,7 +169,7 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
         )
     if _newer_than_reader(version):
         reader = _NEWEST_KNOWN[version.major]
-        named = version.text if version.patch is not None else f"{version.major}.{version.minor}"
+        named = f"{version.major}.{version.minor}" if version.major == 0 else version.text
         upgrade = f"Upgrade APM to a release that reads OpenAPM policy schema {named}."
         if data.get("schema_required") is True:
             raise UnsupportedPolicySchemaError(

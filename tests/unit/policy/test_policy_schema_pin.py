@@ -103,8 +103,8 @@ def test_a_later_minor_pin_loads_with_one_warning(schema: str, newer: str) -> No
 @pytest.mark.parametrize(
     ("schema", "major"),
     [
-        (f"{_SCHEMAS}policy-2.0.0.schema.json", "2"),
-        (f"{_SCHEMAS}policy-v3.0.schema.json", "3"),
+        (f"{_SCHEMAS}policy-1.0.0.schema.json", "1"),
+        (f"{_SCHEMAS}policy-v2.0.schema.json", "2"),
         (f"{_SCHEMAS}policy-10.3.1.schema.json", "10"),
     ],
 )
@@ -155,7 +155,7 @@ def test_a_local_policy_with_an_unknown_major_is_unsupported_schema(
     tmp_path: Path, cache_root: Path
 ) -> None:
     path = tmp_path / "apm-policy.yml"
-    path.write_text(_doc(f"{_SCHEMAS}policy-2.0.0.schema.json"), encoding="utf-8")
+    path.write_text(_doc(f"{_SCHEMAS}policy-1.0.0.schema.json"), encoding="utf-8")
     result = _load_from_file(path)
     assert result.outcome == "unsupported_schema"
     assert result.policy is None
@@ -196,7 +196,7 @@ def test_the_leaf_pin_survives_an_extends_merge(tmp_path: Path, cache_root: Path
 def test_a_parent_with_an_unknown_major_blocks_the_chain(tmp_path: Path, cache_root: Path) -> None:
     parent = tmp_path / "parent.yml"
     parent.write_text(
-        f"$schema: '{_SCHEMAS}policy-2.0.0.schema.json'\nname: parent\n", encoding="utf-8"
+        f"$schema: '{_SCHEMAS}policy-1.0.0.schema.json'\nname: parent\n", encoding="utf-8"
     )
     leaf = tmp_path / "leaf.yml"
     leaf.write_text(f"name: leaf\nextends: '{parent}'\n", encoding="utf-8")

@@ -64,3 +64,12 @@ def parse_schema_id(uri: object, kind: str) -> SchemaVersion | None:
     if not isinstance(uri, str) or not uri.startswith(prefix) or not uri.endswith(_SUFFIX):
         return None
     return parse_version(uri[len(prefix) : -len(_SUFFIX)])
+
+
+def is_newer(named: SchemaVersion, known: SchemaVersion) -> bool:
+    """Whether *named* sorts after *known*; a missing patch counts as 0.
+
+    The one ordering every ``$schema`` negotiator uses, so ``1.0`` and
+    ``1.0-rc.3`` sort after ``1.0.0-rc.2``.
+    """
+    return named.sort_key() > known.sort_key()

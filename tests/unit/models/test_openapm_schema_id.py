@@ -48,3 +48,23 @@ def test_a_release_candidate_sorts_before_its_release() -> None:
     ]
 
     assert [v.text for v in sorted(versions, key=lambda v: v.sort_key())] == order
+
+
+@pytest.mark.parametrize(
+    ("named", "known", "newer"),
+    [
+        ("1.0", "1.0.0-rc.2", True),
+        ("1.0-rc.3", "1.0.0-rc.2", True),
+        ("1.0.0", "1.0.0-rc.2", True),
+        ("1.0.0-rc.2", "1.0.0-rc.2", False),
+        ("1.0.0-rc.1", "1.0.0-rc.2", False),
+        ("1.0-rc.2", "1.0.0-rc.2", False),
+    ],
+)
+def test_is_newer_counts_a_missing_patch_as_zero(named: str, known: str, newer: bool) -> None:
+    """The one ordering negotiators use (#6742): no minor-precision fallback for major 1."""
+    from apm_cli.models.openapm_schema_id import is_newer, parse_version
+
+    left, right = parse_version(named), parse_version(known)
+    assert left is not None and right is not None
+    assert is_newer(left, right) is newer
