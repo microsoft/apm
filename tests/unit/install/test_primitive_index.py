@@ -283,3 +283,45 @@ def test_a_js_hook_whose_module_type_changed_is_a_changed_hook(tmp_path: Path) -
     assert ("hook", "guard") in old
     assert diff_primitives(old, new).changed == (("hook", "guard"),)
     assert diff_primitives(old, same).changed == ()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_a_fifo_hook_descriptor_is_refused_without_blocking(tmp_path: Path) -> None:
+    package = _hook_package(tmp_path / "pkg", "#!/bin/sh\n")
+    descriptor = package / ".apm" / "hooks" / "guard.json"
+    descriptor.unlink()
+    os.mkfifo(descriptor)
+
+    assert ("hook", "guard") not in package_primitive_index(package, "pkg")
+
+
+def test_an_outward_package_json_link_is_never_read_for_the_module_type(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"type": "module"}), encoding="utf-8")
+    plain = package_primitive_index(_js_hook_package(tmp_path / "a" / "pkg", "commonjs"), "pkg")
+    linked = _js_hook_package(tmp_path / "b" / "pkg", "commonjs")
+    (linked / "package.json").unlink()
+    (linked / "package.json").symlink_to(outside)
+
+    # The link counts as absent metadata, so the default (commonjs) type applies.
+    assert diff_primitives(plain, package_primitive_index(linked, "pkg")).changed == ()
+
+
+def test_a_hook_script_under_a_non_ascii_folder_is_indexed(tmp_path: Path) -> None:
+    import json
+
+    package = tmp_path / "pkg"
+    folder = package / "scripts-\u00fc"
+    (package / ".apm" / "hooks").mkdir(parents=True)
+    folder.mkdir()
+    (folder / "check.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    entry = {"hooks": [{"type": "command", "command": "./scripts-\u00fc/check.sh"}]}
+    (package / ".apm" / "hooks" / "guard.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [entry]}}), encoding="utf-8"
+    )
+
+    assert ("hook", "guard") in package_primitive_index(package, "pkg")

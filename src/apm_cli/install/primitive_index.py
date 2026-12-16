@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 
-from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
+from apm_cli.utils.path_security import PathTraversalError, ensure_path_within, read_regular_file
 from apm_cli.utils.paths import portable_relpath
 
 # Kind -> the plural label the update plan prints, in `apm list` section order.
@@ -47,7 +47,7 @@ def _file_digest(root: Path, path: Path) -> str | None:
         relative = path.relative_to(root).as_posix().encode("utf-8")
         payload = (b"link:" + str(path.readlink()).encode("utf-8")) if path.is_symlink() else None
         if payload is None:
-            payload = path.read_bytes()
+            payload = read_regular_file(path)  # non-blocking: a FIFO is refused, never waited on
     except (OSError, ValueError, PathTraversalError):
         return None
     return hashlib.sha256(relative + b"\0" + payload).hexdigest()
@@ -216,7 +216,7 @@ def _hooks(root: Path, name: str) -> PrimitiveIndex:
         if parts[0] is not None and None not in parts:
             joined = "\0".join(part for part in parts if part is not None)
             found[("hook", _strip(descriptor.name, ".json"))] = hashlib.sha256(
-                joined.encode("ascii")
+                joined.encode("utf-8")
             ).hexdigest()
     return found
 

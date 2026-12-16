@@ -25,6 +25,7 @@ from apm_cli.utils.content_hash import content_hash_of_bytes
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
+    read_regular_file,
     refuse_foreign_user_link,
     user_link_policy_active,
 )
@@ -120,10 +121,14 @@ def _hook_module_type(package_path: Path, hook_source_root: Path) -> str:
     current = hook_source_root
     while True:
         package_json = current / "package.json"
-        if package_json.exists():
+        if package_json.exists() or package_json.is_symlink():
+            # Package metadata only: a link, a file outside the package or a
+            # non-regular file (a FIFO never blocks the read) counts as absent.
             try:
-                data = json.loads(package_json.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
+                ensure_path_within(package_json.parent, package_path)
+                raw = read_regular_file(package_json)
+                data = json.loads(raw.decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError, OSError, PathTraversalError):
                 return node_module_type(None)
             package_type = data.get("type") if isinstance(data, dict) else None
             return node_module_type(package_type)
