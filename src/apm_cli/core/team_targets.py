@@ -9,7 +9,8 @@ set (the OpenAPM spec requires a non-empty list; #6609 amends it).
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from apm_cli.core.scope import manifest_file
@@ -50,8 +51,13 @@ def _edit_in_place(declared: list, targets: list[str]) -> None:
     declared.extend(name for name in targets if name not in kept)
 
 
-def _write(project_root: Path, update) -> tuple[list[str], list[str]]:
-    """Apply *update* to the declared list; return ``(team set, names left unchanged)``."""
+def _write(
+    project_root: Path, update, before_write: Callable[[], object] | None = None
+) -> tuple[list[str], list[str]]:
+    """Apply *update* to the declared list; return ``(team set, names left unchanged)``.
+
+    *before_write* runs once the edit is known to be valid and before apm.yml is
+    replaced: apm.yml is always the last write (#6608 FSN2O)."""
     from apm_cli.models.manifest_io import load_manifest_roundtrip
     from apm_cli.utils.yaml_io import write_yaml_text_atomic, yaml_roundtrip_for
 
@@ -64,6 +70,8 @@ def _write(project_root: Path, update) -> tuple[list[str], list[str]]:
     targets, unchanged = update(current)
     if not targets:
         raise LastTeamTargetError(current)
+    if before_write is not None:
+        before_write()
     if targets != current or declaration.spelling != "targets":
         data.pop("target", None)  # architecture-authority-exempt: team-set-writer
         declared = data.get("targets")  # architecture-authority-exempt: team-set-writer
@@ -86,11 +94,38 @@ def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str]
             n for n in added if n in current
         ]
 
-    result = _write(project_root, update)
     from apm_cli.install.harness_overlay import promote_personal
 
-    promote_personal(project_root, added, stash=True)  # R6: a promoted harness leaves the overlay
-    return result
+    def promote() -> None:  # R6: a promoted harness leaves the overlay
+        promote_personal(project_root, added, stash=True)
+
+    with _restored_on_failure(project_root):
+        return _write(project_root, update, promote)
+
+
+@contextmanager
+def _restored_on_failure(project_root: Path) -> Iterator[None]:
+    """This checkout's personal state (the .git/apm overlay file, info/exclude) restored
+    byte-for-byte when a promotion or the apm.yml edit fails, so neither half lands
+    alone (#6608 FSN2O). A linked file is never written through; it was refused."""
+    import os
+
+    from apm_cli.install.overlay_state import exclude_target, state_path
+
+    located = exclude_target(project_root)
+    files = [p for p in (state_path(project_root), located and located[0]) if p]
+    before = {p: p.read_bytes() if p.is_file() else None for p in files if not p.is_symlink()}
+    try:
+        yield
+    except BaseException:
+        for path, data in before.items():
+            if data is None:
+                path.unlink(missing_ok=True)
+                continue
+            scratch = path.with_name(f".{path.name}.restore")
+            scratch.write_bytes(data)
+            os.replace(scratch, path)
+        raise
 
 
 def remove_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
