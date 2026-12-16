@@ -417,6 +417,25 @@ CONTROLS: tuple[Control, ...] = (
         ),
         seed_files={".agents/plugins/p/.claude-plugin/plugin.json": '{"version": "1"}\n'},
     ),
+    # #6513 (VL): a native plugin command under the named folder is checked as a
+    # Claude command, so unsupported frontmatter there is never skipped.
+    _control(
+        "O11",
+        "design-plugin-command",
+        "a native plugin command carries frontmatter Claude Code does not read",
+        Scenario(
+            _step(run=("apm deps list",)),
+            (Scripted(0, "[i] 1 native plugin(s) activated from .agents/plugins: p\n"),),
+            seed_files={
+                ".agents/plugins/p/.claude-plugin/plugin.json": '{"name": "p"}\n',
+                ".agents/plugins/p/commands/go.md": "---\ndescription: Go\n---\nGo.\n",
+            },
+        ),
+        seed_files={
+            ".agents/plugins/p/.claude-plugin/plugin.json": '{"name": "p"}\n',
+            ".agents/plugins/p/commands/go.md": "---\ndescription: Go\nbogus: 1\n---\nGo.\n",
+        },
+    ),
     # #6513: an output that names no folder never passes O11 by checking nothing.
     _control(
         "O11",
