@@ -98,8 +98,8 @@ def test_every_no_policy_command_refuses_under_a_required_admin_file(
 def test_profile_apply_names_the_refused_switch(monkeypatch, tmp_path) -> None:
     """``apm profile apply`` judges its selection through the trust-policy owner, which
     names the refused switch instead of applying policy silently."""
-    from apm_cli.personal.store import ProfileError
     from apm_cli.personal.plan import _project_policy
+    from apm_cli.personal.store import ProfileError
 
     layer = admin_source.AdminPolicyFile(tmp_path / "policy.yml", "admin policy x", True)
     monkeypatch.setattr(admin_source, "required_admin_file", lambda: layer)
@@ -107,3 +107,58 @@ def test_profile_apply_names_the_refused_switch(monkeypatch, tmp_path) -> None:
 
     with pytest.raises(ProfileError, match=r"APM_POLICY_DISABLE=1 is refused: admin policy x"):
         _project_policy(tmp_path, logger=None)
+
+
+#: Every reader of the switch (policy/discovery.py::policy_disabled_by_env). Each one
+#: names a refused switch itself, or the command it runs in already did; a new reader
+#: fails here until it is classified.
+_SWITCH_READERS = {
+    ("commands/_helpers.py", "refuse_no_policy_with_selected_source"): "refuses",
+    ("install/phases/policy_gate.py", "_is_policy_disabled"): "refuses",
+    ("personal/plan.py", "_project_policy"): "refuses",
+    ("policy/install_preflight.py", "enforced_entry_policy"): "refuses",
+    ("policy/discovery.py", "refuse_disabled_under_required_admin"): "the owner",
+    ("policy/discovery.py", "discover_policy_with_chain"): "refuses",
+    ("commands/audit.py", "_resolve_fail_on_drift"): "audit refuses at entry",
+    ("install/noop_diff.py", "_policy_admits"): "install and update refuse at entry",
+    ("policy/install_preflight.py", "run_policy_preflight"): "install refuses at entry",
+    ("policy/selected_source.py", "bind_selected_policy_source"): "bound after the refusal",
+}
+_REFUSERS = {
+    "refuse_disabled_under_required_admin",
+    "exit_if_policy_bypass_refused",
+    "resolve_trust_policy",
+}
+
+
+def test_every_reader_of_the_switch_names_a_refused_bypass() -> None:
+    assert _callers_of("policy_disabled_by_env") == set(_SWITCH_READERS)
+    for (module, function), how in _SWITCH_READERS.items():
+        if how == "refuses":
+            assert _calls_in(module, function) & _REFUSERS, (module, function)
+
+
+def _calls_in(module: str, function: str) -> set[str]:
+    tree = ast.parse((_SRC / module).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == function:
+            return {
+                call.func.attr
+                if isinstance(call.func, ast.Attribute)
+                else getattr(call.func, "id", "")
+                for call in ast.walk(node)
+                if isinstance(call, ast.Call)
+            }
+    return set()
+
+
+def test_the_resolver_never_resolves_a_refused_switch_silently(monkeypatch, tmp_path) -> None:
+    from apm_cli.policy.discovery import discover_policy_with_chain
+
+    layer = admin_source.AdminPolicyFile(tmp_path / "policy.yml", "admin policy x", True)
+    monkeypatch.setattr(admin_source, "required_admin_file", lambda: layer)
+    monkeypatch.setenv("APM_POLICY_DISABLE", "1")
+
+    result = discover_policy_with_chain(tmp_path, no_cache=True)
+
+    assert result.policy is None and "APM_POLICY_DISABLE=1 is refused" in (result.error or "")
