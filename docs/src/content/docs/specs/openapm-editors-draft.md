@@ -602,12 +602,13 @@ requirement marker):
   `manifest-source-replacements-v1`
   ([req-rpl-001](/apm/specs/openapm-v01/#req-rpl-001)), which is not a
   version id. Its resource is published under `specs/schemas/`, and its
-  requirement sits in the experimental appendix. Two SHOULD gaps are
-  recorded here and close before the 1.0.0-rc.2 cut. The manifest
-  reader's newer-version notice (`announce_newer_manifest_contract`)
-  names no published pin, and its unknown-major refusal lists the contracts after the upgrade but
-  does not say that a pin is safe only if the manifest uses nothing
-  beyond that version.
+  requirement sits in the experimental appendix. Its unknown-major
+  refusal names the upgrade first and says a listed contract is safe only
+  if the manifest uses nothing beyond that version
+  (`tests/unit/models/test_openapm_schema_id.py::test_an_unknown_major_manifest_refusal_cautions_before_its_contract_list`).
+  One SHOULD gap is recorded here and closes before the 1.0.0-rc.2 cut:
+  the manifest reader's newer-version notice
+  (`announce_newer_manifest_contract`) names no published pin.
 
 Deferred to the next policy resource (PR #6769 panel follow-up F15): the
 next new policy schema resource (rc.3 or 1.0.0, never a published one)

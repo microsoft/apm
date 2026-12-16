@@ -178,6 +178,17 @@ def _published_pin(major: int) -> str:
     return f"{SCHEMA_BASE}policy-{_major_1_by_version()[-1]}.schema.json"
 
 
+def _other_major_pins(major: int) -> str:
+    """The pins of the other majors this APM reads, behind the re-pin caution."""
+    others = [_published_pin(other) for other in sorted(_NEWEST_KNOWN) if other != major]
+    if not others:
+        return ""
+    return (
+        "A pin of another major is safe only if the policy uses nothing beyond that "
+        f"version: {' or '.join(others)}"
+    )
+
+
 def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
     """Validate the ``$schema`` pin; raise when this APM cannot read the contract.
 
@@ -192,7 +203,12 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
     pins = _published_pins()
     version = parse_schema_id(pin, "policy")
     if version is not None and version.major in _NEWEST_KNOWN and _unpublished(version):
-        version = None
+        raise UnsupportedPolicySchemaError(
+            f"apm-policy.yml $schema {printable_ascii_text(pin)!r} is not a published OpenAPM "
+            f"policy schema; this APM supports policy {majors}. Set $schema to "
+            f"{_published_pin(version.major)}, the published policy schema this APM reads "
+            f"for major {version.major}. {_other_major_pins(version.major)}"
+        )
     if version is None:
         shown = printable_ascii_text(pin if isinstance(pin, str) else _type_name(pin))
         raise UnsupportedPolicySchemaError(

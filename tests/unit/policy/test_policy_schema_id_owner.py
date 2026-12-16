@@ -181,15 +181,16 @@ def test_a_not_published_refusal_names_the_published_pins() -> None:
     with pytest.raises(UnsupportedPolicySchemaError) as caught:
         _load(f"{_SCHEMAS}policy-1.0.0-rc.1.schema.json")
     message = str(caught.value)
-    parsed = [urlparse(word) for word in message.split()]
-    named = {url.path for url in parsed if url.scheme == "https"}
+    parsed = [urlparse(word.strip("',.")) for word in message.split()]
+    named = [url.path for url in parsed if url.scheme == "https"]
+    caution = message.index("safe only if the policy uses nothing beyond")
 
-    assert "Set $schema to a published policy schema this APM reads" in message
     assert "Upgrade APM" not in message
-    assert named >= {
-        "/apm/specs/schemas/policy-v0.1.schema.json",
+    assert named[1:] == [
         "/apm/specs/schemas/policy-1.0.0-rc.2.schema.json",
-    }, message
+        "/apm/specs/schemas/policy-v0.1.schema.json",
+    ], message
+    assert message.index("policy-v0.1.schema.json") > caution, message
 
 
 def test_a_major_1_newer_notice_names_the_major_1_pin() -> None:
