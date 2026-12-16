@@ -26,6 +26,7 @@
     "src/apm_cli/install/mcp/write_receipts.py": 8,
     "src/apm_cli/install/phases/local_content.py": 1,
     "src/apm_cli/install/phases/lockfile.py": 1,
+    "src/apm_cli/install/primitive_index.py": 1,
     "src/apm_cli/install/read_set.py": 2,
     "src/apm_cli/install/retired_renders.py": 3,
     "src/apm_cli/install/services.py": 1,
@@ -42,6 +43,7 @@
     "src/apm_cli/integration/command_integrator.py": 2,
     "src/apm_cli/integration/config_file_provenance.py": 3,
     "src/apm_cli/integration/copilot_app_ws.py": 2,
+    "src/apm_cli/integration/hook_bundle.py": 1,
     "src/apm_cli/integration/hook_reintegration.py": 1,
     "src/apm_cli/integration/hook_shared_scope.py": 1,
     "src/apm_cli/integration/hook_source_selection.py": 1,
@@ -54,6 +56,10 @@
     "src/apm_cli/integration/skill_preflight.py": 2,
     "src/apm_cli/integration/user_config_reader.py": 2,
     "src/apm_cli/integration/write_seam.py": 2
+  },
+  "reasons": {
+    "src/apm_cli/install/primitive_index.py": "probe fallback: _file_digest reads raw only when sealed_probe.verified_bytes says the file is in no seal",
+    "src/apm_cli/integration/hook_bundle.py": "probe fallback: _hook_module_type reads package.json raw only when sealed_probe.verified_bytes says it is in no seal"
   },
   "version": 1
 }

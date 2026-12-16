@@ -706,6 +706,20 @@ journeys:
     oracles:
     - O1
     - O4
+  - n: 7
+    cmd: apm list
+    argv:
+    - - apm
+      - list
+    kind: apm
+    exit: 0
+    key_lines:
+    - the native plugin row names its APM package
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
 - id: J06
   persona: consumer
   title: Add an MCP server (and LSP)
