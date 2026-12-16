@@ -444,6 +444,20 @@ def retire_unstated(ctx, gone: set[str]) -> None:
     name_kept_personal(ctx, retired)
 
 
+def receipt_claims(project_root: Path) -> set[str]:
+    """The physical paths this clone's per-clone receipt claims (S4): a replay's orphan
+    check never calls a personal harness file an orphan."""
+    from apm_cli.install.overlay_state import load_receipt
+
+    return {(project_root / rel).resolve().as_posix() for rel in load_receipt(project_root)}
+
+
+def policy_replay_refusal(project_root: Path, manifest, policy) -> str | None:
+    """:func:`personal_replay_refusal` for the diff-apply replay, judging *policy*."""
+    constrains = policy_constrains_targets(policy)
+    return personal_replay_refusal(project_root, manifest, policy_constrains=constrains)
+
+
 def policy_constrains_targets(policy) -> bool:
     """Whether an org policy restricts compilation targets (enforce or allow)."""
     target = getattr(getattr(policy, "compilation", None), "target", None)

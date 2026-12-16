@@ -324,9 +324,8 @@ def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
     ]
     rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
     try:  # no newline translation, no decode loss: foreign bytes keep every byte (FERjR)
-        existing = exclude.read_bytes().decode(
-            "utf-8", errors="surrogateescape"
-        )  # sealed-source-exempt: git's info/exclude, never a package source
+        data = exclude.read_bytes()  # sealed-source-exempt: git's info/exclude
+        existing = data.decode("utf-8", errors="surrogateescape")
     except FileNotFoundError:
         existing = ""
     updated = render_exclude(existing, worktree, rooted)
@@ -395,9 +394,8 @@ def _git_identity(project_root: Path) -> list:
         return []
     own = checkout.git_dir
     try:
-        pointer = (
-            (own / "commondir").read_text(encoding="utf-8").strip()
-        )  # sealed-source-exempt: git metadata, never a package source
+        pointer = (own / "commondir").read_text(encoding="utf-8")  # sealed-source-exempt: git
+        pointer = pointer.strip()
         common = (own / pointer).resolve() if pointer else own
     except OSError:
         common = own
@@ -412,9 +410,8 @@ def file_digest(path: Path) -> str | None:
     """sha256 of a regular file, or ``None`` when it is absent or not a regular file."""
     if path.is_symlink() or not path.is_file():
         return None
-    return hashlib.sha256(
-        path.read_bytes()
-    ).hexdigest()  # sealed-source-exempt: a deployed personal output, never a package source
+    data = path.read_bytes()  # sealed-source-exempt: a deployed output, not a package source
+    return hashlib.sha256(data).hexdigest()
 
 
 def _with_consumer(entry, harness: str, digest: str, owner: str, token=None):
@@ -466,9 +463,8 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
         return frozenset()
     exclude, worktree = located
     try:
-        listed = _block_patterns(
-            exclude.read_bytes().decode("utf-8", "surrogateescape"), worktree
-        )  # sealed-source-exempt: git's info/exclude
+        data = exclude.read_bytes()  # sealed-source-exempt: git's info/exclude
+        listed = _block_patterns(data.decode("utf-8", "surrogateescape"), worktree)
         offset = project_root.resolve().relative_to(worktree).as_posix()
     except (OSError, UnicodeDecodeError, ValueError):
         return frozenset()
