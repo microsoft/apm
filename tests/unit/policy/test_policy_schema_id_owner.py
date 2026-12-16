@@ -100,3 +100,27 @@ def test_an_unknown_major_refuses_naming_the_supported_majors(schema: str, major
 def test_an_id_outside_the_shared_grammar_refuses(schema: str) -> None:
     with pytest.raises(UnsupportedPolicySchemaError):
         _load(schema)
+
+
+def _notice(version: str) -> str:
+    return (
+        f"policy uses schema {version}, newer than this APM supports (x); "
+        "unknown fields are ignored. Upgrade APM."
+    )
+
+
+def test_a_full_version_notice_is_recognised_and_ordered() -> None:
+    """Notices carrying MAJOR.MINOR.PATCH[-rc.N] are found and the newest wins."""
+    from apm_cli.policy.parser import normalize_schema_notices, schema_notice
+
+    other = "Unknown policy key: 'mcp.transpot' (ignored)"
+    warnings = [_notice("1.0.0-rc.3"), other, _notice("1.0.0"), _notice("0.3")]
+    assert schema_notice(warnings) == _notice("1.0.0")
+    assert normalize_schema_notices(warnings) == [_notice("1.0.0"), other]
+
+
+def test_a_minor_only_notice_keeps_its_order() -> None:
+    """Control: 0.x notices order by minor, as before."""
+    from apm_cli.policy.parser import schema_notice
+
+    assert schema_notice([_notice("0.2"), _notice("0.9")]) == _notice("0.9")

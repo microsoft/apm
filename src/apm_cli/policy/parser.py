@@ -211,7 +211,13 @@ def _check_required_reading(data: dict, pinned: SchemaVersion | None) -> None:
         )
 
 
-_NEWER_SCHEMA_RE = re.compile(r"policy uses schema (\d+)\.(\d+), newer than this APM supports")
+_NEWER_SCHEMA_RE = re.compile(r"policy uses schema (\S+), newer than this APM supports")
+
+
+def _notice_version(warning: str) -> SchemaVersion | None:
+    """The version a newer-schema notice names, read through the shared grammar."""
+    match = _NEWER_SCHEMA_RE.match(warning)
+    return parse_version(match.group(1)) if match else None
 
 
 def normalize_schema_notices(warnings: list[str]) -> list[str]:
@@ -221,7 +227,7 @@ def normalize_schema_notices(warnings: list[str]) -> list[str]:
         return list(warnings)
     kept: list[str] = []
     for warning in warnings:
-        if not _NEWER_SCHEMA_RE.match(warning):
+        if _notice_version(warning) is None:
             kept.append(warning)
         elif notice not in kept:
             kept.append(notice)
@@ -235,10 +241,10 @@ def nested_key_warnings(warnings: list[str]) -> list[str]:
 
 def schema_notice(warnings: list[str]) -> str | None:
     """The one newer-minor notice for a composed policy: its newest pin wins (#6626)."""
-    notices = [(m, w) for w in warnings if (m := _NEWER_SCHEMA_RE.match(w))]
+    notices = [(v, w) for w in warnings if (v := _notice_version(w)) is not None]
     if not notices:
         return None
-    return max(notices, key=lambda item: (int(item[0].group(1)), int(item[0].group(2))))[1]
+    return max(notices, key=lambda item: item[0].sort_key())[1]
 
 
 _REQUIRED_ATTR = "_apm_policy_schema_required"
