@@ -1,7 +1,7 @@
 """Plugins and MCP servers that harness settings declare, read as ``apm list`` reads them (#5478).
 
 Discovery walks the same lens reader records ``apm list`` uses: each harness's
-``settings`` sources (``enabledPlugins`` with ``extraKnownMarketplaces``) and
+``settings`` sources (enabled plugins with their known marketplaces) and
 ``mcp`` sources, resolved and parsed by the lens readers. It reads those files
 only and never edits them. A plugin resolves through the marketplace its own
 settings file declares; anything APM cannot resolve is reported with a reason
@@ -56,7 +56,7 @@ def _documents(root: Path, *, user_scope: bool) -> Iterator[tuple[str, Any, Path
 
 
 def _marketplace(entry: Any) -> tuple[str, str | None] | None:
-    """The ``(source, ref)`` an ``extraKnownMarketplaces`` entry names, or None."""
+    """The ``(source, ref)`` a known-marketplace settings entry names, or None."""
     spec = entry.get("source") if isinstance(entry, Mapping) else None
     if not isinstance(spec, Mapping):
         return None
