@@ -59,9 +59,11 @@ def test_a_rule_without_a_description_gets_a_readable_one(
 
 
 def test_a_declared_description_is_written_unchanged(lifecycle_world: World) -> None:
+    """Control: the whole rule is byte-identical to what main writes for it."""
     rule = _install_cursor_rule(
         lifecycle_world,
         "---\ndescription: Python style rules\napplyTo: '**/*.py'\n---\n\n# 1. Python style\n",
     )
-    lines = rule.read_text(encoding="utf-8").splitlines()
-    assert "description: Python style rules" in lines
+    assert rule.read_bytes() == (
+        b"---\ndescription: Python style rules\nglobs: **/*.py\n---\n\n# 1. Python style\n"
+    )
