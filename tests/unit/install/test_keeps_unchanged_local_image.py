@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -517,6 +518,40 @@ def test_an_old_mtime_with_a_recent_ctime_is_still_racy(
     coarse = os.stat(member)
     original = member.read_bytes()
     with open(member, "r+b") as handle:  # same inode, same size, same ctime tick
+        handle.write(b"x" * len(original))
+    real_fstat = os.fstat
+    monkeypatch.setattr(os, "fstat", lambda fd: coarse if fd >= 0 else real_fstat(fd))
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_sealed(member)
+
+
+@_KEEPS
+def test_a_member_is_judged_racy_at_its_own_hash_not_at_the_seal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A member written just before it was hashed stays racy even when the rest of the
+    image takes longer than the racy window to hash before the seal: its stamp's age
+    is judged at its own hash, so a same-size edit inside its tick (coarse
+    filesystem, simulated at os.fstat) is refused, never served under the seal."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)  # written now: every member is fresh
+    real_time_ns = time.time_ns
+
+    def clock() -> int:  # the seal (and every seal read) runs 10 s after the hashing
+        caller = sys._getframe(1).f_globals.get("__name__", "")
+        late = caller == "apm_cli.utils.sealed_files"
+        return real_time_ns() + (10_000_000_000 if late else 0)
+
+    monkeypatch.setattr(time, "time_ns", clock)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    member = image / "skills" / "a" / "SKILL.md"
+    coarse = os.stat(member)
+    original = member.read_bytes()
+    with open(member, "r+b") as handle:  # same inode, same size, same tick
         handle.write(b"x" * len(original))
     real_fstat = os.fstat
     monkeypatch.setattr(os, "fstat", lambda fd: coarse if fd >= 0 else real_fstat(fd))
