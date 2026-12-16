@@ -111,7 +111,10 @@ def declaration_order(manifest_dependencies, lockfile=None, resolved=()) -> dict
             for key, row in lockfile.dependencies.items()
             if key != "."
         ]
-    for offset, (_depth, _repo_url, key) in enumerate(sorted(entries)):
+    # A stable sort on (depth, repo_url) only: ties keep the lock's (or graph's) order,
+    # as LockFile.get_all_dependencies() does; the key never breaks a tie.
+    ranked_entries = sorted(entries, key=lambda entry: (entry[0], entry[1]))
+    for offset, (_depth, _repo_url, key) in enumerate(ranked_entries):
         order.setdefault(key, len(deps) + offset)
     return order
 
@@ -679,7 +682,10 @@ def member_write_allowed(
         writer = decision.writer(member, folder.rpartition("/")[0])
         if writer is not None and writer != owner:
             # Another tied provider writes it: never a member this package keeps.
-            integrator.skill_tie_withheld = {*getattr(integrator, "skill_tie_withheld", ()), entry}
+            withheld = getattr(integrator, "skill_tie_withheld", None)
+            if withheld is None:
+                withheld = integrator.skill_tie_withheld = set()
+            withheld.add(entry)  # one set, grown in place
         if writer is not None:
             return writer == owner  # one writer per member and root, whatever the order
     # Only a provider whose current sources were not read keeps its recorded member.

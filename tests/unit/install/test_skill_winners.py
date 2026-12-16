@@ -1013,3 +1013,47 @@ def test_a_retained_owner_keeps_its_file_when_the_project_is_reached_through_a_l
     resolved = real.resolve() / "project" / ".github" / "agents" / "a.agent.md"
 
     assert claim(run, resolved, "acme/new") == "acme/kept"
+
+
+def test_same_repo_subdirectory_ties_keep_the_lockfile_order() -> None:
+    """#6751 review: two transitive packages from subdirectories of one repository tie on
+    (depth, repo_url); they keep LockFile.get_all_dependencies() order, never key order."""
+    from apm_cli.install.skill_winners import declaration_order
+
+    zeta = _locked("acme/mono", 2, virtual_path="pkgs/zeta", is_virtual=True)
+    alpha = _locked("acme/mono", 2, virtual_path="pkgs/alpha", is_virtual=True)
+    lock = _lock(zeta, alpha)
+    order = declaration_order([], lockfile=lock)
+    claims = [
+        replace(_claim(row.get_unique_key(), 2, "review"), order=order[row.get_unique_key()])
+        for row in (alpha, zeta)
+    ]
+
+    canonical = [row.get_unique_key() for row in lock.get_all_dependencies()]
+    assert sorted(canonical, key=order.__getitem__) == canonical
+    assert select_skill_winners(claims).winner_of("review") == zeta.get_unique_key()
+
+
+def test_withheld_members_grow_one_set_in_place() -> None:
+    """#6751 review: each withheld member is added to one set, never a copy (O(N))."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.skill_winners import MemberWriters, SkillWinners, member_write_allowed
+
+    members = frozenset(f"m{index}.md" for index in range(3))
+    decision = MemberWriters(
+        providers=(("a", members, frozenset({".claude/skills"})), ("b", members, frozenset()))
+    )
+    integrator = SimpleNamespace(
+        skill_winners=SkillWinners(winners={"review": "a"}, tied={"review": ("a", "b")}),
+        skill_member_writers={"review": decision},
+        skill_tie_withheld=set(),
+    )
+    withheld = integrator.skill_tie_withheld
+    folder = ".claude/skills/review"
+
+    for member in sorted(members):
+        assert not member_write_allowed(integrator, f"{folder}/{member}", "b", "review", folder)
+
+    assert integrator.skill_tie_withheld is withheld
+    assert withheld == {f"{folder}/{member}" for member in members}
