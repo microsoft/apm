@@ -276,6 +276,7 @@ def _join_plugin_declarations(observations: list[Observation]) -> list[Observati
         for install in matches:
             install.configured = declaration.configured
             install.evidence_source = declaration.where
+            install.declared_scope = declaration.scope
     return kept
 
 
@@ -293,6 +294,7 @@ def _item(model: Any, obs: Observation, rows, detected: set[str]) -> Any:
         self_reported=obs.self_reported,
         record_kind=obs.record_kind,
         where=obs.where,
+        declared_scope=obs.declared_scope,
     )
     evidence = model.Evidence(
         declared="n/a",

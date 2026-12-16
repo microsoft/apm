@@ -221,12 +221,20 @@ def join(
         item = replace(native, locations=tuple(kept), state="found")
         if native.scope in unreadable:
             item = _not_checked(item)
-        elif (
-            claim := plugins.get((native.scope, native.source.record_kind, native.source.plugin_id))
-        ) is not None:
+        elif (claim := plugins.get(_plugin_key(native))) is not None:
             item = _claimed_plugin(item, claim)
         items.append(item)
     return items
+
+
+def _plugin_key(native: Item) -> tuple:
+    """Match a claim on the scope that activated the plugin, its harness and its id.
+
+    A project settings entry folded into a user install record keeps its project
+    scope (``declared_scope``), so the project lock's claim still names it.
+    """
+    source = native.source
+    return (source.declared_scope or native.scope, source.record_kind, source.plugin_id)
 
 
 def _claude_plugin_kind() -> str:
