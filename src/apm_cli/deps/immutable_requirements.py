@@ -105,6 +105,8 @@ class ImmutableRequirements:
         """Validate one declared edge before its ref or materialization changes."""
         dep = node.dependency_ref
         self._admitted.setdefault(node.get_id(), node)
+        if dep.pinned_by_parent and self._frozen:
+            self._check_inherited_commit(dep, node)
         if (
             dep.is_local
             or dep.source == "registry"
@@ -131,6 +133,26 @@ class ImmutableRequirements:
                 self._first[key] = requirement
         if self._frozen:
             self._check_locked(requirement)
+
+    def _check_inherited_commit(self, dep: DependencyReference, node: DependencyNode) -> None:
+        """--frozen: a child fetched at its parent's commit must be locked at that commit.
+
+        Proposed OpenAPM 0.1.93 req-mf-016 clause (e)(2) (#2818): a same-repository
+        child comes from its declarer's snapshot, so a lock row recording another
+        commit for it is refused, naming both commits.
+        """
+        if not is_full_revision_pin(dep.reference) or self._lockfile is None:
+            return
+        locked = self._lockfile.get_dependency(dep.get_unique_key())
+        recorded = getattr(locked, "resolved_commit", None)
+        if not is_full_revision_pin(recorded):
+            return
+        inherited, recorded = dep.reference.strip().lower(), recorded.strip().lower()
+        if inherited != recorded:
+            raise ImmutableRequirementError(
+                f"--frozen: {self._chain(node)} is fetched at its parent's commit {inherited}, "
+                f"but apm.lock.yaml records it at {recorded}. {FROZEN_LOCKFILE_STALE.sentence()}"
+            )
 
     def _chain(self, node: DependencyNode) -> str:
         parts = []
