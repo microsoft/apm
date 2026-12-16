@@ -18,6 +18,7 @@ import pytest
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.lifecycle_evidence import expect_output_violation
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
 
@@ -158,3 +159,33 @@ def test_uninstall_g_keeps_the_pair_and_a_project_install_never_does(
 
     scene.ok("uninstall", "--global", "test/user-dep")
     assert _kept(user_root) == installed
+
+
+def test_a_crash_while_keeping_the_pair_leaves_the_previous_generation_whole(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The new pair is staged (manifest first, lock last) and swapped in whole."""
+    scene, repositories, remote, published = _scene(tmp_path, apm_binary_path)
+    user_root = scene.isolated.config_root
+    scene.ok("install", "--global", "--no-policy", _URL, *_TARGETS)
+    published.write_text(_V2, encoding="utf-8")
+    repositories.commit(remote, message="Publish user-dep v2")
+    scene.ok("update", "--global", "--yes", *_TARGETS)
+    first = _kept(user_root)
+    assert set(first) == set(_KEPT)
+
+    published.write_text(_V1, encoding="utf-8")
+    repositories.commit(remote, message="Publish user-dep v3")
+    with expect_output_violation("I8", reason="the process is killed while keeping the pair"):
+        crashed = scene.runner.run(
+            ("update", "--global", "--yes", *_TARGETS),
+            scenario_id="update-crash",
+            cwd=scene.isolated.work_root,
+            env={**scene.env, "APM_TEST_PREVIOUS_STATE": "kill-after-manifest"},
+        )
+
+    assert crashed.returncode == 137, crashed.stdout + crashed.stderr
+    assert _kept(user_root) == first
+    scene.ok("update", "--global", "--yes", *_TARGETS)  # the next -g command tidies up
+    assert not (user_root / ".previous.staging").exists()
+    assert _kept(user_root) == first
