@@ -164,7 +164,7 @@ def preflight_bootstrap_targets(
     bundles never bootstrap this manifest and are left to their own paths.
     """
     from apm_cli.agent_plugins.errors import AgentPluginError
-    from apm_cli.bundle.local_bundle import detect_local_bundle
+    from apm_cli.bundle.local_bundle import detect_local_bundle, looks_like_local_bundle
     from apm_cli.core.scope import InstallScope, get_manifest_path
 
     if not packages or mcp_name:
@@ -174,8 +174,12 @@ def preflight_bootstrap_targets(
     if manifest_path.exists():
         return None
     if len(packages) == 1 and (probe := Path(packages[0])).exists():
+        if probe.is_file() and looks_like_local_bundle(probe):
+            # An archive: never extracted here. The local-bundle path alone
+            # extracts it, reports it and cleans its folder (clean_up_on_exit).
+            return None
         try:
-            if detect_local_bundle(probe) is not None:
+            if detect_local_bundle(probe) is not None:  # never an archive: nothing extracted
                 return None
         except (AgentPluginError, OSError, ValueError):
             return None  # The local-bundle path reports it.

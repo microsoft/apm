@@ -263,3 +263,57 @@ def test_a_version_printed_after_a_startup_line_is_found(
     output = result.stdout + result.stderr
     assert (result.returncode == 0) is ok, output
     assert ("installed successfully" in output) is ok, output
+
+
+# One list for both pin checks: CI's bash check and the Windows integration
+# script's PowerShell check accept and reject exactly the same outputs.
+_PIN_CASES = {
+    "GitHub Copilot CLI 1.0.122.": True,
+    "v1.0.122": True,
+    "startup warning\nGitHub Copilot CLI 1.0.122.": True,
+    "GitHub Copilot CLI 1.0.127.": False,
+    "GitHub Copilot CLI 1.0.122-rc.1": False,
+    "GitHub Copilot CLI 1.0.122.1": False,
+    "2.0.0-1.0.122": False,
+    "2.0.0+1.0.122.": False,
+    "x1.0.122": False,
+}
+
+
+def test_the_bash_pin_check_accepts_the_pin_only_as_a_whole_token() -> None:
+    verdicts = {output: _check("1.0.122", output).returncode == 0 for output in _PIN_CASES}
+    assert verdicts == _PIN_CASES
+
+
+@pytest.mark.windows_compat
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs pwsh")
+def test_the_windows_integration_pin_check_agrees_with_the_bash_check() -> None:
+    """#6733 review: test-integration.ps1's own pin pattern, run as written, accepts
+    and rejects the same outputs as check_copilot_cli_version.sh."""
+    script = (ROOT / "scripts/windows/test-integration.ps1").read_text(encoding="utf-8")
+    (line,) = [
+        row.strip() for row in script.splitlines() if row.strip().startswith("$pinPattern =")
+    ]
+
+    def quoted(text: str) -> str:
+        return "'" + text.replace("'", "''").replace("\n", "' + \"`n\" + '") + "'"
+
+    probes = "; ".join(
+        f"if (({quoted(output)}) -match $pinPattern) {{ 'T' }} else {{ 'F' }}"
+        for output in _PIN_CASES
+    )
+    result = subprocess.run(
+        [
+            shutil.which("pwsh"),
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            f"$copilotPin = '1.0.122'; {line}; {probes}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    verdicts = dict(zip(_PIN_CASES, (row == "T" for row in result.stdout.split()), strict=True))
+    assert verdicts == _PIN_CASES
