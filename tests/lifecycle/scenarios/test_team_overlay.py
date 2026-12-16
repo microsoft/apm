@@ -1171,6 +1171,38 @@ def test_a_personal_only_skill_on_the_teams_shared_root_stays_the_personal_harne
     assert rel not in (world.lock_bytes(bob) or b"").decode("utf-8"), after
 
 
+def test_a_personal_only_skill_is_never_recorded_as_team_output(tmp_path: Path) -> None:
+    # #6608 C3d (#6613 review, harness_overlay:882): team [copilot]; the package's
+    # own apm.yml restricts it to [codex], so its skill deploys only for Bob's
+    # personal codex and the team lock records no copilot output for it.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write(".github/copilot-instructions.md", "# Team\n")
+    ana.write("packages/codexonly/apm.yml", "name: codexonly\nversion: 1.0.0\ntargets: [codex]\n")
+    ana.write("packages/codexonly/.apm/skills/solo/SKILL.md", _SKILL.replace("review", "solo"))
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/codexonly\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup with a codex-only package")
+    bob = world.dev("bob", harness="codex")
+    lock_before = world.lock_bytes(bob)
+    rel = ".agents/skills/solo/SKILL.md"
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / rel).exists(), args
+    lock_after = world.lock_bytes(bob)
+    assert ".agents/skills/solo" not in (lock_after or b"").decode("utf-8"), args
+    assert lock_after == lock_before, (lock_before, lock_after, args)
+
+
 def test_a_personal_output_equal_to_the_teams_file_stays_the_teams(tmp_path: Path) -> None:
     # #6608 R11 (#5955 (c) as reachable): a personal agent-skills deploy under
     # copilot's team root renders the team's own path and bytes, so the file is the
