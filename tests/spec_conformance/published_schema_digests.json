@@ -3,7 +3,7 @@
   "schemas": {
     "audit-ci-output-v1.schema.json": {
       "$id": "https://microsoft.github.io/apm/specs/schemas/audit-ci-output-v1.schema.json",
-      "sha256": "9ad0a3daecaadcd2ba4c87a259fae73dfd57750e380c7624f5eed5936bafa64e"
+      "sha256": "30ca22adc39cd7897f662b6066215871387ea1bd736646a14bc5ec2015f4befd"
     },
     "lockfile-source-replacements-v1.schema.json": {
       "$id": "https://microsoft.github.io/apm/specs/schemas/lockfile-source-replacements-v1.schema.json",

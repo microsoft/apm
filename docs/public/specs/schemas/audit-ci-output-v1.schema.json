@@ -12,7 +12,7 @@
       "const": 1
     },
     "passed": {
-      "description": "True when every check passed. A check that only warned (enforcement: warn) counts as passed.",
+      "description": "True when every check passed. A check that only warned (warned: true) counts as passed.",
       "type": "boolean"
     },
     "checks": {
@@ -77,7 +77,7 @@
         "name": { "description": "Stable check id, also the SARIF rule id.", "type": "string", "minLength": 1 },
         "passed": { "type": "boolean" },
         "warned": {
-          "description": "Present and true when a violated check passed only because the policy enforcement is warn.",
+          "description": "Present and true when the check passed but reports a non-blocking warning: a policy violation allowed by enforcement: warn, or an advisory finding such as generated-file marking drift or a stale render. It never fails the run.",
           "type": "boolean"
         },
         "message": { "type": "string" },
