@@ -103,9 +103,14 @@ PARTIAL_CONFORMANCE = {
     ),
     "req-pl-009": (
         "unknown keys warn and never fail parsing, except in a policy that sets "
-        "schema_required: true, which fails closed on any unknown top-level or nested key "
-        "(amendment ahead: proposed 0.1.92 in the editor's draft; pinned by "
-        "tests/unit/policy/test_policy_schema_pin.py::test_a_required_policy_refuses_an_unknown_key)"
+        "schema_required: true with a published $schema pin, which fails closed on any "
+        "unknown top-level or nested key (vendor-extension keys excepted) and is refused "
+        "when $schema names a newer policy schema version than APM reads; schema_required "
+        "without $schema is invalid, and a malformed, unpublished, unknown-major or null "
+        "$schema fails closed whether or not schema_required is set (amendment ahead: "
+        "proposed 0.1.92 and 0.1.100 in the editor's draft; pinned by "
+        "tests/unit/policy/test_policy_schema_pin.py and "
+        "tests/unit/policy/test_policy_schema_id_owner.py)"
     ),
     "req-rs-015": (
         "an entry whose dependency reference names a registry proxy host is exempt from the "
