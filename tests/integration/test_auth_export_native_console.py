@@ -133,7 +133,7 @@ def test_export_writes_only_the_export_line_to_a_pipe(tmp_path: Path, apm_binary
 
     stderr = result.stderr.decode("utf-8", errors="replace")
     assert result.returncode == 0, stderr
-    assert result.stdout == (_EXPORT_LINE + os.linesep).encode()
+    assert result.stdout == (_EXPORT_LINE + "\n").encode()
     assert "using credential from GITLAB_APM_PAT" in stderr
 
 
@@ -157,7 +157,7 @@ def test_export_prints_a_helper_credential_of_no_known_shape(tmp_path: Path, apm
 
     stderr = result.stderr.decode("utf-8", errors="replace")
     assert result.returncode == 0, stderr
-    assert result.stdout == f"export GITLAB_APM_PAT='{token}'{os.linesep}".encode()
+    assert result.stdout == f"export GITLAB_APM_PAT='{token}'\n".encode()
     assert "using credential from git-credential-fill" in stderr
     assert token not in stderr
 
@@ -178,7 +178,7 @@ def test_export_writes_only_the_export_line_to_a_redirected_file(
         )
 
     assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
-    assert out.read_bytes() == (_EXPORT_LINE + os.linesep).encode()
+    assert out.read_bytes() == (_EXPORT_LINE + "\n").encode()
 
 
 def _bash() -> str | None:
@@ -190,15 +190,21 @@ def _bash() -> str | None:
     return str(bash) if bash is not None and bash.is_file() else None
 
 
-def test_export_line_reaches_a_bash_command_substitution(tmp_path: Path, apm_binary_path: Path):
-    """The ``eval "$(apm auth <host> --export)"`` consumer, Git Bash on Windows."""
+def test_eval_of_the_export_line_sets_the_exact_credential(tmp_path: Path, apm_binary_path: Path):
+    """``eval "$(apm auth <host> --export)"`` in bash, Git Bash on Windows."""
     bash = _bash()
     if bash is None:
         pytest.skip("no Git Bash / bash on this host")
     env = {**_env(tmp_path), "APM_BIN": str(apm_binary_path).replace("\\", "/")}
+    env.pop("GITLAB_APM_PAT")
+    env["APM_TEST_EXPECTED"] = _TOKEN
+    script = (
+        'eval "$(GITLAB_APM_PAT="$APM_TEST_EXPECTED" "$APM_BIN" auth gitlab.com --export)"'
+        ' && printf "%s" "$GITLAB_APM_PAT"'
+    )
 
     result = subprocess.run(
-        (bash, "-c", 'line="$("$APM_BIN" auth gitlab.com --export)"; printf "%s" "$line"'),
+        (bash, "-c", script),
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -207,7 +213,7 @@ def test_export_line_reaches_a_bash_command_substitution(tmp_path: Path, apm_bin
     )
 
     assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
-    assert result.stdout.decode("utf-8").rstrip("\r") == _EXPORT_LINE
+    assert result.stdout == _TOKEN.encode()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="a native Windows console is Windows-only")
