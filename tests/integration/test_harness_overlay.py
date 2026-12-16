@@ -242,45 +242,80 @@ def test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones(
     assert "/.cursor/rules/b.mdc" in _exclude(project).read_text(encoding="utf-8")
 
 
-@pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands in for a junction")
-@pytest.mark.parametrize("swapped", [True, False], ids=["parent-swapped", "control"])
-def test_a_parent_swapped_for_a_link_before_the_delete_keeps_the_file(
-    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, swapped: bool
-) -> None:
-    """#6608 C3e (QL, security): retirement checks containment and the hash, then
-    unlinks by path. A folder swapped for a link in between redirected the delete to
-    a same-named file outside the project. The unlink is pinned to the folder identity
-    the check saw: on a mismatch the file is kept and named, never counted removed.
-    Control: no swap, removed. Cost: one open plus fstat per retired file."""
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX")
+def test_a_fifo_at_a_receipted_path_never_blocks_retirement(tmp_path: Path, home: Path) -> None:
+    """#6608 C3f (L1): the held-folder hash opened the file before checking its type, so
+    a FIFO where a receipted file was blocked retirement forever. It opens non-blocking:
+    the FIFO is not APM's regular file, so it is kept, and the run goes on."""
+    import threading
+
     project = _repo(tmp_path / "p")
-    target = project / ".cursor/rules/a.mdc"
-    overlay.save_receipt(project, {".cursor/rules/a.mdc": _written(project, ".cursor/rules/a.mdc")})
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    (project / target).unlink()
+    os.mkfifo(project / target)
+    done: list = []
+    worker = threading.Thread(
+        target=lambda: done.append(overlay.retire_personal(project, keep=[])), daemon=True
+    )
+
+    worker.start()
+    worker.join(timeout=20)
+
+    assert done, "retirement blocked on a FIFO"
+    assert (project / target).exists() and not (project / target).is_file()
+    assert target not in done[0].deleted
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands in for a junction")
+@pytest.mark.parametrize("swap_at", range(9), ids=lambda n: f"swap-at-{n}" if n else "control")
+def test_a_folder_swapped_for_a_link_mid_retirement_never_deletes_outside(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, swap_at: int
+) -> None:
+    """#6608 C3e/C3f (QL, security): retirement checks containment and the hash, then
+    deletes. A folder on the way (the parent, or an ancestor such as .cursor) swapped
+    for a link between those steps redirected the delete to a same-named file outside
+    the project. The swap is injected at the Nth filesystem call on that chain
+    (os.lstat / os.open, the I/O boundary), so every check-then-act window is tried:
+    the outside file always survives byte-identical, and the project's own file is
+    either deleted or kept and named. Control (no swap): removed. Cost: one open per
+    path component plus one hashed read, per retired file."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
     outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "a.mdc").write_text("mine\n", encoding="utf-8")
-    real_read = Path.read_bytes
+    (outside / "rules").mkdir(parents=True)
+    (outside / "rules" / "a.mdc").write_text("mine\n", encoding="utf-8")
+    calls, real_lstat, real_open = [0], os.lstat, os.open
 
-    def read_then_swap(path: Path) -> bytes:
-        data = real_read(path)
-        if swapped and path == target:
-            (project / ".cursor/rules").rename(project / ".cursor/rules.moved")
-            (project / ".cursor/rules").symlink_to(outside, target_is_directory=True)
-        return data
+    def on_chain(path) -> bool:
+        text = os.fsdecode(path) if isinstance(path, (str, bytes, os.PathLike)) else ""
+        return ".cursor" in text or os.path.basename(text) in {"rules", "a.mdc"}
 
-    monkeypatch.setattr(Path, "read_bytes", read_then_swap)
+    def counted(real):
+        def call(path, *args, **kwargs):
+            if swap_at and on_chain(path):
+                calls[0] += 1
+                if calls[0] == swap_at:
+                    (project / ".cursor").rename(project / ".cursor.moved")
+                    (project / ".cursor").symlink_to(outside, target_is_directory=True)
+            return real(path, *args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(os, "lstat", counted(real_lstat))
+    monkeypatch.setattr(os, "open", counted(real_open))
 
     result = overlay.retire_personal(project, keep=[])
 
-    if not swapped:
-        assert result.deleted == (".cursor/rules/a.mdc",), result
-        assert not target.exists()
-        return
-    assert result.deleted == (), result
-    assert (outside / "a.mdc").read_text(encoding="utf-8") == "mine\n"
-    assert (project / ".cursor/rules.moved/a.mdc").read_text(encoding="utf-8") == "mine\n"
-    (line,) = result.unknown_lines()
-    assert ".cursor/rules/a.mdc" in line and "changed while APM checked it" in line, line
-    assert set(overlay.load_receipt(project)) == {".cursor/rules/a.mdc"}
+    monkeypatch.undo()
+    assert (outside / "rules" / "a.mdc").read_text(encoding="utf-8") == "mine\n", result
+    named = [*result.deleted, *result.kept_edited, *result.kept_moved]
+    assert named == [target], result
+    if not swap_at:
+        assert result.deleted == (target,) and not (project / target).exists(), result
+    elif target not in result.deleted:
+        assert set(overlay.load_receipt(project)) == {target}, result
 
 
 def test_retire_prunes_only_folders_it_emptied(tmp_path: Path, home: Path) -> None:

@@ -49,11 +49,10 @@ def run(ctx: InstallContext) -> None:
     # Skip if there is no local content (current or previous). Root hooks that
     # only merge into shared configs still need a lockfile so that
     # `apm audit --ci` replays them (#4033).
-    from apm_cli.install.harness_overlay import publish_personal
-    from apm_cli.install.overlay_withhold import name_stageable_personal
+    from apm_cli.install.overlay_withhold import name_stageable_personal, publish_established
 
     # The run's lockfile is staged: personal state now waits for its commit (S4).
-    publish_personal(ctx)
+    publish_established(ctx)
     if not ctx.local_deployed_files and not ctx.old_local_deployed and not ctx.local_hooks_merged:
         name_stageable_personal(ctx)  # after every personal publish (#6608 C3d)
         return
@@ -176,7 +175,7 @@ def run(ctx: InstallContext) -> None:
     _existing_for_cmp = _LF.read(_lock_path)
     if not _existing_for_cmp or not _persist_lock.is_semantically_equivalent(_existing_for_cmp):
         _persist_lock.save(_lock_path)
-    publish_personal(ctx)
+    publish_established(ctx)
     name_stageable_personal(ctx)
 
 

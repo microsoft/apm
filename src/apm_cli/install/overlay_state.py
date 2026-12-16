@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from apm_cli.install.overlay_withhold import exclude_bytes
-from apm_cli.utils.pinned_delete import folder_identity, prune_empty_parents, unlink_in
+from apm_cli.utils.pinned_delete import prune_empty_parents, retire_file
 
 _STATE_NAME = "harness-overlay"
 
@@ -183,7 +183,8 @@ def _read_state(project_root: Path) -> dict:
 
     try:
         # Only a regular file: a FIFO or device there never blocks audit or install.
-        data = json.loads(read_regular_file(path).decode("utf-8"))
+        raw = read_regular_file(path)  # sealed-source-exempt: APM's overlay state file
+        data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -212,7 +213,8 @@ def _write_state(project_root: Path, key: str, value: object) -> Path | None:
     try:
         # Only a regular file is compared (a FIFO there never blocks the save, 9Zjb);
         # only absence proceeds to publication, any other error refuses it.
-        if read_regular_file(path).decode("utf-8", errors="replace") == text:
+        raw = read_regular_file(path)  # sealed-source-exempt: APM's overlay state file
+        if raw.decode("utf-8", errors="replace") == text:
             return path
     except FileNotFoundError:
         pass
@@ -862,16 +864,12 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
             edited.append(name)
             remaining[name] = entry
             continue
-        pinned = folder_identity(path.parent)  # the delete runs in this folder only (C3e)
-        current = file_digest(path)
-        if current is None:
+        # Hashed and deleted inside the folder held from the root down (C3e, C3f).
+        outcome = retire_file(project_root, name, entry.sha256)
+        if outcome == "missing":
             continue
-        if current != entry.sha256:
-            edited.append(name)
-            remaining[name] = entry
-            continue
-        if not unlink_in(path, pinned):
-            moved.append(name)
+        if outcome != "deleted":
+            (edited if outcome == "edited" else moved).append(name)
             remaining[name] = entry
             continue
         deleted.append(name)

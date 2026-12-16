@@ -298,24 +298,72 @@ def exclude_bytes(exclude: Path) -> bytes:
 def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
     """A personal harness never writes over a file git tracks where it deploys (#6608
     F-E): every primitive folder of each harness, --force or not. The collision check
-    keeps each such file and names it once. A linked exclude file withholds every
-    personal harness, named once (FN7M0). cost: one git rev-parse pair per personal run."""
+    keeps each such file and names it once. The exclude block is established before
+    any personal write: when it cannot be (a linked exclude file or folder, FN7M0, or
+    a failed write, FPpIu) every personal destination is withheld, named once, and the
+    harnesses stay personal, so the team targets run as usual.
+    cost: one git rev-parse pair and one exclude read and write per personal run."""
     from apm_cli.core.deployment_personal import protect_tracked_personal
-    from apm_cli.install.overlay_state import TrackingUnknownError, exclude_target, tracked_under
-
-    located = exclude_target(ctx.project_root)
-    if located is not None and (linked := linked_exclude(located[0])) is not None:
-        if getattr(ctx, "logger", None):
-            ctx.logger.warning(f"Not writing your personal files: {linked}.")
-        return ()
+    from apm_cli.install.overlay_state import TrackingUnknownError, tracked_under
 
     roots = _primitive_roots(harnesses)
+    if (refused := establish_exclude(ctx)) is not None:
+        if getattr(ctx, "logger", None):
+            ctx.logger.warning(f"Not writing your personal files: {refused}.")
+        ctx.personal_exclude_refused = refused
+        protect_tracked_personal((), harnesses, refused=refused)
+        ctx.personal_missing = frozenset()
+        return tuple(harnesses)
     try:
         protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
     except TrackingUnknownError as unknown:  # fail closed: keep every existing file
         protect_tracked_personal((), harnesses, unknown=str(unknown))
     ctx.personal_missing = missing_personal(ctx.project_root)
     return tuple(harnesses)
+
+
+def establish_exclude(ctx) -> str | None:
+    """Rewrite this clone's exclude block in place before any personal write (#6608
+    FPpIu): it keeps the receipted files out of git, and a block that cannot be
+    rewritten now would leave this run's new files stageable once published. The
+    post-commit publish adds their exact lines (a folder line here would hide a
+    ``.gitignore`` negation from the C3d probe). Why it cannot be, else ``None``."""
+    from apm_cli.install.overlay_state import EXCLUDE_DISPLAY, exclude_target
+    from apm_cli.utils.atomic_io import atomic_write_text
+
+    located = exclude_target(ctx.project_root)
+    if located is None:
+        return None
+    exclude = located[0]
+    if (linked := linked_exclude(exclude)) is not None:
+        return linked
+    try:
+        try:
+            data = exclude_bytes(exclude)
+        except FileNotFoundError:
+            data = b""
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+        text = data.decode("utf-8", errors="surrogateescape")
+        atomic_write_text(exclude, text, normalize_line_endings=False, errors="surrogateescape")
+    except (OSError, ValueError) as error:
+        reason = getattr(error, "strerror", None) or str(error)
+        return (
+            f"APM could not update {EXCLUDE_DISPLAY} ({reason}), so git could stage "
+            "them; make it writable, then retry"
+        )
+    return None
+
+
+def publish_established(ctx) -> None:
+    """Publish this run's personal state once its lockfile commits, unless its exclude
+    block was never established: then no personal file was written and the receipt,
+    saved choice and exclude file stay as they were (#6608 FN7M0, FPpIu)."""
+    if getattr(ctx, "personal_exclude_refused", None):
+        ctx.personal_publish = []
+        return
+    from apm_cli.install.harness_overlay import publish_personal
+
+    publish_personal(ctx)
 
 
 def missing_personal(project_root: Path) -> frozenset[str]:

@@ -310,6 +310,42 @@ def test_a_personal_only_dependency_names_its_personal_file_in_the_tree(
     assert world.lock_bytes(bob) == lock_before, args
 
 
+def test_a_native_skill_first_written_by_a_personal_sharer_counts_as_changed(
+    tmp_path: Path,
+) -> None:
+    # #6608 C3f (Copilot FPpLh, QL R5 false credit): team [copilot] and
+    # --target agent-skills,copilot. The personal agent-skills target writes the shared
+    # .agents/skills root first and was not primary; copilot's later pass was skipped as
+    # already deployed, so a newly written skill was reported "(files unchanged)".
+    # Primary status comes from every harness sharing the root. Control: the converged
+    # rerun says "(files unchanged)".
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n.agents/\n.github/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup without committed outputs")
+    bob = world.dev("bob", harness="copilot")
+
+    first = bob.apm("install", "--target", "agent-skills,copilot")
+    again = bob.apm("install", "--target", "agent-skills,copilot")
+
+    args = (_args(bob, first), _args(bob, again))
+    assert first.returncode == 0 and again.returncode == 0, args
+    assert (bob.project / ".agents" / "skills" / "review" / "SKILL.md").is_file(), args
+    lines = first.stdout.splitlines()
+    review = lines.index(next(line for line in lines if "[+] ./packages/review" in line))
+    assert "(files unchanged)" not in lines[review + 1], args
+    rerun = again.stdout.splitlines()
+    converged = rerun.index(next(line for line in rerun if "[+] ./packages/review" in line))
+    assert rerun[converged + 1].strip() == "|-- (files unchanged)", args
+
+
 def test_a_restored_personal_file_is_named_never_reported_unchanged(tmp_path: Path) -> None:
     # #6608 C3d 2(b) (Seat J, red at 2d478699): a deleted personal skill came back on the
     # next install, yet its receipt bytes matched, so the run said "(files unchanged)"
@@ -1682,6 +1718,73 @@ def test_a_linked_git_info_never_redirects_the_personal_exclude(tmp_path: Path, 
         assert _receipt_digests(bob), args
 
 
+@pytest.mark.parametrize("exclude", ["linked-file", "linked-folder", "unwritable", "healthy"])
+def test_an_exclude_block_apm_cannot_establish_withholds_every_personal_file(
+    tmp_path: Path, exclude: str
+) -> None:
+    # #6608 QL FN7M0 + FPpIu (data): the exclude block is established before any
+    # personal write. When it cannot be (a linked exclude file or folder, or a write
+    # that fails), every personal destination is withheld under ONE [!] line, the
+    # receipt stays empty, and the team's claude install runs as it would anyway
+    # (a --target cursor run is an exact override: claude is not in it, healthy or not).
+    if exclude == "unwritable" and (os.name == "nt" or os.geteuid() == 0):
+        pytest.skip("a read-only folder does not stop this user from writing")
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "exclude").write_text("# a foreign exclude file\n", encoding="utf-8")
+    before = (foreign / "exclude").read_bytes()
+    info = bob.project / bob.git("rev-parse", "--git-common-dir").stdout.strip() / "info"
+    try:
+        if exclude == "linked-file":
+            info.mkdir(exist_ok=True)
+            (info / "exclude").unlink(missing_ok=True)
+            (info / "exclude").symlink_to(foreign / "exclude")
+        elif exclude == "linked-folder":
+            shutil.rmtree(info, ignore_errors=True)
+            info.symlink_to(foreign, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a symlink")
+    if exclude == "unwritable":
+        info.mkdir(exist_ok=True)
+        (info / "exclude").touch()
+        (info / "exclude").chmod(0o444)
+        info.chmod(0o555)
+    try:
+        result = bob.apm("install")  # cursor is detected as yours
+    finally:
+        if exclude == "unwritable":
+            info.chmod(0o755)
+            (info / "exclude").chmod(0o644)
+
+    args = _args(bob, result)
+    lines = (result.stdout + result.stderr).splitlines()
+    status = bob.git("status", "--porcelain", "--untracked-files=all").stdout.splitlines()
+    exposed = [
+        line
+        for line in status
+        if line.startswith("??") and (".cursor/" in line or ".agents/" in line)
+    ]
+    selection = [line for line in lines if "Targets:" in line]
+    warned = [line for line in lines if "[!]" in line]
+    assert (foreign / "exclude").read_bytes() == before, args
+    assert result.returncode == 0 and exposed == [], (exposed, args)
+    assert len(selection) == 1 and "claude" in selection[0], (selection, args)
+    assert "cursor yours" in selection[0], (selection, args)
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    personal = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    if exclude == "healthy":
+        assert warned == [] and personal.is_file(), (warned, args)
+        assert _receipt_digests(bob), args
+    else:
+        assert len(warned) == 1 and ".git/info" in warned[0], (warned, args)
+        assert "Not writing your personal files" in warned[0], (warned, args)
+        assert not personal.exists(), args
+        assert _receipt_digests(bob) == {}, args
+
+
 def test_an_inherited_git_index_never_hides_a_tracked_file(tmp_path: Path) -> None:
     # #6608 QL 9ZhD (security): the tracked-file probe runs with git's scrubbed env, so
     # an inherited GIT_INDEX_FILE naming a foreign index cannot make the team's tracked
@@ -2353,6 +2456,68 @@ def _mcp_team(world: TeamWorld, *, cursor_file: bool) -> Dev:
     assert setup.returncode == 0, _args(ana, setup)
     ana.commit_push("team setup with an MCP server")
     return ana
+
+
+def _lsp_team(world: TeamWorld, team: str) -> Dev:
+    """Ana's team *team* declares one root LSP server beside a skill package."""
+    from tests.lifecycle.world.packages import INERT_COMMAND
+
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\ntargets: [{team}]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        f"  lsp:\n    - name: root-lsp\n      command: {INERT_COMMAND}\n"
+        "      args: [--stdio]\n      extensionToLanguage:\n        .fixture: fixture\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup with an LSP server")
+    return ana
+
+
+def test_a_personal_target_without_lsp_support_never_fails_the_team_lsp_write(
+    tmp_path: Path,
+) -> None:
+    # #6608 QL FPpKp (false red): the LSP capability preflight judged --target cursor,
+    # which the LSP write leaves out; the team's claude serves the server.
+    world = TeamWorld(tmp_path)
+    _lsp_team(world, "claude")
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "no effective target supports LSP" not in result.stdout + result.stderr, args
+    assert (bob.project / ".claude" / "skills" / "apm-lsp").is_dir(), args
+
+
+def test_a_target_policy_judges_where_the_team_lsp_write_lands(tmp_path: Path) -> None:
+    # #6608 QL FPpH4 (security): with team copilot, --target claude is personal and the
+    # LSP write falls back to copilot (.github/lsp.json); a claude-only policy judges
+    # that write too, so the install refuses and the disallowed file is never written.
+    world = TeamWorld(tmp_path)
+    _lsp_team(world, "copilot")
+    bob = world.dev("bob", harness="claude")
+    lsp = bob.project / ".github" / "lsp.json"
+    lsp.unlink(missing_ok=True)  # the service write must create it for this run
+    policy = tmp_path / "claude-only.yml"
+    policy.write_text(
+        'name: claude-only\nversion: "1.0"\nenforcement: block\n'
+        "compilation:\n  target:\n    allow:\n      - claude\n",
+        encoding="utf-8",
+    )
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = bob.apm("install", "--target", "claude")
+
+    args = _args(bob, result)
+    assert result.returncode != 0, args
+    assert not lsp.exists(), args
+    assert "copilot" in result.stdout + result.stderr, args
 
 
 def test_outside_git_an_undeclared_target_gets_its_mcp_servers_as_before(tmp_path: Path) -> None:
