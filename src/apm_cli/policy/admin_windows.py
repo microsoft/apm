@@ -187,10 +187,12 @@ def directory_chain_problem(path: Path) -> tuple[Path, str] | None:
 _CREATE_RIGHTS = 0x2 | 0x40000000 | 0x10000000 | 0x40000 | 0x80000
 
 
-def users_may_create_in(folder: Path) -> bool:
+def users_may_create_in(folder: Path) -> bool | None:
     """Whether an account other than an administrator may create a file in *folder*
-    (#6724 N3); a folder whose access list cannot be read counts as admin-only, so the
-    caller refuses. Cost: one folder security read, only on a denied open."""
+    (#6724 N3); ``None`` when that cannot be resolved (a deny or an unreadable entry
+    with creation rights: P2), and the caller refuses, naming the folder. A folder whose
+    access list cannot be read counts as admin-only. Cost: one folder security read,
+    only on a denied open."""
     try:
         _owner, aces = security_of_path(folder)
     except (AttributeError, OSError, ValueError):
@@ -200,7 +202,7 @@ def users_may_create_in(folder: Path) -> bool:
     # An inherit-only entry applies to the folder's children, never to the folder.
     applied = [ace for ace in aces if not ace.inherit_only and ace.mask & _CREATE_RIGHTS]
     if any(ace.kind != "allow" for ace in applied):
-        # A deny (or an entry this check cannot read) makes a grant uncertain: count the
-        # folder as admin-only, so a denied open refuses, never reads absent (#6724 P2).
-        return False
+        # A deny (or an entry this check cannot read) makes a grant uncertain: unresolved,
+        # so a denied open refuses, never reads absent (#6724 P2).
+        return None
     return any(ace.sid not in _ADMIN_SIDS for ace in applied)

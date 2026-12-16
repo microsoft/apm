@@ -362,9 +362,16 @@ def _name_untrusted_folder(folder: Path, problem: str) -> None:
     from apm_cli.utils.console import _rich_warning
     from apm_cli.utils.diagnostics import printable_ascii_text
 
+    from . import admin_windows
+
+    why = (
+        "it is owned by a non-admin account, so the admin policy layer was skipped"
+        if admin_windows.not_admin_owned(problem)
+        else "so the admin policy layer was skipped"
+    )
     _rich_warning(
-        f"{printable_ascii_text(str(folder))} is not admin-controlled ({problem}); an admin "
-        "policy placed there would be refused; ask an administrator to remove or re-own it",
+        f"{printable_ascii_text(str(folder))} is not admin-controlled ({problem}); {why}; "
+        "ask an administrator to remove or re-own it",
         symbol="warning",
     )
 
@@ -403,12 +410,17 @@ def _read_trusted(path: Path, *, system: bool) -> bytes:
         except OSError as exc:
             import errno
 
-            if (
-                system
-                and exc.errno == errno.EACCES
-                and admin_windows.users_may_create_in(path.parent)
-            ):
-                _ignore_unopenable(path)
+            if system and exc.errno == errno.EACCES:
+                creatable = admin_windows.users_may_create_in(path.parent)
+                if creatable:
+                    _ignore_unopenable(path)
+                if creatable is None:
+                    # P2: fail closed, naming the folder whose ACL an admin must fix.
+                    raise AdminPolicyRefused(
+                        f"{path} cannot be opened, and the create rights on its folder "
+                        f"{path.parent} could not be resolved (a deny or unreadable entry); "
+                        "an administrator must fix that folder's access list"
+                    ) from exc
             raise _open_failure(exc, path) from exc
         try:
             _windows_trusted(descriptor, path, system=system)
