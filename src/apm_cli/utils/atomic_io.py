@@ -319,6 +319,17 @@ def _validate_temp_name_fragment(fragment: str, parameter: str) -> None:
         raise ValueError(f"{parameter} must be a portable filename fragment")
 
 
+def published_status(path: Path) -> os.stat_result:
+    """*path*'s status read on an open descriptor, as :func:`_report_written` reports a
+    write: both sides of a write token use one API (on Windows ``stat`` and ``fstat``
+    may report different identity fields, #6649)."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        return os.fstat(fd)
+    finally:
+        os.close(fd)
+
+
 def _report_written(
     path: Path,
     wrote: os.stat_result | None,

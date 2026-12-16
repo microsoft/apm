@@ -499,23 +499,23 @@ def restore_overwrites_user(path: Any) -> bool:
     True for an edit a commit point kept, and for an apm.yml this command journaled
     whose bytes on disk (through whatever link now names them) are not ones this
     command wrote: the user edited or relinked it meanwhile (#6467; replay uses its record).
-    A matching write token is checked on those bytes too: Windows ctime is the creation time.
     """
+    from apm_cli.utils.atomic_io import published_status  # the write token's own source
+
     named = Path(os.path.abspath(path))
     if user_edit_kept(named):
         return True
     if named not in _JOURNALED:
         return False  # not journaled here: the caller's own restore stands
     try:
-        current = os.stat(_resolved(named))
+        current = published_status(_resolved(named))
     except OSError:
         return False
     wrote = _WRITTEN.get(_write_token(current))  # equal bytes alone prove nothing (#6649)
     return wrote is None or _regular_or_none(named) != wrote
 
 
-# The apm.yml paths a journal of this process covers, and the write token (device, inode,
-# mtime, ctime, size) of each apm.yml this command published, with its bytes (#6649).
+# The apm.yml paths this process journals; each published one's write token -> bytes (#6649).
 _JOURNALED: set[Path] = set()
 _WRITTEN: dict[tuple[int, ...], bytes] = {}
 
