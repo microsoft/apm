@@ -106,10 +106,14 @@ def test_answering_the_trust_question_exits_0_without_a_traceback(
     if proc.poll() is None:
         proc.kill()
     os.close(controller)
-    code = proc.wait(timeout=30)
+    proc.wait(timeout=30)
 
     shown = output.decode("utf-8", "replace")
     assert answered, shown
     assert "Traceback" not in shown, shown
-    assert code == 0, shown
+    assert proc.returncode == 0, shown
     assert "Installed 1 APM dependency" in shown
+    assert (project / "apm.lock.yaml").exists()  # the install completed and committed
+    # "n" declined the hook: nothing of it reached the target.
+    settings = project / ".claude" / "settings.json"
+    assert not settings.exists() or "echo guard" not in settings.read_text(encoding="utf-8")
