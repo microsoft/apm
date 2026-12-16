@@ -308,6 +308,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     source_plan = deployment_plan.source_plan
     if source_plan is None:
         raise RuntimeError("Selected targets require an authorized source plan")
+    source_plan = deployment_plan.recheck_hook_pins(source_plan)
     if not _pre_deploy_security_scan(
         source_plan,
         diagnostics,

@@ -536,6 +536,10 @@ class HookFileAdmission:
             self._verdicts[item] = verdict.allowed
         return self._verdicts[item]
 
+    def fresh(self) -> HookFileAdmission:
+        """The same admission with no remembered verdicts, to judge the bytes as they are now."""
+        return HookFileAdmission(self._ctx, self._keys, self._path)
+
     def admits_any(self) -> bool:
         """Return whether some hook file of the package is admitted on its pin."""
         from apm_cli.integration.hook_integrator import HookIntegrator

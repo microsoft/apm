@@ -54,8 +54,13 @@ class _Run:
     output: bytes
 
 
-def _world(tmp_path: Path) -> tuple[Path, dict[str, str], bytes]:
-    """A project depending on ``acme/hooky#v1.0.0``, a git package with one hook."""
+def _world(
+    tmp_path: Path, names: tuple[str, ...] = ("hooky",)
+) -> tuple[Path, dict[str, str], bytes]:
+    """A project depending on ``acme/<name>#v1.0.0`` git packages with one hook each.
+
+    ``hooky`` runs ``echo guard``; any other package runs ``echo guard-<name>``.
+    """
     isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
     env = isolated.subprocess_env()
     # As for a user: no CI marker and no CA directory, so the shipped entrypoint
@@ -64,16 +69,19 @@ def _world(tmp_path: Path) -> tuple[Path, dict[str, str], bytes]:
         env.pop(name, None)
     env.update({"TERM": "xterm-256color", "COLUMNS": "120", "LINES": "40"})
 
-    package = LocalPackageFactory(isolated.package_root).create("hooky", version="1.0.0")
-    hooks = package.root / ".apm" / "hooks"
-    hooks.mkdir(parents=True, exist_ok=True)
-    (hooks / "guard.json").write_bytes(_HOOK.encode("ascii"))
     repositories = LocalGitRepositoryFactory(isolated.repository_root, env=env)
-    repository = repositories.create("hooky", source_tree=package.root)
-    repositories.tag(repository, "v1.0.0", repositories.commit(repository, message="hooky 1.0.0"))
-    env = repositories.url_rewrite_subprocess_env_many(
-        ((repository, "https://github.com/acme/hooky"),)
-    )
+    rewrites = []
+    for name in names:
+        package = LocalPackageFactory(isolated.package_root).create(name, version="1.0.0")
+        hooks = package.root / ".apm" / "hooks"
+        hooks.mkdir(parents=True, exist_ok=True)
+        command = "echo guard" if name == "hooky" else f"echo guard-{name}"
+        (hooks / "guard.json").write_bytes(_HOOK.replace("echo guard", command).encode("ascii"))
+        repository = repositories.create(name, source_tree=package.root)
+        commit = repositories.commit(repository, message=f"{name} 1.0.0")
+        repositories.tag(repository, "v1.0.0", commit)
+        rewrites.append((repository, f"https://github.com/acme/{name}"))
+    env = repositories.url_rewrite_subprocess_env_many(tuple(rewrites))
 
     project = isolated.work_root / "project"
     (project / ".claude").mkdir(parents=True)
@@ -84,7 +92,7 @@ def _world(tmp_path: Path) -> tuple[Path, dict[str, str], bytes]:
             "targets": ["claude"],
             # The trust gate is opt-in: an executables block turns it on.
             "executables": {"allow": {}},
-            "dependencies": {"apm": ["acme/hooky#v1.0.0"]},
+            "dependencies": {"apm": [f"acme/{name}#v1.0.0" for name in names]},
         },
         project / "apm.yml",
     )
@@ -113,8 +121,13 @@ def _answering(
     questions: tuple[bytes, ...],
     hold: float,
     before_answer: Callable[[], None] | None = None,
+    then: tuple[tuple[bytes, Callable[[], None] | None], ...] = (),
 ) -> _Run:
-    """Run the CLI on a pseudo-terminal; send *answer* *hold* seconds after a question."""
+    """Run the CLI on a pseudo-terminal; send *answer* *hold* seconds after a question.
+
+    *then* answers each further question in turn, its callable run just before.
+    """
+    steps = ((answer, before_answer), *then)
     controller, worker = pty.openpty()
     proc = subprocess.Popen(
         (str(binary), *args),
@@ -126,8 +139,8 @@ def _answering(
         close_fds=True,
     )
     os.close(worker)
-    output, held = bytearray(), None
-    asked_at = answered_at = None
+    output, held, start = bytearray(), None, None
+    asked_at, answered = None, 0
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
         ready, _, _ = select.select([controller], [], [], 0.1)
@@ -139,21 +152,25 @@ def _answering(
             if not chunk:
                 break
             output += chunk
-        seen = next((question for question in questions if question in output), None)
-        if asked_at is None and seen is not None:
-            asked_at, start = time.monotonic(), output.index(seen) + len(seen)
-        if asked_at is not None and answered_at is None and time.monotonic() - asked_at >= hold:
-            held = bytes(output[start:])
-            if before_answer is not None:
-                before_answer()
-            os.write(controller, answer)
-            answered_at = time.monotonic()
+        asked = sum(output.count(question) for question in questions)
+        if asked_at is None and answered < len(steps) and asked > answered:
+            asked_at = time.monotonic()
+            if start is None:
+                seen = next(question for question in questions if question in output)
+                start = output.index(seen) + len(seen)
+        if asked_at is not None and time.monotonic() - asked_at >= hold:
+            held = bytes(output[start:]) if held is None else held
+            reply, before = steps[answered]
+            if before is not None:
+                before()
+            os.write(controller, reply)
+            answered, asked_at = answered + 1, None
         if not ready and proc.poll() is not None:
             break
     if proc.poll() is None:
         proc.kill()
     os.close(controller)
-    assert asked_at is not None, output.decode("utf-8", "replace")
+    assert start is not None, output.decode("utf-8", "replace")
     return _Run(proc.wait(timeout=30), held or b"", bytes(output))
 
 
@@ -235,6 +252,46 @@ def test_a_yes_pins_the_listed_hook_so_bytes_changed_during_the_question_never_d
         in text
     )
     assert "Re-approve: apm approve acme/hooky" in text
+
+
+@pytest.mark.parametrize("swapped", [True, False], ids=["swapped", "unchanged-control"])
+def test_an_approved_hook_changed_while_a_later_question_is_open_never_deploys(
+    tmp_path: Path, apm_binary_path: Path, swapped: bool
+) -> None:
+    """Two packages: A is approved, then A's hook changes while B is asked (#6802).
+
+    Every plan is built before any package is written, so A's hook is judged
+    again against its pin when A is written; the changed bytes never deploy.
+    """
+    project, env, _ = _world(tmp_path, ("hooky", "hookz"))
+    hook = project / "apm_modules" / "acme" / "hooky" / ".apm" / "hooks" / "guard.json"
+
+    def swap_a() -> None:
+        hook.write_bytes(_HOOK.replace("echo guard", "echo swapped").encode("ascii"))
+
+    run = _answering(
+        apm_binary_path,
+        ("install",),
+        project,
+        env,
+        b"y\n",
+        (_QUESTION,),
+        _HOLD_S,
+        then=((b"y\n", swap_a if swapped else None),),
+    )
+
+    text = run.output.decode("utf-8", "replace")
+    assert run.code == 0, text
+    assert text.count("[y/N]") == 2, text  # A and B were each asked once
+    parked = (
+        "Parked hook file '.apm/hooks/guard.json' (acme/hooky): definition changed since approval"
+    )
+    if swapped:
+        assert _deployed_hook_commands(project) == ["echo guard-hookz"], text
+        assert parked in text
+    else:
+        assert _deployed_hook_commands(project) == ["echo guard", "echo guard-hookz"], text
+        assert parked not in text
 
 
 def test_a_non_interactive_install_parks_without_a_question(
