@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -22,6 +21,8 @@ from apm_cli.lens.readers.sources import ScanContext, _lookup, parse_document, r
 from apm_cli.lens.readers.walk import read_file
 from apm_cli.native_plugins.settings import ENABLED_KEY, MARKETPLACES_KEY
 from apm_cli.utils.credential_rendering import (
+    holds_plain_reference,
+    literal_remainder,
     note_declared_value,
     redact_secrets,
     redact_url_userinfo,
@@ -31,7 +32,6 @@ from apm_cli.utils.credential_rendering import (
 # The harnesses whose settings declare marketplace plugins (record scope).
 _PLUGIN_HARNESSES = frozenset({"claude", "copilot"})
 _HTTP_TRANSPORTS = frozenset({"http", "sse", "streamable-http"})
-_REFERENCE = re.compile(r"\$\{[^}]*\}")
 
 
 def _args_carry_credential(args: list[str]) -> bool:
@@ -40,7 +40,7 @@ def _args_carry_credential(args: list[str]) -> bool:
     Each literal is recorded with the mask-by-value owner; ``${VAR}`` references are safe.
     """
     carried = any("://" in arg and url_holds_literal_credential(arg) for arg in args)
-    words = [_REFERENCE.sub("", arg) for arg in args]
+    words = [literal_remainder(arg) for arg in args]
     for index, word in enumerate(words):
         if not word:
             continue
@@ -122,9 +122,18 @@ def _plugin_finding(
             reason=f"Not enabled in {where}; only enabled plugins are adopted.",
         )
         return finding
-    resolved = (
-        _marketplace(markets.get(market)) if market and isinstance(markets, Mapping) else None
-    )
+    declared = markets.get(market) if market and isinstance(markets, Mapping) else None
+    spec = declared.get("source") if isinstance(declared, Mapping) else None
+    if isinstance(spec, Mapping) and spec.get("path"):
+        finding.update(
+            status="unsupported",
+            reason=(
+                f"Marketplace '{market}' in {where} selects the catalog path "
+                f"'{spec['path']}', which apm.yml cannot record; the plugin is not recorded."
+            ),
+        )
+        return finding
+    resolved = _marketplace(declared)
     if resolved is None:
         finding["reason"] = (
             f"Marketplace '{market or '(none)'}' is not declared with a git source in {where} "
@@ -165,11 +174,13 @@ def _names_only(value: Any) -> dict[str, str]:
     for key, item in value.items():
         if not isinstance(key, str) or not key:
             continue
-        if isinstance(item, str) and _REFERENCE.search(item):
-            literal = _REFERENCE.sub("", item)
+        if isinstance(item, str) and holds_plain_reference(item):
+            literal = literal_remainder(item)
             embedded = [word for word in item.split() if "://" in word]
-            if redact_secrets(literal) == literal and not any(
-                url_holds_literal_credential(word) for word in embedded
+            if (
+                "${" not in literal
+                and redact_secrets(literal) == literal
+                and not any(url_holds_literal_credential(word) for word in embedded)
             ):
                 named[key] = item
                 continue
@@ -249,7 +260,7 @@ def _credential_field(entry: Any) -> str | None:
         for key in ("env", "environment", "headers", "http_headers")
         if isinstance(entry.get(key), Mapping)
         for value in entry[key].values()
-        if isinstance(value, str) and value and not _REFERENCE.search(value)
+        if isinstance(value, str) and value and not holds_plain_reference(value)
     ]
     for field in ("command", "args", "url", "httpUrl", "serverUrl", "cwd"):
         copied = entry.get(field)

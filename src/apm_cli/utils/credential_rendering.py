@@ -897,7 +897,19 @@ def note_declared_value(value: str | None) -> None:
         _declare([("", value)])
 
 
-_VARIABLE_REFERENCE_RE = re.compile(r"\$\{[^}]*\}")
+# The one classifier for adopted values: a plain ``${NAME}`` is a reference;
+# ``${NAME:-fallback}`` and ``${NAME-fallback}`` carry a literal and are not.
+_PLAIN_REFERENCE_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+
+
+def holds_plain_reference(text: str) -> bool:
+    """Whether *text* contains at least one plain ``${NAME}`` reference."""
+    return bool(_PLAIN_REFERENCE_RE.search(text or ""))
+
+
+def literal_remainder(text: str) -> str:
+    """*text* without its plain ``${NAME}`` references; a defaulted expansion stays literal."""
+    return _PLAIN_REFERENCE_RE.sub("", text or "")
 
 
 def url_holds_literal_credential(url: str) -> bool:
@@ -914,7 +926,7 @@ def url_holds_literal_credential(url: str) -> bool:
     literal = [
         (name, value)
         for name, value in parse_qsl(parts.query, keep_blank_values=True)
-        if not _VARIABLE_REFERENCE_RE.fullmatch(value)
+        if literal_remainder(value) or not value
     ]
     bare = urlunsplit(parts._replace(query=urlencode(literal)))
     # Only the literal-bearing form is recorded: a ``${VAR}`` value stays readable.
