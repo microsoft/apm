@@ -368,7 +368,8 @@ def _remember_cover(root: Path, located, text: str) -> None:
     import re
 
     from apm_cli.core.invocation_memo import invocation_memo
-    from apm_cli.install.overlay_state import _block_patterns, load_receipt
+    from apm_cli.install.overlay_exclude import block_patterns
+    from apm_cli.install.overlay_state import load_receipt
 
     memo = invocation_memo(_COVER)
     if memo is None:
@@ -378,7 +379,7 @@ def _remember_cover(root: Path, located, text: str) -> None:
     except ValueError:
         return
     prefix = "" if offset == "." else offset + "/"
-    lines = (re.sub(r"\\(.)", r"\1", p[1:]) for p in _block_patterns(text, located[1]))
+    lines = (re.sub(r"\\(.)", r"\1", p[1:]) for p in block_patterns(text, located[1]))
     paths = {*load_receipt(root), *(p[len(prefix) :] for p in lines if p.startswith(prefix))}
     state = {"located": located, "paths": paths}
     memo[os.fspath(root)] = memo[os.fspath(root.resolve())] = state

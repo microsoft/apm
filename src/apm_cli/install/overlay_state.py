@@ -14,16 +14,17 @@ import hashlib
 import json
 import os
 import subprocess
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from apm_cli.install.overlay_exclude import BLOCK_END as BLOCK_END  # re-exported
+from apm_cli.install.overlay_exclude import BLOCK_START as BLOCK_START  # re-exported
 from apm_cli.install.overlay_exclude import (
-    BLOCK_END,
-    BLOCK_START,
-    block_key,
-    block_keys,
+    block_patterns,
     exclude_pattern,
+    name_unmatched_blocks,
     render_exclude,
 )
 from apm_cli.install.overlay_withhold import exclude_bytes
@@ -286,7 +287,7 @@ def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path
         existing = ""
     previous = _moved_worktrees(project_root, identity, worktree)
     updated = render_exclude(existing, worktree, rooted, previous)
-    _name_unmatched_blocks(existing, worktree, previous)
+    name_unmatched_blocks(existing, worktree, previous, EXCLUDE_DISPLAY)
     if updated != existing:
         from apm_cli.utils.atomic_io import atomic_write_text
 
@@ -422,7 +423,7 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
     exclude, worktree = located
     try:
         data = exclude_bytes(exclude)
-        listed = _block_patterns(data.decode("utf-8", "surrogateescape"), worktree)
+        listed = block_patterns(data.decode("utf-8", "surrogateescape"), worktree)
         offset = project_root.resolve().relative_to(worktree).as_posix()
     except (OSError, UnicodeDecodeError, ValueError):
         return frozenset()
@@ -473,18 +474,6 @@ def ignore_rules(project_root: Path, candidates: list[str]) -> dict | None:
     if memo is not None:
         memo[key] = found
     return found
-
-
-def _block_patterns(existing: str, worktree: Path) -> frozenset[str]:
-    """The patterns of this worktree's managed block; none for an unterminated one."""
-    key = block_key(worktree)
-    lines = [line.rstrip("\r\n") for line in existing.splitlines()]
-    if BLOCK_START + key not in lines:
-        return frozenset()
-    rest = lines[lines.index(BLOCK_START + key) + 1 :]
-    if BLOCK_END + key not in rest:
-        return frozenset()
-    return frozenset(rest[: rest.index(BLOCK_END + key)])
 
 
 def _bytes_held(path: Path, entry: ReceiptEntry) -> bool:
@@ -694,6 +683,30 @@ def _worktree_root(project_root: Path) -> Path:
     return nearest_git_entry(project) or project  # unexaminable is not absent
 
 
+@contextmanager
+def personal_state_restored(project_root: Path) -> Iterator[None]:
+    """This checkout's personal state (its overlay state file and exclude file) restored
+    byte-for-byte when the work inside fails, so a half-applied promotion never lands
+    alone (#6608 FSN2O). A linked file is never written through: it was refused."""
+    located = exclude_target(project_root)
+    files = [p for p in (state_path(project_root), located and located[0]) if p]
+    before: dict[Path, bytes | None] = {}
+    for path in (p for p in files if not p.is_symlink()):
+        data = path.read_bytes() if path.is_file() else None  # sealed-source-exempt: own state
+        before[path] = data
+    try:
+        yield
+    except BaseException:
+        for path, data in before.items():
+            if data is None:
+                path.unlink(missing_ok=True)
+                continue
+            scratch = path.with_name(f".{path.name}.restore")
+            scratch.write_bytes(data)
+            os.replace(scratch, path)
+        raise
+
+
 def _moved_worktrees(project_root: Path, identity: list, worktree: Path) -> list[Path]:
     """The worktree roots this checkout's own receipt was saved under before a move:
     a recorded root whose identity is this checkout's live one (FQ6YE). A copy or a
@@ -712,27 +725,6 @@ def _moved_worktrees(project_root: Path, identity: list, worktree: Path) -> list
         if old != worktree:
             moved.append(old)
     return moved
-
-
-_NAMED_BLOCKS: set[str] = set()
-
-
-def _name_unmatched_blocks(existing: str, worktree: Path, previous: list[Path]) -> None:
-    """Name, once, each managed block whose checkout is gone and that no verified receipt
-    claims (a copy, or a move to another filesystem): kept, never deleted (FQ6YE)."""
-    from apm_cli.utils.console import _rich_warning
-
-    mine = {block_key(worktree), *(block_key(old) for old in previous)}
-    for key in block_keys(existing):
-        if key in mine or "\\" in key or Path(key).exists() or key in _NAMED_BLOCKS:
-            continue
-        _NAMED_BLOCKS.add(key)
-        _rich_warning(
-            f"Kept the personal-file block for {key} in {EXCLUDE_DISPLAY}: no checkout is "
-            "there now and this clone cannot prove it was. Remove that block by hand if "
-            "that clone is gone.",
-            symbol="warning",
-        )
 
 
 def _offset(project_root: Path) -> str:
