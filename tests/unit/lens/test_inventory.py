@@ -434,3 +434,63 @@ def test_a_same_name_user_entry_apm_did_not_write_stays_not_installed_by_apm(
         ("project", "apm-project", "unverifiable"),
         ("user", "unrecorded", "found"),
     ]
+
+
+def _plugin_claim(scope: str = "project"):
+    from apm_cli.lens.apm_layers import PluginClaim
+
+    source = Source(layer=f"apm-{scope}", owner="team", tier="knows", package="acme/kit")
+    return PluginClaim("kit@apm-p-1", source, "yes", f"{PROJECT}/apm.lock.yaml")
+
+
+def _plugin(path: str, harness: str, *, scope="project", declared_scope=None) -> Item:
+    location = Location(
+        path=path,
+        entry="enabledPlugins.kit@apm-p-1",
+        harnesses=(HarnessRef(harness=harness, detected=True),),
+        targets=(),
+        evidence=Evidence(),
+    )
+    source = Source(
+        layer="harness-plugin",
+        owner="you",
+        tier="reads",
+        plugin_id="kit@apm-p-1",
+        record_kind=f"{harness} plugin",
+        declared_scope=declared_scope,
+    )
+    return Item("plugin", "kit", scope, source, "found", (location,))
+
+
+def test_a_lock_recorded_plugin_claims_only_the_claude_entry_of_its_id() -> None:
+    """#6764: another harness's plugin with the same name@market is not APM's."""
+    layer = replace(_layer(), plugins=(_plugin_claim(),))
+    scan = NativeScan(
+        items=(
+            _plugin(f"{PROJECT}/.claude/settings.json", "claude"),
+            _plugin(f"{PROJECT}/.codex/plugins/cache/apm-p-1/kit", "codex"),
+        )
+    )
+
+    items = join([layer], scan)
+
+    assert [(item.source.record_kind, item.source.package, item.state) for item in items] == [
+        ("claude plugin", "acme/kit", "unverifiable"),
+        ("codex plugin", None, "found"),
+    ]
+
+
+def test_a_project_entry_folded_into_a_user_install_record_keeps_its_claim() -> None:
+    """#6764: Claude's user install record activated by the project settings entry
+    (the reader folds one into the other) is still the project lock's plugin."""
+    layer = replace(_layer(), plugins=(_plugin_claim(),))
+    folded = _plugin(
+        f"{HOME}/.claude/plugins/installed_plugins.json",
+        "claude",
+        scope="user",
+        declared_scope="project",
+    )
+
+    (item,) = join([layer], NativeScan(items=(folded,)))
+
+    assert (item.source.package, item.state) == ("acme/kit", "unverifiable")
