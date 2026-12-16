@@ -683,6 +683,61 @@ final cut the text of req-rs-015 states the proxy-route exemption decided on
 and an explicit or transparent proxy route trusts the proxy's upstream
 configuration.
 
+**Final-cut deviation texts.** Four MUST rows are partial in the APM
+conformance statement because APM ships an amendment before its adoption
+(ruling R-AHEAD). Each partial ends at the cut that adopts its amendment,
+provided APM then meets the adopted text. If OpenAPM 1.0.0 final is cut
+without that amendment, or APM still falls short of it, the conformance
+statement carries the deviation text below in place of its
+amendment-ahead note. No partial on a MUST then stays unexplained.
+
+- [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) (0.1.87). The partial
+  ends when 0.1.87 adds `kiro`, `grok-build` and `pi` to the Section
+  4.2.1 canonical set. Deviation: "APM accepts `kiro`, `grok-build` and
+  `pi` under `target:`, which OpenAPM 1.0.0 does not register (proposed
+  amendment 0.1.87); every other unregistered value is rejected."
+- [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (0.1.87 and 0.1.89).
+  The partial ends when both are adopted. Deviation, naming only the
+  amendments not adopted: "APM accepts `kiro`, `grok-build` and `pi` as
+  canonical `targets:` tokens (proposed amendment 0.1.87), and accepts an
+  empty `targets:` list in a project manifest, as a declared empty team,
+  and in a dependency package's manifest, as no package-side restriction
+  (proposed amendment 0.1.89, req-mf-030); OpenAPM 1.0.0 rejects both.
+  Every other unregistered token, a null or empty-string `targets:`, an
+  empty singular `target:` and an empty `targets:` list in a user-scope
+  manifest are rejected."
+- [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) (0.1.92). The partial
+  ends when 0.1.92 replaces the req-pl-009 text. Deviation: "In a policy
+  that sets `schema_required: true`, APM fails closed on any unknown
+  top-level key, where OpenAPM 1.0.0 requires a warning, and on any
+  unknown nested key, vendor-extension keys excepted (proposed amendment
+  0.1.92); in every other policy, unknown keys warn and never fail
+  parsing."
+- [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (0.1.93, held for
+  panel #4660). OpenAPM 1.0.0 is not cut until that panel adopts or
+  withdraws 0.1.93. If it is withdrawn, the deviation reads: "APM admits a
+  local path anchored on its declaring manifest even outside the project
+  root, which OpenAPM 1.0.0 refuses; unanchored user-scope input,
+  registry-declared paths and remote, symlink and destination escapes are
+  refused." If it is adopted, the partial ends only when APM meets clauses
+  (e) and (h). Each gap still open at the cut is listed as: "APM does not
+  yet meet req-mf-016 as amended by 0.1.93:" followed by the open items
+  among these:
+  - it classifies a declarer by a source-string heuristic that treats an
+    unrecognised source as local, not by its Section 7.1 kind (clause
+    (e)(4));
+  - a same-repository child falls back to the declarer's symbolic ref
+    when no full commit is available (clause (e)(2));
+  - the refusal diagnostic can include resolved filesystem locations
+    (clause (e));
+  - an absolute `anchored_local_path` is recorded without install-output
+    disclosure (clause (h));
+  - a refused entry is skipped and the install exits zero (clause (e)).
+
+  Marketplace classification (clause (e)(3)) and frozen anchor recompute
+  (clause (h)) are evidence gaps, not deviations. Each needs a passing
+  cell before the cut, or it joins the list.
+
 Dispositions assume every amendment listed in a row is adopted at the
 cut. If one is withdrawn, the editor recomputes that row as if the
 amendment did not exist. In the "Amendments after the freeze" column,
