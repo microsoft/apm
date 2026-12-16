@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -145,3 +146,36 @@ def test_a_system_file_a_standard_user_owns_is_refused(tmp_path) -> None:
     with _owned_by_me(tmp_path).open("rb") as handle:
         problem = trusted_file_problem(handle.fileno(), system=True)
     assert problem is not None and "not owned" in problem, problem
+
+
+@pytest.mark.parametrize("problem", ["is writable by S-1-1-0", None])
+def test_the_trusted_reader_refuses_what_the_windows_check_refuses(
+    monkeypatch, tmp_path, problem
+) -> None:
+    """read_trusted asks the Windows owner and ACL check about the open file and
+    refuses with its reason; a file it accepts is read (#6724 threads 2 and 3)."""
+    from apm_cli.policy import admin_windows
+
+    policy = tmp_path / "policy.yml"
+    policy.write_bytes(b"dependencies: {}\n")
+    asked = []
+
+    def check(fd: int, *, system: bool) -> str | None:
+        asked.append((os.fstat(fd).st_ino, system))
+        return problem
+
+    class _WindowsOs(types.ModuleType):
+        name = "nt"
+
+        def __getattr__(self, attr: str):
+            return getattr(os, attr)
+
+    monkeypatch.setattr(admin_windows, "trusted_file_problem", check)
+    # Only the reader sees Windows; pathlib keeps building this host's paths.
+    monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
+    if problem is None:
+        assert admin_source.read_trusted(policy, system=True) == b"dependencies: {}\n"
+    else:
+        with pytest.raises(admin_source.AdminPolicyRefused, match="writable by S-1-1-0"):
+            admin_source.read_trusted(policy, system=True)
+    assert asked == [(policy.stat().st_ino, True)]
