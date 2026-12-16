@@ -755,3 +755,31 @@ def test_a_refused_record_names_what_it_is_and_the_way_out(
     assert expected in line and f": {record}." in line, line
     assert f"fix the record's permissions or delete {record}, then" in line, line
     assert "apm " not in line, line
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")
+@pytest.mark.parametrize(
+    ("target", "shown"),
+    [
+        ("/tmp/x\x1b[31m.json", "/tmp/x?[31m.json"),
+        ("a\n[x] forged", "a?[x] forged"),
+        ("/tmp/plain-target.json", "/tmp/plain-target.json"),
+    ],
+)
+def test_a_refused_link_record_prints_its_target_as_printable_text(
+    workspace: Path, target: str, shown: str
+):
+    """#6649 (L1, QL on 1de8a87f): a link target is attacker-controlled, so the refusal
+    names it as one printable-ASCII line: no terminal escape, no forged [x] line. A plain
+    target renders verbatim."""
+    from apm_cli.install.journal_modes import private_dir
+    from apm_cli.install.unfinished_marker import refused_record
+
+    record = manifest_record_path(workspace)
+    private_dir(record.parent)
+    record.symlink_to(target)
+
+    line = refused_record(record, OSError("refused"))
+
+    assert all(0x20 <= ord(char) <= 0x7E for char in line), repr(line)
+    assert f"it is a link to {shown}): {record}." in line, line
