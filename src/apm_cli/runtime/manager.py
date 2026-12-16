@@ -231,8 +231,10 @@ class RuntimeManager:
             return False
 
         if version is not None and not _RUNTIME_VERSION.fullmatch(version):
+            from ..utils.diagnostics import printable_ascii_text
+
             click.echo(
-                f"{Fore.RED}[x] Invalid runtime version '{version}': use a version such as "
+                f"{Fore.RED}[x] Invalid runtime version '{printable_ascii_text(version)}': use a version such as "
                 f"1.0.122 or a tag such as latest{Style.RESET_ALL}",
                 err=True,
             )
