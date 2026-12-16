@@ -535,13 +535,18 @@ def test_consumer_refuses_two_local_sources_on_one_destination(tmp_path):
     assert not modules.exists()
 
 
-def _remote_declarer(tmp_path, source):
+def _remote_declarer(tmp_path, source, *, commit=None):
     from apm_cli.deps.apm_resolver import APMDependencyResolver
     from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.models.dependency.types import GitReferenceType, ResolvedReference
 
     modules = tmp_path / "apm_modules"
     parent = DependencyReference.parse("microsoft/mono/packages/frontend#feature")
     parent.get_install_path(modules).mkdir(parents=True)
+    if commit is not None:
+        parent.resolved_reference = ResolvedReference(
+            "feature", GitReferenceType.BRANCH, commit, "feature"
+        )
     package = APMPackage(name="frontend", version="1.0.0")
     package.source = source
     package.source_path = parent.get_install_path(modules)
@@ -553,22 +558,26 @@ def _remote_declarer(tmp_path, source):
 @_AHEAD_0193
 @pytest.mark.xfail(
     reason="#2818 (e)(4): the declarer is classified by a source-string heuristic, "
-    "so an unrecognised source counts as local and its local path is not refused",
+    "not by the kind of reference it was fetched through, so a declarer of unknown "
+    "kind has its local path expanded instead of refused",
     strict=True,
 )
 def test_consumer_refuses_local_paths_from_a_declarer_of_unknown_kind(tmp_path, capsys):
     """Clause (e)(4) of proposed 0.1.93: a declarer of any kind other than registry,
     git or a registered local catalog refuses every local-path entry it declares,
-    naming the entry."""
+    naming the entry. The declarer here resolved a full commit, so only its kind can
+    refuse it, and the diagnostic says that kind refused it."""
     from apm_cli.models.dependency.reference import DependencyReference
 
-    resolver, parent, package = _remote_declarer(tmp_path, "mystery-kind")
+    resolver, parent, package = _remote_declarer(tmp_path, "microsoft/mono", commit="c" * 40)
+    parent.source = "mystery-kind"
     child = DependencyReference.parse("../shared")
 
     assert resolver._expand_or_reject_remote_parent_local_path(parent, package, child) is None
     captured = capsys.readouterr()
     diagnostic = " ".join((captured.out + captured.err).split())
     assert "'../shared'" in diagnostic, diagnostic
+    assert "(reason: unknown-declarer)" in diagnostic, diagnostic
 
 
 @_AHEAD_0193
