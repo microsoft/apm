@@ -1,8 +1,10 @@
-"""A manual harness-check step credits O11, the vendor-shape check it runs (#6513).
+"""O11 on a manual harness-check step validates every vendor file (#6513).
 
-A step with no commands (J05 step 4) checks every vendor file the project holds
-against the recorded vendor shapes. That is the one law such a step can credit:
-nothing else is observed there.
+J05 step 4 runs no command: O11 checks every vendor file the project holds (the
+plugin tree and catalog step 3 deployed under .agents/plugins/) against the
+recorded Claude Code shapes. No apm command names those files yet, so the step
+stays uncredited (J|J05|4|O11, known failing on #6513); these cells pin the check
+it runs and its negative controls.
 """
 
 from __future__ import annotations
@@ -15,10 +17,7 @@ import pytest
 
 from tests.lifecycle.journeys.test_journeys import JourneyRun, _credited, _StepFacts
 
-pytestmark = [
-    pytest.mark.unit,
-    pytest.mark.promise("P-LAW-runtime.deployed_plugin_matches_vendor_shape"),
-]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-DOC-journey-index")]
 
 _MANUAL = {"n": 4, "run": [], "exit": 0}
 _MARKETPLACE = ".agents/plugins/.claude-plugin/marketplace.json"
@@ -28,13 +27,6 @@ _CATALOG = {
     "owner": {"name": "APM"},
     "plugins": [{"name": "commit-commands", "source": "./commit-commands"}],
 }
-
-
-def test_o11_is_the_only_law_a_command_less_step_credits() -> None:
-    """O11 is credited on a manual step; a law that needs a command result stays uncredited."""
-    assert _credited(_MANUAL, "O11")
-    assert not any(_credited(_MANUAL, law) for law in ("O3", "O4", "O6", "O9", "KEY", "FORBID"))
-    assert _credited({**_MANUAL, "run": ["apm install"]}, "O9")
 
 
 def _o11(project: Path) -> list[str]:
@@ -65,5 +57,11 @@ def test_o11_on_a_manual_step_checks_the_deployed_plugin_tree(
         if data is not None:
             (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
             (tmp_path / relative).write_text(json.dumps(data), encoding="utf-8")
+    deployed = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*.json"))
 
-    assert _o11(tmp_path) == expected
+    problems = _o11(tmp_path)
+
+    assert deployed == sorted(r for r, d in ((_PLUGIN, plugin), (_MARKETPLACE, catalog)) if d)
+    assert problems == expected
+    # A step with no command has no CLI result to anchor a receipt: never credited.
+    assert not _credited(_MANUAL, "O11")

@@ -99,8 +99,9 @@ on every step. ``check_cross_cutting`` (I1-I9) runs after every apm command.
 O10 (twin fidelity) needs the real upstream: a step that names it announces a
 ``JourneyDeferredOracle`` warning and the ``live`` node
 ``test_twin_fidelity_o10`` checks it (nightly, ``-m live``). O11 checks vendor
-files against ``_VENDOR_SHAPES``; on a command-less (manual) step it checks every
-vendor file the project holds, and that is the only oracle such a step credits.
+files against ``_VENDOR_SHAPES``. On a command-less (manual) step it checks every
+vendor file the project holds, but no CLI result anchors a receipt there, so that
+step stays uncredited until a command names the files (#6513).
 
 Harness variants: a journey file's ``harness_variants`` block replays the journey
 for each listed registry target (``test_journey_harness_variant``, release tier;
@@ -1980,17 +1981,17 @@ _UNCHECKED: dict[str, str] = {
     "J|P01|1|O2": "#6511",
     "J|P01|6|O2": "#6511",
     "J|P03|8|O2": "#6511",
+    # #6513: O11 on a manual harness-check step. The runner checks the deployed vendor
+    # files there, but no apm command names them (apm list shows the plugin's settings
+    # entry only), so no CLI result anchors a receipt; the real-harness lane credits it.
+    "J|J05|4|O11": "#6513",
 }
 
 
 def _credited(step: dict, law: str) -> bool:
     """Whether a green run credits *law* on *step* (mirrors ``_step_oracles`` and ``_credits``)."""
-    if law in _NEVER_CREDITED:
+    if law in _NEVER_CREDITED or not step.get("run"):
         return False
-    if not step.get("run"):
-        # A command-less (manual) step runs one oracle: O11 checks every vendor file the
-        # project holds (#6513). Nothing else is observed there.
-        return law == "O11"
     docs = step.get("docs") or {}
     if law in ORACLE_LAWS or law in _ALWAYS_RECORDED:
         return True
