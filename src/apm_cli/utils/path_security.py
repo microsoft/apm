@@ -487,7 +487,7 @@ class PinnedDirs:
             return None
         if S_ISLNK(info.st_mode):
             rel = os.path.relpath(candidate, root).replace(os.sep, "/")
-            refusal = PathTraversalError(symlinked_deploy_refusal(rel))
+            refusal = PathTraversalError(symlinked_deploy_refusal(rel, Path(root)))
             refusal.link_rel = rel  # named once per command (cleanup.name_refused_link_once)
             raise refusal
         return None
@@ -1036,16 +1036,33 @@ def _loops(path: Path) -> bool:
     return False
 
 
+#: Windows ``readlink`` returns an extended-length ``\\?\`` prefix a refusal strips;
+#: on POSIX the same text is a legal file name and is shown as written (#5657).
+_WINDOWS_READLINK = os.name == "nt"
+
+
 def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
     """The one refusal for a deploy reached through a linked directory (#5174, #5287).
 
     *link* is repository- or user-controlled: it is shown as printable ASCII (#5215).
+    When *root* is provided and ``root / link`` is readable via ``os.readlink``,
+    the link is rendered as ``<link> -> <target>`` (#5657).
     A ``-g`` link into an APM package (*link* below *root*) names the package's
     ``apm.yml`` and the two ways out (#5648, R153).
     """
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     shown = printable_ascii_text(link)
+    shown_with_target = shown
+    if root is not None:
+        try:
+            target = os.readlink(Path(root) / link)
+        except OSError:
+            target = None
+        if target is not None:
+            # Only Windows readlink adds the prefix; on POSIX it is part of a name.
+            shown_target = strip_extended_prefix_text(target) if _WINDOWS_READLINK else target
+            shown_with_target = printable_ascii_text(f"{link} -> {shown_target}")
     remedy = "Replace the symlink with a regular directory or remove it, then retry."
     found = (
         package_source_reached(os.path.join(root, link))
@@ -1061,7 +1078,7 @@ def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
             f"It resolves into the APM package at {printable_ascii_text(str(found))}: point "
             f"{shown} at a directory without an apm.yml, or install at project scope (without -g)."
         )
-    return f"Refusing deployment through a symlinked path component: {shown}. {remedy}"
+    return f"Refusing deployment through a symlinked path component: {shown_with_target}. {remedy}"
 
 
 class SymlinkedDeployError(PathTraversalError):
@@ -1252,6 +1269,20 @@ def is_anchored_path(path_str: str) -> bool:
     )
 
 
+def strip_extended_prefix_text(text: str) -> str:
+    """*text* without a Windows ``\\\\?\\`` or ``\\\\?\\UNC\\`` extended-length prefix.
+
+    ``\\\\?\\C:\\x`` becomes ``C:\\x`` and ``\\\\?\\UNC\\srv\\share`` becomes
+    ``\\\\srv\\share``. Any other text, including every POSIX path, is returned
+    unchanged, so a shown readlink target keeps its exact text (#5657).
+    """
+    if text.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + text[8:]
+    if text.startswith("\\\\?\\"):
+        return text[4:]
+    return text
+
+
 def _strip_extended_prefix(p: Path) -> Path:
     """Strip the ``\\\\?\\`` extended-length prefix that Windows' resolve() may add.
 
@@ -1352,18 +1383,27 @@ def ensure_path_within_resolved(path: Path, resolved_base: Path) -> Path:
         ) from exc
     if outside:
         # At -g a link under HOME is the usual cause: name it, as a write does.
-        raise PathTraversalError(
-            _home_link_refusal(path)
-            or (
+        named = _home_link_refusal(path)
+        refusal = PathTraversalError(
+            named[0]
+            if named
+            else (
                 f"Path '{path}' resolves to '{resolved}' which is outside "
                 f"the allowed base directory '{resolved_base}'"
             )
         )
+        if named and named[1]:
+            refusal.link_rel = named[1]  # named once per command (cleanup.refused_link)
+        raise refusal
     return resolved
 
 
-def _home_link_refusal(path: Path) -> str | None:
-    """The named refusal for the first link between HOME and *path* at ``-g``, or ``None``."""
+def _home_link_refusal(path: Path) -> tuple[str, str | None] | None:
+    """The named refusal for the first link between HOME and *path* at ``-g``, or ``None``.
+
+    Returns ``(text, link_rel)``; *link_rel* is the raw HOME-relative link a
+    symlinked-deploy refusal names, ``None`` for a foreign-link refusal.
+    """
     if not _USER_LINK_ROOTS.get():
         return None
     home = Path(os.path.abspath(Path.home()))
@@ -1375,8 +1415,9 @@ def _home_link_refusal(path: Path) -> str | None:
             continue
         if candidate.is_symlink():
             if not user_owned_link(candidate):
-                return _foreign_link_refusal(candidate)
-            return symlinked_deploy_refusal(candidate.relative_to(home).as_posix())
+                return _foreign_link_refusal(candidate), None
+            link_rel = candidate.relative_to(home).as_posix()
+            return symlinked_deploy_refusal(link_rel, home), link_rel
     return None
 
 
@@ -1454,6 +1495,19 @@ def _existing_link(path: Path) -> bool:
         return _is_link(path)
     except FileNotFoundError:
         return False
+
+
+def linked_component_rel(base_dir: Path, rel: Path) -> str:
+    """The linked component of *rel* a refusal names (``.agents`` for ``.agents/skills``).
+
+    The refusal shows where that link points (#5657); *rel* itself is named when
+    the walk cannot pin the link.
+    """
+    try:
+        link = first_symlink_component(base_dir, base_dir / rel)
+    except (OSError, ValueError):
+        link = None
+    return link.relative_to(base_dir).as_posix() if link is not None else rel.as_posix()
 
 
 def first_symlink_component(base_dir: Path, path: Path) -> Path | None:

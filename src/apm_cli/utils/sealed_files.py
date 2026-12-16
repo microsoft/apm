@@ -27,18 +27,16 @@ from apm_cli.utils.stat_token import trusted as stamp_trusted
 _LOCK = threading.Lock()
 _FILES: dict[str, bytes] = {}
 _MEMBERS: dict[str, str] = {}
-# Member -> the (st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns) its seal was
-# taken on: a read whose open descriptor still shows it serves the bytes without
-# hashing them again. ctime cannot be set from user space, so a same-size rewrite
-# with its mtime put back is seen. Residual: on a coarse-timestamp filesystem a
-# same-size write inside one tick is unseen; the racy guard below hashes those.
-_STAMPS: dict[str, tuple[int, ...]] = {}
-# A stamp is trusted only under utils.stat_token's racy-tick rule (written a full
-# window before its own read, and never on Windows, where ctime is the creation
-# time); any other member is hashed at every read.
-_TRUSTED: set[str] = set()
-# Member -> whether this host's clock stamps its filesystem (judged once per seal).
-_HOST_CLOCK: dict[str, bool] = {}
+# Stamp trust lives on the invocation scope (core.invocation_memo), never here:
+# outside a scope, or while scopes overlap, nothing is trusted and every read
+# hashes. Its tables, see _trust(): member -> the (st_dev, st_ino, st_size,
+# st_mtime_ns, st_ctime_ns) its seal was taken on (a read whose open descriptor
+# still shows it serves the bytes without hashing them again; ctime cannot be set
+# from user space, so a same-size rewrite with its mtime put back is seen); the
+# members whose stamp utils.stat_token trusts (written a full racy window before
+# their own read, never on Windows, where ctime is the creation time); and member
+# -> whether this host's clock stamps its filesystem (judged once per seal).
+_TRUST_MEMO = "sealed_files.trust"
 _ROOTS: dict[str, str] = {}
 # Root -> (dependency key, the token its seal returned): integrate binds to that object.
 _SEALS: dict[str, tuple[str, object]] = {}
@@ -83,14 +81,28 @@ def _forms(root: str | Path) -> set[str]:
     return {_key(root), _key(Path(root).resolve())}
 
 
+def _trust() -> tuple[dict[str, tuple[int, ...]], set[str], dict[str, bool]] | None:
+    """This invocation's stamp tables (stamps, trusted, host clock), None outside one.
+
+    Taken before ``_LOCK``: invocation_scope resets this registry under its own lock.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_TRUST_MEMO)
+    if memo is None:
+        return None
+    return (
+        memo.setdefault("stamps", {}),
+        memo.setdefault("trusted", set()),
+        memo.setdefault("host", {}),
+    )
+
+
 def reset() -> None:
     """Forget every seal (a command starts or ends)."""
     with _LOCK:
         _FILES.clear()
         _MEMBERS.clear()
-        _STAMPS.clear()
-        _TRUSTED.clear()
-        _HOST_CLOCK.clear()
         _ROOTS.clear()
         _SEALS.clear()
         _ROOT_MEMBERS.clear()
@@ -129,8 +141,9 @@ def seal_image(
     until the image is unsealed or sealed again.
     """
     token = object()
+    trust = _trust()
     if host_clock is None:
-        host_clock = bool(stamps) and clock_is_host(root)
+        host_clock = bool(stamps) and trust is not None and clock_is_host(root)
     with _LOCK:
         for base in _forms(root):
             _ROOTS[base] = owner or Path(root).name
@@ -141,10 +154,15 @@ def seal_image(
                 _key(os.path.join(base, relative)): digest for relative, digest in members.items()
             }
             _MEMBERS.update(bound)
-            for relative, stamp in (stamps or {}).items():
+            # Trust belongs to the seal that judged it: every member this root bound,
+            # before or now, starts untrusted, and only this seal's stamps may
+            # trust it again.
+            if trust is not None:
+                _forget_trust(trust, {*_ROOT_MEMBERS.get(base, {}), *bound})
+            for relative, stamp in (stamps or {}).items() if trust is not None else ():
                 member = _key(os.path.join(base, relative))
-                _STAMPS[member] = stamp
-                _HOST_CLOCK[member] = host_clock
+                trust[0][member] = stamp
+                trust[2][member] = host_clock
                 # Judged at this member's own read, never at the seal: hashing the
                 # rest of an image may take longer than the racy window.
                 read_at = (verified_at or {}).get(relative)
@@ -154,9 +172,7 @@ def seal_image(
                     ctime_is_change_time=ctime_is_change_time,
                     host_clock=host_clock,
                 ):
-                    _TRUSTED.add(member)
-                else:
-                    _TRUSTED.discard(member)
+                    trust[1].add(member)
             _ROOT_MEMBERS.setdefault(base, {}).update(bound)
             _index_directories(base, bound)
     return token
@@ -175,17 +191,25 @@ def _index_directories(base: str, keys) -> None:
             directory = os.path.dirname(directory)
 
 
+def _forget_trust(trust: tuple[dict, set, dict], members) -> None:
+    for member in members:
+        trust[0].pop(member, None)
+        trust[1].discard(member)
+        trust[2].pop(member, None)
+
+
 def unseal_image(root: str | Path) -> None:
     """Drop every seal under *root*: APM is rewriting or removing that image."""
+    trust = _trust()
     with _LOCK:
         for base in _forms(root):
             _ROOTS.pop(base, None)
             _SEALS.pop(base, None)
-            for key in _ROOT_MEMBERS.pop(base, {}):
+            rooted = _ROOT_MEMBERS.pop(base, {})
+            for key in rooted:
                 _MEMBERS.pop(key, None)
-                _STAMPS.pop(key, None)
-                _TRUSTED.discard(key)
-                _HOST_CLOCK.pop(key, None)
+            if trust is not None:
+                _forget_trust(trust, rooted)
             for directory in _ROOT_DIRS.pop(base, ()):
                 _DIR_MEMBERS.pop(directory, None)
             prefix = base + os.sep
@@ -287,10 +311,11 @@ def read_sealed(path: str | Path, *, ctime_is_change_time: bool | None = None) -
     except OSError as exc:
         raise changed_error(path) from exc
     member = _key(path)
+    trust = _trust()
     with _LOCK:
-        stamp = _STAMPS.get(member)
-        trusted = member in _TRUSTED
-        host_clock = _HOST_CLOCK.get(member, False)
+        stamp = trust[0].get(member) if trust is not None else None
+        trusted = trust is not None and member in trust[1]
+        host_clock = trust is not None and trust[2].get(member, False)
     # The open descriptor still shows the very file the digest was taken from, and
     # that file was not written inside the seal's mtime tick.
     # The descriptor is stamped before and after the read: an edit landing during
@@ -303,11 +328,15 @@ def read_sealed(path: str | Path, *, ctime_is_change_time: bool | None = None) -
         raise changed_error(path)
     # Verified once, the stamp is trusted for later reads only after its timestamp
     # tick has passed: inside it a same-size edit can keep the whole stamp.
-    if matches and stamp_trusted(
-        stamp, read_at, ctime_is_change_time=ctime_is_change_time, host_clock=host_clock
+    if (
+        trust is not None
+        and matches
+        and stamp_trusted(
+            stamp, read_at, ctime_is_change_time=ctime_is_change_time, host_clock=host_clock
+        )
     ):
         with _LOCK:
-            _TRUSTED.add(member)
+            trust[1].add(member)
     return data
 
 

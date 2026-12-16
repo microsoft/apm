@@ -408,3 +408,17 @@ def test_a_stale_not_advice_entry_fails_the_scan(monkeypatch) -> None:
     ghost = "src/apm_cli/cli.py::cli | apm ghost-command"
     monkeypatch.setattr(inventory, "NOT_ADVICE", {**inventory.NOT_ADVICE, ghost: "gone"})
     assert f"stale NOT_ADVICE entry {ghost!r}" in inventory.scan()[2]
+
+
+def test_a_double_delimited_remedy_is_inventoried(tmp_path: Path) -> None:
+    """A printed command that holds a single quote is wrapped in double quotes
+    (Remediation.option, #6713); the scan still reads it as a remedy, the same row as
+    its single-delimited form, so no quoted remedy drops out of the inventory."""
+    src = _package(
+        tmp_path,
+        "def f():\n"
+        '    _rich_info("then run \\"apm install --root \'/a b\'\\" to restore it")\n'
+        "    _rich_info(\"then run 'apm install -g' to restore it\")\n",
+    )
+    rows = sorted(row["command"] for row in inventory.collect(src, _NAMES))
+    assert rows == ["apm install --root '/a b'", "apm install -g"]

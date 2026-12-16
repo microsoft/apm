@@ -24,6 +24,8 @@ DISPLAY_LENGTH = 8
 
 KIND_MCP = "mcp"
 KIND_HOOK = "hooks"
+# hook_file_fingerprint reads the hook file itself unless the caller passes its read.
+_READ: Any = object()
 
 # Pinned definition fields of an MCP server. Changing this list re-gates every
 # approval, so it is golden-tested rather than derived from ``to_dict``.
@@ -123,14 +125,16 @@ def _bundle_key(package_path: Path, path: Path) -> str:
     return normalized_hook_source(relative, package_path) or relative
 
 
-def hook_file_fingerprint(package_path: Path, hook_file: Path) -> str:
+def hook_file_fingerprint(package_path: Path, hook_file: Path, *, document: Any = _READ) -> str:
     """Fingerprint one hook file and the whole bundle that deploys with it.
 
     Binds the hook document, every script it references, every file the hook
     bundle copier deploys from those scripts' source roots (imported helpers,
     nested ``package.json`` and other assets) and the Node module type each
     root runs under, so a change to any byte that can run re-gates approval.
-    Sibling hook documents stay out: each is pinned on its own.
+    Sibling hook documents stay out: each is pinned on its own. *document* is
+    the parsed hook file when the caller already read it (``None`` when that
+    read failed), so what an approval shows and what it pins are one read.
     """
     from apm_cli.integration.hook_bundle import (
         _hook_module_type,
@@ -145,7 +149,11 @@ def hook_file_fingerprint(package_path: Path, hook_file: Path) -> str:
 
     package_path = package_path.resolve()
     hook_file = hook_file.resolve()
-    data = _parse_hook_json(hook_file, logger=logging.getLogger(__name__))
+    data = (
+        _parse_hook_json(hook_file, logger=logging.getLogger(__name__))
+        if document is _READ
+        else document
+    )
     if data is None:
         raise UnfingerprintableError(f"hook file {hook_file.name} is not a hook document")
 
