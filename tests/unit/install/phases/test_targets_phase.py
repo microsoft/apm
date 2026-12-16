@@ -230,14 +230,17 @@ def test_ci_replays_only_the_manifest_target_over_a_config_default(
     assert not (project / ".claude").exists()
 
 
+@pytest.mark.parametrize("ci", [False, True], ids=["local", "ci"])
 def test_manifest_target_wins_over_config_default_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ci: bool
 ) -> None:
-    """apm.yml target keeps precedence over config default target."""
+    """apm.yml target keeps precedence over config default target, in CI too."""
     from apm_cli.install.phases.targets import run
     from apm_cli.models.apm_package import APMPackage
 
     _clear_ci(monkeypatch)
+    if ci:
+        monkeypatch.setenv("CI", "true")
     # A git checkout: outside git there is no personal harness at all (I5).
     project = _config_default_project(tmp_path)
     ctx = _make_ctx(tmp_path)
@@ -255,9 +258,15 @@ def test_manifest_target_wins_over_config_default_target(
     # config default is the developer's own personal harness (#5955).
     split = split_declared_targets(package_target_selection(ctx.apm_package), ctx.target_override)
     assert list(split.team) == ["copilot"]
+    assert ctx.targets[0].name == "copilot"
+    assert (project / ".github").is_dir()
+    if ci:
+        # CI replays the team set only: the config default deploys nowhere (T7).
+        assert not ctx.personal_targets
+        assert [target.name for target in ctx.targets] == ["copilot"]
+        return
     assert ctx.personal_targets == ("claude",) and ctx.personal_source == SOURCE_CONFIG
     assert [target.name for target in ctx.targets] == ["copilot", "claude"]
-    assert (project / ".github").is_dir()
 
 
 def test_cli_target_wins_over_config_default_target(tmp_path: Path) -> None:

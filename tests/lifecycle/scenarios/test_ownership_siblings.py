@@ -545,6 +545,8 @@ def test_a_users_enable_in_an_undeclared_harness_is_kept(lifecycle_world, clone)
         assert_changes(step.changed, (), label="install beside the user's enable")
         assert withheld not in text, step.output
     else:
+        # The only write is the clone-local overlay state saving the personal choice.
+        assert_changes(step.changed, (_OVERLAY_STATE,), label="install beside the user's enable")
         # A personal claude gets no native-plugin enable (QL P2); the run says so once.
         assert text.count(withheld) == 1, step.output
     lock_after = lock_path.read_bytes()
