@@ -229,7 +229,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 - breadth-first traversal in declaration order and fail-closed conflicts are implemented; a package reached through several constraints takes the release of its shallowest, then lexically first, declaration, and the install fails closed when that release misses any declared range, even when another release would satisfy them all (no intersection-pick, clause 1); resolved_by is not recorded
 
 ### req-rs-015
-- an entry whose dependency reference names a registry proxy host is exempt from the reachability verification even without a consumer proxy configuration; tracked in #5021
+- deviation, held for the 1.0.0 final text (amendment 0.1.79): an entry whose dependency reference itself names a registry proxy route (an explicit Artifactory reference) is exempt from the reachability verification even without a consumer proxy configuration, where v0.1 exempts only consumer-configured proxy routes; decided on #5021 and documented by #6057, and pinned by tests/unit/deps/test_github_downloader_single_file_sha.py::TestProxyRouteResidual
 
 ### req-tg-008
 - amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical `targets:` tokens, which v0.1 does not register; every other unregistered token is rejected
