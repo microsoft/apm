@@ -1,0 +1,19 @@
+{
+  "issue": 6784,
+  "pr": 6785,
+  "fixed_in": "Unreleased",
+  "summary": "apm init --discover --global now reads each target's user skills where apm install -g places them, so skills under ~/.pi/agent/skills, ~/.hermes/skills and ~/.gemini/config/skills (antigravity) are found and can be recorded. A grok-bot workflows folder is never a pin source, and the targets that already worked report byte-identical findings.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/adopt/test_discovery_target_parity.py::test_discovery_finds_a_skill_where_install_puts_it",
+    "tests/integration/test_init_discover_target_matrix.py::test_discover_global_finds_the_user_skill_install_g_places",
+    "tests/integration/test_init_discover_target_matrix.py::test_discover_findings_for_the_roots_that_already_worked_are_unchanged"
+  ],
+  "why_missed": "discovery expanded raw install roots while install -g used scoped profiles; no cell compared them",
+  "negative_control": "On main 5633b8df the parity cell is red for pi, hermes and antigravity at user scope and the shipped-CLI cell is red for all three (no finding for the skill); the control passes on main and at the fix. With the fix but without the D1 skip, the grok-bot user cell is red (agent-data/workflows recorded)."
+}
