@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.lifecycle import harness_contract, list_oracle
+from tests.lifecycle import driver, harness_contract, list_oracle
 from tests.lifecycle.scenarios._list_kit import Scene, _installed, _tree
 from tests.lifecycle.world import World
 from tests.utils.apm_launcher import apm_command, startup_env
@@ -295,6 +295,90 @@ def test_a_shared_root_personal_copy_is_personal_to_audit(scene: Scene) -> None:
     exclude.write_text("\n".join(kept) + "\n", encoding="utf-8")
     exposed = scene.apm("audit", "--ci", expect=None)
     assert rel in {path for _, path in _audit_findings(exposed.stdout)}
+
+
+_REMOVAL_TRAP = """
+import os, shutil
+_WATCH = {watch!r}
+_LOG = {log!r}
+
+def _watched(path):
+    try:
+        name = os.path.realpath(os.fspath(path))
+    except TypeError:
+        return False
+    return any(name == watched or name.startswith(watched + os.sep) for watched in _WATCH)
+
+def _trap(module, name):
+    real = getattr(module, name)
+
+    def trapped(path, *args, **kwargs):
+        if kwargs.get("dir_fd") is None and _watched(path):
+            with open(_LOG, "a", encoding="utf-8") as log:
+                log.write(name + " " + os.fspath(path) + "\\n")
+        return real(path, *args, **kwargs)
+
+    setattr(module, name, trapped)
+
+for _name in ("unlink", "remove", "rmdir", "rename", "replace"):
+    _trap(os, _name)
+_trap(shutil, "rmtree")
+"""
+
+
+def _personal_state(file: Path, receipt: Path) -> tuple[bytes, int, bytes]:
+    return file.read_bytes(), file.stat().st_ino, receipt.read_bytes()
+
+
+@pytest.mark.parametrize("path", ["frozen-refused", "dry-run", "policy-refused"])
+def test_no_personal_copy_is_retired_before_the_install_verdict(
+    scene: Scene, tmp_path: Path, path: str
+) -> None:
+    """#6608 I7 class (QL): personal retire and publish run only after an install's final
+    verdict. A refused --frozen install, a dry run and a policy-refused install never
+    unlink, rename or prune the clone's proven personal copy (a removal trap watches it
+    in the APM process), and its bytes, inode and receipt stay as they were."""
+    from tests.lifecycle.scenarios.test_policy_promises import _unmanaged_policy
+
+    file = _skill_file(scene)
+    receipt = scene.world.project / ".git" / "apm" / "harness-overlay.json"
+    before = _personal_state(file, receipt)
+    log = tmp_path / "removals.log"
+    watched = [os.path.realpath(file), os.path.realpath(file.parent)]
+    argv = {"frozen-refused": ["install", "--frozen"], "dry-run": ["install", "--dry-run"]}
+    if path == "policy-refused":
+        _unmanaged_policy(scene.world, "personal-verdict", action="deny")
+        unmanaged = scene.world.project / ".github" / "instructions" / "hand.instructions.md"
+        unmanaged.parent.mkdir(parents=True, exist_ok=True)
+        unmanaged.write_text('---\napplyTo: "**"\n---\n\nBy hand.\n', encoding="utf-8")
+
+    result = driver.run(
+        scene.world,
+        argv.get(path, ["install"]),
+        scope=scene.scope,
+        preload=_REMOVAL_TRAP.format(watch=watched, log=str(log)),
+    )
+
+    text = result.stdout + result.stderr
+    assert (result.returncode == 0) is (path == "dry-run"), text
+    assert path != "policy-refused" or "hand.instructions.md" in text, text
+    assert not log.exists(), log.read_text(encoding="utf-8")
+    assert _personal_state(file, receipt) == before
+
+
+def test_an_accepted_install_settles_the_personal_copy_after_its_verdict(scene: Scene) -> None:
+    """Control: an accepted install does run the queued personal retire. The team deploy
+    now records the same copy, so the copy leaves the receipt and stays on disk, locked."""
+    file = _skill_file(scene)
+    rel = file.relative_to(scene.deploy_root).as_posix()
+    receipt = scene.world.project / ".git" / "apm" / "harness-overlay.json"
+    assert rel in receipt.read_text(encoding="utf-8")
+
+    accepted = scene.apm("install", "--no-frozen")
+
+    assert file.is_file(), accepted.stdout
+    assert rel not in receipt.read_text(encoding="utf-8")
+    assert rel in (scene.world.project / "apm.lock.yaml").read_text(encoding="utf-8")
 
 
 # -- Step 9: every printed [>] hint is a literal command that works ---------------
