@@ -33,8 +33,8 @@ class _Stream:
 
         self._lock = threading.Lock()
         self._answers: dict[str, tuple[str, str, str] | None] = {}
-        command = [get_git_executable(), *inert_git_args(), "-c", "core.excludesFile="]
-        try:
+        try:  # git missing from PATH is "git cannot say", never a failed install
+            command = [get_git_executable(), *inert_git_args(), "-c", "core.excludesFile="]
             self._proc: subprocess.Popen | None = subprocess.Popen(
                 [*command, "-C", str(project_root), "check-ignore", "--stdin", "-z", "-v", "-n"],
                 stdin=subprocess.PIPE,
