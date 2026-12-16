@@ -372,9 +372,7 @@ class WorldServices:
         self.proxy.clear()
         self.ado_auth_required = False
         self.routes.clear()
-        for slug, refs in self._ref_snapshots.items():
-            revisions.restore_refs(self._repositories.get(slug) or self._unserved[slug], refs)
-        self._ref_snapshots.clear()
+        self.restore_revisions()
         for slug in self._published:
             self._repositories.pop(slug, None)
         self._published.clear()
@@ -382,6 +380,12 @@ class WorldServices:
         self._overridden.clear()
         for slug in list(self._unserved):
             self.restore(slug)
+
+    def restore_revisions(self) -> None:
+        """Move every ref ``publish_revision`` changed back to where it was."""
+        for slug, refs in self._ref_snapshots.items():
+            revisions.restore_refs(self._repositories.get(slug) or self._unserved[slug], refs)
+        self._ref_snapshots.clear()
 
     def require_ado_auth(self, required: bool = True) -> None:
         """Make dev.azure.com refuse anonymous git and REST requests with 401."""

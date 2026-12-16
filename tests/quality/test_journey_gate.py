@@ -408,6 +408,41 @@ def test_antigravitys_project_mcp_config_is_inventoried(tmp_path: Path) -> None:
     assert allowed == frozenset()
 
 
+def test_run_journey_records_when_the_record_dir_is_set(monkeypatch, tmp_path: Path) -> None:
+    """``regen_goldens.py`` sets APM_JOURNEY_RECORD_DIR; every run_journey caller records (#6385)."""
+    from tests.lifecycle.journeys import test_journeys
+
+    seen: list[Path | None] = []
+
+    class _Recorder:
+        def __init__(self, world, journey, entry, record) -> None:
+            del world, journey, entry
+            seen.append(record)
+
+        def start(self) -> None:
+            pass
+
+        def check_seen(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(test_journeys, "JourneyRun", _Recorder)
+    monkeypatch.setenv(test_journeys.RECORD_ENV, str(tmp_path))
+    test_journeys.run_journey(None, {"steps": []}, {"steps": []})
+    assert seen == [tmp_path]
+
+
+def test_the_cross_journey_cell_runs_in_the_pr_smoke_lane() -> None:
+    """The E01-then-default-policy cell carries lifecycle_smoke itself (#6385)."""
+    from tests.lifecycle.journeys.test_journeys import (
+        test_a_journey_after_e01_starts_from_the_published_policy as cell,
+    )
+
+    assert "lifecycle_smoke" in {mark.name for mark in cell.pytestmark}
+
+
 def _cache_selected_policy(cache: Path, project: Path, policy: str, source: str) -> None:
     """Cache *policy* as discovery does for an ``APM_POLICY_SOURCE`` URL (selected-source/)."""
     from apm_cli.policy import discovery
