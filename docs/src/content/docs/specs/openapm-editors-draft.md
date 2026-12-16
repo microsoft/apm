@@ -28,6 +28,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.91 | #6300 | Errata, behavior-neutral (Section 9.4) | None (informative note after Section 8.3.1) | Adopted by the editor, 2026-12-15 |
 | 0.1.92 | #6626, #6638 | minor | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | Proposed |
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
+| 0.1.99 | #6298 | Deprecation notice (removal scheduled at the next major) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Section 4.2 and 4.2.1 `target:`) | Proposed, not adopted |
 
 ## Amendment text
 
@@ -166,6 +167,32 @@ count, schema or conformance fixture. The `comma-and` case of
 `tests/fixtures/spec-conformance/resolution/semver-dialect.json` stays as
 it is.
 
+### 0.1.99 (deprecation): singular `target:` is removed at OpenAPM 1.0.0
+
+For issue #6298 (scope record
+https://github.com/microsoft/apm/issues/6298#issuecomment-7712989407).
+OpenAPM v0.1 Section 4.2.1 deprecates the singular `target:` field in
+favor of `targets:` (amendment 0.1.61). Its migration window under
+Section 9.5 opened on 2026-11-19, and the text says that "no removal is
+scheduled". This entry schedules the removal:
+
+- `target:` stays deprecated in every OpenAPM 1.0.0 release candidate.
+  A release-candidate manifest resource admits it, described as
+  deprecated, and a reader of a release candidate keeps reading it as
+  Section 4.2.1 states.
+- OpenAPM 1.0.0 removes `target:` from the manifest. A 1.0.0 consumer
+  rejects a manifest that sets it, naming the `targets:` replacement.
+  1.0.0 ships with APM CLI 1.0.0, on or after 2027-02-17. That date is 90
+  days after the window opened, and the APM CLI has warned in at least
+  two shipped minors, as the #6299 deprecation rule requires.
+- The legacy aliases in Section 4.2.1 are unchanged by this entry.
+
+Class: deprecation notice. No v0.1 byte, requirement ID, keyword or
+statement count changes. The removal takes effect only at the 1.0.0
+major, where it revises the `target:` clauses of
+[req-mf-005](/apm/specs/openapm-v01/#req-mf-005) and
+[req-tg-008](/apm/specs/openapm-v01/#req-tg-008).
+
 ## OpenAPM 1.0.0-rc.2 cut: migration ledger (seed)
 
 The #6299 decision
@@ -195,7 +222,7 @@ cut.
 - **Waits on the 0.1.93 Section 9.3 panel:** not adopted until the panel
   and public comment close.
 
-Seed totals: 102 carried unchanged, 41 to settle, 4 revised, 3 revised; to settle, 2 carried; verdict note, 1 waits on the 0.1.93 Section 9.3 panel, 1 new.
+Seed totals: 102 carried unchanged, 41 to settle, 5 revised, 3 revised; to settle, 1 carried; verdict note, 1 waits on the 0.1.93 Section 9.3 panel, 1 new.
 
 | Requirement | Keyword | Section | Class | Amendments after the freeze | v0.1 PROPOSED rows naming it | Disposition in the cut |
 |---|---|---|---|---|---|---|
@@ -203,7 +230,7 @@ Seed totals: 102 carried unchanged, 41 to settle, 4 revised, 3 revised; to settl
 | [req-mf-002](/apm/specs/openapm-v01/#req-mf-002) | MUST | 4.1 | producer | - | - | carried unchanged |
 | [req-mf-003](/apm/specs/openapm-v01/#req-mf-003) | MUST | 4.1 | producer | - | - | carried unchanged |
 | [req-mf-004](/apm/specs/openapm-v01/#req-mf-004) | SHOULD | 4.1 | producer | - | - | carried unchanged |
-| [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | MUST | 4.2.1 | producer | 0.1.87 (verdict only) | - | carried; verdict note |
+| [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | MUST | 4.2.1 | producer | 0.1.87 (verdict only); 0.1.99 (deprecation: `target:` removed at 1.0.0) | - | revised |
 | [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) | MUST | 4.1 | consumer | - | 0.1.46 | to settle |
 | [req-mf-007](/apm/specs/openapm-v01/#req-mf-007) | MUST | 4.3.1 | consumer | - | - | carried unchanged |
 | [req-mf-008](/apm/specs/openapm-v01/#req-mf-008) | MUST | 4.3.3 | consumer | - | - | carried unchanged |
@@ -308,7 +335,7 @@ Seed totals: 102 carried unchanged, 41 to settle, 4 revised, 3 revised; to settl
 | [req-tg-005](/apm/specs/openapm-v01/#req-tg-005) | MUST | 8.5 | consumer | - | 0.1.56, 0.1.80 | to settle |
 | [req-tg-006](/apm/specs/openapm-v01/#req-tg-006) | MUST | 8.5 | consumer | - | - | carried unchanged |
 | [req-tg-007](/apm/specs/openapm-v01/#req-tg-007) | MUST | 8.5 | consumer | - | - | carried unchanged |
-| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | MUST | 8.5.3 | consumer | 0.1.87 (verdict only); 0.1.89 pending registry entry (PR #6613): revised | - | revised |
+| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | MUST | 8.5.3 | consumer | 0.1.87 (verdict only); 0.1.89 pending registry entry (PR #6613): revised; 0.1.99 (deprecation: `target:` removed at 1.0.0) | - | revised |
 | [req-tg-009](/apm/specs/openapm-v01/#req-tg-009) | MUST | 8.5.1 | consumer | - | - | carried unchanged |
 | [req-tg-010](/apm/specs/openapm-v01/#req-tg-010) | MUST | 8.5.4 | consumer | - | - | carried unchanged |
 | [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) | MUST | 8.5.5 | consumer | - | - | carried unchanged |
