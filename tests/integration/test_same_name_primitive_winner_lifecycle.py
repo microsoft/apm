@@ -171,3 +171,51 @@ def test_distinct_names_from_two_packages_deploy_both_without_a_warning(
     again_text, again, again_lock, again_tree = _install(world, consumer)
     assert (again, again_lock, again_tree) == (sources, lock, tree), again_text
     assert "both ship" not in again_text, again_text
+
+
+@pytest.mark.parametrize("alpha_first", [True, False], ids=["alpha-first", "beta-first"])
+def test_a_named_install_never_takes_a_path_the_declared_winner_holds(
+    tmp_path: Path, apm_binary_path: Path, alpha_first: bool
+) -> None:
+    """`apm install beta` integrates only beta, yet the winner is a function of the whole
+    graph: alpha declared first keeps its files (beta-first is the control: beta wins)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    shas = {name: _publish(world, name) for name in ("alpha", "beta")}
+    deps = [{"git": remote_url(name), "ref": shas[name]} for name in ("alpha", "beta")]
+    consumer = world.consumer(
+        "consumer", targets=_TARGETS, deps=deps if alpha_first else deps[::-1]
+    )
+    first = "alpha" if alpha_first else "beta"
+    _text, sources, lock, tree = _install(world, consumer)
+    assert set(sources.values()) == {first}, sources
+
+    named = world.apm(consumer, "install", "--no-policy", f"{remote_url('beta')}#{shas['beta']}")
+
+    text = output(named)
+    assert named.returncode == 0, text
+    assert _sources(consumer) == sources, text
+    assert tree_bytes(consumer) == tree, text
+    assert (consumer / "apm.lock.yaml").read_bytes() == lock, text
+
+
+def test_an_uninstall_rebuild_keeps_the_declared_winner(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Uninstalling the winner rebuilds the survivors by declaration rank, not lock order:
+    with gamma, beta, alpha declared, removing gamma hands the contested files to beta
+    (declared before alpha), exactly as a fresh install of the remaining graph does."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    shas = {name: _publish(world, name) for name in ("alpha", "beta", "gamma")}
+    declared = [{"git": remote_url(name), "ref": shas[name]} for name in ("gamma", "beta", "alpha")]
+    consumer = world.consumer("consumer", targets=_TARGETS, deps=declared)
+    fresh = world.consumer("fresh", targets=_TARGETS, deps=declared[1:])
+    _text, installed, _lock, _tree = _install(world, consumer)
+    assert set(installed.values()) == {"gamma"}, installed
+    _fresh_text, expected, _lock, _tree = _install(world, fresh)
+    assert set(expected.values()) == {"beta"}, expected
+
+    removed = world.apm(consumer, "uninstall", remote_url("gamma"))
+
+    text = output(removed)
+    assert removed.returncode == 0, text
+    assert _sources(consumer) == expected, text
