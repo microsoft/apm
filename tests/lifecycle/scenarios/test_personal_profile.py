@@ -485,6 +485,51 @@ def test_ci_audit_and_pack_never_read_personal_state(lifecycle_world: World) -> 
     assert not any("personal" in name for name in names)
 
 
+def _marketplace_catalog(world: World) -> bytes:
+    """Build this checkout's marketplace catalog through the real CLI path (P03)."""
+    _run(world, "marketplace", "init", "--owner", "acme-org")
+    _run(world, "marketplace", "package", "remove", "example-package", "--yes")
+    _run(
+        world,
+        "marketplace",
+        "package",
+        "add",
+        "./",
+        "--name",
+        "team",
+        "--version",
+        "0.1.0",
+        "--no-verify",
+    )
+    _run(world, "pack")
+    return (world.project / ".claude-plugin" / "marketplace.json").read_bytes()
+
+
+def test_a_marketplace_catalog_carries_no_personal_skill_or_metadata(
+    lifecycle_world: World,
+) -> None:
+    """#5757: the catalog `apm pack` builds is the same with a personal copy applied
+    (checkout A) as without one (checkout B), and names no personal skill, source,
+    path or profile."""
+    world = lifecycle_world
+    # A remote team package: `apm pack` refuses local development dependencies.
+    a, b, personal = _two_checkouts(
+        world, team=world.packages["p-skill:git"].spec, team_skill=".claude/skills/p-skill/SKILL.md"
+    )
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    assert (a.project / ".claude/skills/my-a/SKILL.md").is_file()
+
+    with_personal, control = _marketplace_catalog(a), _marketplace_catalog(b)
+
+    assert b'"team"' in control, control  # the catalog lists the checkout's package
+    assert with_personal == control
+    for needle in (b"my-a", b"MINE-A", b"mine-a", b"personal", str(pkg).encode()):
+        assert needle not in with_personal, needle
+    assert (a.project / ".claude/skills/my-a/SKILL.md").is_file()
+
+
 def test_a_copied_record_grants_nothing(lifecycle_world: World) -> None:
     a, b, personal = _two_checkouts(lifecycle_world)
     pkg = _package(personal, "pa", {"my-a": "MINE-A"})
@@ -1564,9 +1609,11 @@ def test_a_non_skill_item_in_a_selection_refuses_before_any_write(
     _run(a, "profile", "save", "mine", str(pkg))
     before = _tree(a.project)
     refused = _run(a, "profile", "apply", "mine", ok=False)
-    assert refused.returncode != 0
-    output = refused.stdout + refused.stderr
-    assert f"ships {named}" in output and "personal profiles deploy skills only" in output
+    assert refused.returncode == 1
+    lines = (refused.stdout + refused.stderr).splitlines()
+    # One [x] line names the profile; its detail names the refused package.
+    assert "[x] Refused to apply profile 'mine'; nothing was written:" in lines, lines
+    assert f"  - {pkg}: ships {named}; personal profiles deploy skills only" in lines, lines
     assert _tree(a.project) == before and _personal_state(a, a.project) == {}
 
 
