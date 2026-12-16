@@ -23,6 +23,11 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
 
+def delimiter(command: str) -> str:
+    """The quote a printed *command* is wrapped in: single, or double when it holds one."""
+    return '"' if "'" in command else "'"
+
+
 @dataclass(frozen=True)
 class Remediation:
     """One structured remediation.
@@ -66,9 +71,13 @@ class Remediation:
                 raise ValueError(f"remediation {self.id!r} has unbound placeholders")
 
     def option(self) -> str:
-        """Render ``'command' to promise`` (no verb), for a list of choices."""
+        """Render ``'command' to promise`` (no verb), for a list of choices.
+
+        A command holding a single quote (a quoted path word) is delimited with double
+        quotes instead, so the printed delimiter never nests inside it (#6713).
+        """
         self._require_bound()
-        return f"'{self.command}' to {self.fixes_promise}"
+        return f"{delimiter(self.command)}{self.command}{delimiter(self.command)} to {self.fixes_promise}"
 
     def clause(self) -> str:
         """Render the lowercase clause, e.g. ``run 'apm install' to ...``."""

@@ -421,24 +421,24 @@ def _frozen_scope(lockfile: Path) -> tuple[bool, Path | None]:
     return user_scope, lockfile.parent if get_source_root_override() is not None else None
 
 
-def _root_word(root: Path) -> str:
-    """*root* as one literal shell word that adds no single quote (RA-048).
+def _root_word(root: str, *, windows: bool) -> str:
+    """*root* as one literal word for the shell the tip is pasted into (RA-048, #6713).
 
-    The tip already wraps the command in single quotes, so a quoted word uses double
-    quotes, escaping what a POSIX shell reads inside them (a double quote, a backslash,
-    a dollar sign and a backtick); Windows paths hold none of those, so the quotes alone
-    suffice.
+    The one quoting owner of the frozen restore's --root word: the bare path when it
+    holds nothing a shell reads, else single quotes, so ``$``, a backtick and history's
+    ``!`` stay literal -- POSIX shells escape a ``'`` as ``'\\''``, PowerShell doubles
+    it. Never double quotes, which both shells expand inside.
     """
-    import os
     import re
     import shlex
 
-    text = str(root)
-    if shlex.quote(text) == text:
-        return text
-    if os.name == "nt":
-        return f'"{text}"'
-    return '"' + re.sub(r'(["\\$`])', r"\\\1", text) + '"'
+    if not windows:
+        if shlex.quote(root) == root:
+            return root
+        return "'" + root.replace("'", "'\\''") + "'"
+    if re.fullmatch(r"[\w@%+=:,./\\-]+", root):
+        return root
+    return "'" + root.replace("'", "''") + "'"
 
 
 def frozen_deployed_tip(
@@ -462,6 +462,7 @@ def frozen_deployed_tip(
 
     if drifted and not unresolved:
         import dataclasses
+        import os
 
         if lockfile is not None:  # the frozen install's scope, from its lockfile
             user_scope, root = _frozen_scope(lockfile)
@@ -473,7 +474,8 @@ def frozen_deployed_tip(
         command = "apm install --no-frozen" + (" -g" if user_scope else "")
         command += " --root {root}" if root is not None else ""
         bound = remediation.RESTORE_EDITED.with_command(command).bind(
-            subject="the listed files", root=_root_word(root) if root is not None else ""
+            subject="the listed files",
+            root=_root_word(str(root), windows=os.name == "nt") if root is not None else "",
         )
         restore = bound if user_scope else dataclasses.replace(bound, then="commit the result")
         return (

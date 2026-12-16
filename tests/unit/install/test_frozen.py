@@ -913,8 +913,16 @@ class TestResolveFrozen:
 
 
 def _printed_restore(tip: str) -> str:
-    """The command the frozen restore tip prints, exactly as printed."""
-    return tip.split("then run '", 1)[1].rsplit("' to restore the locked content", 1)[0]
+    """The command the frozen restore tip prints, exactly as printed, in the delimiter
+    Remediation.option chooses for it (single quotes, double when it holds one)."""
+    import re
+
+    from apm_cli.core.remediation import delimiter
+
+    match = re.search(r"then run (['\"])(.*)\1 to restore the locked content", tip)
+    assert match is not None, tip
+    assert match.group(1) == delimiter(match.group(2)), tip
+    return match.group(2)
 
 
 @pytest.mark.parametrize(
@@ -960,3 +968,23 @@ def test_the_frozen_tip_takes_its_scope_from_the_user_workspace_owner(tmp_path, 
     tip = frozen_deployed_tip([object()], [], tmp_path / "apm.lock.yaml", repair="Tip: repair.")
 
     assert shlex.split(_printed_restore(tip)) == ["apm", "install", "--no-frozen", "-g"]
+
+
+@pytest.mark.parametrize(
+    ("root", "word"),
+    [
+        ("C:\\proj\\app", "C:\\proj\\app"),
+        ("C:\\my proj", "'C:\\my proj'"),
+        ("C:\\$NAME", "'C:\\$NAME'"),
+        ("C:\\a`b", "'C:\\a`b'"),
+        ("C:\\it's", "'C:\\it''s'"),
+    ],
+    ids=["plain", "space", "dollar", "backtick", "single-quote"],
+)
+def test_a_windows_root_word_is_a_powershell_literal(root: str, word: str):
+    """On Windows the word is the bare path when nothing in it is special, else a
+    PowerShell single-quoted literal with ' doubled; never double quotes, inside which
+    PowerShell expands '$NAME' and backtick escapes (#6713)."""
+    from apm_cli.install.local_edits import _root_word
+
+    assert _root_word(root, windows=True) == word

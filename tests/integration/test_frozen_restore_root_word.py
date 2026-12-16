@@ -15,8 +15,16 @@ pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-outcome.status_m
 
 
 def _printed_restore(tip: str) -> str:
-    """The command the frozen restore tip prints, exactly as printed."""
-    return tip.split("then run '", 1)[1].rsplit("' to restore the locked content", 1)[0]
+    """The command the frozen restore tip prints, exactly as printed, in the delimiter
+    Remediation.option chooses for it (single quotes, double when it holds one)."""
+    import re
+
+    from apm_cli.core.remediation import delimiter
+
+    match = re.search(r"then run (['\"])(.*)\1 to restore the locked content", tip)
+    assert match is not None, tip
+    assert match.group(1) == delimiter(match.group(2)), tip
+    return match.group(2)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="runs the printed word through a POSIX shell")
@@ -48,34 +56,49 @@ def test_a_root_path_prints_one_literal_word_that_runs_as_printed(tmp_path: Path
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.skipif(os.name == "nt", reason="runs the printed word through a POSIX shell")
-@pytest.mark.parametrize(
-    "root",
-    ["/tmp/out dir", '/tmp/out"dir', "/tmp/$NAME", "/tmp/{profile}", "/tmp/plain"],
-    ids=["space", "quote", "dollar", "braces", "plain"],
-)
-def test_a_root_word_never_nests_a_single_quote_in_the_tip(tmp_path: Path, root: str):
-    """RA-048: the tip wraps its command in single quotes, so the --root word never adds one
-    (it would print 'apm install --no-frozen --root '/a b'' and read as broken); the word
-    still runs as printed, literal."""
-    import re
+_LITERAL_ROOTS = {
+    "space": "/tmp/out dir",
+    "dollar": "/tmp/$NAME",
+    "backtick": "/tmp/a`b",
+    "history": "/tmp/apm!missingevent",
+    "single-quote": "/tmp/it's",
+    "plain": "/tmp/plain",
+}
+
+
+def _echo(shell: list[str], word: str, cwd: Path, *, stdin: bool) -> str:
     import subprocess
 
+    line = f"printf '%s' {word}"
+    run = subprocess.run(
+        [*shell] if stdin else [*shell, line],
+        input=f"{line}\n" if stdin else None,
+        cwd=cwd,
+        env={"PATH": os.environ.get("PATH", ""), "HOME": str(cwd), "NAME": "expanded"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return run.stdout
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs the printed word through a POSIX shell")
+@pytest.mark.parametrize("root", list(_LITERAL_ROOTS.values()), ids=list(_LITERAL_ROOTS))
+def test_a_root_word_round_trips_literally_and_never_nests(tmp_path: Path, root: str):
+    """RA-048, #6713: the printed --root word is literal in bash (as a script and typed
+    interactively, where '!' history-expands inside double quotes) and in sh: '$NAME', a
+    backtick, '!', a space and a quote never expand, and the tip's own delimiter never
+    appears inside the command it wraps."""
     from apm_cli.install.local_edits import frozen_deployed_tip
 
     tip = frozen_deployed_tip([object()], [], repair="Tip: repair.", root=Path(root))
-    quoted = re.search(r"then run '([^']*)' to restore the locked content", tip)
-    assert quoted is not None, tip
-    word = quoted.group(1).removeprefix("apm install --no-frozen --root ")
+    command = _printed_restore(tip)
+    delimiter = '"' if "'" in command else "'"
+    assert delimiter not in command, tip
+    word = command.removeprefix("apm install --no-frozen --root ")
 
-    echoed = subprocess.run(
-        ["bash", "-c", f"printf '%s' {word}"],
-        cwd=tmp_path,
-        env={"PATH": os.environ.get("PATH", ""), "NAME": "expanded"},
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-
-    assert echoed.stdout == root, tip
-    assert list(tmp_path.iterdir()) == []
+    assert _echo(["bash", "-c"], word, tmp_path, stdin=False) == root
+    assert _echo(["sh", "-c"], word, tmp_path, stdin=False) == root
+    interactive = _echo(["bash", "--norc", "--noprofile", "-i"], word, tmp_path, stdin=True)
+    assert interactive.startswith(root), interactive
+    assert [p.name for p in tmp_path.iterdir() if p.name != ".bash_history"] == []
