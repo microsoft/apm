@@ -155,7 +155,7 @@ class DeployJournal:
                     "root": str(self.root),
                     "workspace": str(self.workspace),
                     "token": self.token,
-                    "lock_stat": _links.lock_stat(self.workspace),  # replay's proof (#6383)
+                    **_links.opened_lock(self.workspace),  # replay's proof (#6383)
                     "opened_ns": time.time_ns(),  # its racy-stat guard
                 }
                 self._append_line(header)
