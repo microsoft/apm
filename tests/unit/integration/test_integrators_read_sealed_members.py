@@ -450,3 +450,26 @@ def test_a_sealed_folder_swapped_for_a_junction_is_refused(tmp_path: Path) -> No
 
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
         _require_sealed_members_present(image, [], image)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating links needs privileges on Windows")
+def test_a_kept_root_swapped_for_a_link_to_another_sealed_image_is_refused(
+    tmp_path: Path,
+) -> None:
+    """Image A swapped for a link to sealed image B resolves to a sealed folder, but
+    not A's seal: the plan refuses rather than deploy B's bytes under A's digest."""
+    from apm_cli.install.deployable_source_plan import _require_sealed_members_present
+    from apm_cli.utils.sealed_files import SealedImageChangedError, seal_image
+
+    modules = tmp_path / "apm_modules" / "_local"
+    for name in ("a", "b"):
+        member = modules / name / "skills" / "x" / "SKILL.md"
+        member.parent.mkdir(parents=True)
+        member.write_bytes(f"---\nname: x\ndescription: {name}\n---\n".encode())
+        digest = hashlib.sha256(member.read_bytes()).hexdigest()
+        seal_image(modules / name, {}, {"skills/x/SKILL.md": digest}, owner=name)
+    shutil.rmtree(modules / "a")
+    (modules / "a").symlink_to(modules / "b", target_is_directory=True)
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        _require_sealed_members_present((modules / "a").resolve(), [], modules / "a")
