@@ -23,11 +23,43 @@ sequence of OpenAPM v0.1 until the next cut.
 
 | Number | Issue | Class | Requirement IDs affected | Status |
 |--------|-------|-------|--------------------------|--------|
+| 0.1.48 | #3223 | Substantive, not behavior-neutral (Section 9.2): structural validator outcomes change; prose requirement text unchanged | [req-mf-011](/apm/specs/openapm-v01/#req-mf-011), [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) (validator outcomes only) | Proposed; held for its Section 9.3 panel, public comment open 2026-12-16 to 2026-12-30 |
 | 0.1.87 | #5772 | Substantive, not behavior-neutral (Section 9.2) | req-mf-005, req-tg-008, req-tg-001 (verdicts only, no text change) | Proposed, not adopted |
 | 0.1.88 | #5542 | Additive: optional policy field `mcp.require_pinned_version` | None (no requirement ID, keyword or statement count changes) | Proposed; pending editor decision, not adopted |
 | 0.1.91 | #6300 | Errata, behavior-neutral (Section 9.4) | None (informative note after Section 8.3.1) | Adopted by the editor, 2026-12-15 |
 | 0.1.92 | #6626, #6638 | minor | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | Proposed |
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
+
+### 0.1.48 (proposed): corrected manifest schema candidate (Section 9.3 panel)
+
+This entry opens the Section 9.3 review of proposed amendment 0.1.48
+(issue #3223, scope record
+https://github.com/microsoft/apm/issues/3223#issuecomment-6303079384).
+That record keeps "normal specification classification, review,
+public-comment and versioning requirements", so 0.1.48 is held for its
+panel. The OpenAPM 1.0.0-rc.2 cut carries it marked "pending Section 9.3
+panel; not adopted", and OpenAPM 1.0.0 is not cut until the panel adopts
+or withdraws it. The resource it selects,
+[`schemas/manifest-v0.1.48.schema.json`](/apm/specs/schemas/manifest-v0.1.48.schema.json),
+is already published and keeps its bytes.
+
+Amendment text, as recorded in OpenAPM v0.1 Appendix D (proposed
+2026-10-21):
+
+Schema correction candidate for issue #3223; existing prose requirement text (req-mf-011, req-mf-012) and statement count are unchanged. The structural validator validation outcomes change as described below. Selects a distinct manifest resource for Sections 4.3.2, 4.3.6 and 4.4. Compared with the old structural validators, Git plus subpath, registry ID plus registry/version, registry MCP objects and valid self-defined MCP objects can newly pass; incomplete registry identities, empty source fields, invalid MCP field types and missing transport/command/URL or whitespace-command violations can newly fail. Git/id conflicts remain rejected. These are observable validator changes, not behavior-neutral schema errata under Section 9.4. The old v0.1 and 0.1.41 URLs, IDs and bytes remain unchanged; no field or feature is removed from the prose contract. Existing requirements, statement count (129: 124 MUST, 5 SHOULD), working-draft behavior and runtime safeguards are unchanged. Section 9.3 non-author review and the subsequent 14-day public comment period remain pending; product scope acceptance is not ratification. Section 9.2 classification of this correction is pending human determination under the Section 9.3 amendment process. In-tree selection proves neither public deployment nor released CLI support.
+
+Review under Section 9.3:
+
+- Classification for the panel to determine: substantive under Section
+  9.2, because structural validator outcomes change in both directions.
+  The prose requirement text and the statement count are unchanged.
+- Reviewers requested: one implementation reviewer and one
+  consumer/integrator reviewer, both non-authors.
+- Public comment: open from 2026-12-16 to 2026-12-30 on the pull request
+  that adds this entry.
+- Outcome: the panel adopts 0.1.48 as written, adopts it with a recorded
+  classification, or withdraws it. A withdrawal moves the 1.0.0 manifest
+  resource onto a new `$id`, and `manifest-v0.1.48` keeps its bytes.
 
 ### 0.1.87 (proposed): Section 4.2.1 canonical target set
 
