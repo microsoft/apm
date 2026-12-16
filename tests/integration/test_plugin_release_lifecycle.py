@@ -35,7 +35,8 @@ pytestmark = [
 ]
 
 _REMOTE = "https://github.com/contoso/agent-marketplace"
-_SKILL = "---\nname: review\ndescription: Review code\n---\n# Review\nRead the diff first.\n"
+# Bytes, so the fixture and the oracle mean the same thing on every platform (no CRLF rewrite).
+_SKILL = b"---\nname: review\ndescription: Review code\n---\n# Review\nRead the diff first.\n"
 _CATALOG = ".claude-plugin/marketplace.json"
 _TAG = "v1.0.0"
 
@@ -55,7 +56,7 @@ def _produce(tmp_path: Path, engine: tuple[str, ...]):
     market = isolated.work_root / "agent-marketplace"
     plugin = market / "plugins" / "review"
     (plugin / ".apm" / "skills" / "review").mkdir(parents=True)
-    (plugin / ".apm" / "skills" / "review" / "SKILL.md").write_text(_SKILL, encoding="ascii")
+    (plugin / ".apm" / "skills" / "review" / "SKILL.md").write_bytes(_SKILL)
     dump_yaml(
         {
             "name": "review",
@@ -110,7 +111,7 @@ def test_a_released_plugin_installs_at_its_tag_with_its_exact_bytes(
     next_skill = (
         repository.worktree / "plugins" / "review" / ".apm" / "skills" / "review" / "SKILL.md"
     )
-    next_skill.write_text(_SKILL + "Unreleased edit.\n", encoding="ascii")
+    next_skill.write_bytes(_SKILL + b"Unreleased edit.\n")
     head = repositories.commit(repository, message="next")
     assert head.sha != commit.sha
 
@@ -119,7 +120,7 @@ def test_a_released_plugin_installs_at_its_tag_with_its_exact_bytes(
     _ok(runner.run(("pack", "--archive"), cwd=plugin, env=env, scenario_id="pack --archive"))
     archive = plugin / "build" / "review-1.0.0.zip"
     with zipfile.ZipFile(archive) as bundle:
-        assert bundle.read("review-1.0.0/skills/review/SKILL.md").decode("ascii") == _SKILL
+        assert bundle.read("review-1.0.0/skills/review/SKILL.md") == _SKILL
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     checksum = archive.with_name(archive.name + ".sha256")
     checksum.write_text(f"{digest}  {archive.name}\n", encoding="ascii")
@@ -141,7 +142,7 @@ def test_a_released_plugin_installs_at_its_tag_with_its_exact_bytes(
     _ok(use("install", "review@contoso"))
 
     deployed = consumer / ".claude" / "skills" / "review" / "SKILL.md"
-    assert deployed.read_text(encoding="ascii") == _SKILL
+    assert deployed.read_bytes() == _SKILL  # the released bytes, exactly
     (locked,) = load_yaml(consumer / "apm.lock.yaml")["dependencies"]
     assert locked["resolved_commit"] == commit.sha, locked
     assert locked.get("discovered_via") == "contoso", locked
