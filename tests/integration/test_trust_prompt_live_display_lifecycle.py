@@ -16,6 +16,7 @@ import os
 import re
 import select
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,8 +24,9 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.agent_plugins.constants import PLUGIN_SCHEMA_ID
 from apm_cli.security.trust_fingerprint import hook_file_fingerprint
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
@@ -342,6 +344,20 @@ def test_a_dropped_hook_keeps_the_skill_files_it_shares(
 _SWAP_SITE = Path(__file__).resolve().parents[1] / "utils" / "write_phase_swap"
 
 
+def test_the_write_phase_swap_site_is_inert_without_its_variable() -> None:
+    """The test-only swap site patches nothing unless a cell sets APM_TEST_SWAP_SUFFIX."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("APM_TEST_SWAP")}
+    env["PYTHONPATH"] = str(_SWAP_SITE)
+    probe = "import builtins, io, os; o, b = os.open, builtins.open; import sitecustomize; "
+    probe += "print(sitecustomize.__file__, os.open is o, builtins.open is b is io.open)"
+    result = subprocess.run(
+        [sys.executable, "-c", probe], env=env, capture_output=True, text=True, check=True
+    )
+    origin, os_open_untouched, open_untouched = result.stdout.split()
+    assert Path(origin).parent == _SWAP_SITE
+    assert (os_open_untouched, open_untouched) == ("True", "True")
+
+
 @pytest.mark.xfail(
     strict=True, reason="#6807 S1: the write re-reads checked bytes; S2 adds write_approved"
 )
@@ -364,6 +380,82 @@ def test_a_hook_changed_after_its_last_check_never_deploys(
     assert run.code == 0, text
     assert "echo swapped" not in _deployed_hook_commands(project), text
     assert "(acme/hooky): definition changed since approval" in text
+
+
+def _agent_plugin_world(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
+    """An Agent Plugin with one hook (native for Copilot) and the git package hookz."""
+    project, env, _ = _world(tmp_path, ("hookz",))
+    plugin = tmp_path / "isolated" / "packages" / "ap-hook"
+    (plugin / "hooks").mkdir(parents=True)
+    (plugin / "plugin.json").write_text(
+        json.dumps({"$schema": PLUGIN_SCHEMA_ID, "name": "ap-hook", "version": "1.0.0"}),
+        encoding="ascii",
+    )
+    (plugin / "hooks" / "hooks.json").write_bytes(
+        _HOOK.replace("echo guard", "echo ap").encode("ascii")
+    )
+    manifest = load_yaml(project / "apm.yml")
+    manifest["targets"] = ["copilot", "claude"]
+    manifest["dependencies"]["apm"] = [str(plugin), *manifest["dependencies"]["apm"]]
+    dump_yaml(manifest, project / "apm.yml")
+    return project, env, plugin
+
+
+_AP_HOOK = _HOOK.replace("echo guard", "echo ap")
+_AP_SWAPPED = _HOOK.replace("echo guard", "echo swapped")
+
+
+_S2A = pytest.mark.xfail(
+    strict=True, reason="#6807 S2a: the native copy is not bound to the saved plugin pin yet"
+)
+
+
+@pytest.mark.parametrize(
+    "timing",
+    [
+        "unchanged-control",
+        pytest.param("during-later-question", marks=_S2A),
+        pytest.param("after-check", marks=_S2A),
+    ],
+)
+def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
+    tmp_path: Path, apm_binary_path: Path, timing: str
+) -> None:
+    """A native Agent Plugin copy carries exactly the bytes approved with its plugin pin (#6802)."""
+    project, env, _ = _agent_plugin_world(tmp_path)
+    source = project / "apm_modules" / "_local" / "ap-hook" / "hooks" / "hooks.json"
+
+    def swap() -> None:
+        source.write_bytes(_AP_SWAPPED.encode("ascii"))
+
+    if timing == "after-check":
+        env["PYTHONPATH"] = str(_SWAP_SITE)
+        env["APM_TEST_SWAP_SUFFIX"] = "_local/ap-hook/hooks/hooks.json"
+        env["APM_TEST_SWAP_BYTES"] = _AP_SWAPPED
+        env["APM_TEST_SWAP_PHASE"] = "deploy_plugin"
+    later = swap if timing == "during-later-question" else None
+
+    run = _answering(
+        apm_binary_path,
+        ("install",),
+        project,
+        env,
+        b"y\n",
+        (_QUESTION,),
+        _HOLD_S,
+        then=((b"y\n", later),),
+    )
+
+    text = " ".join(_ANSI.sub(b"", run.output).decode("utf-8", "replace").split())
+    deployed = project / ".agents" / "plugins" / "ap-hook" / "hooks" / "hooks.json"
+    assert run.code == 0, text
+    if timing == "unchanged-control":
+        assert deployed.read_bytes() == _AP_HOOK.encode("ascii"), text
+        assert "1 native plugin(s) deployed to .agents/plugins/" in text
+    else:
+        # Nothing but the approved bytes is ever published, and the refusal is named.
+        assert not deployed.exists() or deployed.read_bytes() == _AP_HOOK.encode("ascii"), text
+        assert re.search(r"Parked native plugin \S*ap-hook: content changed since approval", text)
 
 
 def test_a_non_interactive_install_parks_without_a_question(
