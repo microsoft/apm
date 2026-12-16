@@ -379,19 +379,24 @@ def contained_file(project_root: Path, relative: str) -> bool:
     return not has_symlink_component(project_root, path) and not path.is_symlink()
 
 
-def lock_claims(project_root: Path) -> frozenset[str]:
-    """Every path apm.lock.yaml records: the team's files, whichever harness wrote them."""
+def lock_locators(project_root: Path) -> tuple:
+    """The locator of every deployment apm.lock.yaml records (path and harness)."""
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
 
     try:
         lock = LockFile.read(get_lockfile_path(project_root))
     except Exception:
-        return frozenset()
+        return ()
     if lock is None:
-        return frozenset()
+        return ()
     ledger = DeploymentLedgerCodec.from_lockfile(lock)
-    return frozenset(record.locator.value for record in ledger.records.values())
+    return tuple(record.locator for record in ledger.records.values())
+
+
+def lock_claims(project_root: Path) -> frozenset[str]:
+    """Every path apm.lock.yaml records: the team's files, whichever harness wrote them."""
+    return frozenset(locator.value for locator in lock_locators(project_root))
 
 
 def personal_entries(project_root: Path, produced: Mapping[str, ReceiptEntry]) -> dict:

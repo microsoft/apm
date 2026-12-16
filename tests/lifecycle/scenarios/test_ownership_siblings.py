@@ -1411,12 +1411,12 @@ _COPILOT_CHILD = "project:.agents/skills/p-child*"
 # lock declares p-skill; a dropped copilot copy goes only when the lock proves it.
 _TARGET_CHANGED: dict[tuple[str, str], tuple[str, ...]] = {
     ("edited", "single-widened"): (*_CLAUDE, _LOCK),
-    ("edited", "single-narrowed"): (*_CLAUDE, _COPILOT_CHILD, _LOCK),
+    ("edited", "single-narrowed"): (*_CLAUDE, _COPILOT_CHILD, _LOCK, _OVERLAY_STATE),
     ("edited", "multi-unchanged"): (),
     ("edited", "multi-widened"): ("project:.cursor",),
     ("edited", "multi-narrowed"): (*_CLAUDE, _LOCK, _OVERLAY_STATE),
     ("unowned", "single-widened"): (_CLAUDE[0], _LOCK),
-    ("unowned", "single-narrowed"): (_CLAUDE[0], _COPILOT_CHILD, _LOCK),
+    ("unowned", "single-narrowed"): (_CLAUDE[0], _COPILOT_CHILD, _LOCK, _OVERLAY_STATE),
     ("unowned", "multi-unchanged"): (),
     ("unowned", "multi-widened"): ("project:.cursor",),
     ("unowned", "multi-narrowed"): (_CLAUDE[0], _LOCK, _OVERLAY_STATE),
@@ -1437,7 +1437,7 @@ def test_a_target_change_keeps_the_users_skill(lifecycle_world, deployed, change
     step = scenario.run("install", credit=[_pair(deployed, TGT=change)], keep=_KEEP)
     assert_changes(step.changed, _TARGET_CHANGED[deployed, change], label=change)
     if _OVERLAY_STATE in _TARGET_CHANGED[deployed, change]:
-        _assert_left_team(scenario, "claude")
+        _assert_left_team(scenario, *sorted(set(before) - set(after)))
     scenario.finish()
 
 
