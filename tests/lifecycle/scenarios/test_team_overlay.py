@@ -2397,3 +2397,64 @@ def test_a_personal_file_name_with_a_newline_is_withheld_never_split_into_exclud
     assert not [name for name in written if "\n" in name or "\r" in name], written
     said = (result.stdout + result.stderr).splitlines()
     assert [line for line in said if "[!]" in line and "line break" in line], args
+
+
+def _replay_refusal(dev: Dev, *, policy_constrains: bool) -> str | None:
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+    from apm_cli.models.apm_package import APMPackage
+
+    manifest = APMPackage.from_apm_yml(dev.project / "apm.yml")
+    return personal_replay_refusal(dev.project, manifest, policy_constrains=policy_constrains)
+
+
+def test_a_target_policy_never_replays_past_a_saved_personal_harness(tmp_path: Path) -> None:
+    # #6608 QL FK1rW (policy bypass): after a full install with personal cursor saved,
+    # a replay would skip the policy's judgement of cursor; a policy that constrains
+    # targets declines the replay so the full run judges the personal harness.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("targets", "add", "cursor", "--local").returncode == 0
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    assert (bob.project / ".git" / "apm" / "harness-overlay.json").is_file()
+
+    assert _replay_refusal(bob, policy_constrains=True) == "policy judges a personal harness"
+    assert _replay_refusal(bob, policy_constrains=False) is None
+
+
+def test_a_deleted_personal_output_is_never_replayed_as_converged(tmp_path: Path) -> None:
+    # #6608 QL FK1tR (false credit): the receipt alone is no proof; a personal skill
+    # deleted after its deploy declines the replay, so the full run restores it.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("targets", "add", "cursor", "--local").returncode == 0
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    personal = sorted(state["receipt"]["files"])
+    assert personal, state
+    (bob.project / personal[0]).unlink()
+
+    assert _replay_refusal(bob, policy_constrains=False) == "personal output missing"
+    again = bob.apm("install")
+    assert again.returncode == 0 and (bob.project / personal[0]).exists(), _args(bob, again)
+
+
+def test_a_home_harness_installed_after_a_team_only_install_is_never_replayed_past(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #6608 QL FK1tR: a team-only install saves no choice; a harness installed in the
+    # home folder later is what a full run detects, so the replay declines for it.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(bob.home))
+    assert _replay_refusal(bob, policy_constrains=False) is None
+    (bob.home / ".cursor").mkdir()
+
+    assert _replay_refusal(bob, policy_constrains=False) == "personal harness detected"
