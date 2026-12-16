@@ -69,8 +69,15 @@ def _candidates() -> list[tuple[Path, str, bool]]:
     found = [(system, f"admin policy {system}", True)]
     seam = os.environ.get(SEAM_ENV, "").strip()
     if seam:
-        found.append((Path(seam), f"test seam: {seam}", False))
+        found.append((Path(seam), f"test seam: {_printable(seam)}", False))
     return found
+
+
+def _printable(value: str) -> str:
+    """An environment-supplied path as one printable ASCII span (a control byte prints ``?``)."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    return printable_ascii_text(value)
 
 
 #: Labels an admin layer carries; the refused-file label names no path of its own.
@@ -101,7 +108,10 @@ def seam_notice() -> str | None:
     seam = os.environ.get(SEAM_ENV, "").strip()
     if not seam:
         return None
-    return f"{SEAM_ENV} adds a test-only policy layer from {seam}; never set it outside tests."
+    return (
+        f"{SEAM_ENV} adds a test-only policy layer from {_printable(seam)}; "
+        "never set it outside tests."
+    )
 
 
 class AdminFileAbsent(Exception):
