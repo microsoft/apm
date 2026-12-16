@@ -18,7 +18,6 @@ from apm_cli.deps.lockfile import LockFile, resolve_lockfile_path_for_read
 from apm_cli.integration.skill_layout import resolve_skill_layout
 from apm_cli.integration.targets import (
     KNOWN_TARGETS,
-    active_targets,
     resolve_targets,
     scoped_profile_or_none,
 )
@@ -31,14 +30,10 @@ from .safety import MAX_DEPTH, MAX_ENTRIES, checked_file, checked_path, checked_
 
 def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
     """Invert scope-resolved profiles, including legacy skill roots, once per path."""
-    # User scope reads every target where `apm install -g` places it: the same
-    # scope-resolved profiles (resolve_targets), never a second expansion (#6784).
-    profiles = (
-        resolve_targets(
-            root, user_scope=True, explicit_target=list(KNOWN_TARGETS), create_config=False
-        )
-        if user_scope
-        else active_targets(root, "all", create_config=False)
+    # Read every target where `apm install [-g]` places it: the same scope-resolved
+    # profiles (resolve_targets), never a second expansion (#6784).
+    profiles = resolve_targets(
+        root, user_scope=user_scope, explicit_target=list(KNOWN_TARGETS), create_config=False
     )
     profiles = profiles + resolve_skill_layout(profiles, legacy_skill_paths=True)
     directories: dict[Path, str] = {}
@@ -47,8 +42,6 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
         base = root / profile.root_dir
         shallow.add(base)
         for primitive, mapping in profile.primitives.items():
-            if primitive == "skills" and mapping.subdir != "skills":
-                continue  # a workflows folder (grok-bot) is no skill folder to pin (#6784 D1)
             directory = root / (mapping.deploy_root or profile.root_dir) / mapping.subdir
             if mapping.subdir:
                 directories[directory] = primitive

@@ -2,7 +2,7 @@
 
 ``integration/targets.py`` (``resolve_targets`` -> ``TargetProfile.for_scope``)
 decides every target's scope-resolved root. Onboarding discovery must take its
-``--global`` profiles from that owner, never expand raw profiles itself, and no
+profiles, at both scopes, from that owner, never expand raw profiles itself, and no
 onboarding module may compute a per-target user root (``user_root_dir``,
 ``effective_root``): a second computation is how init and install disagreed.
 """
@@ -20,8 +20,12 @@ RULE_INIT_DISCOVERY_PROFILES = "registry_delegation.init_discovery_user_profiles
 GUARD_INIT_DISCOVERY_PROFILES = "registry-delegation-init-discovery-user-profiles"
 _DISCOVERY = "src/apm_cli/adopt/discovery.py"
 _ADOPT = "src/apm_cli/adopt/"
-_OWNER_CALL = "root, user_scope=True, explicit_target=list(KNOWN_TARGETS), create_config=False"
-_SECOND_ROOT = re.compile(r"active_targets_user_scope\(|\.user_root_dir\b|\beffective_root\(")
+_OWNER_CALL = (
+    "root, user_scope=user_scope, explicit_target=list(KNOWN_TARGETS), create_config=False"
+)
+_SECOND_ROOT = re.compile(
+    r"\bactive_targets(?:_user_scope)?\(|\.user_root_dir\b|\beffective_root\("
+)
 
 
 def _check_init_discovery_user_profiles(provider: FactsProvider) -> tuple[Violation, ...]:
@@ -35,7 +39,7 @@ def _check_init_discovery_user_profiles(provider: FactsProvider) -> tuple[Violat
             rule_id,
             _DISCOVERY,
             (("sub", _OWNER_CALL, 1, "eq"),),
-            "init's --global inventory must come from install's scoped profiles (resolve_targets)",
+            "init's inventory must come from install's scoped profiles (resolve_targets)",
         )
     )
     findings.extend(
