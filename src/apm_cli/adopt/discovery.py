@@ -148,7 +148,7 @@ def _as_configured(profile: Any, root: Path, *, user_scope: bool) -> tuple[Path 
     elif (dynamic := profile.resolved_deploy_root) is not None:
         # A chosen Cowork folder is resolved by its resolver; check it as written.
         chosen = configured_cowork_skills_dir()
-        if chosen is not None and chosen.resolve() == dynamic:
+        if chosen is not None and chosen.resolve() == dynamic.resolve():
             configured, base = chosen, dynamic
     if configured is None:
         return None, lambda path: path
