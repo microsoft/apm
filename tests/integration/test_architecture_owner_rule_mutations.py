@@ -6785,7 +6785,7 @@ INIT_PIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="onboarding-metadata-only",
         rule_id="onboarding-metadata-only",
         path="src/apm_cli/adopt/lock_pin.py",
-        old="return pin_local_skills(path, references, manifest)",
+        old="return pin_local_skills(path, references, manifest, source=source)",
         new="return LockFile().write(path, pending_manifest=manifest)",
         intent="Onboarding writes the lockfile itself instead of handing pins to its owner.",
     ),
