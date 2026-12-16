@@ -185,7 +185,7 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
     try:
         apm_dir = Path(os.path.abspath(apm_modules_dir)).parent
         store_parent = get_apm_home() / "install-snapshots"
-        stores = entries_named(store_parent, "deploy-")  # unlistable: raise, never empty
+        stores = entries_named(store_parent, "deploy-", probe=True)  # unlistable: raise
         # apm.yml first: the command reads it next (#5454). After a rollback a kill cut
         # short, the lockfile goes back first: the manifest record is bound to it (#6398).
         aborted = any(present(store / PRIOR_LOCK) for store in stores)

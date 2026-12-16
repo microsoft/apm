@@ -1696,14 +1696,20 @@ def present(path: Path, *, follow_links: bool = False) -> bool:
         return True
 
 
-def entries_named(folder: Path, prefix: str, suffix: str = "") -> list[Path]:
+def entries_named(
+    folder: Path, prefix: str, suffix: str = "", *, probe: bool = False
+) -> list[Path]:
     """*folder*'s entries named ``<prefix>...<suffix>``, sorted; ``[]`` only when it is missing.
 
     ``Path.glob`` yields nothing for a folder it can search but not list, so it
     reads an unlistable folder as empty. Here any failure but a missing folder
     (``EACCES``, I/O) raises, so a caller never takes it for one with no entries (#6649).
+    *probe* stats *folder* first, as ``glob`` does: a folder usually missing costs one
+    stat rather than a failed listing (#6649 J2).
     """
     try:
+        if probe:
+            os.stat(folder)
         with os.scandir(folder) as found:
             names = [e.name for e in found if e.name.startswith(prefix) and e.name.endswith(suffix)]
     except (FileNotFoundError, NotADirectoryError):

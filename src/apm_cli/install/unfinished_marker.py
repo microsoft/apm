@@ -20,7 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from apm_cli.core.scope import UNFINISHED_MARKER, apm_modules_linked, workspace_marked
+from apm_cli.core.scope import UNFINISHED_MARKER, workspace_marked
 
 MARKER = UNFINISHED_MARKER
 marked = workspace_marked  # the one reader check lives with the scope paths (#6649)
@@ -41,8 +41,18 @@ def _state(workspace: Path) -> Any:
     key, memo = os.path.abspath(workspace), _known(workspace)
     if memo is not None and key in memo:
         return memo[key]
-    try:
-        state = "linked" if apm_modules_linked(workspace) else workspace_marked(workspace)
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
+
+    try:  # one probe of apm_modules, then one of the marker only where apm_modules is
+        modules = status_or_none(marker_path(workspace).parent)
+        if modules is None:
+            state: Any = False
+        elif is_link_stat(modules):
+            state = "linked"
+        else:
+            state = status_or_none(marker_path(workspace)) is not None
+            if memo is not None:
+                memo[f"folder:{key}"] = True  # mark() need not probe apm_modules again
     except OSError:
         state = True  # it cannot be ruled out: treated as marked, never written through
     if memo is not None:
@@ -94,8 +104,9 @@ def mark(workspace: Path, record: Path | None = None) -> None:
         return  # never written through a link: a linked apm_modules counts as marked
     path = marker_path(workspace)
     _note(workspace, True)  # from here on a reader must take the full check
+    known = _known(workspace) or {}
     missing, folder = [], path.parent
-    while status_or_none(folder) is None:
+    while not known.get(f"folder:{path.parent.parent}") and status_or_none(folder) is None:
         missing.append(folder)
         folder = folder.parent
     if missing:
@@ -353,10 +364,16 @@ def settle(workspace: Path, manifest: Path, referent: str | None = None) -> None
     if referent:
         folders.append(Path(referent).parent)
     else:  # the folder a linked apm.yml names now; no realpath for a plain file (J2)
-        with contextlib.suppress(OSError):
-            status = status_or_none(manifest)
-            if status is not None and is_link_stat(status):
-                folders.append(Path(os.path.realpath(manifest)).parent)
+        memo, key = _known(manifest), f"link:{manifest}"
+        linked = memo.get(key) if memo is not None else None
+        if linked is None:
+            with contextlib.suppress(OSError):
+                status = status_or_none(manifest)
+                linked = status is not None and is_link_stat(status)
+            if memo is not None and linked is not None:
+                memo[key] = linked  # one probe per apm.yml per command
+        if linked:
+            folders.append(Path(os.path.realpath(manifest)).parent)
     for folder in dict.fromkeys(folders):
         if _state(folder) is True:  # unmarked or linked: nothing of it to clear
             clear(folder, lambda folder=folder: journals_left(folder))
