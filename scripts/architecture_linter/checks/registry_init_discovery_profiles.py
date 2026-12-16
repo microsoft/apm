@@ -23,6 +23,8 @@ _ADOPT = "src/apm_cli/adopt/"
 _OWNER_CALL = (
     "root, user_scope=user_scope, explicit_target=list(KNOWN_TARGETS), create_config=False"
 )
+# Only the scan may skip root validation; install's own resolution stays strict.
+_SCAN_SAFE = re.compile(r"validate_project_roots\s*=\s*False")
 _SECOND_ROOT = re.compile(
     r"\bactive_targets(?:_user_scope)?\(|\.user_root_dir\b|\beffective_root\("
 )
@@ -50,6 +52,21 @@ def _check_init_discovery_user_profiles(provider: FactsProvider) -> tuple[Violat
             tuple(path for path in provider.inventory if path.startswith(_ADOPT)),
             _SECOND_ROOT,
             "only integration/targets.py computes a target's user root",
+            exempt=False,
+        )
+    )
+    findings.extend(
+        forbid_scan(
+            provider,
+            inventory,
+            rule_id,
+            tuple(
+                path
+                for path in provider.inventory
+                if path.startswith("src/apm_cli/") and path.endswith(".py") and path != _DISCOVERY
+            ),
+            _SCAN_SAFE,
+            "only init's discovery scan may resolve targets without root validation",
             exempt=False,
         )
     )

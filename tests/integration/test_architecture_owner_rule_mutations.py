@@ -4898,11 +4898,13 @@ MUTATIONS: tuple[MutationCase, ...] = (
         rule_id="registry_delegation.init_discovery_user_profiles",
         path="src/apm_cli/adopt/discovery.py",
         old=(
-            "    profiles = resolve_targets(\n"
-            "        root, user_scope=user_scope, explicit_target=list(KNOWN_TARGETS), create_config=False\n"
-            "    )"
+            "        root, user_scope=user_scope, explicit_target=list(KNOWN_TARGETS), create_config=False,\n"
+            "        validate_project_roots=False,\n"
         ),
-        new='    profiles = active_targets_user_scope("all", create_config=False)',
+        new=(
+            '        root, user_scope=user_scope, explicit_target="all", create_config=False,\n'
+            "        validate_project_roots=False,\n"
+        ),
         intent="init expands raw user profiles again instead of install's scoped owner.",
     ),
     MutationCase(

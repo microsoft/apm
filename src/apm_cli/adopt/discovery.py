@@ -32,21 +32,30 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
     """Invert scope-resolved profiles, including legacy skill roots, once per path."""
     # Read every target where `apm install [-g]` places it: the same scope-resolved
     # profiles (resolve_targets), never a second expansion (#6784).
+    # A scan reports a linked target root as unsafe below, rather than aborting.
     profiles = resolve_targets(
-        root, user_scope=user_scope, explicit_target=list(KNOWN_TARGETS), create_config=False
-    )
+        root, user_scope=user_scope, explicit_target=list(KNOWN_TARGETS), create_config=False,
+        validate_project_roots=False,
+    )  # fmt: skip
+    if not user_scope:  # install refuses a dynamic user-only root at project scope
+        profiles = [profile for profile in profiles if profile.project_scope_supported]
     profiles = profiles + resolve_skill_layout(profiles, legacy_skill_paths=True)
     directories: dict[Path, str] = {}
     shallow: set[Path] = set()
     for profile in profiles:
-        base = root / profile.root_dir
+        base = profile.deploy_path(root)  # a dynamic root (Cowork) where install writes
         shallow.add(base)
         for primitive, mapping in profile.primitives.items():
-            directory = root / (mapping.deploy_root or profile.root_dir) / mapping.subdir
-            if mapping.subdir:
-                directories[directory] = primitive
+            if primitive == "skills":  # exactly where install places skills
+                directories[profile.skills_deploy_path(root)] = primitive
+            elif profile.resolved_deploy_root is None and mapping.subdir:
+                directories[root / (mapping.deploy_root or profile.root_dir) / mapping.subdir] = (
+                    primitive
+                )
+            elif mapping.subdir:
+                directories[profile.deploy_path(root, mapping.subdir)] = primitive
             else:
-                shallow.add(directory)
+                shallow.add(root / (mapping.deploy_root or profile.root_dir))
     found: dict[Path, str] = {}
     for _, kind, relative in SIGNAL_WHITELIST:
         if kind == "file":
@@ -61,7 +70,7 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
         found[root] = "package"
     count = 0
     pending = [(directory, kind, 0) for directory, kind in directories.items()]
-    pending.extend((directory, "native", MAX_DEPTH) for directory in shallow)
+    pending.extend((d, "native", MAX_DEPTH) for d in shallow if d not in directories)
     visited: set[Path] = set()
     while pending:
         directory, kind, depth = pending.pop()
