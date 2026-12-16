@@ -641,53 +641,20 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
     """
     lockfile = getattr(ctx, "existing_lockfile", None)
     dep_key = dep_ref.get_unique_key()
-    locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
-    if locked is None or not locked.content_hash or getattr(ctx, "update_refs", False):
+    if not _keep_candidate(ctx, lockfile, dep_key, source, install_path):
         return False
-    if install_path.is_symlink() or not install_path.is_dir():
-        return False
-    from apm_cli.core.invocation_memo import invocation_active
-    from apm_cli.deps.lockfile import records_framed_content_hashes
-    from apm_cli.install.source_helpers import package_digests
     from apm_cli.utils import sealed_files
-    from apm_cli.utils.content_hash import framed_package_digests
 
-    # The seal that binds the kept bytes lives for one command (as for plugins).
-    if not source.is_dir() or not invocation_active():
-        return False  # a single-file package is synthesized, so it is recopied
-    from apm_cli.utils.path_security import descriptor_walk_supported
-
-    if not descriptor_walk_supported():
-        return False  # no dir_fd (Windows): the walk cannot be pinned, so recopy
-    folders: list[int] = []
-    try:
-        written = _copier_listing(source, source_side=True, folders=folders)
-        image_root = len(folders)
-        image = _copier_listing(install_path, source_side=False, folders=folders)
-        if written is None or image is None or _shape(image) != _shape(written, copied=True):
-            return False
-        if not _root_as_copier_creates(folders[image_root]):
-            return False
-        proven = _paired_files(written, image, manifest_file(install_path).name)
-    except OSError:
-        return False
-    finally:
-        for descriptor in folders:
-            with contextlib.suppress(OSError):
-                os.close(descriptor)
+    proven = _prove_unchanged_image(source, install_path)
     if proven is None:
         return False
     files = {rel: digest for rel, (digest, _stamp, _kept, _at) in proven.items()}
     manifest = {
         rel: kept for rel, (_digest, _stamp, kept, _at) in proven.items() if kept is not None
     }
-    # The digests integrate records for this image, from the hashes just taken; a
-    # v1-3 lock records the legacy stream, which needs the bytes once more.
-    digests = (
-        framed_package_digests(files)
-        if records_framed_content_hashes(lockfile)
-        else package_digests(ctx, install_path)
-    )
+    digests = _kept_digests(ctx, lockfile, install_path, files)
+    if digests is None:
+        return False
     # Every reader that deploys a member takes only bytes hashing to its digest
     # here (sealed_files.read_sealed), so the recorded digests always describe the
     # deployed bytes: a member changed after this check is refused, nothing recorded.
@@ -705,6 +672,67 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
     )
     ctx.kept_local_images[dep_key] = (digests, token)
     return True
+
+
+def _keep_candidate(ctx, lockfile, dep_key: str, source: Path, install_path: Path) -> bool:
+    """Whether a keep may be tried: the lock records the package, no update asked,
+    a real image folder, a source folder (a single-file package is synthesized), an
+    open invocation (the seal lives for one command) and a pinned walk (no dir_fd on
+    Windows: recopy)."""
+    from apm_cli.core.invocation_memo import invocation_active
+    from apm_cli.utils.path_security import descriptor_walk_supported
+
+    locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
+    return (
+        locked is not None
+        and bool(locked.content_hash)
+        and not getattr(ctx, "update_refs", False)
+        and not install_path.is_symlink()
+        and install_path.is_dir()
+        and source.is_dir()
+        and invocation_active()
+        and descriptor_walk_supported()
+    )
+
+
+def _prove_unchanged_image(source: Path, install_path: Path) -> dict | None:
+    """:func:`_paired_files` of an image exactly as the copier would write it from
+    *source* now (shape, folder modes, root mode), else None."""
+    folders: list[int] = []
+    try:
+        written = _copier_listing(source, source_side=True, folders=folders)
+        image_root = len(folders)
+        image = _copier_listing(install_path, source_side=False, folders=folders)
+        if written is None or image is None or _shape(image) != _shape(written, copied=True):
+            return None
+        if not _root_as_copier_creates(folders[image_root]):
+            return None
+        return _paired_files(written, image, manifest_file(install_path).name)
+    except OSError:
+        return None
+    finally:
+        for descriptor in folders:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
+
+
+def _kept_digests(ctx, lockfile, install_path: Path, files: dict[str, str]):
+    """The digests integrate records for the kept image, from the verified hashes; or
+    None when they cannot describe the verified bytes.
+
+    A v1-3 lock records the legacy stream, which needs the bytes once more: that
+    pass also yields the framed digest, which must equal the verified one, so a file
+    edited after the verified read is never recorded (the image is recopied).
+    """
+    from apm_cli.deps.lockfile import records_framed_content_hashes
+    from apm_cli.install.source_helpers import package_digests
+    from apm_cli.utils.content_hash import framed_package_digests
+
+    verified = framed_package_digests(files)
+    if records_framed_content_hashes(lockfile):
+        return verified
+    digests = package_digests(ctx, install_path)
+    return digests if digests.framed == verified.framed else None
 
 
 def kept_local_image(ctx, dep_key: str, install_path: Path):
