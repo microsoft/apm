@@ -595,18 +595,30 @@ def test_uninstall_retires_the_packages_personal_files_and_keeps_an_edited_one(
     assert len(kept) == 1 and notes_rel in kept[0], (kept, args)
 
 
-@_known("P3 widen-adopt, follow-up #6705", r"Installation failed")
-def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(tmp_path: Path) -> None:
-    # P3 (#6608): a harness that joins the team set has its personal outputs adopted
-    # into the team lock, never retired or skipped.
+@pytest.mark.parametrize("copy", ["identical", "edited"])
+def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(
+    tmp_path: Path, copy: str
+) -> None:
+    # P3 (#6608, QL): a teammate adds Bob's personal harness to the team and Bob pulls.
+    # A personal copy byte-identical to the team's locked output becomes the team's
+    # (R11): adopted silently, receipt and exclude entries gone. An edited copy is kept
+    # and named once, rc 0. (A team that commits the outputs would have git replace an
+    # excluded edit at pull, so the edited world keeps .agents/ out of git.)
     world = TeamWorld(tmp_path)
     ana = _team_project(world)
+    if copy == "edited":
+        ana.write(".gitignore", "apm_modules/\n.agents/\n")
+        ana.commit_push("harness outputs stay out of git")
     bob = world.dev("bob", harness="cursor")
     first = bob.apm("install")
     assert first.returncode == 0, _args(bob, first)
     state = bob.project / ".git" / "apm" / "harness-overlay.json"
     personal = sorted(json.loads(state.read_text("utf-8"))["receipt"]["files"])
     assert personal, _args(bob, first)
+    edited_rel = next(p for p in personal if p.endswith("SKILL.md"))
+    if copy == "edited":
+        path = bob.project / edited_rel
+        path.write_text(path.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
     before = {p: (bob.project / p).read_bytes() for p in personal}
     widen = ana.apm("targets", "add", "cursor")
     assert widen.returncode == 0 and ana.apm("install").returncode == 0, _args(ana, widen)
@@ -622,6 +634,15 @@ def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(tmp_pat
     assert all(p in lock for p in personal), (personal, args)
     files = json.loads(state.read_text("utf-8")).get("receipt", {}).get("files", {})
     assert not files, (files, args)
+    assert not [line for line in (_exclude_block(bob) or []) if line[1:] in personal], args
+    output = result.stdout + result.stderr
+    named = [line for line in output.splitlines() if edited_rel in line]
+    assert "skipped -- local files exist" not in output and "[x]" not in output, args
+    if copy == "identical":
+        assert named == [], (named, args)
+    else:
+        assert len(named) == 1 and named[0].lstrip().startswith("[!]"), (named, args)
+        assert "No changes" not in output, args
 
 
 @pytest.mark.parametrize("promote", ["targets-add", "manifest-edit"])

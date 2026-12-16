@@ -426,7 +426,7 @@ class InstallLogger(CommandLogger):
         self._dry_run_incomplete = False
         self._lockfile_written = False
         self._personal_changed = 0  # personal (receipted) files written or retired
-        self._kept_edited = 0  # edited files kept in place, each named by its own line
+        self._kept_edited: set[str] = set()  # edited files kept in place, each named once
         # MCP servers this run removed from native config; a change on their own.
         self._mcp_removed: set[str] = set()
         # The project's own .apm/ content changed on disk; never an APM dependency.
@@ -621,9 +621,9 @@ class InstallLogger(CommandLogger):
         """Personal-harness files this run wrote or retired: never an unchanged run."""
         self._personal_changed += count
 
-    def record_kept_edited(self, count: int) -> None:
+    def record_kept_edited(self, paths) -> None:
         """Edited files this run kept instead of deploying: never an unchanged run."""
-        self._kept_edited += count
+        self._kept_edited.update(paths)
 
     def record_local_content_updated(self) -> None:
         """Record that the project's own .apm/ content changed deployed files (#4184)."""
@@ -1439,7 +1439,7 @@ class InstallLogger(CommandLogger):
             noun = "file" if count == 1 else "files"
             _rich_success(f"Updated {count} personal {noun}{timing_suffix}.", symbol="success")
         elif self._kept_edited:
-            count = self._kept_edited
+            count = len(self._kept_edited)
             noun = "file" if count == 1 else "files"
             _rich_info(
                 f"Kept {count} edited {noun} in place; nothing else changed{timing_suffix}.",
