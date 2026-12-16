@@ -7,9 +7,10 @@ deploys before it meets ``compilation.target.allow``. Audit therefore agrees
 with the install gate instead of reading only the singular key.
 
 Policy reaches ``install`` the way the Govern contract does: an ADO-shaped
-origin, a leaf that ``extends`` a strict local policy, and ``apm policy
-status`` warming the cache. Audit reads the same strict file with
-``--policy``. No network is used.
+origin, a leaf served at its repository's remote meaning by a scripted HTTPS
+proxy that ``extends`` a strict local policy, and ``apm policy status``
+warming the cache. Audit reads the same strict file with ``--policy``. No
+network is used.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import pytest
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.remote_policy_leaf import remote_policy_leaf
 
 pytestmark = [
     pytest.mark.e2e,
@@ -78,10 +80,15 @@ def _project(root: Path, name: str, declaration: dict, env: dict[str, str], **ex
         },
         strict,
     )
-    leaf = project.joinpath(*PurePosixPath(_POLICY_SOURCE).parts)
-    leaf.parent.mkdir(parents=True)
-    dump_yaml({"name": "compilation-target-leaf", "extends": _STRICT.as_posix()}, leaf)
+    # The leaf is R's remote, never a local file at R (#6475).
+    dump_yaml(
+        {"name": "compilation-target-leaf", "extends": _STRICT.as_posix()}, _remote_leaf(project)
+    )
     return project
+
+
+def _remote_leaf(project: Path) -> Path:
+    return project.parent / f"{project.name}-remote-policy.yml"
 
 
 def _run(
@@ -114,22 +121,32 @@ def _compilation_target(runner, project: Path, env, tag: str, expected: int) -> 
 
 
 def _install(runner, project: Path, env, tag: str, expected: int) -> CommandResult:
-    _run(
-        runner,
-        ("policy", "status", "--policy-source", _POLICY_SOURCE, "--json", "--check", "--no-cache"),
-        cwd=project,
-        env=env,
-        scenario_id=f"{tag}-warm-policy",
-        expected=0,
-    )
-    result = _run(
-        runner,
-        ("install", "--parallel-downloads", "0"),
-        cwd=project,
-        env=env,
-        scenario_id=f"{tag}-install",
-        expected=expected,
-    )
+    tls = project.parent / f"{project.name}-remote-tls"
+    with remote_policy_leaf(_POLICY_SOURCE, _remote_leaf(project), tls, env) as (remote_env, _):
+        _run(
+            runner,
+            (
+                "policy",
+                "status",
+                "--policy-source",
+                _POLICY_SOURCE,
+                "--json",
+                "--check",
+                "--no-cache",
+            ),
+            cwd=project,
+            env=remote_env,
+            scenario_id=f"{tag}-warm-policy",
+            expected=0,
+        )
+        result = _run(
+            runner,
+            ("install", "--parallel-downloads", "0"),
+            cwd=project,
+            env=remote_env,
+            scenario_id=f"{tag}-install",
+            expected=expected,
+        )
     assert _POLICY_DIAGNOSTIC in result.stdout + result.stderr
     return result
 

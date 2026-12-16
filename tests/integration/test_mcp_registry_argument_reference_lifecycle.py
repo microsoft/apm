@@ -16,6 +16,7 @@ rendering. Values are fake sentinels.
 from __future__ import annotations
 
 import json
+import shlex
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
@@ -24,7 +25,8 @@ import pytest
 
 from tests.integration._harness_output_kit import SIGNAL_DIRS, HarnessScene, describe
 from tests.utils.apm_launcher import apm_command, preloaded_env
-from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.user_scope_remedy import printed_user_scope_remedies
 
 pytestmark = [
     pytest.mark.integration,
@@ -169,7 +171,8 @@ def _notice(target: str, label: str, config: str) -> str:
         f"or read from the environment, and {label} expands no reference in a project file's "
         f"args; nothing was written for it, and any entry APM wrote for it in {config} is "
         "removed. Declare the server in apm.yml with 'registry: false' and the argument as a "
-        "literal, or install it at user scope with 'apm install -g'."
+        "literal, or, to install it at user scope, set FOO in the environment, then run: "
+        f"apm install -g --mcp {_SERVER} --target {target}"
     )
 
 
@@ -208,6 +211,66 @@ def test_a_project_file_without_argument_references_skips_the_server_once(
     assert _entries(scene, config) == {}
     assert _files_holding(scene.project, _MARK) == []
     assert _files_holding(scene.home, _MARK) == []
+
+
+def _follow(scene: HarnessScene, skipped, declaration: dict | str) -> CommandResult:
+    """Do exactly what the skip notice prints, then run its command."""
+    found = printed_user_scope_remedies(skipped.stdout + skipped.stderr)
+    assert len(found) == 1, repr(skipped.stdout + skipped.stderr)
+    [remedy] = found
+    if remedy.variables:
+        for variable in remedy.variables.split(", "):
+            scene.env[variable] = _MARK
+    if remedy.manifest:
+        assert Path(remedy.manifest) == scene.isolated.config_root / "apm.yml", remedy
+        scene.write_manifest([declaration], user=True)
+    return scene.run(*shlex.split(remedy.command)[1:])
+
+
+def _user_entry(scene: HarnessScene, target: str) -> dict:
+    [entry] = [v for k, v in scene.servers(target, user=True).items() if k.endswith("argsrv")]
+    return entry
+
+
+_REMEDY_TARGETS = [("codex", ".codex/config.toml"), ("pi", ".pi/mcp.json")]
+
+
+@pytest.mark.parametrize("variable", ["set", "unset"])
+@pytest.mark.parametrize(("target", "config"), _REMEDY_TARGETS)
+def test_the_printed_user_scope_remedy_installs_the_skipped_server(
+    scene: HarnessScene, target: str, config: str, variable: str
+) -> None:
+    """The skip notice's user-scope step, followed exactly as printed, installs the server
+    the project file could not hold; with the required variable unset, the step names it
+    (#6673, Refs #6617)."""
+    if variable == "unset":
+        scene.env.pop("FOO")
+    skipped = _install(scene, _REQUIRED, target, user=False)
+    assert skipped.returncode == 0, describe(skipped)
+
+    remedy = _follow(scene, skipped, _SERVER)
+
+    assert remedy.returncode == 0, describe(remedy)
+    assert _user_entry(scene, target), describe(remedy)
+    assert _entries(scene, config) == {}
+
+
+def test_the_printed_user_scope_remedy_keeps_the_declared_package(scene: HarnessScene) -> None:
+    """A declaration's package: selection survives the user-scope remedy: the server
+    installs with the declared PyPI launcher, not the registry's first (npm) package."""
+    npm, pypi = _package(*_REQUIRED, "npm"), _package(*_REQUIRED, "pypi")
+    document = {**_document(*_REQUIRED), "packages": [npm, pypi]}
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(document)
+    declaration = {"name": _SERVER, "package": "pypi"}
+    scene.write_manifest([declaration], user=False)
+    skipped = scene.install("codex", user=False)
+    assert skipped.returncode == 0, describe(skipped)
+    assert "Skipping MCP server" in skipped.stdout + skipped.stderr, repr(skipped.stdout)
+
+    remedy = _follow(scene, skipped, declaration)
+
+    assert remedy.returncode == 0, describe(remedy)
+    assert _user_entry(scene, "codex")["command"] == "uvx", describe(remedy)
 
 
 # Preloaded into the shipped apm command: the previous release's rendering, which

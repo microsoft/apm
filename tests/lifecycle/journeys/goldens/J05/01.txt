@@ -1,0 +1,8 @@
+# apm journey golden v1: J05 step 1
+$ apm marketplace add anthropics/claude-code --ref v2.1.328
+[exit 0]
+--- stdout
+[*] Registering marketplace 'claude-code'...
+[+] Marketplace 'claude-code-plugins' registered (13 plugins)
+[i] Install plugins with: apm install <plugin>@claude-code-plugins
+--- stderr

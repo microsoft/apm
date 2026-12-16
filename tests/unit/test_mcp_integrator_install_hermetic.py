@@ -584,6 +584,12 @@ class TestRunMcpInstallNoRuntimes:
                 "apm_cli.runtime.utils.find_runtime_binary",
                 return_value=None,
             ),
+            # Hermetic for JetBrains too: another test's config under a shared
+            # %LOCALAPPDATA% must not read as an installed IntelliJ (#6766).
+            patch(
+                "apm_cli.adapters.client.intellij._intellij_config_dir",
+                return_value=tmp_path / "no-jetbrains",
+            ),
             patch(
                 "apm_cli.integration.mcp_integrator.MCPIntegrator._gate_project_scoped_runtimes",
                 return_value=[],
@@ -643,6 +649,12 @@ class TestRunMcpInstallNoRuntimes:
             patch(
                 "apm_cli.integration.mcp_integrator_install.find_runtime_binary",
                 return_value=None,
+            ),
+            # Hermetic for JetBrains too: another test's config under a shared
+            # %LOCALAPPDATA% must not read as an installed IntelliJ (#6766).
+            patch(
+                "apm_cli.adapters.client.intellij._intellij_config_dir",
+                return_value=tmp_path / "no-jetbrains",
             ),
             patch(
                 "apm_cli.integration.mcp_integrator.MCPIntegrator._gate_project_scoped_runtimes",

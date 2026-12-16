@@ -1,0 +1,5 @@
+# apm journey golden v1: J27 step 1
+$ git -c maintenance.auto=false -c gc.auto=0 commit -qam "A: lock written by APM 99.0.0"
+[exit 0]
+--- stdout
+--- stderr

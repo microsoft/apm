@@ -29,7 +29,9 @@ steps:
       - "1 package(s) with unapproved or changed executables:"
       - "[not approved]"
       - "Review each definition, then run 'apm approve <package>' to pin its executables."
+  # Step 3 runs the approve hint step 1 printed, as printed (#6277 lane 3).
   - n: 3
+    hint: {from: 1, advice: apm approve lifecycle/p-exec}
     run: [apm approve lifecycle/p-exec, apm install]
     exit: 0
     files: [apm.yml, apm.lock.yaml, .github/hooks/p-exec-session.json, .mcp.json]
@@ -42,14 +44,25 @@ steps:
   - n: 4
     run: [apm deny lifecycle/p-exec, apm install --frozen]
     exit: [0, 1]
+    # The deny records itself in apm.yml (announced); the refused --frozen writes nothing.
+    files: [apm.yml]
     key_lines:
       - "[i] Denied lifecycle/p-exec#1.0.0: 1 hook(s), 1 MCP server(s), 1 bin executable(s)"
       - "[x] --frozen: apm.lock.yaml is out of sync with apm.yml."
       - "the executables gate now parks it (denied)"
     remediate:
-      - {advice: apm install}
+      # O8a runs the advice in a project copy that no deployment receipt covers,
+      # so the hook file is kept there; step 5 proves its removal in place.
+      - advice: apm install
+        outcome:
+          lacks: {.mcp.json: [p-exec-mcp]}
     rerun: [apm install --frozen]
+  # Step 5 runs the 'apm install' step 4's deny printed, in place (#6277 lane 3).
   - n: 5
+    hint:
+      from: 4
+      advice: apm install
+      outcome: {absent: [.github/hooks/p-exec-session.json], lacks: {.mcp.json: [p-exec-mcp]}}
     run: [apm install]
     exit: 0
     files: [apm.lock.yaml, .github/hooks/p-exec-session.json, .mcp.json]

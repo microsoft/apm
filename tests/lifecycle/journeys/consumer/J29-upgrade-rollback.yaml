@@ -1,0 +1,85 @@
+# J29 Upgrade and roll back, nightly (#5749). Schema: test_journeys.py.
+# Twins (twins_consumer_a.py): acme/release-kit has annotated tags v1.0.0 and v1.1.0
+# (see J07); v1.1.0 changes review, adds triage and drops legacy. This file is the
+# hermetic half; the real-harness half (a fresh Claude Code or Copilot session after
+# each step reports which release it loaded) is scripts/real_harness/upgrade_cells.py,
+# cells <harness>-upgrade-<step>-project in scripts/real_harness/expected.json.
+schema: 1
+id: J29
+persona: consumer
+title: Upgrade and roll back
+docs: [consumer/update-and-refresh.mdx]
+world:
+  project: empty
+  git: init
+  setup:
+    - "apm init -y --target copilot"
+    - apm install acme/release-kit#6a2b9bdb90792fcee80ecbbb345b368446506e71
+    - git add -A
+    - git -c maintenance.auto=false -c gc.auto=0 -c user.name=apm -c user.email=apm@example.invalid commit -qm base
+allow_repeat: ["other copies of this name: none"]
+steps:
+  - n: 1
+    run: [apm update --yes, git add -A, git -c maintenance.auto=false -c gc.auto=0 -c user.name=apm -c user.email=apm@example.invalid commit -qm update]
+    exit: 0
+    note: the SHA pin moves to v1.1.0, as in J07, and the update is committed
+    files:
+      - apm.yml
+      - apm.lock.yaml
+      - .gitattributes
+      - apm_modules/
+      - .agents/skills/legacy/SKILL.md
+      - .agents/skills/review/SKILL.md
+      - .agents/skills/triage/SKILL.md
+    key_lines: ["ref: 6a2b9bdb -> c9663563 (v1.1.0)"]
+  - n: 2
+    run: []
+    exit: 0
+    note: >-
+      real harness: <harness>-upgrade-v2-project, a fresh session loads v1.1.0 and
+      not v1.0.0 (scripts/real_harness/upgrade_cells.py)
+  - n: 3
+    edit:
+      - {replace: .agents/skills/review/SKILL.md, old: "release-kit review skill.", new: "release-kit review skill. RH_LOCAL_EDIT"}
+    run: [apm list review]
+    exit: 0
+    drift: true
+    note: a local edit of a deployed skill shows as changed content, apart from its name
+    files: []
+    key_lines: ["modified"]
+  - n: 4
+    run: [git checkout HEAD~1 -- apm.yml apm.lock.yaml]
+    exit: 0
+    drift: true
+    note: the previous apm.yml and apm.lock.yaml are restored from git
+    files: [apm.yml, apm.lock.yaml]
+  - n: 5
+    run: [apm install --frozen]
+    exit: 1
+    drift: true
+    note: frozen refuses on the restored lock and writes nothing
+    files: []
+    key_lines: ["--frozen"]
+  - n: 6
+    run: [mkdir -p edits-backup, mv .agents/skills/review/SKILL.md edits-backup/SKILL.md]
+    exit: 0
+    drift: true
+    note: the edit moved aside, as the frozen refusal advises
+    files: [edits-backup/SKILL.md, .agents/skills/review/SKILL.md]
+  - n: 7
+    run: [apm install --no-frozen]
+    exit: 0
+    note: --no-frozen restores v1.0.0; the moved-aside edit keeps its bytes
+    files:
+      - .gitattributes
+      - apm_modules/
+      - .agents/skills/legacy/SKILL.md
+      - .agents/skills/review/SKILL.md
+      - .agents/skills/triage/SKILL.md
+    file_lines: {edits-backup/SKILL.md: ["RH_LOCAL_EDIT"], .agents/skills/review/SKILL.md: ["1.0.0"]}
+  - n: 8
+    run: []
+    exit: 0
+    note: >-
+      real harness: <harness>-upgrade-rollback-project, a fresh session loads v1.0.0
+      and not v1.1.0 (scripts/real_harness/upgrade_cells.py)

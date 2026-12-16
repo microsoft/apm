@@ -81,6 +81,17 @@ def kept_prior_values(ctx: InstallContext, prior_files: list[str]) -> list[str]:
     return [path for path in prior_files if evidence.kept(path)]
 
 
+def rebuild_unreadable_released_record(ctx) -> None:
+    """``apm install`` rebuilds an unreadable released-source record before cleanup."""
+    from apm_cli.core.released_sources import load_released
+
+    user_scope = is_user_scope(getattr(ctx, "scope", None))
+    if load_released(ctx.project_root, user_scope=user_scope) is None:
+        from apm_cli.integration.released_rebuild import rebuild_released_record
+
+        rebuild_released_record(ctx.project_root, deployment_evidence(ctx), user_scope=user_scope)
+
+
 def run(ctx: InstallContext) -> None:
     """Execute orphan cleanup and intra-package stale-file cleanup.
 
@@ -93,9 +104,14 @@ def run(ctx: InstallContext) -> None:
 
     frozen_disposition = InstallService.frozen_disposition(ctx)
     receipt_retirements: list[Path] = []
+    from apm_cli.integration.protected_sources import forget_resolved_sources, note_resolved_sources
+
+    resolved = note_resolved_sources(ctx)  # a new transitive local source counts (#6553)
     try:
+        rebuild_unreadable_released_record(ctx)
         _run_cleanup(ctx, receipt_retirements, frozen_disposition=frozen_disposition)
     finally:
+        forget_resolved_sources(resolved)
         from apm_cli.utils.path_security import close_preflight_link_pins
 
         close_preflight_link_pins()  # the -g link pins stale cleanup took (R-5720)

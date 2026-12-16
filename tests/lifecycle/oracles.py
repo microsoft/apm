@@ -22,17 +22,19 @@ import hashlib
 import itertools
 import json
 import re
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
 from apm_cli.core.remediation import ORPHANED_PACKAGES
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.install.argv import _split_argv_at_double_dash
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
 from tests.lifecycle import list_oracle, receipts
 from tests.lifecycle.model.expected import exit_contract
+from tests.lifecycle.snapshot import FileStamp, capture_stamps, touched
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
@@ -219,10 +221,35 @@ _MODIFIER_FLAGS = {
 MUTATING_COMMANDS = frozenset(
     {"install", "update", "uninstall", "prune", "compile", "lock", "approve", "deny"}
 )
+# Subcommands that write the project: profile apply and reset write this checkout's
+# personal skill copies (save and delete write only APM_HOME).
+MUTATING_SUBCOMMANDS: dict[str, frozenset[str]] = {"profile": frozenset({"apply", "reset"})}
 # Read-only by contract (the list read_only law): I5 holds them to an empty write
 # set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
 # is the ``run`` command, not ``list`` (the scripts_transition law).
 READ_ONLY_COMMANDS = frozenset({"list"})
+# Flags under which a mutating command writes nothing: help, version and a dry run.
+_NO_WRITE_FLAGS = frozenset({"--help", "--version", "--dry-run"})
+
+
+def mutates(args: Sequence[str]) -> bool:
+    """Whether the APM command *args* (without ``apm``) may change durable state.
+
+    The one owner: ``operation_for``, the journey runner and the journey oracle
+    predicate (``tests/lifecycle/journeys/effective.py`` ``mutating_step``) ask here.
+    """
+    # Arguments after ``--`` belong to the forwarded command (apm install --mcp x -- srv --help).
+    own = _split_argv_at_double_dash(list(args))[0]
+    if not own or _NO_WRITE_FLAGS & set(own):
+        return False
+    return own[0] in MUTATING_COMMANDS or (
+        len(own) > 1 and own[1] in MUTATING_SUBCOMMANDS.get(own[0], ())
+    )
+
+
+def user_scope(args: Sequence[str]) -> bool:
+    """Whether the APM command *args* (without ``apm``) runs at user scope, as the CLI parses it."""
+    return _scope_of(tuple(args)) == "user"
 
 
 def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: object) -> Operation:
@@ -238,7 +265,7 @@ def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: ob
         first == "--format" and second == "json" for first, second in itertools.pairwise(args)
     )
     defaults: dict[str, object] = {
-        "mutating": command in MUTATING_COMMANDS and "DRYRUN" not in modifiers,
+        "mutating": mutates(args),
         "json_output": json_output,
     }
     if command in READ_ONLY_COMMANDS:
@@ -882,11 +909,19 @@ def _i4_gate_monotonicity(
 
     A deny, revoke or tightening shrinks the allowed set, so the next mutating
     step must retire what it no longer allows. One violation per surface, so a
-    known cell never hides another surface.
+    known cell never hides another surface. A failed mutating step need not
+    retire anything, but it never widens what is deployed: every surface it
+    leaves that was not deployed before must be allowed (#6372). A step that
+    only edits inputs (an approve or deny decision) retires nothing itself.
     """
-    del before
-    if not op.mutating or (result is not None and result.returncode != 0):
+    if not op.mutating or op.edit_only:
         return None
+    if result is not None and result.returncode != 0:
+        widened = after.deployed - before.deployed - model.allowed_surfaces()
+        return [
+            Violation("I4", f"{surface} deployed by a failed {op.name} but not allowed")
+            for surface in sorted(widened)
+        ]
     output = "" if result is None else f"{result.stdout}\n{result.stderr}"
     found: list[Violation] = []
     exempt = False
@@ -976,6 +1011,33 @@ def _exact_write(
 _VERDICT_STORE = (".apm/verdicts", ".apm/verdict.key")
 
 
+# The user lockfile, per snapshot root that holds the user scope (never a project).
+_USER_LOCKFILES = {"home": ".apm/apm.lock.yaml", "apm-home": "apm.lock.yaml"}
+
+
+def kept_previous_pair(root_id: str, before, after) -> frozenset[str]:
+    """The kept previous/ pair a step declares as written (#6330, QL rule (e)).
+
+    Read from the product's own predicate on the user lockfile's fingerprints;
+    empty for a project root and for a step that leaves an existing user
+    lockfile unchanged (or creates or removes it).
+    """
+    from apm_cli.deps.previous_user_state import PREVIOUS_DIR, keeps_previous_pair
+
+    def fingerprint(snapshot, path: str):
+        entry = next((e for e in snapshot.entries if e.relative_path == path), None)
+        return None if entry is None else entry.fingerprint
+
+    lockfile = _USER_LOCKFILES.get(root_id)
+    if lockfile is None:
+        return frozenset()
+    if not keeps_previous_pair(fingerprint(before, lockfile), fingerprint(after, lockfile)):
+        return frozenset()
+    folder = lockfile.rsplit("/", 1)[0] + "/" if "/" in lockfile else ""
+    kept = f"{folder}{PREVIOUS_DIR}"
+    return frozenset({kept, f"{kept}/apm.yml", f"{kept}/apm.lock.yaml"})
+
+
 def _i5_write_set(
     before: Observation, after: Observation, result, model, op: Operation
 ) -> list[Violation] | None:
@@ -997,6 +1059,7 @@ def _i5_write_set(
         kinds = {entry.relative_path: entry.kind for entry in later.entries}
         if root_id == "home":
             observed = {p for p in observed if not any(_within(p, s) for s in _VERDICT_STORE)}
+        observed -= kept_previous_pair(root_id, snapshot, later)
         # An allowed prefix admits its subtree and its exact ancestor directories.
         observed -= {
             path
@@ -1065,7 +1128,7 @@ def _i7_failure_preserves_state(
     ]
     if changed:
         found.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
-    if not _FAILURE_ANNOUNCEMENT.search(result.stdout + result.stderr):
+    if not _announced(op, result):
         found.append(
             Violation("I7", f"failed {op.name} exited {result.returncode} without announcing why")
         )
@@ -1211,6 +1274,23 @@ _FAILURE_ANNOUNCEMENT = re.compile(
     r"\[x\]|\berror\b|\bfail|\bdenied\b|\bnot found\b|\babort|\bcannot\b|\binvalid\b|\brefus",
     re.I,
 )
+# I7 and O5: 'apm audit' exits 2 on warning-only findings (reference/cli/audit.md, Exit
+# codes) and says so in its summary line; only that command and exit qualify.
+_AUDIT_WARNING_EXIT = re.compile(r"^\[!\] \d+ warning\(s\) in \d+ file\(s\)", re.M)
+
+
+def audit_warning_exit(command: str, returncode: int, output: str) -> bool:
+    """An 'apm audit' that exits 2 and announces its warning-only findings (I7, O5)."""
+    return command == "audit" and returncode == 2 and bool(_AUDIT_WARNING_EXIT.search(output))
+
+
+def _announced(op: Operation, result: CommandResult) -> bool:
+    """Whether a failed command says why it failed (I7)."""
+    output = result.stdout + result.stderr
+    command = op.command or op.name.split("-", 1)[0]
+    return bool(_FAILURE_ANNOUNCEMENT.search(output)) or audit_warning_exit(
+        command, result.returncode, output
+    )
 
 
 def _i8_exit_code(
@@ -1272,12 +1352,13 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     # targets or servers share it (#6368): any repeated [!] line is noise.
     # Console wraps are undone first, so two warnings sharing a wrapped opening
     # line stay distinct.
+    from tests.lifecycle.world.builder import WORLD_COLUMNS
     from tests.utils.lifecycle_evidence import _logical_lines
 
     warnings = [
         line.strip()
         for text in (result.stdout, result.stderr)
-        for line in _logical_lines(text)
+        for line in _logical_lines(text, WORLD_COLUMNS)
         if line.lstrip().startswith("[!]")
     ]
     found.extend(
@@ -1341,12 +1422,13 @@ def _owned_by_family_cell(result: CommandResult) -> bool:
 
 def _family_cells(result: CommandResult, found: list[Violation]) -> list[Violation]:
     """Excuse what a STRICT family-only known cell owns; a cell that owns nothing fails."""
+    from tests.lifecycle.world.builder import WORLD_COLUMNS
     from tests.utils.lifecycle_evidence import _logical_lines
 
     for cell in _covering_family_cells(result):
         # The cell owns exactly its defect: one summary on each stream, both in
         # its warning form; any extra summary of any status is not owned.
-        streams = [_logical_lines(text) for text in (result.stdout, result.stderr)]
+        streams = [_logical_lines(text, WORLD_COLUMNS) for text in (result.stdout, result.stderr)]
         warned = [sum(bool(re.fullmatch(cell.output, line)) for line in lines) for lines in streams]
         printed = [
             sum(bool(re.fullmatch(cell.stdout_summary or cell.output, line)) for line in lines)
@@ -1395,6 +1477,27 @@ def durable_changes(before: Observation, after: Observation) -> list[str]:
     if after.state.semantic_bytes != before.state.semantic_bytes:
         changed.append("lock or manifest semantics")
     return changed
+
+
+# A converged command writes nothing (P-LAW-idempotency.byte_stable). A same-bytes
+# rewrite passes every digest comparison, so this oracle compares identity stamps
+# (inode, mtime_ns, ctime_ns) of every file under the project, apm_modules and its
+# _local package images included. Git's own state is not the command's write.
+_NOT_THE_COMMANDS = (".git/",)
+
+
+def project_stamps(project: Path) -> dict[str, FileStamp]:
+    """Identity stamp of every file under *project* (``apm_modules`` included)."""
+    return {
+        path: stamp
+        for path, stamp in capture_stamps(project, ("**/*",)).items()
+        if not path.startswith(_NOT_THE_COMMANDS)
+    }
+
+
+def project_writes(before: Mapping[str, FileStamp], after: Mapping[str, FileStamp]) -> list[str]:
+    """Files created, removed, rewritten or replaced between two :func:`project_stamps`."""
+    return touched(dict(before), dict(after))
 
 
 def _changed_paths(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> list[str]:

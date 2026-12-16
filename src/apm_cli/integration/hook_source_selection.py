@@ -467,14 +467,20 @@ def _referenced_hook_source_files(
 
 def _parse_hook_json(hook_file: Path, *, logger: logging.Logger) -> dict | None:
     """Parse a hook document, normalizing supported naked hook slices."""
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    verified = verified_bytes(hook_file)  # a changed sealed member raises the refusal
     try:
-        # Never blocks: a FIFO or device is refused on the opened descriptor (R138).
-        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        descriptor = os.open(hook_file, flags)
-        with os.fdopen(descriptor, "rb") as file:
-            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-                return None
-            data = json.loads(file.read().decode("utf-8"))
+        if verified is not None:
+            data = json.loads(verified.decode("utf-8"))
+        else:
+            # Never blocks: a FIFO or device is refused on the opened descriptor (R138).
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+            descriptor = os.open(hook_file, flags)
+            with os.fdopen(descriptor, "rb") as file:
+                if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                    return None
+                data = json.loads(file.read().decode("utf-8"))
         if not isinstance(data, dict):
             return None
         if "hooks" not in data and data and all(isinstance(value, list) for value in data.values()):
