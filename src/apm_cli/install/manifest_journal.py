@@ -321,7 +321,6 @@ class ManifestJournal:
         _ACTIVE = self
 
     def _add(self, digests: list[str]) -> None:
-        _WRITTEN.update(digests)  # every byte form this command names, exact CRLF too
         new = [d for d in digests if d not in self._record["written"]]
         if new:
             self._record["written"].extend(new)
@@ -333,7 +332,6 @@ class ManifestJournal:
         named = [
             _digest(v.encode("utf-8")) for v in dict.fromkeys((lf, lf.replace("\n", os.linesep)))
         ]
-        _WRITTEN.update(named)
         self._add(named)
 
     def publish(self, text: str, *, exact: bool = False) -> None:
@@ -466,9 +464,11 @@ def _refuse_if_edited(journal: ManifestJournal, target: Path) -> None:
     the link, this install read at its start. Otherwise the install stops with
     the overlay still staged, so its rollback drops it and keeps the user's file.
     """
+    from apm_cli.utils.path_security import read_regular_file
+
     record = journal._record
-    try:
-        current = target.read_bytes()
+    try:  # never blocking, never through a link: anything else is an edit (#6649)
+        current = read_regular_file(target)
     except OSError:
         current = None
     prior = base64.b64decode(record["prior"])
@@ -516,16 +516,20 @@ def restore_overwrites_user(path: Any) -> bool:
     if named not in _JOURNALED:
         return False  # not journaled here: the caller's own restore stands
     try:
-        current = _resolved(named).read_bytes()
+        current = os.stat(_resolved(named))
     except OSError:
         return False
-    return _digest(current) not in _WRITTEN
+    return _write_token(current) not in _WRITTEN  # equal bytes prove nothing (#6649)
 
 
-# The apm.yml paths a journal of this process covers, and the digests of every apm.yml
-# this command wrote or named for a write: a restore puts back only those (#6467).
+# The apm.yml paths a journal of this process covers, and the write token (inode,
+# mtime, size) of every apm.yml this command published: a restore puts back only those.
 _JOURNALED: set[Path] = set()
-_WRITTEN: set[str] = set()
+_WRITTEN: set[tuple[int, int, int]] = set()
+
+
+def _write_token(status: os.stat_result) -> tuple[int, int, int]:
+    return (status.st_ino, status.st_mtime_ns, status.st_size)
 
 
 def forget_invocation_state() -> None:
@@ -586,6 +590,7 @@ def _write_manifest(
         new_file_mode=umask_file_mode(target),
         normalize_line_endings=not exact,
         before_publish=before_publish,
+        written=lambda status: _WRITTEN.add(_write_token(status)),
     )
 
 

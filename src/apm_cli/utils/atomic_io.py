@@ -329,6 +329,7 @@ def atomic_write_text(
     temp_suffix: str = "",
     create_only: bool = False,
     before_publish: Callable[[], bool] | None = None,
+    written: Callable[[os.stat_result], None] | None = None,
     file_mode: int | None = None,
 ) -> bool:
     """Atomically write ``data`` (UTF-8) to ``path``; return whether it was published.
@@ -387,6 +388,9 @@ def atomic_write_text(
         fd_wrapped = True
         with fh:
             fh.write(normalize_crlf_to_lf(data) if normalize_line_endings else data)
+            if written is not None:  # the file as published: the rename keeps its identity
+                fh.flush()
+                written(os.fstat(fh.fileno()))
         if before_publish is not None and not before_publish():
             os.unlink(tmp_name)
             return False

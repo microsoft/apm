@@ -84,13 +84,14 @@ def mark(workspace: Path, record: Path | None = None) -> None:
 
 def listed(workspace: Path) -> list[Path]:
     """The records *workspace*'s marker lists (see :func:`mark`); read only once marked,
-    never through a link, and only names inside APM home's record store (#6649)."""
+    never through a link, and only names inside APM home's record store (#6649).
+    Only a missing marker lists nothing: any other read failure raises."""
     from apm_cli.install.manifest_journal import is_record_path
     from apm_cli.utils.path_security import read_regular_file
 
     try:
         text = read_regular_file(marker_path(workspace)).decode("utf-8", errors="replace")
-    except OSError:
+    except FileNotFoundError:
         return []
     names = [Path(line) for line in dict.fromkeys(text.splitlines()) if line]
     return [path for path in names if is_record_path(path)]
@@ -102,8 +103,12 @@ def listed_records(workspace: Path) -> list[tuple[Path, BaseException | None]]:
     from apm_cli.install.manifest_journal import _load
     from apm_cli.utils.path_security import read_regular_file
 
+    try:
+        names = listed(workspace)
+    except OSError as exc:  # a marker that cannot be read (a link): fail closed (#6649)
+        return [(marker_path(workspace), exc)]
     found: list[tuple[Path, BaseException | None]] = []
-    for path in listed(workspace):
+    for path in names:
         if not os.path.lexists(path):
             continue  # proven absent: settled
         try:

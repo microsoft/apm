@@ -11,7 +11,7 @@
     "transaction.failed_command_preserves_state",
     "outcome.printed_remedy_converges"
   ],
-  "why_missed": "The engine had no oracle observing reader I/O against APM home under CI: #6383's gate cells observed only exit codes and project state, and list.ci_isolation's oracle arrived later with #6342; and no marker or replay cell tore, emptied or deeply nested a record keyed by another folder, linked apm.yml across folders, or swapped a journal between its store checks and its read; and marker I/O was not run through the link-safety owners; and the bootstrap removal ran before the ownership check; and record discovery and replay of listed records were not read through the regular-file owner.",
+  "why_missed": "The engine had no oracle observing reader I/O against APM home under CI: #6383's gate cells observed only exit codes and project state, and list.ci_isolation's oracle arrived later with #6342; and no marker or replay cell tore, emptied or deeply nested a record keyed by another folder, linked apm.yml across folders, or swapped a journal between its store checks and its read; and marker I/O was not run through the link-safety owners; and the bootstrap removal ran before the ownership check; and record discovery and replay of listed records were not read through the regular-file owner; and ownership of a restored apm.yml was proven by equal bytes, not by the write this command made.",
   "cases": [
     {
       "case": "reader reads APM home only where an install marked the workspace",
@@ -148,6 +148,21 @@
       "case": "a hard-linked marker is refused before any write; the file sharing its inode keeps its bytes",
       "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_hard_linked_marker_is_refused_and_the_other_file_untouched",
       "negative_control": "mutation: mark() checks only S_ISREG on the descriptor -> this cell fails (the record path is appended to the other file); test_a_marker_that_is_a_link_is_refused_and_its_target_untouched stays green"
+    },
+    {
+      "case": "a FIFO swapped in for apm.yml is refused at the commit point, never read blocking",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_a_fifo_swapped_in_for_apm_yml_is_refused_at_the_commit_point",
+      "negative_control": "mutation: _refuse_if_edited reads apm.yml with Path.read_bytes -> this cell fails (the commit point blocks under the lifecycle lock)"
+    },
+    {
+      "case": "a user save equal to the staged bytes is never restored over; only a file this command published is",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_a_user_save_equal_to_the_staged_bytes_is_never_restored_over",
+      "negative_control": "mutation: restore_overwrites_user credits the digests expect() named -> this cell fails (the user's save is APM's); the published file is still restored"
+    },
+    {
+      "case": "an unreadable marker is refusal evidence, never an empty marker",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_an_unreadable_marker_is_refusal_evidence_not_an_empty_one",
+      "negative_control": "mutation: listed returns [] on any OSError -> this cell fails (S's reader proceeds over the torn D record); a missing marker still lists nothing"
     }
   ],
   "regression_tests": [
@@ -181,7 +196,10 @@
     "tests/unit/install/test_unfinished_marker.py::test_a_refused_link_record_prints_its_target_as_printable_text",
     "tests/unit/install/test_unfinished_marker.py::test_a_root_record_a_newer_apm_wrote_is_refused_and_kept_by_its_source",
     "tests/unit/install/test_unfinished_marker.py::test_a_record_a_newer_apm_wrote_says_to_upgrade",
-    "tests/unit/install/test_unfinished_marker.py::test_a_hard_linked_marker_is_refused_and_the_other_file_untouched"
+    "tests/unit/install/test_unfinished_marker.py::test_a_hard_linked_marker_is_refused_and_the_other_file_untouched",
+    "tests/unit/install/test_manifest_journal.py::test_a_fifo_swapped_in_for_apm_yml_is_refused_at_the_commit_point",
+    "tests/unit/install/test_manifest_journal.py::test_a_user_save_equal_to_the_staged_bytes_is_never_restored_over",
+    "tests/unit/install/test_unfinished_marker.py::test_an_unreadable_marker_is_refusal_evidence_not_an_empty_one"
   ],
   "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots"
 }
