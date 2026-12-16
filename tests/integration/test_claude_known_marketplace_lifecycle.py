@@ -476,25 +476,46 @@ def test_a_malformed_claude_config_counts_as_untrusted(
     assert _TRUST_HINT in _text(result), _evidence(result)
 
 
-def test_a_lock_recording_another_identitys_name_writes_no_entry(
-    tmp_path: Path, apm_binary_path: Path
+@pytest.mark.parametrize("origin", ["fork", "same"])
+def test_a_fork_clone_lists_the_teams_marketplace_on_its_first_install(
+    tmp_path: Path, apm_binary_path: Path, origin: str
 ) -> None:
-    """Only the name derived from this checkout's own identity is registered."""
-    world = _World(tmp_path, apm_binary_path, trusted=False)
-    world.ok("install", "--no-policy")
-    recorded = world.marketplace()
-    manifest = world.project / "apm.yml"
-    manifest.write_text(
-        manifest.read_text("utf-8").replace("name: consumer", "name: renamed"), encoding="utf-8"
+    """#6609: a clone whose origin names another repository (a fork) lists the team's
+    committed marketplace name at its own root, so Claude's first session loads the
+    plugins; committed files stay byte-identical. Control: a same-origin clone elsewhere."""
+    team = _World(tmp_path, apm_binary_path)
+    team.git("init", "-q", "--initial-branch=main")
+    team.git("remote", "add", "origin", "https://github.com/team/consumer.git")
+    team.ok("install", "--no-policy")
+    team.git("add", "-A")
+    team.git("commit", "-q", "-m", "team")
+    committed = team.marketplace()
+    clone = team.isolated.work_root / "elsewhere" / "consumer"
+    team.git("clone", "-q", str(team.project), str(clone))
+    url = "https://github.com/fork/consumer.git" if origin == "fork" else _TEAM_URL
+    team.git("remote", "set-url", "origin", url, cwd=clone)
+    team.trust(clone)
+    # A contributor's own machine: no registry entry and no receipt yet.
+    team.known.unlink()
+    team.receipt.unlink()
+
+    result = team.ok("install", "--no-policy", cwd=clone)
+
+    assert team.marketplace(clone) == committed
+    entry = _known(team)[committed]
+    assert {k: entry[k] for k in ("source", "installLocation")} == _expected_entry(team, clone)
+    diff = subprocess.run(
+        ("git", "status", "--porcelain"), cwd=clone, capture_output=True, text=True, check=True
     )
-    world.trust(world.project)
+    assert diff.stdout == "", diff.stdout
+    text = _text(result)
+    assert "own marketplace name is" not in text, _evidence(result)
+    listed = f"[i] Listed marketplace '{committed}' from apm.lock.yaml for Claude Code"
+    assert text.count(listed) == (1 if origin == "fork" else 0), _evidence(result)
+    assert (team.name(clone) == committed) is (origin == "same")
 
-    result = world.ok("install", "--no-policy")
 
-    assert world.marketplace() == recorded != world.name()
-    assert not world.known.exists()
-    assert not world.receipt.exists()
-    assert f"own marketplace name is '{world.name()}'" in _text(result), _evidence(result)
+_TEAM_URL = "https://github.com/team/consumer.git"
 
 
 def test_a_failed_uninstall_cleanup_converges_on_the_next_install(

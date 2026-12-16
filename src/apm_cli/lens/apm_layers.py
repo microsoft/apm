@@ -219,6 +219,20 @@ def _classify_path(
     return kind, leaf[: len(leaf) - len(suffix)] if suffix else leaf, parts
 
 
+def recorded_primitive_names(
+    values: Iterable[str], *, user_scope: bool = False
+) -> frozenset[tuple[str, str]]:
+    """Return ``(kind, name)`` for recorded deploy-root-relative rows, any target (#6331)."""
+    prefixes = tuple(prefix for rooted, _ in _layout(user_scope).values() for prefix in rooted)
+    found: set[tuple[str, str]] = set()
+    for value in values:
+        parts = _confined_parts(value)
+        hit = _classify_path(parts, prefixes) if parts is not None else None
+        if hit is not None:
+            found.add((hit[0], hit[1]))
+    return frozenset(found)
+
+
 # -- confinement and roots -------------------------------------------------------
 
 

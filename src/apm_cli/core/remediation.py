@@ -22,6 +22,22 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
+# What a double-quoted shell string still interprets: a command holding any of these is
+# never wrapped in double quotes, so pasting it with its delimiters runs nothing.
+_DOUBLE_QUOTE_ACTIVE = frozenset('$`\\"!')
+
+
+def delimiter(command: str) -> str:
+    """The quote a printed *command* is wrapped in (#6713).
+
+    Single quotes, as always; double quotes only for a command that holds a single quote
+    (a quoted path word) and nothing a double-quoted string would expand, so the
+    delimiter never nests and never turns pasted text into a substitution.
+    """
+    if "'" in command and _DOUBLE_QUOTE_ACTIVE.isdisjoint(command):
+        return '"'
+    return "'"
+
 
 @dataclass(frozen=True)
 class Remediation:
@@ -66,12 +82,17 @@ class Remediation:
                 raise ValueError(f"remediation {self.id!r} has unbound placeholders")
 
     def option(self) -> str:
-        """Render ``'command' to promise`` (no verb), for a list of choices."""
+        """Render ``'command' to promise`` (no verb), for a list of choices.
+
+        A command holding a single quote (a quoted path word) is delimited with double
+        quotes instead, so the printed delimiter never nests inside it (#6713).
+        """
         self._require_bound()
-        return f"'{self.command}' to {self.fixes_promise}"
+        return f"{delimiter(self.command)}{self.command}{delimiter(self.command)} to {self.fixes_promise}"
 
     def clause(self) -> str:
-        """Render the lowercase clause, e.g. ``run 'apm install' to ...``."""
+        """Render the lowercase clause, e.g. ``run 'apm install' to ...`` (the command in
+        :func:`delimiter`'s quotes, through :meth:`option`)."""
         text = f"run {self.option()}"
         if self.before:
             text = f"{self.before}, then {text}"
@@ -118,9 +139,13 @@ def kept_note(subject: str, reason: str, next_step: str | None = None) -> str:
 
     The single owner of every "Kept ..." line about a file APM left in place;
     *next_step* is a manual step (a full sentence), never an apm command
-    (:func:`kept_file_message` renders those).
+    (:func:`kept_file_message` renders those). *subject* is often a
+    package-controlled path, so it renders as printable ASCII: it never forges or
+    recolors a line.
     """
-    text = f"Kept {subject}: {reason}."
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    text = f"Kept {printable_ascii_text(subject)}: {reason}."
     return f"{text} {next_step}" if next_step else text
 
 
@@ -165,6 +190,16 @@ KEPT_UNPROVEN_REASON = (
 KEPT_DELETE_MANUALLY = "Delete it manually if you no longer need it."
 # A legacy skill folder reached through a link: APM never deletes through it (#6254).
 KEPT_LINK_REMOVE_YOURSELF = "Remove it yourself if it is APM's."
+# An unreadable released-source record: the scope's own install rebuilds it (#6553).
+RELEASED_RECORD_RECOVERY = "running 'apm install' rebuilds it conservatively (nothing is deleted)."
+RELEASED_RECORD_RECOVERY_USER = (
+    "running 'apm install -g' rebuilds it conservatively (nothing is deleted)."
+)
+# ... unless a deployment root it was written under is gone: no install can rebuild it.
+RELEASED_RECORD_MISSING_ROOT = (
+    "it cannot be rebuilt while {root}, a deployment root it was written under, is missing. "
+    "Restore {root}, or remove {record} to drop the releases it holds."
+)
 # A hook config cleanup could not rewrite; its entries stay until it is repaired.
 KEPT_HOOK_PATH_NEXT_STEP = (
     "Repair it, or replace a linked one with a regular file, then rerun the command "
@@ -806,15 +841,17 @@ DRIFT_KIND_REMEDIATION: Mapping[str, Remediation | None] = MappingProxyType(
 # Advice printed by src/apm_cli/commands. Keep W1 additions inside this block.
 
 PROJECT_MANIFEST_MISSING = _entry("project-manifest-missing", "apm init --yes", "create apm.yml")
-# apm profile apply (#5757): personal skills need this checkout's current team install.
+# apm profile apply (#5757): no current team install; skills it no longer selects; no
+# saved profile of that name (save needs its sources); a destination changed after planning.
 PROFILE_TEAM_INSTALL = _entry(
     "profile-team-install", "apm install", "install the team dependencies in this checkout first"
 )
-# apm profile apply (#5757): a profile applied with skills it no longer selects.
 PROFILE_RESET_FIRST = _entry(
     "profile-reset-first", "apm profile reset {name}", "remove the copies it applied before"
 )
-# apm profile apply (#5757): a destination changed after planning checked it.
+PROFILE_SAVE_FIRST = _entry(
+    "profile-save-first", "apm profile save {name} <source>...", "save it first"
+)
 PROFILE_APPLY_AGAIN = _entry(
     "profile-apply-again", "apm profile apply {name}", "apply it once the file is as you want it"
 )
@@ -1613,6 +1650,8 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     MATERIALIZED_MANIFEST_INVALID,
     MCP_REGISTRY_URL_INVALID,
     MCP_UPDATE_FLAG,
+    MCP_USER_SCOPE_DECLARED,
+    MCP_USER_SCOPE_INSTALL,
     NATIVE_MCP_ENTRY_EDITED,
     NATIVE_MCP_OWNERSHIP_UNRECORDED,
     NATIVE_PLUGIN_CACHE_DIFFERS,
