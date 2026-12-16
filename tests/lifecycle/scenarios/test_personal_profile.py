@@ -21,6 +21,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import zipfile
 from dataclasses import replace
@@ -1555,6 +1556,7 @@ def test_reset_names_every_file_it_removes(lifecycle_world: World) -> None:
     assert f"removed {len(removed)} file(s), kept 0." in reset.stdout
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only file names (newline, ESC)")
 @pytest.mark.parametrize("edited", [False, True], ids=["removed", "kept"])
 def test_reset_prints_each_removed_path_on_one_printable_line(
     lifecycle_world: World, edited: bool
@@ -1582,6 +1584,7 @@ def test_reset_prints_each_removed_path_on_one_printable_line(
     assert sum("red.md" in line for line in lines) == 1
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only file names (newline, ESC)")
 def test_reapply_prints_a_kept_hostile_name_on_one_printable_line(lifecycle_world: World) -> None:
     """apply's kept notes escape package-controlled names: an edited copy whose name holds a
     newline or an ANSI escape, kept in a retired target, prints on one printable line."""
