@@ -644,8 +644,7 @@ def test_another_checkout_with_different_plugins_warns_with_the_remedy(
     assert len(logger.warnings) == 1, logger.warnings
     line = logger.warnings[0]
     assert f"lists marketplace '{_NAME}' at {other}, another checkout of this project with " in line
-    assert "Sessions started in this checkout load its own plugins." in line
-    assert f"load {other}, the last checkout a Claude Code session ran in." in line
+    assert f"run plugin hooks from {other}, the last checkout a Claude Code session ran in." in line
     remedy = (
         f"run 'claude plugin marketplace remove {_NAME}'"
         if claude
