@@ -818,6 +818,50 @@ def test_the_printed_install_clears_a_torn_record_the_shared_link_target_lists(
     assert not killed.path.exists(), "the torn record was never set aside"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_install_reads_and_writes_nothing_through_a_link_targets_linked_apm_modules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (manifest_journal.py:741, QL containment): P2/apm.yml links to
+    T/shared.yml and T's apm_modules is a link. Its marker is never read through the
+    link, so install sets nothing aside, renames nothing and writes nothing there."""
+    from apm_cli.cli import cli
+    from apm_cli.install.manifest_journal import manifest_record_path
+    from apm_cli.install.unfinished_marker import marker_path
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CI", "true")
+    second, target, elsewhere = tmp_path / "P2", tmp_path / "T", tmp_path / "elsewhere"
+    for folder in (second, target, elsewhere):
+        folder.mkdir()
+    (target / "shared.yml").write_bytes(b"name: proj\nversion: 1.0.0\n")
+    (second / "apm.yml").symlink_to(target / "shared.yml")
+    (target / "apm_modules").symlink_to(elsewhere, target_is_directory=True)
+    torn = manifest_record_path(tmp_path / "P1")
+    torn.parent.mkdir(parents=True)
+    torn.write_bytes(b"{not json\n")
+    marker = marker_path(target)  # behind the link: elsewhere/<marker>
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(f"\n{torn}\n", encoding="utf-8")
+    before = {
+        p.relative_to(elsewhere).as_posix(): p.read_bytes()
+        for p in elsewhere.rglob("*")
+        if p.is_file()
+    }
+    monkeypatch.chdir(second)
+
+    result = CliRunner().invoke(cli, ["install"])
+
+    after = {
+        p.relative_to(elsewhere).as_posix(): p.read_bytes()
+        for p in elsewhere.rglob("*")
+        if p.is_file()
+    }
+    assert after == before, result.output
+    assert torn.read_bytes() == b"{not json\n", result.output
+    assert not list(torn.parent.glob(f"{torn.name}.unreadable*")), result.output
+
+
 @pytest.mark.parametrize(
     ("argv", "stops"),
     [(["config"], True), (["config", "list"], False)],
