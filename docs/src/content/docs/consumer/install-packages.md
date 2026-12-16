@@ -63,7 +63,9 @@ When two packages require the same dependency through ranges, APM keeps the
 release the shallowest declaration selects if it satisfies every range.
 Otherwise it takes the highest release that satisfies them all (`^1.2` beside
 `~1.4.0` picks `v1.4.2`, not `v1.9.0`). A range found deeper that excludes a
-release already selected makes APM select that package again, only ever lower.
+release already selected makes APM select that package again, only ever lower
+(a locked release that a new range excludes is selected fresh once, which can be
+higher).
 If no release satisfies every range (`^1.0.0` beside `^2.0.0`), `apm install`
 fails and names each range with its chain. `apm install --frozen` keeps the
 locked release and fails if a declared range misses it. Align the ranges, then

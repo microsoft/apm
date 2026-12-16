@@ -1032,7 +1032,8 @@ parent manifest refs, then run `apm install` to regenerate the lockfile.
 Semver ranges keep the release the shallowest declaration selects when it
 satisfies every range; otherwise install takes the highest release that
 satisfies them all, and a deeper range that excludes a selected release makes
-APM select that package again, only lower. No common release fails naming each
+APM select that package again, only lower (a locked release that a new range
+excludes is selected fresh once, which can be higher). No common release fails naming each
 range and chain; `--frozen` keeps the locked release and fails if a range
 misses it.
 Short pins must match the locked full commit's prefix. Unchanged locked refs
