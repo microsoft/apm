@@ -371,15 +371,16 @@ def test_a_journal_whose_lockfile_reached_disk_is_reported_until_install_settles
 ) -> None:
     """#6649 G2, rule (e) named by QL; it was ``..._is_not_an_unfinished_install`` (readers
     went on). Killed after the lockfile write, before its mark: a dead owner's journal stops
-    or is reported by every reader whatever its marks. Audit reports it (rc 0) and changes
-    nothing; one ``apm install`` settles it with no file change, and readers go on."""
+    or is reported by every reader whatever its marks. Audit reports it and fails, as a dead
+    record does (#6398), changing nothing; one ``apm install`` settles it with no file
+    change, and readers go on."""
     world = _world(tmp_path / "w", apm_binary_path)
     _install_killed(world, APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:before")
     assert _stores(world)
     half = _state(world)
     audit = world.apm("audit", "--ci", "--no-policy")
     reported = " ".join((audit.stdout + audit.stderr).split())
-    assert audit.returncode == 0, evidence(audit)
+    assert audit.returncode == 1, evidence(audit)
     assert _INTERRUPTED in reported and "nothing was lost" in reported, evidence(audit)
     assert "'apm install'" in reported, evidence(audit)
     assert _state(world) == half, "audit changed the project"
@@ -430,13 +431,14 @@ def test_a_journal_whose_header_cannot_be_read_stops_readers_as_replay_would(
     assert journal.is_file(), "a reader touched the journal"
 
 
-def test_audit_ci_passes_after_an_add_killed_before_its_commit(
+def test_audit_ci_reports_an_add_killed_before_its_commit_until_install_replays_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """The overlay keeps apm.yml off disk until the lockfile commits: an add killed at
     ``publish:after`` leaves apm.yml as it was. Rule (e), #6649 G2 (QL): its install
-    record is a dead owner's journal, so audit passes (rc 0) and reports it, leaving it
-    byte for byte; one ``apm install`` then replays it with no file change.
+    record is a dead owner's journal, so audit reports it and fails, as a dead record does
+    (#6398), leaving it byte for byte; one ``apm install`` then replays it with no file
+    change.
     """
     world = build_world(tmp_path / "killed", apm_binary_path)
     delta = world.write_package("delta")
@@ -447,7 +449,7 @@ def test_audit_ci_passes_after_an_add_killed_before_its_commit(
     assert journal, "the killed add left no install record"
     audit = world.apm("audit", "--ci", "--no-policy")
     reported = " ".join((audit.stdout + audit.stderr).split())
-    assert audit.returncode == 0, evidence(audit)
+    assert audit.returncode == 1, evidence(audit)
     assert _INTERRUPTED in reported and "nothing was lost" in reported, evidence(audit)
     assert _state(world) == before, "audit changed the project"
     assert _records(world) == journal, "audit wrote to the install record"

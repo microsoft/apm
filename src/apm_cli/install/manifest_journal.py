@@ -821,7 +821,8 @@ def unfinished_manifest_advice(
     dropped its record leaves the project somewhere between before and after it.
     Only an install entry replays the record and decides whether it settles or
     restores; any other command stops on it, whatever its marks, changes nothing,
-    and names ``apm install`` (#6649 G2). ``None`` when no record is left.
+    and names the record's own retry, the one command that converges (#6649 G2).
+    ``None`` when no record is left.
     ``stops=False`` words it for a command that reports what it finds (``apm audit``).
     """
     workspace = Path(os.path.abspath(workspace))
@@ -836,11 +837,16 @@ def unfinished_manifest_advice(
         return torn_advice(path, user_scope)
     except (OSError, ValueError, RecursionError) as exc:  # replay refuses it: the same words
         return refused_record(path, exc)
-    stopped = ", so this command stopped without reading it" if stops else ""
-    return (
-        f"An interrupted install ('{_interrupted(record)}') left its record{stopped}; "
-        f"nothing was lost. {continue_remedy(user_scope).sentence()}"
+    from apm_cli.core.remediation import INTERRUPTED_ADD_RETRY, INTERRUPTED_UPDATE_RETRY
+
+    fix = _interrupted(record)
+    retry = (
+        INTERRUPTED_UPDATE_RETRY.with_command(fix)
+        if record["command"] == "update"
+        else INTERRUPTED_ADD_RETRY.bind(packages=_retry(record))
     )
+    stopped = ", so this command stopped without reading it" if stops else ""
+    return f"An interrupted install ('{fix}') left its record{stopped}; nothing was lost. {retry.sentence()}"
 
 
 def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None:
