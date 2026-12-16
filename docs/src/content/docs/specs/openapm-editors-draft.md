@@ -155,9 +155,29 @@ major and minor only, so APM reads `policy-v0.1.92` as policy 0.1 and
 enforces a policy naming it exactly as the same file without `$schema`.
 The manifest reader matches 0.x identities exactly, so the serial
 decides support: `manifest-v0.1.48` loads and an unpublished
-`manifest-v0.1.49` is refused. The policy resource of the first 1.0.0 release
-candidate, `policy-1.0.0-rc.2.schema.json`, is pending until the policy
-reader reads major 1 and release-candidate identities (#6742).
+`manifest-v0.1.49` is refused.
+
+Schema identity grammar: a published schema `$id` is
+`https://microsoft.github.io/apm/specs/schemas/<kind>-<version>.schema.json`,
+where `<version>` is `[v]MAJOR.MINOR[.PATCH][-rc.N]`. MAJOR, MINOR and PATCH
+are each `0` or a decimal integer of at most 9 digits with no leading zero, and
+N is a decimal integer from 1 with at most 9 digits and no leading zero. A
+value outside this grammar, a longer component included, is not a published
+schema identity: a reader refuses it as an unsupported schema and never fails
+on it in any other way. A release candidate orders before its release, and a
+missing PATCH orders as 0, so `1.0` and `1.0-rc.3` order after `1.0.0-rc.2`.
+
+Published policy resource of the first 1.0.0 release candidate:
+[`schemas/policy-1.0.0-rc.2.schema.json`](/apm/specs/schemas/policy-1.0.0-rc.2.schema.json).
+Its constraints equal `policy-v0.1.92.schema.json`; only its `$id`, `title`
+and `description` differ. Its bytes are final at this `$id`, pinned by sha256
+in `tests/spec_conformance/published_schema_digests.json`, and it carries no
+compatibility guarantee (the guarantee starts at 1.0.0). From major 1 on, the
+policy reader knows only the published identities of that major: it enforces
+a policy naming `policy-1.0.0-rc.2` exactly as the same file without
+`$schema`, refuses an unpublished major-1 identity that orders at or below it
+(such as `policy-1.0.0-rc.1`), and treats a later major-1 identity (such as
+`policy-1.0`) as a newer version of a known major under req-pl-009.
 
 ### 0.1.96 (errata): Section 7.3.1 comma range list
 

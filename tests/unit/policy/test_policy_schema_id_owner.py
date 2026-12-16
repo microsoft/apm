@@ -4,9 +4,9 @@
 published ``$id`` (``[v]MAJOR.MINOR[.PATCH][-rc.N]``) belongs to
 ``models/openapm_schema_id.py``, the owner the manifest reader uses. These
 cells pin that the policy reader keeps reading policy 0.1 (every 0.1.x revision,
-such as policy-v0.1.92), refuses a major it has no published policy schema for
-(major 1 until #6299 publishes one, rc ids included), and refuses an unknown or
-newer-required id.
+such as policy-v0.1.92) and policy major 1 at its published ids (policy-1.0.0-rc.2),
+refuses an unpublished major-1 id at or below that, refuses a major it has no
+published policy schema for, and refuses an unknown or newer-required id.
 """
 
 from __future__ import annotations
@@ -73,10 +73,6 @@ def test_a_required_newer_version_refuses_naming_it(schema: str) -> None:
 @pytest.mark.parametrize(
     ("schema", "major"),
     [
-        (f"{_SCHEMAS}policy-1.0.0-rc.2.schema.json", "1"),
-        (f"{_SCHEMAS}policy-1.0.0-rc.1.schema.json", "1"),
-        (f"{_SCHEMAS}policy-1.0.schema.json", "1"),
-        (f"{_SCHEMAS}policy-1.0-rc.3.schema.json", "1"),
         (f"{_SCHEMAS}policy-2.0.0.schema.json", "2"),
         (f"{_SCHEMAS}policy-3.1.0-rc.1.schema.json", "3"),
     ],
@@ -85,7 +81,34 @@ def test_an_unknown_major_refuses_naming_the_supported_majors(schema: str, major
     with pytest.raises(UnsupportedPolicySchemaError) as caught:
         _load(schema)
     message = str(caught.value)
-    assert f"major {major}" in message and "supports policy major 0." in message, message
+    assert f"major {major}" in message and "supports policy major 0 or major 1." in message, message
+
+
+def test_an_unpublished_major_1_id_at_or_below_the_reader_refuses_as_not_published() -> None:
+    with pytest.raises(UnsupportedPolicySchemaError) as caught:
+        _load(f"{_SCHEMAS}policy-1.0.0-rc.1.schema.json")
+    assert "is not a published OpenAPM policy schema" in str(caught.value)
+
+
+_NEWER_MAJOR_1 = [
+    (f"{_SCHEMAS}policy-1.0.schema.json", "1.0"),
+    (f"{_SCHEMAS}policy-1.0-rc.3.schema.json", "1.0-rc.3"),
+]
+
+
+@pytest.mark.parametrize(("schema", "newer"), _NEWER_MAJOR_1)
+def test_a_major_1_id_newer_than_the_reader_loads_with_one_notice(schema: str, newer: str) -> None:
+    policy, warnings = _load(schema)
+    assert policy == _plain()[0]
+    assert len(warnings) == 1 and f"schema {newer}," in warnings[0], warnings
+    assert "(1.0.0-rc.2)" in warnings[0], warnings
+
+
+@pytest.mark.parametrize(("schema", "newer"), _NEWER_MAJOR_1)
+def test_a_required_major_1_id_newer_than_the_reader_refuses(schema: str, newer: str) -> None:
+    with pytest.raises(UnsupportedPolicySchemaError) as caught:
+        _load(schema, schema_required=True)
+    assert f"requires OpenAPM policy schema {newer};" in str(caught.value)
 
 
 @pytest.mark.parametrize(
