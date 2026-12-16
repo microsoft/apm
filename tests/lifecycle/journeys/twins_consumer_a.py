@@ -56,7 +56,7 @@ AGENT_SKILLS = Twin(
 
 # -- J05: anthropics/claude-code marketplace -> claude-plugins-official ------
 
-MARKETPLACE_TAG = "v2.1.0"
+MARKETPLACE_TAG = "v2.1.328"  # the tag the quickstart and coming-from pages pin
 PLUGINS_REPO = "anthropics/claude-plugins-official"
 BAD_PATH_PLUGIN = "broken-paths"
 _PLUGINS = (

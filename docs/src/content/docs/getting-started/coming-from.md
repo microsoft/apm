@@ -85,7 +85,7 @@ outside `skills/<name>/` installs only when you name it with `--skill`.
 Register the same marketplace with APM, then install plugins by the same `name@marketplace`:
 
 ```bash frame="terminal"
-apm marketplace add anthropics/claude-code
+apm marketplace add anthropics/claude-code --ref v2.1.328
 apm install commit-commands@claude-code-plugins
 ```
 
@@ -105,8 +105,8 @@ APM uses the name the marketplace declares, so `name@marketplace` matches what y
 Claude Code. It records the plugin's git source in `apm.yml` and its commit in the lockfile,
 copies the plugin whole to `.agents/plugins/commit-commands/`, and declares it in
 `.claude/settings.json` and `.github/copilot/settings.json`, so Claude Code loads the
-publisher's plugin as is. Pin the marketplace with
-`--ref` or `owner/repo#tag`, as APM's warning suggests. Details:
+publisher's plugin as is. `--ref` pins the marketplace to a tag (`owner/repo#tag` works
+too); without one, APM warns that the default branch can move. Details:
 [Install plugins](../../consumer/install-plugins/) and
 [Install from a marketplace](../../consumer/installing-from-marketplaces/).
 

@@ -1,6 +1,6 @@
 # J05 Add a marketplace plugin, nightly (#4110). Schema: test_journeys.py.
 # Twins (twins_consumer_a.py): anthropics/claude-code serves the claude-code-plugins
-# marketplace at v2.1.0; its entries are git-subdir sources into
+# marketplace at v2.1.328; its entries are git-subdir sources into
 # anthropics/claude-plugins-official. broken-paths declares a missing component path.
 schema: 1
 id: J05
@@ -12,11 +12,12 @@ world:
   setup: ["apm init -y --target claude"]
 steps:
   - n: 1
-    run: [apm marketplace add anthropics/claude-code --ref v2.1.0]
+    run: [apm marketplace add anthropics/claude-code --ref v2.1.328]
     exit: 0
-    # O2 (#6511): the page runs the same add without --ref; its first line is this step's.
+    # O2 (#6511): the page runs this same pinned add; its first output line is this step's.
     docs:
       page: getting-started/coming-from.md
+      commands: [apm marketplace add anthropics/claude-code --ref v2.1.328]
       output: ["[+] Marketplace 'claude-code-plugins' registered (13 plugins)"]
     files: []
     key_lines:
