@@ -567,22 +567,86 @@ def test_a_non_utf8_exclude_file_keeps_its_bytes_and_gets_the_block(tmp_path: Pa
 
 
 def test_a_failed_exclude_write_publishes_no_receipt(tmp_path: Path) -> None:
-    # #6608 QL FERjR: the ignore block is written before the receipt; when the exclude
-    # write fails (here .git/info is a file), no receipt is published and nothing of
-    # Bob's personal output is in git's index.
+    # #6608 QL FERjR: the ignore block is written before the receipt. The exclude write
+    # fails at the exclude itself (a folder stands at .git/info/exclude): the install
+    # fails and no receipt is published. The ordering itself is mutation-proven at the
+    # owner (test_harness_overlay_rules.py::test_a_failed_exclude_write_publishes_no_receipt).
     world = TeamWorld(tmp_path)
     _team_project(world)
     bob = world.dev("bob", harness="cursor")
-    info = bob.project / ".git" / "info"
-    if info.is_dir():
-        shutil.rmtree(info)
-    info.write_text("not a folder\n", encoding="utf-8")
+    exclude = bob.project / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.unlink(missing_ok=True)
+    exclude.mkdir()
+
+    result = bob.apm("install")
+
+    assert result.returncode != 0, _args(bob, result)
+    assert _receipt_digests(bob) == {}, _args(bob, result)
+
+
+def _linked_worktree(bob: Dev, tmp_path: Path) -> Dev:
+    """A linked worktree of Bob's clone, run as Bob (same home), on its own branch."""
+    import copy
+
+    path = tmp_path / "bob-wt"
+    bob.git("worktree", "add", "-q", "-b", "wt", str(path))
+    other = copy.copy(bob)
+    other.project = path
+    return other
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["linked-worktree", "single"])
+def test_a_personal_exclusion_names_the_worktrees_it_also_hides_from(
+    tmp_path: Path, linked: bool
+) -> None:
+    # #6608 QL FDbE3: linked worktrees share .git/info/exclude, so a newly excluded
+    # personal path is ignored in the other worktrees too; that is said once, never
+    # silently. A clone with one worktree prints nothing about it.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    if linked:
+        _linked_worktree(bob, tmp_path)
 
     result = bob.apm("install")
 
     args = _args(bob, result)
-    assert _receipt_digests(bob) == {}, args
-    assert ".agents/" not in bob.git("ls-files").stdout, args
+    assert result.returncode == 0, args
+    lines = [
+        ln
+        for ln in result.stdout.splitlines()
+        if "also ignored in this repo's other worktrees" in ln
+    ]
+    assert len(lines) == (1 if linked else 0), (lines, args)
+    if linked:
+        assert "[!]" in lines[0] and ".agents/skills/review/SKILL.md" in lines[0], args
+
+
+@_known(
+    "FDbE3: linked worktrees share .git/info/exclude, so a personal exclusion in one hides "
+    "a team output in another (per-worktree exclusion is a design follow-up)",
+    r"team output hidden by the shared exclude",
+)
+def test_a_team_output_in_another_worktree_stays_stageable(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    other = _linked_worktree(bob, tmp_path)
+    assert bob.apm("install").returncode == 0  # cursor is personal in Bob's main worktree
+    manifest = other.project / "apm.yml"
+    text = manifest.read_text(encoding="utf-8")
+    manifest.write_text(text.replace("targets: [claude]", "targets: [claude, cursor]"), "utf-8")
+
+    result = other.apm("install")  # in the linked worktree cursor is a team target
+
+    args = _args(other, result)
+    assert result.returncode == 0, args
+    status = other.git("status", "--porcelain", "--untracked-files=all").stdout
+    assert ".agents/skills/review/SKILL.md" in status, (
+        "team output hidden by the shared exclude",
+        args,
+    )
 
 
 def test_an_install_that_only_writes_personal_files_says_so(tmp_path: Path) -> None:
@@ -1338,9 +1402,10 @@ def test_an_inherited_git_index_never_hides_a_tracked_file(tmp_path: Path) -> No
     assert len(named) == 1, (named, args)
 
 
+@pytest.mark.parametrize("command", ["targets-remove", "uninstall"])
 @pytest.mark.parametrize("failure", ["no-git", "corrupt-index"])
 def test_retiring_a_personal_target_deletes_nothing_when_git_cannot_say(
-    tmp_path: Path, failure: str
+    tmp_path: Path, failure: str, command: str
 ) -> None:
     # #6608 QL 8eWO/E_n8W (data loss): a personal file later force-added to git is the
     # team's; when git cannot report tracking, retirement must not read that as
@@ -1356,14 +1421,21 @@ def test_retiring_a_personal_target_deletes_nothing_when_git_cannot_say(
     bob.git("add", "-f", staged)
     files = {p: (bob.project / p).read_bytes() for p in receipt}
 
-    result = _apm_without_git_answers(
-        bob, failure, tmp_path, "targets", "remove", "cursor", "--local"
+    argv = (
+        ("targets", "remove", "cursor", "--local")
+        if command == "targets-remove"
+        else ("uninstall", "./packages/review")
     )
+    result = _apm_without_git_answers(bob, failure, tmp_path, *argv)
 
     args = (_args(bob, first), _args(bob, result))
     assert {
         p: (bob.project / p).read_bytes() for p in receipt if (bob.project / p).is_file()
     } == files, args
+    # Never silent (Seat J v2 nit (c)): each kept file is named with the reason.
+    output = result.stdout + result.stderr
+    named = [ln for ln in output.splitlines() if "git could not say whether it is tracked" in ln]
+    assert any(staged in ln for ln in named), (named, args)
 
 
 @pytest.mark.parametrize("force", [True, False], ids=["force", "plain"])
@@ -1804,6 +1876,45 @@ def test_a_promotion_with_a_kept_edit_still_locks_the_teams_render(tmp_path: Pat
     assert audit.returncode == 0, args
     # Bob's kept edit is his own drift, never the team's render.
     assert (bob.project / edited_rel).read_bytes() == mine, args
+
+
+def test_a_kept_promoted_edit_never_locks_a_stale_render_after_the_package_moves(
+    tmp_path: Path,
+) -> None:
+    # #6608 Copilot 8eW4 (I3) pin: Bob promotes cursor with an edited kept copy and
+    # commits; then the package moves on. His next install refuses (rc 1, the kept-edit
+    # gate) and commits nothing, so the lock never pairs the new package with the old
+    # render; the committed promotion still replays for a teammate (frozen rc 0).
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    assert bob.apm("install").returncode == 0
+    edited_rel = next(p for p in _receipt_digests(bob) if p.endswith("SKILL.md"))
+    render = (bob.project / edited_rel).read_bytes()
+    mine = render + b"my edit\n"
+    (bob.project / edited_rel).write_bytes(mine)
+    assert bob.apm("targets", "add", "cursor").returncode == 0
+    promoted = bob.apm("install")
+    assert promoted.returncode == 0, _args(bob, promoted)
+    bob.git("add", "apm.yml", "apm.lock.yaml")
+    bob.git("commit", "--quiet", "-m", "team adopts cursor")
+    bob.git("push", "--quiet", "origin", "HEAD:main")
+    lock = (bob.project / "apm.lock.yaml").read_bytes()
+    (bob.project / "packages" / "review" / "SKILL.md").write_text(
+        _SKILL + "Also check the tests.\n", encoding="utf-8"
+    )
+
+    again = bob.apm("install")
+
+    args = (_args(bob, promoted), _args(bob, again))
+    assert again.returncode == 1, args
+    assert (bob.project / "apm.lock.yaml").read_bytes() == lock, args
+    assert (bob.project / edited_rel).read_bytes() == mine, args
+    carol = world.dev("carol", harness="claude")
+    carol.env["CI"] = "true"
+    frozen = carol.apm("install", "--frozen")
+    assert frozen.returncode == 0, (args, _args(carol, frozen))
+    assert (carol.project / edited_rel).read_bytes() == render, _args(carol, frozen)
 
 
 def test_widening_the_team_under_unmanaged_deny_refuses_an_edited_personal_file(

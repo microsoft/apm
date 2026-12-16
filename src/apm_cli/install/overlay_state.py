@@ -70,6 +70,10 @@ def git_dir(project_root: Path) -> Path | None:
     return Path(done.stdout.decode("utf-8").strip())
 
 
+# Paths per `git ls-files` call: ~200 bytes each stays far below Windows' 32767-char limit.
+_LS_FILES_BATCH = 100
+
+
 def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     """The subset of project-relative *paths* git tracks (one batched call).
 
@@ -80,15 +84,20 @@ def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     if not wanted:
         return frozenset()
     # Paths relative to the project, not the repository root: a project in a
-    # monorepo subfolder compares like for like.
-    done = git_run(project_root, "ls-files", "-z", "--", *wanted)
-    if done is None:
-        raise TrackingUnknownError("git could not run")
-    if done.returncode != 0:
-        if b"not a git repository" in done.stderr:
-            return frozenset()  # outside any repository nothing is tracked
-        raise TrackingUnknownError(f"git ls-files exited {done.returncode}")
-    listed = {path for path in done.stdout.decode("utf-8").split("\0") if path}
+    # monorepo subfolder compares like for like. Bounded batches keep every call under
+    # the Windows command-line limit (FGRHM); any failed batch fails the whole answer.
+    listed: set[str] = set()
+    for start in range(0, len(wanted), _LS_FILES_BATCH):
+        done = git_run(
+            project_root, "ls-files", "-z", "--", *wanted[start : start + _LS_FILES_BATCH]
+        )
+        if done is None:
+            raise TrackingUnknownError("git could not run")
+        if done.returncode != 0:
+            if b"not a git repository" in done.stderr:
+                return frozenset()  # outside any repository nothing is tracked
+            raise TrackingUnknownError(f"git ls-files exited {done.returncode}")
+        listed |= {path for path in done.stdout.decode("utf-8").split("\0") if path}
     return frozenset(
         path
         for path in wanted
@@ -330,6 +339,17 @@ class ReceiptEntry:
 class RetireResult:
     deleted: tuple[str, ...] = ()
     kept_edited: tuple[str, ...] = ()
+    kept_unknown: tuple[str, ...] = ()  # kept because git could not say what it tracks
+    unknown: str = ""
+
+    def unknown_lines(self) -> list[str]:
+        """One kept line per file retirement kept because tracking was unknown (#6608)."""
+        from apm_cli.core.remediation import kept_note
+
+        return [
+            kept_note(path, f"git could not say whether it is tracked ({self.unknown})")
+            for path in self.kept_unknown
+        ]
 
 
 def _root_identity(project_root: Path) -> list:
@@ -784,8 +804,9 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     wanted = set(keep)
     try:
         tracked = tracked_paths(project_root, receipt) | lock_claims(project_root)
-    except TrackingUnknownError:
-        return RetireResult((), ())  # git cannot say what it tracks: delete nothing (E_n8W)
+    except TrackingUnknownError as unknown:  # git cannot say what it tracks: delete nothing
+        held = tuple(sorted(name for name in receipt if name not in wanted))
+        return RetireResult((), (), held, str(unknown))
     remaining: dict[str, ReceiptEntry] = {}
     deleted: list[str] = []
     edited: list[str] = []
@@ -872,7 +893,7 @@ def retire_uninstalled(project_root: Path, lockfile) -> list[str]:
             "Delete it yourself if you no longer need it.",
         )
         for path in result.kept_edited
-    ]
+    ] + result.unknown_lines()
 
 
 def _lock_roots(project_root: Path) -> frozenset[str]:
@@ -921,3 +942,20 @@ def promoted_harness(project_root: Path, path: str, team: Iterable[str]) -> str 
     stashed = (section.get("files") or {}).get(path) if isinstance(section, dict) else None
     harness = stashed.get("harness") if isinstance(stashed, dict) else None
     return harness if harness in current else None
+
+
+def name_shared_exclusion(ctx, added: list[str]) -> None:
+    """Linked worktrees share one exclude file, so a newly excluded personal path is
+    ignored in every other worktree too (#6608 FDbE3): never silent, one [!] line."""
+    if not added or not getattr(ctx, "logger", None):
+        return
+    done = git_run(ctx.project_root, "worktree", "list", "--porcelain")
+    if done is None or done.returncode != 0:
+        return
+    if done.stdout.decode("utf-8", "replace").count("worktree ") < 2:
+        return
+    verb = "is" if len(added) == 1 else "are"
+    ctx.logger.warning(
+        f"{', '.join(added)} {verb} also ignored in this repo's other worktrees "
+        f"(they share {EXCLUDE_DISPLAY})."
+    )

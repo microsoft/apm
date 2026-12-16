@@ -338,6 +338,33 @@ def test_a_fifo_at_the_clone_state_path_never_blocks_a_save(tmp_path: Path) -> N
     assert not state.is_file()
 
 
+def test_a_failed_exclude_write_publishes_no_receipt(tmp_path: Path, monkeypatch) -> None:
+    """#6608 QL FERjR: save_receipt writes the ignore block BEFORE it publishes the
+    receipt, so an exclude write that fails leaves no receipt beside personal files git
+    could stage (mutation-proven: publishing first leaves the receipt on disk)."""
+    import importlib
+
+    from apm_cli.install import overlay_state
+
+    _hand_checkout(tmp_path)
+    boundary = "apm_cli.utils.atomic_io.atomic_write_text"
+    real = importlib.import_module("apm_cli.utils.atomic_io").atomic_write_text
+
+    def failing_exclude(path, *args, **kwargs):  # the I/O boundary: only the exclude fails
+        if Path(path).name == "exclude":
+            raise OSError("the exclude write failed")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(boundary, failing_exclude)
+
+    with pytest.raises(OSError, match="exclude write failed"):
+        overlay_state.save_receipt(
+            tmp_path, {".cursor/rules/a.mdc": overlay_state.ReceiptEntry("cursor", "a" * 64)}
+        )
+
+    assert overlay_state.load_receipt(tmp_path) == {}
+
+
 def test_a_regular_clone_state_is_still_read(tmp_path: Path) -> None:
     """Control: a saved choice in a regular state file is read back."""
     for folder in (".git/objects", ".git/refs/heads"):
