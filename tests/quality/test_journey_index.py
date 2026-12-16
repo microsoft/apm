@@ -240,6 +240,27 @@ def test_advice_kind_follows_the_index(step: dict, laws: set[str], problem: str)
     assert _advice_problems(sound, {4: {"O5", "O8b"}}) == []
 
 
+@pytest.mark.parametrize(
+    ("values", "problems"),
+    [
+        ({"<url>": "https://mirror.test"}, 0),
+        ({}, 0),
+        ({"<url>": "https://mirror.test", "<token>": "x"}, 1),
+        ({"mcp-registry-url": "https://mirror.test"}, 1),
+    ],
+    ids=["printed-slot", "no-values", "stray-slot", "printed-word-is-not-a-slot"],
+)
+def test_remediate_fills_only_the_slots_the_advice_printed(values: dict, problems: int) -> None:
+    """QL rule (e) on #6745: a value for a slot the advice never printed fails the step."""
+    from tests.lifecycle.journeys.test_journeys import _hint_filled, _slot_problems
+
+    advice = "apm config set mcp-registry-url <url>"
+    action = {"advice": advice, "values": values}
+    assert len(_slot_problems(advice, action)) == problems
+    if problems == 0 and "<url>" in values:
+        assert _hint_filled(advice, action) == "apm config set mcp-registry-url https://mirror.test"
+
+
 def test_effective_oracles_add_each_applying_derived_oracle_to_the_listed_ones() -> None:
     """#5510: the oracle set of a step is derived from the applies predicates; the list adds."""
     from tests.lifecycle.journeys import effective
