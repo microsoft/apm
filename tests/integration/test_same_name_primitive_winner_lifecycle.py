@@ -301,6 +301,58 @@ def test_every_same_name_kind_keeps_one_winner_through_install_reanchor_rebuild_
     assert (world.project / "apm.lock.yaml").read_bytes() == lock
 
 
+def _agent_owners(project: Path, rel: str) -> tuple[tuple[str, ...], tuple, object]:
+    """(packages listing *rel* in deployed_files, its deployment owners, active owner)."""
+    from apm_cli.utils.yaml_io import load_yaml
+
+    data = load_yaml(project / "apm.lock.yaml")
+    listed = tuple(
+        dep["repo_url"] for dep in data["dependencies"] if rel in (dep.get("deployed_files") or ())
+    )
+    rows = [row for row in data.get("deployments") or () if row["value"] == rel]
+    assert len(rows) == 1, rows
+    return listed, tuple(rows[0].get("owners") or ()), rows[0].get("active_owner")
+
+
+@pytest.mark.parametrize("fast_path", ["1", "0"], ids=["fast-path", "full-pipeline"])
+def test_a_named_install_of_an_identical_loser_keeps_the_recorded_winner(
+    tmp_path: Path, apm_binary_path: Path, fast_path: str
+) -> None:
+    """#6693 review: alpha and beta, alpha declared first, ship byte-identical agents.
+    `apm install ./vendor/beta` (beta integrates, alpha is retained) never moves the
+    recorded owner to beta, and a bare install after it leaves the lock's bytes as is."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    world.env["APM_INSTALL_FAST_PATH"] = fast_path
+    for name in ("alpha", "beta"):
+        root = world.project / "vendor" / name
+        write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+        write(
+            root / ".apm/agents/reviewer.agent.md",
+            "---\nname: reviewer\ndescription: R\n---\nSame.\n",
+        )
+    manifest = {
+        "name": "proj",
+        "version": "1.0.0",
+        "targets": ["claude"],
+        "dependencies": {"apm": ["./vendor/alpha", "./vendor/beta"]},
+    }
+    dump_yaml(manifest, world.project / "apm.yml")
+    (world.project / ".claude").mkdir()
+    rel = ".claude/agents/reviewer.md"
+    winner = (("_local/alpha",), ("./vendor/alpha",), "./vendor/alpha")
+
+    world.apm("install")
+    assert _agent_owners(world.project, rel) == winner
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+
+    named = world.apm("install", "./vendor/beta")
+
+    assert _agent_owners(world.project, rel) == winner, named.stdout + named.stderr
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    world.apm("install")
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+
+
 def test_an_older_lock_keeps_its_recorded_owner_through_a_cold_audit(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
