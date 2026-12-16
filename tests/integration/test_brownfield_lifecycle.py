@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from apm_cli.deps.lockfile import LockFile
+from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.install.manifest_reconcile import declared_target_names
 from apm_cli.models.dependency import DependencyReference
 from apm_cli.utils.yaml_io import dump_yaml_roundtrip, load_yaml, load_yaml_roundtrip
@@ -544,6 +544,29 @@ def test_a_partial_force_install_keeps_a_skill_its_collision_blocked(
     assert forced.returncode == 0, forced.stdout + forced.stderr
     assert user_skill.read_bytes() == mine, forced.stdout
     assert LockFile.read(lock_path).dependencies["./skills/a"].deployed_files == []
+
+
+def test_apply_keeps_every_row_of_a_legacy_apm_lock(tmp_path: Path, apm_binary_path: Path) -> None:
+    """#6550 thread: a project still on the supported legacy apm.lock keeps every row
+    it recorded. The pin reads that lock and writes apm.lock.yaml with its rows plus
+    the pin, so no later command loses a revision or a deployment claim."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    kept = LockedDependency(
+        repo_url="owner/kept",
+        resolved_commit="a" * 40,
+        deployed_files=[".github/skills/kept/SKILL.md"],
+    )
+    legacy = LockFile()
+    legacy.add_dependency(kept)
+    (onboarding.root / "apm.lock").write_text(legacy.to_yaml(), encoding="utf-8")
+
+    onboarding.run(_APPLY, "apply-over-legacy-lock")
+
+    rows = LockFile.read(onboarding.root / "apm.lock.yaml").dependencies
+    assert sorted(rows) == sorted(["owner/kept", _REFERENCE]), sorted(rows)
+    assert rows["owner/kept"].resolved_commit == "a" * 40
+    assert rows["owner/kept"].deployed_files == [".github/skills/kept/SKILL.md"]
+    assert rows[_REFERENCE].deployed_files == []
 
 
 # SIGKILL right after the pin commits and before apm.yml is written (#6550, QL (A)).
