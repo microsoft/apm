@@ -708,3 +708,50 @@ def test_a_root_record_removed_while_it_is_read_is_settled(tmp_path: Path, monke
 
     assert listed_records(source) == []
     assert unfinished_install_advice(InstallScope.PROJECT, source, stops=True) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX FIFO and symbolic link")
+@pytest.mark.parametrize("kind", ["fifo", "link", "unreadable"])
+def test_a_refused_record_names_what_it_is_and_the_way_out(
+    workspace: Path, tmp_path: Path, monkeypatch, kind: str
+):
+    """#6649 (QL on 1fcfbeeb): the one [x] a refused record prints reaches the project
+    that owns it, so it names the record, what it is, and the way out."""
+    import errno
+    from unittest.mock import MagicMock
+
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.install.journal_modes import private_dir
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest
+
+    record = manifest_record_path(workspace)
+    private_dir(record.parent)
+    outside = tmp_path / "outside.json"
+    if kind == "fifo":
+        os.mkfifo(record)
+        expected = "it is a FIFO"
+    elif kind == "link":
+        outside.write_text("{}", encoding="utf-8")
+        record.symlink_to(outside)
+        expected = f"it is a link to {outside}"
+    else:
+        record.write_text("{}", encoding="utf-8")
+        real_open = os.open
+
+        def denied(path, flags, *args, **kwargs):
+            if os.path.abspath(path) == os.path.abspath(record):
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", denied)
+        expected = "Permission denied"
+    logger = MagicMock()
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        replay_abandoned_manifest(workspace, logger, workspace / "apm.yml")
+
+    line = logger.error.call_args[0][0]
+    assert logger.error.call_count == 1
+    assert expected in line and f": {record}." in line, line
+    assert f"fix the record's permissions or delete {record}, then" in line, line
+    assert "apm " not in line, line
