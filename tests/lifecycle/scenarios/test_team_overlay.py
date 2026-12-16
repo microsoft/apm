@@ -609,6 +609,37 @@ def test_widening_the_team_skips_an_edited_personal_file_and_names_it_once(
     assert all(ord(c) < 128 for c in output), args
 
 
+def test_widening_the_team_under_unmanaged_deny_refuses_an_edited_personal_file(
+    tmp_path: Path,
+) -> None:
+    # #6608 F4 (QL): with unmanaged_files: deny the kept edit is a file APM did not
+    # write, so the install refuses (rc 1) and still never writes over the edit.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    policy = tmp_path / "deny-policy.yml"
+    policy.write_text(
+        'name: deny\nversion: "1.0"\nenforcement: block\nunmanaged_files:\n  action: deny\n',
+        encoding="utf-8",
+    )
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    personal = sorted(json.loads(state.read_text("utf-8"))["receipt"]["files"])
+    edited = bob.project / next(p for p in personal if p.endswith("SKILL.md"))
+    edited.write_text(edited.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    mine = edited.read_bytes()
+    widen = bob.apm("targets", "add", "cursor")
+    assert widen.returncode == 0, _args(bob, widen)
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = bob.apm("install")
+
+    args = (_args(bob, widen), _args(bob, result))
+    assert result.returncode == 1, args
+    assert edited.read_bytes() == mine, args
+
+
 @pytest.mark.parametrize("drop", ["codex", "cursor"])
 def test_removing_one_personal_harness_keeps_a_file_another_still_uses(
     tmp_path: Path, drop: str
