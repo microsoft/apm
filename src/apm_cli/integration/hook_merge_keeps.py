@@ -67,11 +67,15 @@ class MergeKeeps:
 
         self.beside.update({id(entry): self._written(event, entry) for event, entry in self.kept})
         data = sidecar_with_retained(hooks, self.retained)
-        before = sidecar_path.read_bytes() if sidecar_path.is_file() else None
+        before = (
+            sidecar_path.read_bytes() if sidecar_path.is_file() else None
+        )  # sealed-source-exempt: APM's own hook sidecar, never a package source
         if data:  # kept records alone still keep the file (an emptied descriptor)
             write_hook_sidecar(sidecar_path, data, project_root, user_scope)
             # A preview writes nothing, so a sidecar that did not exist still does not.
-            return (sidecar_path.read_bytes() if sidecar_path.is_file() else None) != before
+            return (
+                sidecar_path.read_bytes() if sidecar_path.is_file() else None
+            ) != before  # sealed-source-exempt: APM's own hook sidecar
         if sidecar_path.exists():
             remove_hook_sidecar(sidecar_path)
             return True
