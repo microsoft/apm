@@ -221,12 +221,11 @@ class AuthContext:
     # Helper-returned username; ADO Basic headers use ``username:password``.
     username: str | None = field(default=None, repr=False)
 
-    def __post_init__(self) -> None:
-        if not self.token:
-            return
-        from apm_cli.utils.secret_registry import register_secret
+    def __post_init__(self) -> None:  # every resolved value is registered (#6768)
+        if self.token:
+            from apm_cli.utils.secret_registry import register_secret
 
-        register_secret(self.token, username=self.username)
+            register_secret(self.token, username=self.username)
 
 
 # ---------------------------------------------------------------------------
@@ -1416,9 +1415,6 @@ class AuthResolver:
             # Azure DevOps Server does not support Entra OAuth credentials.
             pat = os.environ.get("ADO_APM_PAT")
             if pat:
-                from apm_cli.utils.secret_registry import register_secret
-
-                register_secret(pat)
                 return pat, "ADO_APM_PAT", "basic"
             if not self._supports_ado_bearer(host_info.host):
                 return None, "none", "basic"
@@ -1558,9 +1554,6 @@ class AuthResolver:
             return None
         token = os.environ.get(per_org) if per_org else None
         if token:
-            from apm_cli.utils.secret_registry import register_secret
-
-            register_secret(token)
             return token, per_org, "basic"
         token = self._token_manager.get_token_for_purpose(purpose)
         if token:

@@ -30,11 +30,8 @@ from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from apm_cli.utils import executable_exclusion as _exclusion
 from apm_cli.utils import git_config_once as _config_once
-from apm_cli.utils.credential_rendering import (
-    FREE_TEXT_USERINFO,
-    mask_resolved_values,
-    mask_scp_userinfo,
-)
+from apm_cli.utils.credential_rendering import FREE_TEXT_USERINFO, mask_scp_userinfo
+from apm_cli.utils.credential_rendering import mask_resolved_values as _mask_resolved_values
 from apm_cli.utils.git_credential_origin import git_remote_refs as git_remote_refs
 from apm_cli.utils.path_security import filesystem_containment
 from apm_cli.utils.subprocess_env import external_process_env
@@ -572,7 +569,7 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
 
 def redact_git_diagnostic(text: str) -> str:
     """Redact credentials and private key paths from Git diagnostics."""
-    text = mask_resolved_values(text)
+    text = _mask_resolved_values(text)  # every resolved credential value (#6768)
     without_url_secrets = _DIAGNOSTIC_GIT_URL_RE.sub(_redact_git_diagnostic_url, text)
     without_userinfo = mask_scp_userinfo(without_url_secrets)
     query_redacted = _URL_SECRET_QUERY_RE.sub(r"\1***", without_userinfo)
