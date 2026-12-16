@@ -327,6 +327,7 @@ LIST = {
         "copies": {
             "total": int,
             "locked": int,
+            "personal": int,
             "modified": int,
             "missing": int,
             "orphaned": int,

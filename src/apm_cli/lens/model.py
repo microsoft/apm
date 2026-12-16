@@ -106,6 +106,8 @@ class Source:
     self_reported: dict[str, Any] | None = None
     record_kind: str | None = None
     where: str | None = None
+    # A receipt-only file of a personal harness (#6608): this clone's, never the lock's.
+    personal: bool = False
 
 
 @dataclass(frozen=True)
