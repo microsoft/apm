@@ -447,7 +447,27 @@ def policy_constrains_targets(policy) -> bool:
     return target is not None and bool(target.enforce or target.allow is not None)
 
 
-def personal_replay_refusal(project_root: Path, manifest, *, policy_constrains: bool) -> str | None:
+def home_harness_roots() -> list[str]:
+    """The home root of every harness detection reads (#6608 C3d): a verdict record
+    keys their kind, so a harness installed after it misses the record and the full
+    run detects it; the hit itself then never imports the detection owners."""
+    from apm_cli.install.harness_overlay import _harness_home_dir, _known_harnesses
+    from apm_cli.integration.targets import PathTraversalError, resolve_user_root
+
+    roots = set()
+    for name in _known_harnesses():
+        if _harness_home_dir(name) is None:
+            continue
+        try:
+            roots.add(str(resolve_user_root(name)))
+        except PathTraversalError:
+            continue
+    return sorted(roots)
+
+
+def personal_replay_refusal(
+    project_root: Path, manifest, *, policy_constrains: bool, probe_home: bool = True
+) -> str | None:
     """Why a replay cannot stand in for this run's personal deploy, else ``None``
     (#6608 FK1rW, FK1tR): the one check before both replay branches. *manifest* may be
     ``None``: it is read only once something personal exists.
@@ -462,7 +482,9 @@ def personal_replay_refusal(project_root: Path, manifest, *, policy_constrains: 
     receipt = load_receipt(project_root)
     saved = read_saved_choice(project_root)
     found = (
-        () if saved is not None else detected_choice(project_root, probe_untracked=False).harnesses
+        ()
+        if saved is not None or not probe_home  # a verdict record keys the home roots
+        else detected_choice(project_root, probe_untracked=False).harnesses
     )
     if not (receipt or saved or found):
         return None
