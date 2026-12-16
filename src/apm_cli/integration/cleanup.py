@@ -1523,9 +1523,9 @@ def remove_stale_deployed_files(
             try:
                 if not _cowork_root_resolved:
                     from ..utils.path_security import resolve_path
-                    from .copilot_cowork_paths import resolve_copilot_cowork_skills_dir
+                    from .copilot_cowork_paths import cowork_skills_dir
 
-                    _cowork_root_cached = resolve_copilot_cowork_skills_dir()
+                    _cowork_root_cached = cowork_skills_dir()
                     _cowork_root_resolved = True
                     # Pinned once: a root relinked outward mid-backoff must not re-resolve.
                     _cowork_root_real = _cowork_root_cached and resolve_path(_cowork_root_cached)
@@ -1743,12 +1743,9 @@ def _retire_cleanup_receipts(
 
 def retire_source_receipts(project_root: Path, sources: list[Path], *, user_scope: bool) -> None:
     """Retire the receipts of kept declared sources through the evidence owner, and record
-    them released so no render proves them APM's in a later command (#6553)."""
-    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
-    from apm_cli.core.released_sources import record_released
-
-    DeploymentMaterializationSession.retire_removed(project_root, sources, user_scope=user_scope)
-    record_released(project_root, sources, user_scope=user_scope)
+    them released so no render proves them APM's in a later command (#6553): the one
+    retirement path a cleanup takes, with nothing deleted."""
+    _retire_cleanup_receipts(project_root, CleanupResult(), [], list(sources), None, user_scope)
 
 
 def remove_synced_files(

@@ -24,13 +24,11 @@ from pathlib import Path
 
 from apm_cli.core.invocation_memo import invocation_memo
 
-_COWORK_ROOT = ("cowork-root",)
 # The resolved graph's local sources for the running cleanup, keyed by (root, scope);
 # held apart from the optional memo, so a direct InstallService.run() keeps them (#6553).
 _RESOLVED: ContextVar[tuple[str, bool, Path, tuple] | None] = ContextVar(
     "apm_resolved_local_sources", default=None
 )
-_UNSEEN = object()
 # Memo entries a filesystem write can stale: dropped when a cleanup starts and ends.
 _PATH_STATE = frozenset({"merged", "resolved", "canonical", "is-link", "link-target", "real-root"})
 
@@ -313,17 +311,13 @@ def _cowork_target(rel_path: str) -> Path | None:
     from apm_cli.integration.copilot_cowork_paths import (
         COWORK_URI_SCHEME,
         cowork_locator,
-        resolve_copilot_cowork_skills_dir,
+        cowork_skills_dir,
     )
 
     if not rel_path.startswith(COWORK_URI_SCHEME):
         return None
     try:
-        memo = invocation_memo("protected_sources")
-        if memo is None or (root := memo.get(_COWORK_ROOT, _UNSEEN)) is _UNSEEN:
-            root = resolve_copilot_cowork_skills_dir()  # once per command, unavailable included
-            if memo is not None:
-                memo[_COWORK_ROOT] = root
+        root = cowork_skills_dir()  # the owner's: once per command, unavailable included
         return None if root is None else cowork_locator(rel_path, root)
     except Exception:  # an undecodable claim names no source; the cleanup gate rejects it
         return None

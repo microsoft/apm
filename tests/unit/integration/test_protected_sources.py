@@ -260,6 +260,33 @@ def test_cowork_root_discovery_runs_once_per_command(
     assert len(calls) == 1, calls
 
 
+def test_each_command_in_one_process_resolves_the_cowork_root_afresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control for the once-per-command cost: a second command in the same process (a
+    watcher, an in-process test run) resolves the cowork root again, once."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    resolve_root = KNOWN_TARGETS["copilot-cowork"].user_root_resolver
+    calls = []
+
+    def discover():
+        calls.append(1)
+        return tmp_path / f"cowork-{len(calls)}"
+
+    monkeypatch.setattr(
+        "apm_cli.integration.copilot_cowork_paths.resolve_copilot_cowork_skills_dir", discover
+    )
+
+    roots = []
+    for _command in range(2):
+        with invocation_scope():
+            roots.append((resolve_root(), resolve_root()))
+
+    assert len(calls) == 2, calls
+    assert roots == [(tmp_path / "cowork-1",) * 2, (tmp_path / "cowork-2",) * 2]
+
+
 def test_a_source_the_staged_lock_drops_is_released_from_the_run_start_lock(
     tmp_path: Path,
 ) -> None:
