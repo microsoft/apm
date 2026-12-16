@@ -462,7 +462,7 @@ def test_a_misspelled_mcp_key_warns_and_names_the_intended_key(
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(result.stdout)["warnings"] == [
-        "Unknown key under mcp: 'require_pined_version' "
+        "Unknown policy key: 'mcp.require_pined_version' "
         "(ignored; did you mean 'mcp.require_pinned_version'?)"
     ]
 

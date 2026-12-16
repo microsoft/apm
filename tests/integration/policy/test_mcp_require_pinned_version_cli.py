@@ -369,7 +369,7 @@ def test_misspelled_mcp_key_warns_in_policy_status(
     # warning list in the JSON report is what this cell judges.
     warnings = json.loads(result.stdout)["warnings"]
     assert warnings == [
-        "Unknown key under mcp: 'require_pinned_versions' "
+        "Unknown policy key: 'mcp.require_pinned_versions' "
         "(ignored; did you mean 'mcp.require_pinned_version'?)"
     ], _output(result)
 
