@@ -1,0 +1,7 @@
+{
+  "id": "team.detect_personal_source_order",
+  "phase": 0,
+  "oracle_tier": "semantic",
+  "law": "A developer's own harness comes from the first source that names one: the saved choice for this clone, the harness session the command runs in, harness folders in the home directory, then harness folders in the repository that git does not track.",
+  "forward": "#5955"
+}

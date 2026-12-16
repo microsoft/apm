@@ -1,0 +1,7 @@
+{
+  "id": "team.detect_tracked_folder_is_team",
+  "phase": 0,
+  "oracle_tier": "semantic",
+  "law": "A harness folder git tracks in the repository is the team's signal and never becomes a developer's personal harness.",
+  "forward": "#5955"
+}

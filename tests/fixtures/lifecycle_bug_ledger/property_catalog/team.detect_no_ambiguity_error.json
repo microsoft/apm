@@ -1,0 +1,7 @@
+{
+  "id": "team.detect_no_ambiguity_error",
+  "phase": 0,
+  "oracle_tier": "semantic",
+  "law": "Several harnesses never cause an ambiguity error: they are all selected.",
+  "forward": "#5955"
+}

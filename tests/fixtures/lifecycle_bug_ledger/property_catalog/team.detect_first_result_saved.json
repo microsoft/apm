@@ -1,0 +1,7 @@
+{
+  "id": "team.detect_first_result_saved",
+  "phase": 0,
+  "oracle_tier": "semantic",
+  "law": "A clone keeps its saved personal choice: a harness installed later is named in one hint, once, and is never picked up silently.",
+  "forward": "#5955"
+}

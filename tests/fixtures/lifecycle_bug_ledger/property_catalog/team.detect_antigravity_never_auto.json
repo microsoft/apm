@@ -1,0 +1,7 @@
+{
+  "id": "team.detect_antigravity_never_auto",
+  "phase": 0,
+  "oracle_tier": "semantic",
+  "law": "antigravity is never selected automatically from a project or home folder; only an explicit request selects it.",
+  "forward": "#5955"
+}
