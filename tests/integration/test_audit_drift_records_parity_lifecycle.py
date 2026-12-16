@@ -115,7 +115,7 @@ def _clashing_hooks_package(root: Path, name: str) -> None:
     write(root / ".apm/instructions/style.instructions.md", '---\napplyTo: "**"\n---\nOther.\n')
 
 
-def test_a_live_package_rendering_onto_a_served_file_replays_all_live(
+def test_a_served_file_keeps_its_recorded_owner_served(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     world = ReplayWorld.create(tmp_path, apm_binary_path)
@@ -134,8 +134,8 @@ def test_a_live_package_rendering_onto_a_served_file_replays_all_live(
     served, live = _same_verdict(world, "--ci", "--no-fail-fast")
     assert served.returncode == live.returncode
     assert _SUMMARY.search(live.stderr) is None
-    # The clash sent the whole replay live: nothing is reported as served.
-    assert _replay_counts(world, records=True) == ("0", "2")
+    # The recorded owner keeps its served file; only the live package replays (#6751).
+    assert _replay_counts(world, records=True) == ("1", "1")
     assert _replay_counts(world, records=False) == ("0", "2")
     _same_verdict(world)
 
