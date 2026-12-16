@@ -25,7 +25,6 @@ from apm_cli.adapters.client.base import (
     _has_env_placeholder,
     _stringify_env_literal,
     _translate_env_placeholder,
-    registry_field_is_required,
 )
 from apm_cli.adapters.client.codex import CodexClientAdapter
 from apm_cli.adapters.client.hermes import HermesClientAdapter
@@ -55,6 +54,7 @@ from apm_cli.marketplace.models import (
     MarketplacePlugin,
     MarketplaceSource,
 )
+from apm_cli.mcp_required_marker import registry_field_is_required
 from apm_cli.utils.archive import (
     ArchiveError,
     _check_archive_member,

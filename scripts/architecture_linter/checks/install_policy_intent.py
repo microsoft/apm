@@ -48,6 +48,10 @@ from scripts.architecture_linter.checks.install_policy_gitlab_and_bundle import 
     check_remote_read_reuse,
     check_require_hashes_enforcement,
 )
+from scripts.architecture_linter.checks.install_policy_mcp_pin_roots import (
+    RULE_POLICY_MCP_PIN_ROOTS,
+    check_policy_mcp_pin_roots,
+)
 from scripts.architecture_linter.checks.install_policy_mcp_transport import (
     RULE_POLICY_MCP_TRANSPORT,
     check_policy_mcp_transport_projection,
@@ -140,6 +144,16 @@ EXTRA_RULES: tuple[Rule, ...] = (
             "Only the verified-state record reuses a remote read, dropped once user code ran."
         ),
         check=check_remote_read_reuse,
+    ),
+    Rule(
+        id=RULE_POLICY_MCP_PIN_ROOTS,
+        group=GROUP,
+        guard_ids=(RULE_POLICY_MCP_PIN_ROOTS,),
+        description=(
+            "Every MCP policy entry judges pins on the roots policy/mcp_version_pinning.py"
+            "::root_mcp_policy_inputs decides."
+        ),
+        check=check_policy_mcp_pin_roots,
     ),
     Rule(
         id=RULE_POLICY_MCP_TRANSPORT,

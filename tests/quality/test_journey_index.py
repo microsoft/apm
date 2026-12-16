@@ -322,6 +322,11 @@ def test_one_owner_decides_whether_a_journey_command_mutates() -> None:
         # O6/O9 compare project snapshots only: a user-scope install earns neither.
         (["apm", "install", "-g", "--frozen"], False),
         (["apm", "audit", "--ci"], False),
+        # profile apply and reset write this checkout's copies; save writes APM_HOME only.
+        (["apm", "profile", "apply", "mine"], True),
+        (["apm", "profile", "reset"], True),
+        (["apm", "profile", "apply", "mine", "--dry-run"], False),
+        (["apm", "profile", "save", "mine", "./pkg"], False),
         (["git", "add", "."], False),
     ):
         step = {"n": 1, "argv": [argv]}
