@@ -306,6 +306,8 @@ def read_trusted(path: Path, *, system: bool) -> bytes:
         raise
     except OSError as exc:
         raise AdminPolicyRefused(f"{path} cannot be read ({exc.strerror or exc})") from exc
+    except ValueError as exc:  # an embedded NUL: never a path the OS can open
+        raise AdminPolicyRefused(f"{path!r} is not a valid path ({exc})") from exc
 
 
 def _read_trusted(path: Path, *, system: bool) -> bytes:
@@ -577,7 +579,17 @@ def with_admin_layer(discover):
         admin, failure = admin_layer_for(project_root, **flags)
         if failure is not None:
             return failure
-        return compose_admin_layer(project_root, admin, discover(project_root, **options))
+        if admin is None:
+            return discover(project_root, **options)
+        from .outcome_routing import POLICY_DISCOVERY_ERRORS, discovery_failure_result
+
+        try:
+            below = discover(project_root, **options)
+        except POLICY_DISCOVERY_ERRORS as exc:
+            # A failing lower layer never discards a loaded admin layer (#6724 review):
+            # it routes, and the admin restrictions still apply or the command blocks.
+            below = discovery_failure_result(exc)
+        return compose_admin_layer(project_root, admin, below)
 
     return composed
 
