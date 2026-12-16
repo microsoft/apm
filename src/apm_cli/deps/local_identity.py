@@ -139,6 +139,35 @@ def _absolute_identity(anchor: str) -> bool:
     return PurePosixPath(anchor).is_absolute() or PureWindowsPath(anchor).is_absolute()
 
 
+def absolute_anchor_disclosures(refs: Iterable[Any]) -> list[str]:
+    """One line per local dependency the lockfile records by an absolute anchor.
+
+    Proposed OpenAPM 0.1.93 clause (h) (#2818): an anchor stays relative to the
+    project unless the source lies outside the project's repository (or shares no
+    bounded ancestor with it); then the lockfile records the absolute path and
+    install output must say so. The path is rendered through
+    :func:`apm_cli.core.json_envelope.local_path_field`, so CI logs show a label.
+    """
+    from ..core.json_envelope import local_path_field
+
+    lines: list[str] = []
+    seen: set[str] = set()
+    for ref in refs:
+        anchor = getattr(ref, "anchored_local_path", None)
+        if not getattr(ref, "is_local", False) or not anchor or anchor in seen:
+            continue
+        if not _absolute_identity(anchor):
+            continue
+        seen.add(anchor)
+        declared = getattr(ref, "local_path", None) or anchor
+        lines.append(
+            f"apm.lock.yaml records local package '{declared}' by its absolute path "
+            f"{local_path_field(anchor, mode='text')}: it lies outside the project's "
+            "repository, so the lockfile names a location on this machine."
+        )
+    return lines
+
+
 def _same_entry(first: Path, second: Path) -> bool:
     try:
         return os.path.samefile(first, second)

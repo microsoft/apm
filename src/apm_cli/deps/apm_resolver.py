@@ -632,9 +632,8 @@ class APMDependencyResolver:
             expanded = self._expand_remote_parent_local_path(parent_dep, parent_pkg, child_dep)
             return pin_policy.pin_same_repo_child(expanded)
         except PathTraversalError as exc:
-            self._reject_remote_parent_local_path(
-                child_dep, parent_pkg, pin_policy.refusal_detail(exc)
-            )
+            detail = pin_policy.refusal_detail(exc)
+            self._reject_remote_parent_local_path(child_dep, parent_pkg, detail)
             return None
 
     def _resolve_marketplace_dep(

@@ -97,11 +97,19 @@ ORIGIN_UNREACHABLE = (
 
 
 def refusal_detail(exc: Exception) -> str:
-    """The fixed diagnostic detail for a refusal; a path guard's own message is never shown."""
+    """The fixed diagnostic detail for a refusal; a path guard's own message is never shown.
+
+    A child refused for want of a commit carries the one command that pins it.
+    """
     reason, code = (
         (exc.reason, exc.code) if isinstance(exc, RemotePathRefusal) else OUTSIDE_REPOSITORY
     )
-    return f"{reason} (reason: {code})."
+    detail = f"{reason} (reason: {code})."
+    if code == NO_RESOLVED_COMMIT[1]:
+        from ..core.remediation import SAME_REPO_CHILD_UNPINNED
+
+        detail += " " + SAME_REPO_CHILD_UNPINNED.sentence()
+    return detail
 
 
 def inherit_remote_parent_fields(

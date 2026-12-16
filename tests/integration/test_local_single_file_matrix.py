@@ -792,6 +792,45 @@ def test_a_refused_remote_parent_path_fails_the_install(
     assert outside.read_bytes() == _content("consumer-only bytes")
 
 
+def test_each_absolute_local_anchor_is_disclosed_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#2818 G4, proposed OpenAPM 0.1.93 clause (h): a local package outside the project's
+    repository and sharing only HOME's parent with it is locked by its absolute path, and
+    install output discloses each such anchor once; in CI the line shows a label, never
+    the path."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    packages = LocalPackageFactory(scenario.isolated.package_root)
+    packages.create("lib-b", targets=("copilot",))
+    packages.create("lib-a", dependencies=("../lib-b",), targets=("copilot",))
+    scenario.factory.replace_apm_dependencies(scenario.project, ("../../packages/lib-a",))
+
+    result = scenario.run("install", *_INSTALL)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    rows = load_yaml(scenario.project.root / "apm.lock.yaml")["dependencies"]
+    absolute = sorted(
+        row["anchored_local_path"]
+        for row in rows
+        if Path(row.get("anchored_local_path") or "x").is_absolute()
+    )
+    assert absolute, rows
+    for anchor in absolute:
+        assert output.count(f"by its absolute path {anchor}:") == 1, output
+    assert output.count("by its absolute path") == len(absolute), output
+
+    ci = {**scenario.env, "CI": "true", "GITHUB_ACTIONS": "true"}
+    rerun = scenario.runner.run(
+        ("install", *_INSTALL), scenario_id="local-anchor-ci", cwd=scenario.project.root, env=ci
+    )
+
+    ci_output = " ".join((rerun.stdout + rerun.stderr).split())
+    assert rerun.returncode == 0, ci_output
+    assert ci_output.count("by its absolute path [local-path]") == len(absolute), ci_output
+    for anchor in absolute:
+        assert anchor not in ci_output, ci_output
+
+
 @pytest.mark.parametrize(("kind", "directory"), _KINDS)
 def test_nested_file_anchors_and_redirected_root(
     tmp_path: Path, apm_binary_path: Path, kind: str, directory: str

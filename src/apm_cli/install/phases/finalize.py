@@ -21,7 +21,7 @@ from apm_cli.core.remediation import (
     USER_ROOT_CONTEXT_COMPILE,
     USER_ROOT_CONTEXT_DECLARE,
 )
-from apm_cli.utils.console import _rich_success
+from apm_cli.utils.console import _rich_info, _rich_success
 
 if TYPE_CHECKING:
     from apm_cli.core.command_logger import CommandLogger
@@ -530,10 +530,22 @@ def run(ctx: InstallContext) -> InstallResult:
         _hint_project_trust(ctx)
 
     _report_kept_overwrites(ctx)
+    _disclose_absolute_anchors(ctx)
 
     from apm_cli.install.outcome import result_from_install_context
 
     return result_from_install_context(ctx)
+
+
+def _disclose_absolute_anchors(ctx: InstallContext) -> None:
+    """One [i] line per absolute anchored_local_path the lockfile records (#2818 G4)."""
+    from apm_cli.deps.local_identity import absolute_anchor_disclosures
+
+    for line in absolute_anchor_disclosures(ctx.deps_to_install):
+        if ctx.logger is not None:
+            ctx.logger.info(line, symbol="info")
+        else:
+            _rich_info(line, symbol="info")
 
 
 def kept_overwrites_fail_install(ctx: InstallContext) -> bool:

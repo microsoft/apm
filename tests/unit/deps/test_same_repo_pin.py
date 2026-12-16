@@ -237,7 +237,10 @@ def test_a_same_repo_file_with_no_knowable_commit_is_refused(tmp_path: Path, cap
     assert fetched == [None]
     assert resolver._rejected_remote_local_keys == {"./prompts/review.prompt.md"}
     assert origin.calls == []
-    assert "(reason: no-resolved-commit)" in _reason(capsys)
+    reason = _reason(capsys)
+    assert "(reason: no-resolved-commit)" in reason, reason
+    remedy = "Run 'apm update' to pin it to the commit its declaring package's ref resolves to."
+    assert remedy in reason, reason
 
 
 def test_an_update_pins_a_same_repo_file_to_the_commit_it_resolves(tmp_path: Path) -> None:

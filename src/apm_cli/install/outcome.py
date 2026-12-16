@@ -291,9 +291,17 @@ def direct_dependency_failed(ctx: InstallContext) -> bool:
 
 
 def selected_dependency_failed(ctx: InstallContext) -> bool:
-    """Whether a direct dependency, or one the selected graph reaches, failed (#5463)."""
+    """Whether a direct dependency, or one the selected graph reaches, failed (#5463).
+
+    A refused remote-declared path counts too (#2818 G5): it is no node of the
+    graph, so an unchanged update would otherwise report it as current.
+    """
     selected = {dep.get_unique_key() for dep in ctx.deps_to_install}
-    return direct_dependency_failed(ctx) or bool(set(ctx.callback_failures) & selected)
+    return (
+        direct_dependency_failed(ctx)
+        or bool(set(ctx.callback_failures) & selected)
+        or remote_local_path_refused(ctx)
+    )
 
 
 def _direct_virtual_subdirectory_failed(ctx: InstallContext) -> bool:
