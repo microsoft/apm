@@ -447,6 +447,27 @@ def admin_layer_for(
     return discover_admin_layer(project_root, no_cache=no_cache, cache_only=cache_only)
 
 
+def with_admin_layer(discover):
+    """Discovery's chain entry, composed beneath the admin layer (#3703 slice 2): a
+    refused ``APM_POLICY_DISABLE=1`` or an admin failure blocks first; every policy
+    *discover* resolves then only tightens the admin layer."""
+    import functools
+
+    @functools.wraps(discover)
+    def composed(project_root: Path, **options) -> PolicyFetchResult:
+        from .discovery import policy_disabled_by_env
+
+        if policy_disabled_by_env():
+            return discover(project_root, **options)
+        flags = {key: bool(options.get(key)) for key in ("no_cache", "cache_only")}
+        admin, failure = admin_layer_for(project_root, **flags)
+        if failure is not None:
+            return failure
+        return compose_admin_layer(project_root, admin, discover(project_root, **options))
+
+    return composed
+
+
 def discover_admin_layer(
     project_root: Path, *, no_cache: bool, cache_only: bool
 ) -> tuple[PolicyFetchResult | None, PolicyFetchResult | None]:

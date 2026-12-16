@@ -142,6 +142,22 @@ def resolve_mcp_targets(**kwargs: Any) -> ResolvedMcpTargets:
     return ResolvedMcpTargets(None if runtimes is None else tuple(runtimes))
 
 
+def _warn_required_marker_conflicts(
+    servers: list[str], server_info_cache: dict[str, Any], logger: Any
+) -> None:
+    """One [!] per server whose registry fields disagree across required spellings (#6634)."""
+    for name in servers:
+        from apm_cli.mcp_required_marker import required_marker_conflicts
+
+        fields = required_marker_conflicts(server_info_cache.get(name))
+        if fields:
+            logger.warning(
+                f"MCP server '{name}' marks {', '.join(fields)} both required and optional "
+                "across isRequired, is_required and required; isRequired decides, then "
+                "is_required, then required."
+            )
+
+
 def _announce_registry_endpoint(registry_client: Any, logger: Any) -> None:
     """Name the registry endpoint a dependency group resolves against.
 
@@ -292,6 +308,7 @@ def _install_registry_group(  # noqa: PLR0913
             server_info_cache = _overlaid_server_infos(
                 operations, servers_to_install, group_dep_map, known=known
             )
+            _warn_required_marker_conflicts(servers_to_install, server_info_cache, logger)
 
             # Collect env and runtime variables
             # Only a plain reference resolved through this default-registry group
@@ -344,6 +361,7 @@ def _install_registry_group(  # noqa: PLR0913
                         native_hashes=native_hashes,
                         registry_info=True,
                         runtime_vars=shared_runtime_vars,
+                        declaration=group_dep_map.get(dep),
                     ):
                         continue
                     installed_servers: set[str] = set()
@@ -1410,6 +1428,7 @@ def _install_self_defined_deps(
                 stored_config=stored_mcp_configs.get(dep.name),
                 managed_target_servers=managed_target_servers,
                 native_hashes=native_hashes,
+                declaration=dep,
             ):
                 continue
             installed_servers: set[str] = set()

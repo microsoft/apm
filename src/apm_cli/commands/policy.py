@@ -31,6 +31,7 @@ from ..policy.discovery import (
     _redact_policy_ref,
     discover_policy_with_chain,
 )
+from ..policy.parser import policy_schema_pin
 from ..policy.schema import ApmPolicy
 from ..utils.console import (
     RICH_AVAILABLE,
@@ -200,7 +201,7 @@ def _build_report(
     if scope == "user" and not result.source:
         source_label = "none"
 
-    return {
+    report = {
         "scope": scope,
         "outcome": result.outcome or "unknown",
         "source": source_label,
@@ -217,6 +218,11 @@ def _build_report(
         "rule_counts": counts,
         "rule_summary": _summarize_rules(counts),
     }
+    pin = policy_schema_pin(result.policy)
+    if pin is not None:
+        # Only a pinned policy carries the key: unpinned reports stay as before (#6626).
+        report["schema_pin"] = pin
+    return report
 
 
 # -- Renderers ------------------------------------------------------
@@ -234,6 +240,7 @@ def _render_table(report: dict[str, Any]) -> None:
         ("Outcome", report["outcome"]),
         ("Source", report["source"]),
         ("Enforcement", report["enforcement"]),
+        *([("Schema pin", report["schema_pin"])] if "schema_pin" in report else []),
         ("Cache age", report["cache_age_human"]),
         (
             "Extends chain",
@@ -259,8 +266,12 @@ def _render_table(report: dict[str, Any]) -> None:
             )
             table.add_column("Field", style="bold white", no_wrap=True)
             table.add_column("Value", style="white")
+            from rich.text import Text
+
             for field_name, value in rows:
-                table.add_row(field_name, value)
+                # A pin is one long URL: fold it rather than cut it to an ellipsis.
+                cell = Text(value, overflow="fold") if field_name == "Schema pin" else value
+                table.add_row(field_name, cell)
             console.print(table)
             if report.get("error"):
                 _rich_panel(

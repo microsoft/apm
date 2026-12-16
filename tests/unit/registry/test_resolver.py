@@ -425,9 +425,10 @@ class TestFailurePaths:
             resolver.download_package(dep, tmp_path / "p")
 
     def test_malformed_range_ref_rejected_at_resolve(self, tmp_path):
-        # A range-shaped but malformed selector ('^1.0') is a user error, not a
-        # literal tag -- the resolver rejects it with a clear "invalid semver
-        # range" message rather than exact-matching it into a "not found".
+        # A range-shaped but malformed selector ('^1.0.a': a non-numeric part)
+        # is a user error, not a literal tag -- the resolver rejects it with a
+        # clear "invalid semver range" message rather than exact-matching it
+        # into a "not found". A two-part '^1.0' is a valid range (#6702).
         fake = MagicMock(spec=RegistryClient)
         fake.list_versions.return_value = [
             VersionEntry(
@@ -437,7 +438,7 @@ class TestFailurePaths:
         resolver = _make_resolver(fake)
         dep = DependencyReference(
             repo_url="acme/x",
-            reference="^1.0",
+            reference="^1.0.a",
             source="registry",
             registry_name="corp-main",
         )

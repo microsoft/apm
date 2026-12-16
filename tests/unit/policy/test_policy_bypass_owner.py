@@ -132,7 +132,9 @@ _SWITCH_READERS = {
     ("personal/plan.py", "_project_policy"): "refuses",
     ("policy/install_preflight.py", "enforced_entry_policy"): "refuses",
     ("policy/admin_source.py", "refuse_disabled_under_required_admin"): "the owner",
-    ("policy/discovery.py", "discover_policy_with_chain"): "refuses",
+    ("policy/discovery.py", "discover_policy_with_chain"): "wrapped by with_admin_layer",
+    ("policy/admin_source.py", "with_admin_layer"): "refuses",
+    ("policy/admin_source.py", "composed"): "refuses",
     ("commands/audit.py", "_resolve_fail_on_drift"): "audit refuses at entry",
     ("install/noop_diff.py", "_policy_admits"): "install and update refuse at entry",
     ("policy/install_preflight.py", "run_policy_preflight"): "install refuses at entry",
@@ -177,3 +179,16 @@ def test_the_resolver_never_resolves_a_refused_switch_silently(monkeypatch, tmp_
 
     assert result.policy is None, result
     assert f"APM_POLICY_DISABLE=1 is refused: {label}" in (result.error or ""), result
+
+
+def test_the_chain_entry_is_wrapped_by_the_admin_layer() -> None:
+    """discover_policy_with_chain refuses through with_admin_layer, so the wrapper must
+    stay on it: dropping the decorator would leave the refused switch unnamed."""
+    tree = ast.parse((_SRC / "policy/discovery.py").read_text(encoding="utf-8"))
+    entry = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "discover_policy_with_chain"
+    )
+
+    assert "with_admin_layer" in {ast.unparse(d) for d in entry.decorator_list}

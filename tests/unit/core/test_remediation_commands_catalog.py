@@ -121,6 +121,10 @@ COMPONENT_ONLY: dict[str, str] = {
         "test_apply_never_writes_through_a_link_swapped_in_after_the_check (#6358)"
     ),
     "profile-reset-first": _PROFILE_PROOF,
+    "profile-save-first": (
+        "executed end to end by tests/lifecycle/scenarios/test_personal_profile.py::"
+        "test_the_printed_remedy_for_an_unknown_profile_runs (#6666)"
+    ),
     "profile-team-install": _PROFILE_PROOF,
     "prune-replaced-parent": (
         "executed outside the command families here: "

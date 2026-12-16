@@ -22,6 +22,7 @@ from apm_cli.install.commit_gate import (
 )
 from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.models.dependency.reference import DependencyReference
+from apm_cli.policy.mcp_version_pinning import McpPolicySubjects
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-install-commit-order")]
 
@@ -101,9 +102,30 @@ def preflight(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return called
 
 
+def test_root_declarations_are_judged_when_no_server_is_written_here(
+    preflight: Mock, tmp_path: Path
+) -> None:
+    """Every server here loads natively, so APM writes none of them, yet an unpinned
+    root declaration still meets the pin rule rather than skipping policy (#6590)."""
+    native, root = _server("n", {"claude"}), SimpleNamespace(name="r", version="latest")
+    enforce_mcp_policy(
+        McpPolicySubjects([native], [root]),
+        require_deps=lambda: [],
+        brought_in_by=None,
+        runtime="claude",
+        target_decision=None,
+        user_scope=False,
+        project_root=tmp_path,
+        no_policy=False,
+        logger=None,
+    )
+    judged = preflight.call_args.kwargs["mcp_deps"]
+    assert (list(judged), judged.roots) == ([], [root])
+
+
 def test_no_subject_and_no_target_projection_skips_policy(preflight: Mock, tmp_path: Path) -> None:
     enforce_mcp_policy(
-        [_server("n", {"claude"})],
+        McpPolicySubjects([_server("n", {"claude"})], []),
         require_deps=lambda: [],
         brought_in_by=None,
         runtime="claude",
@@ -123,7 +145,7 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
     monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
     server, logger, declared = _server("x"), object(), [object()]
     enforce_mcp_policy(
-        [server],
+        McpPolicySubjects([server], [server]),
         require_deps=lambda: declared,
         brought_in_by={"x": "acme/pkg"},
         runtime="claude",
@@ -153,7 +175,7 @@ def test_a_target_projection_is_judged_even_without_servers(
     preflight: Mock, tmp_path: Path
 ) -> None:
     enforce_mcp_policy(
-        [],
+        McpPolicySubjects([], []),
         require_deps=lambda: [],
         brought_in_by=None,
         runtime=None,
@@ -584,7 +606,7 @@ def test_policy_subjects_follow_the_target_decision_for_the_scope(
     decision = Mock()
     decision.runtime_targets_for_scope.return_value = ("claude",)
     enforce_mcp_policy(
-        [native, plain],
+        McpPolicySubjects([native, plain], [native, plain]),
         require_deps=lambda: [],
         brought_in_by=None,
         runtime=None,
