@@ -416,7 +416,7 @@ def test_a_target_made_personal_while_compile_waits_never_reaches_the_team_file(
     # The team compiles for claude. While `apm compile --target claude` waits for the
     # lifecycle lock, the holder (a concurrent `apm targets remove claude`) drops
     # claude from apm.yml. The split must be taken under the same lock as the writes,
-    # so the run deploys claude for you only: the shared CLAUDE.md never changes.
+    # so the run deploys claude for you only: no team file changes.
     from filelock import FileLock
 
     world = TeamWorld(tmp_path)
@@ -426,8 +426,8 @@ def test_a_target_made_personal_while_compile_waits_never_reaches_the_team_file(
     assert first.returncode == 0, _args(bob, first)
     new_rule = "Name every lock a compile takes."
     bob.write(".apm/instructions/lock.instructions.md", _INSTRUCTION.replace(_RULE, new_rule))
-    claude = bob.project / "CLAUDE.md"
-    before = claude.read_bytes()
+    # apm.yml is the holder's own edit; every other team file must stay as it was.
+    tracked = {path: d for path, d in _tracked(bob).items() if path != "apm.yml"}
     lock = FileLock(str(Path(bob.env["APM_HOME"]) / ".apm-lifecycle.lock"))
 
     with lock.acquire(timeout=5):
@@ -447,14 +447,13 @@ def test_a_target_made_personal_while_compile_waits_never_reaches_the_team_file(
 
     args = (run.returncode, stdout[-3000:], stderr[-3000:])
     assert run.returncode == 0, args
-    assert claude.read_bytes() == before, args
-    assert new_rule not in claude.read_text(encoding="utf-8"), args
+    assert {path: d for path, d in _tracked(bob).items() if path != "apm.yml"} == tracked, args
     assert new_rule in (bob.project / _LOCAL).read_text(encoding="utf-8"), args
 
 
 def test_an_uncontended_team_target_compile_still_writes_the_team_file(tmp_path: Path) -> None:
     # Control for the cell above: with no concurrent change, a team target is compiled
-    # into the shared CLAUDE.md as before, under the one lock.
+    # into the team's files as before, under the one lock.
     world = TeamWorld(tmp_path)
     _team(world, targets="claude")
     bob = world.dev("bob", harness="claude")
@@ -462,12 +461,15 @@ def test_an_uncontended_team_target_compile_still_writes_the_team_file(tmp_path:
     assert first.returncode == 0, _args(bob, first)
     new_rule = "Name every lock a compile takes."
     bob.write(".apm/instructions/lock.instructions.md", _INSTRUCTION.replace(_RULE, new_rule))
+    tracked = _tracked(bob)
 
     result = bob.apm("compile", "--target", "claude")
 
     args = _args(bob, result)
     assert result.returncode == 0, args
-    assert new_rule in (bob.project / "CLAUDE.md").read_text(encoding="utf-8"), args
+    changed = [path for path, digest in _tracked(bob).items() if tracked.get(path) != digest]
+    assert changed, args
+    assert any(new_rule in (bob.project / p).read_text(encoding="utf-8") for p in changed), args
     assert "Another APM operation is running" not in result.stdout + result.stderr, args
     assert not (bob.project / _LOCAL).exists(), args
 
