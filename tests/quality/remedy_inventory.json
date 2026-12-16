@@ -498,6 +498,15 @@
       "outcome": "the JSON preview lists acme/release-kit moving to v1.1.0 and applies nothing: apm.lock.yaml keeps the v1.0.0 commit"
     },
     {
+      "id": "src/apm_cli/commands/_update_json.py::_resolve_scope | apm update{selection} --dry-run --format json",
+      "command": "apm update{selection} --dry-run --format json",
+      "placeholders": [
+        "{selection}"
+      ],
+      "step": "J33:5",
+      "outcome": "outside a project the refusal repeats the selection; inside the project the printed preview of acme/release-kit reports v1.1.0 and applies nothing: apm.lock.yaml keeps the v1.0.0 commit"
+    },
+    {
       "id": "src/apm_cli/commands/approve.py::_confirm_first_approval | apm approve --pending",
       "command": "apm approve --pending",
       "placeholders": []

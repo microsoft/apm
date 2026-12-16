@@ -3835,10 +3835,11 @@ journeys:
     oracles:
     - O5
   - n: 4
-    cmd: 'apm update --format json outside any project (refused)'
+    cmd: 'apm update acme/release-kit --format json outside any project (refused)'
     argv:
     - - apm
       - update
+      - acme/release-kit
       - --format
       - json
     kind: apm
@@ -3849,10 +3850,11 @@ journeys:
     oracles:
     - O3
   - n: 5
-    cmd: 'apm update --dry-run --format json inside the project (step 4''s printed preview)'
+    cmd: 'apm update acme/release-kit --dry-run --format json inside the project (step 4''s printed preview)'
     argv:
     - - apm
       - update
+      - acme/release-kit
       - --dry-run
       - --format
       - json

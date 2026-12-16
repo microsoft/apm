@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
@@ -53,13 +53,20 @@ def _refuse(code: str, message: str) -> None:
     raise JsonOutcome(refusal_report(code, message), 1)
 
 
-def _resolve_scope(global_: bool, check_only: bool, project_manifest: Path | None):
+def _resolve_scope(
+    global_: bool,
+    check_only: bool,
+    project_manifest: Path | None,
+    packages: Sequence[str] = (),
+):
     """``(scope, project_root)``, or a refusal document and exit 1.
 
     *project_manifest* is what ``apm update`` already discovered (None when
     there is no project, or when the only manifest is at or above $HOME).
+    *packages* is the user's selection; the no-project preview repeats it.
     """
     from apm_cli.core.scope import InstallScope, get_manifest_path
+    from apm_cli.install.manifest_journal import shell_words
 
     if check_only:
         # Refused in every scope: --check never means "apply" in JSON output.
@@ -74,10 +81,12 @@ def _resolve_scope(global_: bool, check_only: bool, project_manifest: Path | Non
             _refuse(MANIFEST_NOT_FOUND, "No apm.yml found in the APM user home.")
         return InstallScope.USER, manifest_path.parent
     if project_manifest is None:
+        selection = f" {shell_words(list(packages))}" if packages else ""
         _refuse(
             PROJECT_SCOPE_REQUIRED,
             "Cannot update: no project apm.yml found. JSON output updates dependencies only: "
-            "run 'apm update --dry-run --format json' inside a project (or pass --global); "
+            f"run 'apm update{selection} --dry-run --format json' inside a project "
+            "(or pass --global); "
             "add --yes to apply.",
         )
     return InstallScope.PROJECT, project_manifest.parent
@@ -164,7 +173,9 @@ def run_update_json(
     *options* are the keyword arguments of the text flow (``_run_dep_update``)
     other than scope and project root, passed through unchanged.
     """
-    scope, project_root = _resolve_scope(global_, check_only, project_manifest)
+    scope, project_root = _resolve_scope(
+        global_, check_only, project_manifest, options.get("packages") or ()
+    )
     observer = UpdateObserver(lock_before=_read_lock_rows(project_root) or {})
     token = observe(observer)
     exit_code = 0

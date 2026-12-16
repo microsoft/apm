@@ -13,7 +13,7 @@ world:
     - "apm init -y --target copilot"
     - apm install acme/release-kit#6a2b9bdb90792fcee80ecbbb345b368446506e71
 # O4 reads JSON structure lines as repeats.
-allow_repeat: ["{", "}", "]", "},", '"commit": "<SHA40>"']
+allow_repeat: ["{", "}", "]", "],", "},", '"commit": "<SHA40>"']
 steps:
   # Step 1: --check never applies, so JSON output refuses it and names the preview.
   - n: 1
@@ -34,7 +34,8 @@ steps:
     exit: 0
     files: []
     key_lines: ['"outcome": "preview"', '"ref": "v1.1.0"']
-  # Steps 3-5: outside any project JSON output refuses and names the preview;
+  # Steps 3-5: outside any project JSON output refuses and names the preview of the
+  # same selection;
   # run back inside the project as printed, it reports the update and applies nothing.
   - n: 3
     run: [mkdir ../outside]
@@ -42,20 +43,20 @@ steps:
     files: []
     chdir: ../outside
   - n: 4
-    run: [apm update --format json]
+    run: [apm update acme/release-kit --format json]
     exit: 1
     files: []
     chdir: ../project
-    key_lines: ["run 'apm update --dry-run --format json' inside a project (or pass --global); add --yes to apply."]
+    key_lines: ["run 'apm update acme/release-kit --dry-run --format json' inside a project (or pass --global); add --yes to apply."]
   - n: 5
     hint:
       from: 4
-      advice: apm update --dry-run --format json
+      advice: apm update acme/release-kit --dry-run --format json
       values: {}
       outcome:
         has: {apm.lock.yaml: [6a2b9bdb90792fcee80ecbbb345b368446506e71]}
         lacks: {apm.lock.yaml: [c9663563]}
-    run: [apm update --dry-run --format json]
+    run: [apm update acme/release-kit --dry-run --format json]
     exit: 0
     files: []
     key_lines: ['"outcome": "preview"', '"ref": "v1.1.0"']
