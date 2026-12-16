@@ -350,3 +350,19 @@ def test_an_edited_sealed_skill_is_refused_by_discovery_and_selection_not_skippe
     read = discover_skills if layout.startswith("skills/") else _apm_layout_skills
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
         read(image)
+
+
+def test_a_skills_config_edited_past_the_size_limit_is_refused_not_ignored(
+    tmp_path: Path,
+) -> None:
+    """The size guard must not answer before the seal does: an oversized edit of a
+    sealed config is refused, never ignored so its skill paths silently drop."""
+    from apm_cli.integration.skill_discovery import DEFAULT_LIMITS, discover_skills
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, "skills.sh.json", '{"paths": ["skills"]}')
+    padding = " " * (DEFAULT_LIMITS.max_config_bytes + 1)
+    member.write_text('{"paths": ["elsewhere"]}' + padding, encoding="utf-8")
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        discover_skills(member.parent)
