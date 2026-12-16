@@ -98,13 +98,18 @@ def _defer_to_lockfile_commit(journal: DeployJournal) -> bool:
     )
 
     def put_back() -> None:
+        # restore() discards the journal once every path is back, and otherwise keeps
+        # the pre-command copies in a recovery folder: never delete that folder here.
         issues = journal.restore()
-        journal.discard()
         if issues:  # never let a failed commit read as "nothing changed"
-            from apm_cli.utils.console import _rich_error
+            from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
+            from apm_cli.utils.console import _rich_error, _rich_warning
 
             for path, why in issues:
-                _rich_error(f"Could not put {path} back after the failed command: {why}")
+                if why == RETAINED_COPIES_REASON:
+                    _rich_warning(f"The pre-command copies are kept in {path}.")
+                else:
+                    _rich_error(f"Could not put {path} back after the failed command: {why}")
 
     if not unless_lockfile_commits(put_back):
         return False

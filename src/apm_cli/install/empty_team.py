@@ -30,6 +30,55 @@ def declared(ctx) -> bool:
     return declaration is not None and declaration.empty_team
 
 
+_PRESERVED = "empty-team-preserved"
+
+
+def protect_preserved(ctx) -> None:
+    """Mark read-only, for this install's writers, every file a prior team record names.
+
+    req-mf-030 (c): with ``targets: []`` a prior record is preserved unchanged, and a
+    preserved file is changed only by the migration or by removing its dependency, so
+    no deploy, ``--force`` or not, in git or out, rewrites or recreates it.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    lock = getattr(ctx, "existing_lockfile", None)
+    memo = invocation_memo(_PRESERVED)
+    if memo is None or lock is None or not declared(ctx):
+        return
+    paths = {
+        path.replace("\\", "/").rstrip("/")
+        for dependency in lock.dependencies.values()
+        for path in dependency.deployed_files
+    }
+    memo["paths"] = paths
+    memo["folders"] = {parent for path in paths for parent in _ancestors(path)}
+
+
+def _ancestors(path: str) -> list[str]:
+    parts = path.split("/")
+    return ["/".join(parts[:index]) for index in range(1, len(parts))]
+
+
+def preserved_refusal(rel_path: str) -> str | None:
+    """The one line for a write the empty team's preserved record keeps, else ``None``."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_PRESERVED)
+    if not memo:
+        return None
+    key = rel_path.replace("\\", "/").rstrip("/")
+    if key not in memo["paths"] and key not in memo["folders"]:
+        return None
+    from apm_cli.core.remediation import kept_note
+
+    return kept_note(
+        key,
+        "apm.lock.yaml keeps it for the team (targets: []), so no install rewrites it",
+        "Removing the last team target retires it.",
+    )
+
+
 def native_run_targets(ctx, names) -> list[str]:
     """The harnesses of this run that evaluate a team native plugin row.
 

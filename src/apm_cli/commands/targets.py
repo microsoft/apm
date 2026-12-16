@@ -405,12 +405,14 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
         deleted, kept, hook_files = retire_team_outputs(
             Path.cwd(), diagnostics, CommandLogger("targets remove")
         )
-    except Exception as exc:
+    except BaseException as exc:
         # The migration journal already put every other file back (all or nothing).
         from apm_cli.core.team_targets import restore_team_manifest
 
         if original is not None:
             restore_team_manifest(Path.cwd(), original)
+        if not isinstance(exc, Exception):
+            raise  # an interrupt stays an interrupt, with apm.yml put back
         again = " ".join(printable_ascii_text(name) for name in names)
         if isinstance(exc, ApplyRestoreIncomplete):
             # Only a complete restore may claim nothing changed: name what stayed changed.

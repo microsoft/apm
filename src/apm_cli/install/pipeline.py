@@ -901,6 +901,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         if scope == InstallScope.USER and not lockfile_only:
             _pin_recorded_user_links(ctx.project_root, existing_lockfile)
         transaction.journal_deploy_writes(ctx)
+        empty_team.protect_preserved(ctx)  # req-mf-030 (c): prior team files stay as they are
         materialization_session = _run_integration_phase(ctx)
 
         # A direct dependency failing integration fails the install; transitive ones continue.

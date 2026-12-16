@@ -169,6 +169,8 @@ def test_a_source_update_outside_git_keeps_the_preserved_team_record(tmp_path: P
     ana.write("apm.yml", manifest.replace("targets: [claude]", "targets: []"))
     before = _harness_records(ana)
     assert any(before.values()), before
+    preserved = ana.project / ".claude" / "skills" / "review" / "SKILL.md"
+    deployed = preserved.read_bytes()
     ana.write("packages/review/SKILL.md", _skill("review") + "Also check the tests.\n")
 
     result = ana.apm("install", "--target", "claude")
@@ -176,6 +178,8 @@ def test_a_source_update_outside_git_keeps_the_preserved_team_record(tmp_path: P
     args = _evidence("ana", result)
     assert result.returncode == 0, args
     assert _harness_records(ana) == before, f"a preserved team record changed: {args}"
+    assert preserved.read_bytes() == deployed, f"a preserved team file was rewritten: {args}"
+    assert "Kept .claude/skills/review" in result.stdout + result.stderr, args
 
 
 def test_a_hand_edit_to_an_empty_team_changes_nothing_on_disk(tmp_path: Path) -> None:
@@ -575,6 +579,78 @@ def test_a_failed_lockfile_write_leaves_every_file_byte_identical(tmp_path: Path
     assert failed.returncode == 1, args
     assert "apm.lock.yaml" in failed.stderr, args
     assert ana.snapshot() == before, args
+
+
+def test_a_failed_commit_whose_restore_fails_keeps_the_recovery_copies(tmp_path: Path) -> None:
+    """req-mf-030 (d): when the lockfile commit fails AND putting .claude/settings.json
+    back fails, the pre-command copies stay in the named recovery folder, never
+    deleted, and hold the settings bytes as they were before the command."""
+    from tests.lifecycle import driver
+
+    ana = _hooked_team(TeamWorld(tmp_path), "[claude]")
+    settings = (ana.project / ".claude" / "settings.json").read_bytes()
+
+    failed = driver.run(
+        ana,
+        ("targets", "remove", "claude"),
+        preload=_FAILING_LOCK_WRITE + _SETTINGS_RESTORE_FAILS,
+    )
+
+    args = _evidence("ana", failed)
+    output = failed.stdout + failed.stderr
+    assert failed.returncode == 1, args
+    assert "The pre-command copies are kept in " in output, args
+    kept = Path(output.split("The pre-command copies are kept in ", 1)[1].split(".\n", 1)[0])
+    assert kept.is_dir(), f"recovery folder deleted: {kept} {args}"
+    copies = [p.read_bytes() for p in kept.rglob("*") if p.is_file()]
+    assert settings in copies, f"no pre-command settings copy in {kept}: {args}"
+
+
+_INTERRUPT_AT = """
+import os as _os
+
+_real_unlink, _real_replace = _os.unlink, _os.replace
+
+
+def _unlink(path, *args, **kwargs):
+    if "{boundary}" == "migration" and _os.fspath(path).endswith("SKILL.md"):
+        raise KeyboardInterrupt
+    return _real_unlink(path, *args, **kwargs)
+
+
+def _replace(src, dst, *args, **kwargs):
+    if "{boundary}" == "commit" and _os.path.basename(_os.fspath(dst)) == "apm.lock.yaml":
+        raise KeyboardInterrupt
+    return _real_replace(src, dst, *args, **kwargs)
+
+
+_os.unlink, _os.replace = _unlink, _replace
+"""
+
+
+@pytest.mark.parametrize("boundary", ["migration", "commit"])
+def test_an_interrupted_migration_leaves_manifest_and_lock_consistent(
+    tmp_path: Path, boundary: str
+) -> None:
+    """req-mf-030 (d): a Ctrl-C inside the migration or at the lockfile commit leaves
+    apm.yml, apm.lock.yaml and every file as before; the re-run then converges."""
+    from tests.lifecycle import driver
+
+    ana = _hooked_team(TeamWorld(tmp_path), "[claude]")
+    before = ana.snapshot()
+
+    stopped = driver.run(
+        ana, ("targets", "remove", "claude"), preload=_INTERRUPT_AT.replace("{boundary}", boundary)
+    )
+
+    args = _evidence("ana", stopped)
+    assert stopped.returncode != 0, args
+    assert ana.snapshot() == before, args
+    again = ana.apm("targets", "remove", "claude")
+    args = _evidence("ana", again)
+    assert again.returncode == 0, args
+    assert not (ana.project / ".claude" / "skills" / "review").exists(), args
+    assert "targets: []" in (ana.project / "apm.yml").read_text(encoding="utf-8"), args
 
 
 def test_a_refused_hook_retirement_names_the_removal_that_finishes_it(tmp_path: Path) -> None:

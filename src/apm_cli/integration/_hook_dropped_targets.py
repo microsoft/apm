@@ -138,7 +138,7 @@ def _bytes_or_none(path: Path) -> bytes | None:
     if not path.is_file() or path.is_symlink():
         return None
     try:
-        return path.read_bytes()  # sealed-source-exempt: a hook config or sidecar
+        return path.read_bytes()
     except OSError:
         return None
 
