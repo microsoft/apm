@@ -106,6 +106,32 @@ def test_install_g_deploys_a_scripted_hook_under_the_claude_config_root(
         assert not (scene.home / ".claude").exists(), sorted(_files(scene.home))
 
 
+@pytest.mark.parametrize("relocated", [False, True], ids=["default-root", "home-relative"])
+def test_install_g_names_the_hook_sidecar_under_the_claude_config_root(
+    scene: HarnessScene, relocated: bool
+) -> None:
+    """#6756 thread: the install line names the ownership sidecar where the writer put
+    it, under CLAUDE_CONFIG_DIR=$HOME/alt as under the default ~/.claude."""
+    root = scene.home / ("alt" if relocated else ".claude")
+    if relocated:
+        scene.env["CLAUDE_CONFIG_DIR"] = str(root)
+    root.mkdir()
+    (scene.isolated.config_root / "hooks" / "guard.json").write_text(
+        _hook("./scripts/g.sh"), encoding="utf-8"
+    )
+
+    result = _install(scene)
+
+    assert result.returncode == 0, describe(result)
+    assert (root / "apm-hooks.json").is_file(), sorted(_files(scene.home))
+    said = result.stdout + result.stderr
+    named = "alt" if relocated else ".claude"
+    assert f"-> {named}/settings.json, {named}/apm-hooks.json" in said, describe(result)
+    if relocated:
+        assert ".claude/apm-hooks.json" not in said, describe(result)
+        assert not (scene.home / ".claude").exists(), sorted(_files(scene.home))
+
+
 def _foreign(*paths: Path) -> str:
     """APM_TEST_FOREIGN_OWNED roots faking another owner for *paths* (both spellings)."""
     import os
