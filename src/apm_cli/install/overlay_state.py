@@ -577,7 +577,10 @@ def retire_uninstalled(project_root: Path, lockfile) -> list[str]:
     removes what install deployed, personal outputs included); returns one kept
     note per edited file left in place."""
     from apm_cli.core.remediation import kept_note
+    from apm_cli.core.scope import is_user_scope_root
 
+    if is_user_scope_root(project_root):
+        return []  # user scope selects no personal harness, so it holds no receipt
     alive = live_owners(lockfile)
     receipt = load_receipt(project_root)
     keep = {path for path, entry in receipt.items() if not entry.owner or entry.owner in alive}
