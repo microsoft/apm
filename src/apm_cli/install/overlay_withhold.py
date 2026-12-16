@@ -477,9 +477,45 @@ def note_personal_changes(ctx, previous, current, deleted) -> None:
     record = getattr(getattr(ctx, "logger", None), "record_personal_changes", None)
     if record is not None and written + len(deleted):
         record(written + len(deleted))
-    from apm_cli.install.overlay_state import name_shared_exclusion
+    added = set(current) - set(previous)  # named by name_stageable_personal, once published
+    ctx.personal_added = {*(getattr(ctx, "personal_added", ()) or ()), *added}
 
-    name_shared_exclusion(ctx, sorted(set(current) - set(previous)))
+
+def name_stageable_personal(ctx) -> None:
+    """Once this run's personal files are published, name each one git would still
+    stage (#6608 C3d): a ``.gitignore`` negation outranks the exclude block, so such a
+    path is never called ignored. One batched check-ignore; none without personal targets."""
+    if not getattr(ctx, "personal_targets", ()) or not getattr(ctx, "logger", None):
+        return
+    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+    from apm_cli.install.frozen_withdrawal import after_frozen_verdict
+
+    def check() -> None:
+        from apm_cli.install.overlay_state import (
+            contained_file,
+            ignore_rules,
+            load_receipt,
+            name_shared_exclusion,
+            stageable_rule,
+        )
+
+        root = ctx.project_root
+        personal = sorted(path for path in load_receipt(root) if contained_file(root, path))
+        rules = ignore_rules(root, personal)
+        exposed = [p for p in personal if rules is not None and stageable_rule(rules.get(p))]
+        for path in exposed:
+            source, line, pattern = (rules or {}).get(path) or ("", "", "")
+            why = (
+                f"{source}:{line}:{pattern} re-includes it"
+                if pattern
+                else "no ignore rule matches it or git tracks it"
+            )
+            ctx.logger.warning(f"{path} is not kept out of git: {why}, so git can stage it.")
+        added = set(getattr(ctx, "personal_added", ()) or ()) - set(exposed)
+        name_shared_exclusion(ctx, sorted(added))
+
+    if not after_frozen_verdict(check):
+        after_lockfile_commit(check)
 
 
 def _read_hinted(project_root: Path) -> set[str]:
