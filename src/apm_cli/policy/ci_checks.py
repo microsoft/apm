@@ -1416,6 +1416,7 @@ def _check_drift(
         diff_scratch_against_project,
         run_replay,
     )
+    from ..install.drift_records import ServedDestinationChangedError as ServedChanged
     from ..install.errors import PolicyViolationError
     from ..install.phases.local_content import LocalPackageError
     from ..integration.targets import resolve_audit_targets
@@ -1447,8 +1448,8 @@ def _check_drift(
                 ),
                 [],
             )
-        except PolicyViolationError as exc:
-            # Org policy asked to block when it cannot be resolved.
+        except (PolicyViolationError, ServedChanged) as exc:
+            # Org policy asked to block, or a served destination changed (#6693).
             return (
                 CheckResult(
                     name="drift",

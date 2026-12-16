@@ -1471,3 +1471,37 @@ class TestPackCheckCleanAndVersions:
         runner = CliRunner()
         result = runner.invoke(pack_cmd, ["--check-clean"])
         assert result.exit_code == 0, result.output
+
+
+class TestGitlabCheckScopeLifecycle:
+    """``apm auth gitlab.com --check`` with a repository-scoped GitLab token (#6757)."""
+
+    _SCOPE_BODY = '{"error":"insufficient_granular_scope"}'
+
+    def _check(self, status: int, body: str):
+        from apm_cli.commands.auth import auth
+
+        with patch("requests.Session.get") as get:  # the GitLab API boundary only
+            get.return_value = MagicMock(status_code=status, text=body)
+            result = CliRunner().invoke(
+                auth,
+                ["gitlab.com", "--check"],
+                env={"GITLAB_APM_PAT": "glpat-repositoryscopedtoken01", "APM_NON_INTERACTIVE": "1"},
+            )
+        assert get.call_count == 1, result.output
+        return result
+
+    def test_a_token_that_cannot_read_user_passes_with_one_kept_line(self):
+        result = self._check(403, self._SCOPE_BODY)
+        assert result.exit_code == 0, result.output
+        kept = [line for line in result.output.splitlines() if line.startswith("[!]")]
+        assert kept == [
+            "[!] gitlab.com: could not validate the credential from GITLAB_APM_PAT (HTTP 403 "
+            "-- the token cannot read /user; repository access is not checked). Keeping it."
+        ], result.output
+        assert "rejected" not in result.output
+
+    def test_an_unauthorized_token_is_still_rejected(self):
+        result = self._check(401, '{"message":"401 Unauthorized"}')
+        assert result.exit_code != 0, result.output
+        assert "rejected" in result.output

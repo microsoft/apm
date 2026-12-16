@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ast
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -257,26 +260,61 @@ def test_registry_error_messages_drop_url_userinfo() -> None:
     assert "https://reg.example.invalid/apm/v1/acme/pkg" in str(raised.value)
 
 
-def test_no_output_path_bypasses_the_process_masker() -> None:
-    """Closed world: every write goes through ``sys.stdout``/``sys.stderr``.
+_BYPASS = re.compile(r"sys\.__std(?:out|err)__|\.buffer\.write\(|os\.write\(\s*[12]\b")
 
-    ``mask_process_output`` wraps those two streams; the original streams,
-    their binary buffers or raw file descriptors would skip the masker.
-    """
-    import re
-    from pathlib import Path
 
-    import apm_cli
-
-    bypass = re.compile(r"sys\.__std(?:out|err)__|\.buffer\.write\(|os\.write\(\s*[12]\b")
-    root = Path(apm_cli.__file__).parent
+def _unsanctioned_bypasses(root: Path) -> list[str]:
+    """Every masker bypass under *root* except the one sanctioned writer's own line."""
     hits = [
         f"{path.relative_to(root).as_posix()}:{number}"
         for path in sorted(root.rglob("*.py"))
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-        if bypass.search(line)
+        if _BYPASS.search(line)
     ]
-    assert hits == []
+    console = (root / "utils" / "console.py").read_text(encoding="utf-8")
+    (writer,) = (
+        node
+        for node in ast.parse(console).body
+        if isinstance(node, ast.FunctionDef) and node.name == "emit_intentional_stdout"
+    )
+    sanctioned = {
+        f"utils/console.py:{number}"
+        for number, line in enumerate(console.splitlines(), 1)
+        if writer.lineno <= number <= writer.end_lineno and _BYPASS.search(line)
+    }
+    assert len(sanctioned) == 1  # the writer itself writes fd 1
+    return [hit for hit in hits if hit not in sanctioned]
+
+
+def test_no_output_path_bypasses_the_process_masker() -> None:
+    """Closed world: every write goes through ``sys.stdout``/``sys.stderr``.
+
+    ``mask_process_output`` wraps those two streams; the original streams,
+    their binary buffers or raw file descriptors would skip the masker. The
+    one named exception is ``utils/console.emit_intentional_stdout``, the
+    writer of output a user asked to receive verbatim; its guard
+    (``registry_delegation.intentional_stdout``) keeps ``apm auth --export``
+    its only caller (#6775).
+    """
+    import apm_cli
+
+    assert _unsanctioned_bypasses(Path(apm_cli.__file__).parent) == []
+
+
+def test_a_second_fd_write_is_never_sanctioned(tmp_path: Path) -> None:
+    """Mutation control: only the writer's own line is exempt, anywhere else fails."""
+    import apm_cli
+
+    utils = tmp_path / "utils"
+    utils.mkdir()
+    console = (Path(apm_cli.__file__).parent / "utils" / "console.py").read_text(encoding="utf-8")
+    (utils / "console.py").write_text(
+        console + "\n\ndef _second(data):\n    os.write(1, data)\n", encoding="utf-8"
+    )
+    (tmp_path / "elsewhere.py").write_text("import os\nos.write(1, b'x')\n", encoding="utf-8")
+
+    second = len(console.splitlines()) + 4
+    assert _unsanctioned_bypasses(tmp_path) == ["elsewhere.py:2", f"utils/console.py:{second}"]
 
 
 def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> None:
