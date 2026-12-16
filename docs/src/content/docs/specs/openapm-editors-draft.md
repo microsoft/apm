@@ -141,6 +141,21 @@ schema and the upgrade, and any unknown top-level or nested key of that
 policy fails closed. The statement count is unchanged. The APM CLI reports
 req-pl-009 as partial until the cut (amendment ahead).
 
+Published schema revision: [`schemas/policy-v0.1.92.schema.json`](/apm/specs/schemas/policy-v0.1.92.schema.json)
+is the v0.1 policy schema with `$schema` and `schema_required` named and
+described, and `schema_required` valid only with `$schema`. Its bytes are
+final at this `$id` and pinned by sha256 in
+`tests/spec_conformance/published_schema_digests.json`. If 0.1.92 is
+adopted with different policy schema constraints, a new revision is
+published and this `$id` is never reassigned. In a schema revision
+identity such as `policy-v0.1.92` or `manifest-v0.1.48`, the third
+component is an amendment serial, not a semver patch: a reader maps the
+identity to its major and minor only, so APM reads `policy-v0.1.92` as
+policy 0.1 and enforces a policy naming it exactly as the same file
+without `$schema`. The policy resource of the first 1.0.0 release
+candidate, `policy-1.0.0-rc.2.schema.json`, is pending until the policy
+reader reads major 1 and release-candidate identities (#6742).
+
 ### 0.1.96 (errata): Section 7.3.1 comma range list
 
 [Section 7.3.1](/apm/specs/openapm-v01/#731-semver-dialect-normative) of
