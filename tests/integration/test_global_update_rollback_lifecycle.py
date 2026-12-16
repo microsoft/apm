@@ -98,7 +98,8 @@ def test_update_g_keeps_the_previous_user_manifest_and_lock_for_a_rollback(
         before
     )
 
-    # Rollback: restore the kept pair, reinstall offline from the cache.
+    # Rollback: restore the kept pair, reinstall offline (the origin is gone) from the cache.
+    shutil.rmtree(remote.origin)
     for name in _KEPT:
         shutil.copyfile(kept / name, user_root / name)
     scene.ok("install", "--global", "--no-policy", *_TARGETS)
@@ -189,3 +190,43 @@ def test_a_crash_while_keeping_the_pair_leaves_the_previous_generation_whole(
     scene.ok("update", "--global", "--yes", *_TARGETS)  # the next -g command tidies up
     assert not (user_root / ".previous.staging").exists()
     assert _kept(user_root) == first
+
+
+_URL_B = "https://github.com/test/user-dep-b.git"
+
+
+def test_install_g_of_a_second_package_keeps_the_pair_from_before_the_manifest_edit(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``install -g <pkg>`` edits apm.yml before it writes the lock: the kept pair predates both."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scene", base_env=os.environ)
+    clean = isolated.subprocess_env(overrides={"PYTHONDONTWRITEBYTECODE": "1"})
+    packages = LocalPackageFactory(isolated.package_root)
+    repositories = LocalGitRepositoryFactory(isolated.package_root, env=clean)
+    remotes = []
+    for name, url in (("user-dep", _URL), ("user-dep-b", _URL_B)):
+        source = packages.create(name)
+        packages.add_instruction(source, name, f"---\napplyTo: '**'\n---\n# {name}\n")
+        remote = repositories.create(f"{name}-remote", source_tree=source.root)
+        repositories.commit(remote, message=f"Publish {name}")
+        remotes.append((remote, url))
+    env = repositories.url_rewrite_subprocess_env_many(remotes)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    for variable in ("COPILOT_HOME", "CLAUDE_CONFIG_DIR"):
+        env.pop(variable, None)
+    scene = _Scene(isolated, ApmLifecycleRunner((str(apm_binary_path),)), env)
+    user_root, home = isolated.config_root, isolated.home
+    scene.ok("install", "--global", "--no-policy", _URL, *_TARGETS)
+    only_a = {name: (user_root / name).read_bytes() for name in _KEPT}
+    deployed_a = _deployed(home)
+
+    scene.ok("install", "--global", "--no-policy", _URL_B, *_TARGETS)
+    assert _kept(user_root) == only_a
+    assert b"user-dep-b" not in _kept(user_root)["apm.yml"]
+
+    for remote, _ in remotes:
+        shutil.rmtree(remote.origin)
+    for name in _KEPT:
+        shutil.copyfile(user_root / "previous" / name, user_root / name)
+    scene.ok("install", "--global", "--no-policy", *_TARGETS)
+    assert _deployed(home) == deployed_a

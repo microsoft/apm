@@ -254,9 +254,9 @@ def lockfile_write_scope(writer: LockfileWriter) -> Iterator[None]:
     close_durable_window()  # a previous scope's commit does not cover this one (#6457)
     for observation in _observers:
         observation.declared.append(writer)
-    from .previous_user_state import capture
+    from .previous_user_state import command_snapshot
 
-    active = _Writer(writer, previous=capture())
+    active = _Writer(writer, previous=command_snapshot())
     token = _active_writer.set(active)
     try:
         yield
@@ -701,10 +701,11 @@ def _commit(scope: _WriteScope) -> None:
             scope.pending.clear()
             scope.pending.update(batch)
         raise
-    _keep_previous_user_state([key for key, _ in published])
     actions, scope.after_commit = scope.after_commit, []
     for action in actions:
         action()
+    # After the after-commit actions: a change they undo never replaces the kept pair.
+    _keep_previous_user_state([key for key, _ in published])
 
 
 def _keep_previous_user_state(published: list[Path]) -> None:

@@ -306,7 +306,11 @@ def lifecycle_operation() -> Iterator[None]:
     """Serialize one complete APM state mutation."""
     lock = acquire_lifecycle_lock()
     try:
-        yield
+        from apm_cli.deps.previous_user_state import captured_for_command
+
+        # Before the command reads or edits state: the pair a -g rollback restores (#6330).
+        with captured_for_command():
+            yield
     finally:
         lock.release()
 

@@ -6,9 +6,12 @@ A project rolls back through git. The user-scope manifest and lockfile under
 when the command started is kept under ``~/.apm/previous/``. Restoring that
 pair and running ``apm install -g`` brings back the earlier deployment.
 
-The lockfile write authority (``deps/lockfile_write_authority.py``) is the one
-caller: it captures the pair when a writer scope opens and keeps it the first
-time that scope publishes the user lockfile. Only a ``-g`` invocation reads
+The lifecycle lock owner (``install/locking.py``) captures the pair once it
+holds the lock, before the command reads or edits any state (``install -g
+<pkg>`` edits apm.yml before its lockfile scope opens); the lockfile write
+authority (``deps/lockfile_write_authority.py``) keeps it after the first
+commit that publishes a changed user lockfile and has run its after-commit
+actions. Only a ``-g`` invocation reads
 the user pair, so project commands pay no extra I/O. A run that commits
 nothing, or leaves the user lockfile byte-identical, never touches the kept
 pair. The new pair is written into a staging directory (manifest first, lock
@@ -19,6 +22,7 @@ it is best effort: it never fails the command that changed the lockfile.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import os
 import shutil
 from dataclasses import dataclass
@@ -30,6 +34,29 @@ _RETIRED = ".previous.retired"
 _MANIFEST = "apm.yml"
 # Installed-binary fault seam: end the process once the staged manifest is written.
 _FAULT_ENV = "APM_TEST_PREVIOUS_STATE"
+
+
+_CAPTURED: contextvars.ContextVar[UserStateSnapshot | None] = contextvars.ContextVar(
+    "apm_previous_user_state", default=None
+)
+
+
+@contextlib.contextmanager
+def captured_for_command():
+    """Hold the pair this ``-g`` command started from; nested operations keep the first."""
+    if _CAPTURED.get() is not None:
+        yield
+        return
+    token = _CAPTURED.set(capture())
+    try:
+        yield
+    finally:
+        _CAPTURED.reset(token)
+
+
+def command_snapshot() -> UserStateSnapshot | None:
+    """The pair captured when this command took the lifecycle lock, else a fresh capture."""
+    return _CAPTURED.get() or capture()
 
 
 @dataclass(frozen=True)
@@ -54,7 +81,7 @@ def capture() -> UserStateSnapshot | None:
     _recover(home)
     lockfile = Path(os.path.abspath(get_lockfile_path(home)))
     try:
-        lockfile_bytes = _read(lockfile) if lockfile.is_file() else None
+        lockfile_bytes = _read_lockfile(lockfile) if lockfile.is_file() else None
         if lockfile_bytes is None:
             return None
         manifest = home / _MANIFEST
@@ -69,7 +96,7 @@ def keep(snapshot: UserStateSnapshot, published: list[Path]) -> bool:
     if snapshot.lockfile not in published:
         return False
     try:
-        if _read(snapshot.lockfile) == snapshot.lockfile_bytes:
+        if _read_lockfile(snapshot.lockfile) == snapshot.lockfile_bytes:
             return False
     except OSError:
         return False
@@ -106,6 +133,12 @@ def _recover(home: Path) -> None:
             os.replace(retired, kept)
         shutil.rmtree(retired, ignore_errors=True)
         shutil.rmtree(home / _STAGING, ignore_errors=True)
+
+
+def _read_lockfile(path: Path) -> bytes:
+    from apm_cli.deps.lockfile_regular import read_lockfile_bytes
+
+    return read_lockfile_bytes(path)
 
 
 def _read(path: Path) -> bytes:
