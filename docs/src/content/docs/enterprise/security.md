@@ -88,6 +88,7 @@ risk that remains.
 | Weaken or spoof the org policy | Inheritance never loosens; cross-host `extends:` rejected; an incomplete chain fails closed; `policy.hash` pin | Owners of the policy repository |
 | Edit deployed agent files outside APM | Drift replay and `content-integrity` in `apm audit --ci`; `--frozen` | You, for files APM did not deploy (see `unmanaged_files` in the [policy schema](../../reference/policy-schema/#unmanaged_files)) |
 | Forge a lockfile row so cleanup deletes a file APM never wrote | A lockfile hash alone never deletes: cleanup needs a local deployment receipt or byte equality with the locked render, and keeps and names any other file; a claim the locked render disproves also leaves the lockfile | You: delete kept files by hand once reviewed |
+| Claim another project's Claude Code marketplace name through a committed `apm.lock.yaml` | `apm install` lists the committed name in Claude Code's registry only when no entry holds it, only at this checkout's own `.agents/plugins`, only in a folder Claude Code trusts; an entry for another checkout is never overwritten, and APM names it with the remedy | You: remove a foreign entry with `claude plugin marketplace remove <name>` |
 
 :::caution[What APM does not do]
 - **No signatures.** APM verifies no package, commit or release signatures.
