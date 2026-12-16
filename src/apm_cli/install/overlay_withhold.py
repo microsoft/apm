@@ -763,3 +763,32 @@ def kept_render(ctx, conflict) -> str:
         except OSError:
             pass  # the receipt's digest stays; a teammate's --frozen names the mismatch
     return conflict.path
+
+
+def unteamed_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
+    """The project's own .apm/ outputs under a declared-empty team (#6608 FRj1u).
+
+    ``targets: []`` declares no team harness (req-mf-030): with no personal overlay to
+    route them (a source archive outside git), a NEW root-local output deploys as
+    declared but never enters apm.lock.yaml; a record the lock already held stays.
+    Returns ``(files, hashes, ledger)``.
+    """
+    if getattr(ctx, "personal_targets", ()) or ledger is None:
+        return files, hashes, ledger
+    from apm_cli.install.harness_overlay import _run_split
+
+    split = _run_split(ctx)
+    if split is None or split.mode != "declared" or split.declared != ():
+        return files, hashes, ledger
+    locked = {r.locator.value for r in prior_ledger.records.values()} if prior_ledger else set()
+    new = {r.locator.value for r in ledger.records.values()} - locked
+    if not new:
+        return files, hashes, ledger
+    from dataclasses import replace
+
+    records = {k: r for k, r in ledger.records.items() if r.locator.value not in new}
+    return (
+        [path for path in files if path not in new],
+        {k: v for k, v in hashes.items() if k not in new},
+        replace(ledger, records=records),
+    )
