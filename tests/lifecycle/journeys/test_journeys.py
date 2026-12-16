@@ -1854,8 +1854,15 @@ def _exits(step: dict) -> list[int]:
     return list(expected) if isinstance(expected, list) else [expected] * len(step["run"])
 
 
+# A project-scope native marketplace name ends in a hash of the project path (#6511).
+_PROJECT_MARKETPLACE_ID = re.compile(r"\bapm-p-[0-9a-f]{8}\b")
+
+
 def _o2_form(line: str) -> str:
-    return re.sub(r"\d+(?:\.\d+)?", "<N>", norm.normalize_text(line, {})).rstrip()
+    """A line as O2 compares it: normalized as goldens are, then the project's marketplace
+    id masked as ``apm-p-<id>`` (how a docs page shows it) and every number as <N>."""
+    text = _PROJECT_MARKETPLACE_ID.sub("apm-p-<id>", norm.normalize_text(line, {}))
+    return re.sub(r"\d+(?:\.\d+)?", "<N>", text).rstrip()
 
 
 def _o2_regex(line: str) -> str:
@@ -1965,9 +1972,6 @@ _UNCHECKED: dict[str, str] = {
     "J|J12|5|O8a": "#6510",
     "J|P04|3|O8a": "#6510",
     "J|P04|4|O8a": "#6510",
-    # #6752: the docs output block for the step no longer matches what the CLI prints.
-    "J|J04|1|O2": "#6752",
-    "J|J05|3|O2": "#6752",
     # #6513: O11 on a manual harness-check step with no CLI result.
     "J|J05|4|O11": "#6513",
 }

@@ -25,7 +25,12 @@ from tests.utils.apm_lifecycle_runner import CommandResult
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-docs.output_matches_cli")]
 
 # Steps whose docs output is transcribed and whose output a golden records.
-_TRANSCRIBED = [("consumer/J05-marketplace-plugin.yaml", 1), ("consumer/J06-mcp-server.yaml", 1)]
+_TRANSCRIBED = [
+    ("consumer/J05-marketplace-plugin.yaml", 1),
+    ("consumer/J05-marketplace-plugin.yaml", 3),
+    ("consumer/J06-mcp-server.yaml", 1),
+]
+_IDS = ["J05-1", "J05-3", "J06-1"]
 
 
 def _step(path: str, n: int) -> dict:
@@ -47,7 +52,7 @@ def _golden_facts(path: str, n: int, step: dict) -> _StepFacts:
     return _StepFacts(step, commands, [], None, None)
 
 
-@pytest.mark.parametrize(("path", "n"), _TRANSCRIBED, ids=["J05-1", "J06-1"])
+@pytest.mark.parametrize(("path", "n"), _TRANSCRIBED, ids=_IDS)
 def test_a_transcribed_docs_output_is_what_the_cli_prints(path: str, n: int) -> None:
     """The step carries the page's output block, and O2 finds it, in order, in the output
     the CLI printed for the step."""
@@ -59,7 +64,7 @@ def test_a_transcribed_docs_output_is_what_the_cli_prints(path: str, n: int) -> 
     assert JourneyRun._o2(None, facts) == []
 
 
-@pytest.mark.parametrize(("path", "n"), _TRANSCRIBED, ids=["J05-1", "J06-1"])
+@pytest.mark.parametrize(("path", "n"), _TRANSCRIBED, ids=_IDS)
 def test_a_docs_output_line_the_cli_does_not_print_fails_o2(path: str, n: int) -> None:
     """Negative control: one character changed in a transcribed line makes O2 fail."""
     step = _step(path, n)
@@ -71,3 +76,17 @@ def test_a_docs_output_line_the_cli_does_not_print_fails_o2(path: str, n: int) -
     problems = JourneyRun._o2(None, _golden_facts(path, n, drifted))
 
     assert problems == [f"docs line not printed in order: {_o2_form(output[0])!r}"]
+
+
+def test_a_docs_block_that_drops_a_warning_the_cli_prints_fails_o2() -> None:
+    """Negative control for the marketplace-id mask: a page that leaves out the Claude
+    trust warning still fails O2, though the warning names the reader's own project."""
+    path, n = "consumer/J05-marketplace-plugin.yaml", 3
+    step = _step(path, n)
+    output = step["docs"]["output"]
+    trust = next(line for line in output if "does not trust" in line)
+    dropped = {**step, "docs": {**step["docs"], "output": [x for x in output if x != trust]}}
+
+    problems = JourneyRun._o2(None, _golden_facts(path, n, dropped))
+
+    assert problems == [f"extra diagnostic not in the docs block: {_o2_form(trust).strip()!r}"]
