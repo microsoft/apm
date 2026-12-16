@@ -6733,6 +6733,15 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         intent="The update plan keeps the resolver's branch for an unpinned dependency.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-update-plan-recorded-ref",
+        rule_id="contracts-tooling-update-plan-recorded-ref",
+        path="src/apm_cli/install/plan.py",
+        old="    if old_index is None:\n        named = frozenset(old_names)\n",
+        new="    if old_index is None:\n        package_primitive_index(Path(), '')\n"
+        "        named = frozenset(old_names)\n",
+        intent="The pure plan module walks a package tree itself instead of plan_inputs (#6331).",
+    ),
+    MutationCase(
         guard_id="install-deployment-provenance-state",
         rule_id="install-deployment-provenance-state",
         path="src/apm_cli/install/skill_path_migration.py",
