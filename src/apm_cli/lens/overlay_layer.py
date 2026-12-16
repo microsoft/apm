@@ -51,11 +51,23 @@ def _rows(receipt) -> list[_ReceiptRow]:
 
 
 def read_overlay_layer(cwd: str) -> ApmLayer | None:
-    """The personal-harness items of the project at *cwd*, or ``None`` with no receipt."""
-    from ..install.overlay_state import load_receipt
+    """The personal-harness items of the project at *cwd*, or ``None`` with no receipt.
+
+    A linked ``.git/apm`` folder or receipt is never followed (#6608 FSN3C): the layer
+    is one unreadable source, named once, and the listing goes on with the team's.
+    """
+    from ..install.overlay_state import load_receipt, state_path
+    from ..personal.store import ProfileError
 
     ctx = scope_context("project", cwd=cwd)
-    receipt = load_receipt(Path(ctx.deploy_root))
+    root = Path(ctx.deploy_root)
+    try:
+        path = state_path(root)
+    except ProfileError as error:
+        return _unreadable(str(error))
+    if path is not None and path.is_symlink():
+        return _unreadable("the overlay receipt is a symbolic link, which is not followed")
+    receipt = load_receipt(root)
     if not receipt:
         return None
     unclassified = _Unclassified("project")
@@ -80,6 +92,15 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
         lock="absent",
         roots=tuple(sorted({str(entry.base) for entry in entries})),
     )
+
+
+def _unreadable(reason: str) -> ApmLayer:
+    from .model import CoverageCell
+
+    cell = CoverageCell(
+        harness="apm", scope="project", source=RECEIPT_SOURCE, status="unreadable", reason=reason
+    )
+    return ApmLayer(scope="project", items=(), coverage=(cell,), lock="absent", roots=())
 
 
 __all__ = ["RECEIPT_SOURCE", "read_overlay_layer"]
