@@ -6,7 +6,7 @@
     "src/apm_cli/install/diff_apply.py": 3,
     "src/apm_cli/install/drift.py": 3,
     "src/apm_cli/install/drift_records.py": 1,
-    "src/apm_cli/install/drift_replay_support.py": 4,
+    "src/apm_cli/install/drift_replay_support.py": 5,
     "src/apm_cli/install/helpers/gitattributes.py": 1,
     "src/apm_cli/install/helpers/gitignore.py": 1,
     "src/apm_cli/install/journal_modes.py": 6,

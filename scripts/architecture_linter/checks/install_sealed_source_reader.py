@@ -48,22 +48,46 @@ _MODULE_READS = {
 }
 
 
+def _bindings(tree: ast.AST) -> tuple[dict[str, str], frozenset[str]]:
+    """``(local name -> reader module, names bound to a reader by from-import)``.
+
+    ``import shutil as sh`` binds ``sh`` to shutil; ``from shutil import copyfile``
+    (or ``... as cf``) binds the bare name, so neither form hides a read.
+    """
+    modules = {name: name for name in _MODULE_READS}
+    readers: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in _MODULE_READS:
+                    modules[alias.asname or alias.name] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module in _MODULE_READS:
+            readers.update(
+                alias.asname or alias.name
+                for alias in node.names
+                if alias.name in _MODULE_READS[node.module]
+            )
+    return modules, frozenset(readers)
+
+
 def raw_read_calls(tree: ast.AST) -> list[ast.Call]:
     """Every raw file read call in *tree*."""
+    modules, readers = _bindings(tree)
     found: list[ast.Call] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
-        if isinstance(func, ast.Name) and func.id == "open":
+        if isinstance(func, ast.Name) and (func.id == "open" or func.id in readers):
             found.append(node)
         elif isinstance(func, ast.Attribute):
             owner = func.value.id if isinstance(func.value, ast.Name) else None
+            module = modules.get(owner) if owner is not None else None
             # ``.open`` on any object: a Path, os, io, gzip or a zip archive.
             if (
                 func.attr in _READ_METHODS
                 or func.attr == "open"
-                or func.attr in _MODULE_READS.get(owner, ())
+                or func.attr in _MODULE_READS.get(module, ())
             ):
                 found.append(node)
     return found
