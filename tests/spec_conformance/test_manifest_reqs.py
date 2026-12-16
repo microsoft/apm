@@ -359,7 +359,8 @@ def test_consumer_refuses_unanchored_relative_entry_at_user_scope(tmp_path, monk
 # Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
 @_AHEAD_0193
 def test_consumer_contains_remote_declared_paths_in_repository(tmp_path, capsys):
-    """Clause (e): same-repo paths expand remotely; other paths are refused."""
+    """Clause (e)(2): a git declarer's in-repository path becomes a same-repository
+    dependency at its ref; absolute, home-relative and escaping paths are refused."""
     from apm_cli.deps.apm_resolver import APMDependencyResolver
     from apm_cli.models.dependency.reference import DependencyReference
 
@@ -390,6 +391,76 @@ def test_consumer_contains_remote_declared_paths_in_repository(tmp_path, capsys)
         captured = capsys.readouterr()
         diagnostic = " ".join((captured.out + captured.err).split())
         assert f"'{escaping}'" in diagnostic and "'frontend'" in diagnostic, diagnostic
+
+
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
+def test_consumer_refuses_every_local_path_a_registry_declarer_names(tmp_path, capsys):
+    """Clause (e)(1): a registry declarer's local-path entries are all refused, the
+    in-repository sibling as much as an escape; each refusal names the declared path
+    and the declaring package, and nothing is read from the consumer filesystem."""
+    from apm_cli.deps.apm_resolver import APMDependencyResolver
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    modules = tmp_path / "apm_modules"
+    parent = DependencyReference(
+        repo_url="acme/frontend", reference="1.0.0", source="registry", registry_name="r"
+    )
+    parent.get_install_path(modules).mkdir(parents=True)
+    package = APMPackage(name="frontend", version="1.0.0")
+    package.source = "acme/frontend"
+    package.source_path = parent.get_install_path(modules)
+    _local_package(tmp_path / "shared", "shared")
+    resolver = APMDependencyResolver(apm_modules_dir=modules)
+
+    for declared in ("../shared", "./sub", "/etc/outside"):
+        child = DependencyReference.parse(declared)
+        assert resolver.expand_transitive_declaration(parent, package, child) is None
+        assert resolver._try_load_dependency_package(child, parent_pkg=package) is None
+        assert child.get_unique_key() in resolver._rejected_remote_local_keys
+        captured = capsys.readouterr()
+        diagnostic = " ".join((captured.out + captured.err).split())
+        assert f"'{declared}'" in diagnostic and "'frontend'" in diagnostic, diagnostic
+    assert not (modules / "_local").exists()
+
+
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
+def test_consumer_resolves_marketplace_declared_paths_inside_its_git_source(tmp_path, capsys):
+    """Clause (e)(2): a marketplace entry that resolves to a git source is a git
+    declarer. Resolution hands the resolver the canonical git reference
+    (resolve_marketplace_plugin's dependency_reference), so an in-repository relative
+    path becomes a same-repository dependency at the declarer's ref (#5525), and an
+    escaping path is refused, naming the path and the declaring package."""
+    from apm_cli.deps.apm_resolver import APMDependencyResolver
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    modules = tmp_path / "apm_modules"
+    resolved = DependencyReference.parse("microsoft/mono/packages/frontend#feature")
+    parent = DependencyReference.parse(resolved.to_canonical())
+    assert not parent.is_marketplace and not parent.is_local
+    source = parent.get_install_path(modules)
+    source.mkdir(parents=True)
+    package = APMPackage(name="frontend", version="1.0.0")
+    package.source = "microsoft/mono"
+    package.source_path = source
+    resolver = APMDependencyResolver(apm_modules_dir=modules)
+
+    sibling = resolver.expand_transitive_declaration(
+        parent, package, DependencyReference.parse("../shared")
+    )
+    assert sibling is not None and not sibling.is_local
+    assert (sibling.repo_url, sibling.virtual_path, sibling.reference) == (
+        "microsoft/mono",
+        "packages/shared",
+        "feature",
+    )
+    child = DependencyReference.parse("../../../outside")
+    assert resolver.expand_transitive_declaration(parent, package, child) is None
+    assert resolver._try_load_dependency_package(child, parent_pkg=package) is None
+    captured = capsys.readouterr()
+    diagnostic = " ".join((captured.out + captured.err).split())
+    assert "'../../../outside'" in diagnostic and "'frontend'" in diagnostic, diagnostic
 
 
 # Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).

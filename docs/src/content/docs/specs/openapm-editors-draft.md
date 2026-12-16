@@ -207,22 +207,21 @@ satisfy each of the following clauses for local-path entries:
   entry at user scope with a diagnostic naming the path, and MUST
   NOT resolve it against the current working directory, the user
   manifest directory, or any other implicit location.
-- (e) **Non-local declarers.** A local-path entry declared by
-  any package that is not a local package MUST NOT be read from the
-  consumer filesystem. (1) If the declaring package was fetched from
-  a git repository, a relative path MUST resolve, relative to the
-  declaring package's directory within that repository (its virtual
-  path, if any), to a location inside the repository root at the
-  resolved commit recorded for the declaring package. It MUST be
-  fetched from the same origin at that commit, and the consumer
-  MUST NOT re-resolve a symbolic ref independently. An absolute or
-  home-relative path, or a relative path that resolves outside that
-  root, MUST be refused with a diagnostic naming the path and the
-  declaring package. (2) If the declaring package came from a
-  registry archive (`id:`), a marketplace resolution, or any other
-  source that is not a repository, the consumer MUST
-  refuse every local-path entry it declares, with a diagnostic naming the path and
-  the declaring package.
+- (e) **Non-local declarers.** A local-path entry declared by a
+  non-local package (a dependency, not the consumer's own manifest or
+  a local package) is resolved by its declarer's source kind:
+  (1) a registry declarer MUST refuse every local-path entry it
+  declares; (2) a git declarer, including a marketplace entry that
+  resolves to a git source, resolves a relative path inside its own
+  repository, relative to the declaring package's directory within
+  that repository (its virtual path, if any), as a same-repository
+  dependency at the resolved commit recorded for the declaring
+  package, and the consumer MUST NOT re-resolve a symbolic ref
+  independently; it MUST refuse an absolute path, a home-relative
+  path, or a relative path that leaves the repository root. Each
+  refusal names the declared path and the declaring package. A
+  declared dependency never resolves a path against the consumer's
+  filesystem.
 - (f) **Symlink containment.** (1) Containment is measured against
   the real (fully resolved) path of the package directory. If the
   declared path is itself a link, it is resolved to its real target
