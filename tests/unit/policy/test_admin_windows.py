@@ -40,6 +40,10 @@ ADMINS = "S-1-5-32-544"
 USERS = "S-1-5-32-545"
 EVERYONE = "S-1-1-0"
 ALICE = "S-1-5-21-1-2-3-1001"
+RUNNERADMIN = "S-1-5-21-1-2-3-500"
+OWNER_RIGHTS = "S-1-3-4"
+CREATOR_OWNER = "S-1-3-0"
+CREATOR_GROUP = "S-1-3-1"
 FULL = 0x1F01FF
 READ = 0x120089
 
@@ -81,6 +85,9 @@ def _standard(*extra):
         ),
         pytest.param(
             ALICE, _standard(_ace(ALICE, FULL)), True, "not owned", id="user-acl-system-file"
+        ),
+        pytest.param(
+            ALICE, _standard(_ace(OWNER_RIGHTS, FULL)), False, None, id="seam-owner-rights"
         ),
     ],
 )
@@ -184,6 +191,23 @@ _DIR_CASES = {
     # The trust walk's side of the L1 advisory: an inherit-only grant never applies
     # to the folder itself (WRITE_DAC and WRITE_OWNER are the two cells above).
     "users-inherit-only-full": (ADMINS, _standard(_ace(USERS, FULL, inherit_only=True)), None),
+    # QL ruling (#6724 Windows red): OWNER RIGHTS grants whoever owns the folder, so it is
+    # judged as the owner. Python's mkdir(mode=0o700) gives a runneradmin-owned temp
+    # folder exactly this entry; it was refused as "writable by S-1-3-4".
+    "owner-rights-admin-owned": (ADMINS, _standard(_ace(OWNER_RIGHTS, FULL)), None),
+    "owner-rights-runneradmin-owned": (RUNNERADMIN, [_ace(OWNER_RIGHTS, FULL)], None),
+    "owner-rights-user-owned": (ALICE, _standard(_ace(OWNER_RIGHTS, FULL)), "not owned"),
+    # CREATOR OWNER / CREATOR GROUP are inheritance placeholders that grant nothing on
+    # the folder itself, inherit-only or not.
+    "creator-owner-inherit-only": (
+        ADMINS,
+        _standard(_ace(CREATOR_OWNER, FULL, inherit_only=True)),
+        None,
+    ),
+    "creator-owner-direct": (ADMINS, _standard(_ace(CREATOR_OWNER, FULL)), None),
+    "creator-group-direct": (ADMINS, _standard(_ace(CREATOR_GROUP, FULL)), None),
+    # Control: a real user SID that may delete the folder is still refused.
+    "user-sid-delete": (ADMINS, _standard(_ace(ALICE, 0x10000)), "writable by " + ALICE),
 }
 
 
@@ -676,6 +700,10 @@ _FOLDER_GRANTS = {
     "builtin-admin-create": _standard(_ace("S-1-5-21-1-2-3-500", 0x6)),
     # P2: a deny makes the grant uncertain; the denied open refuses, never absent.
     "deny-then-allow-create": [_ace(EVERYONE, 0x2, kind="deny"), *_standard(_ace(USERS, 0x6))],
+    # QL ruling: OWNER RIGHTS on an admin-owned folder is the administrator's own right,
+    # and a CREATOR OWNER placeholder grants nothing on the folder.
+    "owner-rights-create": _standard(_ace(OWNER_RIGHTS, 0x6)),
+    "creator-owner-create": _standard(_ace(CREATOR_OWNER, 0x6)),
 }
 # WRITE_DAC / WRITE_OWNER folders fail the trust walk itself, so (Q1) they refuse
 # before any open; users_may_create_in counts those rights for the trusted case.
