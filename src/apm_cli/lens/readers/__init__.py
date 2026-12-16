@@ -251,31 +251,33 @@ def _join_plugin_declarations(observations: list[Observation]) -> list[Observati
     """Fold plugin activation entries into the install records they name.
 
     A plugin activation entry in a settings file is evidence, not an item: it sets
-    ``configured`` and ``evidence_source`` on every install record with the same
-    plugin id. The narrowest scope wins, and within a scope the file read last
-    (for example a ``.local`` override). An entry naming no installed plugin
-    stays as one plugin item with ``present: no``.
+    ``configured`` and ``evidence_source`` on every install record of the same
+    harness with the same plugin id. Another harness's record with that id is a
+    different plugin and never folds (#6764). The narrowest scope wins, and within
+    a scope the file read last (for example a ``.local`` override). An entry naming
+    no installed plugin stays as one plugin item with ``present: no``.
     """
     order = {id(obs): index for index, obs in enumerate(observations)}
-    installs: dict[str, list[Observation]] = {}
+    installs: dict[tuple[str | None, str], list[Observation]] = {}
     for obs in observations:
         if obs.kind == "plugin" and not obs.declaration and obs.plugin_id:
-            installs.setdefault(obs.plugin_id, []).append(obs)
-    chosen: dict[str, Observation] = {}
+            installs.setdefault((obs.harness_record, obs.plugin_id), []).append(obs)
+    chosen: dict[tuple[str | None, str], Observation] = {}
     for obs in sorted(
         (obs for obs in observations if obs.declaration),
         key=lambda obs: (_SCOPE_RANK.get(obs.scope, 3), -order[id(obs)]),
     ):
-        chosen.setdefault(obs.plugin_id or obs.name, obs)
+        chosen.setdefault((obs.harness_record, obs.plugin_id or obs.name), obs)
     kept = [obs for obs in observations if not obs.declaration]
-    for plugin_id, declaration in chosen.items():
-        matches = installs.get(plugin_id)
+    for key, declaration in chosen.items():
+        matches = installs.get(key)
         if not matches:
             kept.append(declaration)
             continue
         for install in matches:
             install.configured = declaration.configured
             install.evidence_source = declaration.where
+            install.declared_scope = declaration.scope
     return kept
 
 
@@ -293,6 +295,7 @@ def _item(model: Any, obs: Observation, rows, detected: set[str]) -> Any:
         self_reported=obs.self_reported,
         record_kind=obs.record_kind,
         where=obs.where,
+        declared_scope=obs.declared_scope,
     )
     evidence = model.Evidence(
         declared="n/a",

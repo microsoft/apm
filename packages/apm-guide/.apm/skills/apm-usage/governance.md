@@ -7,7 +7,7 @@
   `--policy ./apm-policy.yml` replaces discovery; `--policy-add ./apm-policy.yml`
   tightens the discovered or explicitly selected base. Repeat `--policy-add` in
   order. Each named source must load. Do not combine additions with `--no-policy`.
-- **Local override:** `--policy ./path/to/apm-policy.yml`
+- **Local override:** `--policy ./path/to/apm-policy.yml`. A local policy file is passed as `./path`; a bare `owner/repo` or `host/path` is a repository reference.
 - **Selected source:** `APM_POLICY_SOURCE=<local file | https:// URL>` replaces
   Git-remote discovery for project `install`, `update`, `audit --ci` and
   `policy status` (no policy request derived from the Git remote; `extends: org`
@@ -38,11 +38,25 @@ environment-only so redirecting binary downloads remains invocation-scoped.
 
 ## Policy schema overview
 
-Unknown top-level keys are reported as warnings. Known fields with the wrong
+Unknown top-level keys, and unknown keys inside a known block, are reported as warnings. Known fields with the wrong
 native YAML type are rejected; for example, `cache` must be a mapping and
 `dependencies.allow` must be a list.
 
+`$schema` (optional) pins the published policy schema the file targets. This
+APM reads policy major 0 (`policy-v0.1`, any 0.1.x revision; the revision `policy-v0.1.92.schema.json` documents both fields) and policy major 1 (`policy-1.0.0-rc.2`, published ids only). With no `$schema`,
+`policy-v0.1` or `policy-1.0.0-rc.2`, the policy is enforced exactly as without the pin. A later version of a known
+major (`policy-v0.2`, `policy-1.1.0`) is enforced under the newest rules this APM reads, and every command that enforces policy warns once, naming a published schema to pin instead. Any
+other major, an unpublished major-1 id (`policy-1.0.0-rc.1`), a major-1 id with a `v` prefix or without PATCH,
+or a value outside the schema identity grammar, gives outcome `unsupported_schema`, which always blocks. The message names
+the supported majors and a published schema URL of each major this APM reads. `apm policy status` shows the pin as `Schema pin`
+(`schema_pin` in JSON). Add `schema_required: true` (only with `$schema`) to require that
+version: an older APM refuses the policy (`unsupported_schema`, always blocks,
+offline) and names the APM release to install, and any unknown top-level or
+nested key refuses the policy. Without it, unknown keys at any level warn
+(`Unknown policy key: 'mcp.transpot' (ignored; did you mean 'mcp.transport'?)`); `x-` keys stay silent.
+
 ```yaml
+$schema: https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json
 name: "Contoso Engineering Policy"
 version: "1.0.0"
 extends: org                             # inherit from parent policy
@@ -67,6 +81,7 @@ mcp:
     allow: null                         # stdio | streamable-http | sse (http = streamable-http); checks the effective transport, registry servers included
   self_defined: warn                    # deny | warn | allow
   trust_transitive: false               # false: transitive servers must match mcp.allow
+  require_pinned_version: false         # when true, root registry MCP servers must name an exact version (no latest, ranges, wildcards)
 
 compilation:
   target:
@@ -663,7 +678,7 @@ are OR-merged, so a descendant cannot relax an ancestor that requires them.
 
 - **Dependencies:** allow, deny, require (presence + optional version pin), max_depth (resolution stops at the limit; canonical source identities are ref-insensitive and first-wins, different origins remain distinct, and the resolved graph is judged, not the old lockfile), require_pinned_constraint
 - **Registry source:** require, allow_non_registry
-- **MCP:** allow, deny, transport.allow, self_defined, trust_transitive
+- **MCP:** allow, deny, transport.allow, self_defined, trust_transitive, require_pinned_version
 - **Compilation:** target.allow / target.enforce (target-aware). `target:`, `targets:`, and CSV forms are one declaration; aliases resolve before comparison (`vscode`/`agents` are `copilot`); `all` in `allow` allows everything. Install judges its effective selection; audit judges the targets `apm.yml` declares.
 - **Manifest:** require_explicit_includes, require_explicit_targets (`apm audit --ci` only: apm.yml must declare valid, non-empty `targets:`/`target:`; markers, a saved default and lockfile targets do not count; install and compile still autodetect), scripts (`deny` refuses a `scripts:` block in the installed manifest before any fetch or write, `--mcp` and local bundles included)
 - **Unmanaged files:** `action: deny` refuses an install that would leave a governed file no lockfile row claims (`--mcp` and local bundles before any write); deployed files and the lockfile are restored (an install killed before the restore leaves them unrecorded). A merged hook config and its `apm-hooks.json` sidecar count as managed only while the committed lock or apm.yml approval attests every hook in the file; any user-authored hook leaves the file unmanaged. With no executables block, bundle hook files count as unmanaged; approve them to attest. Claude Code's per-user `.claude/settings.local.json` is skipped by default (one `[i] Skipped` line); list it in `unmanaged_files.directories` to govern it
@@ -903,10 +918,10 @@ with at least one violation (exit `1`) and `hash_mismatch` (always exit
 Discovery outcomes APM can emit (see `PolicyFetchResult.outcome`):
 `found`, `absent`, `cached_stale`, `cache_miss_fetch_fail`, `garbage_response`,
 `malformed`, `disabled`, `no_git_remote`, `empty`, `hash_mismatch`,
-`incomplete_chain`, `ambiguous_git_remote`, `remote_unreadable`. `install`, `audit --ci`, `approve` and `update` handle
+`incomplete_chain`, `ambiguous_git_remote`, `remote_unreadable`, `unsupported_schema`. `install`, `audit --ci`, `approve` and `update` handle
 each outcome the same way:
 
-- `hash_mismatch` and `incomplete_chain` always block.
+- `hash_mismatch`, `incomplete_chain` and `unsupported_schema` always block.
 - `cached_stale` enforces the cached policy; it blocks when that policy sets
   `fetch_failure: block`.
 - `absent`, `no_git_remote`, `empty`, `malformed`, `cache_miss_fetch_fail`,

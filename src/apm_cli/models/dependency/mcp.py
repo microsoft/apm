@@ -265,7 +265,9 @@ class MCPDependency:
                 f"MCP dependency '{safe_name}': reserved passthrough key(s) ignored "
                 f"(cannot override a modeled MCP field): {safe_reserved}"
             )
-        if passthrough_unknown:
+        from ..manifest_contract import unknown_fields_ignored
+
+        if passthrough_unknown and not unknown_fields_ignored():
             safe_keys = ", ".join(ascii(k)[1:-1] for k in passthrough_unknown)
             _warn_passthrough_once(
                 f"MCP dependency '{safe_name}': unknown key(s) preserved in extra: {safe_keys}"

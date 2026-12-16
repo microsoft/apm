@@ -1,0 +1,22 @@
+{
+  "issue": 6478,
+  "pr": 6632,
+  "fixed_in": "Unreleased",
+  "summary": "apm update refused a valid catalog move as a shared source when one catalog was registered under two aliases, because it read the locked declaration through the other alias's pre-move cached catalog; under -g the shared-source recovery named project commands (#6483).",
+  "why_missed": "the #6430 catalog-move cell registered one alias, so no cell read the moved declaration through a second alias of the same catalog, and no shared-source cell ran at user scope",
+  "failure_modes": [
+    "outcome",
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "outcome.printed_remedy_converges",
+    "outcome.diagnostics_once"
+  ],
+  "regression_tests": [
+    "tests/integration/test_marketplace_duplicate_source_lifecycle.py::test_update_follows_a_catalog_that_moved_the_locked_declaration_to_another_source",
+    "tests/integration/test_marketplace_duplicate_source_lifecycle.py::test_update_g_names_the_user_scope_recovery_and_its_printed_steps_converge",
+    "tests/unit/marketplace/test_catalog_origin.py::test_a_moved_declaration_is_read_through_another_alias_only_on_its_ref"
+  ],
+  "negative_control": "mutation: src/apm_cli/marketplace/catalog_origin.py _catalog_read_alias returns locked_alias -> test_update_follows_a_catalog_that_moved_the_locked_declaration_to_another_source[mirror] fails on 'assert result.returncode == 0' with the shared-source refusal; shared_source_message always uses MARKETPLACE_SHARED_SOURCE -> test_update_g_names_the_user_scope_recovery_and_its_printed_steps_converge fails on the -g sentence"
+}

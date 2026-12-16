@@ -56,6 +56,7 @@ import click
 from apm_cli.core.remediation import AUTH_TOKEN_UNEXPORTED
 
 from ..core.command_logger import CommandLogger
+from ..utils.console import emit_intentional_stdout
 
 # Scopes the token-creation page is prefilled with, per host class.
 #   GitLab: granular scope names, passed as a ?scopes= query param.
@@ -110,10 +111,17 @@ def resolve_existing_token(host: str) -> tuple[str | None, str]:
     return getattr(ctx, "token", None), getattr(ctx, "source", "none")
 
 
-def _unreachable_detail(status: int | None) -> str:
+# GitLab's 403 body for a token whose scopes do not include reading /user: a
+# fine-grained PAT without User: Read, or a classic read_repository-only PAT.
+_GITLAB_SCOPE_ERRORS = ("insufficient_granular_scope", "insufficient_scope")
+
+
+def _unreachable_detail(status: int | None, host_kind: str = "") -> str:
     """Explain an ``indeterminate`` verdict without blaming the credential."""
     if status is None:
         return " (the API could not be reached)"
+    if status == 403 and host_kind == "gitlab":
+        return " (HTTP 403 -- the token cannot read /user; repository access is not checked)"
     if status == 403:
         return " (HTTP 403 -- an app/installation token has no user context)"
     return f" (HTTP {status} from the API)"
@@ -179,9 +187,10 @@ def check_token(token: str, host: str, host_kind: str) -> tuple[str, int | None]
         # where the token gets sent.
         session = requests.Session()
         session.trust_env = False
-        status = session.get(url, headers=headers, timeout=15, allow_redirects=False).status_code
+        response = session.get(url, headers=headers, timeout=15, allow_redirects=False)
     except requests.RequestException:
         return "indeterminate", None
+    status = response.status_code
 
     if status == 200:
         return "ok", status
@@ -193,10 +202,20 @@ def check_token(token: str, host: str, host_kind: str) -> tuple[str, int | None]
         # An installation token has no user context; 403 here says nothing
         # about whether it can read repositories.
         return "indeterminate", status
+    if status == 403 and host_kind == "gitlab" and _gitlab_scope_error(response):
+        # A token scoped to repositories cannot read /user; that says nothing
+        # about the clones and installs it is for (#6757).
+        return "indeterminate", status
     if status in (401, 403):
         return "rejected", status
     # 5xx, rate limits, proxies: the host did not tell us about the token.
     return "indeterminate", status
+
+
+def _gitlab_scope_error(response) -> bool:
+    """Whether a GitLab 403 says the token's scopes do not reach /user."""
+    body = getattr(response, "text", "")
+    return isinstance(body, str) and any(error in body for error in _GITLAB_SCOPE_ERRORS)
 
 
 def detect_shadowing_helper(host: str) -> bool:
@@ -352,7 +371,7 @@ def run_auth(
                 # sending the user to mint a replacement that fixes nothing.
                 logger.warning(
                     f"{host}: could not validate the credential from {source}"
-                    f"{_unreachable_detail(status)}. Keeping it."
+                    f"{_unreachable_detail(status, host_kind)}. Keeping it."
                 )
                 if export:
                     emit_export(token)
@@ -419,7 +438,7 @@ def run_auth(
         if verdict == "indeterminate":
             logger.warning(
                 f"Could not validate the token against the {host} API"
-                f"{_unreachable_detail(status)}. Continuing."
+                f"{_unreachable_detail(status, host_kind)}. Continuing."
             )
         else:
             logger.success("Token validated against the API.", symbol="check")
@@ -479,7 +498,7 @@ def _run_auth_for_export(host: str, check: bool, verbose: bool) -> int:
         # ``sys.stdout`` on exit, and fd 1 is back -- so this is the only
         # thing the caller's ``eval`` sees.
         for line in sink:
-            click.echo(line)
+            emit_intentional_stdout(line)
 
 
 @click.command(

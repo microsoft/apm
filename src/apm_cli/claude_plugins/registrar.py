@@ -92,6 +92,11 @@ class NativeOwnership:
     declared: frozenset[str] | None = None
     """Harnesses that held APM's ``true`` when the row was written (``native_declared``)."""
 
+    @property
+    def activated(self) -> frozenset[str]:
+        """Harnesses APM enabled the plugin in: ``declared``, or for an older row ``harnesses``."""
+        return self.harnesses if self.declared is None else self.declared
+
 
 _HARNESS_LABELS = {CLAUDE: "Claude Code", COPILOT: "GitHub Copilot"}
 
@@ -559,10 +564,7 @@ def _warn_overridden(logger, changes, settings_paths, prior) -> None:
     """
     if not logger:
         return
-    wrote = {
-        own.record.name: own.harnesses if own.declared is None else own.declared
-        for own in prior.values()
-    }
+    wrote = {own.record.name: own.activated for own in prior.values()}
     for harness, change in changes.items():
         for key, value in change.flipped:
             name = key.rsplit("@", 1)[0]
@@ -645,7 +647,7 @@ def _owned_in(
         return owned
     kept = set()
     for own in prior.values():
-        wrote = own.harnesses if own.declared is None else own.declared
+        wrote = own.activated
         if harness in wrote or (harness == COPILOT and CLAUDE in wrote and not user_scope):
             kept.add(own.record.name)
     return owned & frozenset(kept)

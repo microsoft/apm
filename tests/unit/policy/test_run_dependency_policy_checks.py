@@ -396,7 +396,9 @@ class TestMcpChecksInResolvedSet:
         deps = _make_dep_refs(["owner/repo"])
         mcps = _make_mcp_deps(["io.github.good/server"])
         policy = ApmPolicy(mcp=McpPolicy(allow=("io.github.good/*",)))
-        result = run_dependency_policy_checks(deps, policy=policy, mcp_deps=mcps)
+        result = run_dependency_policy_checks(
+            deps, policy=policy, mcp_deps=mcps, root_mcp_deps=mcps
+        )
         assert result.passed
         assert "mcp-allowlist" in _check_names(result)
 
@@ -405,7 +407,9 @@ class TestMcpChecksInResolvedSet:
         deps = _make_dep_refs(["owner/repo"])
         mcps = _make_mcp_deps(["io.github.evil/server"])
         policy = ApmPolicy(mcp=McpPolicy(allow=("io.github.good/*",)))
-        result = run_dependency_policy_checks(deps, policy=policy, mcp_deps=mcps)
+        result = run_dependency_policy_checks(
+            deps, policy=policy, mcp_deps=mcps, root_mcp_deps=mcps
+        )
         assert not result.passed
         assert "mcp-allowlist" in _failed_names(result)
 
@@ -414,7 +418,9 @@ class TestMcpChecksInResolvedSet:
         deps = _make_dep_refs(["owner/repo"])
         mcps = _make_mcp_deps(["io.github.evil/malware"])
         policy = ApmPolicy(mcp=McpPolicy(deny=("io.github.evil/*",)))
-        result = run_dependency_policy_checks(deps, policy=policy, mcp_deps=mcps)
+        result = run_dependency_policy_checks(
+            deps, policy=policy, mcp_deps=mcps, root_mcp_deps=mcps
+        )
         assert not result.passed
         assert "mcp-denylist" in _failed_names(result)
 
@@ -423,7 +429,9 @@ class TestMcpChecksInResolvedSet:
         deps = _make_dep_refs(["owner/repo"])
         mcps = _make_mcp_deps([{"name": "evil-server", "transport": "http"}])
         policy = ApmPolicy(mcp=McpPolicy(transport=McpTransportPolicy(allow=("stdio",))))
-        result = run_dependency_policy_checks(deps, policy=policy, mcp_deps=mcps)
+        result = run_dependency_policy_checks(
+            deps, policy=policy, mcp_deps=mcps, root_mcp_deps=mcps
+        )
         assert not result.passed
         assert "mcp-transport" in _failed_names(result)
 
@@ -434,7 +442,9 @@ class TestMcpChecksInResolvedSet:
             [{"name": "my-server", "registry": False, "transport": "stdio", "command": "node"}]
         )
         policy = ApmPolicy(mcp=McpPolicy(self_defined="deny"))
-        result = run_dependency_policy_checks(deps, policy=policy, mcp_deps=mcps)
+        result = run_dependency_policy_checks(
+            deps, policy=policy, mcp_deps=mcps, root_mcp_deps=mcps
+        )
         assert not result.passed
         assert "mcp-self-defined" in _failed_names(result)
 
@@ -453,12 +463,13 @@ class TestMcpChecksInResolvedSet:
         deps = _make_dep_refs(["owner/repo"])
         policy = ApmPolicy(mcp=McpPolicy(allow=("strict/*",)))
         # Explicitly pass empty list
-        result = run_dependency_policy_checks(deps, policy=policy, mcp_deps=[])
+        result = run_dependency_policy_checks(deps, policy=policy, mcp_deps=[], root_mcp_deps=[])
         assert result.passed
         mcp_check_names = [c.name for c in result.checks if c.name.startswith("mcp-")]
-        assert len(mcp_check_names) == 5, (
+        assert len(mcp_check_names) == 6, (
             "MCP checks should run when mcp_deps=[] (explicitly provided)"
         )
+        assert "mcp-pinned-version" in mcp_check_names
 
 
 # -- Target / compilation checks -----------------------------------

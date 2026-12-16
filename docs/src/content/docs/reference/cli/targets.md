@@ -87,6 +87,7 @@ Sample output in a project with `CLAUDE.md` and `.cursor/`:
   opencode     inactive   needs .opencode/                         .opencode/
   windsurf     inactive   needs .windsurf/                         .windsurf/
   kiro         inactive   needs .kiro/                             .kiro/
+  pi           inactive   needs .pi/                               .pi/
 ```
 
 When `targets:` is declared in `apm.yml`, each declared target shows
