@@ -507,6 +507,18 @@ def test_an_admin_extends_outside_a_plain_local_path_is_refused_at_parse(tmp_pat
         admin_source._refuse_host_qualified_extends(tmp_path / "policy.yml", {"extends": ref})
 
 
-@pytest.mark.parametrize("ref", ["./base.yml", "../base.yml", ".\\base.yml", "/etc/apm/base.yml"])
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "./base.yml",
+        "../base.yml",
+        ".\\base.yml",
+        # A root-relative path is drive-relative on Windows, so refused there (L2).
+        pytest.param(
+            "/etc/apm/base.yml",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="drive-relative"),
+        ),
+    ],
+)
 def test_a_plain_local_admin_extends_is_accepted(tmp_path, ref) -> None:
     assert admin_source._refuse_host_qualified_extends(tmp_path / "p.yml", {"extends": ref}) is None

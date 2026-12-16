@@ -15,6 +15,7 @@ share one discovery+chain implementation via
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 from urllib.parse import urlparse
@@ -527,6 +528,9 @@ def test_policy_disabled_by_env_accepts_only_the_documented_value(
     assert policy_disabled_by_env() is disabled
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a tmp seam fails the Windows ACL check (POSIX modes)"
+)
 def test_a_required_admin_file_leaves_the_switch_requested_but_never_disabling(
     monkeypatch, tmp_path
 ) -> None:

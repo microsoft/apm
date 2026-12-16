@@ -692,3 +692,34 @@ def test_a_literal_policy_skip_never_deploys_a_hook_the_admin_denied(
     assert result.returncode == 0, said
     assert "is refused" not in said and "Traceback" not in said, said
     assert not list(hooks.glob(f"{DENIED_PACKAGE}-*.json")), sorted(hooks.glob("*"))
+
+
+@pytest.mark.parametrize("value", ["true", 1])
+def test_a_required_written_as_a_string_or_int_still_blocks_a_bypass(
+    lifecycle_world: World, value: object
+) -> None:
+    """required: "true" or 1 is a malformed admin file: refused, so the bypass that a
+    misread optional file would allow is refused too (#6724 T4)."""
+    world = lifecycle_world
+    admin = _admin_file(world, _deny(required=value))
+
+    result = _install(world, "user", "--no-policy")
+
+    said = _output(result)
+    assert result.returncode == 1, said
+    assert [line for line in said.splitlines() if "[x]" in line and admin.name in line], said
+    assert not _deployed(world, "user")
+
+
+def test_policy_status_names_the_test_seam_once_on_stderr(lifecycle_world: World) -> None:
+    """Every command that reads the admin layer says the seam is set, once, on stderr,
+    so JSON on stdout stays clean (#6724 T6)."""
+    world = lifecycle_world
+    _admin_file(world, policy_documents()["allow"])
+
+    result = driver.run(world, ["policy", "status", "--json"])
+
+    assert result.returncode == 0, _output(result)
+    assert ADMIN_ENV not in result.stdout, result.stdout
+    assert [line for line in result.stderr.splitlines() if ADMIN_ENV in line] != [], result.stderr
+    assert result.stderr.count(ADMIN_ENV) == 1, result.stderr

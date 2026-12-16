@@ -215,3 +215,59 @@ def test_one_invocation_reads_each_admin_chain_file_once(tmp_path, monkeypatch) 
 
     assert opened.count("admin.yml") == 1 and opened.count("parent.yml") == 1, opened
     assert len(identity) == 2, identity
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX walk")
+def test_a_read_failure_after_open_is_refused_never_left_to_discovery(
+    tmp_path, monkeypatch
+) -> None:
+    """An EIO from fstat or read on the checked descriptor refuses the admin file, so a
+    required layer never falls to discovery's warn-default route (#6724 T3)."""
+    policy = tmp_path / "policy.yml"
+    policy.write_text("name: admin\nversion: '1.0'\nrequired: true\n", encoding="utf-8")
+    real_fstat = os.fstat
+
+    def failing(fd):
+        info = real_fstat(fd)
+        if __import__("stat").S_ISREG(info.st_mode):
+            raise OSError(5, "Input/output error")
+        return info
+
+    monkeypatch.setattr(os, "fstat", failing)
+
+    with pytest.raises(admin_source.AdminPolicyRefused, match="cannot be read"):
+        admin_source.read_trusted(policy, system=False)
+
+
+@pytest.mark.parametrize("value", ['"true"', "1", '"yes"', "!!bool invalid"])
+def test_a_required_that_is_not_a_bool_is_refused_never_optional(tmp_path, value: str) -> None:
+    """'required' must be a real bool: a string, an int or a bad tag is a malformed
+    admin setting, refused, never read as optional (#6724 T4, T7)."""
+    policy = tmp_path / "policy.yml"
+    policy.write_text(f"name: admin\nversion: '1.0'\nrequired: {value}\n", encoding="utf-8")
+    policy.chmod(0o644)
+
+    with pytest.raises(admin_source.AdminPolicyRefused):
+        admin_source._parse(policy, policy.read_bytes(), __import__("yaml"))
+
+
+@pytest.mark.parametrize("ref", ["./defaults/base.yml", "../defaults/base.yml"])
+def test_a_nested_local_extends_is_accepted(tmp_path, ref: str) -> None:
+    """A local path is never read as a host '.' or '..' (#6724 T5)."""
+    policy = tmp_path / "policy.yml"
+    document = {"name": "admin", "version": "1.0", "extends": ref}
+
+    admin_source._refuse_host_qualified_extends(policy, document)
+
+
+def test_the_admin_merge_keeps_both_layers_warnings() -> None:
+    """A partial-enforcement warning on the machine policy survives any policy composed
+    on top of it (#6724 T8)."""
+    from apm_cli.policy.discovery_support import PolicyFetchResult
+    from apm_cli.policy.parser import load_policy_text
+
+    policy, _ = load_policy_text("name: p\nversion: '1.0'\n")
+    admin = PolicyFetchResult(policy=policy, source="admin", outcome="found", warnings=["a"])
+    child = PolicyFetchResult(policy=policy, source="org", outcome="found", warnings=["c"])
+
+    assert admin_source._merge_admin(admin, child).warnings == ["a", "c"]
