@@ -102,6 +102,33 @@ def test_total_validation_failure_rolls_back(tmp_path: Path) -> None:
     assert transaction.manifest_path.read_bytes() == b"name: fixture\r\nversion: 1.0.0\r\n"
 
 
+def test_an_edit_made_while_every_package_fails_validation_is_kept(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6467 review (manifest_journal.py:311, red at 0256f2aa): no package passed
+    validation, so nothing was written; the user's save meanwhile is never credited
+    to the install and its rollback leaves it."""
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    manifest = tmp_path / "apm.yml"
+    manifest.write_bytes(b"name: fixture\nversion: 1.0.0\n")
+    (tmp_path / "apm_modules").mkdir()
+    transaction = InstallTransaction(
+        manifest_path=manifest,
+        apm_modules_dir=tmp_path / "apm_modules",
+        validation=None,
+        logger=MagicMock(),
+        journal_packages=["bad"],
+    )
+    manifest.write_bytes(b"name: fixture\nversion: 1.0.0\n# the user's line\n")
+
+    transaction.record_validation(_ValidationOutcome(valid=[], invalid=[("bad", "not found")]))
+    result = transaction.validation_result()
+
+    assert result is not None
+    assert result.disposition is InstallDisposition.VALIDATION_FAILED
+    assert manifest.read_bytes() == b"name: fixture\nversion: 1.0.0\n# the user's line\n"
+
+
 def test_mixed_validation_commits_as_partial_success(tmp_path: Path) -> None:
     """A batch with survivors commits and keeps the existing warning policy."""
     transaction = _transaction(
@@ -446,7 +473,8 @@ def test_rollback_reports_action_when_created_manifest_cannot_be_removed(
     )
     manifest.write_text("name: created\n", encoding="ascii")
 
-    with patch.object(Path, "unlink", side_effect=OSError("permission denied")):
+    # The removal goes through path_security.unlink_in, by name (#6649): os.unlink.
+    with patch("os.unlink", side_effect=OSError("permission denied")):
         transaction.rollback()
 
     logger.warning.assert_called_once()

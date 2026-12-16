@@ -1529,6 +1529,166 @@
         "pr": "#6311"
       }
     },
+    "install-local-first-journaled": {
+      "calls.journal_writes": {
+        "budget": 218,
+        "measured": 217,
+        "reason": "install journal writes on the success path: at most one marker over main (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical)); #6383 head writes 216 (the pre-lockfile mark is gone)",
+        "pr": "#6383"
+      },
+      "fs.files_written": {
+        "budget": 282,
+        "measured": 282,
+        "reason": "280 -> 282: the shipped apm entrypoint (#6573, #6346) writes its two local re-pass records (.apm-local/apm-atomic-*) on a first install; exact, no file beyond those (CI job 152889226596, composed tree 03410a33 + main a0aff642)",
+        "pr": "#6467"
+      },
+      "fs.hash_objects": {
+        "budget": 451,
+        "measured": 429,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.hashed_bytes": {
+        "budget": 258264,
+        "measured": 245965,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.lockfile_reads": {
+        "budget": 11,
+        "measured": 10,
+        "reason": "7 -> 10: shipped apm entrypoint (#6573) on the journaled add; the same switch moved main's sibling local-install journeys 26 -> 30 (#6346) (CI job 152889226596, composed tree 03410a33 + main a0aff642)",
+        "pr": "#6467"
+      },
+      "fs.lstat_calls": {
+        "budget": 2148,
+        "measured": 2045,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.open_reads": {
+        "budget": 766,
+        "measured": 729,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.realpath_calls": {
+        "budget": 184,
+        "measured": 175,
+        "reason": "163 -> 175: shipped apm entrypoint (#6573) on the journaled add; the same switch moved main's sibling local-install journeys 217 -> 235 (#6346) (CI job 152889226596, composed tree 03410a33 + main a0aff642)",
+        "pr": "#6467"
+      },
+      "fs.scandir_calls": {
+        "budget": 687,
+        "measured": 654,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.stat_calls": {
+        "budget": 8851,
+        "measured": 8429,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "http.connects": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "http.requests": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      }
+    },
+    "install-local-add-journaled": {
+      "calls.journal_writes": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "install journal writes on the success path: at most one marker over main (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical)); #6383 head writes 2 (the pre-lockfile mark is gone)",
+        "pr": "#6383"
+      },
+      "fs.files_written": {
+        "budget": 121,
+        "measured": 121,
+        "reason": "success path writes main's files plus the install record's owner lock (manifest-*.json.owner, APM home) for reader liveness, named by the CI written-path trace (Linux)",
+        "pr": "#6467"
+      },
+      "fs.hash_objects": {
+        "budget": 445,
+        "measured": 423,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.hashed_bytes": {
+        "budget": 124063,
+        "measured": 118155,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.lockfile_reads": {
+        "budget": 19,
+        "measured": 18,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.lstat_calls": {
+        "budget": 2540,
+        "measured": 2419,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.open_reads": {
+        "budget": 1065,
+        "measured": 1014,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.realpath_calls": {
+        "budget": 220,
+        "measured": 209,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.scandir_calls": {
+        "budget": 720,
+        "measured": 685,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "fs.stat_calls": {
+        "budget": 8802,
+        "measured": 8382,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
+        "pr": "#6383"
+      }
+    },
     "list-50-skills-retained-journal": {
       "fs.files_written": {
         "budget": 2,

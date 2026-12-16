@@ -34,9 +34,12 @@ materialize_local_package
 """
 
 import contextlib
+import hashlib
+import os
 import shutil
 import stat
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from io import BytesIO
@@ -615,9 +618,235 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
         source_root=ctx.source_root,
         user_scope=ctx.scope is InstallScope.USER,
     )
-    return source_dir is not None and reuse_unchanged_local_plugin(
+    if source_dir is None:
+        return False
+    return reuse_unchanged_local_plugin(
         ctx, dep_ref, source_dir, install_path, ctx.apm_modules_dir, ctx.logger
+    ) or keeps_unchanged_local_image(ctx, dep_ref, source_dir, install_path)
+
+
+def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) -> bool:
+    """Keep the ``apm_modules`` image of an unchanged plain local package; True when kept.
+
+    A converged install writes nothing (#6704): deleting and recopying the same
+    bytes is still a write. The image is kept only when the lock already records
+    the package and the image is exactly what the copier would write from *source*
+    now: every folder and file it writes (``__pycache__`` and ``.apm-pin``
+    included), byte for byte, with the copier's modes, and nothing else (no link,
+    no repository metadata). A plugin image is normalized in place,
+    so it never equals its raw source and stays with
+    :func:`reuse_unchanged_local_plugin`. Integrate reads ``ctx.kept_local_images``
+    (the image's digests) and skips its copy and hash.
+    """
+    lockfile = getattr(ctx, "existing_lockfile", None)
+    dep_key = dep_ref.get_unique_key()
+    locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
+    if locked is None or not locked.content_hash or getattr(ctx, "update_refs", False):
+        return False
+    if install_path.is_symlink() or not install_path.is_dir():
+        return False
+    from apm_cli.core.invocation_memo import invocation_active
+    from apm_cli.deps.lockfile import records_framed_content_hashes
+    from apm_cli.install.source_helpers import package_digests
+    from apm_cli.utils import sealed_files
+    from apm_cli.utils.content_hash import framed_package_digests
+
+    # The seal that binds the kept bytes lives for one command (as for plugins).
+    if not source.is_dir() or not invocation_active():
+        return False  # a single-file package is synthesized, so it is recopied
+    from apm_cli.utils.path_security import descriptor_walk_supported
+
+    if not descriptor_walk_supported():
+        return False  # no dir_fd (Windows): the walk cannot be pinned, so recopy
+    folders: list[int] = []
+    try:
+        written = _copier_listing(source, source_side=True, folders=folders)
+        image = _copier_listing(install_path, source_side=False, folders=folders)
+        if written is None or image is None or _shape(image) != _shape(written, copied=True):
+            return False
+        proven = _paired_files(written, image, manifest_file(install_path).name)
+    except OSError:
+        return False
+    finally:
+        for descriptor in folders:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
+    if proven is None:
+        return False
+    files = {rel: digest for rel, (digest, _stamp, _kept, _at) in proven.items()}
+    manifest = {
+        rel: kept for rel, (_digest, _stamp, kept, _at) in proven.items() if kept is not None
+    }
+    # The digests integrate records for this image, from the hashes just taken; a
+    # v1-3 lock records the legacy stream, which needs the bytes once more.
+    digests = (
+        framed_package_digests(files)
+        if records_framed_content_hashes(lockfile)
+        else package_digests(ctx, install_path)
     )
+    # Every reader that deploys a member takes only bytes hashing to its digest
+    # here (sealed_files.read_sealed), so the recorded digests always describe the
+    # deployed bytes: a member changed after this check is refused, nothing recorded.
+    # The stamp lets an unchanged member be served without hashing it again; the
+    # manifest's verified bytes are sealed too, so every manifest reader
+    # (yaml_io.sealed_bytes) parses exactly what was hashed.
+    token = sealed_files.seal_image(
+        install_path,
+        manifest,
+        files,
+        owner=dep_ref.get_display_name(),
+        key=dep_key,
+        stamps={rel: stamp for rel, (_digest, stamp, _kept, _at) in proven.items()},
+        verified_at={rel: at for rel, (_digest, _stamp, _kept, at) in proven.items()},
+    )
+    ctx.kept_local_images[dep_key] = (digests, token)
+    return True
+
+
+def kept_local_image(ctx, dep_key: str, install_path: Path):
+    """The digests of the image resolve kept for *dep_key* this run, or None (#6704).
+
+    Integrate then keeps that image (no delete, no copy) and records these digests
+    instead of hashing it a second time, while the seal resolve put on its members
+    still holds; deploy reads each member through that seal.
+    """
+    from apm_cli.utils import sealed_files
+
+    kept = getattr(ctx, "kept_local_images", None)
+    if not isinstance(kept, dict) or dep_key not in kept or not install_path.is_dir():
+        return None
+    digests, token = kept[dep_key]
+    return digests if sealed_files.seal_of(install_path, dep_key) is token else None
+
+
+def _copier_listing(
+    root: Path, *, source_side: bool, folders: list[int]
+) -> dict[str, tuple[str, int, tuple[int, str]]] | None:
+    """``{rel: (kind, mode or 0, (folder descriptor, name))}`` of what the copier writes.
+
+    One descriptor walk: *root* and every folder below it are opened no-follow,
+    each relative to its parent's descriptor, checked against the listing's own
+    entry (device, inode), and scanned through that descriptor, so the walk never
+    re-resolves a path: a folder swapped for a link after its parent was listed
+    fails (ELOOP or another inode) and the image is recopied. Files are opened
+    later relative to their folder's descriptor (:func:`_paired_files`). On the
+    source side the entries the copier leaves out
+    (:func:`apm_cli.security.gate.is_vcs_metadata_name`, the rule the copier itself
+    reads) are left out; in an image one means it is not the copier's output. A
+    link proves nothing (the copier dereferences links), so the listing is None.
+    The opened descriptors are appended to *folders*; the caller closes them.
+    """
+    from apm_cli.utils.path_security import open_directory_at
+
+    listing: dict[str, tuple[str, int, tuple[int, str]]] = {}
+    top = open_directory_at(root)
+    folders.append(top)
+    pending = [(top, "")]
+    while pending:
+        folder, prefix = pending.pop()
+        with os.scandir(folder) as children:
+            entries = list(children)
+        for child in entries:
+            if is_vcs_metadata_name(child.name):
+                if source_side:
+                    continue
+                return None
+            rel = prefix + child.name
+            if child.is_symlink():
+                return None
+            if child.is_dir(follow_symlinks=False):
+                listed = child.stat(follow_symlinks=False)
+                opened = open_directory_at(child.name, folder)
+                folders.append(opened)
+                status = os.fstat(opened)
+                if (status.st_dev, status.st_ino) != (listed.st_dev, listed.st_ino):
+                    return None
+                listing[rel] = ("dir", stat.S_IMODE(status.st_mode), (folder, child.name))
+                pending.append((opened, rel + "/"))
+            else:
+                listing[rel] = ("file", 0, (folder, child.name))
+    return listing
+
+
+def _shape(listing: dict[str, tuple[str, int, str]], *, copied: bool = False) -> dict:
+    """Each entry's kind and folder mode; *copied* adds the owner rwx the copier grants."""
+    grant = stat.S_IRWXU if copied else 0
+    return {
+        rel: (kind, mode | grant if kind == "dir" else 0)
+        for rel, (kind, mode, _path) in listing.items()
+    }
+
+
+def _paired_files(written, image, manifest_name: str) -> dict[str, tuple] | None:
+    """``{rel: (sha256, stamp, kept, read_at)}`` of image files equal to their source, else None.
+
+    Both files are opened relative to their folder's descriptor without following a
+    link (the path-security owner, ``S_ISREG`` on the descriptor), and mode and link count come from those
+    descriptors: a file swapped for a link mid-walk is refused, never read through.
+    The two are compared chunk by chunk and only the image is hashed, once; its
+    digest and its descriptor's stamp (:func:`_stamp`) seal it.
+    """
+    from apm_cli.utils.path_security import open_regular_file_at
+
+    proven: dict[str, tuple] = {}
+    owner_rw = stat.S_IRUSR | stat.S_IWUSR
+    for rel, (kind, _mode, image_path) in image.items():
+        if kind != "file":
+            continue
+        try:
+            source_file = open_regular_file_at(*written[rel][2])
+        except OSError:
+            return None
+        with source_file:
+            try:
+                image_file = open_regular_file_at(*image_path)
+            except OSError:
+                return None
+            with image_file:
+                read_at = time.time_ns()  # this member's stamp is judged at its own read
+                source_status = os.fstat(source_file.fileno())
+                status = os.fstat(image_file.fileno())
+                if status.st_nlink > 1 or stat.S_IMODE(status.st_mode) != (
+                    stat.S_IMODE(source_status.st_mode) | owner_rw
+                ):
+                    return None
+                keep_bytes = rel == manifest_name
+                digest, kept = _hash_if_equal(source_file, image_file, keep_bytes=keep_bytes)
+                # The stamp must describe the bytes hashed: an edit landing during
+                # the read moves the descriptor's stamp, so the image is recopied.
+                if _stamp(os.fstat(image_file.fileno())) != _stamp(status):
+                    return None
+        if digest is None:
+            return None
+        proven[rel] = (digest, _stamp(status), kept, read_at)
+    return proven
+
+
+def _stamp(status: os.stat_result) -> tuple[int, int, int, int, int]:
+    """The seal stamp of an image file: (st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns).
+
+    ctime cannot be set from user space, so a same-size rewrite whose mtime is put
+    back still changes the stamp. Residual: on a coarse-timestamp filesystem a
+    same-size write inside one tick is unseen (the racy guard hashes such files).
+    """
+    return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
+
+
+def _hash_if_equal(source_file, image_file, *, keep_bytes: bool = False):
+    """``(sha256, bytes or None)`` of the image when its bytes equal the source's,
+    else ``(None, None)``; a fixed buffer, the bytes kept only when asked (the
+    manifest, sealed for its readers)."""
+    hasher = hashlib.sha256()
+    chunks: list[bytes] | None = [] if keep_bytes else None
+    while True:
+        chunk = image_file.read(1 << 16)
+        if chunk != source_file.read(len(chunk) or 1):
+            return None, None
+        if not chunk:
+            return hasher.hexdigest(), (b"".join(chunks) if chunks is not None else None)
+        hasher.update(chunk)
+        if chunks is not None:
+            chunks.append(chunk)
 
 
 def copy_local_dependency(dep_ref, install_path, *, declaring_dir, source_root, user_scope):

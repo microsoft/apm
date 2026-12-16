@@ -1,0 +1,179 @@
+"""Whether a killed install left the project half-applied for this command (#6383).
+
+Install and update entries replay what a killed install left (#4863, #5454)
+before they read the project. Every other command that reads project state
+asks :func:`unfinished_install_advice` first and stops on it: it changes
+nothing and names the ``apm install`` whose one rerun converges.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+
+def unfinished_install_advice(
+    scope: Any, workspace: Path | None = None, *, stops: bool = True, deploys: bool = True
+) -> str | None:
+    """The reason to stop and the command to run, or ``None`` when nothing is left.
+
+    *workspace* is the metadata workspace (the lockfile directory) to check; by
+    default the one *scope* resolves from the current directory. A record or
+    deploy journal counts only once the process that wrote it is dead (its own
+    owner lock): while it runs, readers wait or read as they always did.
+    ``stops=False`` words the advice for ``apm audit``, which reports instead.
+    ``deploys=False`` checks only the manifest record: the workspace is where the
+    command reads ``apm.yml``, not where it deploys (``--root``).
+    """
+    from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir, manifest_file
+    from apm_cli.install.deploy_replay_state import unfinished_deploy
+    from apm_cli.install.journal_modes import store_owner
+    from apm_cli.install.locking import record_owner_alive
+    from apm_cli.install.manifest_journal import (
+        continue_remedy,
+        manifest_record_path,
+        refused_record,
+        unfinished_manifest_advice,
+        workspaces_naming,
+    )
+    from apm_cli.install.transaction import _committed_lockfile, _deploy_root_of
+    from apm_cli.install.unfinished_marker import TORN, listed_records
+
+    if workspace is None:
+        modules = get_modules_dir(scope)
+        workspace = Path(os.path.abspath(modules)).parent
+    else:
+        workspace = Path(os.path.abspath(workspace))
+        modules = workspace / "apm_modules"
+    stopped = ", so this command stopped without reading them" if stops else ""
+    user = scope == InstallScope.USER  # its remedy is ``apm install -g`` (#6649)
+    # A record keyed elsewhere that this folder's marker lists, torn so nothing in it
+    # names this apm.yml any more (#6649); install sets it aside.
+    for listed, exc in listed_records(workspace):
+        if isinstance(exc, TORN):
+            return torn_advice(listed, user)
+        if exc is not None:  # a record no command may inspect: replay refuses it too
+            return refused_record(listed, exc)
+    # This workspace's own record, then any record keyed elsewhere (--root) that names
+    # the apm.yml this workspace reads.
+    try:  # an unlistable record store may hide a --root record naming this apm.yml (#6649)
+        named = workspaces_naming(manifest_file(workspace))
+    except OSError as exc:
+        return (
+            f"An interrupted install's records cannot be listed ({exc}){stopped}. "
+            f"{continue_remedy(user).sentence()}"
+        )
+    for owner in dict.fromkeys([workspace, *named]):
+        manifest = unfinished_manifest_advice(owner, stops=stops, user_scope=user)
+        # Only a record whose own install is dead counts: a running one owns it (#6383).
+        if manifest is not None and record_owner_alive(manifest_record_path(owner)):
+            manifest = None
+        elif manifest is not None:
+            # Its owner is dead: read the record once more, since its install may just have
+            # finished and removed it between the first read and the owner check (#6502).
+            manifest = unfinished_manifest_advice(owner, stops=stops, user_scope=user)
+        if manifest is not None:
+            return manifest
+    if not deploys:
+        return None
+
+    snapshots, deploy_root = get_apm_home() / "install-snapshots", _deploy_root_of(modules)
+
+    def committed():
+        return _committed_lockfile(workspace)
+
+    stores = unfinished_deploy(snapshots, deploy_root, workspace, committed)
+    if any(not record_owner_alive(store_owner(store)) for store in stores):
+        # Its owner is dead: read the evidence once more, since an install that just
+        # committed removes its store (#6502's re-read, deploy side).
+        stores = unfinished_deploy(snapshots, deploy_root, workspace, committed)
+    if any(not record_owner_alive(store_owner(store)) for store in stores):
+        return (
+            "An interrupted install left deployed files its lockfile does not "
+            f"record{stopped}. {continue_remedy(user).sentence()}"
+        )
+    return None
+
+
+def torn_advice(path: Path, user_scope: bool) -> str:
+    """What a reader says of a record no command can parse: install sets it aside (#6649)."""
+    from apm_cli.install.manifest_journal import continue_remedy
+
+    return f"An interrupted install left a record APM cannot read: {path}. " + (
+        continue_remedy(user_scope).sentence()
+    )
+
+
+def workspace_marked(scope: Any, workspace: Path | None) -> bool:
+    """Whether an install left its marker in *workspace* (else *scope*'s): one stat."""
+    from apm_cli.core.scope import get_modules_dir
+    from apm_cli.install.unfinished_marker import marked
+
+    if workspace is None:
+        workspace = Path(os.path.abspath(get_modules_dir(scope))).parent
+    return marked(workspace)
+
+
+def scope_and_root(params: Mapping[str, Any]) -> tuple[bool, str | None]:
+    """``(-g/--global set, --root value)`` from a command's parameters, as Click parsed them."""
+    root = params.get("root")
+    scope = any(params.get(flag) for flag in ("global_", "global", "global_scope"))
+    return scope, root if isinstance(root, str) and root else None
+
+
+def candidate_workspaces(
+    command: tuple[str, ...],
+    params: Mapping[str, Any],
+    cwd: Path,
+    discovered: Path | None = None,
+) -> list[tuple[Any, Path | None, bool]]:
+    """``(scope, workspace, deploys)`` for each workspace *command* reads with *params*,
+    as Click parsed them (#6383), chosen by the command's own manifest selection.
+    ``deploys`` is False where only ``apm.yml`` is read there.
+
+    - ``--root DIR`` (relative to *cwd*) deploys into DIR; ``install`` and
+      ``compile`` still read ``apm.yml`` from *cwd*.
+    - ``--all`` (``deps list``) reads both scopes, even with ``-g``.
+    - ``-g``/``--global`` reads the user workspace.
+    - Outside CI, ``list`` reads both scopes (``list_cmd._scopes``).
+    - ``lock`` and ``update`` find the project in the closest ancestor holding an
+      ``apm.yml``: *discovered*, from the one discovery owner the CLI asks.
+    - ``approve`` and ``deny --user`` outside a project read the user workspace.
+    - Anything else reads the current directory's project; no ancestor is walked.
+    """
+    from apm_cli.core.scope import InstallScope, manifest_file
+
+    verb = command[0] if command else ""
+    global_scope, root = scope_and_root(params)
+    if root:
+        # install reads only its source apm.yml there; compile also its installed packages.
+        source = (
+            [(InstallScope.PROJECT, cwd, verb == "compile")]
+            if verb in ("install", "compile")
+            else []
+        )
+        deploy = Path(os.path.realpath(cwd / root))  # as Click resolves it (resolve_path)
+        return [(InstallScope.PROJECT, deploy, True), *source]
+    if command[:2] == ("deps", "list") and params.get("show_all"):
+        return [(InstallScope.PROJECT, None, True), (InstallScope.USER, None, True)]
+    if global_scope:
+        return [(InstallScope.USER, None, True)]
+    if command[:1] == ("lifecycle",) and command[1:2] in ((), ("validate",), ("test",)):
+        # These read the user manifest's lifecycle block too (core/lifecycle_scripts.py).
+        return [(InstallScope.PROJECT, None, True), (InstallScope.USER, None, True)]
+    if verb == "list":
+        from apm_cli.lens.ci_scope import is_ci
+
+        if not is_ci():
+            return [(InstallScope.PROJECT, None, True), (InstallScope.USER, None, True)]
+    if verb in ("lock", "update"):
+        return [(InstallScope.PROJECT, None if discovered is None else discovered.parent, True)]
+    if (
+        verb in ("approve", "deny")
+        and params.get("user_scope")
+        and not manifest_file(cwd).is_file()
+    ):
+        return [(InstallScope.USER, None, True)]
+    return [(InstallScope.PROJECT, None, True)]

@@ -7,6 +7,7 @@ line of advice as audit's context closes, and turns a clean exit into 1.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import click
 import pytest
@@ -65,11 +66,12 @@ def _unreadable_record(tmp_path, monkeypatch):
 
 
 def test_a_dead_owners_record_stops_the_reader(tmp_path, monkeypatch) -> None:
-    from apm_cli.cli import _unfinished_advice
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.unfinished_install import unfinished_install_advice
 
     workspace, record = _unreadable_record(tmp_path, monkeypatch)
 
-    advice = _unfinished_advice(workspace, stops=True)
+    advice = unfinished_install_advice(InstallScope.PROJECT, workspace, stops=True)
 
     assert advice is not None and str(record) in advice
     assert record.read_text(encoding="utf-8") == "{not json"
@@ -79,7 +81,8 @@ def test_a_record_gone_once_its_owner_is_dead_stops_no_reader(tmp_path, monkeypa
     """#6502: the install finishes between the advice and the owner check; one re-read."""
     import os
 
-    from apm_cli.cli import _unfinished_advice
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.unfinished_install import unfinished_install_advice
 
     workspace, record = _unreadable_record(tmp_path, monkeypatch)
     real_open = os.open
@@ -91,7 +94,7 @@ def test_a_record_gone_once_its_owner_is_dead_stops_no_reader(tmp_path, monkeypa
 
     monkeypatch.setattr(os, "open", finishing_open)
 
-    assert _unfinished_advice(workspace, stops=True) is None
+    assert unfinished_install_advice(InstallScope.PROJECT, workspace, stops=True) is None
     assert not record.exists()
 
 
@@ -104,8 +107,9 @@ def test_a_probe_still_refused_after_its_retries_fails_closed(tmp_path, monkeypa
     import sys
     import types
 
-    from apm_cli.cli import _unfinished_advice
+    from apm_cli.core.scope import InstallScope
     from apm_cli.install.locking import _PROBE_TRIES
+    from apm_cli.install.unfinished_install import unfinished_install_advice
 
     workspace, record = _unreadable_record(tmp_path, monkeypatch)
     record.with_name(record.name + ".owner").write_bytes(b"")
@@ -125,9 +129,420 @@ def test_a_probe_still_refused_after_its_retries_fails_closed(tmp_path, monkeypa
     monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(LK_NBLCK=2, locking=refused))
     monkeypatch.setattr(os, "open", owner_open)
     try:
-        advice = _unfinished_advice(workspace, stops=True)
+        advice = unfinished_install_advice(InstallScope.PROJECT, workspace, stops=True)
     finally:
         os.name = real_name
 
     assert len(tries) == _PROBE_TRIES, "the probe was not retried"
     assert advice is not None and str(record) in advice
+
+
+def _orphaned_store(tmp_path, monkeypatch):
+    """A deploy journal whose install died before its lockfile: the store stays, its owner is gone."""
+    from apm_cli.install import journal_modes
+    from apm_cli.install.transaction import InstallTransaction
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    project = tmp_path / "project"
+    agents = project / ".github" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "a.md").write_bytes(b"v1\n")
+    transaction = InstallTransaction(
+        manifest_path=project / "apm.yml",
+        apm_modules_dir=project / "apm_modules",
+        validation=None,
+        logger=None,
+        acquire_lock=False,
+    )
+    transaction.journal_deploy_writes()
+    write_seam.write_text_lf(agents / "a.md", "v2\n")
+    [store] = (tmp_path / "home" / "install-snapshots").glob("deploy-*")
+    journal_modes.release_store_owner(store)  # the install died: its owner lock is gone
+    write_seam.stop_listening(transaction._record_deploy_write)  # and so did its listener
+    return project, store
+
+
+def test_a_dead_owners_uncommitted_deploy_store_stops_the_reader(tmp_path, monkeypatch) -> None:
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    project, store = _orphaned_store(tmp_path, monkeypatch)
+
+    advice = unfinished_install_advice(InstallScope.PROJECT, project, stops=True)
+
+    assert advice is not None and "An interrupted install left deployed files" in advice
+    assert store.is_dir()
+
+
+def test_a_deploy_store_committed_during_the_owner_check_stops_no_reader(
+    tmp_path, monkeypatch
+) -> None:
+    """#6467 review: the install commits and removes its store between the collection
+    and the owner check; the evidence is read once more, so a clean project reads as one."""
+    import os
+    import shutil
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    project, store = _orphaned_store(tmp_path, monkeypatch)
+    real_open = os.open
+
+    def committing_open(path, *args, **kwargs):
+        if str(path).endswith("journal.owner") and store.exists():
+            shutil.rmtree(store)  # the install committed and removed its store
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", committing_open)
+
+    assert unfinished_install_advice(InstallScope.PROJECT, project, stops=True) is None
+    assert not store.exists()
+
+
+_SCOPE_FLAGS = ("global_", "global", "global_scope")
+
+
+def _registered_commands(group: click.Group, path: list[str]):
+    ctx = click.Context(group, resilient_parsing=True)
+    for name in group.list_commands(ctx):
+        command = group.get_command(ctx, name)
+        command = command.resolved() if hasattr(command, "resolved") else command
+        if isinstance(command, click.Group):
+            if command.invoke_without_command:  # ``lock -g`` runs the group's own callback
+                yield [*path, name], command
+            yield from _registered_commands(command, [*path, name])
+        elif command is not None:
+            yield [*path, name], command
+
+
+def _argv_shapes(command: click.Command):
+    """-g, --root, and every option of the command taking "-g"/"--root" as its value."""
+    names = {param.name for param in command.params}
+    if names & set(_SCOPE_FLAGS):
+        yield ["-g"] if any("-g" in p.opts for p in command.params) else ["--global"]
+    if "root" in names:
+        yield ["--root", "elsewhere"]
+    for param in command.params:
+        if isinstance(param, click.Option) and not param.is_flag and param.nargs == 1:
+            yield [param.opts[0], "-g"]
+            yield [param.opts[0], "--root"]
+
+
+def test_the_gate_reads_scope_and_root_as_each_command_parses_them() -> None:
+    """#6467 review: -g/--root come from Click's own parse of the invoked command, for
+    every registered command, never from a second parser of argv."""
+    from apm_cli.cli import _parse_invocation, cli
+    from apm_cli.install.unfinished_install import scope_and_root
+
+    gate = click.Context(cli, info_name="apm", resilient_parsing=True)
+    checked = 0
+    for path, command in _registered_commands(cli, []):
+        for shape in _argv_shapes(command):
+            params = command.make_context(path[-1], list(shape), resilient_parsing=True).params
+            root = params.get("root")
+            expected = (
+                any(params.get(flag) for flag in _SCOPE_FLAGS),
+                Path(root).resolve() if isinstance(root, str) and root else None,
+            )
+            invocation = _parse_invocation(gate, [*path, *shape])
+            assert invocation is not None and invocation.path == tuple(path), (path, shape)
+            scope, given = scope_and_root(invocation.params)
+            parsed = (scope, None if given is None else (Path.cwd() / given).resolve())
+            assert parsed == expected, (path, shape)
+            checked += 1
+
+    assert checked > 50
+
+
+@pytest.mark.parametrize(
+    ("unfinished", "dry_run"),
+    [(True, False), (False, False), (True, True)],
+    ids=["unfinished", "clean", "dry-run-unfinished"],
+)
+def test_a_watch_recompile_off_the_command_thread_is_gated(
+    tmp_path, monkeypatch, unfinished: bool, dry_run: bool
+) -> None:
+    """#6467 review: ``compile --watch`` recompiles on the observer's thread, which has
+    no Click context; each recompile still runs the command's gate under the lock."""
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from apm_cli.commands.compile.watcher import APMFileHandler
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+    monkeypatch.chdir(tmp_path)
+    checks: list[str] = []
+
+    def gate() -> None:
+        checks.append(threading.current_thread().name)
+        if unfinished:
+            raise SystemExit(1)
+
+    logger = SimpleNamespace(
+        progress=MagicMock(), success=MagicMock(), error=MagicMock(), warning=MagicMock()
+    )
+    with click.Context(click.Command("compile")) as ctx:
+        ctx.meta["apm.lifecycle_recheck"] = gate
+        handler = APMFileHandler("AGENTS.md", None, False, dry_run, logger)
+    observer = threading.Thread(target=handler._recompile, args=("apm.yml",), name="observer")
+    observer.start()
+    observer.join(60)
+
+    assert checks == ["observer"]
+    recompiled = any("File changed" in str(c) for c in logger.progress.call_args_list)
+    assert recompiled is not unfinished
+
+
+def test_the_recheck_after_compile_moved_into_its_root_reads_the_same_workspaces(
+    tmp_path, monkeypatch
+) -> None:
+    """#6467 review: ``compile --root deploy`` moves into ``deploy`` before it takes the
+    lock; the recheck there still reads S/deploy (and S), never S/deploy/deploy."""
+    from apm_cli.cli import _parse_invocation, cli
+    from apm_cli.install.unfinished_install import candidate_workspaces
+
+    source = tmp_path / "S"
+    (source / "deploy").mkdir(parents=True)
+    gate = click.Context(cli, info_name="apm", resilient_parsing=True)
+    argv = ["compile", "--root", "deploy"]
+
+    def workspaces() -> list:
+        invocation = _parse_invocation(gate, argv)
+        assert invocation is not None
+        return candidate_workspaces(invocation.path, invocation.params, source)
+
+    monkeypatch.chdir(source)
+    first = workspaces()
+    monkeypatch.chdir(source / "deploy")  # compile_root_redirect, before the lock
+    again = workspaces()
+
+    assert [w for _, w, _ in first] == [source / "deploy", source]
+    assert again == first
+
+
+@pytest.mark.parametrize(
+    ("record", "marker", "stops"),
+    [(True, True, True), (True, False, False), (False, True, False)],
+    ids=["marked-record", "pre-marker-record", "marker-only"],
+)
+def test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked(
+    tmp_path, monkeypatch, record: bool, marker: bool, stops: bool
+) -> None:
+    """#6467 (list.ci_isolation): a reader stats the project's marker first.
+
+    A dead install's record with its marker stops the reader. A record an older APM
+    left without a marker no longer does (the next install still replays it), and a
+    marker alone (a crash before the record, or after it settled) reads as clean.
+    """
+    from apm_cli.cli import _Invocation, _unfinished_advice
+    from apm_cli.install.unfinished_marker import marker_path
+
+    workspace, written = _unreadable_record(tmp_path, monkeypatch)
+    if not record:
+        written.unlink()
+    if marker:
+        marker_path(workspace).parent.mkdir(parents=True)
+        marker_path(workspace).write_bytes(b"")
+    monkeypatch.chdir(workspace)
+
+    advice = _unfinished_advice(_Invocation(("compile",), {}), str(workspace), stops=True)
+
+    assert (advice is not None) is stops, advice
+    assert written.exists() is record
+
+
+def test_the_orphaned_store_leaves_no_listener_at_the_write_seam(tmp_path, monkeypatch) -> None:
+    """#6467 review: the simulated dead install stops listening, so a later write in this
+    process is never journaled into its store."""
+    from apm_cli.integration import write_seam
+
+    project, store = _orphaned_store(tmp_path, monkeypatch)
+
+    def contents() -> dict[str, bytes]:
+        return {p.name: p.read_bytes() for p in store.rglob("*") if p.is_file()}
+
+    before = contents()
+    later = project / ".github" / "agents" / "b.md"
+
+    write_seam.write_text_lf(later, "later\n")
+
+    assert later.read_text(encoding="utf-8") == "later\n"
+    assert contents() == before
+
+
+def test_a_root_through_a_link_names_the_folder_the_command_writes(tmp_path) -> None:
+    """#6467 review: ``--root link/..`` with S/link -> T/child names the folder a write
+    through that path lands in: T on POSIX (the link is followed), S on Windows (``..``
+    is resolved first). The gate checks that folder, observed through a real write."""
+    import os
+
+    from apm_cli.install.unfinished_install import candidate_workspaces
+
+    source, target = tmp_path / "S", tmp_path / "T"
+    (target / "child").mkdir(parents=True)
+    source.mkdir()
+    (source / "link").symlink_to(target / "child", target_is_directory=True)
+    with open(os.path.join(source, "link", "..", "probe"), "w", encoding="ascii") as handle:
+        handle.write("written through --root\n")  # the OS resolves the path as the command
+
+    [(_, workspace, deploys)] = candidate_workspaces(("compile",), {"root": "link/.."}, source)[:1]
+
+    assert deploys
+    assert (workspace / "probe").read_text(encoding="ascii") == "written through --root\n"
+    assert workspace == Path(os.path.realpath(os.path.join(source, "link", "..")))
+
+
+def test_compile_into_another_root_stops_on_its_source_projects_unfinished_deploy(
+    tmp_path, monkeypatch
+) -> None:
+    """#6649 review: ``compile --root D`` reads its source project's installed packages, so
+    a dead install's deploy store there stops it; install's source stays manifest-only."""
+    from apm_cli.cli import _Invocation, _unfinished_advice
+
+    project, store = _orphaned_store(tmp_path, monkeypatch)
+    clean = tmp_path / "D"
+    clean.mkdir()
+    monkeypatch.chdir(project)
+
+    advice = _unfinished_advice(
+        _Invocation(("compile",), {"root": str(clean)}), str(project), stops=True
+    )
+
+    assert advice is not None and "An interrupted install left deployed files" in advice
+    assert store.is_dir()
+
+
+def test_a_reader_stopped_by_an_unfinished_install_prints_an_error_line(
+    tmp_path, monkeypatch
+) -> None:
+    """#6668 remedy inventory (finding (a)): the stop is an error and reads as one, with
+    the [x] status symbol every other CLI error carries."""
+    from apm_cli.cli import cli
+    from apm_cli.install.unfinished_marker import marker_path
+
+    workspace, _record = _unreadable_record(tmp_path, monkeypatch)
+    marker = marker_path(workspace)
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    (workspace / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(workspace)
+
+    result = CliRunner().invoke(cli, ["list"])
+
+    assert result.exit_code == 1, result.output
+    stop = next(line for line in result.output.splitlines() if "An interrupted" in line)
+    assert stop.startswith("[x] "), result.output
+
+
+@pytest.mark.parametrize(("user", "remedy"), [(False, "'apm install'"), (True, "'apm install -g'")])
+def test_the_remedy_for_an_unreadable_record_runs_in_its_scope(
+    tmp_path, monkeypatch, user: bool, remedy: str
+) -> None:
+    """#6649 (b): one catalog entry, in the scope that replays the record: a user-scope
+    record's remedy is `apm install -g`, which reads the user workspace."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    workspace, _record = _unreadable_record(tmp_path, monkeypatch)
+    scope = InstallScope.USER if user else InstallScope.PROJECT
+
+    advice = unfinished_install_advice(scope, workspace, stops=True)
+
+    assert advice is not None and f"Run {remedy} to continue." in advice, advice
+
+
+def test_apm_doctor_stops_on_an_unfinished_install(tmp_path, monkeypatch) -> None:
+    """#6649 review (cli.py:617): `apm doctor` reads the project's manifest and installed
+    packages, so it is a reader the gate stops like the others."""
+    from apm_cli.cli import cli
+    from apm_cli.install.unfinished_marker import marker_path
+
+    workspace, _record = _unreadable_record(tmp_path, monkeypatch)
+    marker = marker_path(workspace)
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    (workspace / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(workspace)
+
+    result = CliRunner().invoke(cli, ["doctor"])
+
+    assert result.exit_code == 1, result.output
+    assert "An interrupted" in result.output, result.output
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["find", ".github/prompts/p.prompt.md"],
+        ["profile", "apply", "mine"],
+        ["profile", "apply", "mine", "--dry-run"],
+        ["profile", "reset"],
+    ],
+)
+def test_find_and_profile_checkout_commands_stop_on_an_unfinished_install(
+    tmp_path, monkeypatch, argv
+) -> None:
+    """#6649 review (cli.py:617): `find` and `profile apply`/`reset` read the checkout's
+    lockfile and installed packages, so the gate stops them like every other reader."""
+    from apm_cli.cli import cli
+    from apm_cli.install.unfinished_marker import marker_path
+
+    workspace, _record = _unreadable_record(tmp_path, monkeypatch)
+    marker = marker_path(workspace)
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    (workspace / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(workspace)
+
+    result = CliRunner().invoke(cli, argv)
+
+    assert result.exit_code == 1, result.output
+    assert "An interrupted" in result.output, result.output
+
+
+def test_profile_save_reads_no_checkout_and_is_not_stopped(tmp_path, monkeypatch) -> None:
+    """#6649 review (cli.py:617) control: `profile save` changes no project, so an
+    unfinished install in the checkout never stops it."""
+    from apm_cli.cli import cli
+    from apm_cli.install.unfinished_marker import marker_path
+
+    workspace, _record = _unreadable_record(tmp_path, monkeypatch)
+    marker = marker_path(workspace)
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    (workspace / "skills").mkdir()
+    monkeypatch.chdir(workspace)
+
+    result = CliRunner().invoke(cli, ["profile", "save", "mine", str(workspace / "skills")])
+
+    assert "An interrupted" not in result.output, result.output
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or getattr(__import__("os"), "geteuid", lambda: 0)() == 0,
+    reason="POSIX permissions, as a non-root user",
+)
+def test_an_unsearchable_apm_modules_still_stops_the_reader(tmp_path, monkeypatch) -> None:
+    """#6649 review (unfinished_marker.py:37): only a missing marker is clean. When
+    apm_modules cannot be searched, the marker probe fails closed and the gate stops
+    the reader on the unfinished install it cannot rule out."""
+    from apm_cli.cli import cli
+    from apm_cli.install.unfinished_marker import marker_path
+
+    workspace, _record = _unreadable_record(tmp_path, monkeypatch)
+    marker = marker_path(workspace)
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    (workspace / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(workspace)
+    marker.parent.chmod(0)
+    try:
+        result = CliRunner().invoke(cli, ["list"])
+    finally:
+        marker.parent.chmod(0o755)
+
+    assert result.exit_code == 1, result.output
+    assert "An interrupted" in result.output, result.output

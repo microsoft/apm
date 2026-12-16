@@ -262,14 +262,18 @@ def _kept_reason(proven_edit: bool) -> str:
     )
 
 
-def _sha256_or_none(path: Path) -> str | None:
-    """The sha256 of the regular file at *path*, or None when it is not one."""
-    import hashlib
+def _matches_sealed(target: Path, source: Path) -> bool:
+    """Whether *target* holds the verified bytes of sealed member *source* (#5838).
+
+    The seal serves those bytes (hashing only a member whose file changed since it
+    was sealed), so an unchanged member is compared without hashing either file.
+    """
+    from apm_cli.utils.sealed_files import read_sealed
 
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        return target.is_file() and target.read_bytes() == read_sealed(source)
     except OSError:
-        return None
+        return False
 
 
 class _AnchoredKeys:
@@ -619,7 +623,7 @@ class BaseIntegrator:
                     and (
                         self.is_content_identical_to_source(target_file, source_file)
                         if sealed_digest is None
-                        else _sha256_or_none(target_file) == sealed_digest
+                        else _matches_sealed(target_file, source_file)
                     )
                     and not (requires_write is not None and requires_write(target_file))
                 ):

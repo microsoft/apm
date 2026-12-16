@@ -1598,6 +1598,41 @@ def read_regular_file(path: Path, *, follow_links: bool = False) -> bytes:
         os.close(descriptor)
 
 
+def descriptor_walk_supported() -> bool:
+    """Whether folders can be opened no-follow and their children opened relative to
+    them (POSIX ``openat``); Windows has no ``dir_fd``."""
+    return (
+        hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+        and "open" in {getattr(fn, "__name__", "") for fn in os.supports_dir_fd}
+        and "scandir" in {getattr(fn, "__name__", "") for fn in os.supports_fd}
+    )
+
+
+def open_directory_at(name: str | Path, dir_fd: int | None = None) -> int:
+    """A descriptor of the folder *name* (relative to *dir_fd* when given), never
+    through a link: ``O_NOFOLLOW`` makes a folder swapped for a link fail (ELOOP).
+    The caller closes it."""
+    return os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=dir_fd)
+
+
+def open_regular_file_at(dir_fd: int, name: str) -> BinaryIO:
+    """:func:`open_regular_file` for *name* inside the folder open as *dir_fd*.
+
+    The open is relative to that descriptor, so no path is re-resolved: a parent
+    folder swapped for a link after it was opened cannot redirect the read.
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    descriptor = os.open(name, flags, dir_fd=dir_fd)
+    try:
+        if not S_ISREG(os.fstat(descriptor).st_mode):
+            raise NotRegularFileError(errno.EINVAL, "not a regular file", name)
+        return os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
 def _open_regular_descriptor(path: Path, *, follow_links: bool) -> tuple[int, int]:
     """The non-blocking open and ``S_ISREG`` judgment behind :func:`open_regular_file`.
 
@@ -1639,6 +1674,84 @@ def has_symlink_component(base_dir: Path, path: Path, *, raise_on_error: bool = 
         return True
     except ValueError:
         return True
+
+
+def status_or_none(path: Path, *, follow_links: bool = False) -> os.stat_result | None:
+    """*path*'s status, or ``None`` only when it is missing (``ENOENT``, ``ENOTDIR``).
+
+    Any other failure (``EACCES``, I/O) raises, so a caller never reads a path it
+    cannot inspect as absent (#6649). ``os.path.exists``/``lexists`` return False there.
+    """
+    try:
+        return os.stat(path) if follow_links else os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def present(path: Path, *, follow_links: bool = False) -> bool:
+    """Whether *path* exists; one that cannot be probed counts as present (#6649)."""
+    try:
+        return status_or_none(path, follow_links=follow_links) is not None
+    except OSError:
+        return True
+
+
+def entries_named(folder: Path, prefix: str, suffix: str = "") -> list[Path]:
+    """*folder*'s entries named ``<prefix>...<suffix>``, sorted; ``[]`` only when it is missing.
+
+    ``Path.glob`` yields nothing for a folder it can search but not list, so it
+    reads an unlistable folder as empty. Here any failure but a missing folder
+    (``EACCES``, I/O) raises, so a caller never takes it for one with no entries (#6649).
+    """
+    try:
+        with os.scandir(folder) as found:
+            names = [e.name for e in found if e.name.startswith(prefix) and e.name.endswith(suffix)]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    return [folder / name for name in sorted(names)]
+
+
+def read_regular_or_none(path: Path, *, follow_links: bool = False) -> bytes | None:
+    """The bytes :func:`read_regular_file` reads, or ``None`` when *path* is missing."""
+    try:
+        return read_regular_file(path, follow_links=follow_links)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def unlink_in(folder: int | None, path: Path) -> None:
+    """Remove *path* by name in *folder* (from :func:`folder_without_links`), or by path
+    where ``dir_fd`` is unsupported."""
+    os.unlink(path if folder is None else path.name, dir_fd=folder)
+
+
+def rename_in(folder: int | None, path: Path, new: Path) -> None:
+    """Rename *path* to *new*, both entries of *folder*, by name in it (or by path where
+    ``dir_fd`` is unsupported). *new* names no existing entry."""
+    if folder is None:
+        os.replace(path, new)
+    else:
+        os.rename(path.name, new.name, src_dir_fd=folder, dst_dir_fd=folder)
+
+
+@contextlib.contextmanager
+def folder_without_links(base_dir: Path, folder: Path) -> Iterator[int | None]:
+    """*folder* opened without following a link, for ``dir_fd`` operations on its entries.
+
+    A linked component below *base_dir* is refused first (``ELOOP``). Yields ``None``
+    where ``dir_fd`` operations are unsupported (Windows): the component check is the
+    guard there. The unfinished-install marker and record store use it (#6649).
+    """
+    if has_symlink_component(base_dir, folder, raise_on_error=True):
+        raise OSError(errno.ELOOP, "refusing to act through a link", str(folder))
+    if not hasattr(os, "O_DIRECTORY") or not {os.unlink, os.rename} <= os.supports_dir_fd:
+        yield None
+        return
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        yield fd
+    finally:
+        os.close(fd)
 
 
 def _collapse_unlinked(path: Path) -> Path | None:
