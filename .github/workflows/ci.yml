@@ -113,11 +113,13 @@ jobs:
         EVENT_NAME: ${{ github.event_name }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+        QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         BASE_SHA: ${{ inputs.base_sha }}
       run: |
+        # A merge group's tree also lands every PR queued ahead of its own.
         case "$EVENT_NAME" in
           pull_request) set -- --pr "$PR_NUMBER" ;;
-          merge_group) set -- --queue-ref "$QUEUE_REF" ;;
+          merge_group) set -- --queue-ref "$QUEUE_REF" --range "$QUEUE_BASE..HEAD" ;;
           *) set -- --range "${BASE_SHA:-$(git rev-parse HEAD^1)}..HEAD" ;;
         esac
         uv run --frozen --extra dev python -m tests.quality.known_cell_closing "$@"

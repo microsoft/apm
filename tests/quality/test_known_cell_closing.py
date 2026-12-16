@@ -319,8 +319,9 @@ def test_a_base_that_advanced_past_pr_commits_names_the_rerun_remedy(pr_repo) ->
 # -- the merged tree (#6750): judge the tree that lands, not the PR head --------
 
 
-def _pull_request(closing=(), body="", messages=(), total=None, repo="microsoft/apm") -> dict:
+def _pull_request(closing=(), body="", messages=(), repo="microsoft/apm", after=None) -> dict:
     nodes = [{"commit": {"message": m}} for m in messages]
+    page = {"hasNextPage": after is not None, "endCursor": after}
     return {
         "data": {
             "repository": {
@@ -332,7 +333,7 @@ def _pull_request(closing=(), body="", messages=(), total=None, repo="microsoft/
                         ]
                     },
                     "commits": {
-                        "totalCount": len(nodes) if total is None else total,
+                        "pageInfo": page,
                         "nodes": nodes,
                     },
                 }
@@ -393,13 +394,33 @@ def test_closing_references_union_the_keywords_of_the_body_and_commits(capsys) -
     [
         {"errors": [{"message": "Bad credentials"}]},
         {"data": {"repository": {"pullRequest": None}}},
-        _pull_request(messages=["a"], total=251),
     ],
-    ids=["graphql-error", "no-pull-request", "truncated-commits"],
+    ids=["graphql-error", "no-pull-request"],
 )
 def test_an_unreadable_pull_request_fails_closed(reply: dict) -> None:
     with pytest.raises(SystemExit, match=r"(?i)failing closed"):
         known_cell_closing.pull_request_closings(6750, lambda _q: reply)
+
+
+def test_a_pr_with_more_than_100_commits_is_read_page_by_page() -> None:
+    """GitHub pages a connection at 100 nodes: every page is read, none is cut."""
+    queries: list[str] = []
+
+    def transport(query: str) -> dict:
+        queries.append(query)
+        if 'after: "c1"' in query:
+            return _pull_request(messages=["fix: late\n\nFixes #4703"])
+        return _pull_request(messages=[f"chore: {i}" for i in range(100)], after="c1")
+
+    closing, texts = known_cell_closing.pull_request_closings(6750, transport)
+    assert closing == set()
+
+    assert len(texts) == 102
+    assert set().union(*map(closed_issues, texts)) == {4703}
+    assert [("first: 100" in q, 'after: "c1"' in q) for q in queries] == [
+        (True, False),
+        (True, True),
+    ]
 
 
 def test_a_merge_queue_ref_names_its_pr() -> None:
@@ -418,6 +439,7 @@ def test_a_range_names_the_prs_a_train_or_push_lands(monkeypatch) -> None:
         [
             "Merge #6750: fix(mcp): runnable remedy\n",
             "test: x\n\nApm-Train: t0007 k=2 pr=#6753 head=abc base=def\nQueue-Base: def\n",
+            "Merge pull request #6760 from owner/branch\n\nTitle\n",
             "docs: unrelated\n\nRefs #12\n",
             "",
         ]
@@ -425,7 +447,7 @@ def test_a_range_names_the_prs_a_train_or_push_lands(monkeypatch) -> None:
     calls: list[tuple] = []
     monkeypatch.setattr(known_cell_closing, "_git", lambda *a, **_k: calls.append(a) or log)
 
-    assert known_cell_closing.prs_in_range("b", "h") == [6750, 6753]
+    assert known_cell_closing.prs_in_range("b", "h") == [6750, 6753, 6760]
     assert calls == [("log", "--first-parent", "-z", "--format=%B", "b..h")]
 
 
@@ -433,7 +455,7 @@ def test_the_cli_judges_a_given_tree_for_a_queued_pr(monkeypatch, capsys) -> Non
     seen: dict[str, object] = {}
 
     def judge(prs, cells, transport=None):
-        seen["prs"], seen["cells"] = list(prs), cells()
+        seen["prs"], seen["cells"] = list(prs), cells() if cells else None
         return 1
 
     monkeypatch.setattr(known_cell_closing, "judge_prs", judge)
@@ -448,8 +470,10 @@ def test_the_cli_judges_a_given_tree_for_a_queued_pr(monkeypatch, capsys) -> Non
     assert seen == {"prs": [6750], "cells": {"tree": "f3434b28"}}
     with pytest.raises(SystemExit):
         known_cell_closing.main(["--tree", "f3434b28"])
-    with pytest.raises(SystemExit):
-        known_cell_closing.main(["--pr", "1", "--range", "a..b"])
+    monkeypatch.setattr(known_cell_closing, "prs_in_range", lambda base, head: [6741])
+    queued = ["--queue-ref", "gh-readonly-queue/main/pr-6750-3f5d2814", "--range", "b..h"]
+    assert known_cell_closing.main(queued) == 1
+    assert seen["prs"] == [6750, 6741], "a merge group lands the PRs queued ahead of its own"
     capsys.readouterr()
 
 

@@ -197,8 +197,11 @@ def git_commit_messages(
 _QUEUE_REF = re.compile(r"^(?:refs/heads/)?gh-readonly-queue/[^/]+/pr-(?P<pr>\d+)-[0-9a-f]{7,64}$")
 # A train member's trailer (scripts/merge_queue/train.py) and a merged PR's subject.
 _TRAIN_PR = re.compile(r"^Apm-Train: \S+ k=\d+ pr=#(?P<pr>\d+)\b", re.MULTILINE)
-_MERGE_PR = re.compile(r"^Merge #(?P<pr>\d+):")
-_COMMITS_LISTED = 250
+# Admin and train merges write "Merge #N: <title>"; GitHub's default merge commit
+# (and the merge queue's) writes "Merge pull request #N from <head>".
+_MERGE_PR = re.compile(r"^Merge (?:#(?P<pr>\d+):|pull request #(?P<gh>\d+) from )")
+# GitHub caps a connection page at 100 nodes; longer commit lists are paged.
+_PAGE = 100
 
 
 def pr_from_queue_ref(ref: str) -> int:
@@ -217,51 +220,66 @@ def prs_in_range(base: str, head: str, cwd: Path | None = None) -> list[int]:
         prs.update(int(m["pr"]) for m in _TRAIN_PR.finditer(message))
         subject = _MERGE_PR.match(message)
         if subject:
-            prs.add(int(subject["pr"]))
+            prs.add(int(subject["pr"] or subject["gh"]))
     return sorted(prs)
 
 
-def pull_request_query(pr: int, repo: str = REPO) -> str:
-    """One GraphQL query: the PR's body, closing references and commit messages."""
+def pull_request_query(pr: int, repo: str = REPO, after: str | None = None) -> str:
+    """One GraphQL query: the PR's body and closing references, and a page of its commits.
+
+    *after* reads the next page of commits only (GitHub pages at 100 nodes).
+    """
     owner, name = repo.split("/", 1)
+    page = f'first: {_PAGE}, after: "{after}"' if after else f"first: {_PAGE}"
+    head = (
+        ""
+        if after
+        else (
+            "body closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } } "
+        )
+    )
     return (
-        f'{{ repository(owner: "{owner}", name: "{name}") {{ pullRequest(number: {pr}) {{ '
-        "body closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } } "
-        f"commits(first: {_COMMITS_LISTED}) {{ totalCount nodes {{ commit {{ message }} }} }} }} }} }}"
+        f'{{ repository(owner: "{owner}", name: "{name}") {{ pullRequest(number: {pr}) {{ {head}'
+        f"commits({page}) {{ pageInfo {{ hasNextPage endCursor }} "
+        "nodes { commit { message } } } } } }"
     )
 
 
-def pull_request_closings(
-    pr: int, transport: Transport = _gh_graphql
-) -> tuple[set[int], list[str]]:
-    """``(closing issue numbers, [body, *commit messages])`` of *pr*, read in one query.
-
-    GitHub's ``closingIssuesReferences`` (keywords in the body and issues linked
-    in the UI) for this repository; the texts let the keyword scan add what a
-    commit message closes when it lands. Fails closed on an error or a commit
-    list GitHub truncates.
-    """
+def _pull_request(pr: int, transport: Transport, after: str | None = None) -> Mapping:
     try:
-        payload: Mapping = transport(pull_request_query(pr))
+        payload: Mapping = transport(pull_request_query(pr, after=after))
     except (RuntimeError, OSError) as error:
         raise SystemExit(f"[x] H4: could not read PR #{pr} ({error}); failing closed") from error
     found = ((payload.get("data") or {}).get("repository") or {}).get("pullRequest")
     if payload.get("errors") or not isinstance(found, dict):
         detail = payload.get("errors") or "no pull request in the reply"
         raise SystemExit(f"[x] H4: could not read PR #{pr} ({detail}); failing closed")
-    commits = found["commits"]
-    if commits["totalCount"] > len(commits["nodes"]):
-        raise SystemExit(
-            f"[x] H4: PR #{pr} has {commits['totalCount']} commits, more than the "
-            f"{_COMMITS_LISTED} GitHub lists; judge it with --head-sha. Failing closed"
-        )
+    return found
+
+
+def pull_request_closings(
+    pr: int, transport: Transport = _gh_graphql
+) -> tuple[set[int], list[str]]:
+    """``(closing issue numbers, [body, *commit messages])`` of *pr*.
+
+    GitHub's ``closingIssuesReferences`` (keywords in the body and issues linked
+    in the UI) for this repository; the texts let the keyword scan add what a
+    commit message closes when it lands. One query, plus one per further 100
+    commits. Fails closed on any error.
+    """
+    found = _pull_request(pr, transport)
     closing = {
         node["number"]
         for node in found["closingIssuesReferences"]["nodes"]
         if str(node["repository"]["nameWithOwner"]).lower() == REPO
     }
-    texts = [found.get("body") or "", *(node["commit"]["message"] for node in commits["nodes"])]
-    return closing, texts
+    texts = [found.get("body") or ""]
+    commits = found["commits"]
+    while True:
+        texts += [node["commit"]["message"] for node in commits["nodes"]]
+        if not commits["pageInfo"]["hasNextPage"]:
+            return closing, texts
+        commits = _pull_request(pr, transport, commits["pageInfo"]["endCursor"])["commits"]
 
 
 # What the known-cell loader of a tree reads (it parses pyproject.toml markers too).
@@ -368,19 +386,18 @@ def main(argv: list[str]) -> int:
         help="judge the clean merge of HEAD onto BASE (git merge-tree; a conflict fails)",
     )
     args = parser.parse_args(argv)
-    modes = [args.pr, args.queue_ref, args.range]
-    if any(modes):
+    if args.pr or args.queue_ref or args.range:
         if args.texts or args.commits is not None or args.head_sha is not None:
             parser.error("--pr, --queue-ref and --range read the PR from GitHub, not files")
-        if sum(1 for mode in modes if mode) != 1:
-            parser.error("--pr, --queue-ref and --range are alternatives")
+        # Additive: a merge group's tree also lands the PRs queued ahead of its own.
+        prs = list(args.pr or [])
+        if args.queue_ref:
+            prs.append(pr_from_queue_ref(args.queue_ref))
         if args.range:
             base, sep, head = args.range.partition("..")
             if not (sep and base and head):
                 parser.error("--range takes BASE..HEAD")
-            prs = prs_in_range(base, head)
-        else:
-            prs = args.pr or [pr_from_queue_ref(args.queue_ref)]
+            prs += prs_in_range(base, head)
         if args.tree and args.merge:
             parser.error("--tree and --merge are alternatives")
         tree = merged_tree(*args.merge) if args.merge else args.tree
