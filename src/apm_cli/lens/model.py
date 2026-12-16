@@ -106,6 +106,9 @@ class Source:
     self_reported: dict[str, Any] | None = None
     record_kind: str | None = None
     where: str | None = None
+    # Internal, never rendered: the scope of the settings entry that activated a
+    # plugin install record of another scope (readers fold one into the other).
+    declared_scope: Scope | None = None
 
 
 @dataclass(frozen=True)
