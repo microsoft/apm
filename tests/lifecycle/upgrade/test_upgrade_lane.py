@@ -418,6 +418,6 @@ def test_n_1_windsurf_hooks_are_retired_on_upgrade_and_the_users_entry_stays(
     notices = [
         line
         for line in upgraded.output.splitlines()
-        if "windsurf target does not run the hooks APM used to write" in line
+        if "windsurf target never reads the hooks file APM wrote" in line
     ]
     assert len(notices) == 1 and prims in notices[0], upgraded.output

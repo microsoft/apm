@@ -855,7 +855,7 @@ def test_windsurf_hooks_notice_is_one_line_per_install_naming_every_package(
 
     notices = [line for line in lines if line.startswith("  [!] ") and "windsurf" in line]
     assert notices == [
-        "  [!] windsurf target does not run the hooks APM used to write for it, "
+        "  [!] windsurf target never reads the hooks file APM wrote for it, "
         "so APM writes none; hooks from alpha, beta are not deployed"
     ], lines
 
@@ -864,7 +864,7 @@ def test_a_scope_without_hooks_is_not_reported_as_a_retired_hook_target(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """#6694: Antigravity carries hooks at project scope only; its user scope keeps
-    the ordinary unsupported line and never claims APM used to write hooks there."""
+    the ordinary unsupported line and never claims APM wrote a hooks file there."""
     (tmp_path / ".apm" / "hooks").mkdir(parents=True)
     (tmp_path / ".apm" / "hooks" / "h.json").write_text('{"hooks": {}}\n', encoding="utf-8")
     target = KNOWN_TARGETS["antigravity"].for_scope(user_scope=True)
@@ -876,7 +876,7 @@ def test_a_scope_without_hooks_is_not_reported_as_a_retired_hook_target(
         "antigravity target does not support these primitives; pkg (hooks) will not deploy them"
     )
     assert lines.count(f"  [!] {golden}") == 1, lines
-    assert not any("used to write" in line for line in lines), lines
+    assert not any("never reads the hooks file" in line for line in lines), lines
 
 
 # The glob pattern each kind's integrator discovery reads.

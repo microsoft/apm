@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import HOOKS_SKIPPED_UNAPPROVED
-from apm_cli.integration.hook_native_formats import retired_hook_target
 from apm_cli.integration.primitive_carriers import PRIMITIVE_CARRIERS, uncarried_primitives
 
 if TYPE_CHECKING:
@@ -86,9 +85,16 @@ UNSUPPORTED_PRIMITIVES_WARNING = (
 # One line per install for a target APM once wrote hooks for but no longer does
 # (Windsurf, #6694), naming every package whose hooks it skips.
 RETIRED_HOOKS_WARNING = (
-    "{target} target does not run the hooks APM used to write for it, so APM writes none; "
+    "{target} target never reads the hooks file APM wrote for it, so APM writes none; "
     "hooks from {packages} are not deployed"
 )
+
+
+def _retired_hook_target(name: str) -> bool:
+    # Imported on use: install's import budget (test_cli_lazy_dispatch).
+    from apm_cli.integration.hook_native_formats import retired_hook_target
+
+    return retired_hook_target(name)
 
 
 def _kind_finders(
@@ -159,7 +165,7 @@ def warn_unsupported_primitives(
 
     for target, kinds in gaps:
         found = [kind for kind in kinds if ships(kind)]
-        if "hooks" in found and retired_hook_target(target.name):
+        if "hooks" in found and _retired_hook_target(target.name):
             found.remove("hooks")
             diagnostics.warn_grouped(
                 f"retired-hooks:{target.name}",

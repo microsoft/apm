@@ -9,7 +9,7 @@
   "properties": [
     "hooks.written_event_is_documented"
   ],
-  "why_missed": "no oracle tied a written hook file to a location and event set the harness documents; tests pinned the files APM wrote, never whether the harness reads them.",
+  "why_missed": "no oracle tied a written hook file to a location and event set the harness documents; tests pinned the files APM wrote, never whether the harness reads them; the rule (e) sweep searched test text for windsurf, so cells parametrized at runtime from _MERGE_HOOK_TARGETS were missed, and the Lifecycle Smoke shards first ran after L1's MATCH.",
   "negative_control": "tests/unit/integration/test_hook_event_contract.py::test_every_hook_target_has_a_pinned_cited_event_list",
   "regression_tests": [
     "tests/unit/integration/test_hook_event_contract.py::test_an_undocumented_event_is_never_written",
