@@ -38,6 +38,7 @@ from scripts.architecture_linter.models import Violation
 
 GUARD_TRUST_POLICY_OUTCOME = "install-deployment-trust-policy-outcome"
 GUARD_TRUST_POLICY_SKIP = "install-deployment-trust-policy-skip-callers"
+GUARD_TRUST_POLICY_SKIP_WRAPPERS = "install-deployment-trust-policy-skip-wrappers"
 GUARD_UPDATE_CONTENT_INTEGRITY = "install-deployment-update-content-integrity"
 GUARD_UPDATE_MARKETPLACE_PROVENANCE = "install-deployment-update-marketplace-provenance"
 GUARD_UPDATE_REGISTRY_INTEGRITY = "install-deployment-update-registry-integrity"
@@ -95,7 +96,7 @@ _TRUST_READERS: dict[str, str] = {
 
 
 #: Readers whose command refused a --no-policy bypass at entry (#6724 H1): only these
-#: may skip the trust reader, and only with the user's flag, never a literal.
+#: may skip the trust reader, and only as ``consult_policy=not no_policy``.
 _TRUST_POLICY_SKIP_CALLERS = frozenset(
     {
         _EXECUTABLES,
@@ -104,6 +105,58 @@ _TRUST_POLICY_SKIP_CALLERS = frozenset(
     }
 )
 _TRUST_POLICY_SKIP_FORM = "consult_policy=not no_policy,"
+
+
+#: One hop out: the ``no_policy=`` each caller of the two trust-reader wrappers passes
+#: (#6724 QL ruling). A pass-through carries a flag its command refused at entry; a
+#: literal ``True`` skips policy only where nothing policy-governed is decided.
+_SKIP_WRAPPER_CALL = re.compile(
+    r"\b(scope_bundle_hook_inputs|resolve_project_exec_allow_map)\((?:[^()]|\([^()]*\))*?"
+    r"\bno_policy=([A-Za-z_][A-Za-z0-9_.]*)"
+)
+_SKIP_WRAPPER_ARGS: dict[tuple[str, str], str] = {
+    ("src/apm_cli/install/local_bundle_hook_scope.py", "no_policy"): (
+        "scope_bundle_hook_inputs forwards its own parameter"
+    ),
+    ("src/apm_cli/install/local_bundle_hook_trust.py", "no_policy"): (
+        "reconcile_scope_bundle_hooks: install refuses --no-policy at entry"
+    ),
+    ("src/apm_cli/policy/ci_checks.py", "no_policy"): "audit refuses --no-policy at entry",
+    ("src/apm_cli/install/lsp/integration.py", "no_policy"): (
+        "prepare_lsp_integration: install's ctx.no_policy, refused at entry"
+    ),
+    ("src/apm_cli/commands/prune.py", "True"): "reads deployed hook keys only; allow map unused",
+    ("src/apm_cli/commands/uninstall/local_bundle.py", "True"): (
+        "cleanup targets for removal only; allow map unused"
+    ),
+    ("src/apm_cli/commands/update.py", "True"): "reports parked bundles; runs nothing",
+    ("src/apm_cli/install/local_bundle_hook_trust.py", "True"): (
+        "installed_local_bundles reports hooked bundles; allow map unused"
+    ),
+}
+
+
+def check_trust_policy_skip_wrappers(provider: FactsProvider) -> tuple[Violation, ...]:
+    """One hop out from :func:`check_trust_policy_skip`: every ``no_policy=`` passed to
+    the trust-reader wrappers is a refused-at-entry flag or an allowlisted literal."""
+    findings: list[Violation] = []
+    for path in _python_paths(provider, "src/apm_cli/"):
+        facts, failures = _facts_for(provider, path, GUARD_TRUST_POLICY_SKIP_WRAPPERS)
+        if failures:
+            continue
+        text = "\n".join(line.split("#", 1)[0] for line in _lines(facts))
+        for match in _SKIP_WRAPPER_CALL.finditer(text):
+            if (path, match.group(2)) not in _SKIP_WRAPPER_ARGS:
+                findings.append(
+                    _summary(
+                        GUARD_TRUST_POLICY_SKIP_WRAPPERS,
+                        path,
+                        f"{match.group(1)}(no_policy={match.group(2)}) is not an allowlisted "
+                        "skip of the trust reader",
+                    )
+                )
+                break
+    return tuple(findings)
 
 
 def check_trust_policy_skip(provider: FactsProvider) -> tuple[Violation, ...]:
