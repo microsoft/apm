@@ -205,3 +205,73 @@ def test_unknown_tracking_never_deletes_a_since_committed_personal_file(tmp_path
     args = _evidence("bob", result)
     assert (bob.project / path).read_bytes() == committed, args
     assert "git could not say whether it is tracked" in result.stdout + result.stderr, args
+
+
+def test_a_gitignore_negation_never_leaves_personal_output_stageable(tmp_path: Path) -> None:
+    """#6608 (overlay exclusion) through #6613: a team .gitignore negation overrides
+    .git/info/exclude, so the personal output is withheld and named, never left for an
+    ordinary ``git add -A`` to stage."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    ana.write(".gitignore", "apm_modules/\n!/.agents/skills/review/SKILL.md\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _evidence("bob", result)
+    stageable = [line for line in bob.status() if ".agents/" in line]
+    assert stageable == [], f"personal output left stageable: {stageable} {args}"
+
+
+_RULE = "---\napplyTo: '**'\ndescription: Rule\n---\nFollow the rule.\n"
+
+
+def test_a_deleted_tracked_personal_path_is_never_recreated(tmp_path: Path) -> None:
+    """#6608 (tracked veto before the missing-path return) through #6613: with
+    ``targets: []`` the team tracks .cursor/rules; a developer who deleted that file
+    locally does not get it recreated by ``install --target cursor``."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[]")
+    ana.write("packages/rules/apm.yml", "name: rules\nversion: 1.0.0\n")
+    ana.write("packages/rules/.apm/instructions/r.instructions.md", _RULE)
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/rules\n")
+    ana.write(".cursor/rules/r.mdc", "# the team's own rule\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+    (bob.project / ".cursor" / "rules" / "r.mdc").unlink()
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _evidence("bob", result)
+    assert not (bob.project / ".cursor" / "rules" / "r.mdc").exists(), args
+
+
+def test_a_personal_only_skill_is_never_recorded_as_team_output(tmp_path: Path) -> None:
+    """#6608 (P3 shared-root retarget) through #6613: with team [copilot], a dependency
+    restricted to [codex] deploys its skill for the developer's codex only, so the team
+    lock records no copilot output for it."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write(".github/copilot-instructions.md", "# Team\n")
+    ana.write("packages/codexonly/apm.yml", "name: codexonly\nversion: 1.0.0\ntargets: [codex]\n")
+    ana.write("packages/codexonly/.apm/skills/solo/SKILL.md", _SKILL.replace("review", "solo"))
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/codexonly\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="codex")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _evidence("bob", result)
+    assert result.returncode == 0, args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
