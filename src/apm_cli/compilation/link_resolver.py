@@ -9,12 +9,14 @@ Following KISS principle - simple, pragmatic implementation.
 """
 
 import builtins
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
+from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
 from apm_cli.utils.paths import portable_link_relpath, portable_relpath
 
@@ -279,7 +281,8 @@ class UnifiedLinkResolver:
     def ambiguous_link_warnings(self) -> builtins.list[str]:
         """One warning per ambiguous context name, and per link that leaves its package."""
         warnings = [
-            f"Context link '{link}' in {source} leaves its package; left as written. "
+            f"Context link '{printable_ascii_text(link)}' in {printable_ascii_text(source)} "
+            "leaves its package; left as written. "
             "Link a context file inside the package that holds the instruction."
             for source, link in sorted(self.escaped_links)
         ]
@@ -497,9 +500,10 @@ class UnifiedLinkResolver:
             else (source_dir, self.base_dir)
         )
         for root in roots:
+            lexical = Path(os.path.normpath(root / link_path))
             potential_path = (root / link_path).resolve()
             if not potential_path.is_relative_to(package_root):
-                if root != source_dir:
+                if root != source_dir and not lexical.is_relative_to(self.base_dir):
                     # The project-root reading of a ../ link: not there, not an escape.
                     continue
                 # A ../ escape or a symlink out of the package: never read outside it.

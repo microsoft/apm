@@ -1298,6 +1298,53 @@ class TestResolveLinksForCompilation:
         assert not (project / ".apm" / "context" / "api.context.md").exists()
         assert (tmp_path / "outside.context.md").read_text() == "outside\n"
 
+    @pytest.mark.parametrize("inward", [False, True], ids=["outward", "inward"])
+    def test_a_project_root_symlink_out_of_the_project_is_named_not_skipped(
+        self, tmp_path: Path, inward: bool
+    ) -> None:
+        """A local link read from the project root through a symlink that leaves the
+        project is named and left as written; it never falls through to the package's
+        own registered copy. A symlink that stays inside the project is still followed."""
+        project = tmp_path / "project"
+        rule = project / ".apm" / "instructions" / "style.instructions.md"
+        rule.parent.mkdir(parents=True)
+        rule.write_text("rules\n")
+        registered = project / ".apm" / "context" / "api.context.md"
+        registered.parent.mkdir(parents=True)
+        registered.write_text("registered\n")
+        target = (project / "docs") if inward else (tmp_path / "outside")
+        target.mkdir()
+        (target / "api.context.md").write_text("target\n")
+        try:
+            (project / "context").symlink_to(target, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        primitives = PrimitiveCollection()
+        primitives.add_primitive(
+            Context(name="api", file_path=registered, content="registered\n", source="local")
+        )
+        resolver = UnifiedLinkResolver(project)
+        resolver.register_contexts(primitives)
+
+        result = resolver.resolve_instruction_links(
+            "[api](context/api.context.md)", rule, project / "AGENTS.md"
+        )
+
+        if inward:
+            assert result == "[api](docs/api.context.md)", "followed to the in-project target"
+            assert resolver.escaped_links == set()
+            assert resolver.ambiguous_link_warnings() == []
+        else:
+            assert result == "[api](context/api.context.md)", "never the registered copy"
+            assert [link for _, link in resolver.escaped_links] == ["context/api.context.md"]
+            assert resolver.ambiguous_link_warnings() == [
+                "Context link 'context/api.context.md' in .apm/instructions/style.instructions.md"
+                " leaves its package; left as written. Link a context file inside the package"
+                " that holds the instruction."
+            ]
+        assert registered.read_text() == "registered\n"
+        assert (target / "api.context.md").read_text() == "target\n"
+
 
 class TestGetReferencedContexts:
     def test_nonexistent_file_is_skipped(
