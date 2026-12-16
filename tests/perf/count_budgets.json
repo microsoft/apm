@@ -1289,10 +1289,10 @@
         "pr": "#6263"
       },
       "fs.hash_objects": {
-        "budget": 446,
-        "measured": 424,
-        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe, is a named floor per R-6263-HOOKFREE-FLOOR: with no settings.json the sidecar alone can hold the record of a package a pulled lock dropped (#6260), so it must be probed on full, record and attested-hit runs, while replay serves before the engine and probes nothing); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
-        "pr": "#6263"
+        "budget": 494,
+        "measured": 470,
+        "reason": "#6704: +24 = one sha256 per member of the just-copied local image (24 files). The counted re-install runs within 2 s of the first install's copy2, which keeps the source mtime while ctime is fresh, so every member is inside its racy tick (utils/stat_token.RACY_NS) and is hashed rather than trusted (R-6704-RACY-CTIME: a same-size edit with its mtime restored inside the tick keeps the whole token; 9e230480, QL-required). cost: 24 hashes of small SKILL.md files, only for a re-install inside 2 s of the copy; a later re-install trusts the aged stamps and hashes 0 extra. Linux PR #6704 run 49729229927 (55b50802 merged with main 1bd69551), Lifecycle Smoke Shard 10 job 153191680055, max of 1 sample(s)",
+        "pr": "#6704"
       },
       "fs.hashed_bytes": {
         "budget": 28200,
@@ -1351,10 +1351,10 @@
         "pr": "#6263"
       },
       "fs.hash_objects": {
-        "budget": 459,
-        "measured": 437,
-        "reason": "baseline: converged claude re-install of a local package with one merged hook (#6263: +1 stat, +1 sidecar read and its containment lstats); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
-        "pr": "#6263"
+        "budget": 508,
+        "measured": 483,
+        "reason": "#6704: +24 = one sha256 per member of the just-copied local image (24 files). The counted re-install runs within 2 s of the first install's copy2, which keeps the source mtime while ctime is fresh, so every member is inside its racy tick (utils/stat_token.RACY_NS) and is hashed rather than trusted (R-6704-RACY-CTIME: a same-size edit with its mtime restored inside the tick keeps the whole token; 9e230480, QL-required). cost: 24 hashes of small SKILL.md files, only for a re-install inside 2 s of the copy; a later re-install trusts the aged stamps and hashes 0 extra. Linux PR #6704 run 49729229927 (55b50802 merged with main 1bd69551), Lifecycle Smoke Shard 10 job 153191680055, max of 1 sample(s)",
+        "pr": "#6704"
       },
       "fs.hashed_bytes": {
         "budget": 77829,
