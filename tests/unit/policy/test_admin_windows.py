@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -141,3 +142,85 @@ def test_the_trusted_reader_refuses_what_the_windows_check_refuses(
         with pytest.raises(admin_source.AdminPolicyRefused, match="not owned by an administrator"):
             admin_source.read_trusted(policy, system=True)
     assert asked == [policy.stat().st_ino]
+
+
+# The folders above the system file (#6724 QL fold 2): a user who squats
+# %ProgramData%\apm, or may delete in it, could remove the admin's file.
+_DIR_CASES = {
+    "admin-owned": (ADMINS, _standard(_ace(USERS, 0x6)), None),
+    "user-squatted": (ALICE, _standard(_ace(ALICE, FULL)), "not owned"),
+    "users-delete-child": (ADMINS, _standard(_ace(USERS, 0x40)), "writable"),
+    "users-delete": (ADMINS, _standard(_ace(USERS, 0x10000)), "writable"),
+    "users-write-dac": (ADMINS, _standard(_ace(USERS, 0x40000)), "writable"),
+    "users-take-ownership": (ADMINS, _standard(_ace(USERS, 0x80000)), "writable"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_DIR_CASES))
+def test_only_a_folder_no_other_account_can_empty_is_trusted(case) -> None:
+    from apm_cli.policy.admin_windows import Ace, trust_problem
+
+    owner, aces, refused = _DIR_CASES[case]
+    entries = [Ace(*ace) for ace in aces]
+    problem = trust_problem(owner, entries, system=True, user=None, directory=True)
+
+    if refused is None:
+        assert problem is None, problem
+    else:
+        assert problem is not None and refused in problem, problem
+
+
+def _programdata(monkeypatch, tmp_path, apm_case: str) -> Path:
+    """A ProgramData root (SYSTEM-owned) and its apm folder, as the security API reports
+    them; only the OS reads are replaced, every trust decision runs for real."""
+    from apm_cli.policy import admin_windows
+
+    root = tmp_path / "ProgramData"
+    (root / "apm").mkdir(parents=True)
+    owner, aces, _refused = _DIR_CASES[apm_case]
+    facts = {
+        root: (SYSTEM, [admin_windows.Ace(*ace) for ace in _standard()]),
+        root / "apm": (owner, [admin_windows.Ace(*ace) for ace in aces]),
+    }
+    monkeypatch.setattr(admin_windows, "known_program_data", lambda: str(root))
+    monkeypatch.setattr(admin_windows, "security_of_path", lambda path: facts[Path(path)])
+    return root / "apm" / "policy.yml"
+
+
+@pytest.mark.parametrize("case", ["user-squatted", "users-delete-child", "admin-owned"])
+def test_every_folder_from_programdata_down_is_checked(monkeypatch, tmp_path, case) -> None:
+    from apm_cli.policy.admin_windows import directory_chain_problem
+
+    policy = _programdata(monkeypatch, tmp_path, case)
+
+    problem = directory_chain_problem(policy)
+
+    if case == "admin-owned":
+        assert problem is None, problem
+    else:
+        assert problem is not None and str(policy.parent) in problem, problem
+
+
+class _WindowsOs(types.ModuleType):
+    name = "nt"
+
+    def __getattr__(self, attr: str):
+        return getattr(os, attr)
+
+
+def test_an_absent_system_file_under_a_squatted_folder_is_refused_not_absent(
+    monkeypatch, tmp_path
+) -> None:
+    policy = _programdata(monkeypatch, tmp_path, "user-squatted")
+    monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
+
+    with pytest.raises(admin_source.AdminPolicyRefused, match="not owned"):
+        admin_source.read_trusted(policy, system=True)
+
+
+def test_an_absent_system_file_under_admin_folders_stays_absent(monkeypatch, tmp_path) -> None:
+    policy = _programdata(monkeypatch, tmp_path, "admin-owned")
+    monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
+
+    with pytest.raises(admin_source.AdminFileAbsent):
+        admin_source.read_trusted(policy, system=True)
