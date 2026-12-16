@@ -204,11 +204,6 @@ class _MCPLauncherArgumentGroup:
     values: tuple[str, ...]
 
 
-def registry_field_is_required(field: dict[str, Any]) -> bool:
-    """Return True unless registry metadata explicitly marks a field optional."""
-    return field.get("required", field.get("is_required", True)) is not False
-
-
 def _translate_env_placeholder(value):
     """Pure-textual translation of env-var placeholders to the canonical
     ``${VAR}`` runtime-substitution syntax.
@@ -853,6 +848,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             ValueError: If registry argument metadata is malformed or a required
                 variable cannot be resolved.
         """
+        from ...mcp_required_marker import registry_required_marker
+
         if arguments is None:
             return []
         if not isinstance(arguments, list):
@@ -870,10 +867,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             if arg_type not in ("", "positional", "named"):
                 raise ValueError("MCP package argument type must be 'positional' or 'named'")
 
-            required_marker = entry.get(
-                "is_required",
-                entry.get("isRequired", entry.get("required")),
-            )
+            required_marker = registry_required_marker(entry)
             if required_marker is not None and not isinstance(required_marker, bool):
                 raise ValueError("MCP package argument required marker must be a boolean")
             required = True if required_marker is None else required_marker
@@ -1549,6 +1543,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             dict: ``{name: value}`` -- placeholder string in translate
             mode, literal value in legacy mode.
         """
+        from ...mcp_required_marker import registry_field_is_required
+
         # ---- translate mode, dict shape (self-defined stdio in apm.yml) ----
         if isinstance(env_vars, dict) and self._supports_runtime_env_substitution:
             # Value type is intentionally untyped: most entries are translated
@@ -2004,6 +2000,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             (empty string when unresolvable). *sources*, when given, gets the
             names whose value came from an override, the environment or a prompt.
         """
+        from ...mcp_required_marker import registry_field_is_required
+
         env_overrides = env_overrides or {}
         resolved: dict = {}
         mark = sources.add if sources is not None else (lambda _name: None)

@@ -15,6 +15,7 @@ import pytest
 
 from apm_cli.policy.discovery import PolicyFetchResult
 from apm_cli.policy.install_preflight import run_policy_preflight
+from apm_cli.policy.mcp_version_pinning import McpPolicySubjects
 from apm_cli.policy.schema import ApmPolicy, RegistrySourcePolicy
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I7")]
@@ -39,7 +40,11 @@ def test_manifest_is_read_for_registries_only_under_require(
     fetch = PolicyFetchResult(policy=policy, source="org:t/.github", outcome="found")
 
     run_policy_preflight(
-        project_root=root, apm_deps=[], mcp_deps=[], logger=MagicMock(), fetch_result=fetch
+        project_root=root,
+        apm_deps=[],
+        mcp_deps=McpPolicySubjects([], []),
+        logger=MagicMock(),
+        fetch_result=fetch,
     )
 
     assert seen.count(manifest) == probes, seen

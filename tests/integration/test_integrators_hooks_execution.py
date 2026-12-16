@@ -1039,7 +1039,9 @@ class TestIntegratePackageHooksCodex:
         result = integrator.integrate_package_hooks_codex(pkg_info, project_root)
         assert result.hooks_integrated == 0
 
-    def test_integrates_when_codex_dir_exists(self, tmp_path: Path) -> None:
+    def test_integrates_when_codex_dir_exists(self, tmp_path: Path, capsys) -> None:
+        """A documented Codex event is written; preApply (no Codex event) is skipped with one
+        notice (#6694: Codex writes only its pinned, cited events)."""
         project_root = _make_copilot_project(tmp_path)
         codex_dir = project_root / ".codex"
         codex_dir.mkdir()
@@ -1048,13 +1050,18 @@ class TestIntegratePackageHooksCodex:
         pkg_path.mkdir(parents=True)
         hooks_dir = pkg_path / ".apm" / "hooks"
         hooks_dir.mkdir(parents=True)
-        hook_data = {"hooks": {"preApply": [{"type": "command", "command": "echo codex"}]}}
+        hook = [{"type": "command", "command": "echo codex"}]
+        hook_data = {"hooks": {"PreToolUse": hook, "preApply": hook}}
         (hooks_dir / "codex-hooks.json").write_text(json.dumps(hook_data))
         pkg_info = _make_package_info(pkg_path, "codex-hooks-pkg")
 
         integrator = HookIntegrator()
         result = integrator.integrate_package_hooks_codex(pkg_info, project_root)
         assert result.hooks_integrated >= 1
+        written = json.loads((codex_dir / "hooks.json").read_text())["hooks"]
+        assert sorted(written) == ["PreToolUse"]
+        out = " ".join(capsys.readouterr().out.split())
+        assert out.count("event 'preApply' is not a Codex hook event") == 1, out
 
     def test_native_config_stays_pure_while_sidecar_owns_reconciliation(
         self,

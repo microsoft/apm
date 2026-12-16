@@ -25,6 +25,7 @@ from apm_cli.utils.content_hash import content_hash_of_bytes
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
+    read_regular_file,
     refuse_foreign_user_link,
     user_link_policy_active,
 )
@@ -115,21 +116,35 @@ def _target_root_for_hook_source(
     return target_root
 
 
-def _hook_module_type(package_path: Path, hook_source_root: Path) -> str:
-    """Return the Node module type that governs a source hooks root."""
+def governing_package_json(package_path: Path, hook_source_root: Path) -> Path | None:
+    """The ``package.json`` whose ``type`` governs *hook_source_root*, nearest first."""
     current = hook_source_root
     while True:
         package_json = current / "package.json"
         if package_json.exists():
-            try:
-                data = json.loads(package_json.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
-                return node_module_type(None)
-            package_type = data.get("type") if isinstance(data, dict) else None
-            return node_module_type(package_type)
+            return package_json
         if current in (package_path, current.parent):
-            return node_module_type(None)
+            return None
         current = current.parent
+
+
+def _hook_module_type(package_path: Path, hook_source_root: Path) -> str:
+    """Return the Node module type that governs a source hooks root.
+
+    The metadata is contained, not link-refused: a link resolving inside the
+    package reads its target, while one resolving outside it or a non-regular
+    file (a FIFO is opened non-blocking and refused) counts as absent.
+    """
+    package_json = governing_package_json(package_path, hook_source_root)
+    if package_json is None:
+        return node_module_type(None)
+    try:
+        resolved = ensure_path_within(package_json, package_path)
+        data = json.loads(read_regular_file(resolved).decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError, PathTraversalError):
+        return node_module_type(None)
+    package_type = data.get("type") if isinstance(data, dict) else None
+    return node_module_type(package_type)
 
 
 def _same_text(path: Path, content: str, root: Path, *, user_scope: bool = False) -> bool:
