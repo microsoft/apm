@@ -6,6 +6,7 @@ entries. The trust decision lives in :mod:`apm_cli.policy.admin_windows`.
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -18,6 +19,7 @@ _ACCESS_DENIED = 0x1
 _INHERIT_ONLY = 0x08
 
 
+@functools.cache
 def known_program_data() -> str:
     """The ProgramData known folder (FOLDERID_ProgramData); raises when the API fails."""
     import ctypes
@@ -241,3 +243,66 @@ def security_of_path(path) -> tuple[str, list[Ace] | None]:
         return _sid_text(advapi32, owner.value), _aces(advapi32, dacl.value)
     finally:
         ctypes.WinDLL("kernel32").LocalFree(descriptor)
+
+
+def open_no_reparse(path) -> int:
+    """A read-only descriptor for the file *path*, opened without following a reparse
+    point (symlink or junction) and refused when the opened handle is one.
+
+    Raises ``OSError`` with ``ENOENT`` for a missing file and ``ELOOP`` for a reparse point.
+    """
+    import ctypes
+    import errno
+    import msvcrt
+    import os
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    # GENERIC_READ | READ_CONTROL, share read/write/delete, OPEN_EXISTING,
+    # FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS
+    handle = kernel32.CreateFileW(
+        str(path), 0x80000000 | 0x20000, 0x7, None, 3, 0x200000 | 0x02000000, None
+    )
+    if handle in (None, wintypes.HANDLE(-1).value):
+        code = ctypes.get_last_error()
+        missing = code in (2, 3)  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
+        raise OSError(errno.ENOENT if missing else errno.EACCES, f"CreateFileW failed ({code})")
+
+    class _BasicInfo(ctypes.Structure):
+        _fields_ = [
+            ("CreationTime", ctypes.c_longlong),
+            ("LastAccessTime", ctypes.c_longlong),
+            ("LastWriteTime", ctypes.c_longlong),
+            ("ChangeTime", ctypes.c_longlong),
+            ("FileAttributes", wintypes.DWORD),
+        ]
+
+    info = _BasicInfo()
+    kernel32.GetFileInformationByHandleEx.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    try:
+        # FileBasicInfo
+        if not kernel32.GetFileInformationByHandleEx(
+            handle, 0, ctypes.byref(info), ctypes.sizeof(info)
+        ):
+            raise OSError(errno.EACCES, "GetFileInformationByHandleEx failed")
+        if info.FileAttributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+            raise OSError(errno.ELOOP, "a reparse point", str(path))
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except BaseException:
+        kernel32.CloseHandle(handle)
+        raise
