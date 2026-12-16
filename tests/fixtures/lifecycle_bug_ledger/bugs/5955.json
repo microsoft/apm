@@ -31,7 +31,6 @@
     "tests/lifecycle/scenarios/test_team_overlay_ci_gate.py::test_outside_git_ci_keeps_the_legacy_target_deploy",
     "tests/lifecycle/scenarios/test_team_overlay_ci_gate.py::test_in_a_checkout_ci_honours_an_explicit_out_of_team_target",
     "tests/lifecycle/scenarios/test_team_overlay_ci_gate.py::test_a_user_scope_only_target_keeps_its_scope_error_under_ci",
-    "tests/lifecycle/scenarios/test_team_overlay.py::test_ci_and_frozen_refuse_an_out_of_team_target",
     "tests/lifecycle/scenarios/test_ownership_siblings.py::test_an_unproven_harness_folder_never_becomes_personal",
     "tests/lifecycle/scenarios/test_ownership_siblings.py::test_a_target_change_keeps_the_users_skill"
   ],
