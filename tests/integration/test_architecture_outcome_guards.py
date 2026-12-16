@@ -646,10 +646,13 @@ def test_the_bootstrap_target_preflight_never_extracts_an_archive(
 
     monkeypatch.setattr(tempfile, "mkdtemp", counted)
 
+    # None, as before, for every --target: the result never used the bundle's contents.
     for probe in (archive, corrupt):
-        assert (
-            preflight_bootstrap_targets((probe.name,), None, mcp_name=None, global_=False) is None
-        )
+        for target in (None, "copilot", "claude,copilot"):
+            assert (
+                preflight_bootstrap_targets((probe.name,), target, mcp_name=None, global_=False)
+                is None
+            )
     assert extractions == []
     assert list(temp_root.iterdir()) == []
 
