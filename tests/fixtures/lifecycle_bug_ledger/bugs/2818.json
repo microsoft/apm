@@ -29,7 +29,7 @@
     "tests/spec_conformance/test_manifest_reqs.py::test_consumer_refuses_local_paths_from_a_declarer_of_unknown_kind",
     "tests/spec_conformance/test_manifest_reqs.py::test_consumer_never_fetches_a_same_repo_child_at_a_moving_selector",
     "tests/spec_conformance/test_manifest_reqs.py::test_consumer_refusal_diagnostic_names_no_filesystem_location",
-    "tests/unit/deps/test_absolute_anchor_disclosure.py::test_an_anchor_a_replacement_row_records_is_not_repeated",
+    "tests/unit/deps/test_absolute_anchor_disclosure.py::test_an_anchor_a_row_records_under_another_key_is_not_repeated",
     "tests/unit/deps/test_absolute_anchor_disclosure.py::test_a_frozen_replay_discloses_nothing",
     "tests/unit/install/test_remote_path_refusal_outcome.py::test_an_unexpected_record_of_refusals_fails_closed",
     "tests/lifecycle/scenarios/test_local_path_labels.py::test_ci_text_output_shows_a_local_replacement_as_a_local_path_label"
