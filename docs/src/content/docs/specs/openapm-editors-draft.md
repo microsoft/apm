@@ -864,6 +864,110 @@ Seed totals:
 | [req-sid-002](#req-sid-002) (new) | MUST | 9.6 | consumer, governance | 0.1.100: new | - | new |
 | [req-sid-003](#req-sid-003) (new) | SHOULD | 9.6 | consumer, governance | 0.1.100: new | - | new |
 
+### 0.1.89 adoption path (ruling R-6613)
+
+Ruling R-6613: no APM tag ships the `targets: []` behaviour of PR #6613
+unless the cut that adopts 0.1.89 is on main, or the tag's release notes
+state the deviation below. This entry records what adoption still needs,
+the registry row the editor applies at adoption, and the v0.1 text that
+0.1.89 must reconcile beyond what its own entry revises.
+
+**Panel status.** The #6615 scope record
+(https://github.com/microsoft/apm/issues/6615#issuecomment-7741143966)
+asks for the spec-guardian advisory panel and keeps ratification out of
+scope; it does not ask for the Section 9.3 panel and public comment. The
+panel ran on PR #6613 for two rounds and recommended fold-and-ship at 7.5
+(https://github.com/microsoft/apm/pull/6613#issuecomment-7742058914), and
+the signer's dispositions follow it
+(https://github.com/microsoft/apm/pull/6613#issuecomment-7742087918). So
+no ledger row is held for 0.1.89: req-mf-030 is new, and req-tg-008,
+req-lk-020, req-lk-021 and req-na-002 are revised.
+
+**Still needed for adoption.**
+
+1. PR #6613 lands. The 0.1.89 registry row and amendment text land with
+   it, and each ledger cell "0.1.89 pending registry entry (PR #6613)"
+   flips to "0.1.89".
+2. The editor adopts 0.1.89 at the rc.2 cut, with the reconciliation
+   below folded into its text.
+3. The cut publishes `manifest-1.0.0-rc.2.schema.json` with the 0.1.89
+   manifest constraints (no `minItems` on the `targets` list). The
+   published `manifest-1.0.0-rc.1.schema.json` and the v0.1, 0.1.41 and
+   0.1.48 manifest resources keep their bytes and still reject
+   `targets: []`.
+4. The requirements manifest gains req-mf-030, and CONFORMANCE drops its
+   amendment-ahead note for 0.1.89.
+
+**Registry row at adoption** (replaces the proposed 0.1.89 row; the
+editor fills the date):
+
+| Amendment | Issue | Class | Requirements affected | Status |
+|--------|-------|-------|--------------------------|--------|
+| 0.1.89 | #6615 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | req-mf-030 (new); [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (revised in place); back-references in [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), [req-lk-021](/apm/specs/openapm-v01/#req-lk-021), [req-na-002](/apm/specs/openapm-v01/#req-na-002) and Section 8.4 | Adopted by the editor at the rc.2 cut, YYYY-MM-DD; advisory panel PR #6613 |
+
+**Reconciliation, folded into the 0.1.89 text at adoption.** 0.1.89
+already revises the three places in v0.1 that reject an empty list: the
+Section 4.2 `targets` row ("non-empty list"), req-tg-008 ("a null or
+empty `targets:` value ... MUST be rejected") and the Appendix A manifest
+resources (`minItems: 1`). Two more passages conflict with
+`targets: []`:
+
+1. Section 8.4, opening sentence: "When the user has not specified a
+   target via `--target` or in the manifest's `target:` field, the
+   consumer auto-detects from filesystem signals." Read literally, a
+   manifest that declares `targets: []` names nothing under `target:`,
+   so the consumer would auto-detect, which req-mf-030 clause (a)
+   forbids. At adoption the sentence reads: "When the user has not
+   specified a target via `--target` or in the manifest's `targets:` or
+   `target:` field, the consumer auto-detects from filesystem signals. A
+   declared empty `targets:` list is specified: it selects no team
+   target, and auto-detection does not apply to it (req-mf-030 clause
+   (a))."
+2. req-na-002 says that the consumer derives the activated set "only
+   from the lockfile it writes or replays". It also says that at project
+   scope "the consumer MUST NOT add them to a version-control ignore
+   file", where "them" is the deployed plugin roots and the generated
+   marketplace file. Under req-mf-030 clauses (e) and (f), a project-scope
+   activation for an empty team records its root digest outside version
+   control, and its output is personal output written only to an
+   excluded path. The 0.1.89 back-reference names only the
+   `native_plugin` record. At adoption it reads: "For a project manifest
+   that declares an empty `targets:` list, clause (f) of req-mf-030
+   replaces the `native_plugin` lock-entry record with a local deployment
+   record outside version control, and the activated set derives from
+   that record. The deployed plugin roots and the generated marketplace
+   file are personal output under clause (e), and the prohibition on
+   adding them to a version-control ignore file does not apply to them."
+   The req-na-002 requirements-manifest note ("project-scope output is
+   not ignored") is qualified the same way. APM conforms to either text,
+   because with an empty team it never natively activates at project
+   scope and deploys personal skills loose (PR #6613,
+   `src/apm_cli/install/empty_team.py`).
+
+Checked and not in conflict:
+
+- the Section 4.2.1 `all` and `minimal` meanings: clause (a) excludes
+  both;
+- the req-tg-001 `minimal` fallback: it is a MAY, clause (a)'s MUST NOT
+  governs, and proposed 0.1.94 (PR #6613) revises req-tg-001;
+- the Section 8.5.8 user-scope MCP precedence ("a non-empty user-scope
+  manifest restriction"): clause (g) rejects a user-scope empty list;
+- the req-tg-008 filter on "a non-empty set": an empty dependency list
+  adds no restriction, as 0.1.89 states;
+- the Section 5.2 harness output fields: req-mf-030 clause (b) omits an
+  empty one, as req-lk-011 omits an unset one, and the lockfile schemas
+  require only `lockfile_version` and `dependencies`;
+- the `subset_pairings` "non-empty list": it is per-edge lock state, not
+  the manifest field.
+
+**Release-notes deviation (R-6613 fallback).** A tag that ships #6613
+before the adopting cut is on main states: "This release implements
+proposed OpenAPM amendment 0.1.89 (req-mf-030, `targets: []`) ahead of its
+adoption. OpenAPM v0.1 and its published manifest schemas (v0.1, 0.1.41,
+0.1.48 and 1.0.0-rc.1) still reject an empty `targets:` list, so other
+OpenAPM v0.1 consumers, and APM 0.41.0 and earlier, refuse such a manifest
+before any write."
+
 ## OpenAPM 1.0.0-rc.1 notes
 
 Schema resource row proposed for the
