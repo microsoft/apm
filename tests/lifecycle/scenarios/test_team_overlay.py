@@ -1789,6 +1789,128 @@ def test_an_exclude_block_apm_cannot_establish_withholds_every_personal_file(
         assert _receipt_digests(bob) == {}, args
 
 
+# Kills the install at its first post-commit state write (the saved choice), after
+# the personal files are written and before the publish settles the exclude block.
+_CRASH_BEFORE_SETTLE = """
+import os
+_replace = os.replace
+def _crashing_replace(src, dst, *args, **kwargs):
+    if os.path.basename(os.fspath(dst)) == "harness-overlay.json":
+        with open(src, encoding="utf-8") as staged:
+            if '"choice"' in staged.read():
+                os._exit(3)
+    return _replace(src, dst, *args, **kwargs)
+os.replace = _crashing_replace
+"""
+# Loads the next sitecustomize (the isolated environment's own guard).
+_CHAIN = """
+def _chain():
+    import importlib.machinery, importlib.util, os, sys
+    here = os.path.dirname(os.path.realpath(__file__))
+    rest = [p for p in sys.path if os.path.realpath(p or os.curdir) != here]
+    spec = importlib.machinery.PathFinder.find_spec("sitecustomize", rest)
+    if spec is not None and spec.loader is not None:
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+_chain()
+"""
+
+
+@pytest.mark.parametrize("crash", [True, False])
+def test_a_crash_before_the_publish_leaves_every_personal_file_excluded(
+    tmp_path: Path, crash: bool
+) -> None:
+    # #6608 QL FPpIu (data): the exclude block covers every personal file before its
+    # bytes are written, so an install killed after the writes and before the
+    # post-commit publish leaves only over-exclusion, never a file git could stage;
+    # a plain re-run settles the block to exactly the receipted lines.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    personal = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    plain = dict(bob.env)
+    if crash:
+        hook = tmp_path / "hook"
+        hook.mkdir()
+        (hook / "sitecustomize.py").write_text(_CRASH_BEFORE_SETTLE + _CHAIN, encoding="utf-8")
+        bob.env["PYTHONPATH"] = os.pathsep.join(
+            p for p in (str(hook), plain.get("PYTHONPATH", "")) if p
+        )
+
+    first = bob.apm("install")
+
+    args = _args(bob, first)
+    exposed = [line for line in bob.status() if line.startswith("??")]
+    assert personal.is_file(), args
+    assert first.returncode == (3 if crash else 0), args
+    assert exposed == [], (exposed, args)
+    bob.env = plain
+
+    settled = bob.apm("install")
+
+    args = _args(bob, settled)
+    receipted = sorted(f"/{path}" for path in _receipt_digests(bob))
+    assert settled.returncode == 0 and receipted, args
+    assert _exclude_block(bob) == receipted, (_exclude_block(bob), receipted, args)
+    assert [line for line in bob.status() if line.startswith("??")] == [], args
+
+
+# Refuses every replace of git's exclude file that would change its bytes: an
+# in-place rewrite of the same bytes still succeeds.
+_EXCLUDE_CHANGE_FAILS = """
+import os
+_replace = os.replace
+def _refusing_replace(src, dst, *args, **kwargs):
+    if os.path.basename(os.fspath(dst)) == "exclude":
+        with open(src, "rb") as staged:
+            new = staged.read()
+        try:
+            with open(dst, "rb") as current:
+                old = current.read()
+        except FileNotFoundError:
+            old = None
+        if new != old:
+            raise PermissionError(13, "Permission denied", os.fspath(dst))
+    return _replace(src, dst, *args, **kwargs)
+os.replace = _refusing_replace
+"""
+
+
+def test_a_changed_team_lock_never_defers_the_personal_exclude_past_the_writes(
+    tmp_path: Path,
+) -> None:
+    # #6608 QL FPpIu (data, thread harness_overlay:938): a run that stages a changed
+    # team lock still covers each personal file in the exclude block before writing
+    # it. When that cover fails, no personal file is left where git add -A stages it.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    bob.write("packages/lint/SKILL.md", _SKILL.replace("review", "lint"))
+    bob.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n"
+        "    - path: ./packages/review\n    - path: ./packages/lint\n",
+    )
+    hook = tmp_path / "hook"
+    hook.mkdir()
+    (hook / "sitecustomize.py").write_text(_EXCLUDE_CHANGE_FAILS + _CHAIN, encoding="utf-8")
+    bob.env["PYTHONPATH"] = os.pathsep.join(
+        p for p in (str(hook), bob.env.get("PYTHONPATH", "")) if p
+    )
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    status = bob.status()
+    exposed = [
+        line
+        for line in status
+        if line.startswith("??") and (".agents/" in line or ".cursor/" in line)
+    ]
+    assert " M apm.lock.yaml" in status, (status, args)  # the run staged a changed team lock
+    assert (bob.project / ".claude" / "skills" / "lint" / "SKILL.md").is_file(), args
+    assert exposed == [], (exposed, args)
+
+
 def test_an_inherited_git_index_never_hides_a_tracked_file(tmp_path: Path) -> None:
     # #6608 QL 9ZhD (security): the tracked-file probe runs with git's scrubbed env, so
     # an inherited GIT_INDEX_FILE naming a foreign index cannot make the team's tracked
