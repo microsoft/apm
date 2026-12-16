@@ -15,7 +15,12 @@ from typing import Any
 
 
 def unfinished_install_advice(
-    scope: Any, workspace: Path | None = None, *, stops: bool = True, deploys: bool = True
+    scope: Any,
+    workspace: Path | None = None,
+    *,
+    stops: bool = True,
+    deploys: bool = True,
+    cwd: Path | None = None,
 ) -> str | None:
     """The reason to stop and the command to run, or ``None`` when nothing is left.
 
@@ -72,14 +77,14 @@ def unfinished_install_advice(
             f"{continue_remedy(user).sentence()}"
         )
     for owner in dict.fromkeys([workspace, *named]):
-        manifest = unfinished_manifest_advice(owner, stops=stops, user_scope=user)
+        manifest = unfinished_manifest_advice(owner, stops=stops, user_scope=user, cwd=cwd)
         # Only a record whose own install is dead counts: a running one owns it (#6383).
         if manifest is not None and record_owner_alive(manifest_record_path(owner)):
             manifest = None
         elif manifest is not None:
             # Its owner is dead: read the record once more, since its install may just have
             # finished and removed it between the first read and the owner check (#6502).
-            manifest = unfinished_manifest_advice(owner, stops=stops, user_scope=user)
+            manifest = unfinished_manifest_advice(owner, stops=stops, user_scope=user, cwd=cwd)
         if manifest is not None:
             return manifest
     if unreadable and apm_modules_linked(workspace):

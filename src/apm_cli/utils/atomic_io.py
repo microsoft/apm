@@ -353,9 +353,12 @@ def _report_written(
         return
     try:
         before = os.fstat(fd)
-        chunks = []
-        while chunk := os.read(fd, max(before.st_size + 1, 1 << 16)):
+        if not stat.S_ISREG(before.st_mode) or before.st_size != len(data):
+            return  # a FIFO or device swapped in, or other bytes: never read into memory
+        chunks, left = [], len(data) + 1  # one byte past the write tells a longer file
+        while left > 0 and (chunk := os.read(fd, left)):
             chunks.append(chunk)
+            left -= len(chunk)
         after = os.fstat(fd)
     except OSError:
         return

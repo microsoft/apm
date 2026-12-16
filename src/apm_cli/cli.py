@@ -755,7 +755,11 @@ def _unfinished_advice(invocation: _Invocation, cwd: str, *, stops: bool) -> str
         (
             found
             for scope, workspace, deploys in candidates
-            if (found := unfinished_install_advice(scope, workspace, stops=stops, deploys=deploys))
+            if (
+                found := unfinished_install_advice(
+                    scope, workspace, stops=stops, deploys=deploys, cwd=Path(cwd)
+                )
+            )
             is not None
         ),
         None,

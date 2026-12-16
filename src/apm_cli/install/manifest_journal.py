@@ -817,7 +817,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
 
 
 def unfinished_manifest_advice(
-    workspace: Path, *, stops: bool = True, user_scope: bool = False
+    workspace: Path, *, stops: bool = True, user_scope: bool = False, cwd: Path | None = None
 ) -> str | None:
     """Why a command that reads project state must stop: a record a kill left (#6383).
 
@@ -852,7 +852,8 @@ def unfinished_manifest_advice(
         else INTERRUPTED_ADD_RETRY.bind(packages=_retry(record))
     )
     source = os.path.realpath(os.path.dirname(record["manifest"]))  # never through apm.yml
-    if "--global" not in record["options"] and os.path.realpath(os.getcwd()) != source:
+    here = os.path.realpath(os.getcwd() if cwd is None else cwd)  # where the reader started
+    if "--global" not in record["options"] and here != source:
         # The retry reads apm.yml where it runs: a reader below or beside the project
         # names the folder the interrupted command ran in (#6649).
         from dataclasses import replace
