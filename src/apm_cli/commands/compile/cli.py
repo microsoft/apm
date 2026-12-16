@@ -1067,11 +1067,24 @@ def _team_compile_target(target, root: Path) -> tuple[object, bool]:
 
 @serialized_lifecycle_unless("dry_run")
 def _compile_personal_instructions(
-    target, dry_run: bool, source_root: Path | None, *, redirected: bool, local_only: bool
+    target,
+    dry_run: bool,
+    source_root: Path | None,
+    *,
+    redirected: bool,
+    local_only: bool,
+    no_links: bool = False,
+    prepare=None,
 ) -> None:
-    """The team's instructions for your personal harnesses, after the team compile (#6672)."""
+    """The team's instructions for your personal harnesses, after the team compile (#6672).
+
+    *prepare* runs first under the same lock: the pre-compile scripts and project
+    check, when no team compile ran them (a personal-only ``--target``).
+    """
     from ...compilation.personal_instructions import compile_personal_instructions
 
+    if prepare is not None:
+        prepare()
     root = (source_root or Path(".")).resolve()
     if not manifest_file(root).exists():
         return
@@ -1085,6 +1098,7 @@ def _compile_personal_instructions(
         redirected=redirected,
         local_only=local_only,
         exclude=CompilationConfig.from_apm_yml(root).exclude or (),
+        resolve_links=not no_links,
     )
 
 
@@ -1769,6 +1783,11 @@ def compile(  # noqa: PLR0913 -- Click handler
         _enforce_dependency_policy(logger, [source_root, Path.cwd()])
 
         if watch:
+            if _team_compile_target(target, source_root) != (target, False):
+                raise click.UsageError(
+                    "--watch compiles the team's targets only: --target names a harness "
+                    "outside 'targets:' in apm.yml, whose personal file watch does not write"
+                )
             _run_watch_mode(
                 logger,
                 target,
@@ -1800,8 +1819,20 @@ def compile(  # noqa: PLR0913 -- Click handler
                 source_root=source_root,
                 run_scripts=run_scripts,
             )
+        prepare = None
+        if personal_only and run_scripts:
+
+            def prepare() -> None:
+                _pre_compile_then_validate(logger, verbose, source_root, clean=clean, run=True)
+
         _compile_personal_instructions(
-            target, dry_run, source_root, redirected=bool(root), local_only=local_only
+            target,
+            dry_run,
+            source_root,
+            redirected=bool(root),
+            local_only=local_only,
+            no_links=no_links,
+            prepare=prepare,
         )
 
     except ImportError as e:

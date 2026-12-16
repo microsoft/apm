@@ -106,16 +106,23 @@ that is Claude Code's `CLAUDE.local.md`:
 - APM writes between its own markers; your lines outside them are kept. A
   `CLAUDE.local.md` without APM's markers is never overwritten: it is kept
   and named.
-- The path is kept out of git by the same `.git/info/exclude` block.
+- The path is kept out of git by the same `.git/info/exclude` block, and
+  the file is written only once that block is in place. If the exclude
+  file cannot be updated, nothing is written and one warning says why.
   `apm.lock.yaml` and every team file stay byte-identical.
+- The section is rendered as the team compile renders it: pre-compile
+  scripts run first, links resolve from each instruction's own file, and
+  `--no-links`, `local_only` and `exclude` apply.
 - It is not written when git tracks `CLAUDE.local.md`, or when the
   repository has an `AGENTS.md` but tracks no `CLAUDE.md` (Claude Code
   stops reading `AGENTS.md` once `CLAUDE.local.md` exists). One `[i]` line
   says why.
 - Any other personal harness has no such file. Compile prints one `[i]`
-  line and writes nothing. CI and `--dry-run` write nothing.
+  line and writes nothing. CI, `--dry-run` and a folder outside git write
+  nothing; there, every `--target` compiles as a team target.
+- `--watch` with a `--target` outside the team's `targets:` is refused.
 - `apm targets remove claude --local` removes only APM's section. A section
-  you edited is kept and named.
+  you edited, or a file that is no longer UTF-8, is kept and named.
 
 ## Options
 

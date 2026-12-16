@@ -65,12 +65,14 @@ def compile_personal_instructions(
     redirected: bool = False,
     local_only: bool = False,
     exclude: Iterable[str] = (),
+    resolve_links: bool = True,
 ) -> list[str]:
     """Write the team's instructions for each personal harness; returns the paths written.
 
     *redirected* (``apm compile --root``) writes nothing: the personal file belongs
-    to this clone, not to the output folder. *local_only* and *exclude* select the
-    same instructions the team compile renders.
+    to this clone, not to the output folder. *local_only*, *exclude* and
+    *resolve_links* (``--no-links``) select and render the instructions as the team
+    compile does.
     """
     if dry_run or not personal_compile_applies(project_root):
         return []
@@ -85,7 +87,13 @@ def compile_personal_instructions(
             if name is not None:
                 info(f"Not writing {name} for your {harness}: --root sends outputs elsewhere")
         return []
-    section = _render(project_root, local_only=local_only, exclude=tuple(exclude))
+    section = _render(
+        project_root,
+        local_only=local_only,
+        exclude=tuple(exclude),
+        resolve_links=resolve_links,
+        warn=warn,
+    )
     if not section:
         return []
 
@@ -121,7 +129,10 @@ def retire_personal_instructions(project_root: Path, harnesses: Iterable[str]) -
             continue
         text = _read(path) if contained_file(project_root, name) else None
         if text is None:
-            del rows[name]
+            if os.path.lexists(path):
+                kept.append(name)  # unreadable: kept, recorded and excluded, never edited
+            else:
+                del rows[name]
             continue
         parts = _split(text)
         if parts is None or _digest(parts[1]) != row.get("section_sha256"):
@@ -165,8 +176,12 @@ def _personal_harnesses(project_root: Path, manifest_target, explicit_target) ->
     return personal_targets(split, personal_choice(project_root)).harnesses
 
 
-def _render(project_root: Path, *, local_only: bool, exclude: tuple[str, ...]) -> str:
-    """The team's instructions as compile renders them for a root context file."""
+def _render(
+    project_root: Path, *, local_only: bool, exclude: tuple[str, ...], resolve_links: bool, warn
+) -> str:
+    """The team's instructions as compile renders them for a root context file: each
+    instruction's links resolve from its own file, unless ``--no-links``."""
+    from apm_cli.compilation.link_resolver import instruction_link_inliner
     from apm_cli.compilation.template_builder import build_conditional_sections
     from apm_cli.primitives.discovery import (
         discover_primitives,
@@ -177,7 +192,17 @@ def _render(project_root: Path, *, local_only: bool, exclude: tuple[str, ...]) -
     primitives = discover(str(project_root), exclude_patterns=list(exclude) or None)
     if not primitives.instructions:
         return ""
-    body = build_conditional_sections(primitives.instructions, source_dir=project_root)
+    warnings: list[str] = []
+    inline = (
+        instruction_link_inliner(project_root, primitives, warnings, project_root)
+        if resolve_links
+        else None
+    )
+    body = build_conditional_sections(
+        primitives.instructions, source_dir=project_root, resolve_links=inline
+    )
+    for warning in warnings:
+        warn(warning)
     return f"# Team instructions\n\n{body.strip()}\n"
 
 
@@ -230,10 +255,23 @@ def _write(project_root: Path, harness: str, name: str, section: str, warn) -> b
             return False
         content = parts[0] + block + parts[2]
         created = bool((rows.get(name) or {}).get("created"))
-    if content != existing:
-        _write_file(project_root, path, content)
+    previous = dict(rows)
     rows[name] = {"harness": harness, "section_sha256": _digest(block), "created": created}
-    _save(project_root, rows)
+    try:  # git excludes the file before it exists, so git add -A never stages it
+        _save(project_root, rows)
+    except (OSError, UnicodeError) as exc:
+        _store(project_root, previous)
+        warn(
+            f"Not writing {name} for your {harness}: git's exclude file could not be "
+            f"updated to keep it out of git ({type(exc).__name__})"
+        )
+        return False
+    if content != existing:
+        try:
+            _write_file(project_root, path, content)
+        except BaseException:
+            _store(project_root, previous)
+            raise
     return True
 
 
@@ -295,13 +333,18 @@ def _rows(project_root: Path) -> dict:
     }
 
 
-def _save(project_root: Path, rows: dict) -> None:
-    from apm_cli.install.overlay_state import load_receipt
-
+def _store(project_root: Path, rows: dict) -> None:
+    """Record this project's *rows*, keeping every other project's."""
     prefix = _prefix(project_root)
     mine = {prefix + name for name in _rows(project_root)}
     merged = {key: row for key, row in _all_rows(project_root).items() if key not in mine}
     merged.update({prefix + name: row for name, row in rows.items()})
     # Under "files": overlay state never stores a section that holds no files.
     _write_state(project_root, _STATE_KEY, {"files": merged})
+
+
+def _save(project_root: Path, rows: dict) -> None:
+    from apm_cli.install.overlay_state import load_receipt
+
+    _store(project_root, rows)
     sync_exclude(project_root, list(load_receipt(project_root)))
