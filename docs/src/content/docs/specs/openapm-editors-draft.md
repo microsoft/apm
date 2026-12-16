@@ -636,16 +636,23 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    every constraint, so a diamond that this declaration already
 >    satisfies resolves exactly as breadth-first traversal alone would
 >    resolve it. The selection MUST NOT depend on declaration order or on
->    the spelling of equivalent ranges. The **forcing chain** is the
->    chain whose range bounds the selected release from above; when
->    several chains bound it equally, or when no range excludes a higher
->    release, it is the shallowest, then first, of those chains. For a
->    transitive entry the consumer MUST record the forcing chain's parent
->    as `resolved_by` (Section 5.2) and that chain's range as the entry's
->    `constraint`, so that the two name the same chain. A root-declared
->    entry records no `resolved_by` (Section 5.2) and keeps its own
->    declared range as `constraint`, even when a deeper range forces the
->    selected release.
+>    the spelling of equivalent ranges. The **next-higher release** is
+>    the lowest published release that orders above the selected one.
+>    The **forcing chain** is the shallowest, then first, of the chains
+>    whose range excludes the next-higher release; when no higher release
+>    exists, or no range excludes it, the forcing chain is the
+>    shallowest, then first, of all chains. For a transitive entry the
+>    consumer MUST record the forcing chain's parent as `resolved_by`
+>    (Section 5.2) and that chain's range as the entry's `constraint`, so
+>    that the two name the same chain. A root-declared entry records no
+>    `resolved_by` (Section 5.2) and keeps its own declared range as
+>    `constraint`, even when a deeper range forces the selected release.
+>    When an existing lockfile entry's `resolved_by` and `constraint`
+>    already name the same chain and the selected release is unchanged, a
+>    writable install MUST keep that pair, even if another chain would
+>    also qualify as the forcing chain. The forcing-chain rule applies to
+>    a newly written entry and to a pair whose two fields name different
+>    chains.
 > 2. **Empty-intersection fail-closed.** If no release satisfies every
 >    reachable constraint, the install MUST fail with a diagnostic
 >    stating that no release satisfies every range and naming each
@@ -674,8 +681,10 @@ selects the highest release satisfying every range (the shallowest-first
 declaration's own release whenever it satisfies them all), independent of
 declaration order and range spelling, and for a transitive entry records
 the forcing chain's parent as `resolved_by` with that chain's range as
-`constraint` (a root-declared entry records no `resolved_by` and keeps its
-own range); clause 2 fails closed when
+`constraint` (the forcing chain excludes the next-higher release; a
+root-declared entry records no `resolved_by` and keeps its own range; an
+existing agreeing pair with an unchanged release is kept); clause 2 fails
+closed when
 no release satisfies every range, naming each conflicting range and its
 chain. The statement count is unchanged.
 
