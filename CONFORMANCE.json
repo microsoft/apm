@@ -1147,8 +1147,8 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_absolute_local_paths_at_project_scope",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path",
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_absolute_local_paths_at_project_scope",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries"
       ],
       "conformance_class": "consumer",
@@ -1159,8 +1159,8 @@
       "status": "partial",
       "test_count": 3,
       "tests": [
+        "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_absolute_local_paths_at_project_scope",
         "tests/spec_conformance/test_local_path_identity_reqs.py::test_consumer_recognises_two_relative_spellings_of_one_local_path",
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_absolute_local_paths_at_project_scope",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_recognises_local_path_entries"
       ]
     },

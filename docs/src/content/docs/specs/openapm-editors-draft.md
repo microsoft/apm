@@ -292,14 +292,16 @@ satisfy each of the following clauses for local-path entries:
   name would escape that directory MUST be refused. Deployment of a
   local package's primitives MUST apply the same destination containment
   as any other dependency. Clause (c) widens only where content is read
-  from, never where it is written. Two local entries whose source
-  directories differ MUST NOT share a materialization destination. The
+  from, never where it is written. Two local entries whose sources
+  (the package directory, or the file itself for a single-file
+  primitive) differ MUST NOT share a materialization destination. The
   consumer MUST refuse the install with a diagnostic naming both
   declared paths, unless an alias
   ([req-mf-025](/apm/specs/openapm-v01/#req-mf-025)) separates them.
 - (h) **Lock and identity.** The identity of a local-path dependency is
   its anchored path, spelled from the real (fully resolved) paths of its
-  source directory and of the consumer project root, relative to that
+  source (the package directory, or the file itself for a single-file
+  primitive) and of the consumer project root, relative to that
   root, in forward-slash form and without a leading `./`. Two entries
   with the same identity are the same dependency for deduplication and
   cycle detection. The lock entry MUST record `anchored_local_path`, the

@@ -207,19 +207,6 @@ def _local_package(path: Path, name: str) -> Path:
 
 
 @pytest.mark.req("req-mf-016")
-def test_consumer_recognises_absolute_local_paths_at_project_scope():
-    """In the consumer's own apm.yml only, absolute and home-relative entries are
-    recognised as local-path entries, and parsing them at project scope does not
-    refuse them. Nothing here covers a path a declared dependency names."""
-    from apm_cli.models.dependency.reference import DependencyReference
-
-    for entry in ("/abs/pkg", "~/pkg"):
-        assert DependencyReference.is_local_path(entry), entry
-        dependency = DependencyReference.parse(entry)
-        assert dependency.is_local and dependency.local_path == entry
-
-
-@pytest.mark.req("req-mf-016")
 def test_consumer_recognises_local_path_entries(tmp_path):
     """Clause (a): the seven prefixes and `path:`-only objects are local."""
     from apm_cli.install.phases.local_content import copy_local_dependency
@@ -569,15 +556,19 @@ def _remote_declarer(tmp_path, source):
     "so an unrecognised source counts as local and its local path is not refused",
     strict=True,
 )
-def test_consumer_refuses_local_paths_from_a_declarer_of_unknown_kind(tmp_path):
+def test_consumer_refuses_local_paths_from_a_declarer_of_unknown_kind(tmp_path, capsys):
     """Clause (e)(4) of proposed 0.1.93: a declarer of any kind other than registry,
-    git or a registered local catalog refuses every local-path entry it declares."""
+    git or a registered local catalog refuses every local-path entry it declares,
+    naming the entry."""
     from apm_cli.models.dependency.reference import DependencyReference
 
     resolver, parent, package = _remote_declarer(tmp_path, "mystery-kind")
     child = DependencyReference.parse("../shared")
 
-    assert resolver.expand_transitive_declaration(parent, package, child) is None
+    assert resolver._expand_or_reject_remote_parent_local_path(parent, package, child) is None
+    captured = capsys.readouterr()
+    diagnostic = " ".join((captured.out + captured.err).split())
+    assert "'../shared'" in diagnostic, diagnostic
 
 
 @_AHEAD_0193
@@ -586,19 +577,24 @@ def test_consumer_refuses_local_paths_from_a_declarer_of_unknown_kind(tmp_path):
     "keeps the declarer's symbolic selector",
     strict=True,
 )
-def test_consumer_never_fetches_a_same_repo_child_at_a_moving_selector(tmp_path):
+def test_consumer_never_fetches_a_same_repo_child_at_a_moving_selector(tmp_path, capsys):
     """Clause (e)(2) of proposed 0.1.93: with no full resolved commit for the
-    declarer, the same-repository child is refused or pinned to a full commit, never
-    fetched at the declarer's symbolic ref."""
+    declarer, the same-repository child is refused, naming the entry, or pinned to a
+    full commit; it is never fetched at the declarer's symbolic ref."""
     from apm_cli.deps.revision_pins import is_full_revision_pin
     from apm_cli.models.dependency.reference import DependencyReference
 
     resolver, parent, package = _remote_declarer(tmp_path, "microsoft/mono")
-    sibling = resolver.expand_transitive_declaration(
+    sibling = resolver._expand_or_reject_remote_parent_local_path(
         parent, package, DependencyReference.parse("../shared")
     )
 
-    assert sibling is None or is_full_revision_pin(sibling.reference), sibling.reference
+    captured = capsys.readouterr()
+    diagnostic = " ".join((captured.out + captured.err).split())
+    if sibling is None:
+        assert "'../shared'" in diagnostic, diagnostic
+    else:
+        assert is_full_revision_pin(sibling.reference), sibling.reference
 
 
 @_AHEAD_0193
