@@ -184,8 +184,12 @@ def classify_agent_source_file(
             warning=_skipped_asset_warning(source, source_root),
         )
 
+    from apm_cli.utils.sealed_probe import read_package_text
+
     try:
-        content = source.read_text(encoding="utf-8")
+        # A sealed member's verified bytes (#6704): one changed after its seal raises
+        # the refusal here instead of being skipped below.
+        content = read_package_text(source)
     except UnicodeDecodeError:
         # Skipped with its own reason and remedy; it never aborts discovery of the
         # package's other primitives, and this is the one line that names it (I9).
