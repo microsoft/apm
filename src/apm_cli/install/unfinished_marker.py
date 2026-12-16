@@ -20,7 +20,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-MARKER = ".apm-install-unfinished"
+from apm_cli.core.scope import UNFINISHED_MARKER, apm_modules_linked, workspace_marked
+
+MARKER = UNFINISHED_MARKER
+marked = workspace_marked  # the one reader check lives with the scope paths (#6649)
+_linked_modules = apm_modules_linked
 
 # The ``apm_modules`` folders this process created for a marker: clear() removes such
 # a folder again once it is empty, so a project that had none keeps none.
@@ -34,27 +38,6 @@ _LEFT: set[Path] = set()
 def marker_path(workspace: Path) -> Path:
     """Where *workspace*'s marker lives; ``apm_modules`` is never tracked."""
     return Path(os.path.abspath(workspace)) / "apm_modules" / MARKER
-
-
-def marked(workspace: Path) -> bool:
-    """Whether an install of *workspace* may have left a journal: one stat. Only a missing
-    marker says no; one that cannot be probed (an unsearchable apm_modules) says yes."""
-    from apm_cli.utils.path_security import status_or_none
-
-    try:
-        return _linked_modules(workspace) or status_or_none(marker_path(workspace)) is not None
-    except OSError:
-        return True  # it cannot be ruled out: the reader stops on what it can read (#6649)
-
-
-def _linked_modules(workspace: Path) -> bool:
-    """``apm_modules`` is a link (a shared store, or a loop): nothing is written through
-    it, and it counts as marked, so its readers always take the full check (#6649).
-    Cost: one lstat per reader; one APM-home listing per command, linked layouts only."""
-    from apm_cli.utils.path_security import is_link_stat, status_or_none
-
-    status = status_or_none(marker_path(workspace).parent)
-    return status is not None and is_link_stat(status)
 
 
 def mark(workspace: Path, record: Path | None = None) -> None:

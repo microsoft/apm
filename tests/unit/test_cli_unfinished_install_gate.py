@@ -546,3 +546,34 @@ def test_an_unsearchable_apm_modules_still_stops_the_reader(tmp_path, monkeypatc
 
     assert result.exit_code == 1, result.output
     assert "An interrupted" in result.output, result.output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_the_gate_pre_check_finds_every_marked_workspace_an_invocation_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 (QL I/C): before parsing or importing anything, the gate stats the folders an
+    invocation may read: an unmarked run is cleared, and the current folder's marker, a
+    --root folder's, a linked apm_modules and the user workspace's each send it on."""
+    from apm_cli.cli import _may_read_marked
+    from apm_cli.core.scope import UNFINISHED_MARKER
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    project, deploy, store = tmp_path / "project", tmp_path / "deploy", tmp_path / "store"
+    for folder in (project, deploy, store):
+        folder.mkdir()
+    user = tmp_path / "home" / "apm_modules"
+
+    assert not _may_read_marked("list", [], str(project))
+    (deploy / "apm_modules").mkdir()
+    (deploy / "apm_modules" / UNFINISHED_MARKER).write_text("", encoding="utf-8")
+    assert _may_read_marked("compile", ["--root", str(deploy)], str(project))
+    assert _may_read_marked("compile", [f"--root={deploy}"], str(project))
+    assert not _may_read_marked("compile", [], str(project))
+    assert _may_read_marked("lock", [], str(project))
+    (project / "apm_modules").symlink_to(store, target_is_directory=True)
+    assert _may_read_marked("list", [], str(project))
+    (project / "apm_modules").unlink()
+    user.mkdir(parents=True)
+    (user / UNFINISHED_MARKER).write_text("", encoding="utf-8")
+    assert _may_read_marked("list", [], str(project))

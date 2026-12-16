@@ -442,3 +442,31 @@ def warn_unsupported_user_scope(targets) -> str:
     if not skipped:
         return ""
     return "User scope does not deploy these primitives: " + "; ".join(skipped)
+
+
+# The unfinished-install marker in a workspace's apm_modules (#6383). It is written by
+# install/unfinished_marker.py; every reader asks workspace_marked() (#6649).
+UNFINISHED_MARKER = ".apm-install-unfinished"
+
+
+def apm_modules_linked(workspace: Path) -> bool:
+    """*workspace*'s ``apm_modules`` is a link (a shared store, or a loop): never written
+    through by the marker, and counted as marked (#6649). Raises when it cannot be probed."""
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
+
+    status = status_or_none(Path(os.path.abspath(workspace)) / "apm_modules")
+    return status is not None and is_link_stat(status)
+
+
+def workspace_marked(workspace: Path) -> bool:
+    """Whether an install of *workspace* may have left a journal: the one reader check
+    (#6383). Its marker is there, or its ``apm_modules`` is linked; only a missing marker
+    says no, a path that cannot be probed says yes. Cost: one or two lstats, no import of
+    the marker or journal owners (#6649)."""
+    from apm_cli.utils.path_security import status_or_none
+
+    marker = Path(os.path.abspath(workspace)) / "apm_modules" / UNFINISHED_MARKER
+    try:
+        return apm_modules_linked(workspace) or status_or_none(marker) is not None
+    except OSError:
+        return True  # it cannot be ruled out: the reader stops on what it can read

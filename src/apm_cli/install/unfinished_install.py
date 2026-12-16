@@ -108,12 +108,11 @@ def torn_advice(path: Path, user_scope: bool) -> str:
 
 def workspace_marked(scope: Any, workspace: Path | None) -> bool:
     """Whether an install left its marker in *workspace* (else *scope*'s): one stat."""
-    from apm_cli.core.scope import get_modules_dir
-    from apm_cli.install.unfinished_marker import marked
+    from apm_cli.core.scope import get_modules_dir, workspace_marked
 
     if workspace is None:
         workspace = Path(os.path.abspath(get_modules_dir(scope))).parent
-    return marked(workspace)
+    return workspace_marked(workspace)
 
 
 def scope_and_root(params: Mapping[str, Any]) -> tuple[bool, str | None]:

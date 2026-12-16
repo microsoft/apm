@@ -657,6 +657,8 @@ class _Invocation(NamedTuple):
 def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) -> None:
     if ctx.invoked_subcommand in ("install", "update") and "--dry-run" not in raw_args:
         return  # as _stops: they replay the record; never import their module here (#6649)
+    if not _may_read_marked(ctx.invoked_subcommand, raw_args, cwd):
+        return
     invocation = _parse_invocation(ctx, raw_args) or _Invocation((ctx.invoked_subcommand,), {})
     stops = _stops(invocation)
     if stops is None or (locked and not stops):
@@ -673,6 +675,26 @@ def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) ->
     if locked:
         raise SystemExit(1)
     ctx.exit(1)
+
+
+def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
+    """Whether a workspace this invocation may read is marked, before anything is parsed or
+    the marker owners are imported (#6649): the current folder, the user workspace and any
+    ``--root``. ``lock`` and ``update`` find their project in an ancestor: the full check.
+    Cost: two lstats per command (three with ``--root``), no module import."""
+    if verb in ("lock", "update"):
+        return True
+    from pathlib import Path
+
+    from apm_cli.core.scope import get_apm_home, workspace_marked
+
+    roots = [Path(cwd), get_apm_home()]  # the user workspace is APM home (get_apm_dir)
+    for at, arg in enumerate(raw_args):
+        if arg.startswith("--root="):
+            roots.append(Path(cwd, arg.partition("=")[2]))
+        elif arg == "--root" and at + 1 < len(raw_args):
+            roots.append(Path(cwd, raw_args[at + 1]))
+    return any(workspace_marked(root) for root in roots)
 
 
 def _stops(invocation: _Invocation) -> bool | None:
