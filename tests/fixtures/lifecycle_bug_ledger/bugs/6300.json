@@ -14,10 +14,14 @@
     "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_reordering_the_manifest_moves_the_winner_and_announces_it_once",
     "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_the_first_declared_package_wins_an_equal_depth_collision",
     "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_two_skills_changing_winner_are_announced_once_each",
+    "tests/integration/test_shared_skill_preservation_lifecycle.py::test_shared_skill_same_run_and_replays",
+    "tests/unit/install/test_skill_winners.py::test_a_frozen_or_replayed_run_keeps_the_owner_the_lock_records",
     "tests/unit/install/test_skill_winners.py::test_a_marketplace_declaration_keeps_its_rank_through_its_locked_coordinate",
+    "tests/unit/install/test_skill_winners.py::test_an_upgraded_install_ranks_ties_like_a_fresh_one",
+    "tests/unit/install/test_skill_winners.py::test_only_the_skill_folder_or_its_skill_md_makes_a_prior_owner",
     "tests/unit/install/test_skill_winners.py::test_the_first_declared_claim_wins_an_equal_depth_tie",
     "tests/unit/install/test_skill_winners.py::test_transitive_ties_follow_the_lockfile_order"
   ],
-  "why_missed": "the equal-depth cells pinned the documented last-writer behavior as the oracle, so no cell compared the deployed winner with req-pr-003's first-declared rule or with the prior lock's owner; and no oracle pinned the tie rank across install, replay and uninstall (marketplace declarations and transitive packages).",
+  "why_missed": "the equal-depth cells pinned the documented last-writer behavior as the oracle, so no cell compared the deployed winner with req-pr-003's first-declared rule or with the prior lock's owner; and no oracle pinned the tie rank across install, replay and uninstall (marketplace declarations and transitive packages); no oracle compared fresh-install and upgraded-install winners; the tie rank change was never run against #3288's member-ownership lifecycle cells.",
   "negative_control": "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_an_unrelated_change_announces_no_winner and the first-install half of test_the_first_declared_package_wins_an_equal_depth_collision: an install that changes no winner prints no notice line"
 }

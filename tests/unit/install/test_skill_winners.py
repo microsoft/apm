@@ -44,12 +44,13 @@ def test_the_first_declared_claim_wins_an_equal_depth_tie(
     winners = select_skill_winners([beta, alpha])
 
     assert winners.winner_of("review") == winner
-    assert winners.loses(loser, "review") and not winners.loses(winner, "review")
+    # Both still deploy (#3288 member ownership); the loser yields the shared paths.
+    assert not winners.loses(loser, "review") and not winners.loses(winner, "review")
     assert winners.tie_loser(loser, "review") and not winners.tie_loser(winner, "review")
 
 
 def test_a_deeper_claim_loses_to_a_shallowest_tie() -> None:
-    """Every deeper claim loses; of the tied shallowest claims the first declared wins."""
+    """Every deeper claim loses; the tied shallowest claims all write, first declared first."""
     winners = select_skill_winners(
         [
             _claim("acme/extras", 2, "review"),
@@ -59,11 +60,11 @@ def test_a_deeper_claim_loses_to_a_shallowest_tie() -> None:
     )
 
     assert winners.loses("acme/extras", "review")
-    assert winners.loses("acme/beta", "review")
     assert not winners.loses("acme/alpha", "review")
+    assert not winners.loses("acme/beta", "review")
     assert winners.winner_of("review") == "acme/alpha"
-    assert winners.shallower_of("review") == ("acme/alpha",)
-    assert dict(winners.shadowed) == {"review": ("acme/beta", "acme/extras")}
+    assert winners.shallower_of("review") == ("acme/alpha", "acme/beta")
+    assert dict(winners.shadowed) == {"review": ("acme/extras",)}
 
 
 def test_an_ineligible_name_does_not_compete() -> None:
@@ -108,7 +109,10 @@ def test_a_package_the_graph_does_not_rank_is_never_treated_as_declared(
     plan = SimpleNamespace(projection_targets=[KNOWN_TARGETS["claude"]], source_plan=None)
     integrator = SimpleNamespace(skill_source_memo={}, skill_winners=None)
     ctx = SimpleNamespace(
-        dependency_graph=None, integrators={"skill": integrator}, existing_lockfile=lock
+        frozen=False,
+        dependency_graph=None,
+        integrators={"skill": integrator},
+        existing_lockfile=lock,
     )
 
     winners = install_skill_winners(
@@ -269,7 +273,11 @@ def test_each_decision_lists_skill_sources_afresh(tmp_path) -> None:
     )
     integrator = SimpleNamespace(skill_source_memo={}, skill_winners=None)
     ctx = SimpleNamespace(
-        dependency_graph=None, targets=(), integrators={"skill": integrator}, existing_lockfile=None
+        frozen=False,
+        dependency_graph=None,
+        targets=(),
+        integrators={"skill": integrator},
+        existing_lockfile=None,
     )
 
     first = decided_skill_sources(integrator, info)
@@ -528,3 +536,225 @@ def test_a_departed_prior_owner_is_still_named_once() -> None:
         "Skill 'review' now deploys from 'acme/alpha' (declared first at the same depth), "
         "replacing 'acme/gamma'"
     ]
+
+
+def test_an_upgraded_install_ranks_ties_like_a_fresh_one() -> None:
+    """#6662 review: the winner is a function of the current graph, not install history.
+
+    z was direct in the prior lock (depth 1) and is now transitive beside a (depth 2).
+    """
+    from apm_cli.install.skill_winners import declaration_order
+
+    a, z = _locked("acme/a", 2), _locked("acme/z", 1)
+    resolved = [
+        (a.get_unique_key(), 2, "acme/a", None),
+        (z.get_unique_key(), 2, "acme/z", None),
+    ]
+
+    fresh = declaration_order([], None, resolved)
+    upgraded = declaration_order([], _lock(a, z), resolved)
+
+    assert fresh[a.get_unique_key()] < fresh[z.get_unique_key()]
+    assert upgraded[a.get_unique_key()] < upgraded[z.get_unique_key()]
+
+
+@pytest.mark.parametrize(
+    ("beta_files", "announced"),
+    [((".agents/skills/review/beta.md",), False), ((".agents/skills/review/SKILL.md",), True)],
+    ids=["asset-only", "skill-md"],
+)
+def test_only_the_skill_folder_or_its_skill_md_makes_a_prior_owner(
+    beta_files: tuple[str, ...], announced: bool
+) -> None:
+    """#6662 review: a preserved asset beneath the skill is no ownership of the skill."""
+    from apm_cli.install.skill_winners import announce_winner_changes
+
+    lock = _lock(_locked("acme/alpha", 1), _locked("acme/beta", 1, *beta_files))
+    diagnostics = _Diagnostics()
+
+    announce_winner_changes(_tied("acme/alpha", "acme/beta"), lock, diagnostics)
+
+    assert bool(diagnostics.lines) is announced
+
+
+def test_a_frozen_or_replayed_run_keeps_the_owner_the_lock_records() -> None:
+    """#6662 review: a prior-release lock recording beta keeps beta as the one writer
+    in a frozen install or replay, so the skill is never deployed from neither."""
+    from apm_cli.install.skill_winners import honor_recorded_winners
+
+    alpha = replace(_claim("acme/alpha", 1, "review"), order=0)
+    beta = replace(_claim("acme/beta", 1, "review"), order=1)
+    decided = select_skill_winners([alpha, beta])
+    lock = _lock(_locked("acme/alpha", 1), _locked("acme/beta", 1, ".agents/skills/review/"))
+
+    kept = honor_recorded_winners(decided, lock)
+
+    assert decided.winner_of("review") == "acme/alpha"
+    assert kept.winner_of("review") == "acme/beta"
+    assert kept.tie_loser("acme/alpha", "review") and not kept.tie_loser("acme/beta", "review")
+    assert honor_recorded_winners(decided, _lock(_locked("acme/alpha", 1))) is decided
+
+
+@pytest.mark.parametrize("alternate", [True, False], ids=["replayed-lock", "default"])
+def test_a_replay_ranks_and_keeps_owners_from_the_lock_it_replays(tmp_path, alternate) -> None:
+    """#6662 review: a replay against another lock (frozen, re-anchor) ranks by THAT lock."""
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.install.drift_replay_support import replay_rank_inputs
+
+    (tmp_path / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+    live = _lock(_locked("acme/z", 2), _locked("acme/alpha", 2, ".agents/skills/review/"))
+    live.write(get_lockfile_path(tmp_path))
+    other = tmp_path / "replayed.lock.yaml"
+    _lock(_locked("acme/a", 2), _locked("acme/beta", 2, ".agents/skills/review/")).write(other)
+    config = SimpleNamespace(
+        project_root=tmp_path,
+        user_scope=False,
+        on_package=None,
+        lockfile_path=other if alternate else get_lockfile_path(tmp_path),
+    )
+
+    attributing, declared, recorded = replay_rank_inputs(config)
+
+    expected = ("acme/a", "acme/beta") if alternate else ("acme/alpha", "acme/z")
+    assert attributing is False
+    assert sorted(recorded.dependencies) == sorted(expected)
+    assert sorted(declared, key=declared.__getitem__) == list(expected)
+
+
+def _native(tmp_path, key: str, *members: str):
+    """A native skill package ``review`` shipping SKILL.md plus *members* (and a .apm file)."""
+    from apm_cli.integration.skill_preflight import SkillSourceSelection
+
+    root = tmp_path / key.replace("/", "_") / "review"
+    for member in ("SKILL.md", ".apm/internal.md", *members):
+        (root / member).parent.mkdir(parents=True, exist_ok=True)
+        (root / member).write_text(f"{key} {member}\n", encoding="utf-8")
+    return SimpleNamespace(install_path=root), SkillSourceSelection("native", root, {})
+
+
+def _tie(*keys: str):
+    from apm_cli.install.skill_winners import SkillWinners
+
+    return SkillWinners(winners={"review": keys[0]}, tied={"review": keys})
+
+
+def test_each_member_has_one_writer_across_three_tied_providers(tmp_path) -> None:
+    """#6662 review: A ships only SKILL.md; B and C both ship extra.txt; B (first) writes it."""
+    from apm_cli.install.skill_winners import member_write_allowed, member_writers
+
+    listings = {
+        "acme/a": _native(tmp_path, "acme/a"),
+        "acme/b": _native(tmp_path, "acme/b", "extra.txt"),
+        "acme/c": _native(tmp_path, "acme/c", "extra.txt", "c-only.md"),
+    }
+    winners = _tie("acme/a", "acme/b", "acme/c")
+    decided = member_writers(winners, listings)
+    integrator = SimpleNamespace(
+        skill_winners=winners, skill_member_writers=decided, skill_member_owners={}
+    )
+    folder = ".agents/skills/review"
+
+    def allowed(owner: str, member: str) -> bool:
+        return member_write_allowed(integrator, f"{folder}/{member}", owner, "review", folder)
+
+    writer = decided["review"].writer
+    assert [writer(m, ".agents/skills") for m in ("SKILL.md", "extra.txt", "c-only.md")] == [
+        "acme/a",
+        "acme/b",
+        "acme/c",
+    ]
+    assert writer(".apm/internal.md", ".agents/skills") is None  # never deployed (.apm)
+    assert allowed("acme/a", "SKILL.md") and not allowed("acme/b", "SKILL.md")
+    assert allowed("acme/b", "extra.txt") and not allowed("acme/c", "extra.txt")
+    assert allowed("acme/c", "c-only.md")
+
+
+def test_a_member_is_reserved_only_in_the_roots_its_writer_deploys_to(tmp_path) -> None:
+    """#6662: a first-declared provider deploying only to Claude reserves nothing in .agents."""
+    from apm_cli.install.skill_winners import member_writers
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    listings = {"acme/w": _native(tmp_path, "acme/w"), "acme/p": _native(tmp_path, "acme/p")}
+    plans = {
+        "acme/w": SimpleNamespace(projection_targets=[KNOWN_TARGETS["claude"]], source_plan=None),
+        "acme/p": SimpleNamespace(
+            projection_targets=[KNOWN_TARGETS["claude"], KNOWN_TARGETS["codex"]], source_plan=None
+        ),
+    }
+
+    decision = member_writers(_tie("acme/w", "acme/p"), listings, plans)["review"]
+
+    assert decision.writer("SKILL.md", KNOWN_TARGETS["claude"].skills_rel_root) == "acme/w"
+    assert decision.writer("SKILL.md", KNOWN_TARGETS["codex"].skills_rel_root) == "acme/p"
+
+
+def test_a_member_the_first_provider_dropped_goes_to_the_next_one_shipping_it(tmp_path) -> None:
+    """#6662 review: the lock still records A for extra.txt, but A no longer ships it."""
+    from apm_cli.install.skill_winners import member_write_allowed, member_writers
+
+    listings = {
+        "acme/a": _native(tmp_path, "acme/a"),
+        "acme/b": _native(tmp_path, "acme/b", "extra.txt"),
+    }
+    winners = _tie("acme/a", "acme/b")
+    folder = ".agents/skills/review"
+    integrator = SimpleNamespace(
+        skill_winners=winners,
+        skill_member_writers=member_writers(winners, listings),
+        skill_member_owners={f"{folder}/extra.txt": "acme/a"},
+    )
+
+    assert member_write_allowed(integrator, f"{folder}/extra.txt", "acme/b", "review", folder)
+
+
+@pytest.mark.parametrize("path", ["agent-data/workflows/review/", ".agents/skills/review/SKILL.md"])
+def test_a_registered_skill_root_makes_a_prior_owner(path: str) -> None:
+    """#6662 review: Grok Bot's agent-data/workflows root is a skill root too."""
+    from apm_cli.install.skill_winners import announce_winner_changes
+
+    lock = _lock(_locked("acme/alpha", 1), _locked("acme/beta", 1, path))
+    diagnostics = _Diagnostics()
+
+    announce_winner_changes(_tied("acme/alpha", "acme/beta"), lock, diagnostics)
+
+    assert len(diagnostics.lines) == 1
+
+
+@pytest.mark.parametrize(
+    ("committed_owner", "announced"), [("acme/beta", False), ("acme/alpha", True)]
+)
+def test_the_notice_follows_the_committed_owner(committed_owner: str, announced: bool) -> None:
+    """#6662 review: a kept user edit (the committed lock still records beta) announces nothing."""
+    from apm_cli.install.skill_winners import announce_winner_changes
+
+    prior = _lock(_locked("acme/alpha", 1), _locked("acme/beta", 1, ".agents/skills/review/"))
+    owners = {"acme/alpha": (), "acme/beta": ()}
+    owners[committed_owner] = (".agents/skills/review/",)
+    committed = _lock(*(_locked(key, 1, *paths) for key, paths in owners.items()))
+    diagnostics = _Diagnostics()
+
+    announce_winner_changes(
+        _tied("acme/alpha", "acme/beta"), prior, diagnostics, committed=committed
+    )
+
+    assert bool(diagnostics.lines) is announced
+
+
+def test_a_first_declared_provider_not_read_this_run_keeps_its_recorded_members(tmp_path) -> None:
+    """``apm install a`` with b declared first: b's recorded SKILL.md stays b's, a keeps a.md."""
+    from apm_cli.install.skill_winners import member_writers
+
+    lock = _lock(
+        _locked("acme/b", 1, ".agents/skills/review/SKILL.md", ".agents/skills/review/b.md")
+    )
+    listings = {"acme/a": _native(tmp_path, "acme/a", "a.md")}
+
+    decision = member_writers(_tie("acme/b", "acme/a"), listings, lockfile=lock)["review"]
+
+    root = ".agents/skills"
+    assert [decision.writer(m, root) for m in ("SKILL.md", "b.md", "a.md")] == [
+        "acme/b",
+        "acme/b",
+        "acme/a",
+    ]
+    assert decision.listed == {"acme/a"}

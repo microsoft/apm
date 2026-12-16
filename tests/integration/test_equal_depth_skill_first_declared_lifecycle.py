@@ -231,3 +231,33 @@ def test_a_transitive_tie_goes_to_the_first_in_lockfile_order_and_never_flips(
     assert tree_bytes(consumer) == settled, output(again)
     _assert_winner(world, consumer, "alpha", "zeta", output(again))
     assert _notices(again.stdout) == [], output(again)
+
+
+def test_an_existing_project_moves_to_the_first_declared_winner_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL condition: an existing lock that records the later-declared owner (as the
+    last-writer release left it) moves to the first declared once, with the one
+    #6300 notice, and then stays put."""
+    world, consumer = _equal_depth_world(
+        tmp_path, apm_binary_path, deeper=False, order="alpha-first"
+    )
+    manifest = consumer / "apm.yml"
+    declared = manifest.read_text(encoding="utf-8")
+    data = yaml.safe_load(declared)
+    data["dependencies"]["apm"] = data["dependencies"]["apm"][1:]  # beta only
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    existing = world.apm(consumer, "install", "--no-policy")
+    assert existing.returncode == 0, output(existing)
+    assert _owner_of(world.lock(consumer), ".claude/skills/review") == ["acme/beta"]
+
+    manifest.write_text(declared, encoding="utf-8")  # alpha declared first, beta's lock
+    upgraded = world.apm(consumer, "install", "--no-policy")
+
+    text = output(upgraded)
+    assert _notices(upgraded.stdout) == [("review", "acme/alpha", "acme/beta")], text
+    _assert_winner(world, consumer, "alpha", "beta", text)
+    settled = tree_bytes(consumer)
+    again = world.apm(consumer, "install", "--no-policy")
+    assert _notices(again.stdout) == [], output(again)
+    assert tree_bytes(consumer) == settled, output(again)

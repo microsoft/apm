@@ -79,7 +79,11 @@ def carried_writers(
         if skill is not None and skill not in eligible_by_skill:
             eligible_by_skill[skill] = _shallowest(candidates, rank, declared)
         eligible = candidates if skill is None else eligible_by_skill[skill]
-        writer = _ranked_writer(rendered, eligible, rank)
+        writer = (
+            _ranked_writer(rendered, eligible, rank)
+            if skill is None
+            else _first_declared_writer(rendered, eligible, rank, declared)
+        )
         if writer is None:
             # Only a deeper provider of the skill ships this member: install would not write it.
             raise refuse(path, "would change its writer")
@@ -159,6 +163,19 @@ def _ranked_writer(rendered: Any, eligible: Any, rank: dict[str, tuple[int, int]
     """
     writers = [key for key in rendered if key in eligible]
     return max(writers, key=rank.__getitem__) if writers else None
+
+
+def _first_declared_writer(
+    rendered: Any, eligible: Any, rank: dict[str, tuple[int, int]], declared: dict[str, int]
+) -> str | None:
+    """A skill member's writer: the first in skill rank among eligible packages that render it.
+
+    At equal depth the first declared owns every path it ships and a later tie only
+    its unique members (#3288, #6300); the order is ``select_skill_winners``'s.
+    """
+    writers = [key for key in rendered if key in eligible]
+    order = lambda key: (rank[key][0], declared.get(key, 1 << 30), key)  # noqa: E731
+    return min(writers, key=order) if writers else None
 
 
 def _carriable(claims: list, path: str, skill_roots: dict[str, set[str]]) -> bool:

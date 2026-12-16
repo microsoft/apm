@@ -154,8 +154,8 @@ class CheckResult:
     # Informational lines text output prints whatever the verdict (#5472).
     # Not serialized: structured formats keep stdout machine-readable.
     notes: tuple[str, ...] = ()
-    # False keeps a passing warned check out of ``--sarif-include-warnings``: its
-    # owner rules it is no SARIF result (stale-render, #6382).
+    # False keeps a passing warned check out of SARIF: its owner rules it is no
+    # SARIF result (stale-render, #6382).
     sarif_reportable: bool = True
     # The rule behind each violation, for ``apm audit --ci`` JSON
     # ``policy_attribution`` (#6000). Not serialized by ``to_json`` itself.
@@ -278,13 +278,12 @@ class CIAuditResult:
             },
         }
 
-    def to_sarif(self, *, include_warned: bool = False) -> dict:
+    def to_sarif(self) -> dict:
         """Serialize to SARIF v2.1.0 format for GitHub Code Scanning.
 
-        Failed and advisory checks always appear. With *include_warned*
-        (``--sarif-include-warnings``, #6463) each check passed under
-        ``enforcement: warn`` adds one ``warning``-level result; the default
-        output is unchanged.
+        Failed and advisory checks always appear, and each check passed under
+        ``enforcement: warn`` adds one ``warning``-level result (#6463). The
+        verdict and exit code do not depend on it.
         """
         from apm_cli.security.audit_report import finding_to_sarif
 
@@ -297,9 +296,7 @@ class CIAuditResult:
 
         results = []
         for check in self.checks:
-            if check.advisory or (
-                include_warned and check.warned and check.passed and check.sarif_reportable
-            ):
+            if check.advisory or (check.warned and check.passed and check.sarif_reportable):
                 # The details name what the warning is about (runtime, file, server).
                 details = "; ".join(check.details)
                 text = f"{check.message}: {details}" if details else check.message
