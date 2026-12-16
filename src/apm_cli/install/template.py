@@ -301,7 +301,7 @@ def _personal_claimed(ctx, skill) -> frozenset[str]:
     promoted = getattr(ctx, "promoted_claims", None) or {}
     if not getattr(ctx, "personal_targets", ()) and not promoted:
         return frozenset(getattr(ctx, "personal_claimed", ()) or ())
-    from apm_cli.core.deployment_personal import adopt_personal_receipts
+    from apm_cli.core.deployment_personal import adopt_personal_receipts, refuse_personal_edits
     from apm_cli.install.overlay_state import personal_claims
 
     claims = {**promoted, **personal_claims(ctx.project_root, ctx.personal_targets)}
@@ -309,7 +309,9 @@ def _personal_claimed(ctx, skill) -> frozenset[str]:
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
     denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
     kept: set[str] | None = None if denied else set()  # deny: an edit refuses, any route
-    ctx.personal_claimed |= adopt_personal_receipts(session, claims, ctx.targets, kept)
+    refused: set[str] = set()
+    ctx.personal_claimed |= adopt_personal_receipts(session, claims, ctx.targets, kept, refused)
+    refuse_personal_edits(session, refused)
     if kept and ctx.logger is not None and hasattr(ctx.logger, "record_kept_edited"):
         ctx.logger.record_kept_edited(kept)  # the deploy keeps and names each one (#6608)
     ctx.managed_files |= ctx.personal_claimed  # the deploy writes them as APM's, too

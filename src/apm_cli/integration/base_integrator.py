@@ -1070,8 +1070,13 @@ class BaseIntegrator:
             # The claim stays with its prior lock entry; finalize names the file.
             target_paths.append(target_path)
         else:
-            # A proven edit no session can keep still names the true reason (RA-012).
-            message = kept_edit_message(
+            # A proven edit no session can keep still names the true reason (RA-012);
+            # a personal edit deny refused names the policy (#6608).
+            from apm_cli.core.deployment_personal import personal_edit_refusal
+
+            message = personal_edit_refusal(
+                gate.session if gate else None, rel_path
+            ) or kept_edit_message(
                 rel_path, user_scope=bool(gate and gate.user_scope), proven_edit=edit is not None
             )
             if diagnostics is not None:
