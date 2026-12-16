@@ -686,7 +686,7 @@ def test_a_frozen_install_refuses_an_edited_per_server_target(
 
 
 def test_an_adopted_plugin_names_every_harness_install_g_deploys_it_to(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, apm_engine_command: tuple[str, ...]
 ) -> None:
     """Record 7775267323: a marketplace plugin dependency has no per-item targets:, so apply
     names the other user harnesses install -g deploys it to, and install -g reaches
@@ -704,7 +704,8 @@ def test_an_adopted_plugin_names_every_harness_install_g_deploys_it_to(
     for name in _OTHER_HARNESSES:
         (world.isolated.home / name).mkdir(exist_ok=True)
     env = {k: v for k, v in _serve_marketplace(world, tmp_path).items() if k not in CI_ENV_VARS}
-    world = dataclasses.replace(world, env=env)
+    # The catalog transport preload rides on sitecustomize, which a frozen binary skips.
+    world = dataclasses.replace(world, env=env, runner=ApmLifecycleRunner(apm_engine_command))
 
     applied = world.run("init", "--discover", "--apply", "--yes", phase="apply")
     prefix = f"[i] plugin {_PLUGIN}@{_MARKET}: apm install --global also deploys it to "
