@@ -181,7 +181,7 @@ def stageable_reason(project_root: Path, relative: str) -> str | None:
     """Why git would still stage *relative* after APM's exclude line, or None when
     git ignores it (``git check-ignore``).
 
-    A repository ``.gitignore`` rule such as ``!CLAUDE.local.md`` beats
+    A repository ``.gitignore`` rule that un-ignores the path (``!<name>``) beats
     ``info/exclude``; APM never edits the team's ``.gitignore``, so the caller
     does not write the file.
     """
