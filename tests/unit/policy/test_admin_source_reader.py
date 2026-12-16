@@ -95,3 +95,11 @@ def test_a_merged_outcome_is_stale_exactly_when_a_layer_is(outcomes, expected) -
     merged, _ = load_policy("name: m\nversion: '1.0'\ndependencies:\n  deny: ['x/y']\n")
 
     assert merged_outcome(merged, outcomes) == expected
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX links")
+def test_a_link_loop_above_the_admin_file_is_refused_not_a_crash(tmp_path) -> None:
+    (tmp_path / "loop").symlink_to("loop", target_is_directory=True)
+
+    with pytest.raises(admin_source.AdminPolicyRefused, match="too many levels of links"):
+        admin_source.read_trusted(tmp_path / "loop" / "admin.yml", system=False)
