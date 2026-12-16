@@ -11,10 +11,8 @@ CELL: OP=install SRC=git PRIM=hook GATE=interactive-prompt TGT=claude SCOPE=proj
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import pty
 import select
 import subprocess
 import time
@@ -23,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.security.trust_fingerprint import hook_file_fingerprint
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
@@ -34,6 +33,8 @@ pytestmark = [
     pytest.mark.requires_apm_binary,
     pytest.mark.promise("P-INV-I7"),
 ]
+
+pty = pytest.importorskip("pty")  # no pseudo-terminals on Windows
 
 _HOOK = '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo guard"}]}]}}\n'
 _QUESTION = b"[y/N]"
@@ -147,9 +148,15 @@ def test_a_yes_keeps_the_question_visible_and_deploys_the_approved_hook(
     assert run.held.count(_CURSOR_UP) == 0, run.held  # nothing repainted over the question
     assert b"integrate" not in run.held, run.held
     assert run.code == 0, run.output.decode("utf-8", "replace")
+    after = run.output[run.output.index(_QUESTION) :]
+    assert b"integrate" in after  # the progress display came back after the answer
+    assert b"Installed 1 APM dependency" in after
     config = json.loads((Path(env["APM_HOME"]) / "config.json").read_text(encoding="utf-8"))
     pinned = config["executables"]["allow"]["acme/hooky"]["hooks"][".apm/hooks/guard.json"]
-    assert pinned == "sha256:" + hashlib.sha256(hook_bytes).hexdigest()
+    installed = project / "apm_modules" / "acme" / "hooky"
+    hook_file = installed / ".apm" / "hooks" / "guard.json"
+    assert hook_file.read_bytes() == hook_bytes  # the definition the question listed
+    assert pinned == hook_file_fingerprint(installed, hook_file)
     # Deployed in the same run, not on the next install.
     assert _deployed_hook_commands(project) == ["echo guard"], run.output.decode()
 
@@ -166,3 +173,26 @@ def test_a_no_keeps_the_question_visible_and_parks_the_hook(
     assert run.code == 0, run.output.decode("utf-8", "replace")
     assert _deployed_hook_commands(project) == []
     assert b"left parked" in run.output
+
+
+def test_a_non_interactive_install_parks_without_a_question(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: CI never asks; the hook stays parked with the unchanged remedy."""
+    project, env, _ = _world(tmp_path)
+    env["CI"] = "true"
+
+    result = subprocess.run(
+        (str(apm_binary_path), "install"),
+        cwd=project,
+        env=env,
+        capture_output=True,
+        timeout=180,
+        check=False,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output.decode("utf-8", "replace")
+    assert _QUESTION not in output
+    assert b"parked pending approval; install completed without deploying them." in output
+    assert _deployed_hook_commands(project) == []

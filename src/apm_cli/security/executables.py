@@ -852,8 +852,7 @@ def prompt_executable_approval(
         SystemExit: In non-interactive mode when unapproved executables
             exist and neither *trust_all* nor *no_executables* is set.
     """
-    import click
-
+    from ..utils import interactive
     from ..utils.console import _rich_echo, _rich_info, _rich_warning
 
     result = dict(allow_executables or {})
@@ -904,10 +903,7 @@ def prompt_executable_approval(
     _rich_echo("")
 
     for decl in pending:
-        approved = click.confirm(
-            f"  Trust {decl.package_name}?",
-            default=False,
-        )
+        approved = interactive.confirm(f"  Trust {decl.package_name}?", default=False)
         if approved:
             _record_prompt_approval(result, decl)
         _rich_echo("")

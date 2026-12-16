@@ -142,6 +142,10 @@ class InstallTui:
         # _defer_start checks _shutdown after constructing Live and
         # before .start() so the region is never left running unowned.
         self._shutdown: bool = False
+        # A question pauses the region (utils/interactive.py, #6802); the
+        # deferred start must not open it mid-question either.
+        self._suspended: bool = False
+        self._started: bool = False
 
     # -- Context-manager lifecycle ----------------------------------------
     #
@@ -156,6 +160,9 @@ class InstallTui:
 
     def __enter__(self) -> InstallTui:
         if self._enabled:
+            from apm_cli.utils.interactive import register_live_display
+
+            register_live_display(self)
             with self._lock:
                 self._shutdown = False
             self._timer = threading.Timer(_DEFER_SHOW_S, self._defer_start)
@@ -164,6 +171,9 @@ class InstallTui:
         return self
 
     def __exit__(self, *exc: Any) -> bool:
+        from apm_cli.utils.interactive import unregister_live_display
+
+        unregister_live_display(self)
         # Set shutdown sentinel BEFORE cancel() so the Timer thread can
         # observe it and bail out even if it raced past the cancel.
         with self._lock:
@@ -227,11 +237,29 @@ class InstallTui:
             transient=True,
         )
 
+    def suspend(self) -> None:
+        """Take the region off the screen while a question is asked (#6802)."""
+        with self._lock:
+            self._suspended = True
+            live, self._live = self._live, None
+        if live is not None:
+            with contextlib.suppress(Exception):
+                live.stop()
+
+    def resume(self) -> None:
+        """Repaint the region after a question, if it had started."""
+        with self._lock:
+            self._suspended = False
+            restart = self._started and not self._shutdown and self._live is None
+        if restart:
+            self._defer_start()
+
     def _defer_start(self) -> None:
         """Timer callback: open the Live region after the defer window."""
         try:
             with self._lock:
-                if self._shutdown or self._live is not None:
+                self._started = True
+                if self._shutdown or self._suspended or self._live is not None:
                     return
             from rich.console import Group
             from rich.live import Live
@@ -251,7 +279,7 @@ class InstallTui:
             # set _shutdown after our first check (race window), bail
             # out before .start() so the region is never left orphaned.
             with self._lock:
-                if self._shutdown:
+                if self._shutdown or self._suspended:
                     return
                 self._live = live
             self._live.start(refresh=True)

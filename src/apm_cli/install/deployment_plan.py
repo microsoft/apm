@@ -336,6 +336,11 @@ def prepare_package_deployment(  # noqa: PLR0913
     if not selection.targets:
         return PackageDeploymentPlan(selection)
     native_subset = _native_skill_selection(skill_subset, skill_pairing, selection.targets)
+    from .trust_question import ask_trust_before_deploying
+
+    allow_executables = ask_trust_before_deploying(
+        ctx, package_name, package_info, allow_executables, read_only=read_only
+    )
     approvals = check_executable_approval(package_name, package_info, allow_executables, ctx=ctx)
     hooks, bin_approved, mcp, canvas, lsp = approvals
     from .exec_gate import bin_deploy_denial, hook_file_admission, native_plugin_verdict

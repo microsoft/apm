@@ -577,8 +577,9 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
     # which are read-only from the install pipeline's perspective).
     allow_exec, deny_exec = load_user_executables()
 
+    # A package asked at its gate (#6802) is not asked again here.
     updated = prompt_executable_approval(
-        ctx.blocked_executables,
+        [d for d in ctx.blocked_executables if d.package_name not in ctx.trust_asked],
         allow_executables=allow_exec,
         recommend=recommend,
     )
