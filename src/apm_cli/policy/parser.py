@@ -109,12 +109,13 @@ class UnsupportedPolicySchemaError(PolicyValidationError):
 # major, the newest published policy schema it reads. A later version of a
 # known major loads under these rules plus the forward-compatibility rules
 # (req-pl-009), and any other major is refused.
-# Major 1 joins, with its published ids, in the PR that publishes a policy
-# 1.x schema (record 7762636920); until then a major-1 id is an unknown major.
-_NEWEST_KNOWN = {0: "0.1"}
-# From major 1 on, only the policy ids #6299 published are known: an unpublished
-# id at or below the newest fails closed as unknown.
-_PUBLISHED_FROM_MAJOR_1: frozenset[str] = frozenset()
+# Major 1 reads its published ids only, from policy-1.0.0-rc.2 (record
+# 7762636920).
+_NEWEST_KNOWN = {0: "0.1", 1: "1.0.0-rc.2"}
+# From major 1 on, only the policy versions #6299 published are known (by
+# version text; no v prefix, PATCH required): any other major-1 id at or below
+# the newest, or without PATCH, fails closed.
+_PUBLISHED_FROM_MAJOR_1: frozenset[str] = frozenset({"1.0.0-rc.2"})
 _POLICY_SCHEMA_ID = "policy-v0.1.schema.json"
 
 
@@ -138,11 +139,12 @@ def _newer_than_reader(version: SchemaVersion) -> bool:
     return is_newer(version, known)
 
 
-def _unpublished(pin: str, version: SchemaVersion) -> bool:
+def _unpublished(version: SchemaVersion) -> bool:
     """A major-1 id #6299 never published, at or below the newest this APM reads."""
-    if version.major == 0 or pin in _PUBLISHED_FROM_MAJOR_1:
+    if version.major == 0 or (not version.v_prefix and version.text in _PUBLISHED_FROM_MAJOR_1):
         return False
-    return version.v_prefix or not _newer_than_reader(version)
+    # A published major-1 id has no v prefix and always carries PATCH.
+    return version.v_prefix or version.patch is None or not _newer_than_reader(version)
 
 
 _SCHEMA_ATTR = "_apm_policy_schema"
@@ -161,7 +163,7 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
 
     remedy = f"Upgrade APM, or set $schema to {SCHEMA_BASE}{_POLICY_SCHEMA_ID}"
     version = parse_schema_id(pin, "policy")
-    if version is not None and version.major in _NEWEST_KNOWN and _unpublished(pin, version):
+    if version is not None and version.major in _NEWEST_KNOWN and _unpublished(version):
         version = None
     if version is None:
         shown = printable_ascii_text(pin if isinstance(pin, str) else _type_name(pin))

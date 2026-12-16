@@ -93,7 +93,13 @@ instead of being silently replaced by defaults.
 $schema: https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json
 ```
 
-This APM reads policy major `0` (newest: `policy-v0.1`, any `0.1.x` revision such as `policy-v0.1.92` included). Major `1` is read once OpenAPM publishes a policy `1.x` schema.
+This APM reads policy major `0` (newest: `policy-v0.1`, any `0.1.x` revision such as
+`policy-v0.1.92` included) and policy major `1` (newest: `policy-1.0.0-rc.2`;
+only published major-1 ids are known). The release-candidate resource
+[`policy-1.0.0-rc.2.schema.json`](/apm/specs/schemas/policy-1.0.0-rc.2.schema.json)
+has the same constraints as `policy-v0.1.92`, and this APM enforces a policy
+naming it exactly as the same file without `$schema`; it carries no
+compatibility guarantee before OpenAPM 1.0.0.
 The published schema revision
 [`policy-v0.1.92.schema.json`](/apm/specs/schemas/policy-v0.1.92.schema.json)
 documents `$schema` and `schema_required`; naming it is the same as naming
@@ -104,12 +110,13 @@ revisions.
 | `$schema` | Result |
 |---|---|
 | absent | Same as before the field existed. |
-| `policy-v0.1` (or a `0.1.x` revision such as `policy-v0.1.92`) | Enforced exactly as the same file without `$schema`. |
-| a later version of a known major, for example `policy-v0.2` | Enforced under the newest rules this APM reads for that major. Unknown keys warn and are ignored. Every command that enforces policy warns once, naming the newer minor. |
-| another major, for example `policy-1.0.0-rc.2` (not yet published) or `policy-2.0.0`, or any value that is not a published OpenAPM policy schema URL | The policy is not loaded. Outcome `unsupported_schema` blocks every command that reads policy, whatever `policy.fetch_failure_default` says. The message names the supported major. Upgrade APM, or pin a supported schema. `--no-policy` and `APM_POLICY_DISABLE=1` still skip policy. |
+| `policy-v0.1` (or a `0.1.x` revision such as `policy-v0.1.92`), or `policy-1.0.0-rc.2` | Enforced exactly as the same file without `$schema`. In major 0, any in-grammar id at or below 0.1 reads as 0.1, published or not (for example `policy-0.1.0-rc.1`); PATCH and rc are ignored. |
+| a later version of a known major, for example `policy-v0.2` or `policy-1.1.0` | Enforced under the newest rules this APM reads for that major. Unknown keys warn and are ignored. Every command that enforces policy warns once, naming the newer version. For major 1 this is provisional: a later APM that knows a newer published version refuses an id that was never published, so pin a published id, or set `schema_required: true` to fail closed instead. |
+| another major (`policy-2.0.0`), an unpublished major-1 id at or below the newest (`policy-1.0.0-rc.1`), a major-1 id with a `v` prefix or without PATCH (`policy-v1.1.0`, `policy-1.0`), or a value outside the schema identity grammar | The policy is not loaded. Outcome `unsupported_schema` blocks every command that reads policy, whatever `policy.fetch_failure_default` says. The message names the supported majors. Upgrade APM, or pin a supported schema. `--no-policy` and `APM_POLICY_DISABLE=1` still skip policy. |
 
-Set `schema_required: true` (only with `$schema`) to make the pinned minor
-required. An APM that reads an older minor then refuses the policy (outcome
+Set `schema_required: true` (only with `$schema`) to make the pinned version
+required. An APM whose newest known version of that major orders before the
+pinned one then refuses the policy (outcome
 `unsupported_schema`, always blocks, no network needed) and says which APM to
 install. A required policy is also read strictly: any unknown top-level or
 nested key refuses the policy, so a typo never drops a rule. `x-` keys stay
