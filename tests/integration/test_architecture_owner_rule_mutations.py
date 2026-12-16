@@ -4077,6 +4077,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Deployment preparation stops binding the shared deployable source plan.",
     ),
     MutationCase(
+        guard_id="install-deployment-stat-token-racy",
+        rule_id="install-deployment-stat-token-racy",
+        path="src/apm_cli/core/deployment_personal.py",
+        old="    if not trusted(stamp, verified_at):\n",
+        new="    if max(stamp[3], stamp[4]) > verified_at - RACY_NS:\n",
+        intent="A personal-file token judges the racy window itself, trusting ctime on Windows.",
+    ),
+    MutationCase(
         guard_id="install-deployment-target-file-contraction",
         rule_id="install-deployment-target-file-contraction",
         path="src/apm_cli/install/manifest_reconcile.py",
