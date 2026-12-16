@@ -1,5 +1,6 @@
 {
   "issue": 6792,
+  "pr": 6794,
   "fixed_in": "Unreleased",
   "summary": "apm install wrote a Cursor rule for an instruction without a description whose description was an HTML comment, a code fence opener or a heading number ('1' for '# 1. Python style'). Cursor rules and Codex agents now derive it through one owner that skips comments and fenced code and keeps a heading whole; a declared description is unchanged.",
   "failure_modes": [
