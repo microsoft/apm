@@ -319,3 +319,58 @@ def test_several_onedrive_tenants_never_abort_discovery_through_another_dynamic_
     assert found.get("copilot-cowork") == ("unsupported" if cowork else None), found
     assert found.get(".claude/skills/kept") == "supported", found
     assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
+
+
+def test_an_outside_env_root_is_read_only_through_the_harness_layout(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6784 (QL): a mis-set HERMES_HOME such as /opt costs a few listings of the known
+    layout (<root>/skills/*), never a walk of the rest of the root."""
+    opt = tmp_path / "opt"
+    skill = opt / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    deep = opt / "unrelated"
+    for depth in range(30):
+        deep = deep / f"d{depth}"
+    deep.mkdir(parents=True)
+    for index in range(50):
+        (opt / f"file{index}.txt").write_text("x", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(opt))
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    listed: list[Path] = []
+    real_iterdir = Path.iterdir
+
+    def recording_iterdir(self: Path):
+        listed.append(self)
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", recording_iterdir)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    under_opt = [path.relative_to(opt).as_posix() for path in listed if path.is_relative_to(opt)]
+    assert set(under_opt) <= {"skills", "skills/demo"}, under_opt
+    found = {f["path"]: f["status"] for f in report["findings"] if str(opt) in f["path"]}
+    assert found == {str(skill): "supported"}, report["findings"]
+
+
+def test_an_env_root_inside_the_project_is_left_to_the_project_scan(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6784 (QL): HERMES_HOME inside the project is never recorded at user scope too."""
+    project = tmp_path / "project"
+    skill = project / ".hermes" / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    monkeypatch.setenv("HERMES_HOME", str(project / ".hermes"))
+    monkeypatch.chdir(project)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    hermes = [f for f in report["findings"] if "hermes" in f["reason"] or ".hermes" in f["path"]]
+    assert [f["status"] for f in hermes] == ["unsupported"], report["findings"]
+    assert hermes[0]["reason"].endswith("the configured root is inside the project"), hermes
+    assert report["additions"] == [], report["additions"]
