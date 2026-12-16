@@ -117,11 +117,17 @@ def _target_root_for_hook_source(
 
 
 def governing_package_json(package_path: Path, hook_source_root: Path) -> Path | None:
-    """The ``package.json`` whose ``type`` governs *hook_source_root*, nearest first."""
+    """The ``package.json`` whose ``type`` governs *hook_source_root*, nearest first.
+
+    A sealed ``package.json`` deleted or left dangling after its seal is refused,
+    never skipped: skipping it would silently make the hooks commonjs.
+    """
+    from apm_cli.utils.sealed_probe import sealed_member_present
+
     current = hook_source_root
     while True:
         package_json = current / "package.json"
-        if package_json.exists():
+        if package_json.exists() or sealed_member_present(package_json):
             return package_json
         if current in (package_path, current.parent):
             return None
