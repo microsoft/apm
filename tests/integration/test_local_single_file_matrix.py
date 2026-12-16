@@ -729,9 +729,19 @@ def test_nested_file_anchors_and_redirected_root(
     lock = load_yaml(redirected / "apm.lock.yaml")
     children = [row for row in lock["dependencies"] if row.get("local_path") == f"./{source.name}"]
     assert len(children) == 1
-    assert children[0]["deployed_file_hashes"] == {
-        f".github/{directory}/{source.name}": f"sha256:{sha256(_content()).hexdigest()}"
-    }
+    assert (children[0]["declaring_parent"], children[0]["anchored_local_path"]) == (
+        "../parent",
+        f"../parent/{source.name}",
+    )
+    hashes = {f".github/{directory}/{source.name}": f"sha256:{sha256(_content()).hexdigest()}"}
+    if kind == "instructions":
+        assert children[0]["deployed_file_hashes"] == hashes
+    else:
+        # The parent ships the same agent or prompt bytes at the same path and is
+        # shallower: it records the file (the precedence winner, #6693), the child none.
+        parents = [row for row in lock["dependencies"] if row.get("local_path") == "../parent"]
+        assert parents[0]["deployed_file_hashes"] == hashes
+        assert not children[0].get("deployed_files")
     assert source.read_bytes() == _content()
 
 
