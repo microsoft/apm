@@ -188,3 +188,30 @@ def test_a_link_in_a_shared_sticky_directory_must_be_a_trusted_owners(
     else:
         with pytest.raises(admin_source.AdminPolicyRefused, match="another user placed"):
             admin_source.read_trusted(link / "policy.yml", system=False)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX walk")
+def test_one_invocation_reads_each_admin_chain_file_once(tmp_path, monkeypatch) -> None:
+    """The layer reads and the chain are one snapshot per invocation: discovery, the
+    bypass check and the verdict identity share the same bytes (#6724 R10, L1)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    leaf, parent = tmp_path / "admin.yml", tmp_path / "parent.yml"
+    leaf.write_text("name: admin\nversion: '1.0'\nextends: ./parent.yml\n", encoding="utf-8")
+    parent.write_text("name: parent\nversion: '1.0'\n", encoding="utf-8")
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(leaf))
+    opened, real_open = [], os.open
+
+    def opening(path, flags, *args, **kwargs):
+        opened.append(os.fspath(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", opening)
+
+    with invocation_scope():
+        admin_source.discover_admin_layer(tmp_path, no_cache=False, cache_only=False)
+        admin_source.required_admin_file()
+        identity = admin_source.admin_identity()
+
+    assert opened.count("admin.yml") == 1 and opened.count("parent.yml") == 1, opened
+    assert len(identity) == 2, identity
