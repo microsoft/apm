@@ -627,7 +627,9 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
         **promoted_claims(ctx.project_root, split.team),
         **personal_claims(ctx.project_root, split.team),
     }
-    promote_personal(ctx.project_root, split.team)
+    # Retired only once the install commits: a refused run keeps the receipt and the
+    # personal instruction section (#6761 review).
+    _after_commit(ctx, lambda: promote_personal(ctx.project_root, split.team))
     _remember_left_team(ctx.project_root, split.team)
     saved = read_saved_choice(ctx.project_root)
     personal = personal_targets(split, personal_choice(ctx.project_root))

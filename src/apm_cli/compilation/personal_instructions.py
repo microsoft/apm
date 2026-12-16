@@ -430,16 +430,58 @@ def _owned_rows(project_root: Path) -> dict:
 
 def _store(project_root: Path, rows: dict) -> None:
     """Record this project's *rows* at its current path, keeping every other
-    project's; a moved project's old keys go, so its old exclude line goes too."""
+    project's; a moved project's old keys go, so its old exclude line goes too.
+    Another project's row at a path this project moved to takes the path this one
+    left only when that project now lives there (two projects swapped folders);
+    otherwise both rows stay where they are and the collision is named (#6761 review)."""
     from apm_cli.install.overlay_state import _root_identity
 
     prefix = _prefix(project_root)
-    mine = {key for key, _row in _owned_rows(project_root).values()}
+    owned = _owned_rows(project_root)
+    mine = {key for key, _row in owned.values()}
     identity = _root_identity(project_root)
     merged = {key: row for key, row in _all_rows(project_root).items() if key not in mine}
-    merged.update({prefix + name: {**row, "root": identity} for name, row in rows.items()})
+    for name, row in rows.items():
+        key, left = prefix + name, owned.get(name, (None,))[0]
+        other = merged.get(key)
+        if other is not None and (
+            left is None or left in merged or not _lives_at(project_root, left, other)
+        ):
+            # Not verifiably a swap: the other project's row stays, and so does ours.
+            _name_unmatched(key, left)
+            if left is not None:
+                merged.setdefault(left, {**row, "root": identity})
+            continue
+        if other is not None:
+            merged[left] = merged.pop(key)  # the project now in the folder this one left
+        merged[key] = {**row, "root": identity}
     # Under "files": overlay state never stores a section that holds no files.
     _write_state(project_root, _STATE_KEY, {"files": merged})
+
+
+def _lives_at(project_root: Path, key: str, row: dict) -> bool:
+    """Whether the project folder holding worktree path *key* is the one *row* names."""
+    from apm_cli.install.overlay_state import _root_identity
+
+    worktree = project_root.resolve()
+    for _part in Path(_prefix(project_root)).parts:
+        worktree = worktree.parent
+    folder = worktree / Path(key).parent
+    try:
+        return folder.is_dir() and _root_identity(folder) == list(row.get("root") or ())
+    except OSError:
+        return False
+
+
+def _name_unmatched(key: str, left: str | None) -> None:
+    from apm_cli.utils.console import _rich_warning
+
+    where = f"this project's record stays at {left}" if left else "this project's is not recorded"
+    _rich_warning(
+        f"Another project's personal instruction record for {key} was kept: it is not the "
+        f"project in that folder now, so {where}.",
+        symbol="warning",
+    )
 
 
 def _save(project_root: Path, rows: dict) -> None:
