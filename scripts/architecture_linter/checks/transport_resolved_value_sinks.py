@@ -3,8 +3,9 @@
 ``transport-platform-resolved-value-sinks``: every output sink renders through
 ``credential_rendering.mask_resolved_values`` (the console helpers, the JSON
 document, captured Git diagnostics, ``redact_secrets`` behind the logging
-filter, and the process output stream), and only ``credential_rendering``
-reaches the registry's ``mask_registered``.
+filter, and the process output stream that ``cli.main`` installs on
+``sys.stdout``/``sys.stderr`` before anything runs), and only
+``credential_rendering`` reaches the registry's ``mask_registered``.
 
 ``transport-platform-resolved-value-registration``: every credential
 resolution point calls ``register_secret`` with the value it resolved.
@@ -14,8 +15,9 @@ resolution point calls ``register_secret`` with the value it resolved.
 ``utils/console.py`` bypasses the console helpers. A shrink-only, per-file
 baseline in ``.apm/architecture/direct-output-baseline.json`` holds the sites
 not yet migrated: a file over its count fails, and a file under its count fails
-until the baseline is lowered. The process output stream still masks these
-sites; the ratchet moves them onto the helpers.
+until the baseline is lowered. The process output stream masks these sites
+(``cli.main`` installs it first, under the install record's tee); the ratchet
+moves them onto the helpers.
 
 Regenerate the baseline with
 ``python -m scripts.architecture_linter.checks.transport_resolved_value_sinks --write-baseline``.
@@ -45,6 +47,8 @@ BASELINE_PATH = ".apm/architecture/direct-output-baseline.json"
 
 # (path, function qualname, the call it must make).
 _SINKS = (
+    # The process output stream: every direct print/echo site writes through it.
+    ("src/apm_cli/cli.py", "main", "mask_process_output"),
     (_CONSOLE, "_mask_resolved", "mask_resolved_values"),
     (_CONSOLE, "_rich_echo", "_mask_resolved"),
     (_CONSOLE, "_rich_panel", "_mask_resolved"),

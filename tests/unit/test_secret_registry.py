@@ -265,3 +265,19 @@ def test_a_secret_json_escapes_is_masked_in_the_json_document(monkeypatch):
     _env_precedence(monkeypatch, secret)
     shown = _json_sink(monkeypatch, _sentence(secret))
     assert "7f3a" not in shown, shown
+
+
+@pytest.mark.parametrize("point", sorted(_RESOLUTION_POINTS))
+def test_a_raw_print_of_a_resolved_secret_is_masked_by_the_process_stream(monkeypatch, point):
+    """The 311 ratcheted direct print/echo sites write through the stream cli.main installs."""
+    import io
+
+    from apm_cli.utils.credential_rendering import mask_process_output
+
+    out = io.StringIO()
+    monkeypatch.setattr("sys.stdout", out)
+    mask_process_output()
+    secret = _random_secret()
+    _RESOLUTION_POINTS[point](monkeypatch, secret)
+    print(_sentence(secret))
+    assert out.getvalue() == _sentence("[REDACTED]") + "\n"
