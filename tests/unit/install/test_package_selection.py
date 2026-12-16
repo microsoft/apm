@@ -80,16 +80,20 @@ def test_unlocked_local_dependencies_complete_a_partial_install(
 @pytest.mark.parametrize(
     ("folder", "recorded", "implicit"),
     [
-        (("SKILL.md",), {}, {"./local"}),
-        (("SKILL.md", "apm.yml"), {}, {"./local"}),
+        (("SKILL.md",), {"content_hash": "sha256:pin"}, {"./local"}),
+        (("apm.yml",), {"content_hash": "sha256:pin"}, {"./local"}),
         (("apm.yml",), {}, set()),
         (("SKILL.md",), {"package_type": "claude_skill", "content_hash": "sha256:1"}, set()),
         (("SKILL.md",), {"package_type": "apm_package"}, set()),
-        (("SKILL.md",), {"deployed_files": [".claude/skills/local/SKILL.md"]}, set()),
+        (
+            ("SKILL.md",),
+            {"content_hash": "sha256:1", "deployed_files": [".claude/skills/x"]},
+            set(),
+        ),
     ],
     ids=[
         "init-pin",
-        "pin-folder-gained-apm-yml",
+        "pin-turned-into-a-package",
         "bare-row-naming-a-package",
         "install-a-collision-blocked",
         "older-install-no-hash",
@@ -99,12 +103,12 @@ def test_unlocked_local_dependencies_complete_a_partial_install(
 def test_a_partial_install_integrates_only_a_pin_init_wrote(
     tmp_path: Path, folder: tuple[str, ...], recorded: dict[str, object], implicit: set[str]
 ) -> None:
-    """A lock row is an init --discover --apply pin (#6550) only while no install has
-    recorded it (no deployed file, package type or content hash) and its folder holds
-    SKILL.md, the only kind init pins. A partial install completes it like an unlocked
-    local (#4198), even after apm.yml lands in the folder. An install stamps its type
-    and hash even when a collision blocked every file, so that row stays out and a
-    partial --force install cannot overwrite the collision."""
+    """A lock row is an init --discover --apply pin (#6550) when init fingerprinted it
+    (content_hash) and no install has recorded it (no deployed file, no package type).
+    A partial install completes it like an unlocked local (#4198), whatever its folder
+    holds now. An install stamps its type beside its hash even when a collision blocked
+    every file, so that row stays out and a partial --force install cannot overwrite the
+    collision; a bare row nobody fingerprinted stays claimed too."""
     (tmp_path / "local").mkdir()
     for name in folder:
         (tmp_path / "local" / name).write_text("name: local\nversion: 1.0.0\n", "utf-8")
@@ -123,7 +127,7 @@ def test_a_partial_install_integrates_only_a_pin_init_wrote(
     lock = _lock(row)
     assert set(lock.dependencies) == {"./local"}
 
-    completed, added = complete_partial_selection([root], [root, local], tree, lock, tmp_path)
+    completed, added = complete_partial_selection([root], [root, local], tree, lock)
 
     assert added == implicit
     assert [dep.get_unique_key() for dep in completed] == ["owner/root", *sorted(implicit)]

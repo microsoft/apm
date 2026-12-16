@@ -613,6 +613,36 @@ def test_apply_refuses_a_lock_that_declares_a_format_key_twice(
     assert_snapshot_set_unchanged(before, onboarding.artifacts())
 
 
+def test_a_pin_turned_into_a_package_is_still_completed_by_a_partial_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6550 thread: a pin whose skill becomes an APM package before its first install
+    (SKILL.md moved under .apm/skills/, apm.yml added) is still a pin: an unrelated
+    partial install completes it and deploys it, never reading it as installed."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    onboarding.run(_APPLY, "pin")
+    moved = onboarding.source / ".apm" / "skills" / "review"
+    moved.mkdir(parents=True)
+    (onboarding.source / "SKILL.md").rename(moved / "SKILL.md")
+    (onboarding.source / "apm.yml").write_text("name: review\nversion: 1.0.0\n", "ascii")
+    other = onboarding.root / "pkgs" / "other"
+    (other / ".apm" / "skills" / "other").mkdir(parents=True)
+    (other / "apm.yml").write_text("name: other\nversion: 1.0.0\n", "ascii")
+    (other / ".apm" / "skills" / "other" / "SKILL.md").write_bytes(
+        b"---\nname: other\ndescription: o\n---\nO\n"
+    )
+
+    # Copilot deploys skills outside the pinned source folder (.agents/skills/).
+    onboarding.run(
+        ("install", "./pkgs/other", "--target", "copilot", "--no-policy"), "partial-install"
+    )
+
+    lock_path = onboarding.root / "apm.lock.yaml"
+    row = LockFile.read(lock_path).dependencies[_REFERENCE]
+    assert row.deployed_files, lock_path.read_text("utf-8")
+    assert all((onboarding.root / path).exists() for path in row.deployed_files), row
+
+
 # SIGKILL right after the pin commits and before apm.yml is written (#6550, QL (A)).
 _KILL_AFTER_PIN = """
 import os
@@ -708,9 +738,16 @@ def test_a_pin_is_declared_not_installed_until_a_plain_install(
         output = refused.stdout + refused.stderr
         assert refused.returncode != 0, output
         assert "apm install" in output and "Traceback" not in output, output
+        # The pin's fingerprint is never read as an install or integrity verdict (#6550).
+        assert "is pinned by apm init, not installed" in " ".join(output.split()), output
+        assert "no locked content hash" not in output and "mismatch" not in output, output
 
     onboarding.run(("install", "--no-policy"), "first-install")
     installed = lock_path.read_bytes()
+    # The install records the row as its own: type, files and its hash together.
+    row = LockFile.read(lock_path).dependencies[_REFERENCE]
+    assert row.package_type and row.deployed_files and row.content_hash, row
+    assert all((onboarding.root / path).exists() for path in row.deployed_files), row
     onboarding.run(("audit", "--ci"), "audit-after-install")
     onboarding.run(("install", "--frozen", "--no-policy"), "frozen-after-install")
     onboarding.run(("install", "--no-policy"), "converged-install")

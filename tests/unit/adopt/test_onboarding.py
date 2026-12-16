@@ -71,11 +71,16 @@ def test_discovery_is_read_only_and_apply_changes_only_consumer(workspace: Path)
     assert load_yaml(workspace / "apm.yml")["dependencies"]["apm"] == report["additions"]
     # Pinned in place through local_path (#6550): no deployment, no chosen targets.
     lock = load_yaml(workspace / "apm.lock.yaml")
+    # The pin is init's fingerprint of the folder: a content hash, no type, no files.
+    from apm_cli.utils.content_hash import compute_package_digests
+
+    fingerprint = compute_package_digests(workspace / ".claude/skills/review", legacy=False)
     assert lock["dependencies"] == [
         {
             "repo_url": "_local/review",
             "source": "local",
             "local_path": "./.claude/skills/review",
+            "content_hash": fingerprint.select(framed=True),
         }
     ]
     assert lock.get("deployments") == []
