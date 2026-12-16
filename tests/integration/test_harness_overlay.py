@@ -578,8 +578,10 @@ def test_a_non_empty_save_replaces_its_own_entries(tmp_path: Path, home: Path) -
     overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
     overlay.save_receipt(project, {".cursor/b.mdc": _written(project, ".cursor/b.mdc")})
 
-    assert set(overlay.load_receipt(project)) == {".cursor/b.mdc"}
-    assert _recorded_files(project) == [".cursor/b.mdc"]
+    state = json.loads(overlay.state_path(project).read_text(encoding="utf-8"))
+    assert sorted(state["receipt"]["files"]) == [".cursor/b.mdc"]
+    lines = _exclude(project).read_text(encoding="utf-8").splitlines()
+    assert "/.cursor/b.mdc" in lines and "/.cursor/a.mdc" not in lines
 
 
 def test_a_real_move_keeps_the_receipt_under_the_full_identity(tmp_path: Path, home: Path) -> None:
