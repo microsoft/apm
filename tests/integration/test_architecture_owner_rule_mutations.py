@@ -3042,6 +3042,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The local package copy excludes .git with its own literal, not the gate predicate.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-yaml-roundtrip-bom",
+        rule_id="contracts-tooling-yaml-roundtrip-bom",
+        path="src/apm_cli/install/manifest_journal.py",
+        old="journal.publish(yaml_roundtrip_for(path, data))",
+        new="journal.publish(yaml_roundtrip_to_str(data))",
+        intent="The journaled apm.yml write renders without the BOM keeper and drops the BOM.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-claude-mcp-paths",
         rule_id="mutation_writes.claude_mcp_paths",
         path="src/apm_cli/integration/mcp_integrator.py",
