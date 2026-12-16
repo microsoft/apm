@@ -200,6 +200,7 @@ def planned_harness(ctx, owners, personal):
     def harness_of(record, target: str) -> str:
         subset = effective_dependency_selection(deps.get(record.active_owner)).target_subset
         allowed = None if subset is None else {canonical_target_token(n) for n in subset}
+        allowed = _package_plan(ctx, record.active_owner, allowed)
         path = record.locator.value
         if target not in team:
             owner = _team_owner(path, owners)
@@ -212,6 +213,26 @@ def planned_harness(ctx, owners, personal):
         )
 
     return harness_of
+
+
+def _package_plan(ctx, key, allowed):
+    """*allowed* narrowed by the package's own apm.yml ``targets:`` (#4850, #6608 C3d)."""
+    from apm_cli.core.target_detection import canonical_target_token
+    from apm_cli.install.target_filter import recorded_targets_exclude
+
+    recorded = (getattr(ctx, "package_targets", None) or {}).get(key)
+    if not recorded:
+        lock = getattr(ctx, "existing_lockfile", None)
+        locked = (getattr(lock, "dependencies", None) or {}).get(key)
+        recorded = getattr(locked, "package_targets", None)
+    if not recorded:
+        return allowed
+    names = {canonical_target_token(n) for n in recorded} | {
+        canonical_target_token(t.name)
+        for t in getattr(ctx, "targets", None) or ()
+        if not recorded_targets_exclude(t, recorded)
+    }
+    return names if allowed is None else allowed & names
 
 
 def team_paths(ctx, paths, project_root: Path) -> list:
