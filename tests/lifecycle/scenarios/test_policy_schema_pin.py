@@ -39,7 +39,7 @@ pytestmark = [
 _SCHEMAS = "https://microsoft.github.io/apm/specs/schemas/"
 KNOWN = f"{_SCHEMAS}policy-v0.1.schema.json"
 LATER_MINOR = f"{_SCHEMAS}policy-v0.9.schema.json"
-UNKNOWN_MAJOR = f"{_SCHEMAS}policy-1.0.0.schema.json"
+UNKNOWN_MAJOR = f"{_SCHEMAS}policy-2.0.0.schema.json"
 
 # Restricts content types: an install of a skill + instruction package is refused.
 _RESTRICTIVE = {
@@ -258,7 +258,7 @@ def test_an_unknown_major_pin_blocks_the_install(lifecycle_world, fetch_failure_
     assert "major 0" in text and "major 1" in text, text
     assert "upgrade apm" in text.lower(), text
     named = [urlparse(url) for url in _urls(text)]
-    assert any(url.path.endswith("/policy-1.0.0.schema.json") for url in named), text
+    assert any(url.path.endswith("/policy-2.0.0.schema.json") for url in named), text
 
 
 def test_an_unknown_major_pin_is_skipped_by_no_policy(lifecycle_world) -> None:

@@ -201,6 +201,10 @@ from scripts.architecture_linter.checks.install_policy_cache_pin import (
     check_policy_cache_pin,
 )
 from scripts.architecture_linter.checks.install_policy_intent import EXTRA_RULES
+from scripts.architecture_linter.checks.install_policy_opened_files import (
+    GUARD_POLICY_OPENED_FILES,
+    check_policy_opened_files,
+)
 from scripts.architecture_linter.checks.install_policy_outcome_routing import (
     GUARD_POLICY_FIELD_TYPES,
     GUARD_POLICY_OUTCOME_ROUTING,
@@ -553,6 +557,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_POLICY_CACHE_PIN,
         "A cached org policy is verified against its record before use, in one reader.",
         check_policy_cache_pin,
+    ),
+    _rule(
+        GUARD_POLICY_OPENED_FILES,
+        "Only policy/opened_files.py records the policy files the loader opened (#6475).",
+        check_policy_opened_files,
     ),
     _rule(
         GUARD_TRUST_POLICY_OUTCOME,

@@ -101,9 +101,10 @@ Oracles: a step runs ``effective.effective_oracles`` (each oracle's ``applies``
 predicate plus the oracles index.yaml lists for it); O3, O4 and O5 run
 on every apm command, O13 on every step with ``docs.commands`` and KEY/FORBID
 on every step. ``check_cross_cutting`` (I1-I9) runs after every apm command.
-O10 (twin fidelity) needs the real upstream: a step that names it announces a
-``JourneyDeferredOracle`` warning and the ``live`` node
-``test_twin_fidelity_o10`` checks it (nightly, ``-m live``). O11 checks vendor
+O10 (twin fidelity, #6512) compares each served content twin with its
+upstream's recorded primitive layout (``twins.twin_layouts.json``); the
+nightly ``live`` node ``test_twin_fidelity_o10`` keeps that recording equal to
+the real upstream. O11 checks vendor
 files against ``_VENDOR_SHAPES``. On a command-less (manual) step it checks every
 vendor file the project holds, but no CLI result anchors a receipt there, so that
 step stays uncredited until a command names the files (#6513).
@@ -129,7 +130,6 @@ import re
 import shlex
 import subprocess
 import tempfile
-import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -142,6 +142,7 @@ from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import driver
 from tests.lifecycle.journeys import gate
 from tests.lifecycle.journeys import normalize as norm
+from tests.lifecycle.journeys import twins as twin_layouts
 from tests.lifecycle.journeys.effective import effective_oracles, omitted_commands
 from tests.lifecycle.journeys.twins import RELEASE_TAG, TWINS
 from tests.lifecycle.known import KnownFailure
@@ -245,10 +246,6 @@ _FENCE = re.compile(
 )
 
 
-class JourneyDeferredOracle(UserWarning):
-    """An oracle that needs the real network ran nowhere in this session (O10)."""
-
-
 # -- loading -----------------------------------------------------------------
 
 
@@ -349,6 +346,19 @@ def _slot_token(value: str, before: str) -> str:
     if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
         value = value[1:-1]
     return shlex.quote(value)
+
+
+def _slot_problems(advice: str, action: Mapping) -> list[str]:
+    """A ``values`` key whose <slot> the printed advice does not contain (#6745).
+
+    Filling may only replace placeholders the CLI printed, so the command run
+    differs from the printed one at those slots alone.
+    """
+    return [
+        f"advice '{advice}' prints no slot {name!r} to fill"
+        for name in (action.get("values") or {})
+        if not re.fullmatch(r"<[a-z0-9_-]+>", str(name)) or str(name) not in advice
+    ]
 
 
 def _hint_filled(advice: str, hint: Mapping) -> str:
@@ -568,6 +578,8 @@ class JourneyRun:
     _allowed: frozenset[str] = frozenset()
     # Root of the session's content twins (``journey_twins``); a push to a twin prints it.
     twins_root: Path | None = None
+    # The served content twins (``journey_twins``): slug -> bare repository (O10).
+    twin_origins: Mapping[str, Path] = field(default_factory=dict)
     # Commits the journey makes itself (a ``git commit`` step): their hashes follow
     # generated content (a lockfile stamped with the APM version, platform newlines).
     commits: list[str] = field(default_factory=list)
@@ -1009,14 +1021,33 @@ class JourneyRun:
         return found
 
     def _o10(self, facts: _StepFacts) -> list[str]:
-        warnings.warn(
-            JourneyDeferredOracle(
-                f"{self.journey['id']} step {facts.step['n']}: O10 twin fidelity needs the real "
-                "upstream; it runs in the live node test_twin_fidelity_o10 (nightly, -m live)"
-            ),
-            stacklevel=2,
-        )
-        return []
+        """Every served content twin has its upstream's recorded primitive layout (#6512).
+
+        The layout is read from the twin repository the world serves, at the
+        twin's ref; the recording is ``twins.twin_layouts.json``, kept equal to
+        the real upstream by the nightly ``test_twin_fidelity_o10``.
+        """
+        recorded = twin_layouts.recorded_layouts()
+        expected: dict[str, object] = {}
+        observed: dict[str, object] = {}
+        found: list[str] = []
+        for slug, origin in sorted(self.twin_origins.items()):
+            if slug not in recorded:
+                continue  # a twin served from this repository (copy_from) has no recording
+            twin = TWINS[slug]
+            served = twin_layouts.primitive_layout(
+                twin_layouts.repository_files(origin, twin.ref, twin.scope, env=self.world.env),
+                twin.scope,
+            )
+            expected[slug], observed[slug] = recorded[slug]["layout"], served
+            found += [
+                f"{slug}@{twin.ref}: {d}"
+                for d in twin_layouts.twin_layout_diff(served, expected[slug])
+            ]
+        if not expected:
+            found.append("no served content twin has a recorded upstream layout to compare")
+        facts.record("O10", Evidence(expected=expected, observed=observed))
+        return found
 
     def _o11(self, facts: _StepFacts) -> list[str]:
         """Vendor files match the recorded vendor shape (``_VENDOR_SHAPES``).
@@ -1467,6 +1498,13 @@ class JourneyRun:
                 advice = _sub(action["advice"])
                 if f"'{advice}'" not in text:
                     found.append(f"advice '{advice}' is not printed")
+                # A printed <slot> runs filled, as hint advice does (#6745); a value for
+                # a slot the advice never printed is refused, never run (QL rule (e)).
+                refused = _slot_problems(advice, action)
+                if refused:
+                    found += refused
+                    continue
+                advice = _hint_filled(advice, action)
                 result = self._execute(advice, world).result
                 if result.returncode != 0:
                     tail = "\n".join((result.stdout + result.stderr).strip().splitlines()[-6:])
@@ -2059,9 +2097,7 @@ def _declared(path: str, step: dict) -> bool:
 # -- tests -------------------------------------------------------------------
 
 
-# Index oracles the runner never credits: O10 runs only in the live node.
-_NEVER_CREDITED = frozenset({"O10"})
-_ALWAYS_RECORDED = frozenset({"O1", "O3", "O4", "O5", "O6", "O7", "O9", "O11", "O12"})
+_ALWAYS_RECORDED = frozenset({"O1", "O3", "O4", "O5", "O6", "O7", "O9", "O10", "O11", "O12"})
 _NODE = "tests/lifecycle/journeys/test_journeys.py::test_journey[{}]"
 # Journey oracle cells the runner cannot check yet (#5510 close-out). Each is a
 # known-failing id citing the open issue that makes it checkable. journey_witnesses
@@ -2091,7 +2127,7 @@ _UNCHECKED: dict[str, str] = {
 
 def _credited(step: dict, law: str) -> bool:
     """Whether a green run credits *law* on *step* (mirrors ``_step_oracles`` and ``_credits``)."""
-    if law in _NEVER_CREDITED or not step.get("run"):
+    if not step.get("run"):
         return False
     docs = step.get("docs") or {}
     if law in ORACLE_LAWS or law in _ALWAYS_RECORDED:
@@ -2420,6 +2456,7 @@ def run_journey(
         record = Path(os.environ[RECORD_ENV])
     run = JourneyRun(world, journey, entry, record)
     run.twins_root = _twins_root(twins or {})
+    run.twin_origins = dict(twins or {})
     try:
         run.start()
         for step, spec in zip(journey["steps"], entry["steps"], strict=True):
@@ -2514,6 +2551,7 @@ def test_journey_harness_variant(path: Path, harness: str, lifecycle_world, jour
     entry = next(j for j in index["journeys"] if j["id"] == journey["id"])
     run = JourneyRun(lifecycle_world, journey, entry, None)
     run.twins_root = _twins_root(journey_twins)
+    run.twin_origins = dict(journey_twins)
     try:
         run.start()
         for step, spec in zip(journey["steps"], entry["steps"], strict=True):
@@ -2529,27 +2567,12 @@ def test_journey_harness_variant(path: Path, harness: str, lifecycle_world, jour
 @pytest.mark.live
 @pytest.mark.parametrize("slug", sorted(TWINS))
 def test_twin_fidelity_o10(slug: str, tmp_path: Path) -> None:
-    """O10 (nightly, network): a twin has the upstream's primitive layout at the documented ref."""
+    """O10 (nightly, network): the real upstream at the documented ref has the layout
+    the PR tier checks twins against (``twins.twin_layouts.json``), or, for a twin
+    served from this repository, the files this repository serves."""
     twin = TWINS[slug]
     upstream = tmp_path / "upstream"
-    clone = subprocess.run(
-        (
-            "git",
-            "clone",
-            "-q",
-            "--depth",
-            "1",
-            "--branch",
-            twin.ref,
-            f"https://github.com/{slug}",
-            str(upstream),
-        ),
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=False,
-    )
-    assert clone.returncode == 0, clone.stderr
+    twin_layouts.clone_upstream(slug, twin.ref, upstream)
     if twin.copy_from:
         want = {
             p.relative_to(REPO / twin.copy_from).as_posix()
@@ -2563,19 +2586,9 @@ def test_twin_fidelity_o10(slug: str, tmp_path: Path) -> None:
         }
         assert got == want
         return
-    primitives = {p for p in twin.files if p.startswith((".apm/", "skills/")) or p == "apm.yml"}
-    for relative in primitives:
-        assert (upstream / relative).is_file(), f"{slug}@{twin.ref} has no {relative}"
-        assert _front_keys((upstream / relative).read_text(encoding="utf-8")) == _front_keys(
-            twin.files[relative]
-        )
-    if "apm.yml" in primitives:
-        real = yaml.safe_load((upstream / "apm.yml").read_text(encoding="utf-8"))
-        assert real.get("dependencies") == yaml.safe_load(twin.files["apm.yml"]).get("dependencies")
-
-
-def _front_keys(text: str) -> set[str]:
-    if not text.startswith("---\n"):
-        return set()
-    front = text.split("---\n", 2)[1]
-    return {line.split(":", 1)[0] for line in front.splitlines() if re.match(r"^[a-zA-Z]", line)}
+    recorded = twin_layouts.recorded_layouts()[slug]
+    real = twin_layouts.primitive_layout(twin_layouts.tree_files(upstream, twin.scope), twin.scope)
+    assert recorded["ref"] == twin.ref
+    assert twin_layouts.twin_layout_diff(recorded["layout"], real) == [], (
+        f"{slug}@{twin.ref} moved: re-record with python -m tests.lifecycle.journeys.twins --record"
+    )
