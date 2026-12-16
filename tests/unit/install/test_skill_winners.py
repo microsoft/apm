@@ -1057,3 +1057,29 @@ def test_withheld_members_grow_one_set_in_place() -> None:
 
     assert integrator.skill_tie_withheld is withheld
     assert withheld == {f"{folder}/{member}" for member in members}
+
+
+def test_a_reanchor_predicts_the_first_claimant_of_a_same_name_agent(tmp_path, monkeypatch) -> None:
+    """#6751 review: a non-skill same-name path (an agent) goes to the package a fresh
+    install integrates first (same_name_winners, #6610), never the deepest or last; a
+    re-anchor that leaves that winner unchanged carries nothing and refuses nothing."""
+    from apm_cli.commands.uninstall.local_reanchor import LocalReanchorPlan
+    from apm_cli.commands.uninstall.local_reanchor_writers import carried_writers
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    agent = ".claude/agents/review.md"
+    (tmp_path / agent).parent.mkdir(parents=True)
+    (tmp_path / agent).write_bytes(b"a's agent\n")
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="acme/a", deployed_files=[agent]))
+    lock.add_dependency(LockedDependency(repo_url="acme/b"))
+    plan = LocalReanchorPlan(renames={"old": "acme/b"})
+
+    def render(*args, on_package, **kwargs):
+        on_package("acme/a", [agent], tmp_path)
+        on_package("acme/b", [agent], tmp_path)
+        return tmp_path
+
+    monkeypatch.setattr("apm_cli.integration.cleanup._render_locked", render)
+
+    assert carried_writers(lock, plan, tmp_path, str, {"acme/b": 2}) == {}

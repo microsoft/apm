@@ -219,3 +219,32 @@ def test_an_uninstall_rebuild_keeps_the_declared_winner(
     text = output(removed)
     assert removed.returncode == 0, text
     assert _sources(consumer) == expected, text
+
+
+def test_an_older_lock_keeps_its_recorded_owner_through_a_cold_audit(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6751 review: a lock written when beta won (beta declared first) keeps beta's
+    agent, prompt and instruction through `apm audit --ci` after alpha moves first in
+    apm.yml. Replay restores what the lock records, as it does for skills; moving the
+    winner is a writable install's job, so the audit reports no drift and exits 0."""
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    deps = [{"git": remote_url(name), "ref": _publish(world, name)} for name in ("alpha", "beta")]
+    consumer = world.consumer("consumer", targets=_TARGETS, deps=deps[::-1])
+    text, sources, lock, tree = _install(world, consumer)
+    assert sources and set(sources.values()) == {"beta"}, text
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["dependencies"]["apm"] = deps  # alpha first now; nothing reinstalled
+    dump_yaml(manifest, consumer / "apm.yml")
+    files_before = {path: data for path, data in tree.items() if path != "apm.yml"}
+
+    audited = world.apm(consumer, "audit", "--ci", "--no-policy", expect=None)
+
+    said = output(audited)
+    assert audited.returncode == 0, said
+    assert "Drift detected" not in said, said
+    assert (consumer / "apm.lock.yaml").read_bytes() == lock
+    after = {path: data for path, data in tree_bytes(consumer).items() if path != "apm.yml"}
+    assert after == files_before
