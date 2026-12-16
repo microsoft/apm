@@ -713,15 +713,17 @@ def test_a_back_to_back_reseal_on_a_fine_grain_serves_without_a_hash(
     assert hashes == ([] if rule else [1])
 
 
-def test_a_filesystem_not_stamped_by_this_host_keeps_the_full_window() -> None:
-    """A network server stamps with its own clock: without host_clock a fine-grained
-    token keeps the 2 s window, so a skew past the short window trusts nothing."""
-    from apm_cli.utils.stat_token import FINE_RACY_NS, RACY_NS, trusted
+def test_a_filesystem_not_stamped_by_this_host_is_always_hashed() -> None:
+    """A network server stamps with its own clock, and a skew can make a fresh write
+    look old by any amount: without host_clock no stamp is trusted at any age, so
+    every read hashes. The host clock keeps the window (control)."""
+    from apm_cli.utils.stat_token import RACY_NS, trusted
 
-    stamp = _token(_AT + 123_457)
-    assert not trusted(stamp, stamp[4] + FINE_RACY_NS, ctime_is_change_time=True)
-    assert not trusted(stamp, stamp[4] + RACY_NS - 1, ctime_is_change_time=True)
-    assert trusted(stamp, stamp[4] + RACY_NS, ctime_is_change_time=True)
+    for stamp in (_token(_AT + 123_457), _token(_AT)):
+        for age in (RACY_NS, 1_000 * RACY_NS):
+            assert not trusted(stamp, stamp[4] + age, ctime_is_change_time=True)
+            assert not trusted(stamp, stamp[4] + age, ctime_is_change_time=True, host_clock=False)
+        assert trusted(stamp, stamp[4] + RACY_NS, ctime_is_change_time=True, host_clock=True)
 
 
 @pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason="statfs allowlist")
