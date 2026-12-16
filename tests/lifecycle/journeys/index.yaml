@@ -939,6 +939,78 @@ journeys:
     - O4
     - O5
     - O9
+  - n: 8
+    cmd: apm marketplace add lifecycle/marketplace --ref v1.0.0 --name lifecycle-mirror (a second alias of the world marketplace)
+    argv:
+    - - apm
+      - marketplace
+      - add
+      - lifecycle/marketplace
+      - --ref
+      - v1.0.0
+      - --name
+      - lifecycle-mirror
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 9
+    cmd: apm install -g <pkg>
+    argv:
+    - - apm
+      - install
+      - -g
+      - <pkg>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 10
+    cmd: apm update -g --yes (~/.apm/apm.yml declares <pkg> through both aliases; refused, names the -g recovery)
+    argv:
+    - - apm
+      - update
+      - -g
+      - --yes
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 11
+    cmd: apm install -g (step 10's printed hint, run as printed after keeping one declaration)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 12
+    cmd: apm update -g (step 10's printed hint, run as printed)
+    argv:
+    - - apm
+      - update
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
 - id: J08
   persona: consumer
   title: Uninstall and cleanup

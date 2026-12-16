@@ -99,8 +99,10 @@ on every step. ``check_cross_cutting`` (I1-I9) runs after every apm command.
 O10 (twin fidelity, #6512) compares each served content twin with its
 upstream's recorded primitive layout (``twins.twin_layouts.json``); the
 nightly ``live`` node ``test_twin_fidelity_o10`` keeps that recording equal to
-the real upstream. O11 has no
-hermetic implementation yet and fails loudly where the index assigns it.
+the real upstream. O11 checks vendor
+files against ``_VENDOR_SHAPES``. On a command-less (manual) step it checks every
+vendor file the project holds, but no CLI result anchors a receipt there, so that
+step stays uncredited until a command names the files (#6513).
 
 Harness variants: a journey file's ``harness_variants`` block replays the journey
 for each listed registry target (``test_journey_harness_variant``, release tier;
@@ -1995,7 +1997,9 @@ _UNCHECKED: dict[str, str] = {
     "J|P01|1|O2": "#6511",
     "J|P01|6|O2": "#6511",
     "J|P03|8|O2": "#6511",
-    # #6513: O11 on a manual harness-check step with no CLI result.
+    # #6513: O11 on a manual harness-check step. The runner checks the deployed vendor
+    # files there, but no apm command names them (apm list shows the plugin's settings
+    # entry only), so no CLI result anchors a receipt; the real-harness lane credits it.
     "J|J05|4|O11": "#6513",
 }
 
