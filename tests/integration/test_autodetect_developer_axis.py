@@ -53,17 +53,27 @@ def _clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry) -> tuple[Path
 
 
 def test_the_axis_covers_every_class_the_record_recast() -> None:
-    assert [c.id for c in _AXIS] == [
-        "C01",
-        "C04",
-        "C05",
-        "C11",
-        "C13",
-        "C14",
-        "C15",
-        "C18",
-        "C20",
-    ]
+    import yaml
+
+    from tests.lifecycle.scenarios._autodetect_corpus import CORPUS
+
+    rows = yaml.safe_load(CORPUS.read_text(encoding="utf-8"))["classes"]
+    recast = [r["id"] for r in rows if "personal" in r["expected"] and not r.get("retired")]
+    assert (
+        recast
+        == [c.id for c in _AXIS]
+        == [
+            "C01",
+            "C04",
+            "C05",
+            "C11",
+            "C13",
+            "C14",
+            "C15",
+            "C18",
+            "C20",
+        ]
+    )
 
 
 @pytest.mark.parametrize("entry", _AXIS, ids=[c.id for c in _AXIS])
@@ -99,5 +109,8 @@ def test_each_developer_clone_gets_exactly_the_records_personal_harnesses(
         else:
             assert sorted(found.harnesses) == sorted(entry.expected.personal), found
         assert not set(found.harnesses) & set(team)
+        # Detection is read-only: no per-clone record is written for this developer.
+        state = overlay.state_path(project)
+        assert state is not None and not state.exists()
     finally:
         release(entry, home)

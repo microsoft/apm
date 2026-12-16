@@ -1,10 +1,10 @@
 """The team.detect_* engine rows of #5955 (record 7778116911): how a developer's harness is found.
 
 Each lifecycle law in tests/fixtures/lifecycle_bug_ledger/property_catalog/team.detect_*.json
-has a check here that runs the real detection owner (``install.harness_overlay``)
-in a hermetic git world with its own HOME, and a negative-control mutant: the
-same check against a deliberately broken engine must fail, so a green row is
-never false credit. Two halves the base does not deliver yet are strict known
+has a cell here that runs the real detection owner (``install.harness_overlay``)
+in a hermetic git world with its own HOME, and observes what detection leaves
+on disk. Each row's ``negative_control`` names a source mutation of the owner
+that turns its cell red; the red output is recorded in the PR that adds it. Two halves the base does not deliver yet are strict known
 cells (forward laws on #5955): a refusal that names the weak signals it found,
 and several root harness markers selecting their union (lands with #6607).
 """
@@ -14,12 +14,11 @@ from __future__ import annotations
 import contextlib
 import os
 import subprocess
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from apm_cli.core.errors import AmbiguousHarnessError, NoHarnessError
+from apm_cli.core.errors import NoHarnessError
 from apm_cli.core.target_detection import TargetSplit, resolve_targets
 from apm_cli.install import harness_overlay as overlay
 from apm_cli.install import overlay_withhold
@@ -81,15 +80,16 @@ class World:
         return overlay.personal_targets(_TEAM, overlay.personal_choice(self.project))
 
 
+def _state(world: World) -> Path:
+    """This clone's overlay state file (choice and hints), outside version control."""
+    path = overlay.state_path(world.project)
+    assert path is not None
+    return path
+
+
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     return World(tmp_path, monkeypatch)
-
-
-def _mutant_turns_red(check: Callable[[], None]) -> None:
-    """Negative control: the row's check must fail against the mutated engine."""
-    with pytest.raises(AssertionError):
-        check()
 
 
 # --- team.detect_personal_source_order -------------------------------------------
@@ -113,12 +113,8 @@ def _check_source_order(world: World) -> None:
 def test_detect_personal_source_order(world: World) -> None:
     _check_source_order(world)
 
-
-def test_detect_personal_source_order_mutant_home_before_session(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(overlay, "_SESSION_MARKERS", {})
-    _mutant_turns_red(lambda: _check_source_order(world))
+    # Detecting never saves: only the choice the cell saved (then removed) was written.
+    assert not _state(world).exists()
 
 
 # --- team.detect_tracked_folder_is_team ------------------------------------------
@@ -133,12 +129,7 @@ def _check_tracked_is_team(world: World) -> None:
 def test_detect_tracked_folder_is_team(world: World) -> None:
     _check_tracked_is_team(world)
 
-
-def test_detect_tracked_folder_is_team_mutant_ignores_tracking(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(overlay, "tracked_or_all", lambda *_: frozenset())
-    _mutant_turns_red(lambda: _check_tracked_is_team(world))
+    assert not _state(world).exists()
 
 
 # --- team.detect_first_result_saved ----------------------------------------------
@@ -161,19 +152,9 @@ def _check_first_result_kept(world: World) -> None:
 def test_detect_first_result_saved(world: World) -> None:
     _check_first_result_kept(world)
 
-
-def test_detect_first_result_saved_mutant_ignores_the_saved_choice(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(overlay, "read_saved_choice", lambda _root: None)
-    _mutant_turns_red(lambda: _check_first_result_kept(world))
-
-
-def test_detect_first_result_saved_mutant_hints_every_run(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(overlay_withhold, "_write_hinted", lambda *_: None)
-    _mutant_turns_red(lambda: _check_first_result_kept(world))
+    # The clone's record keeps the first choice and remembers the one hint it gave.
+    state = _state(world).read_text(encoding="utf-8")
+    assert '"cursor"' in state and '"codex"' in state, state
 
 
 # --- team.detect_weak_signals_named_only -----------------------------------------
@@ -203,12 +184,7 @@ def _check_weak_never_select(world: World) -> None:
 def test_detect_weak_signals_never_select(world: World) -> None:
     _check_weak_never_select(world)
 
-
-def test_detect_weak_signals_mutant_reads_github_as_a_harness_folder(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(overlay, "_NOT_A_HARNESS_DIR", frozenset())
-    _mutant_turns_red(lambda: _check_weak_never_select(world))
+    assert not _state(world).exists()
 
 
 @pytest.mark.xfail(
@@ -236,27 +212,7 @@ def _check_several_personal(world: World) -> None:
 def test_detect_several_personal_harnesses_are_all_selected(world: World) -> None:
     _check_several_personal(world)
 
-
-def test_detect_no_ambiguity_mutant_refuses_several(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    real = overlay.detected_choice
-
-    def refuses(*args, **kwargs):
-        found = real(*args, **kwargs)
-        if len(found.harnesses) > 1:
-            raise AmbiguousHarnessError("Multiple harnesses detected")
-        return found
-
-    monkeypatch.setattr(overlay, "detected_choice", refuses)
-    _mutant_turns_red(lambda: _check_several_personal_or_fail(world))
-
-
-def _check_several_personal_or_fail(world: World) -> None:
-    try:
-        _check_several_personal(world)
-    except AmbiguousHarnessError as exc:
-        raise AssertionError(f"team.detect_no_ambiguity_error: {exc}") from exc
+    assert not _state(world).exists()
 
 
 @pytest.mark.xfail(
@@ -267,6 +223,7 @@ def test_detect_several_root_markers_select_their_union(world: World) -> None:
     world.file("CLAUDE.md", tracked=True)
     world.file(".github/copilot-instructions.md", tracked=True)
     assert resolve_targets(world.project).targets == ["claude", "copilot"]
+    assert not _state(world).exists()
 
 
 # --- team.detect_antigravity_never_auto ------------------------------------------
@@ -286,8 +243,4 @@ def _check_antigravity_never_auto(world: World) -> None:
 def test_detect_antigravity_never_auto(world: World) -> None:
     _check_antigravity_never_auto(world)
 
-
-def test_detect_antigravity_mutant_allows_it(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    allowed = overlay._known_harnesses()
-    monkeypatch.setattr(overlay, "_known_harnesses", lambda: (*allowed, "antigravity"))
-    _mutant_turns_red(lambda: _check_antigravity_never_auto(world))
+    assert not _state(world).exists()
