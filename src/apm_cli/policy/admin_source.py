@@ -182,6 +182,11 @@ def _open_trusted_parent(directory: Path, owners: set[int]) -> int:
 
 def _windows_trusted(descriptor: int, path: Path, *, system: bool) -> None:
     """The Windows owner and ACL check on the open file (#6724 threads 2 and 3)."""
+    from . import admin_windows
+
+    problem = admin_windows.trusted_file_problem(descriptor, system=system)
+    if problem is not None:
+        raise AdminPolicyRefused(f"{path} {problem}")
 
 
 def read_trusted(path: Path, *, system: bool) -> bytes:
