@@ -30,6 +30,20 @@ _SRC = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
 _OWNER = ("policy/discovery.py", "refuse_disabled_under_required_admin")
 
 
+def _required_seam(monkeypatch, tmp_path) -> str:
+    """A real admin layer through the test seam: a file holding ``required: true``.
+
+    Returns the label the refusal names. The owner is never patched.
+    """
+    folder = tmp_path / "admin"
+    folder.mkdir()
+    seam = folder / "policy.yml"
+    seam.write_text("required: true\n", encoding="utf-8")
+    seam.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(seam))
+    return f"test seam: {seam}"
+
+
 def _callers_of(name: str) -> set[tuple[str, str]]:
     found = set()
     for path in sorted(_SRC.rglob("*.py")):
@@ -84,15 +98,15 @@ def test_every_no_policy_command_refuses_under_a_required_admin_file(
 ) -> None:
     from apm_cli.cli import cli
 
-    layer = admin_source.AdminPolicyFile(tmp_path / "policy.yml", "admin policy x", True)
-    monkeypatch.setattr(admin_source, "required_admin_file", lambda: layer)
+    label = _required_seam(monkeypatch, tmp_path)
     monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
     monkeypatch.chdir(tmp_path)
 
     result = CliRunner().invoke(cli, [*path, "--no-policy"])
 
     assert result.exit_code == 1, result.output
-    assert "--no-policy is refused: admin policy x sets required: true" in result.output
+    assert result.output.count("[x]") == 1, result.output
+    assert f"--no-policy is refused: {label} sets required: true" in result.output
 
 
 def test_profile_apply_names_the_refused_switch(monkeypatch, tmp_path) -> None:
@@ -101,12 +115,12 @@ def test_profile_apply_names_the_refused_switch(monkeypatch, tmp_path) -> None:
     from apm_cli.personal.plan import _project_policy
     from apm_cli.personal.store import ProfileError
 
-    layer = admin_source.AdminPolicyFile(tmp_path / "policy.yml", "admin policy x", True)
-    monkeypatch.setattr(admin_source, "required_admin_file", lambda: layer)
+    label = _required_seam(monkeypatch, tmp_path)
     monkeypatch.setenv("APM_POLICY_DISABLE", "1")
 
-    with pytest.raises(ProfileError, match=r"APM_POLICY_DISABLE=1 is refused: admin policy x"):
+    with pytest.raises(ProfileError) as refused:
         _project_policy(tmp_path, logger=None)
+    assert f"APM_POLICY_DISABLE=1 is refused: {label} sets required: true" in str(refused.value)
 
 
 #: Every reader of the switch (policy/discovery.py::policy_disabled_by_env). Each one
@@ -155,10 +169,10 @@ def _calls_in(module: str, function: str) -> set[str]:
 def test_the_resolver_never_resolves_a_refused_switch_silently(monkeypatch, tmp_path) -> None:
     from apm_cli.policy.discovery import discover_policy_with_chain
 
-    layer = admin_source.AdminPolicyFile(tmp_path / "policy.yml", "admin policy x", True)
-    monkeypatch.setattr(admin_source, "required_admin_file", lambda: layer)
+    label = _required_seam(monkeypatch, tmp_path)
     monkeypatch.setenv("APM_POLICY_DISABLE", "1")
 
     result = discover_policy_with_chain(tmp_path, no_cache=True)
 
-    assert result.policy is None and "APM_POLICY_DISABLE=1 is refused" in (result.error or "")
+    assert result.policy is None, result
+    assert f"APM_POLICY_DISABLE=1 is refused: {label}" in (result.error or ""), result

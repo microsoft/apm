@@ -2255,15 +2255,19 @@ def test_an_admin_policy_file_change_misses_the_replay(
     it never replays the success recorded before; an unchanged one still hits."""
     from apm_cli.policy import admin_source
 
-    admin = project.parent / "etc" / "policy.yml"
+    # A real admin layer through the test seam; the admin owner is never patched.
+    admin = project.parent / "admin" / "policy.yml"
     admin.parent.mkdir()
-    monkeypatch.setattr(admin_source, "system_admin_policy_path", lambda: admin)
-    monkeypatch.delenv(admin_source.SEAM_ENV, raising=False)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(admin))
     if change != "added":
         admin.write_text("dependencies:\n  deny: []\n", encoding="utf-8")
+        admin.chmod(0o644)
     _record()
     capsys.readouterr()
     if change != "none":
         admin.write_text("dependencies:\n  deny: [o/p]\n", encoding="utf-8")
+        admin.chmod(0o644)
 
     assert verdict_record.replay(["install"]) is (change == "none")
+    replayed = capsys.readouterr().out
+    assert ("Installing" in replayed) is (change == "none"), replayed
