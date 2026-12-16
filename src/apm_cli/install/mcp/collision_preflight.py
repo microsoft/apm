@@ -167,8 +167,13 @@ def project_native_mcp_conflicts(
                 continue
             # A declared server with no write receipt on this runtime may settle as
             # the user's (#5478): it conflicts only when that comparison does too.
-            receipted = name in ((lockfile.mcp_target_servers or {}).get(runtime) or ())
-            ownerships = (True,) if receipted or name not in recorded else (True, False)
+            ownerships = (
+                (False,)
+                if name not in recorded
+                else (True,)
+                if name in ((lockfile.mcp_target_servers or {}).get(runtime) or ())
+                else (True, False)
+            )
             try:
                 states = {
                     compare_native_mcp_connection(
