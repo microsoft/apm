@@ -1080,3 +1080,47 @@ def test_an_unsearchable_deploy_store_stays_unfinished_evidence(workspace: Path,
         store.chmod(0o700)
 
     assert left == [store]
+
+
+@_AS_USER
+def test_an_unlistable_snapshots_folder_is_unfinished_evidence(workspace: Path, tmp_path: Path):
+    """#6649 review (deploy_replay_state.py:581): a snapshots folder that can be searched
+    but not listed (mode 0300) hides every deploy store from a glob, which yields nothing.
+    Only a missing folder holds no journal; one that cannot be listed is unfinished
+    evidence, so the gate never reads the half-applied project as finished."""
+    from apm_cli.install.deploy_replay_state import unfinished_deploy
+
+    store = Path(_deploy(workspace, tmp_path / "home").store)
+    store.parent.chmod(0o300)
+    try:
+        left = unfinished_deploy(store.parent, workspace, workspace, lambda: None)
+    finally:
+        store.parent.chmod(0o700)
+
+    assert left == [store.parent]
+    assert unfinished_deploy(tmp_path / "missing", workspace, workspace, lambda: None) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")
+def test_a_marker_link_is_refused_where_no_folder_handle_exists(tmp_path: Path, monkeypatch):
+    """#6649 review (unfinished_marker.py:77): where neither O_NOFOLLOW nor dir_fd exists
+    (Windows), the marker is opened by path, so a marker that is a link to a singly linked
+    regular file passed every descriptor check and the record was appended to that file.
+    The fallback refuses a link or junction at the marker before opening it, and checks
+    the opened file is the one it checked. Emulated at the os boundary."""
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    monkeypatch.setattr(os, "supports_dir_fd", set())
+    source, deploy = tmp_path / "S", tmp_path / "D"
+    (source / "apm_modules").mkdir(parents=True)
+    deploy.mkdir()
+    (source / "apm.yml").write_bytes(_PRIOR)
+    victim = tmp_path / "victim.txt"
+    victim.write_bytes(b"mine\n")
+    _marker(source).symlink_to(victim)
+
+    with pytest.raises(OSError):
+        ManifestJournal(source / "apm.yml", deploy, _PRIOR, ["./x"])
+
+    assert victim.read_bytes() == b"mine\n"
+    assert _marker(source).is_symlink()
