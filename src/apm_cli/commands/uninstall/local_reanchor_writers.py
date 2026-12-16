@@ -55,8 +55,17 @@ def carried_writers(
     from ...install.skill_winners import PrecedenceIndex, project_declaration_order
 
     declared = project_declaration_order(manifest_root(project_root, user_scope=False), post)
-    # The one precedence owner (install/skill_winners.py) predicts every writer.
+    # The one precedence owner (install/skill_winners.py) predicts every writer, after
+    # the re-anchor and before it (the winner today, derived by rank, never last-writer).
     index = PrecedenceIndex.from_lock(post, declared)
+    before = PrecedenceIndex(
+        {
+            renames.get(key, key): row.depth
+            for key, row in lockfile.dependencies.items()
+            if key != "." and isinstance(row.depth, int)
+        },
+        declared,
+    )
     records = _file_records(post)
     skill_roots = _skill_roots()
 
@@ -90,7 +99,7 @@ def carried_writers(
             if _changes_unclaimed(path, rendered[writer], skill_roots, project_root):
                 raise refuse(path, "has no claim that proves its writer")
             continue
-        if len(claims) == 1 and writer == claims[0].active_owner:
+        if len(claims) == 1 and writer == before.first(claims[0].owners):
             continue
         if not _carriable(claims, path, skill_roots) or rendered[writer] != _digest(
             project_root / path

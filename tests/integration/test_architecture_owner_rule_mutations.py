@@ -3962,12 +3962,9 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-reanchor-writer-prediction",
         rule_id="install-deployment-reanchor-writer-prediction",
         path="src/apm_cli/commands/uninstall/local_reanchor_writers.py",
-        old="    ordered, _winners = _select_dependency_winners(nodes)\n",
-        new=(
-            "    ordered = sorted(nodes, key=lambda node: "
-            "(node.depth, node.dependency_ref.repo_url))\n"
-        ),
-        intent="A re-anchor orders shared-path writers by replay order, not install's (#5048).",
+        old="    index = PrecedenceIndex.from_lock(post, declared)\n",
+        new="    index = PrecedenceIndex(dict(sorted(post.dependencies.items())), declared)\n",
+        intent="A re-anchor orders shared-path writers by its own key, not install's (#5048).",
     ),
     MutationCase(
         guard_id="install-deployment-receipt-collection",

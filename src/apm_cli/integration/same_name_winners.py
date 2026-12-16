@@ -47,7 +47,11 @@ def _claim_key(scope: Any, path: Path) -> str:
     if folder is None:
         folder = folders[path.parent] = path.parent.resolve()
         claims = _CLAIMS.setdefault(scope, {})
-        for name, key, rank in _PENDING.get(scope, {}).pop(folder, ()):
+        pending = _PENDING.get(scope, {})
+        # Retained claims wait under the folder the lock names (lexical) and, once
+        # seen, its target: a linked folder (~/.claude -> dotfiles) meets both (#6693).
+        waiting = [*pending.pop(path.parent, ()), *pending.pop(folder, ())]
+        for name, key, rank in sorted(waiting, key=lambda entry: entry[2]):
             claims.setdefault((folder / name).as_posix(), (key, rank, True))
     return (folder / path.name).as_posix()
 
@@ -84,13 +88,26 @@ def integration_order(ctx: Any, deps: Sequence[Any]) -> list[Any]:
     if session is not None:
         _RANKS[session] = ranks
         integrated = {dep_ref.get_unique_key() for dep_ref in deps}
-        _seed_retained(session, ranks, integrated, lockfile, getattr(ctx, "project_root", None))
+        root = getattr(ctx, "project_root", None)
+        if root is not None and _frozen(ctx):
+            # A frozen install reproduces the lock: its recorded owners hold their paths.
+            _seed_recorded(session, lockfile, Path(root).resolve(), ranks)
+        _seed_retained(session, ranks, integrated, lockfile, root)
 
     def rank(item: tuple[int, Any]) -> tuple[int, int, int]:
         index, dep_ref = item
         return (*ranks.get(dep_ref.get_unique_key(), (_UNRANKED, _UNRANKED)), index)
 
     return [dep_ref for _, dep_ref in sorted(enumerate(deps), key=rank)]
+
+
+def _frozen(ctx: Any) -> bool:
+    from apm_cli.install.service import InstallService
+
+    try:
+        return bool(InstallService.frozen_disposition(ctx).replay)
+    except Exception:
+        return False
 
 
 def locked_integration_order(lockfile: Any, package: Any) -> list[Any]:
@@ -127,8 +144,14 @@ def _seed_retained(session, ranks, integrated, lockfile, project_root) -> None:
     # One realpath per run: deploy refuses a link below the root, so a lock path under
     # the resolved root names its physical folder and meets a claim's resolved one.
     root = Path(project_root).resolve()
-    for key, row in lockfile.dependencies.items():
-        if key in integrated or key not in ranks:
+    # Rank order, never the lock's serialization order: when two retained owners ship
+    # identical bytes, the higher-ranked one holds the path (#6693 review).
+    rows = sorted(
+        ((key, row) for key, row in lockfile.dependencies.items() if key in ranks),
+        key=lambda item: ranks[item[0]],
+    )
+    for key, row in rows:
+        if key in integrated:
             continue
         for path in row.deployed_files or ():
             written = Path(os.path.normpath(root / path))
@@ -184,14 +207,25 @@ def seed_recorded_owners(lockfile: Any, render_root: Path) -> None:
     owner, as replay keeps skills' recorded owners: replay restores what install
     deployed, and moving a winner is a writable install's job (#6751 review)."""
     scope = _REPLAY.get()
-    if scope is None or lockfile is None:
+    if scope is not None:
+        _seed_recorded(scope, lockfile, Path(render_root))
+
+
+def _seed_recorded(scope: Any, lockfile: Any, root: Path, ranks=None) -> None:
+    """Every path *lockfile* records holds its recorded owner in *scope*'s run (replay,
+    and a frozen install that must reproduce the lock), the higher-ranked owner first."""
+    if lockfile is None:
         return
     claims = _CLAIMS.setdefault(scope, {})
-    for row in lockfile.get_all_dependencies():
+    rows = lockfile.get_all_dependencies()
+    if ranks:
+        rows = sorted(rows, key=lambda row: ranks.get(row.get_unique_key(), (_UNRANKED, _UNRANKED)))
+    for row in rows:
         owner = row.get_unique_key()
         for path in row.deployed_files or ():
             if not path.endswith(("/", "\\")):
-                claims.setdefault(_claim_key(scope, Path(render_root) / path), (owner, None, False))
+                rank = (ranks or {}).get(owner)
+                claims.setdefault(_claim_key(scope, root / path), (owner, rank, False))
 
 
 def claim_scope(session: Any) -> Any:

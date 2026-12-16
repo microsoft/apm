@@ -25,7 +25,12 @@
     "tests/unit/install/test_skill_winners.py::test_withheld_members_grow_one_set_in_place",
     "tests/unit/install/test_skill_winners.py::test_a_reanchor_predicts_the_first_claimant_of_a_same_name_agent",
     "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_an_older_lock_keeps_its_recorded_owner_through_a_cold_audit",
-    "tests/integration/test_audit_drift_records_parity_lifecycle.py::test_a_live_package_sharing_a_served_file_replays_all_live"
+    "tests/integration/test_audit_drift_records_parity_lifecycle.py::test_a_served_file_keeps_its_recorded_owner_served",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_an_older_lock_keeps_its_recorded_owner_through_a_frozen_install",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_a_retained_shared_owner_outranks_a_named_install_whatever_the_lock_order",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_a_named_user_install_keeps_the_winner_under_a_symlinked_claude_folder",
+    "tests/integration/test_uninstall_local_reanchor_lifecycle.py::test_a_reanchor_refuses_a_shared_file_whose_owner_declares_no_rule",
+    "tests/unit/install/test_skill_winners.py::test_keeping_a_skipped_member_never_scans_the_withheld_set"
   ],
   "why_missed": "the equal-depth cells pinned the documented last-writer behavior as the oracle, so no cell compared the deployed winner with req-pr-003's first-declared rule or with the prior lock's owner; and no oracle pinned the tie rank across install, replay and uninstall (marketplace declarations and transitive packages); no oracle compared fresh-install and upgraded-install winners; the tie rank change was never run against #3288's member-ownership lifecycle cells; precedence was ported to the skill path only; replay and uninstall kept the old ranker",
   "negative_control": "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_an_unrelated_change_announces_no_winner and the first-install half of test_the_first_declared_package_wins_an_equal_depth_collision: an install that changes no winner prints no notice line"

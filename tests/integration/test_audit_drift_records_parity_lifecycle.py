@@ -140,41 +140,6 @@ def test_a_served_file_keeps_its_recorded_owner_served(
     _same_verdict(world)
 
 
-def _sharing_hooks_package(root: Path, name: str) -> None:
-    """A live (hooks) package that ships the served package's instruction byte for byte."""
-    hooks_package(root, name)
-    write(root / ".apm/instructions/style.instructions.md", '---\napplyTo: "**"\n---\nBe brief.\n')
-
-
-def test_a_live_package_sharing_a_served_file_replays_all_live(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """The all-live fallback (QL, #6751): identical same-name bytes stay shared, so the
-    lock records the live package as an owner of the served package's file too; the
-    live package renders onto that served file and the whole replay goes live, with
-    the same verdict as a replay without records."""
-    world = ReplayWorld.create(tmp_path, apm_binary_path)
-    deps = [
-        world.publish("plain", _verbatim_package),
-        world.publish("zshare", _sharing_hooks_package),
-    ]
-    listed = "".join(f"    - {dep}\n" for dep in deps)
-    write(
-        world.project / "apm.yml",
-        f"name: proj\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n  apm:\n{listed}",
-    )
-    world.apm("install", expect=None)
-    lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
-    assert lock.count("style.instructions.md") >= 2, lock  # both packages record it
-
-    served, live = _same_verdict(world, "--ci", "--no-fail-fast")
-    assert served.returncode == live.returncode
-    # The clash sent the whole replay live: nothing is reported as served.
-    assert _replay_counts(world, records=True) == ("0", "2")
-    assert _replay_counts(world, records=False) == ("0", "2")
-    _same_verdict(world)
-
-
 @pytest.mark.parametrize(
     "prompt",
     [
