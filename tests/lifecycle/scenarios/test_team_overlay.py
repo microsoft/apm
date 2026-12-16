@@ -463,6 +463,48 @@ def test_a_personal_harness_on_the_shared_skills_root_never_takes_the_teams_file
     assert not [p for p in files if p.startswith(".agents/skills/")], (files, args)
 
 
+def test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named(
+    tmp_path: Path,
+) -> None:
+    # #5955 INT (c) / #6608 (iv): copilot (team) owns .agents/skills/review from one
+    # package; another team package scoped to codex ships a different "review" skill
+    # that only Bob's personal codex would write to the same path. It is refused with
+    # one [x] naming the path and the remedy; the team's bytes and lock never move.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world, declared=("copilot",))
+    ana.write("packages/mine/apm.yml", "name: mine\nversion: 1.0.0\ntargets: [codex]\n")
+    ana.write("packages/mine/.apm/skills/review/SKILL.md", _SKILL + "Codex only.\n")
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/mine\n")
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("a codex-only package")
+    bob = world.dev("bob", harness="codex")
+    team_skill = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    team_bytes, lock_before = team_skill.read_bytes(), world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert team_skill.read_bytes() == team_bytes, args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    refused = [
+        line
+        for line in f"{result.stdout}\n{result.stderr}".splitlines()
+        if "[x]" in line and ".agents/skills/review" in line
+    ]
+    assert len(refused) == 1 and "apm targets add codex" in refused[0], (refused, args)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    files = (
+        json.loads(state.read_text("utf-8")).get("receipt", {}).get("files", {})
+        if state.is_file()
+        else {}
+    )
+    assert not [p for p in files if p.startswith(".agents/skills/review/")], (files, args)
+    assert (ana.project / "packages/mine/.apm/skills/review/SKILL.md").is_file(), args
+
+
 def test_uninstall_retires_the_packages_personal_files_and_keeps_an_edited_one(
     tmp_path: Path,
 ) -> None:

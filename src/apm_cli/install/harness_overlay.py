@@ -66,6 +66,7 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     _withhold_imported_hooks,
     local_remedy,
     merged_config_files,
+    name_conflict_withholds,
     name_kept_personal,
     note_withheld_hooks,
     retire_unstated,
@@ -727,11 +728,15 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
 
     Only a conflict every affected target of which is personal is withheld: the
     team install never fails for a personal harness, and a file the team
-    commits (or the user wrote) is never overwritten. Returns whether any
+    commits (or the user wrote) is never overwritten. A personal output that
+    would replace a team harness's file at the same path is refused the same
+    way, named once as an error (#5955 INT (c)). Returns whether any
     harness was withheld, so the caller re-plans without it.
     """
     personal = set(getattr(ctx, "personal_targets", ()) or ())
+    owners = _team_root_owners(ctx) if personal else {}
     dropped: dict[str, list[str]] = {}
+    collided: dict[str, list[str]] = {}
     for conflict in conflicts:
         # A conflict lists every skill target of the plan; only those whose
         # folders hold the path write it.
@@ -740,19 +745,21 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
             for name in conflict.targets
             if any(_under(conflict.path, root) for root in team_read_roots([name]))
         }
-        if not conflict.untrusted and writers and writers <= personal:
+        if not writers or not writers <= personal:
+            continue
+        if not conflict.untrusted:
             for name in writers:
                 dropped.setdefault(name, []).append(conflict.path)
-    if not dropped:
+        elif _team_owner(conflict.path, owners) is not None:
+            # INT (c), #5955: a personal file that would replace a team-owned one at
+            # the same path is refused; the team's bytes are never changed.
+            for name in writers:
+                collided.setdefault(name, []).append(conflict.path)
+    if not dropped and not collided:
         return False
-    ctx.targets = [t for t in ctx.targets if t.name not in dropped]
-    ctx.personal_targets = tuple(t for t in ctx.personal_targets if t not in dropped)
-    if ctx.logger:
-        for name, paths in sorted(dropped.items()):
-            ctx.logger.warning(
-                f"Not deploying your {name}: {', '.join(sorted(set(paths)))} already "
-                f"exists and APM did not write it, so it is kept. {share_remedy(name)}"
-            )
+    ctx.targets = [t for t in ctx.targets if t.name not in {*dropped, *collided}]
+    ctx.personal_targets = tuple(t for t in ctx.personal_targets if t not in {*dropped, *collided})
+    name_conflict_withholds(ctx.logger, dropped, collided)
     return True
 
 
