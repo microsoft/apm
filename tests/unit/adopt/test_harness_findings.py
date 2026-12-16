@@ -225,3 +225,13 @@ def test_reference_grammar_matches_what_the_mcp_layer_resolves(tmp_path: Path) -
         "PREFIXED": "${PREFIXED}",
     }, recorded
     assert "adopt-lit-91" in (tmp_path / ".mcp.json").read_text(encoding="utf-8")
+
+
+def test_a_mixed_reference_env_value_copied_into_args_is_not_adopted(tmp_path: Path) -> None:
+    fragment = "opaque-fragment-8c2f41-${REGION}"
+    entry = {"command": "srv", "args": [fragment], "env": {"API_TOKEN": fragment}}
+    found = _servers(tmp_path, {"mixed": entry})
+
+    assert found["mixed"]["status"] == "unsupported", found["mixed"]
+    assert "opaque-fragment-8c2f41" not in json.dumps(harness_additions(list(found.values()), {}))
+    assert "opaque-fragment-8c2f41" in (tmp_path / ".mcp.json").read_text(encoding="utf-8")
