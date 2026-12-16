@@ -134,6 +134,10 @@ class InstallTui:
         # not embed the dep key.  Insertion-ordered for stable display.
         self._key_to_label: dict[str, str] = {}
         self._lock = threading.Lock()
+        # Serialises whole start / suspend / stop transitions so a question's
+        # suspend() can never land inside a half-started region (#6802). Only
+        # those transitions take it; render callbacks take _lock alone.
+        self._lifecycle = threading.Lock()
         self._live: Any | None = None
         self._timer: threading.Timer | None = None
         # Sentinel to close a TOCTOU race between __exit__ on the main
@@ -185,12 +189,13 @@ class InstallTui:
             with contextlib.suppress(Exception):
                 self._timer.cancel()
             self._timer = None
-        if self._live is not None:
-            # Rich teardown is best-effort; never let Live cleanup
-            # mask a real install error propagating from the body.
-            with contextlib.suppress(Exception):
-                self._live.stop()
-            self._live = None
+        with self._lifecycle:
+            live, self._live = self._live, None
+            if live is not None:
+                # Rich teardown is best-effort; never let Live cleanup
+                # mask a real install error propagating from the body.
+                with contextlib.suppress(Exception):
+                    live.stop()
         return False  # do not suppress exceptions
 
     # -- Internal: build & start the Live region --------------------------
@@ -239,23 +244,30 @@ class InstallTui:
 
     def suspend(self) -> None:
         """Take the region off the screen while a question is asked (#6802)."""
-        with self._lock:
-            self._suspended = True
-            live, self._live = self._live, None
-        if live is not None:
-            with contextlib.suppress(Exception):
-                live.stop()
+        with self._lifecycle:
+            with self._lock:
+                self._suspended = True
+                live, self._live = self._live, None
+            if live is not None:
+                with contextlib.suppress(Exception):
+                    live.stop()
 
     def resume(self) -> None:
         """Repaint the region after a question, if it had started."""
-        with self._lock:
-            self._suspended = False
-            restart = self._started and not self._shutdown and self._live is None
-        if restart:
-            self._defer_start()
+        with self._lifecycle:
+            with self._lock:
+                self._suspended = False
+                restart = self._started and not self._shutdown and self._live is None
+            if restart:
+                self._open_region()
 
     def _defer_start(self) -> None:
         """Timer callback: open the Live region after the defer window."""
+        with self._lifecycle:
+            self._open_region()
+
+    def _open_region(self) -> None:
+        """Build and start the Live region; the caller holds ``_lifecycle``."""
         try:
             with self._lock:
                 self._started = True
@@ -282,7 +294,7 @@ class InstallTui:
                 if self._shutdown or self._suspended:
                     return
                 self._live = live
-            self._live.start(refresh=True)
+            live.start(refresh=True)
         except Exception:
             # Defensive: a Live failure must NEVER take the install
             # down with it.  Disable the controller and continue.
