@@ -472,19 +472,19 @@ def personal_replay_refusal(
     (#6608 FK1rW, FK1tR): the one check before both replay branches. *manifest* may be
     ``None``: it is read only once something personal exists.
 
-    cost: one receipt read; one stat per personal receipt row, and the home probe (one
-    stat per known harness) only when no choice is saved; nothing more when nothing is
-    personal.
+    cost: one receipt read; one stat per personal receipt row; with no saved choice, the
+    config read, one stat per known harness home and, when a harness folder no lock or
+    receipt records is present, one batched git ls-files; nothing more otherwise.
     """
-    from apm_cli.install.harness_overlay import detected_choice, read_saved_choice
+    from apm_cli.install.harness_overlay import personal_choice, read_saved_choice
     from apm_cli.install.overlay_state import load_receipt
 
     receipt = load_receipt(project_root)
     saved = read_saved_choice(project_root)
     found = (
-        ()
-        if saved is not None or not probe_home  # a verdict record keys the home roots
-        else detected_choice(project_root, probe_untracked=False).harnesses
+        ()  # a verdict record keys the home roots, the config and the harness folders
+        if saved is not None or not probe_home
+        else personal_choice(project_root).harnesses  # config default, home, untracked
     )
     if not (receipt or saved or found):
         return None
