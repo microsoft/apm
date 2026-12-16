@@ -84,3 +84,25 @@ def test_an_absent_input_never_keys_like_an_empty_one(tmp_path: Path) -> None:
     present.file("input", empty)
 
     assert absent.hexdigest() != present.hexdigest()
+
+
+def test_the_output_tee_records_text_and_forwards_every_write() -> None:
+    """Click's ``write(b"")`` probe never reaches the record; bytes are kept as text (#6802)."""
+
+    class _Stream:
+        def __init__(self) -> None:
+            self.writes: list[object] = []
+
+        def write(self, data: object) -> int:
+            self.writes.append(data)
+            return len(data)  # type: ignore[arg-type]
+
+    stream = _Stream()
+    tee = verdict_core.Tee(stream)
+
+    for data in (b"", b"x", "y"):
+        tee.write(data)
+
+    assert stream.writes == [b"", b"x", "y"]
+    assert tee.parts == ["x", "y"]
+    assert "".join(tee.parts) == "xy"
