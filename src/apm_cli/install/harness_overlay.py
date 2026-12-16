@@ -67,6 +67,8 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     local_remedy,
     merged_config_files,
     name_kept_personal,
+    name_stated_override,
+    note_personal_changes,
     note_withheld_hooks,
     retire_unstated,
     share_remedy,
@@ -655,6 +657,8 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     if not harnesses:
         return ()
     _withhold_imported_hooks(ctx, split.team, harnesses)
+    if personal.source == SOURCE_FLAG:
+        name_stated_override(ctx, harnesses)
     personal = PersonalChoice(harnesses, personal.source)
     ctx.personal_targets = personal.harnesses
     ctx.personal_source = personal.source
@@ -675,12 +679,7 @@ def _stated_override(ctx, split: TargetSplit) -> tuple[str, ...]:
         harnesses = _withhold_tracked_merges(ctx, harnesses)
         if harnesses:
             _withhold_imported_hooks(ctx, split.team, harnesses)
-    if harnesses and ctx.logger:
-        _record_hint(
-            ctx,
-            f"--target {', '.join(harnesses)} is outside this project's team "
-            "targets: deployed for you only; apm.yml and apm.lock.yaml are unchanged.",
-        )
+    name_stated_override(ctx, harnesses)
     ctx.personal_targets = harnesses
     ctx.personal_source = SOURCE_FLAG if harnesses else ""
     return harnesses
@@ -841,6 +840,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
         current = load_receipt(root)
         current.update(personal_entries(root, produced))
         save_receipt(root, current)
+        note_personal_changes(ctx, previous, current, retired.deleted)
 
     _after_commit(ctx, publish)
     return team
@@ -916,8 +916,10 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
 
     def publish() -> None:
         receipt = load_receipt(root)
+        previous = dict(receipt)
         receipt.update(personal_entries(root, produced))
         save_receipt(root, receipt)
+        note_personal_changes(ctx, previous, receipt, ())
 
     _after_commit(ctx, publish)
     records = {k: r for k, r in ledger.records.items() if r.locator.value not in mine}

@@ -209,6 +209,7 @@ def retire_unstated(ctx, gone: set[str]) -> None:
     keep = {path for path, entry in load_receipt(root).items() if not entry.consumers <= gone}
     local = set(getattr(ctx, "local_deployed_files", ()) or ())
     retired = retire_personal(root, keep | local)
+    note_personal_changes(ctx, {}, {}, retired.deleted)
     if retired.deleted and getattr(ctx, "logger", None):
         _record_hint(
             ctx,
@@ -250,3 +251,27 @@ def name_native_withheld(ctx) -> None:
                 f"for one developer. Add {harness} to targets: in apm.yml to deploy it "
                 f"for the team.",
             )
+
+
+def name_stated_override(ctx, harnesses) -> None:
+    """Name once a harness --target deploys outside the team set (T6): for this
+    developer only, with apm.yml and apm.lock.yaml unchanged (#6608 :634, QL F3)."""
+    if harnesses and getattr(ctx, "logger", None):
+        _record_hint(
+            ctx,
+            f"--target {', '.join(harnesses)} is outside this project's team "
+            "targets: deployed for you only; apm.yml and apm.lock.yaml are unchanged.",
+        )
+
+
+def note_personal_changes(ctx, previous, current, deleted) -> None:
+    """Count the personal files this run wrote (new or changed receipt bytes) or
+    retired, so the install summary never calls such a run unchanged (QL F2)."""
+    written = sum(
+        1
+        for path, entry in current.items()
+        if path not in previous or previous[path].sha256 != entry.sha256
+    )
+    record = getattr(getattr(ctx, "logger", None), "record_personal_changes", None)
+    if record is not None and written + len(deleted):
+        record(written + len(deleted))

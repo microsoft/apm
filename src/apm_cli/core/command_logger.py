@@ -425,6 +425,7 @@ class InstallLogger(CommandLogger):
         self._dry_run_apm_update_count = 0
         self._dry_run_incomplete = False
         self._lockfile_written = False
+        self._personal_changed = 0  # personal (receipted) files written or retired
         # MCP servers this run removed from native config; a change on their own.
         self._mcp_removed: set[str] = set()
         # The project's own .apm/ content changed on disk; never an APM dependency.
@@ -614,6 +615,10 @@ class InstallLogger(CommandLogger):
     def record_lockfile_write(self) -> None:
         """Keep metadata-only persistence out of the unchanged summary."""
         self._lockfile_written = True
+
+    def record_personal_changes(self, count: int) -> None:
+        """Personal-harness files this run wrote or retired: never an unchanged run."""
+        self._personal_changed += count
 
     def record_local_content_updated(self) -> None:
         """Record that the project's own .apm/ content changed deployed files (#4184)."""
@@ -1424,6 +1429,10 @@ class InstallLogger(CommandLogger):
             )
         elif self._lockfile_written:
             _rich_success(f"Updated apm.lock.yaml{timing_suffix}.", symbol="success")
+        elif self._personal_changed:
+            count = self._personal_changed
+            noun = "file" if count == 1 else "files"
+            _rich_success(f"Updated {count} personal {noun}{timing_suffix}.", symbol="success")
         else:
             _rich_info(
                 f"No changes -- install state already up to date{timing_suffix}.",

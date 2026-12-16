@@ -131,6 +131,52 @@ def test_a_target_flag_outside_the_team_set_deploys_personally(tmp_path: Path) -
     oracles.no_personal_files(bob, ["cursor"], args=args)
 
 
+def test_the_first_target_run_names_the_personal_deploy_once(tmp_path: Path) -> None:
+    # #6608 QL F3 (T6): outside CI, the first `--target team,X` run with X personal
+    # names X once as deployed for this developer only, the lock unchanged.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install", "--target", "claude,cursor")
+
+    args = _args(bob, result)
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, args
+    line = "--target cursor is outside this project's team targets: deployed for you only"
+    assert text.count(line) == 1, args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    # Negative control: a team-only --target names no personal deploy.
+    team = bob.apm("install", "--target", "claude")
+    assert team.returncode == 0 and "is outside this project's team" not in team.stdout, _args(
+        bob, team
+    )
+
+
+def test_an_install_that_only_writes_personal_files_says_so(tmp_path: Path) -> None:
+    # #6608 QL F2: a run whose only writes are personal files never reports
+    # "No changes"; the summary counts them.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("install").returncode == 0
+    added = bob.apm("targets", "add", "cursor", "--local")
+    assert added.returncode == 0, _args(bob, added)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, args
+    assert any(p.is_file() for p in _receipted(bob, "cursor")), args
+    assert "No changes -- install state already up to date" not in text, args
+    assert "personal file" in text, args
+    # Negative control: the converged rerun writes nothing and says so.
+    again = bob.apm("install")
+    assert "No changes -- install state already up to date" in again.stdout, _args(bob, again)
+
+
 def test_personal_outputs_are_kept_out_of_git_by_one_managed_block(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)
