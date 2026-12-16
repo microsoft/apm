@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -1029,7 +1030,10 @@ def test_a_reader_that_finds_the_project_above_stops_on_its_unfinished_install(
     tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...]
 ) -> None:
     """``lock`` and ``update`` find the project in the closest ancestor holding apm.yml:
-    from a subdirectory, that project's unfinished install stops them."""
+    from a subdirectory, that project's unfinished install stops them. The printed step
+    names the folder the interrupted install ran in (#6649 review, unfinished_install.py
+    :167; red at 77a4d239: run from the subdirectory it read another apm.yml), and doing
+    exactly what it says settles the record, so the reader then reads."""
     world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
     nested = world.project / "docs"
     nested.mkdir()
@@ -1039,8 +1043,18 @@ def test_a_reader_that_finds_the_project_above_stops_on_its_unfinished_install(
 
     output = " ".join(f"{result.stdout} {result.stderr}".split())
     assert result.returncode == 1, evidence(result)
-    assert retry in output, evidence(result)
+    step = re.search(r"Change to (\S+?), then run '(apm [^']*)'", output)
+    assert step is not None, evidence(result)
+    assert Path(step[1]) == world.project.resolve(), evidence(result)
+    assert retry.removeprefix("Run '") in step[2] + "'", evidence(result)
     assert _state(world) == half, f"{reader} changed the half-applied project"
+
+    remedied = world.runner.run(tuple(shlex.split(step[2])[1:]), cwd=Path(step[1]), env=world.env)
+
+    assert remedied.returncode == 0, evidence(remedied)
+    assert _records(world) == {}, evidence(remedied)
+    again = world.runner.run(reader, cwd=nested, env=world.env)
+    assert "An interrupted" not in again.stdout + again.stderr, evidence(again)
 
 
 def test_deps_list_all_with_g_stops_on_an_unfinished_project_install(

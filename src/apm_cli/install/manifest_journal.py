@@ -844,6 +844,15 @@ def unfinished_manifest_advice(
         if record["command"] == "update"
         else INTERRUPTED_ADD_RETRY.bind(packages=_retry(record))
     )
+    source = os.path.dirname(os.path.realpath(record["manifest"]))
+    if "--global" not in record["options"] and os.path.realpath(os.getcwd()) != source:
+        # The retry reads apm.yml where it runs: a reader below or beside the project
+        # names the folder the interrupted command ran in (#6649).
+        from dataclasses import replace
+
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        retry = replace(retry, before=f"change to {printable_ascii_text(source)}")
     stopped = ", so this command stopped without reading it" if stops else ""
     return f"An interrupted install ('{fix}') left its record{stopped}; nothing was lost. {retry.sentence()}"
 
