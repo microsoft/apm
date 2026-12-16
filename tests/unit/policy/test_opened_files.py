@@ -162,3 +162,95 @@ def test_a_deleted_file_leaf_never_enforces_as_its_remote_namesake(monkeypatch, 
     assert cold.policy.enforcement == "block"
     assert (warm.policy.enforcement, warm.cached, fetched) == ("warn", False, [route])
     assert restored.policy.enforcement == "block"
+
+
+def _contents_route(ref: str, text: str):
+    route = f"/repos/{ref}/contents/apm-policy.yml"
+    body = json.dumps(
+        {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+    ).encode()
+
+    def contents(request: ScriptedRequest) -> ScriptedResponse:
+        if request.path != route:
+            return ScriptedResponse(404)
+        return ScriptedResponse(200, {"Content-Type": "application/json"}, body)
+
+    return route, contents
+
+
+def test_org_discovery_never_serves_a_file_leaf_composed_under_its_ref(
+    monkeypatch, tmp_path
+) -> None:
+    """A present, unchanged file leaf at 'contoso/.github' with extends: is cached under its
+    resolved path: org discovery for contoso then fetches the remote 'contoso/.github' and
+    never serves the file's composition."""
+    from unittest.mock import patch
+
+    from apm_cli.policy import discovery
+
+    project = _isolated_cache(monkeypatch, tmp_path)
+    monkeypatch.chdir(project)
+    (project / "base.yml").write_text(_ALLOW.format(name="base"), encoding="utf-8")
+    leaf = project / "contoso" / ".github"
+    leaf.parent.mkdir()
+    leaf.write_text(
+        "name: local\nversion: 1.0.0\nenforcement: block\nextends: base.yml\n", encoding="utf-8"
+    )
+    route, contents = _contents_route(
+        "contoso/.github", "name: remote\nversion: 1.0.0\nenforcement: warn\n"
+    )
+
+    with local_scripted_https_proxy(tmp_path / "tls", {"api.github.com": contents}) as proxy:
+        for name, value in proxy.child_environment({}).items():
+            monkeypatch.setenv(name, value)
+        local = discovery.discover_policy_with_chain(project, policy_override="./contoso/.github")
+        with patch.object(
+            discovery, "_git_remote_origin_url", return_value="https://github.com/contoso/app"
+        ):
+            org = discovery.discover_policy_with_chain(project, policy_override="org")
+        fetched = [request.path for request in proxy.requests_to("api.github.com")]
+
+    assert local.policy.enforcement == "block"
+    assert leaf.is_file()
+    assert (org.policy.enforcement, org.cached) == ("warn", False), org
+    assert route in fetched, fetched
+
+
+def test_a_policy_ref_naming_both_a_file_and_a_repo_is_refused(monkeypatch, tmp_path) -> None:
+    """'contoso/.github' that is a valid repo ref and names an existing file is refused with
+    one error naming both readings and the fix; './contoso/.github' reads the file."""
+    from apm_cli.policy import discovery
+
+    project = _isolated_cache(monkeypatch, tmp_path)
+    monkeypatch.chdir(project)
+    leaf = project / "contoso" / ".github"
+    leaf.parent.mkdir()
+    leaf.write_text(_ALLOW.format(name="local"), encoding="utf-8")
+
+    refused = discovery.discover_policy(project, policy_override="contoso/.github")
+    explicit = discovery.discover_policy(project, policy_override="./contoso/.github")
+
+    assert refused.policy is None and refused.outcome == "cache_miss_fetch_fail", refused
+    assert refused.error == (
+        "Policy reference 'contoso/.github' names both a local file and a policy repository; "
+        "prefix ./ to use the file, or remove it"
+    ), refused.error
+    assert explicit.policy is not None and explicit.policy.name == "local"
+
+
+def test_a_cache_entry_from_the_previous_format_is_ignored(monkeypatch, tmp_path) -> None:
+    """Cache format version 9: an entry written under format 8 is never read."""
+    from apm_cli.policy import discovery
+
+    project = _isolated_cache(monkeypatch, tmp_path)
+    assert discovery.CACHE_SCHEMA_VERSION == "9"
+    policy = discovery.load_policy(_ALLOW.format(name="old"))[0]
+    discovery._write_cache("contoso/.github", policy, project)
+    meta_path = (
+        discovery._get_cache_dir(project) / f"{discovery._cache_key('contoso/.github')}.meta.json"
+    )
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["schema_version"] = "8"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    assert discovery._read_cache_entry("contoso/.github", project) is None
