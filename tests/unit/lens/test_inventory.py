@@ -495,3 +495,56 @@ def test_a_project_entry_folded_into_a_user_install_record_keeps_its_claim() -> 
     (item,) = join([layer], NativeScan(items=(folded,)))
 
     assert (item.source.package, item.state) == ("acme/kit", "unverifiable")
+
+
+def _folded() -> Item:
+    """Claude's user install record, activated by the project settings entry."""
+    return _plugin(
+        f"{HOME}/.claude/plugins/installed_plugins.json",
+        "claude",
+        scope="user",
+        declared_scope="project",
+    )
+
+
+def test_a_readable_project_claim_wins_over_an_unreadable_user_lock() -> None:
+    """The activating (project) scope is judged first: its readable claim names the package."""
+    layers = [
+        replace(_layer(), plugins=(_plugin_claim(),)),
+        _layer(scope="user", lock="unreadable"),
+    ]
+
+    (item,) = join(layers, NativeScan(items=(_folded(),)))
+
+    assert (item.source.package, item.state) == ("acme/kit", "unverifiable")
+
+
+def test_a_user_install_claim_survives_a_project_settings_override() -> None:
+    """A project entry for a user-installed APM plugin falls back to the user lock's claim."""
+    layers = [_layer(), replace(_layer(scope="user"), plugins=(_plugin_claim("user"),))]
+
+    (item,) = join(layers, NativeScan(items=(_folded(),)))
+
+    assert (item.source.layer, item.source.package, item.state) == (
+        "apm-user",
+        "acme/kit",
+        "unverifiable",
+    )
+
+
+@pytest.mark.parametrize(
+    "layers",
+    [
+        [
+            _layer(lock="unreadable"),
+            replace(_layer(scope="user"), plugins=(_plugin_claim("user"),)),
+        ],
+        [_layer(), _layer(scope="user", lock="unreadable")],
+    ],
+    ids=["activating-scope-unreadable", "install-scope-unreadable"],
+)
+def test_an_unreadable_lock_on_either_scope_leaves_the_plugin_not_checked(layers) -> None:
+    """Ownership is not guessed past an unreadable lock that could hold the claim."""
+    (item,) = join(layers, NativeScan(items=(_folded(),)))
+
+    assert (item.source.layer, item.source.package) == ("not-checked", None)
