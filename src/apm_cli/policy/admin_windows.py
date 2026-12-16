@@ -37,6 +37,14 @@ _CHANGE_RIGHTS = 0x2 | 0x4 | 0x10000 | 0x40000 | 0x80000 | 0x40000000 | 0x100000
 _EMPTY_RIGHTS = 0x10000 | 0x40 | 0x40000 | 0x80000 | 0x10000000
 
 
+#: A file or folder whose owner is not an administrator: one it controls (#6724 Q1).
+NOT_ADMIN_OWNED = "is not owned by an administrator"
+
+
+def not_admin_owned(problem: str) -> bool:
+    return problem.startswith(NOT_ADMIN_OWNED)
+
+
 class Ace(NamedTuple):
     """One access entry: ``allow``, ``deny`` or ``other`` (a type this check cannot read)."""
 
@@ -73,7 +81,7 @@ def trust_problem(
     rights = _EMPTY_RIGHTS if directory else _CHANGE_RIGHTS
     trusted = set(_ADMIN_SIDS) if system or user is None else {*_ADMIN_SIDS, user}
     if owner not in trusted:
-        return "is not owned by an administrator (owner must be SYSTEM or Administrators)"
+        return f"{NOT_ADMIN_OWNED} (owner must be SYSTEM or Administrators)"
     if aces is None:
         return "has no access control list, so anyone can change it"
     for ace in aces:

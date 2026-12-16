@@ -251,12 +251,10 @@ def _read_dir_link(descriptor: int, where: Path, hops: int, owners: set[int]) ->
         raise AdminPolicyRefused(f"{where} is not a directory") from exc
 
 
-def _windows_trusted(
-    descriptor: int, path: Path, *, system: bool, folder: tuple[Path, str] | None
-) -> None:
+def _windows_trusted(descriptor: int, path: Path, *, system: bool) -> None:
     """The Windows owner and ACL check on the open entry (#6724 threads 2 and 3). The
     owner comes first: an entry a non-administrator owns, even a directory, is ignored
-    and never fails another user closed (S4); then the type, the ACL and the folders."""
+    and never fails another user closed (S4); then the type and the ACL."""
     from . import admin_windows
 
     owner, problem = admin_windows.file_verdict(descriptor, system=system)
@@ -266,8 +264,6 @@ def _windows_trusted(
         raise AdminPolicyRefused(f"{path} is not a regular file")
     if problem is not None:
         raise AdminPolicyRefused(f"{path} {problem}")
-    if folder is not None:
-        raise AdminPolicyRefused(f"{path}: folder {folder[0]} {folder[1]}")
 
 
 #: Untrusted folders and user-owned files already named this process: one [!] each.
@@ -292,30 +288,32 @@ def _ignore_user_owned(path: Path, owner: str) -> None:
     raise AdminFileAbsent(str(path))
 
 
-def _windows_folders(path: Path, *, system: bool) -> tuple[Path, str] | None:
+def _windows_folders(path: Path, *, system: bool) -> None:
     """The folders above the system file, checked before the leaf is opened (#6724 S2):
-    an open through a folder link could reach another machine. A missing folder is an
-    absent layer with no security read; a link is never followed and the layer is absent,
-    named once. Returns the first folder another account controls, or ``None``.
-
-    An account that may empty a folder could remove the admin's file, so a file there is
-    refused; with no file, no working admin policy can live there: no cross-user denial.
+    an open through a folder link could reach another machine. Nothing beneath a folder
+    that fails a check is ever opened (Q1): an account that controls it could swap it
+    for a junction between this check and the open. A missing folder is an absent layer
+    with no security read. A link, or a folder a non-administrator owns (squatted), is
+    named once and the layer is absent: no admin policy lives there, and one user never
+    fails another closed. An administrator's folder another account may empty or
+    re-permission refuses the layer, without opening the file.
     """
     if not system:
         _refuse_linked_folders(path)
-        return None
+        return
     from . import admin_windows
 
     failure = admin_windows.directory_chain_problem(path)
-    if failure is not None and failure[1] == admin_windows.MISSING_PROBLEM:
+    if failure is None:
+        return
+    folder, problem = failure
+    if problem == admin_windows.MISSING_PROBLEM:
         raise AdminFileAbsent(str(path))
-    if failure is not None and failure[1] == admin_windows.LINK_PROBLEM:
-        _name_untrusted_folder(*failure)
+    if problem == admin_windows.LINK_PROBLEM or admin_windows.not_admin_owned(problem):
+        _name_untrusted_folder(folder, problem)
         raise AdminFileAbsent(str(path))
-    if failure is not None and admin_windows.scan_incomplete(failure[1]):
-        # A link below this folder was never ruled out: refuse before the leaf opens.
-        raise AdminPolicyRefused(f"{path}: folder {failure[0]} {failure[1]}")
-    return failure
+    # An incomplete no-link scan (P1) or an admin folder others control: refuse unopened.
+    raise AdminPolicyRefused(f"{path}: folder {folder} {problem}")
 
 
 def _refuse_linked_folders(path: Path) -> None:
@@ -398,15 +396,13 @@ def _read_trusted(path: Path, *, system: bool) -> bytes:
     if os.name == "nt":
         from . import admin_windows
 
-        folder = _windows_folders(path, system=system)
+        _windows_folders(path, system=system)
         try:
             # Never through a reparse point, checked on the handle, not the path (R8).
             descriptor = admin_windows.open_no_reparse(path)
         except OSError as exc:
             import errno
 
-            if folder is not None and exc.errno == errno.ENOENT:
-                _name_untrusted_folder(*folder)
             if (
                 system
                 and exc.errno == errno.EACCES
@@ -415,7 +411,7 @@ def _read_trusted(path: Path, *, system: bool) -> bytes:
                 _ignore_unopenable(path)
             raise _open_failure(exc, path) from exc
         try:
-            _windows_trusted(descriptor, path, system=system, folder=folder)
+            _windows_trusted(descriptor, path, system=system)
             with os.fdopen(descriptor, "rb", closefd=False) as handle:
                 return handle.read()
         finally:
