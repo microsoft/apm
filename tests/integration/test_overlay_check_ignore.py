@@ -45,3 +45,34 @@ def test_many_candidates_are_judged_in_one_batch(tmp_path: Path) -> None:
         check=False,
     )
     assert status.stdout.strip() == "?? skills/keep-0/SKILL.md"
+
+
+def test_many_receipt_paths_are_judged_tracked_in_bounded_batches(tmp_path: Path) -> None:
+    # #6608 Copilot FGRHM: tracked_paths splits a long receipt into bounded `git ls-files`
+    # batches (no Windows argv overflow turning into "unknown"), and still finds every
+    # tracked path among thousands.
+    from apm_cli.install.overlay_state import _LS_FILES_BATCH, tracked_paths
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=_ENV)
+    kept = [f"rules/r-{index:05d}.md" for index in (7, 2500, 5999)]
+    for name in kept:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("team\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "--", *kept], check=True, env=_ENV)
+    names = [f"rules/r-{index:05d}.md" for index in range(6000)]
+    assert (
+        max(len(" ".join(names[i : i + _LS_FILES_BATCH])) for i in range(0, 6000, _LS_FILES_BATCH))
+        < 8000
+    )
+
+    found = tracked_paths(tmp_path, names)
+
+    assert sorted(found) == kept
+    listed = subprocess.run(
+        ["git", "-C", str(tmp_path), "ls-files"],
+        capture_output=True,
+        text=True,
+        env=_ENV,
+        check=False,
+    )
+    assert sorted(listed.stdout.split()) == kept

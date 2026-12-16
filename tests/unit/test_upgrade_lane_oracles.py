@@ -156,6 +156,33 @@ def test_u3_fails_a_removed_or_retyped_list_key(edits: dict) -> None:
     assert _u3_list(_changed(**edits)) == _SHAPE_CHANGED
 
 
+def _two_items(*items: dict) -> list[str]:
+    def payload(elements) -> str:
+        return json.dumps({"schema_version": 1, "items": list(elements)})
+
+    pair = [{"name": "a", "source": {"layer": "lock"}}, {"name": "b", "source": {"layer": "lock"}}]
+    baseline = _run("0.41.0", {_LISTING: _step(0, stdout=payload(pair))})
+    candidate = _run("candidate", {_LISTING: _step(0, stdout=payload(items))})
+    return oracles.u3_exit_parity(baseline, candidate)
+
+
+@pytest.mark.parametrize(
+    "second",
+    [{"name": 3, "source": {"layer": "lock"}}, {"name": "b"}],
+    ids=["retyped-beside-unchanged", "removed-beside-unchanged"],
+)
+def test_u3_fails_one_regressed_element_beside_an_unchanged_one(second: dict) -> None:
+    # #6608 Copilot 8eXy: an unchanged element never masks a retyped or removed key in
+    # another; every candidate element must keep an old element's shape.
+    first = {"name": "a", "source": {"layer": "lock"}}
+    assert _two_items(first, second) == _SHAPE_CHANGED
+
+
+def test_u3_accepts_an_additive_key_in_one_of_two_elements() -> None:
+    first = {"name": "a", "source": {"layer": "lock"}, "personal": True}
+    assert _two_items(first, {"name": "b", "source": {"layer": "lock"}}) == []
+
+
 def test_u3_fails_a_list_schema_version_change_even_when_additive() -> None:
     assert _u3_list(_changed(schema_version=2, summary__copies__personal=0)) == [
         "U3 list schema_version 2 != 1"

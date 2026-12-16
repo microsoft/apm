@@ -902,7 +902,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
         }
         # Local .apm/ outputs of this run are routed next (route_personal_local).
         retired = retire_personal(root, keep | local | set(produced))
-        name_kept_personal(ctx, retired.kept_edited)
+        name_kept_personal(ctx, retired)
         current = load_receipt(root)
         current.update(personal_entries(root, produced))
         save_receipt(root, current)
