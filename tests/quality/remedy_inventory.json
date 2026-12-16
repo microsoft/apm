@@ -2067,6 +2067,13 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/targets.py::_retire_team_outputs | apm targets remove {again}",
+      "command": "apm targets remove {again}",
+      "placeholders": [
+        "{again}"
+      ]
+    },
+    {
       "id": "src/apm_cli/commands/uninstall/cli.py::_hold_native_registration | apm install --global",
       "command": "apm install --global",
       "placeholders": [],

@@ -15,6 +15,7 @@ No provenance line is emitted (convergence override).
 from __future__ import annotations
 
 import json as _json
+from collections.abc import Iterable
 from pathlib import Path
 
 import click
@@ -359,18 +360,22 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     for name in unchanged:
         _rich_info(f"{name} is {state}; apm.yml unchanged for it")
     if action == "remove" and not team:
-        _retire_team_outputs()
+        _retire_team_outputs(names)
     shown = ", ".join(team) if team else "none (the team commits no harness files)"
     _rich_success(f"Team targets in apm.yml: {shown}")
 
 
-def _retire_team_outputs() -> None:
-    """The empty team's migration (req-mf-030 (d)): retire what the lockfile recorded."""
+def _retire_team_outputs(names: Iterable[str]) -> None:
+    """The empty team's migration (req-mf-030 (d)): retire what the lockfile recorded.
+
+    On a refusal apm.yml already declares the empty team, so ``apm install`` would
+    keep the recorded files (req-mf-030 (c)); rerunning this removal migrates them.
+    """
     from apm_cli.core.command_logger import CommandLogger
     from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write_scope
     from apm_cli.install.empty_team import HookRetirementError, retire_team_outputs
     from apm_cli.utils.console import _rich_error, _rich_info, _rich_warning
-    from apm_cli.utils.diagnostics import DiagnosticCollector
+    from apm_cli.utils.diagnostics import DiagnosticCollector, printable_ascii_text
 
     diagnostics = DiagnosticCollector()
     try:
@@ -379,11 +384,14 @@ def _retire_team_outputs() -> None:
                 Path.cwd(), diagnostics, CommandLogger("targets remove")
             )
     except HookRetirementError as exc:
-        _rich_error(f"{exc}. Fix the hook settings above, then run: apm install")
+        again = " ".join(printable_ascii_text(name) for name in names)
+        _rich_error(f"{exc}. Fix the hook settings above, then run: apm targets remove {again}")
         raise SystemExit(1) from exc
     for path in deleted:
         _rich_info(f"Removed {path}: no team harness uses it now")
+    from apm_cli.core.remediation import kept_note
+
     for path in kept:
         _rich_warning(
-            f"Kept {path}: it changed since APM deployed it. Delete it, or keep it as yours"
+            kept_note(path, "it changed since APM deployed it", "Delete it, or keep it as yours.")
         )

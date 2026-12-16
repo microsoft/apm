@@ -373,3 +373,33 @@ def test_removing_one_of_two_team_harnesses_keeps_the_other_merge_hooks(tmp_path
     args = _evidence("ana", result)
     assert result.returncode == 0, args
     assert "echo hooked" in settings.read_text(encoding="utf-8"), args
+
+
+def test_a_refused_hook_retirement_names_the_removal_that_finishes_it(tmp_path: Path) -> None:
+    """req-mf-030 (d): a merge hook that cannot be disabled stops the migration with every
+    team file in place, and the printed retry, run once the settings are fixed, finishes it.
+    `apm install` cannot: it keeps the records of an empty team (req-mf-030 (c))."""
+    ana = _hooked_team(TeamWorld(tmp_path), "[claude]")
+    settings = ana.project / ".claude" / "settings.json"
+    good = settings.read_bytes()
+    team_file = ana.project / ".claude" / "skills" / "review" / "SKILL.md"
+    assert team_file.is_file()
+    settings.write_text("{ not json", encoding="utf-8")
+
+    refused = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", refused)
+    output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, args
+    assert "Fix the hook settings above, then run: apm targets remove claude" in output, args
+    assert "then run: apm install" not in output, args
+    assert team_file.is_file(), args
+    settings.write_bytes(good)
+
+    again = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", again)
+    assert again.returncode == 0, args
+    assert not team_file.exists(), args
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert [field for field in _HARNESS_OUTPUT if f"{field}:" in lock] == [], args

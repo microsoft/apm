@@ -24,8 +24,8 @@ def declared(ctx) -> bool:
         return True
     if getattr(ctx, "scope", None) not in (None, InstallScope.PROJECT):
         return False
-    package = getattr(ctx, "apm_package", None)
-    return getattr(package, "targets", None) == [] and not getattr(package, "target", None)
+    declaration = getattr(getattr(ctx, "apm_package", None), "target_declaration", None)
+    return declaration is not None and declaration.empty_team
 
 
 def native_run_targets(ctx, names) -> list[str]:
@@ -80,7 +80,7 @@ def retire_team_outputs(project_root, diagnostics, logger) -> tuple[list[str], l
     The caller holds the lockfile writer scope.
     """
     from apm_cli.claude_plugins.registrar import native_ownership
-    from apm_cli.core.deployment_state import DeploymentLedger
+    from apm_cli.core.deployment_state import DeploymentLedger, drop_deployed_harness_output
     from apm_cli.core.scope import InstallScope
     from apm_cli.core.target_detection import _NON_HARNESS_LEDGER_TARGETS
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
@@ -129,12 +129,7 @@ def retire_team_outputs(project_root, diagnostics, logger) -> tuple[list[str], l
         BaseIntegrator.cleanup_empty_parents(result.deleted_targets, project_root)
         deleted.extend(result.announced_paths)
         kept.extend(result.retained)
-        dependency.deployed_files = []
-        dependency.deployed_file_hashes = {}
-    for dependency in lock.dependencies.values():
-        dependency.native_plugin = None
-    lock.local_deployed_files = []
-    lock.local_deployed_file_hashes = {}
+    drop_deployed_harness_output(lock)
     lock.deployment_ledger = DeploymentLedger(
         records={
             locator: record
