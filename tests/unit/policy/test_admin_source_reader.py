@@ -271,3 +271,38 @@ def test_the_admin_merge_keeps_both_layers_warnings() -> None:
     child = PolicyFetchResult(policy=policy, source="org", outcome="found", warnings=["c"])
 
     assert admin_source._merge_admin(admin, child).warnings == ["a", "c"]
+
+
+def test_a_nul_in_an_admin_extends_refuses_the_layer(tmp_path, monkeypatch) -> None:
+    """An extends with an embedded NUL passes the local-path shape but no OS can open
+    it: the layer is refused and the identity still computes (#6724 review)."""
+    leaf = tmp_path / "admin.yml"
+    leaf.write_text('name: admin\nversion: "1.0"\nextends: "./bad\\0.yml"\n', encoding="utf-8")
+    leaf.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(leaf))
+
+    _policy, failure = admin_source.discover_admin_layer(tmp_path, no_cache=False, cache_only=False)
+
+    assert failure is not None and failure.policy is None, failure
+    assert any(entry.startswith("unusable ") for entry in admin_source.admin_identity())
+
+
+def test_a_failing_lower_discovery_never_discards_the_admin_layer(tmp_path, monkeypatch) -> None:
+    """A lower-layer discovery error routes instead of escaping, so the loaded admin
+    deny still applies or the command blocks (#6724 review)."""
+    admin = tmp_path / "admin.yml"
+    admin.write_text(
+        "name: admin\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny: ['acme/x']\n",
+        encoding="utf-8",
+    )
+    admin.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(admin))
+
+    def failing(project_root, **_options):
+        raise OSError(28, "No space left on device")
+
+    result = admin_source.with_admin_layer(failing)(tmp_path, no_cache=False, cache_only=False)
+
+    blocks = result.policy is None and result.outcome == "cache_miss_fetch_fail"
+    denies = result.policy is not None and "acme/x" in result.policy.dependencies.effective_deny
+    assert blocks or denies, result
