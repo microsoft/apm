@@ -1553,3 +1553,23 @@ def test_reset_names_every_file_it_removes(lifecycle_world: World) -> None:
     assert removed == [".claude/skills/my-a/SKILL.md", ".claude/skills/my-a2/SKILL.md"]
     assert [line for line in lines if line in removed] == removed
     assert f"removed {len(removed)} file(s), kept 0." in reset.stdout
+
+
+@pytest.mark.home_harnesses
+def test_a_profile_and_a_home_harness_share_one_checkout(lifecycle_world: World) -> None:
+    """A developer with ~/.codex applies a personal profile: both kinds of personal
+    state live side by side in <git-dir>/apm/, both stay out of git (#6608, C2)."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+
+    again = _run(a, "install")
+
+    state = _personal_state(a, a.project)
+    assert {"personal-skills.json", "harness-overlay.json"} <= set(state), sorted(state)
+    receipt = json.loads(state["harness-overlay.json"])["receipt"]["files"]
+    assert any(entry["harness"] == "codex" for entry in receipt.values()), receipt
+    assert (a.project / ".claude/skills/my-a/SKILL.md").read_bytes() == _skill("my-a", "MINE-A")
+    assert _personal_items(_offline(a)) == {"my-a": "personal:mine-a"}, again.stdout
+    _assert_nothing_staged(a, a.project)

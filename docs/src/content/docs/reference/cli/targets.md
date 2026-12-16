@@ -38,14 +38,56 @@ Claude Code config), pin `targets:` explicitly in `apm.yml`.
 
 ## Subcommands
 
-`apm targets` is a Click command group, but no subcommands ship today.
-Invoking `apm targets` without arguments prints the resolved-target
-table.
+Invoking `apm targets` without a subcommand prints the resolved-target
+table. Two subcommands edit the team's harnesses, the `targets:` list in
+`apm.yml`:
 
-:::note[Planned]
-Subcommand names such as `add` are reserved on the group for
-future use. They are not implemented yet.
-:::
+```bash
+apm targets add cursor copilot   # add to apm.yml targets:
+apm targets remove copilot       # remove from apm.yml targets:
+```
+
+- The edit keeps the file's comments and key order; a singular `target:`
+  is folded into the list.
+- A name already in (or absent from) the list is reported with one `[i]`
+  line and leaves `apm.yml` unchanged for it.
+- An unknown name is refused with the known names listed (exit 2), and so
+  is a bare `apm targets add` with no names. An experimental harness is
+  accepted once its flag is enabled; until then the refusal prints the
+  `apm experimental enable <flag>` command.
+- Removing the last team harness is refused (exit 2): `targets:` must name
+  at least one harness.
+
+### Team targets and `--target`
+
+`targets:` in `apm.yml` is the team set: every developer's install deploys
+it and `apm.lock.yaml` records only it. In a git checkout, a `--target`
+naming a harness outside that set deploys it as a personal harness (see
+below): it never enters the shared lockfile. Outside a git checkout there
+are no personal harnesses, and `--target` behaves as it did before team
+targets. CI and `--frozen` installs deploy the team set only.
+
+### Personal harnesses (`--local`)
+
+A harness you use but the team does not is a personal harness. `--local`
+saves it for this clone only; `apm.yml` is not touched:
+
+```bash
+apm targets add cursor --local      # saved for this clone
+apm targets remove cursor --local   # removes its deployed files
+```
+
+- The next `apm install` deploys the team set plus your personal harnesses
+  and names each source on one `Targets:` line. Personal files are kept out
+  of git by an APM-managed block in `.git/info/exclude` and are never
+  recorded in `apm.lock.yaml`.
+- With no saved choice, install picks a personal harness from your
+  `apm config` target, the harness you run in, a harness installed in your
+  home folder, or an untracked harness folder in the project.
+- `remove --local` deletes the files APM deployed for that harness. A file
+  you edited is kept and named.
+- Outside a git checkout there are no personal harnesses, and
+  `--dry-run` previews never save a choice.
 
 ## Options
 
@@ -138,6 +180,8 @@ Notes:
 | Code | Meaning |
 |------|---------|
 | 0 | Table or JSON printed (including the all-inactive case). |
+| 1 | `apm targets add` / `remove`: no `apm.yml` in the current directory. |
+| 2 | `apm targets add` / `remove`: an unknown or missing harness name, or removing the last team harness. |
 
 ## Related
 

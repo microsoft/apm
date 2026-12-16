@@ -22,7 +22,12 @@
       "id": "effective-install-target-selection",
       "decision": "Effective target selection and its compilation-target policy projection",
       "owner": "core/target_detection.py (EffectiveTargetDecision.canonical_targets, canonical_policy_target_names)",
-      "selectors": ["src/apm_cli/core/target_detection.py", "src/apm_cli/install/phases/targets.py"],
+      "selectors": [
+        "src/apm_cli/core/target_detection.py",
+        "src/apm_cli/core/team_targets.py",
+        "src/apm_cli/install/phases/targets.py",
+        "src/apm_cli/install/team_lock.py"
+      ],
       "guards": [
         "registry-delegation-install-target-selection",
         "registry-delegation-audit-target-selection",
@@ -216,7 +221,8 @@
       ],
       "guards": [
         "registry-delegation-personal-state-readers",
-        "registry-delegation-personal-state-readers-audit"
+        "registry-delegation-personal-state-readers-audit",
+        "registry-delegation-checkout-state-owner"
       ]
     }
   ]

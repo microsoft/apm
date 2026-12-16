@@ -328,11 +328,15 @@ def _discard_staging(staging: Path) -> None:
 
 def _refuse_orphans(project_root: Path, lock: Any, receipts: dict[str, str]) -> None:
     """APPLY never deletes: any receipted output the lock no longer claims runs the full pipeline."""
+    from apm_cli.install.overlay_state import load_receipt
+
     claimed = {
         (project_root / rel).resolve().as_posix()
         for dep in lock.dependencies.values()
         for rel in (getattr(dep, "deployed_file_hashes", None) or {})
     }
+    # This clone's personal harness files are claimed by its per-clone receipt (S4).
+    claimed |= {(project_root / rel).resolve().as_posix() for rel in load_receipt(project_root)}
     if any(physical not in claimed for physical in receipts):
         raise Decline("orphaned output")
 
@@ -574,15 +578,13 @@ def _refuse_plugin_packages(project_root: Path, lock: Any, targets: Any) -> None
 
 
 def _refuse_target_switch(project_root: Path, targets: Any) -> tuple[Any, Any]:
-    """A replay serves only the recorded targets: a saved ``apm config target`` or a
-    detected harness that the install would choose now retargets it (#6370).
-
-    Returns ``(manifest, resolved targets)``, parsed and resolved once for the render.
-    """
+    """Replay only the targets the install would choose now (#6370) and the saved personal
+    harnesses it already deployed (#6608); returns the ``(manifest, resolved)`` it read."""
     from click import ClickException
 
     from apm_cli.core.scope import manifest_file
     from apm_cli.install.fast_output import install_targets
+    from apm_cli.install.overlay_withhold import unserved_personal
     from apm_cli.models.apm_package import APMPackage
 
     try:
@@ -592,6 +594,8 @@ def _refuse_target_switch(project_root: Path, targets: Any) -> tuple[Any, Any]:
         raise Decline("target set") from None  # the full run reports it
     if set(resolved.targets) != {t.name for t in targets}:
         raise Decline("target set")
+    if unserved_personal(project_root, manifest):  # saved by ``apm targets add NAME --local``
+        raise Decline("personal harness not deployed yet")
     return manifest, resolved
 
 

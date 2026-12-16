@@ -3479,6 +3479,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Uninstall keeps servers the gates no longer allow by admitting every recorded one.",
     ),
     MutationCase(
+        guard_id="install-deployment-harness-overlay-owner",
+        rule_id="install-deployment-harness-overlay-owner",
+        path="src/apm_cli/commands/targets.py",
+        old="_LOCAL_HELP = (",
+        new='_EXCLUDE = Path(".git") / "info" / "exclude"\n_LOCAL_HELP = (',
+        intent="A second module names the git exclude file the overlay owner keeps its block in.",
+    ),
+    MutationCase(
         guard_id="install-deployment-hook-pin-frozen-audit-parity",
         rule_id="install-deployment-hook-pin-frozen-audit-parity",
         path="src/apm_cli/install/service.py",
@@ -4787,6 +4795,19 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="def has_valid_build_id(content: str) -> bool:",
         new="def _has_valid_build_id_removed(content: str) -> bool:",
         intent="The Build ID owner loses its canonical verification entry point.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-checkout-state-owner",
+        rule_id="registry_delegation.checkout_state_owner",
+        path="src/apm_cli/install/overlay_state.py",
+        old="    checkout = _checkout(project_root)\n    return None if checkout is None",
+        new=(
+            "    checkout = _checkout(project_root)\n"
+            "    if checkout is not None:\n"
+            '        (checkout.git_dir / "apm").mkdir(parents=True, exist_ok=True)\n'
+            "    return None if checkout is None"
+        ),
+        intent="The overlay makes the per-clone <git-dir>/apm folder itself, beside the store.",
     ),
     MutationCase(
         guard_id="registry-delegation-cli-startup-import-budget",
@@ -8245,8 +8266,8 @@ def test_install_layering_guard_rejects_bypasses(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/install/phases/policy_target_check.py",
-            "    target_decision = ctx.target_decision\n",
-            "    target_decision = ctx.target_decision\n"
+            "    target_decision = policy_decision(ctx, ctx.target_decision)\n",
+            "    target_decision = policy_decision(ctx, ctx.target_decision)\n"
             '    config_target = getattr(ctx.apm_package, "target", None)\n',
             id="install-gate-getattr",
         ),

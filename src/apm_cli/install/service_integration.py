@@ -93,8 +93,11 @@ def run_service_integrations(  # noqa: PLR0913
             user_scope=ctx.scope is InstallScope.USER,
         )
 
+    from apm_cli.install.harness_overlay import team_service_decision
     from apm_cli.install.lsp.integration import lsp_target_config, prepare_lsp_integration
 
+    # Shared MCP/LSP files are the team's: personal harnesses are left out (S4).
+    target_decision = team_service_decision(ctx, target_decision, apm_package)
     apm_modules_path = get_modules_dir(ctx.scope)
     apm_config = lsp_target_config(apm_package)
     selected_target = target_decision.value if target_decision else explicit_target
