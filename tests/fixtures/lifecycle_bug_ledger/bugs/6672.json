@@ -14,8 +14,16 @@
   "regression_tests": [
     "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_claude_gets_the_teams_instructions_in_claude_local_md",
     "tests/lifecycle/scenarios/test_personal_instructions.py::test_your_own_lines_survive_and_removal_takes_only_apms_section",
-    "tests/lifecycle/scenarios/test_personal_instructions.py::test_an_edited_apm_section_is_kept_and_named_on_removal"
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_an_edited_apm_section_is_kept_and_named_on_removal",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_an_unreadable_claude_local_md_is_kept_byte_identical_and_named",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_compile_with_root_writes_no_personal_file_into_the_checkout",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_file_the_team_now_tracks_is_never_edited_on_removal",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_compile_exclude_patterns_keep_instructions_out_of_the_personal_file",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_promoting_claude_to_the_team_takes_out_the_personal_section",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_target_flag_writes_only_its_personal_file",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_the_personal_phase_waits_for_the_lifecycle_lock_and_writes_nothing",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_two_projects_in_one_worktree_keep_their_own_personal_files"
   ],
   "why_missed": "no cell compiled for a personal harness at all, and the first owner cut kept its section rows in a bare overlay-state map that the state writer drops as empty (it stores only sections holding files): a cloud run at f743b80b was red on exactly these three cells (no exclude line, removal found nothing to retire) while the write itself looked right",
-  "negative_control": "tests/lifecycle/scenarios/test_personal_instructions.py::test_your_own_claude_local_md_without_apms_markers_is_never_overwritten"
+  "negative_control": "tests/lifecycle/scenarios/test_personal_instructions.py::test_your_own_claude_local_md_without_apms_markers_is_never_overwritten; control pin, green before the fold: tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_target_flag_writes_only_its_personal_file[tracked] (root_context_protection already refused a hand-authored tracked CLAUDE.md; the red-first param is [absent], where compile created CLAUDE.md)"
 }

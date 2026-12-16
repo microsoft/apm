@@ -30,8 +30,8 @@ from apm_cli.install.overlay_state import (
     tracked_paths,
 )
 
-MARK_START = "<!-- >>> APM-managed team instructions (apm compile); edits here are replaced -->"
-MARK_END = "<!-- <<< APM-managed team instructions (apm compile) -->"
+MARK_START = "<!-- >>> APM-managed team instructions; each compile replaces edits here -->"
+MARK_END = "<!-- <<< APM-managed team instructions -->"
 DOCS = "https://microsoft.github.io/apm/reference/cli/targets/#personal-instructions"
 _STATE_KEY = PERSONAL_INSTRUCTIONS_KEY
 # Claude Code stops reading AGENTS.md once a CLAUDE.local.md exists unless the
@@ -199,7 +199,7 @@ def _write(project_root: Path, harness: str, name: str, section: str, warn) -> b
             kept_note(
                 f"your {name}",
                 "it is not readable UTF-8 text, so the team's instructions were not written there",
-                "Fix or remove it, then run 'apm compile' again.",
+                "Fix or remove it; the next compile writes the team's instructions there.",
             )
         )
         return False
