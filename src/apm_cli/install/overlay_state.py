@@ -314,6 +314,23 @@ def file_digest(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def personal_claims(project_root: Path, personal: Iterable[str]) -> dict[str, tuple[str, str]]:
+    """This clone's receipt entries a current personal harness uses, as
+    path -> (owner, ``sha256:`` digest): the claims the deployment session may adopt.
+
+    load_receipt only answers for this clone's identity (folder, git dir and
+    common dir), so another clone's receipt never claims a file here.
+    """
+    current = set(personal)
+    if not current:
+        return {}
+    return {
+        name: (entry.owner, f"sha256:{entry.sha256}")
+        for name, entry in load_receipt(project_root).items()
+        if entry.owner and entry.consumers & current
+    }
+
+
 def contained_file(project_root: Path, relative: str) -> bool:
     """Whether *relative* stays inside the project with no linked folder or file on the way."""
     from apm_cli.utils.path_security import has_symlink_component
