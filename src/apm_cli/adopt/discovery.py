@@ -51,19 +51,20 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
     directories: dict[Path, str] = {}
     shallow: set[Path] = set()
     for profile in profiles:
-        base = profile.deploy_path(root)  # a dynamic root (Cowork) where install writes
+        if profile.resolved_deploy_root is not None:
+            # A dynamic root is read only where install places skills (Cowork); one with
+            # no skills primitive (Copilot App's database) holds nothing to adopt.
+            if "skills" in profile.primitives:
+                directories[profile.skills_deploy_path(root)] = "skills"
+            continue
+        base = root / profile.root_dir
         shallow.add(base)
         for primitive, mapping in profile.primitives.items():
-            if primitive == "skills":  # exactly where install places skills
-                directories[profile.skills_deploy_path(root)] = primitive
-            elif profile.resolved_deploy_root is None and mapping.subdir:
-                directories[root / (mapping.deploy_root or profile.root_dir) / mapping.subdir] = (
-                    primitive
-                )
-            elif mapping.subdir:
-                directories[profile.deploy_path(root, mapping.subdir)] = primitive
+            directory = root / (mapping.deploy_root or profile.root_dir) / mapping.subdir
+            if mapping.subdir:
+                directories[directory] = primitive
             else:
-                shallow.add(root / (mapping.deploy_root or profile.root_dir))
+                shallow.add(directory)
     found: dict[Path, str] = {}
     for _, kind, relative in SIGNAL_WHITELIST:
         if kind == "file":
