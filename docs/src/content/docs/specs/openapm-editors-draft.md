@@ -149,10 +149,13 @@ final at this `$id` and pinned by sha256 in
 adopted with different policy schema constraints, a new revision is
 published and this `$id` is never reassigned. In a schema revision
 identity such as `policy-v0.1.92` or `manifest-v0.1.48`, the third
-component is an amendment serial, not a semver patch: a reader maps the
-identity to its major and minor only, so APM reads `policy-v0.1.92` as
-policy 0.1 and enforces a policy naming it exactly as the same file
-without `$schema`. The policy resource of the first 1.0.0 release
+component is an amendment serial, not a semver patch, and each reader
+applies its own rule. The policy reader maps a policy identity to its
+major and minor only, so APM reads `policy-v0.1.92` as policy 0.1 and
+enforces a policy naming it exactly as the same file without `$schema`.
+The manifest reader matches 0.x identities exactly, so the serial
+decides support: `manifest-v0.1.48` loads and an unpublished
+`manifest-v0.1.49` is refused. The policy resource of the first 1.0.0 release
 candidate, `policy-1.0.0-rc.2.schema.json`, is pending until the policy
 reader reads major 1 and release-candidate identities (#6742).
 
