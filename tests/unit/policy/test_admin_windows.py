@@ -672,6 +672,8 @@ _FOLDER_GRANTS = {
     "write-owner-only": _standard(_ace(USERS, 0x80000)),
     # An inherit-only entry applies to children, never to the folder itself.
     "inherit-only-create": _standard(_ace(USERS, 0x6, inherit_only=True)),
+    # Q2: the built-in Administrator's create right is an administrator's, not a user's.
+    "builtin-admin-create": _standard(_ace("S-1-5-21-1-2-3-500", 0x6)),
     # P2: a deny makes the grant uncertain; the denied open refuses, never absent.
     "deny-then-allow-create": [_ace(EVERYONE, 0x2, kind="deny"), *_standard(_ace(USERS, 0x6))],
 }
