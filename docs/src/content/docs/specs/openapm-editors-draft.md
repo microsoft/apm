@@ -24,6 +24,9 @@ sequence of OpenAPM v0.1 until the next cut.
 | Number | Issue | Class | Requirement IDs affected | Status |
 |--------|-------|-------|--------------------------|--------|
 | 0.1.89 | #6615 (epic #6609) | consumer | [req-mf-030](#req-mf-030) (new); [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (revised in place); back-references in [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), [req-lk-021](/apm/specs/openapm-v01/#req-lk-021) and [req-na-002](/apm/specs/openapm-v01/#req-na-002) | proposed (pull request #6613) |
+| 0.1.94 | #6608 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | req-tg-001 (revised in place); one new consumer statement in Section 8.4; consistent with proposed 0.1.89 req-mf-030 | Proposed, not adopted; amendment-ahead in APM |
+
+## Amendment text
 
 ### 0.1.89: an empty `targets:` list declares no team harness (proposed)
 
@@ -216,5 +219,65 @@ and the validator paragraph reads:
 | Version | Date | Change |
 |---------|------|--------|
 | 0.1.89 (proposed) | 2026-12-15 | Amendment for accepted issue #6615 (scope record https://github.com/microsoft/apm/issues/6615#issuecomment-7741143966; part of epic #6609, team model: the lockfile is the team's, your harness is yours). Pending editor decision; the number is provisional. Added [req-mf-030](#req-mf-030) (Section 4.2.1, consumer MUST, one statement with lettered clauses): `targets: []` in a project manifest is a declared, empty team target set; the team commits no harness files and every harness is the individual developer's own. (a) It is never read as an omitted field (no team target from auto-detection, `all` or `minimal`); an absent field keeps its auto-detection meaning and null stays invalid. (b) The lockfile adds no deployed harness output record (`deployed_files`, `local_deployed_files`, `deployed_file_hashes`, `local_deployed_file_hashes`, `native_plugin`) and omits such a field when empty; `mcp_servers`, `mcp_configs` and `target_subset` stay resolution and integrity state. (c) Prior records are preserved unchanged (paths with hash entries, `native_plugin` byte for byte) under the [req-lk-020](/apm/specs/openapm-v01/#req-lk-020) indeterminate branch, and merge-hook state under [req-lk-021](/apm/specs/openapm-v01/#req-lk-021); nothing is deployed, restored, natively activated or enabled as team output from a prior record, and a preserved file is deleted or modified only by the migration or by removal of its dependency. (d) The conforming migration is the explicit, user-invoked operation that removes the last declared team target, or the recorded team targets of a manifest that already declares the empty list: it deletes only files the [req-lk-024](/apm/specs/openapm-v01/#req-lk-024) evidence proves unchanged, keeps and names edited ones, retires merge-hook state and drops every harness output record. (e) Personal output stays out of the lockfile and is written only to an untracked path excluded by a rule that is not itself version-controlled, else withheld with a diagnostic naming the path. (f) Project-scope native activation needs a local root-digest record with the [req-na-002](/apm/specs/openapm-v01/#req-na-002) drift check. (g) A user-scope `targets: []` is rejected before any write. Revised [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Section 8.5.3) in place: an empty `targets:` list is no longer rejected in a dependency package's declaration and adds no package-side restriction there, and for the legacy hook filename inference it counts as no explicit field; a null or empty-string `targets:` value and an empty singular `target:` stay rejected. In-place back-references in [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), [req-lk-021](/apm/specs/openapm-v01/#req-lk-021) and [req-na-002](/apm/specs/openapm-v01/#req-na-002) point to clauses (c), (d) and (f). The Section 4.2 field table drops the non-empty constraint on `targets`, and Appendix A selects a distinct manifest resource, `manifest-v0.1.89.schema.json` (the 0.1.48 contract without `minItems` on the `targets` list), named in its validator paragraph and in E.5; the v0.1, 0.1.41 and 0.1.48 resources keep their IDs and bytes and still reject the empty list. This change is not in the Section 9.2 non-breaking list: it relaxes a fail-closed rejection and adds a consumer MUST; it is proposed within the v0.1 working draft before 1.0 under Section 9.3, and the version skew (consumers built to the earlier text, APM 0.41.0 and earlier, refuse a project or dependency that declares the empty list, before any write) is named by the Section 4.2.1 compatibility note. Appendix C, Sections 4.9 and 11.3.2, the requirements manifest and conformance coverage are updated; the statement count rises to 154 (149 MUST, 5 SHOULD). `lockfile_version` is unchanged. |
+
+### 0.1.94 (proposed): personal harness overlay
+
+Proposed 2026-12-15 for pull request #6608 (team model, epic #6609). The
+team decides what a project installs (`apm.yml`, `apm.lock.yaml`) and may
+declare its harnesses in `targets:`; each developer may add a harness of
+their own as a personal overlay that never edits a shared file. This
+entry extends the personal-output rule of proposed amendment 0.1.89
+(req-mf-030 clause (e), `targets: []`) to every
+project with a team target set; the two do not differ where both apply.
+
+Proposed Section 8.4 statement (consumer):
+
+When a project's team target set is declared by `targets:` (the empty
+list of 0.1.89 included) or inferred from its committed lockfile and
+tracked harness folders, and the project is a git working copy, a
+conforming **consumer** MAY also deploy to targets outside that set that
+belong to this developer (personal targets). A personal target is chosen,
+first source that names any: `--target` naming a target outside the team
+set; a choice saved for this working copy outside version control; the
+user's configured default; the session marker of a harness installed in
+the user's home; a harness folder in the user's home; an untracked
+project folder. A tracked project folder is the team's signal and never
+selects a personal target, and a session marker alone never does. When a
+consumer deploys personal targets it MUST:
+
+- (a) plan team and personal outputs together before any write; the team
+  output wins every collision of destination, native entry or
+  harness-visible skill name, and an identical team output is reused, not
+  written twice;
+- (b) withhold, and name with its fix, a personal output whose destination
+  git tracks (merged files included), that would add content to a folder a
+  team harness reads, or whose harness does not load git-ignored files;
+- (c) write personal output only to a path excluded by a rule that is not
+  itself version-controlled, and never edit a shared file, as 0.1.89
+  clause (e) requires;
+- (d) record no personal output in the lockfile, which records the team
+  set only (as 0.1.89 clause (b) does for the empty set); personal records
+  live outside version control, per working copy, bound to its root
+  identity;
+- (e) never change a team verdict (policy, audit, drift) because of a
+  personal output;
+- (f) when a personal target is removed or its dependency uninstalled,
+  delete only files whose bytes match what the consumer recorded writing,
+  and keep and name edited ones, under the [req-lk-024](/apm/specs/openapm-v01/#req-lk-024)
+  evidence; native activation for a personal target follows 0.1.89
+  clause (f).
+
+Outside a git working copy, or with no team target set, there are no
+personal targets and selection is as in OpenAPM v0.1 Section 8.4.
+
+[req-tg-001](/apm/specs/openapm-v01/#req-tg-001) is revised in place so
+that the personal-target sources above are not auto-detection signals:
+they select a personal target only, never a team target. Under Section
+9.2 this relaxes a restriction: a consumer that deploys no personal
+target conforms as before, and one that deploys a personal target
+without (a) to (f) does not. Version skew: a consumer built to v0.1
+ignores the personal choice and deploys the team set only. APM ships
+this ahead of adoption (ruling R-AHEAD): CONFORMANCE reports req-tg-001
+partial with an amendment-ahead 0.1.94 note until the cut adopts it.
 
 ## OpenAPM 1.0.0-rc.1 notes

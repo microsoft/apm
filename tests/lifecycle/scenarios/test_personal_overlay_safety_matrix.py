@@ -51,10 +51,6 @@ PATHS = ("untracked", "tracked", "symlink-out", "hook-config", "apm-local")
 MODES = ("declared", "inferred")
 
 
-def _thread(line: str, why: str, match: str) -> KnownFailure:
-    return KnownFailure("#6608", f"review thread {line}: {why}", match, kind="deferred-design")
-
-
 _INFERRED_OFF = KnownFailure(
     "#5955",
     "inferred team mode is wired by #6616; on #6608 alone the overlay stays off",
