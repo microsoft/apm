@@ -45,9 +45,10 @@ class DiscoveryLogger(CommandLogger):
                     f"plugin {finding['name']}@{finding['marketplace']['name']}: "
                     f"apm install --global also deploys it to {', '.join(finding['also_deploys'])}"
                 )
+        from apm_cli.models.dependency.mcp import MCPDependency
+
         for entry in report.get("mcp_additions") or ():
-            # architecture-authority-exempt: dependency-target-subset
-            targets = entry.get("targets")
+            targets = MCPDependency.from_dict(entry).targets
             scoped = f" (targets: {', '.join(targets)})" if targets else ""
             self.info(f"apm.yml dependencies.mcp: {entry['name']}{scoped}")
         for entry in report.get("marketplace_additions") or ():
