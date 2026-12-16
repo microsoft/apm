@@ -135,8 +135,10 @@ def reconcile_dropped_targets(
 
 
 def _bytes_or_none(path: Path) -> bytes | None:
+    if not path.is_file() or path.is_symlink():
+        return None
     try:
-        return path.read_bytes() if path.is_file() and not path.is_symlink() else None
+        return path.read_bytes()  # sealed-source-exempt: a hook config or sidecar
     except OSError:
         return None
 
