@@ -94,12 +94,15 @@ def trusted_file_problem(fd: int, *, system: bool) -> str | None:
     return trust_problem(owner, aces, system=system, user=user)
 
 
-def directory_chain_problem(path: Path) -> str | None:
-    """Why a folder from the ProgramData known folder down to *path*'s folder is not
-    admin-only, or ``None``; the first missing folder ends the walk.
+def directory_chain_problem(path: Path) -> tuple[Path, str] | None:
+    """The first folder from the ProgramData known folder down to *path*'s folder that is
+    not admin-only, with why, or ``None``; the first missing folder ends the walk.
 
-    A file outside ProgramData has each of its ancestors checked instead.
+    A link (even a dangling one) is a folder that is checked, never skipped. A file
+    outside ProgramData has each of its ancestors checked instead.
     """
+    import os
+
     root = program_data_dir()
     folder = Path(path).parent
     try:
@@ -108,13 +111,13 @@ def directory_chain_problem(path: Path) -> str | None:
     except ValueError:
         chain = [*reversed(folder.parents), folder]
     for directory in chain:
-        if not directory.exists():
+        if not os.path.lexists(directory):
             return None
         try:
             owner, aces = security_of_path(directory)
         except (AttributeError, OSError, ValueError) as exc:
-            return f"folder {directory} cannot have its owner and permissions checked ({exc})"
+            return directory, f"cannot have its owner and permissions checked ({exc})"
         problem = trust_problem(owner, aces, system=True, user=None, directory=True)
         if problem is not None:
-            return f"folder {directory} {problem}"
+            return directory, problem
     return None

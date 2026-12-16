@@ -212,16 +212,38 @@ def _windows_trusted(descriptor: int, path: Path, *, system: bool) -> None:
     _windows_trusted_folders(path, system=system)
 
 
-def _windows_trusted_folders(path: Path, *, system: bool) -> None:
+#: Untrusted folders already named this process: the [!] prints once per folder.
+_UNTRUSTED_FOLDERS_NAMED: set[str] = set()
+
+
+def _windows_trusted_folders(path: Path, *, system: bool, absent: bool = False) -> None:
     """Every folder above the system file is admin-only, or the layer is refused: an
-    account that may empty one could remove the admin's file (#6724 thread 3)."""
+    account that may empty one could remove the admin's file (#6724 thread 3).
+
+    With no file there (*absent*), no working admin policy can live in that folder, so
+    one [!] names it and the layer stays absent: no cross-user denial of service.
+    """
     if not system:
         return
     from . import admin_windows
 
-    problem = admin_windows.directory_chain_problem(path)
-    if problem is not None:
-        raise AdminPolicyRefused(f"{path}: {problem}")
+    failure = admin_windows.directory_chain_problem(path)
+    if failure is None:
+        return
+    folder, problem = failure
+    if not absent:
+        raise AdminPolicyRefused(f"{path}: folder {folder} {problem}")
+    if str(folder) in _UNTRUSTED_FOLDERS_NAMED:
+        return
+    _UNTRUSTED_FOLDERS_NAMED.add(str(folder))
+    from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    _rich_warning(
+        f"{printable_ascii_text(str(folder))} is not admin-controlled ({problem}); an admin "
+        "policy placed there would be refused; ask an administrator to remove or re-own it",
+        symbol="warning",
+    )
 
 
 def read_trusted(path: Path, *, system: bool) -> bytes:
@@ -239,8 +261,11 @@ def read_trusted(path: Path, *, system: bool) -> bytes:
         try:
             descriptor = os.open(path, _FILE_FLAGS)
         except OSError as exc:
-            # An absent file under a folder another account may empty is refused, not absent.
-            _windows_trusted_folders(path, system=system)
+            import errno
+
+            # Under a folder another account controls: a file there is refused; no file
+            # is absent, named once.
+            _windows_trusted_folders(path, system=system, absent=exc.errno == errno.ENOENT)
             raise _open_failure(exc, path) from exc
         try:
             info = os.fstat(descriptor)
