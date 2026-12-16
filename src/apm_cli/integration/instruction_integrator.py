@@ -10,7 +10,6 @@ Content transforms are selected by the ``format_id`` field in
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -20,6 +19,7 @@ import yaml
 from apm_cli.core.remediation import INSTRUCTION_FRONTMATTER_REJECTED
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
+from apm_cli.integration.body_description import body_description
 from apm_cli.integration.targets import RULE_FORMATS
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
@@ -942,30 +942,9 @@ class InstructionIntegrator(BaseIntegrator):
         raw_description = metadata.get("description")
         description = "" if raw_description is None else str(raw_description).strip()
 
-        # Generate description from first content sentence if missing,
-        # skipping HTML comments and fenced code blocks.
+        # Derive a missing description from the body through its one owner.
         if not description:
-            fence = ""
-            in_comment = False
-            for line in body.splitlines():
-                text = line.strip()
-                if fence:
-                    fence = "" if text.startswith(fence) else fence
-                    continue
-                if text[:3] in ("```", "~~~"):
-                    fence = text[:3]
-                    continue
-                if in_comment or text.startswith("<!--"):
-                    in_comment = "-->" not in text
-                    continue
-                stripped = text.lstrip("#").strip()
-                if stripped:
-                    # End a non-heading sentence at a period followed by a space
-                    # or the line end, so "package.json" and "3.12" stay whole.
-                    if not text.startswith("#"):
-                        stripped = re.split(r"\.(?:\s|$)", stripped, maxsplit=1)[0].strip()
-                    description = stripped
-                    break
+            description = body_description(body)
 
         # Build Cursor Rules frontmatter
         parts = ["---"]
