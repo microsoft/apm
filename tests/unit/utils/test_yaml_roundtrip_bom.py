@@ -8,7 +8,7 @@ import pytest
 
 from apm_cli.utils.yaml_io import load_yaml_roundtrip, yaml_roundtrip_for
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
 
 BOM = "\ufeff"
 
