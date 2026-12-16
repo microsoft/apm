@@ -52,8 +52,8 @@ def _tree(snapshot: ArtifactSnapshotSet) -> tuple:
 TEAM = tuple(_world_manifest("team")["targets"])
 
 
-def receipt_files(world: World) -> dict:
-    """``receipt.files`` of the clone's overlay state (``<git-dir>/apm/harness-overlay.json``)."""
+def _overlay_state(world: World) -> dict:
+    """The clone's overlay state (``<git-dir>/apm/harness-overlay.json``)."""
     git_dir = subprocess.run(
         ["git", "-C", str(world.project), "rev-parse", "--absolute-git-dir"],
         capture_output=True,
@@ -61,8 +61,12 @@ def receipt_files(world: World) -> dict:
         check=False,
     ).stdout.strip()
     path = Path(git_dir) / "apm" / "harness-overlay.json"
-    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    return (data.get("receipt") or {}).get("files") or {}
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def receipt_files(world: World) -> dict:
+    """``receipt.files`` of the clone's overlay state."""
+    return (_overlay_state(world).get("receipt") or {}).get("files") or {}
 
 
 _FOLDER_PRIMITIVES = ("skills", "canvas")
@@ -156,12 +160,15 @@ class Scene:
 
     @property
     def personal(self) -> bool:
-        """A project install for a harness outside the declared team (#6608)."""
+        """A project install for a harness outside the declared team (#6608), unless the
+        team dropped it: a harness that left the team is never personal (T13)."""
         if self.scope != harness_contract.PROJECT:
             return False
         manifest = yaml.safe_load((self.world.project / "apm.yml").read_text(encoding="utf-8"))
         declared = (manifest or {}).get("targets")
-        return declared is not None and self.target not in declared
+        if declared is None or self.target in declared:
+            return False
+        return self.target not in (_overlay_state(self.world).get("left_team") or ())
 
     def recorded(self, personal: bool | None = None) -> list[str]:
         """The deploy-root-relative paths the install recorded for the package: the lock

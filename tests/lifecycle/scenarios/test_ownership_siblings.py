@@ -368,6 +368,65 @@ def _assert_left_team(scenario: Scenario, *dropped: str) -> None:
     assert_changes(again.changed, (), label="install after the narrow")
 
 
+def _left_team(world) -> list:
+    path = world.project / ".git/apm/harness-overlay.json"
+    state = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return state.get("left_team") or []
+
+
+def test_a_codex_narrow_keeps_a_shared_skill_root_for_the_remaining_team(lifecycle_world) -> None:
+    """#6608 T13 (QL step C, shared-root safety): codex and copilot both deploy skills
+    under .agents/skills. Narrowing [copilot, codex] to [copilot] remembers codex as
+    left the team (its lock records, whatever folder they live in), so the empty
+    .codex config folder never makes it personal, and copilot's shared skill keeps
+    its bytes."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    scenario = Scenario(world, ("p-skill",), policy="allow", targets=("copilot", "codex"))
+    scenario.run("install p-skill")
+    shared = world.project / ".agents/skills/p-skill/SKILL.md"
+    before = shared.read_bytes()
+    (world.project / ".codex").mkdir(exist_ok=True)  # codex's config dir, made on first run
+
+    scenario.set_targets("copilot")
+    step = scenario.run("install")
+
+    assert step.result.returncode == 0, step.output
+    assert shared.read_bytes() == before, step.output
+    assert "codex yours" not in " ".join(step.output.split()), step.output
+    assert _left_team(world) == ["codex"], step.output
+    scenario.finish()
+
+
+def test_a_codex_narrow_retires_its_own_skills_and_keeps_an_edited_one(lifecycle_world) -> None:
+    """#6608 T13 (QL step C): narrowing [claude, codex] to [claude] retires codex's
+    .agents/skills copies as a team narrow (a lock-recorded harness is never demoted
+    to personal by its empty .codex folder); a codex copy the user edited is kept."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    scenario = Scenario(world, ("p-skill", "p-child"), policy="allow", targets=("claude", "codex"))
+    scenario.run("install p-skill p-child")
+    gone = world.project / ".agents/skills/p-skill/SKILL.md"
+    claude_copy = world.project / ".claude/skills/p-skill/SKILL.md"
+    assert gone.is_file() and claude_copy.is_file()
+    claude_before = claude_copy.read_bytes()
+    (world.project / ".codex").mkdir(exist_ok=True)  # codex's config dir, made on first run
+    edited = ".agents/skills/p-child/SKILL.md"
+    mine = "---\nname: p-child\ndescription: My edit.\n---\n\nMine now.\n"
+    scenario.user_write(edited, mine)
+
+    scenario.set_targets("claude")
+    step = scenario.run("install")
+
+    assert step.result.returncode == 0, step.output
+    assert not gone.exists(), step.output
+    assert (world.project / edited).read_text(encoding="utf-8") == mine, step.output
+    assert claude_copy.read_bytes() == claude_before, step.output
+    assert "codex yours" not in " ".join(step.output.split()), step.output
+    assert _left_team(world) == ["codex"], step.output
+    scenario.finish()
+
+
 _PLUGIN_ROOT = ".agents/plugins/p-native-claude-bin"
 _PLUGIN_BIN = f"{_PLUGIN_ROOT}/bin/p-native-claude-bin"
 
@@ -1380,12 +1439,12 @@ _COPILOT_CHILD = "project:.agents/skills/p-child*"
 # lock declares p-skill; a dropped copilot copy goes only when the lock proves it.
 _TARGET_CHANGED: dict[tuple[str, str], tuple[str, ...]] = {
     ("edited", "single-widened"): (*_CLAUDE, _LOCK),
-    ("edited", "single-narrowed"): (*_CLAUDE, _COPILOT_CHILD, _LOCK),
+    ("edited", "single-narrowed"): (*_CLAUDE, _COPILOT_CHILD, _LOCK, _OVERLAY_STATE),
     ("edited", "multi-unchanged"): (),
     ("edited", "multi-widened"): ("project:.cursor",),
     ("edited", "multi-narrowed"): (*_CLAUDE, _LOCK, _OVERLAY_STATE),
     ("unowned", "single-widened"): (_CLAUDE[0], _LOCK),
-    ("unowned", "single-narrowed"): (_CLAUDE[0], _COPILOT_CHILD, _LOCK),
+    ("unowned", "single-narrowed"): (_CLAUDE[0], _COPILOT_CHILD, _LOCK, _OVERLAY_STATE),
     ("unowned", "multi-unchanged"): (),
     ("unowned", "multi-widened"): ("project:.cursor",),
     ("unowned", "multi-narrowed"): (_CLAUDE[0], _LOCK, _OVERLAY_STATE),
@@ -1406,7 +1465,7 @@ def test_a_target_change_keeps_the_users_skill(lifecycle_world, deployed, change
     step = scenario.run("install", credit=[_pair(deployed, TGT=change)], keep=_KEEP)
     assert_changes(step.changed, _TARGET_CHANGED[deployed, change], label=change)
     if _OVERLAY_STATE in _TARGET_CHANGED[deployed, change]:
-        _assert_left_team(scenario, "claude")
+        _assert_left_team(scenario, *sorted(set(before) - set(after)))
     scenario.finish()
 
 
