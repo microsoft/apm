@@ -134,8 +134,7 @@ def test_lifecycle_bug_ledger_regression_nodeids_exist() -> None:
             path = _REPOSITORY_ROOT / path_text
             assert path.is_file(), f"Missing regression test file: {path_text}"
             names = defined_by_path.setdefault(path, _defined_test_names(path))
-            # A parametrized id (test_journey[E03]) names its function's case.
-            assert leaf_name.partition("[")[0] in names, f"Missing regression test: {nodeid}"
+            assert leaf_name in names, f"Missing regression test: {nodeid}"
 
     for gap in ledger["known_gaps"]:
         path_text, separator, test_name = gap["bounded_by"].partition("::")
