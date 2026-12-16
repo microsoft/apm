@@ -583,3 +583,145 @@ def test_a_literal_credential_in_harness_settings_never_leaves_the_native_file(
     assert found["querydefault"]["status"] == "unsupported", found["querydefault"]
     assert recorded["refs"]["url"] == "https://mcp.example/mcp?key=${API_KEY}"
     assert recorded["refs"]["headers"] == {"Authorization": "Bearer ${TOKEN}"}
+
+
+_OTHER_HARNESSES = (".codex", ".copilot", ".kiro")
+
+
+def _user_world(tmp_path: Path, apm_binary_path: Path) -> _World:
+    """A user-scope world with Claude and three other user harnesses active."""
+    world = _outside_ci(_world(tmp_path, apm_binary_path, ("claude", "user"), plugins={}))
+    for name in _OTHER_HARNESSES:
+        (world.isolated.home / name).mkdir(exist_ok=True)
+    return world
+
+
+def _other_configs(world: _World) -> ArtifactSnapshotSet:
+    return ArtifactSnapshotSet.capture(
+        {name: world.isolated.home / name for name in _OTHER_HARNESSES}
+    )
+
+
+def test_a_user_scope_server_is_written_only_where_it_was_found(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Record 7775267323: apply gives the adopted server its own targets: (the harness it
+    was found in), never the manifest-wide list, so install -g leaves every other user
+    harness byte-identical; a server declared later still reaches all of them."""
+    world = _user_world(tmp_path, apm_binary_path)
+    others = _other_configs(world)
+
+    applied = world.run("init", "--discover", "--apply", "--yes", phase="apply")
+    assert "apm.yml dependencies.mcp: fs (targets: claude)" in applied.stdout, applied.stdout
+    manifest = load_yaml(world.manifest())
+    assert "targets" not in manifest, manifest
+    (server,) = manifest["dependencies"]["mcp"]
+    assert server["targets"] == ["claude"], server
+    world.run("install", phase="install")
+
+    assert _changed(others, _other_configs(world)) == set(), "fs spread to another harness"
+    lock = LockFile.read(world.isolated.home / ".apm" / "apm.lock.yaml")
+    assert lock.mcp_configs[_SERVER]["targets"] == ["claude"], lock.mcp_configs
+
+    manifest["dependencies"]["mcp"].append(
+        {"name": "later", "registry": False, "transport": "stdio", "command": "later-server"}
+    )
+    world.manifest().write_text(json.dumps(manifest) + "\n", encoding="ascii")
+    world.run("install", phase="install-later")
+    reached = {
+        name
+        for name in _OTHER_HARNESSES
+        if any(
+            "later-server" in path.read_text(encoding="utf-8", errors="replace")
+            for path in (world.isolated.home / name).rglob("*")
+            if path.is_file()
+        )
+    }
+    assert reached == set(_OTHER_HARNESSES), reached
+
+
+def test_two_user_scope_servers_each_stay_in_their_own_harness(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A server found only in Claude and another found only in Copilot each keep to the
+    harness they came from (record 7775267323)."""
+    world = _user_world(tmp_path, apm_binary_path)
+    copilot = world.isolated.home / ".copilot" / "mcp-config.json"
+    gh = {"type": "local", "command": "gh-server", "args": [], "env": {}, "tools": ["*"]}
+    copilot.write_text(json.dumps({"mcpServers": {"gh": gh}}, indent=2) + "\n")
+
+    world.run("init", "--discover", "--apply", "--yes", phase="apply")
+    servers = {s["name"]: s for s in load_yaml(world.manifest())["dependencies"]["mcp"]}
+    assert servers[_SERVER]["targets"] == ["claude"], servers
+    assert servers["gh"]["targets"] == ["copilot"], servers
+    world.run("install", phase="install")
+
+    codex_kiro = [world.isolated.home / ".codex", world.isolated.home / ".kiro"]
+    for root in codex_kiro:
+        for path in root.rglob("*"):
+            if path.is_file():
+                text = path.read_text(encoding="utf-8", errors="replace")
+                assert "gh-server" not in text and "server-filesystem" not in text, path
+    assert "server-filesystem" not in copilot.read_text(encoding="utf-8")
+
+
+def test_a_frozen_install_refuses_an_edited_per_server_target(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Editing the adopted server's targets: after install is drift --frozen refuses
+    (req-lk-006), with the lockfile unchanged."""
+    world = _user_world(tmp_path, apm_binary_path)
+    world.run("init", "--discover", "--apply", "--yes", phase="apply")
+    world.run("install", phase="install")
+    lock_path = world.isolated.home / ".apm" / "apm.lock.yaml"
+    before = lock_path.read_bytes()
+    manifest = load_yaml(world.manifest())
+    manifest["dependencies"]["mcp"][0]["targets"] = ["claude", "codex"]
+    world.manifest().write_text(json.dumps(manifest) + "\n", encoding="ascii")
+
+    frozen = world.run("install", "--frozen", phase="frozen", ok=False)
+
+    assert frozen.returncode != 0, frozen.stdout
+    assert lock_path.read_bytes() == before
+
+
+def test_an_adopted_plugin_names_every_harness_install_g_deploys_it_to(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Record 7775267323: a marketplace plugin dependency has no per-item targets:, so apply
+    names the other user harnesses install -g deploys it to, and install -g reaches
+    exactly those (a shared skills root counts for each harness reading it)."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    world = _outside_ci(
+        _world(
+            tmp_path,
+            apm_binary_path,
+            ("claude", "user"),
+            plugins={f"{_PLUGIN}@{_MARKET}": True},
+        )
+    )
+    for name in _OTHER_HARNESSES:
+        (world.isolated.home / name).mkdir(exist_ok=True)
+    env = {k: v for k, v in _serve_marketplace(world, tmp_path).items() if k not in CI_ENV_VARS}
+    world = dataclasses.replace(world, env=env)
+
+    applied = world.run("init", "--discover", "--apply", "--yes", phase="apply")
+    prefix = f"[i] plugin {_PLUGIN}@{_MARKET}: apm install --global also deploys it to "
+    (line,) = [line for line in applied.stdout.splitlines() if line.startswith(prefix)]
+    named = line[len(prefix) :].split(", ")
+    assert named == ["codex", "copilot", "kiro"], applied.stdout
+    world.run("install", "--no-policy", phase="install")
+
+    for harness in named:
+        profile = KNOWN_TARGETS[harness].for_scope(user_scope=True)
+        skills = profile.primitives["skills"]
+        root = world.isolated.home / (skills.deploy_root or profile.root_dir)
+        assert (root / skills.subdir / "tools-skill" / "SKILL.md").is_file(), harness
+    lock = load_yaml(world.isolated.home / ".apm" / "apm.lock.yaml")
+    recorded = {
+        record["target"]
+        for record in lock.get("deployments") or ()
+        if isinstance(record, dict) and "tools-skill" in str(record.get("value"))
+    }
+    assert recorded and recorded <= set(named), recorded
