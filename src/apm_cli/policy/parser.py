@@ -148,6 +148,36 @@ def _unpublished(version: SchemaVersion) -> bool:
 _SCHEMA_ATTR = "_apm_policy_schema"
 
 
+def _major_1_by_version() -> list[str]:
+    from ..models.openapm_schema_id import parse_version
+
+    return sorted(_PUBLISHED_FROM_MAJOR_1, key=lambda text: parse_version(text).sort_key())
+
+
+def _published_pins() -> str:
+    """The published policy schema URLs this APM names as pins.
+
+    The major-0 base id, then the major-1 ids in version order; not every
+    published revision (policy-v0.1.92 reads as policy-v0.1).
+    """
+    from ..models.openapm_schema_id import SCHEMA_BASE
+
+    names = [_POLICY_SCHEMA_ID] + [f"policy-{text}.schema.json" for text in _major_1_by_version()]
+    return " or ".join(SCHEMA_BASE + name for name in names)
+
+
+def _published_pin(major: int) -> str:
+    """The full published policy schema URL this APM reads for *major*.
+
+    Major 0 gives the base id policy-v0.1, not its newest 0.1.x revision.
+    """
+    from ..models.openapm_schema_id import SCHEMA_BASE
+
+    if major == 0:
+        return SCHEMA_BASE + _POLICY_SCHEMA_ID
+    return f"{SCHEMA_BASE}policy-{_major_1_by_version()[-1]}.schema.json"
+
+
 def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
     """Validate the ``$schema`` pin; raise when this APM cannot read the contract.
 
@@ -157,9 +187,9 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
         return None
     pin = data["$schema"]
     majors = " or ".join(f"major {major}" for major in sorted(_NEWEST_KNOWN))
-    from ..models.openapm_schema_id import SCHEMA_BASE, parse_schema_id
+    from ..models.openapm_schema_id import parse_schema_id
 
-    remedy = f"Upgrade APM, or set $schema to {SCHEMA_BASE}{_POLICY_SCHEMA_ID}"
+    pins = _published_pins()
     version = parse_schema_id(pin, "policy")
     if version is not None and version.major in _NEWEST_KNOWN and _unpublished(version):
         version = None
@@ -167,25 +197,34 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
         shown = printable_ascii_text(pin if isinstance(pin, str) else _type_name(pin))
         raise UnsupportedPolicySchemaError(
             f"apm-policy.yml $schema {shown!r} is not a published OpenAPM policy "
-            f"schema; this APM supports policy {majors}. {remedy}"
+            f"schema; this APM supports policy {majors}. Set $schema to a published "
+            f"policy schema this APM reads: {pins}"
         )
     if version.major not in _NEWEST_KNOWN:
         raise UnsupportedPolicySchemaError(
             f"apm-policy.yml $schema {printable_ascii_text(pin)} targets OpenAPM policy "
-            f"major {version.major}; this APM supports policy {majors}. {remedy}"
+            f"major {version.major}; this APM supports policy {majors}. Upgrade APM to a "
+            f"release that reads OpenAPM policy major {version.major}. Pin a published policy "
+            f"schema this APM reads only if the policy uses nothing beyond it: {pins}"
         )
     if _newer_than_reader(version):
         reader = _NEWEST_KNOWN[version.major]
         named = f"{version.major}.{version.minor}" if version.major == 0 else version.text
-        upgrade = f"Upgrade APM to a release that reads OpenAPM policy schema {named}."
+        upgrade = f"Upgrade APM to a release that reads OpenAPM policy schema {named}"
         if data.get("schema_required") is True:
             raise UnsupportedPolicySchemaError(
                 f"policy '{_policy_label(data)}' requires OpenAPM policy schema "
-                f"{named}; this APM reads {reader}. {upgrade}"
+                f"{named}; this APM reads {reader}. {upgrade}."
             )
+        provisional = (
+            ""
+            if version.major == 0
+            else f" Schema {named} is not known to be published, so a later APM may refuse it."
+        )
         warnings.append(
             f"policy uses schema {named}, newer than this APM supports "
-            f"({reader}); unknown fields are ignored. {upgrade}"
+            f"({reader}); unknown fields are ignored.{provisional} {upgrade}, or set $schema "
+            f"to {_published_pin(version.major)}, a published policy schema this APM reads."
         )
     return version
 

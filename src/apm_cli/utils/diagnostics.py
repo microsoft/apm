@@ -583,7 +583,7 @@ class DiagnosticCollector:
     def _render_overwrite_group(self, items: list[Diagnostic]) -> None:
         count = len(items)
         noun = "skill" if count == 1 else "skills"
-        _rich_warning(f"  [!] {count} {noun} replaced by a different package (last installed wins)")
+        _rich_warning(f"  [!] {count} {noun} replaced by a different package")
         if not self.verbose:
             _rich_info("    Run with --verbose to see details")
         else:

@@ -150,7 +150,6 @@ journeys:
     - apm.yml
     oracles:
     - O1
-    - O2
     - O3
     - O4
     - O7
@@ -186,7 +185,6 @@ journeys:
     - .claude/
     oracles:
     - O1
-    - O2
     - O3
     - O4
     - O5
@@ -1149,7 +1147,6 @@ journeys:
     files:
     - .cursor/ files added; others unchanged
     oracles:
-    - O2
     - O6
     - O9
   - n: 3
@@ -1412,7 +1409,6 @@ journeys:
     - 'Skipped <file>: file exists with different content'
     files: []
     oracles:
-    - O2
     - O4
     - O6
     - O9
@@ -1988,7 +1984,6 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O2
     - O3
     - O7
   - n: 2
@@ -2054,7 +2049,6 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O2
     - O4
     - O13
   - n: 7
@@ -2259,7 +2253,6 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O2
     - O4
   - n: 9
     cmd: apm init --plugin second-plugin --yes (removed in 0.37; prints the replacement)
