@@ -58,10 +58,30 @@ def _guid(text: str):
     return value
 
 
+class ReparseLeaf(OSError):
+    """The leaf is a reparse point (a symlink or junction), opened without following it.
+
+    ``owner`` is its owner SID when that could be read, else ``None``: the reader
+    ignores a link a non-administrator planted, as it does a user's file (#6724 T2).
+    """
+
+    def __init__(self, path, owner: str | None) -> None:
+        import errno
+
+        super().__init__(errno.ELOOP, "a reparse point", str(path))
+        self.owner = owner
+
+
 def security_of_fd(fd: int) -> tuple[str, list[Ace] | None]:
     """The owner SID and DACL entries of the open file *fd*; raises ``OSError`` on failure."""
-    import ctypes
     import msvcrt
+
+    return _security_of_handle(msvcrt.get_osfhandle(fd))
+
+
+def _security_of_handle(handle) -> tuple[str, list[Ace] | None]:
+    """The owner SID and DACL entries of the open Windows *handle*."""
+    import ctypes
     from ctypes import wintypes
 
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -79,7 +99,6 @@ def security_of_fd(fd: int) -> tuple[str, list[Ace] | None]:
         ctypes.POINTER(ctypes.c_void_p),
     ]
     advapi32.GetSecurityInfo.restype = wintypes.DWORD
-    handle = msvcrt.get_osfhandle(fd)
     # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
     status = advapi32.GetSecurityInfo(
         handle,
@@ -305,7 +324,11 @@ def open_no_reparse(path) -> int:
             # ignorable denied-open EACCES (#6724 S6).
             raise OSError(errno.EIO, "GetFileInformationByHandleEx failed")
         if info.FileAttributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
-            raise OSError(errno.ELOOP, "a reparse point", str(path))
+            try:
+                owner = _security_of_handle(handle)[0]
+            except (AttributeError, OSError, ValueError):
+                owner = None  # unreadable: refused as any link is
+            raise ReparseLeaf(path, owner)
         return msvcrt.open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
     except BaseException:
         kernel32.CloseHandle(handle)

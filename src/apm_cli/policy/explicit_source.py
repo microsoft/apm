@@ -115,12 +115,17 @@ def active_explicit_policy_source() -> str | None:
 
 
 def explicit_source_needs_standalone_check(apm_package, project_root=None) -> bool:
-    """True when a named source (``--policy`` or a selected APM_POLICY_SOURCE)
-    is active and no APM dependency gate will load it (no APM dependencies):
-    the caller must route it alone."""
+    """True when a named source (``--policy`` or a selected APM_POLICY_SOURCE), or an
+    admin policy layer, applies and no APM dependency gate will load it (no APM
+    dependencies): the caller must route it alone."""
     if apm_package.has_any_apm_dependencies():
         return False
     if active_explicit_policy_source() is not None:
+        return True
+    from .admin_source import admin_layer_applies
+
+    if admin_layer_applies():
+        # A machine policy applies to every project, dependency-free too (#6724 T3).
         return True
     from pathlib import Path
 

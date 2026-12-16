@@ -410,6 +410,15 @@ def _read_trusted(path: Path, *, system: bool) -> bytes:
         except OSError as exc:
             import errno
 
+            owner = getattr(exc, "owner", None)
+            if (
+                system
+                and exc.errno == errno.ELOOP
+                and owner
+                and not admin_windows.is_admin_sid(owner)
+            ):
+                # T2: a link a non-administrator planted is theirs, like a file (S4).
+                _ignore_user_owned(path, owner)
             if system and exc.errno == errno.EACCES:
                 creatable = admin_windows.users_may_create_in(path.parent)
                 if creatable:
@@ -598,6 +607,12 @@ def _refuse_host_qualified_extends(path: Path, document: object) -> None:
         f"(leaf: local admin file, extends: {printable_ascii_text(extends)}); "
         "an admin policy file may extend only a local file"
     )
+
+
+def admin_layer_applies() -> bool:
+    """Whether any admin layer loaded or was refused this invocation (#6724 T3): a
+    command whose own policy gate does not run (no dependencies) must still route it."""
+    return any(read.layer is not None or read.refused is not None for read in _read_layers())
 
 
 def required_admin_file() -> AdminPolicyFile | None:
