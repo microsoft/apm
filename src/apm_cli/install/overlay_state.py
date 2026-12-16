@@ -266,25 +266,31 @@ class RetireResult:
 
 
 def _root_identity(project_root: Path) -> list:
-    """(st_dev, st_ino) plus the project's manifest name. A new project that reuses
-    a deleted one's inode differs by name, so it never inherits that receipt: an
-    identity that does not match in full loads nothing, and nothing is retired."""
+    """(st_dev, st_ino) of the project folder plus (dev, ino) of this worktree's own
+    git dir and of the common git dir; all must match. A new project or worktree that
+    reuses a deleted one's folder inode differs in its git dirs, so it never inherits
+    that receipt: a partial match loads nothing and retires nothing (fail closed)."""
     stat = project_root.resolve().stat()
-    return [stat.st_dev, stat.st_ino, _manifest_name(project_root)]
+    return [stat.st_dev, stat.st_ino, *_git_identity(project_root)]
 
 
-def _manifest_name(project_root: Path) -> str:
-    """The ``name:`` of the project's apm.yml (read as text, a small regular file)."""
-    from apm_cli.utils.path_security import read_regular_file
-
+def _git_identity(project_root: Path) -> list:
+    """(dev, ino) of this worktree's own git dir and of the common git dir: linked
+    worktrees share the common dir but never their own; a move keeps both inodes."""
+    checkout = _checkout(project_root)
+    if checkout is None:
+        return []
+    own = checkout.git_dir
     try:
-        text = read_regular_file(project_root / "apm.yml").decode("utf-8", errors="replace")
-    except (OSError, ValueError):
-        return ""
-    for line in text.splitlines():
-        if line.startswith("name:"):
-            return line[len("name:") :].strip().strip("'\"")
-    return ""
+        pointer = (own / "commondir").read_text(encoding="utf-8").strip()
+        common = (own / pointer).resolve() if pointer else own
+    except OSError:
+        common = own
+    try:
+        a, b = os.stat(own), os.stat(common)
+    except OSError:
+        return []
+    return [[a.st_dev, a.st_ino], [b.st_dev, b.st_ino]]
 
 
 def file_digest(path: Path) -> str | None:
@@ -364,7 +370,28 @@ def _recorded_offset(project_root: Path, roots: Mapping, identity: list[int]) ->
             # The same directory (inode) under a moved clone: its current offset.
             recorded = _root_offset(project_root, root)
             return recorded if recorded is not None else _offset(project_root)
+    if any(list(ident)[:2] == identity[:2] for ident in roots.values()):
+        _warn_foreign_receipt(project_root)
     return None
+
+
+_WARNED_FOREIGN: set[str] = set()
+
+
+def _warn_foreign_receipt(project_root: Path) -> None:
+    """Fail closed: a receipt recorded at this folder's inode by another project (a
+    reused inode, another worktree) is never applied; nothing it lists is retired."""
+    key = project_root.resolve().as_posix()
+    if key in _WARNED_FOREIGN:
+        return
+    _WARNED_FOREIGN.add(key)
+    from apm_cli.utils.console import _rich_warning
+
+    _rich_warning(
+        "Personal files recorded for another project at this folder were kept, not "
+        "removed: this clone cannot prove APM wrote them for this project.",
+        symbol="warning",
+    )
 
 
 def _owned_by(entry: Mapping, identity: list[int], offset: str) -> bool:

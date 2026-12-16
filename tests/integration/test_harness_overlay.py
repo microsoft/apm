@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -480,28 +481,80 @@ def test_a_linked_worktree_keeps_overlay_and_profile_state_side_by_side(
     assert overlay.read_saved_choice(project) is None  # the main worktree has its own
 
 
-def test_a_reused_inode_with_another_project_never_inherits_a_receipt(
-    tmp_path: Path, home: Path
+def _reuse_inode_of(monkeypatch, *git_dirs: Path) -> None:
+    """At the os boundary: *git_dirs* now report another inode, as a new checkout
+    whose project folder reuses a deleted one's (dev, ino) would."""
+    real = os.stat
+    fresh = {os.path.realpath(path) for path in git_dirs}
+
+    def stat(path, *args, **kwargs):
+        found = real(path, *args, **kwargs)
+        if isinstance(path, (str, Path)) and os.fspath(path) in fresh:
+            fields = list(found[:10])
+            fields[1] += 1_000_003
+            return os.stat_result(fields)
+        return found
+
+    monkeypatch.setattr(os, "stat", stat)
+
+
+def _recorded_files(project: Path) -> list[str]:
+    state = json.loads(overlay.state_path(project).read_text(encoding="utf-8"))
+    return sorted(state["receipt"]["files"])
+
+
+def test_a_reused_inode_in_a_new_worktree_of_the_same_repo_retires_nothing(
+    tmp_path: Path, home: Path, monkeypatch, capsys
 ) -> None:
-    """QL (#6608): (st_dev, st_ino) alone could match a new project that reuses a
-    deleted one's inode. The manifest name is part of the identity, and a partial
-    match loads nothing, so nothing is retired (fail closed)."""
+    """QL/L1 (#6608): (st_dev, st_ino) alone matched a new linked worktree (same
+    common git dir) whose folder reuses a deleted one's inode. The worktree's own git
+    dir is part of the identity: a partial match keeps the receipt, warns once, and
+    retires nothing (fail closed)."""
+    from apm_cli.personal import store
+
     project = _repo(tmp_path / "p")
-    (project / "apm.yml").write_text("name: first\nversion: 1.0.0\n", encoding="utf-8")
+    _commit(project, "README.md")
+    env = {"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@x", "GIT_COMMITTER_NAME": "a"}
+    subprocess.run(
+        ["git", "-C", str(project), "commit", "--quiet", "-m", "init"],
+        check=True,
+        env={**os.environ, **env, "GIT_COMMITTER_EMAIL": "a@x"},
+    )
+    linked = tmp_path / "linked"
+    subprocess.run(
+        ["git", "-C", str(project), "worktree", "add", "--quiet", str(linked)], check=True
+    )
+    overlay.save_receipt(linked, {".cursor/a.mdc": _written(linked, ".cursor/a.mdc")})
+    _reuse_inode_of(monkeypatch, store.find_checkout(linked).git_dir)
+
+    result = overlay.retire_personal(linked, keep=[])
+    overlay.retire_personal(linked, keep=[])
+
+    assert result.deleted == () and (linked / ".cursor/a.mdc").is_file()
+    assert _recorded_files(linked) == [".cursor/a.mdc"]
+    assert capsys.readouterr().out.count("were kept, not removed") == 1
+
+
+def test_a_reused_inode_with_another_project_retires_nothing(
+    tmp_path: Path, home: Path, monkeypatch
+) -> None:
+    """QL/L1 (#6608): a new clone (own and common git dir both new) at a reused
+    folder inode never inherits the old receipt; nothing is retired."""
+    project = _repo(tmp_path / "p")
     overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
-    # The same directory (same inode) now holds another project.
-    (project / "apm.yml").write_text("name: second\nversion: 1.0.0\n", encoding="utf-8")
+    _reuse_inode_of(monkeypatch, project / ".git")
 
     result = overlay.retire_personal(project, keep=[])
 
     assert overlay.load_receipt(project) == {}
     assert result.deleted == () and (project / ".cursor/a.mdc").is_file()
+    assert _recorded_files(project) == [".cursor/a.mdc"]
 
 
 def test_a_real_move_keeps_the_receipt_under_the_full_identity(tmp_path: Path, home: Path) -> None:
-    """Control: the same project moved (same inode, same manifest name) keeps its receipt."""
+    """Control: the same clone moved (folder and git dirs keep their inodes) keeps
+    its receipt, so its stale personal file is retired."""
     project = _repo(tmp_path / "p")
-    (project / "apm.yml").write_text("name: first\nversion: 1.0.0\n", encoding="utf-8")
     overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
     moved = tmp_path / "moved"
     project.rename(moved)
