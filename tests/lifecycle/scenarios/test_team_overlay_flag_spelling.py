@@ -143,7 +143,8 @@ _CLAUDE_ONLY = (
 
 
 def _outcome(base: Path, argv: tuple[str, ...], *, policy: bool) -> tuple:
-    """(rc, status lines with paths and timings normalised, written paths, lock changed)."""
+    """The run's result, then (status lines, paths and timings normalised; written paths;
+    whether the lock changed)."""
     base.mkdir()
     world = TeamWorld(base)
     _team(world)
@@ -164,7 +165,7 @@ def _outcome(base: Path, argv: tuple[str, ...], *, policy: bool) -> tuple:
             line = line.replace(str(base.resolve()), "<world>").replace(str(base), "<world>")
             lines.append(_SECONDS.sub("<t>", line.strip()))
     written = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
-    return result.returncode, lines, written, world.lock_bytes(bob) != lock_before
+    return result, (lines, written, world.lock_bytes(bob) != lock_before)
 
 
 @pytest.mark.parametrize(
@@ -185,8 +186,11 @@ def test_every_spelling_of_the_selection_gets_the_target_flag_outcome(
         if command == "install"
         else ("update", "--target", harness, "--yes")
     )
-    reference = _outcome(tmp_path / "target", ("install", "--target", harness), policy=policy)
+    reference, expected = _outcome(
+        tmp_path / "target", ("install", "--target", harness), policy=policy
+    )
 
-    outcome = _outcome(tmp_path / "spelled", spelled, policy=policy)
+    result, outcome = _outcome(tmp_path / "spelled", spelled, policy=policy)
 
-    assert outcome == reference, (spelled, outcome, reference)
+    assert result.returncode == reference.returncode, (spelled, outcome, expected)
+    assert outcome == expected, (spelled, outcome, expected)
