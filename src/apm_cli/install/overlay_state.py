@@ -353,10 +353,56 @@ def stamped_digest(path: Path) -> tuple[str | None, tuple[int, ...], int]:
     return digest, (stamp if digest is not None else ()), verified_at
 
 
-def personal_outputs(project_root: Path, extra: Iterable[str] = ()) -> set[str]:
-    """This clone's personal files APM wrote (its overlay receipt), plus *extra* ones
-    this run wrote and will receipt when it commits: APM's, never unmanaged (#6608)."""
-    return {*load_receipt(project_root), *extra}
+def excluded_personal_files(project_root: Path) -> frozenset[str]:
+    """This clone's receipted personal files that APM's managed ``.git/info/exclude``
+    block keeps out of git and that still hold their receipted bytes (#5955 (c)).
+
+    An audit may classify these as personal, never as unmanaged or unrecorded, and a
+    receipt never makes a file count as locked. A file whose exclude line was removed
+    (committable) or whose bytes changed does not qualify.
+    """
+    receipt = load_receipt(project_root)
+    located = exclude_target(project_root) if receipt else None
+    if located is None:
+        return frozenset()
+    exclude, worktree = located
+    try:
+        listed = _block_patterns(exclude.read_bytes().decode("utf-8"), worktree)
+        offset = project_root.resolve().relative_to(worktree).as_posix()
+    except (OSError, UnicodeDecodeError, ValueError):
+        return frozenset()
+    return frozenset(
+        name
+        for name, entry in receipt.items()
+        if exclude_pattern(name if offset == "." else f"{offset}/{name}") in listed
+        and contained_file(project_root, name)
+        and _bytes_held(project_root / name, entry)
+    )
+
+
+def _block_patterns(existing: str, worktree: Path) -> frozenset[str]:
+    """The patterns of this worktree's managed block; none for an unterminated one."""
+    key = _block_key(worktree)
+    lines = [line.rstrip("\r\n") for line in existing.splitlines()]
+    if BLOCK_START + key not in lines:
+        return frozenset()
+    rest = lines[lines.index(BLOCK_START + key) + 1 :]
+    if BLOCK_END + key not in rest:
+        return frozenset()
+    return frozenset(rest[: rest.index(BLOCK_END + key)])
+
+
+def _bytes_held(path: Path, entry: ReceiptEntry) -> bool:
+    """Whether *path* still holds *entry*'s bytes: an aged, unchanged stat token, else a hash."""
+    from apm_cli.utils.stat_token import stamp_of, trusted
+
+    try:
+        status = os.lstat(path)
+    except OSError:
+        return False
+    if trusted(entry.stamp, entry.verified_at) and stamp_of(status) == tuple(entry.stamp):
+        return True
+    return file_digest(path) == entry.sha256
 
 
 def personal_claims(project_root: Path, personal: Iterable[str]) -> dict[str, tuple]:
