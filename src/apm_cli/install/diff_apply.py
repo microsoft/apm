@@ -84,15 +84,6 @@ class Decline(Exception):
     """The fast path cannot prove the result: run the full pipeline."""
 
 
-def _decided_noop(project_root: Path, noop: str) -> str:
-    """The decide seam's no-op, unless the .gitattributes block would change (#6415)."""
-    from apm_cli.install.helpers.gitattributes import block_would_change
-
-    if block_would_change(project_root):
-        return "a change (the .gitattributes block would change)"
-    return noop
-
-
 def _trace(message: str) -> None:
     if os.environ.get("APM_INSTALL_FAST_PATH", "").strip().lower() in {"trace", "decide"}:
         sys.stderr.write(f"[i] install fast path: {message}\n")
@@ -850,7 +841,9 @@ def try_apply(
             project_root, lock, fetch, frozen_disposition
         ):
             if decide_only:
-                _trace(_decided_noop(project_root, "no-op (attested record)"))
+                from apm_cli.install.helpers.gitattributes import decided_noop
+
+                _trace(decided_noop(project_root, "no-op (attested record)"))
                 return True
             raise _AttestedCommitted(
                 _commit_attested(
@@ -883,10 +876,12 @@ def try_apply(
             _verify_staged(project_root, lock, stage_root, targets, fetch, bool(packages))
             if decide_only:
                 # Test seam (APM_INSTALL_FAST_PATH=decide): report the decision, write nothing.
+                from apm_cli.install.helpers.gitattributes import decided_noop
+
                 _trace(
                     f"applied a verified diff ({len(files)} files)"
                     if files or packages
-                    else _decided_noop(project_root, "no-op (desired state already deployed)")
+                    else decided_noop(project_root, "no-op (desired state already deployed)")
                 )
                 return True
 

@@ -687,6 +687,13 @@ def block_would_change(project_root: Path) -> bool:
     return marking_drift(project_root) is not None
 
 
+def decided_noop(project_root: Path, noop: str) -> str:
+    """The fast path's decide-seam no-op, unless the block would change (#6415)."""
+    if block_would_change(project_root):
+        return "a change (the .gitattributes block would change)"
+    return noop
+
+
 def sync_generated_marking(project_root: Path, *, logger: Any = None) -> None:
     """Bring the managed block in line with the recorded ``apm.lock.yaml``."""
     _sync(_Target(project_root), logger=logger)
