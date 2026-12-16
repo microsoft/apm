@@ -2646,12 +2646,14 @@ def test_a_target_policy_judges_where_the_team_lsp_write_lands(tmp_path: Path) -
     assert "copilot" in result.stdout + result.stderr, args
 
 
+@pytest.mark.parametrize("policy_present", [True, False], ids=["policy", "no-policy"])
 def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
-    tmp_path: Path,
+    tmp_path: Path, policy_present: bool
 ) -> None:
     # #6608 QL FPpH4 (fail closed): a server only a dependency's manifest declares is
     # unknown to the policy check on a first install, so the service stage writes it
     # to no target policy did not judge: one [!] names it, the rest of the run proceeds.
+    # Control (QL): with no org target policy the server is written as before.
     from tests.lifecycle.world.packages import INERT_COMMAND
 
     world = TeamWorld(tmp_path)
@@ -2682,16 +2684,21 @@ def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
         "compilation:\n  target:\n    allow:\n      - claude\n",
         encoding="utf-8",
     )
-    bob.env["APM_POLICY_SOURCE"] = str(policy)
+    if policy_present:
+        bob.env["APM_POLICY_SOURCE"] = str(policy)
 
     result = bob.apm("install", "--target", "claude")
 
     args = _args(bob, result)
     assert result.returncode == 0, args
-    assert not lsp.exists(), args
     warned = [line for line in result.stdout.splitlines() if "[!]" in line and "dep-lsp" in line]
-    assert len(warned) == 1, args
     assert (bob.project / ".claude" / "skills" / "review").is_dir(), args
+    if policy_present:
+        assert not lsp.exists(), args
+        assert len(warned) == 1, args
+    else:
+        assert lsp.is_file() and "dep-lsp" in lsp.read_text(encoding="utf-8"), args
+        assert warned == [], args
 
 
 def test_outside_git_an_undeclared_target_gets_its_mcp_servers_as_before(tmp_path: Path) -> None:
