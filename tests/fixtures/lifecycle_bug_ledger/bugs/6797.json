@@ -21,7 +21,7 @@
     "tests/lifecycle/scenarios/test_graph_version.py::test_a_ghost_range_steers_the_pick_but_is_never_recorded",
     "tests/lifecycle/scenarios/test_graph_version.py::test_an_empty_set_names_a_ghost_range_with_the_release_that_declared_it",
     "tests/lifecycle/scenarios/test_graph_version.py::test_disjoint_version_ranges_fail_closed_naming_both_chains",
-    "tests/lifecycle/scenarios/test_graph_version.py::test_an_old_lock_whose_resolved_by_misnames_the_range_only_rewrites_that_pair",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_an_old_lock_whose_pair_names_two_chains_keeps_its_parent_and_repairs_the_range",
     "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_reselection_lists_tags_once_and_records_a_final_chain",
     "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_root_entry_with_several_root_edges_records_the_first_root_range"
   ],

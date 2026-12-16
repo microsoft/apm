@@ -820,12 +820,14 @@ def test_compatible_version_ranges_still_resolve(lifecycle_world, tagged_reposit
     scenario.finish()
 
 
-def test_an_old_lock_whose_resolved_by_misnames_the_range_only_rewrites_that_pair(
+def test_an_old_lock_whose_pair_names_two_chains_keeps_its_parent_and_repairs_the_range(
     lifecycle_world, tagged_repository
 ) -> None:
-    """#6797 rule (e) (QL record 7776150152): an older APM could record resolved_by for one
-    chain beside another chain's range. ``--frozen`` replays that lock unchanged; the next
-    plain install rewrites only resolved_by, keeping versions, commits and deployments."""
+    """#6797 rule (e) (QL record 7776150152) and 0.1.101 replay repair: an older APM could
+    record resolved_by for g-two beside g-one's range. ``--frozen`` replays that lock
+    unchanged; the next plain install keeps the still-attributable locked parent g-two
+    and repairs only the range to g-two's ``~1.0.0``, keeping versions, commits and
+    deployments, from local data alone."""
     scenario, _ = _range_parents(lifecycle_world, "^1.0.0", "~1.0.0")
     scenario.run("install g-one g-two")
     good = scenario.lock_path.read_bytes()
@@ -837,6 +839,11 @@ def test_an_old_lock_whose_resolved_by_misnames_the_range_only_rewrites_that_pai
     scenario.source_moved()
     old = scenario.lock_path.read_bytes()
     assert old != good
+    row.constraint = "~1.0.0"
+    repaired = scenario.lock_path.with_name("repaired.lock.yaml")
+    lock.write(repaired)
+    expected = repaired.read_bytes()
+    repaired.unlink()
 
     frozen = scenario.run("install --frozen")
     assert_changes(frozen.changed, (), label="frozen keeps an old attribution")
@@ -851,8 +858,8 @@ def test_an_old_lock_whose_resolved_by_misnames_the_range_only_rewrites_that_pai
         healed = scenario.run("install")
     finally:
         hidden.rename(origin)
-    assert_changes(healed.changed, ("project:apm.lock.yaml",), label="attribution only")
-    assert scenario.lock_path.read_bytes() == good
+    assert_changes(healed.changed, ("project:apm.lock.yaml",), label="range repaired only")
+    assert scenario.lock_path.read_bytes() == expected
     scenario.assert_deployed()
     scenario.finish()
 

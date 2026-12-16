@@ -351,13 +351,7 @@ class ImmutableRequirements:
         if not declaring:
             return None
         chain = next(
-            (
-                r
-                for r in declaring
-                if (r.parent.get_unique_key() if r.parent is not None else None)
-                == locked.resolved_by
-            ),
-            declaring[0],
+            (r for r in declaring if _names_parent(r.parent, locked.resolved_by)), declaring[0]
         )
         return RangePick(
             locked.version, release[1], chain.dependency.reference, chain.parent, replayed=True
@@ -408,10 +402,7 @@ class ImmutableRequirements:
             # lock names, else the shallowest, then first (no candidate tags).
             locked = self._lockfile.get_dependency(key) if self._lockfile else None
             named = locked.resolved_by if locked is not None else None
-            return next(
-                (r for r in final if r.parent is not None and r.parent.get_unique_key() == named),
-                final[0],
-            )
+            return next((r for r in final if _names_parent(r.parent, named)), final[0])
         version = parse_semver(pick.version)
         seen = self._seen(key)
         releases = self._releases.get(key, [])
@@ -422,7 +413,11 @@ class ImmutableRequirements:
     def _release_list(self, key: str, dep: DependencyReference) -> list[tuple[SemVer, str]]:
         """Every semver release tag of *key*'s repository, listed once per run."""
         if key not in self._releases:
-            from apm_cli.deps.git_semver_resolver import DEFAULT_TAG_PATTERNS, iter_semver_tags
+            from apm_cli.deps.git_semver_resolver import (
+                DEFAULT_TAG_PATTERNS,
+                FALLBACK_BARE_PATTERN,
+                iter_semver_tags,
+            )
             from apm_cli.install.helpers.ref_reuse import git_semver_package_name
             from apm_cli.marketplace.ref_resolver import RemoteRef as TagRef
 
@@ -434,8 +429,10 @@ class ImmutableRequirements:
                 for remote in self._resolver.list_remote_refs(dep.source_reference)
                 if remote.ref_type == GitReferenceType.TAG
             ]
-            found = iter_semver_tags(
-                refs, package_name=git_semver_package_name(dep), patterns=DEFAULT_TAG_PATTERNS
+            name = git_semver_package_name(dep)
+            # The resolver's own policy: bare version tags only when no pattern matches.
+            found = iter_semver_tags(refs, package_name=name, patterns=DEFAULT_TAG_PATTERNS) or (
+                iter_semver_tags(refs, package_name=name, patterns=(FALLBACK_BARE_PATTERN,))
             )
             self._releases[key] = sorted({(v, tag) for v, tag, _sha, _p in found})
         return self._releases[key]
@@ -628,6 +625,13 @@ class ImmutableRequirements:
         if not is_full_revision_pin(commit):
             raise ValueError("Reference did not resolve to a full commit")
         return commit.lower()
+
+
+def _names_parent(parent: DependencyReference | None, recorded: str | None) -> bool:
+    """Whether a lock's ``resolved_by`` names *parent* (unique key or canonical repo)."""
+    if parent is None or not recorded:
+        return parent is None and not recorded
+    return recorded in {parent.get_unique_key(), parent.canonical_repo_url}
 
 
 def _admits(requirement: _Requirement, version: SemVer) -> bool:
