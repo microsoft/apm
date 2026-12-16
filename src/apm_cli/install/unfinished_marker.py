@@ -27,6 +27,10 @@ MARKER = ".apm-install-unfinished"
 _CREATED: set[Path] = set()
 
 
+# Markers this process could not remove and already named (one [x] per marker).
+_LEFT: set[Path] = set()
+
+
 def marker_path(workspace: Path) -> Path:
     """Where *workspace*'s marker lives; ``apm_modules`` is never tracked."""
     return Path(os.path.abspath(workspace)) / "apm_modules" / MARKER
@@ -38,9 +42,19 @@ def marked(workspace: Path) -> bool:
     from apm_cli.utils.path_security import status_or_none
 
     try:
-        return status_or_none(marker_path(workspace)) is not None
+        return _linked_modules(workspace) or status_or_none(marker_path(workspace)) is not None
     except OSError:
         return True  # it cannot be ruled out: the reader stops on what it can read (#6649)
+
+
+def _linked_modules(workspace: Path) -> bool:
+    """``apm_modules`` is a link (a shared store, or a loop): nothing is written through
+    it, and it counts as marked, so its readers always take the full check (#6649).
+    Cost: one lstat per reader; one APM-home listing per command, linked layouts only."""
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
+
+    status = status_or_none(marker_path(workspace).parent)
+    return status is not None and is_link_stat(status)
 
 
 def mark(workspace: Path, record: Path | None = None) -> None:
@@ -58,6 +72,8 @@ def mark(workspace: Path, record: Path | None = None) -> None:
     """
     from apm_cli.utils.path_security import folder_without_links, status_or_none
 
+    if _linked_modules(workspace):
+        return  # never written through a link: a linked apm_modules counts as marked
     path = marker_path(workspace)
     missing, folder = [], path.parent
     while status_or_none(folder) is None:
@@ -123,6 +139,8 @@ def listed(workspace: Path) -> list[Path]:
     from apm_cli.install.manifest_journal import is_record_path
     from apm_cli.utils.path_security import read_regular_file
 
+    if _linked_modules(workspace):
+        return []  # never read through a link: the full check covers it (#6649)
     try:
         text = read_regular_file(marker_path(workspace)).decode("utf-8", errors="replace")
     except FileNotFoundError:
@@ -245,6 +263,11 @@ def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:
     """
     if journals_left() or not _removals_flushed():
         return  # a marker kept for nothing costs a reader one APM-home read, no more
+    try:
+        if _linked_modules(workspace):
+            return  # nothing was written through the link (#6649)
+    except OSError:
+        return  # apm_modules cannot be inspected: never act on it
     path = marker_path(workspace)
     try:
         _unlink_marker(path)
@@ -253,7 +276,9 @@ def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:
     except OSError as exc:  # through a link it is another folder's marker (#6649)
         from apm_cli.utils.console import _rich_error
 
-        _rich_error(f"APM left the install marker {path} in place: {exc}", symbol="error")
+        if path not in _LEFT:  # both journals of one install settle here: named once
+            _LEFT.add(path)
+            _rich_error(f"APM left the install marker {path} in place: {exc}", symbol="error")
         return
     if path.parent in _CREATED:
         _CREATED.discard(path.parent)

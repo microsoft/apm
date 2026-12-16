@@ -1146,3 +1146,52 @@ def test_an_unlistable_record_store_never_reads_as_naming_no_workspace(tmp_path:
 
     assert kept == [tmp_path / "S"]
     assert workspaces_naming(tmp_path / "S" / "apm.yml") == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_linked_apm_modules_is_never_written_through_and_counts_as_marked(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """QL #6649 class B: apm_modules -> a shared store is never written through, yet both
+    projects that share it count as marked, so their readers take the full check."""
+    from apm_cli.install import unfinished_marker
+
+    store = tmp_path / "store"
+    store.mkdir()
+    (workspace / "apm_modules").symlink_to(store, target_is_directory=True)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "apm_modules").symlink_to(store, target_is_directory=True)
+
+    unfinished_marker.mark(workspace)
+
+    assert sorted(store.iterdir()) == []
+    assert unfinished_marker.marked(workspace) and unfinished_marker.marked(other)
+    assert unfinished_marker.listed_records(workspace) == []
+    unfinished_marker.clear(workspace, lambda: False)
+    assert (workspace / "apm_modules").is_symlink() and sorted(store.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_looping_apm_modules_lists_no_unreadable_record(workspace: Path) -> None:
+    """A looping apm_modules is linked: marked, with no 'record APM cannot read' (#6649)."""
+    from apm_cli.install import unfinished_marker
+
+    (workspace / "apm_modules").symlink_to(workspace / "apm_modules")
+
+    assert unfinished_marker.marked(workspace)
+    assert unfinished_marker.listed_records(workspace) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a directory unlink error differs on Windows")
+def test_a_marker_that_cannot_be_removed_is_named_once(workspace: Path, capsys) -> None:
+    """Both journals of one install settle through clear(): the [x] is printed once (I9)."""
+    from apm_cli.install import unfinished_marker
+
+    _marker(workspace).mkdir(parents=True)  # a folder where the marker file belongs
+
+    unfinished_marker.clear(workspace, lambda: False)
+    unfinished_marker.clear(workspace, lambda: False)
+
+    printed = capsys.readouterr()
+    assert (printed.out + printed.err).count("APM left the install marker") == 1
