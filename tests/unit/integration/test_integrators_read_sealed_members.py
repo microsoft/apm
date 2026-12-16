@@ -575,3 +575,34 @@ def test_an_unsealed_package_json_link_inside_the_package_still_resolves(tmp_pat
     (root / "package.json").symlink_to(root / "esm" / "package.json")
 
     assert _hook_module_type(root, root / "hooks") == node_module_type("module")
+
+
+@pytest.mark.parametrize("gone", ["deleted", "dangling"])
+def test_a_sealed_package_json_gone_from_the_image_is_refused(tmp_path: Path, gone: str) -> None:
+    """Discovery consults the seal: a sealed package.json that is deleted, or left
+    as a dangling link, is refused, never read as absent (which means commonjs)."""
+    if gone == "dangling" and sys.platform == "win32":
+        pytest.skip("creating links needs privileges on Windows")
+    from apm_cli.integration.hook_bundle import _hook_module_type
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, "package.json", '{"type": "module"}')
+    image = member.parent
+    (image / "hooks").mkdir()
+    member.unlink()
+    if gone == "dangling":
+        member.symlink_to(image / "missing.json")
+
+    with pytest.raises(SealedImageChangedError, match=r"kit"):
+        _hook_module_type(image, image / "hooks")
+
+
+def test_a_sealed_image_that_never_had_a_package_json_defaults_to_commonjs(
+    tmp_path: Path,
+) -> None:
+    from apm_cli.integration.hook_bundle import _hook_module_type, node_module_type
+
+    member = _sealed(tmp_path, "hooks/h.json", '{"hooks": {}}')
+    image = member.parents[1]
+
+    assert _hook_module_type(image, image / "hooks") == node_module_type(None)
