@@ -659,11 +659,18 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    conflicting range with its root-to-conflict chain. Silent
 >    first-wins resolution MUST NOT be substituted.
 
-The comment in the Section 7.2 lockfile example says `resolved_by`
-records the chain with the "tightest lower bound". In that example the
-same chain (`~1.7.0`) also bounds the selected release from above, so
-the recorded chain is unchanged; the forcing-chain rule above replaces
-that comment at the cut.
+Section 7.4 example, corrected at the cut: its three-chain lockfile
+fragment includes `root -> acme/foo#^1.2.0`, so `acme/foo` is a
+root-declared entry. The `~1.7.0` chain still forces the selected
+release (`v1.7.4`), but under clause 1 the entry records no
+`resolved_by`, keeps the root's `constraint: "^1.2.0"`, and has
+`depth: 1` (Section 5.2). At the cut, the fragment's fields are
+updated to match. The lead-in sentence ("`resolved_by` records the
+chain contributing the binding tightest constraint", which cites
+[req-rs-010](/apm/specs/openapm-v01/#req-rs-010), a diagnostic-format
+rule) and the "tightest lower bound" comment are replaced: they now say
+that the `~1.7.0` chain forces the selected release, and that the
+root-declared entry records no `resolved_by`.
 
 Compatibility note (informative), restated from the scope record:
 installs that succeed today resolve the same releases, commits and
