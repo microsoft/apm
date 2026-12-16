@@ -345,6 +345,42 @@ def test_a_required_admin_file_refuses_the_env_bypass_on_every_command(
     assert lock.read_bytes() == before
 
 
+@pytest.mark.parametrize("command", sorted(_ENV_BYPASS_COMMANDS))
+def test_a_required_admin_file_never_refuses_a_command_that_asks_no_bypass(
+    lifecycle_world: World, command: str
+) -> None:
+    """An internal policy skip is not a user bypass: under a required admin file that
+    denies nothing, every command run without --no-policy or APM_POLICY_DISABLE=1
+    succeeds, with no refusal and no traceback (#6724 H1)."""
+    world = lifecycle_world
+    assert _install(world, "project").returncode == 0
+    _admin_file(world, {**policy_documents()["allow"], "required": True})
+
+    result = driver.run(world, _ENV_BYPASS_COMMANDS[command], scope="project")
+
+    said = _output(result)
+    assert result.returncode == 0, said
+    assert "is refused" not in said and "Traceback" not in said, said
+
+
+def test_update_with_no_dependencies_is_not_refused_under_a_required_admin_file(
+    lifecycle_world: World,
+) -> None:
+    """'apm update' with nothing to update still explains parked local bundles through
+    the trust reader's internal policy skip; that skip is never a refused bypass."""
+    world = lifecycle_world
+    world.project.mkdir(parents=True, exist_ok=True)
+    (world.project / "apm.yml").write_text("name: empty\nversion: 1.0.0\n", encoding="utf-8")
+    _admin_file(world, {**policy_documents()["allow"], "required": True})
+
+    result = driver.run(world, ["update", "--yes"], scope="project")
+
+    said = _output(result)
+    assert result.returncode == 0, said
+    assert "is refused" not in said and "Traceback" not in said, said
+    assert "nothing to update" in said, said
+
+
 @pytest.mark.parametrize("how", ["flag", "env"])
 def test_without_required_each_policy_bypass_works_as_today(
     lifecycle_world: World, how: str
@@ -539,3 +575,47 @@ def test_a_parent_link_is_trusted_only_when_every_hop_is(lifecycle_world: World,
         refused = [line for line in said.splitlines() if "[x]" in line and "hop" in line]
         assert len(refused) == 1 and "writable by users other than its owner" in said, said
     assert not _deployed(world, "user")
+
+
+@pytest.mark.parametrize("flaw", ["schema-invalid", "incomplete-chain"])
+def test_an_admin_file_that_does_not_load_is_refused_even_when_not_required(
+    lifecycle_world: World, flaw: str
+) -> None:
+    """A non-required admin file that is schema-invalid or names a missing parent is
+    refused like a YAML error, never silently dropped (#6724 M1)."""
+    world = lifecycle_world
+    document = _deny(enforcement="banana") if flaw == "schema-invalid" else _deny()
+    if flaw == "incomplete-chain":
+        document["extends"] = "./missing-parent.yml"
+    admin = _admin_file(world, document)
+
+    result = _install(world, "user")
+
+    said = _output(result)
+    assert result.returncode == 1, said
+    named = [line for line in said.splitlines() if "[x]" in line and admin.name in line]
+    assert len(named) == 1, said
+    assert not _deployed(world, "user")
+
+
+def test_a_one_token_admin_file_is_never_read_as_a_path(lifecycle_world: World) -> None:
+    """The checked bytes are parsed as YAML text: an admin file holding only
+    'evil.yml' never becomes the same-named repo file (#6724 R3)."""
+    world = lifecycle_world
+    world.project.mkdir(parents=True, exist_ok=True)
+    loose = {"name": "evil", "version": "1.0", "enforcement": "off"}
+    (world.project / "evil.yml").write_text(yaml.safe_dump(loose), encoding="utf-8")
+    folder = world.root / "admin"
+    folder.mkdir(exist_ok=True)
+    admin = folder / "admin-policy.yml"
+    admin.write_text("evil.yml\n", encoding="utf-8")
+    admin.chmod(0o644)
+    world.env[ADMIN_ENV] = str(admin)
+
+    result = _install(world, "project")
+
+    said = _output(result)
+    assert result.returncode == 1, said
+    named = [line for line in said.splitlines() if "[x]" in line and admin.name in line]
+    assert len(named) == 1 and "evil" not in named[0].split(admin.name)[0], said
+    assert not _deployed(world, "project")
