@@ -171,6 +171,10 @@ RELEASED_RECORD_RECOVERY_USER = (
     "running 'apm install -g' rebuilds it conservatively (nothing is deleted)."
 )
 # ... unless a deployment root it was written under is gone: no install can rebuild it.
+RELEASED_RECORD_REFUSED = (
+    "The released-source record behind it cannot be read, so no locked render deletes "
+    "anything until that path is a regular folder again."
+)
 RELEASED_RECORD_MISSING_ROOT = (
     "it cannot be rebuilt while {root}, a deployment root it was written under, is missing. "
     "Restore {root}, or remove {record} to drop the releases it holds."

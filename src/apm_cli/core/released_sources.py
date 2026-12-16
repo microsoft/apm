@@ -236,10 +236,11 @@ def warn_unreadable(
     from apm_cli.core.git_checkout import CheckoutError
     from apm_cli.core.invocation_memo import invocation_memo
 
+    refused = None
     try:
         path = _readable_record(project_root, user_scope)
-    except CheckoutError:
-        path = Path(project_root) / ".git"
+    except CheckoutError as exc:  # a link on the checkout's path: no install rebuilds it
+        path, refused = Path(project_root) / ".git", str(exc)
     memo = invocation_memo("released_sources")
     if memo is not None:
         if memo.get(("warned", str(path))):
@@ -249,9 +250,12 @@ def warn_unreadable(
         RELEASED_RECORD_MISSING_ROOT,
         RELEASED_RECORD_RECOVERY,
         RELEASED_RECORD_RECOVERY_USER,
+        RELEASED_RECORD_REFUSED,
     )
 
-    if missing_root is not None:
+    if refused is not None:
+        message = f"{refused} {RELEASED_RECORD_REFUSED}"
+    elif missing_root is not None:
         way_out = RELEASED_RECORD_MISSING_ROOT.format(root=missing_root, record=path)
         message = f"{path} could not be read; {way_out}"
     else:

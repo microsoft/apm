@@ -730,3 +730,34 @@ def test_a_record_that_cannot_be_rebuilt_names_the_way_out(
     ) in output, output
     assert "rebuilds it" not in output, output
     assert record.read_bytes() == b"{not json"
+
+
+def test_a_link_on_the_records_state_path_fails_closed_and_names_itself(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The checkout's per-clone state folder (<git-dir>/apm) is a link: the store refuses
+    the path, so the record reads as unreadable, nothing is written through the link, no
+    render proves a former source, and the refusal names the link and why nothing is
+    deleted -- never an install that would not rebuild it (#6571)."""
+    from apm_cli.core.released_sources import load_released, rewrite_released
+
+    rel = ".claude/skills/bundle/inner"
+    render_root = tmp_path / "render"
+    root = tmp_path / "project"
+    source = _checkout_with_source(root, root, render_root, rel)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (root / ".git" / "apm").symlink_to(elsewhere, target_is_directory=True)
+
+    with invocation_scope():
+        authorized = _render_evidence(root, render_root).authorizes(rel, source)
+
+    output = " ".join(capsys.readouterr().out.split())
+    assert authorized is False
+    assert load_released(root, user_scope=False) is None
+    assert rewrite_released(root, [source], user_scope=False) is False
+    assert list(elsewhere.iterdir()) == []
+    assert "A link sits on the per-clone state path" in output, output
+    assert "no locked render deletes anything until that path is a regular folder" in output
+    assert "rebuilds it" not in output, output
+    assert (source / "SKILL.md").read_bytes() == _INNER
