@@ -280,6 +280,26 @@ def _read_only(node: ast.AST, name: str, parents: Mapping[ast.AST, ast.AST]) -> 
     )
 
 
+def _imported_path(statement: ast.ImportFrom, where: str) -> str:
+    """The repository path of the module *statement* imports from, relative ones too."""
+    if statement.level:
+        package = where.split("/")[:-1]
+        package = package[: len(package) - (statement.level - 1)]
+        parts = [*package, *(statement.module.split(".") if statement.module else [])]
+    else:
+        parts = (statement.module or "").split(".")
+    return "/".join(parts) + ".py"
+
+
+def _owner_import(node: ast.alias, statement: ast.AST | None, where: str) -> bool:
+    """The one accepted import of a table: ``from <its owner> import NAME``, unrenamed."""
+    return (
+        isinstance(statement, ast.ImportFrom)
+        and node.asname in (None, node.name)
+        and _owns(_imported_path(statement, where), node.name)
+    )
+
+
 def _reference_problems(tree: ast.Module, where: str) -> list[str]:
     owned = {name for name in _TABLES if _owns(where, name)}
     accepted = _binding_targets(tree, owned)
@@ -292,6 +312,11 @@ def _reference_problems(tree: ast.Module, where: str) -> list[str]:
                 found.append(f"{line}: a star import into a cell-table module")
             elif node.name in _TABLES and node.asname not in (None, node.name):
                 found.append(f"{line}: {node.name} is imported under another name")
+            elif (node.asname or node.name.split(".")[0]) in _TABLES and not _owner_import(
+                node, parents.get(node), where
+            ):
+                bound = node.asname or node.name
+                found.append(f"{line}: an import binds {bound} from outside its owner")
             continue
         if owned and isinstance(node, ast.Call) and getattr(node.func, "id", "") in _DYNAMIC:
             found.append(f"{line}: {node.func.id}() in a cell-table module")
@@ -319,9 +344,9 @@ def _closed_world(base: Path) -> None:
     """Refuse a tree whose cell tables only running code could read (fails H4 closed).
 
     The data reader allowlists shapes: in the owning module, one plain top-level
-    literal binding; anywhere under ``tests/``, an unrenamed import and read-only loads
-    (a loop or comprehension iterable, ``get``/``items``/``keys``/``values``, a tuple
-    bound whole to a name). Any other reference (a subscript store, ``+=``, ``update``,
+    literal binding; anywhere under ``tests/``, an unrenamed import from that owner and
+    read-only loads (a loop or comprehension iterable, ``get``/``items``/``keys``/
+    ``values``, a tuple bound whole to a name). Any other reference (a subscript store, ``+=``, ``update``,
     ``del``, a rebinding, ``globals()``, a star import) could change the table at run
     time, so it is refused rather than guessed.
     """

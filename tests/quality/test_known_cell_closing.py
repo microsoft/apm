@@ -667,6 +667,14 @@ _MUTATIONS = {
         "rules.RULE_CELL_KNOWN['rule|U2|y'] = ('#4703', 'r')",
     ),
     "setattr-by-name": (_OTHER, f"import rules\nsetattr(rules, 'RULE_CELL_KNOWN', {_RULE})"),
+    "reverse-alias-rule": (
+        _RULES,
+        "from tests.lifecycle.generator.extra import ROWS as RULE_CELL_KNOWN",
+    ),
+    "reverse-alias-output": (_EVIDENCE, "from tests.utils.extra import ROWS as KNOWN_OUTPUT_CELLS"),
+    "import-from-elsewhere": (_EVIDENCE, "from tests.utils.extra import KNOWN_OUTPUT_CELLS"),
+    "relative-import-elsewhere": (_RULES, "from .extra import RULE_CELL_KNOWN"),
+    "plain-import-as": (_RULES, "import tests.lifecycle.generator.extra as RULE_CELL_KNOWN"),
     "machine-append": (
         "tests/lifecycle/machines/test_m_x.py",
         "KNOWN_CELLS.append(KnownCell('y', 'I1', '#4703', 'm', None))",
