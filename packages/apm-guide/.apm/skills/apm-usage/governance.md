@@ -53,7 +53,7 @@ the supported major. `apm policy status` shows the pin as `Schema pin`
 minor: an older APM refuses the policy (`unsupported_schema`, always blocks,
 offline) and names the APM release to install, and any unknown top-level or
 nested key refuses the policy. Without it, unknown keys at any level warn
-(`Unknown policy key: 'mcp.transpot'`); `x-` keys stay silent.
+(`Unknown policy key: 'mcp.transpot' (ignored; did you mean 'mcp.transport'?)`); `x-` keys stay silent.
 
 ```yaml
 $schema: https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json
@@ -81,6 +81,7 @@ mcp:
     allow: null                         # stdio | streamable-http | sse (http = streamable-http); checks the effective transport, registry servers included
   self_defined: warn                    # deny | warn | allow
   trust_transitive: false               # false: transitive servers must match mcp.allow
+  require_pinned_version: false         # when true, root registry MCP servers must name an exact version (no latest, ranges, wildcards)
 
 compilation:
   target:
@@ -677,7 +678,7 @@ are OR-merged, so a descendant cannot relax an ancestor that requires them.
 
 - **Dependencies:** allow, deny, require (presence + optional version pin), max_depth (resolution stops at the limit; canonical source identities are ref-insensitive and first-wins, different origins remain distinct, and the resolved graph is judged, not the old lockfile), require_pinned_constraint
 - **Registry source:** require, allow_non_registry
-- **MCP:** allow, deny, transport.allow, self_defined, trust_transitive
+- **MCP:** allow, deny, transport.allow, self_defined, trust_transitive, require_pinned_version
 - **Compilation:** target.allow / target.enforce (target-aware). `target:`, `targets:`, and CSV forms are one declaration; aliases resolve before comparison (`vscode`/`agents` are `copilot`); `all` in `allow` allows everything. Install judges its effective selection; audit judges the targets `apm.yml` declares.
 - **Manifest:** require_explicit_includes, require_explicit_targets (`apm audit --ci` only: apm.yml must declare valid, non-empty `targets:`/`target:`; markers, a saved default and lockfile targets do not count; install and compile still autodetect), scripts (`deny` refuses a `scripts:` block in the installed manifest before any fetch or write, `--mcp` and local bundles included)
 - **Unmanaged files:** `action: deny` refuses an install that would leave a governed file no lockfile row claims (`--mcp` and local bundles before any write); deployed files and the lockfile are restored (an install killed before the restore leaves them unrecorded). A merged hook config and its `apm-hooks.json` sidecar count as managed only while the committed lock or apm.yml approval attests every hook in the file; any user-authored hook leaves the file unmanaged. With no executables block, bundle hook files count as unmanaged; approve them to attest. Claude Code's per-user `.claude/settings.local.json` is skipped by default (one `[i] Skipped` line); list it in `unmanaged_files.directories` to govern it

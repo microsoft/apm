@@ -832,14 +832,14 @@ def _unreferenceable_arguments(
 
 def _unset_required(package: Mapping[str, Any], runtime_vars: Mapping[str, Any]) -> list[str]:
     """Required variables a required argument uses that have no value or default."""
+    from .mcp_required_marker import registry_field_is_required, registry_required_marker
+
     names: set[str] = set()
     for key in _ARGUMENT_KEYS:
         for argument in package.get(key) or ():
             if not isinstance(argument, Mapping):
                 continue
-            marker = argument.get(
-                "is_required", argument.get("isRequired", argument.get("required"))
-            )
+            marker = registry_required_marker(argument)
             variables = argument.get("variables")
             if marker is False or not isinstance(variables, Mapping):
                 continue
@@ -849,7 +849,7 @@ def _unset_required(package: Mapping[str, Any], runtime_vars: Mapping[str, Any])
                     and isinstance(data, Mapping)
                     and not runtime_vars.get(name)
                     and not data.get("value", data.get("default"))
-                    and data.get("isRequired", data.get("is_required", True)) is not False
+                    and registry_field_is_required(data)
                 ):
                     names.add(name)
     return sorted(names)

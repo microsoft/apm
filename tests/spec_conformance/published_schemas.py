@@ -112,6 +112,28 @@ def schema_violations(schema_dir: Path, published: Ledger) -> list[str]:
     return violations
 
 
+def unaccepted_manifest_ids(published: Ledger) -> list[str]:
+    """Published manifest resources whose ``$id`` this APM refuses in ``$schema`` (#6625)."""
+    from apm_cli.models.manifest_contract import (
+        UnsupportedManifestContractError,
+        negotiate_manifest_contract,
+    )
+
+    refused: list[str] = []
+    for name, entry in sorted(published.items()):
+        if not name.startswith("manifest-"):
+            continue
+        try:
+            negotiate_manifest_contract({"$schema": entry["$id"]})
+        except UnsupportedManifestContractError:
+            refused.append(
+                f"{name}: this APM refuses the published manifest $id {entry['$id']!r}. "
+                "Register it in src/apm_cli/models/manifest_contract.py in the release "
+                "that publishes it."
+            )
+    return refused
+
+
 def ledger_regressions(base: Ledger, head: Ledger) -> list[str]:
     """Entries of the *base* ledger that *head* removed or edited."""
     regressions: list[str] = []
@@ -150,7 +172,7 @@ def base_ledger(root: Path, base_ref: str) -> Ledger | None:
 def check(root: Path, base_ref: str) -> list[str]:
     """All violations at *root*, including ledger edits since the merge base."""
     head = load_ledger(root)
-    violations = schema_violations(root / SCHEMA_DIR, head)
+    violations = schema_violations(root / SCHEMA_DIR, head) + unaccepted_manifest_ids(head)
     base = base_ledger(root, base_ref)
     if base is not None:
         violations += ledger_regressions(base, head)

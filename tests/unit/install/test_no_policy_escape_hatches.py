@@ -8,6 +8,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from apm_cli.policy.mcp_version_pinning import McpPolicySubjects
+
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-trust-policy-outcome")]
 
 # ---------------------------------------------------------------------------
@@ -195,7 +197,7 @@ class TestPreflightEscapeHatch:
         fetch, active = run_policy_preflight(
             apm_deps=[],
             project_root=Path("/tmp/fake"),
-            mcp_deps=[],
+            mcp_deps=McpPolicySubjects([], []),
             no_policy=True,
             logger=logger,
         )
@@ -214,7 +216,7 @@ class TestPreflightEscapeHatch:
             fetch, active = run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[],
+                mcp_deps=McpPolicySubjects([], []),
                 no_policy=False,
                 logger=logger,
             )

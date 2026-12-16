@@ -68,6 +68,12 @@ _KNOWN_TOP_LEVEL_KEYS = {
     "executables",
 }
 
+# Keys the `mcp` block understands. The published v0.1 schema leaves `mcp`
+# open, so a misspelled key is only caught by this warning (#5542).
+_KNOWN_MCP_KEYS = frozenset(
+    {"allow", "deny", "transport", "self_defined", "trust_transitive", "require_pinned_version"}
+)
+
 
 class PolicyValidationError(Exception):
     """Raised when policy YAML is malformed or violates schema constraints."""
@@ -288,6 +294,7 @@ _BOOL_FIELDS: tuple[tuple[str, ...], ...] = (
     ("schema_required",),
     ("dependencies", "require_pinned_constraint"),
     ("mcp", "trust_transitive"),
+    ("mcp", "require_pinned_version"),
     ("compilation", "source_attribution"),
     ("manifest", "require_explicit_includes"),
     ("manifest", "require_explicit_targets"),
@@ -346,7 +353,7 @@ _KNOWN_NESTED_KEYS: dict[tuple[str, ...], frozenset[str]] = {
     ("dependencies",): frozenset(
         {"allow", "deny", "require", "require_resolution", "max_depth", "require_pinned_constraint"}
     ),
-    ("mcp",): frozenset({"allow", "deny", "transport", "self_defined", "trust_transitive"}),
+    ("mcp",): _KNOWN_MCP_KEYS,
     ("mcp", "transport"): frozenset({"allow"}),
     ("compilation",): frozenset({"target", "strategy", "source_attribution"}),
     ("compilation", "target"): frozenset({"allow", "enforce"}),
@@ -511,7 +518,7 @@ def validate_policy(data: dict) -> tuple[list[str], list[str]]:
     for key in sorted(printable_ascii_text(str(key)) for key in unknown):
         warnings.append(f"Unknown top-level policy key: '{key}'")
     for path in _unknown_nested_keys(data):
-        warnings.append(f"Unknown policy key: '{path}'")
+        warnings.append(f"Unknown policy key: '{path}' ({_ignored_hint(path)})")
 
     if "schema_required" in data and data.get("$schema") is None:
         errors.append("schema_required needs $schema naming the policy schema it requires")
@@ -592,6 +599,9 @@ def _build_policy(data: dict) -> ApmPolicy:
         ),
         self_defined=mcp_data.get("self_defined", McpPolicy.self_defined),
         trust_transitive=mcp_data.get("trust_transitive", McpPolicy.trust_transitive),
+        require_pinned_version=bool(
+            mcp_data.get("require_pinned_version", McpPolicy.require_pinned_version)
+        ),
     )
 
     comp_data = data.get("compilation") or {}
@@ -847,6 +857,17 @@ def _parse_transport_allow(val: Any) -> tuple[str, ...] | None:
     if allow is None:
         return None
     return canonical_transport_names(str(item) for item in allow)
+
+
+def _ignored_hint(path: str) -> str:
+    """``ignored``, plus the closest key the block reads (a typo like
+    ``mcp.require_pinned_versions`` would otherwise leave its rule silently off, #5542)."""
+    from difflib import get_close_matches
+
+    parent, _, key = path.rpartition(".")
+    known = _KNOWN_NESTED_KEYS.get(tuple(parent.split(".")), frozenset())
+    close = get_close_matches(key, sorted(known), n=1, cutoff=0.6)
+    return f"ignored; did you mean '{parent}.{close[0]}'?" if close else "ignored"
 
 
 def _warn_unknown_mcp_transports(transport: Any, warnings: list[str]) -> None:
