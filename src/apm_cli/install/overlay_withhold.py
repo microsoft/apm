@@ -8,6 +8,7 @@ decides the run, this module records those withholds and names each once
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -364,6 +365,57 @@ def retire_unstated(ctx, gone: set[str]) -> None:
             "no --target names it now and it is not saved for this clone.",
         )
     name_kept_personal(ctx, retired)
+
+
+def policy_constrains_targets(policy) -> bool:
+    """Whether an org policy restricts compilation targets (enforce or allow)."""
+    target = getattr(getattr(policy, "compilation", None), "target", None)
+    return target is not None and bool(target.enforce or target.allow is not None)
+
+
+def personal_replay_refusal(project_root: Path, manifest, *, policy_constrains: bool) -> str | None:
+    """Why a replay cannot stand in for this run's personal deploy, else ``None``
+    (#6608 FK1rW, FK1tR): the one check before both replay branches. *manifest* may be
+    ``None``: it is read only once something personal exists.
+
+    cost: one receipt read; one stat per personal receipt row, and the home probe (one
+    stat per known harness) only when no choice is saved; nothing more when nothing is
+    personal.
+    """
+    from apm_cli.install.harness_overlay import detected_choice, read_saved_choice
+    from apm_cli.install.overlay_state import load_receipt
+
+    receipt = load_receipt(project_root)
+    saved = read_saved_choice(project_root)
+    found = (
+        () if saved is not None else detected_choice(project_root, probe_untracked=False).harnesses
+    )
+    if not (receipt or saved or found):
+        return None
+    if manifest is None:
+        from apm_cli.core.scope import manifest_file
+        from apm_cli.models.apm_package import APMPackage
+
+        manifest = APMPackage.from_apm_yml(manifest_file(project_root))
+    if unserved_personal(project_root, manifest) or unstated_receipt(project_root, manifest):
+        return "personal harness set changed"
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.models.apm_package import package_target_selection
+
+    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    if split.mode == "legacy":
+        return None
+    team = {*split.team, *(split.declared or ())}
+    served = {name for entry in receipt.values() for name in entry.consumers}
+    if set(found) - team - served:
+        return "personal harness detected"
+    if not (served or set(saved or ()) - team):
+        return None
+    if policy_constrains:
+        return "policy judges a personal harness"
+    if any(not os.path.lexists(project_root / path) for path in receipt):
+        return "personal output missing"
+    return None
 
 
 def unstated_receipt(project_root: Path, manifest) -> set[str]:

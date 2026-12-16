@@ -720,6 +720,10 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
         raise _Miss(f"inputs changed: {', '.join(changed[:6])}")
     if not _deployed_intact(root, lock):
         raise _Miss("deployed bytes")
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    if why := personal_replay_refusal(root, None, policy_constrains=bool(policy_files)):
+        raise _Miss(why)  # the overlay owner proves the personal deploy (#6608)
     from apm_cli.install import verdict_policy
 
     return record, verdict_policy._render_ages(str(record.get("stdout", "")))
