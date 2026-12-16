@@ -1258,9 +1258,12 @@ class JourneyRun:
                 result = ran.result
                 if result.returncode != 0:
                     found.append(f"after the advice {line!r} still exits {result.returncode}")
+                # Cleared means the remedy is no longer printed: a warning whose wording or
+                # count changed but still carries the remedy has not converged.
                 printed = f"{ran.stdout}\n{ran.stderr}" if warned else ""
                 found += [
-                    f"after the advice {line!r} still warns: {w!r}" for w in warned if w in printed
+                    f"after the advice {line!r} still warns: {w!r}"
+                    for w in _advice_lines(printed, step["remediate"])
                 ]
                 facts.record("O8a", Evidence(exit=0), result)
         finally:
@@ -1280,8 +1283,7 @@ class JourneyRun:
             found.append(f"step {hint['from']} prints no line carrying the advice")
         found += [
             f"the advice did not clear step {hint['from']}'s warning: {line!r}"
-            for line in warned
-            if line in facts.text
+            for line in _advice_lines(facts.text, [{"advice": hint["advice"]}])
         ]
         facts.record("O8a", Evidence(exit=0))
         return found
@@ -1302,7 +1304,6 @@ class JourneyRun:
             found.append(f"no later command runs the advice {advice!r} as printed")
         elif ran[0].result.returncode != 0:
             found.append(f"the advice {advice!r} exited {ran[0].result.returncode}")
-        warned = _advice_lines(streams[printer], [{"advice": advice}])
         if not spec.get("rerun"):
             found.append("an in-step advice needs a read-only rerun after the step")
         for line in spec.get("rerun") or ():
@@ -1311,7 +1312,8 @@ class JourneyRun:
                 found.append(f"after the advice {line!r} exits {rerun.result.returncode}")
             printed = f"{rerun.stdout}\n{rerun.stderr}"
             found += [
-                f"after the advice {line!r} still warns: {w!r}" for w in warned if w in printed
+                f"after the advice {line!r} still warns: {w!r}"
+                for w in _advice_lines(printed, [{"advice": advice}])
             ]
             facts.record("O8a", Evidence(exit=0), rerun.result)
         return found
@@ -2285,9 +2287,13 @@ def test_o8a_follows_the_advice_under_the_failing_steps_environment(tmp_path: Pa
 _WARNING = "[!] Skipped 1 untrusted project script(s). Run 'apm lifecycle trust' to allow them."
 
 
-@pytest.mark.parametrize(("works", "expected"), [(True, 0), (False, 1)])
+@pytest.mark.parametrize(
+    ("works", "expected"),
+    [(True, 0), (False, 1), ("recount", 1)],
+    ids=["True-0", "False-1", "recount"],
+)
 def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
-    tmp_path: Path, works: bool, expected: int
+    tmp_path: Path, works: bool | str, expected: int
 ) -> None:
     """#6510: following a warning step's advice counts only when the rerun no longer warns;
     a remedy that changes nothing still exits 0, so exit 0 alone proves nothing."""
@@ -2310,6 +2316,9 @@ def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
             trust.write_text(str(world.project), encoding="utf-8")
         warns = not trust.exists() or trust.read_text(encoding="utf-8") != str(world.project)
         out = _WARNING if warns else "[*] Installed 1 APM dependency."
+        if works == "recount" and line == "apm install":
+            # The same remedy under a changed count: not cleared (#6746 review).
+            out = _WARNING.replace("Skipped 1", "Skipped 2")
         result = SimpleNamespace(returncode=0, stdout=out, stderr="")
         return SimpleNamespace(result=result, stdout=out, stderr="")
 

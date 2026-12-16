@@ -34,6 +34,8 @@ def test_o8a_credits_the_remedy_a_warning_step_prints() -> None:
 
 
 _APPROVE = "Review each definition, then run 'apm approve <package>' to pin its executables."
+# The same remedy in a reworded, recounted warning (#6746 review): still not cleared.
+_RECOUNTED = "[!] 2 package(s) not approved: run 'apm approve <package>' for each."
 
 
 @pytest.mark.parametrize(
@@ -42,8 +44,9 @@ _APPROVE = "Review each definition, then run 'apm approve <package>' to pin its 
         (True, "[+] Approved lifecycle/p-exec", []),
         (True, _APPROVE, ["the advice did not clear step 2's warning: " + repr(_APPROVE)]),
         (False, "[+] Approved lifecycle/p-exec", ["step 2 prints no line carrying the advice"]),
+        (True, _RECOUNTED, ["the advice did not clear step 2's warning: " + repr(_RECOUNTED)]),
     ],
-    ids=["cleared", "still-warns", "advice-not-printed"],
+    ids=["cleared", "still-warns", "advice-not-printed", "recount"],
 )
 def test_o8a_on_a_hint_step_requires_the_printed_advice_to_clear_the_warning(
     tmp_path: Path, printed: bool, later: str, expected: list[str]
