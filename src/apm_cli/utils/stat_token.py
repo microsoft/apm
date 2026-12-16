@@ -8,18 +8,35 @@ too, since copy2 and ``os.utime`` restore an old ``mtime`` while ``ctime`` moves
 The window follows the filesystem's timestamp grain, read from the token's own
 ``ctime`` (user space cannot set it): sub-millisecond digits mean a fine-grained
 filesystem, whose ticks are kernel clock ticks, so a short window holds; a
-coarse one (FAT, HFS+, exFAT) keeps the full window.
+coarse one (FAT, HFS+, exFAT) keeps the full window. The short window also needs
+a filesystem this host's clock stamps (:func:`clock_is_host`): a network server
+stamps with its own clock, and a skew past the short window would trust a racy
+token.
 This is the one owner of that rule; a caller never compares timestamps itself.
 """
 
 from __future__ import annotations
 
 import os
+import sys
 
 RACY_NS = 2_000_000_000
 # Ten times the coarsest kernel clock tick (HZ=100), far under a process start.
 FINE_RACY_NS = 100_000_000
 _FINE_GRAIN_NS = 1_000_000
+# Linux statfs f_type of filesystems the kernel stamps with this host's clock.
+_HOST_CLOCK_FS = frozenset(
+    {
+        0xEF53,  # ext2, ext3, ext4
+        0x58465342,  # xfs
+        0x9123683E,  # btrfs
+        0x01021994,  # tmpfs
+        0x794C7630,  # overlay
+        0x2FC12FC1,  # zfs
+        0xF2F52010,  # f2fs
+    }
+)
+_MNT_LOCAL = 0x00001000  # macOS statfs f_flags
 
 
 def stamp_of(status: os.stat_result) -> tuple[int, int, int, int, int]:
@@ -38,11 +55,44 @@ def written_at(stamp: tuple[int, ...]) -> int:
     return max(stamp[3], stamp[4])
 
 
-def racy_window_ns(stamp: tuple[int, ...]) -> int:
-    """The racy window for *stamp*'s filesystem: short where its ``ctime`` carries
-    sub-millisecond digits, the full window otherwise (a fine-grained ctime that
-    happens to land on a whole millisecond only costs a hash)."""
-    return FINE_RACY_NS if stamp[4] % _FINE_GRAIN_NS else RACY_NS
+def racy_window_ns(stamp: tuple[int, ...], *, host_clock: bool = False) -> int:
+    """The racy window for *stamp*'s filesystem: short where *host_clock* holds and
+    its ``ctime`` carries sub-millisecond digits, the full window otherwise (a
+    fine-grained ctime that happens to land on a whole millisecond only costs a
+    hash)."""
+    return FINE_RACY_NS if host_clock and stamp[4] % _FINE_GRAIN_NS else RACY_NS
+
+
+def clock_is_host(path: str | os.PathLike) -> bool:
+    """Whether this host's clock stamps the filesystem holding *path*: an allowlist
+    of local filesystems (Linux ``statfs`` type, macOS ``MNT_LOCAL``). Anything
+    else, or any failure to tell, is False and keeps the full window."""
+    if sys.platform.startswith("linux"):
+        offset, size, local = 0, _c_long_size(), _HOST_CLOCK_FS.__contains__
+    elif sys.platform == "darwin":
+        offset, size, local = 64, 4, lambda flags: bool(flags & _MNT_LOCAL)
+    else:
+        return False
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        try:
+            statfs = libc["statfs$INODE64"]  # x86_64 macOS: the 64-bit inode layout
+        except AttributeError:
+            statfs = libc.statfs
+        buffer = ctypes.create_string_buffer(4096)
+        if statfs(os.fsencode(os.fspath(path)), buffer) != 0:
+            return False
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+    return local(int.from_bytes(buffer.raw[offset : offset + size], sys.byteorder))
+
+
+def _c_long_size() -> int:
+    import ctypes
+
+    return ctypes.sizeof(ctypes.c_long)
 
 
 def platform_ctime_is_change_time() -> bool:
@@ -52,17 +102,23 @@ def platform_ctime_is_change_time() -> bool:
 
 
 def trusted(
-    stamp: tuple[int, ...], verified_at: int, *, ctime_is_change_time: bool | None = None
+    stamp: tuple[int, ...],
+    verified_at: int,
+    *,
+    ctime_is_change_time: bool | None = None,
+    host_clock: bool = False,
 ) -> bool:
     """Whether bytes verified at *verified_at* (``time.time_ns()`` taken before they
     were read) still describe a file showing *stamp*: written a full
     :func:`racy_window_ns` earlier, where ctime moves on every change (otherwise
-    the caller hashes).
+    the caller hashes). *host_clock* is the caller's :func:`clock_is_host` for the
+    file's filesystem; left False, the full window applies.
 
     *ctime_is_change_time* defaults to :func:`platform_ctime_is_change_time`; a caller
     states it to judge another platform's rule.
     """
     if ctime_is_change_time is None:
         ctime_is_change_time = platform_ctime_is_change_time()
-    racy = len(stamp) != 5 or written_at(stamp) > verified_at - racy_window_ns(stamp)
+    window = racy_window_ns(stamp, host_clock=host_clock) if len(stamp) == 5 else RACY_NS
+    racy = len(stamp) != 5 or written_at(stamp) > verified_at - window
     return ctime_is_change_time and not racy
