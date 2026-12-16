@@ -918,3 +918,54 @@ def test_two_projects_that_swap_folders_each_keep_their_record_and_exclusion(
     assert in_b.returncode == 0, in_b.stdout[-2000:]
     assert {key: row["root"] for key, row in rows().items()} == swapped
     assert not [line for line in bob.status() if _LOCAL in line], bob.status()
+
+
+def test_a_project_moved_onto_another_projects_path_never_takes_its_record(
+    tmp_path: Path,
+) -> None:
+    # #6761 review (QL): b/ moves to c/ and a/ moves into b/ (no swap). Compiling in b/
+    # (project a) finds project b's row at b/, but b no longer lives at a/: b's row is
+    # kept untouched and the collision named, never re-keyed onto the wrong project.
+    from tests.lifecycle.driver import driver_command, driver_env
+
+    world = TeamWorld(tmp_path)
+    ana = _team(world)
+    for folder in ("a", "b"):
+        rule = _INSTRUCTION.replace(_RULE, f"{folder.upper()} RULE")
+        ana.write(f"{folder}/.apm/instructions/{folder}.instructions.md", rule)
+        ana.write(f"{folder}/CLAUDE.md", f"# {folder}\n")
+        ana.write(f"{folder}/apm.yml", f"name: {folder}\nversion: 1.0.0\ntargets: [cursor]\n")
+    ana.commit_push("two projects")
+    bob = world.dev("bob", harness="claude")
+
+    def compile_in(folder: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [*driver_command("engine"), "compile"],
+            cwd=bob.project / folder,
+            env=driver_env(bob.env, "engine"),
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+
+    def rows() -> dict:
+        path = bob.project / ".git" / "apm" / "harness-overlay.json"
+        return json.loads(path.read_text("utf-8"))["instructions"]["files"]
+
+    for folder in ("a", "b"):
+        first = compile_in(folder)
+        assert first.returncode == 0, first.stdout[-2000:]
+    recorded = rows()
+    bob.git("mv", "b", "c")
+    bob.git("mv", "a", "b")
+
+    moved = compile_in("b")  # project a, now at b/
+
+    output = moved.stdout + moved.stderr
+    args = (moved.returncode, output[-3000:])
+    assert moved.returncode == 0, args
+    assert rows()[f"b/{_LOCAL}"] == recorded[f"b/{_LOCAL}"], (rows(), args)
+    assert rows()[f"a/{_LOCAL}"]["root"] == recorded[f"a/{_LOCAL}"]["root"], (rows(), args)
+    assert f"record for b/{_LOCAL} was kept" in " ".join(output.split()), args
+    assert exclude_pattern(f"b/{_LOCAL}") in _exclude_block(bob), args
