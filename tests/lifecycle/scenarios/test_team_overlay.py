@@ -2136,6 +2136,31 @@ def test_a_home_harness_stays_team_when_target_narrows_a_singular_target_all(
     oracles.harness_receives(bob, "cursor", ["review"], args=args)
 
 
+def test_a_personal_harness_mcp_entry_never_refuses_a_team_only_mcp_write(
+    tmp_path: Path,
+) -> None:
+    # #6608 C3d (red at 941cc3d0): the MCP collision preflight judged the personal
+    # cursor harness the service write leaves out, so a conflicting cursor entry
+    # refused an install that never writes it.
+    world = TeamWorld(tmp_path)
+    _mcp_team(world, cursor_file=False)
+    bob = world.dev("bob", harness="claude")
+    cursor_mcp = bob.project / ".cursor" / "mcp.json"
+    bob.write(
+        ".cursor/mcp.json",
+        '{\n  "mcpServers": {\n    "lit": {\n      "command": "/bin/false"\n    }\n  }\n}\n',
+    )
+    mine = cursor_mcp.read_bytes()
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert cursor_mcp.read_bytes() == mine, args
+    # Negative control: the team's own MCP file still gets the server.
+    assert "lit" in (bob.project / ".mcp.json").read_text(encoding="utf-8"), args
+
+
 def test_an_install_that_retires_an_edited_personal_file_names_it_once(tmp_path: Path) -> None:
     # #6608 item 8 (red at 782054ff: install kept the edited file without a word).
     world = TeamWorld(tmp_path)
