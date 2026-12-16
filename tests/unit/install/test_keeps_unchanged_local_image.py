@@ -138,17 +138,17 @@ def test_a_legacy_lock_digest_comes_from_the_bytes_the_keep_verified(
     manifest edited between the keep's verified read and that pass would be recorded
     under the edited digest while the seal serves the verified bytes, so the image
     is recopied instead."""
-    from apm_cli.utils import content_hash
+    from apm_cli.utils.content_hash import compute_package_digests
 
     source = _source(tmp_path, _FILES)
     image = _image(tmp_path, source)
-    real = content_hash.compute_package_digests
 
-    def edit_then_hash(path, *args, **kwargs):
+    def edit_then_hash(ctx, path, exclude=()):
+        # The legacy pass, with the manifest edited just before it reads.
         (image / "apm.yml").write_text("name: noop-kit\nversion: 9.9.9\n", encoding="utf-8")
-        return real(path, *args, **kwargs)
+        return compute_package_digests(path, exclude=exclude, legacy=True)
 
-    monkeypatch.setattr(content_hash, "compute_package_digests", edit_then_hash)
+    monkeypatch.setattr("apm_cli.install.source_helpers.package_digests", edit_then_hash)
     ctx = _ctx(framed=False)
 
     assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
