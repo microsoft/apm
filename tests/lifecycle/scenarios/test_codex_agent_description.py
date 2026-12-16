@@ -11,6 +11,7 @@ CELL: OP=install SRC=local PRIM=agent TARGET=codex SCOPE=project
 from __future__ import annotations
 
 import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -23,7 +24,8 @@ pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-I
 DECLARED = "---\nname: reviewer\ndescription: Reviews diffs\n---\n\n# Code Reviewer\n\nReview.\n"
 
 
-def _install_codex_agent(world: World, body: str) -> bytes:
+def _install_codex_agent(world: World, body: str) -> Path:
+    """Install a package whose only agent has *body* for Codex; return the TOML path."""
     factory = LocalPackageFactory(world.root / "r6780-codex")
     package = factory.create("t-codex-agent", version="1.0.0")
     agents = package.root / ".apm" / "agents"
@@ -31,7 +33,7 @@ def _install_codex_agent(world: World, body: str) -> bytes:
     (agents / "reviewer.agent.md").write_text(body, encoding="ascii")
     result = driver.run(world, ["install", str(package.root), "--target", "codex"])
     assert result.returncode == 0, result.stdout + result.stderr
-    return (world.project / ".codex" / "agents" / "reviewer.toml").read_bytes()
+    return world.project / ".codex" / "agents" / "reviewer.toml"
 
 
 @pytest.mark.parametrize(
@@ -46,15 +48,16 @@ def _install_codex_agent(world: World, body: str) -> bytes:
 def test_an_agent_without_a_description_gets_the_derived_one(
     lifecycle_world: World, body: str, description: str
 ) -> None:
-    agent = tomllib.loads(_install_codex_agent(lifecycle_world, body).decode("utf-8"))
+    deployed = _install_codex_agent(lifecycle_world, body)
+    agent = tomllib.loads(deployed.read_text(encoding="utf-8"))
     assert agent["description"] == description
 
 
 def test_an_agent_with_a_description_is_written_byte_for_byte_as_before(
     lifecycle_world: World,
 ) -> None:
-    written = _install_codex_agent(lifecycle_world, DECLARED)
-    assert written == (
+    deployed = _install_codex_agent(lifecycle_world, DECLARED)
+    assert deployed.read_bytes() == (
         b'name = "reviewer"\n'
         b'description = "Reviews diffs"\n'
         b'developer_instructions = "# Code Reviewer\\n\\nReview."\n'
