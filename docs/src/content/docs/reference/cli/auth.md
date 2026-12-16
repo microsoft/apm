@@ -56,8 +56,9 @@ eval "$(apm auth gitlab.com --export)"
 ```
 
 With `--export`, **stdout carries only the `export` line** and all narration
-goes to stderr, which is what makes that `eval` safe. The token value is
-shell-quoted.
+goes to stderr, which is what makes that `eval` safe. The line carries the
+real token value, shell-quoted, on a pipe and on a native Windows console;
+narration on stderr never shows it.
 
 :::caution
 `--export` prints your token to the terminal, so it can land in scrollback

@@ -241,6 +241,23 @@ def _reset_console() -> None:
         _console_stderr = False
 
 
+def emit_intentional_stdout(text: str) -> None:
+    """Write *text* and the platform newline to the process's current stdout (fd 1).
+
+    The one writer of output a command prints on purpose for a caller to
+    consume, such as ``apm auth --export``'s ``export`` line. It writes to fd 1
+    itself, never through a stream that holds a console handle from earlier:
+    on Windows, Click's console writer keeps the standard output handle it
+    found at import, and once fd 1 has been re-pointed (``os.dup2``) and
+    restored that handle is closed, so a native console reports "Windows
+    error 6" (#6775).
+    """
+    sys.stdout.flush()
+    data = (text + os.linesep).encode("utf-8")
+    while data:
+        data = data[os.write(1, data) :]
+
+
 def _rich_echo(
     message: str,
     color: str = "white",
