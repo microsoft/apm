@@ -1,9 +1,9 @@
 """A clone's personal files are claimed from its overlay receipt only when proven APM's (#6608).
 
 The owner is ``core.deployment_personal.adopt_personal_receipts``: a lock claim
-wins, owner and content hash must match, and the bytes must be held. An aged,
-unchanged stat token proves them with no hash (``utils.stat_token``); anything
-else hashes once. Driven through the real session class and the real overlay
+wins, owner and content hash must match, and the bytes must be held. The bytes
+are hashed once: ``utils.stat_token`` trusts a token only on a filesystem this
+host's clock stamps, and adoption does not ask (#6704), so it never skips a hash. Driven through the real session class and the real overlay
 receipt, never patched.
 """
 
@@ -21,7 +21,7 @@ from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 from apm_cli.core.deployment_personal import adopt_personal_receipts
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.content_hash import compute_file_hash
-from apm_cli.utils.stat_token import platform_ctime_is_change_time, stamp_of
+from apm_cli.utils.stat_token import stamp_of
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I1")]
 
@@ -74,7 +74,7 @@ def _counting_hashes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return calls
 
 
-def test_an_unchanged_aged_personal_file_is_adopted_with_no_hash(
+def test_an_unchanged_aged_personal_file_is_adopted_after_one_hash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, path, record, digest = _world(tmp_path)
@@ -85,8 +85,8 @@ def test_an_unchanged_aged_personal_file_is_adopted_with_no_hash(
     adopted = adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]])
 
     assert adopted == frozenset({_RULE})
-    # Windows ctime is the creation time: the token is never trusted, the file is hashed.
-    assert len(hashes) == (0 if platform_ctime_is_change_time() else 1)
+    # Rule (e), QL: with no host-clock proof the token is never trusted, so one hash.
+    assert len(hashes) == 1
     assert session._claims[_RULE] == [record]
     assert session._bindings["k"] == [_OWNER, f"sig:{_RULE}"]
 
