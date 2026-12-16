@@ -16,6 +16,7 @@ import pytest
 from tests.integration._mcp_chain_kit import JSON_CONFIGS, Chain, stdio_server
 
 pytestmark = [
+    pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
@@ -43,7 +44,8 @@ def test_removing_slashed_server_keeps_user_and_declared_short_name_entries(
     targets = "claude,cursor,copilot,opencode"
 
     chain.write_manifest([stdio_server("com.example/server", "slashed")])
-    chain.ok("install", "--no-policy", "--target", targets)
+    installed = chain.ok("install", "--no-policy", "--target", targets)
+    assert installed.returncode == 0, installed.stderr
     for target, entry in user_entries.items():
         assert chain.servers(target)["server"] == entry, target
         assert "com.example/server" in chain.servers(target), target

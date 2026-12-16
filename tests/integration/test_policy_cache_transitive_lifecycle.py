@@ -31,6 +31,7 @@ from tests.utils.local_github_https_fixture import (
 )
 
 pytestmark = [
+    pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
     pytest.mark.skipif(openssl_executable() is None, reason="openssl CLI not available"),
@@ -144,6 +145,7 @@ def test_audit_ci_agrees_with_install_on_denied_transitive(
         world.clear_policy_cache()
         before = tree_snapshot(project)
         r = run_step(runner, ("install",), cwd=project, env=env, step="3-install", expected=1)
+        assert r.returncode == 1, output(r)
         assert "pkg-child" in output(r), output(r)
         r = run_step(runner, ("audit", "--ci"), cwd=project, env=env, step="4-audit", expected=1)
         assert "pkg-child" in output(r), output(r)
@@ -179,4 +181,5 @@ def test_audit_no_cache_fetches_fresh_auto_discovered_policy(
             step="3-audit-no-cache",
             expected=1,
         )
+        assert r.returncode == 1, output(r)
         assert "pkg-b" in output(r), output(r)

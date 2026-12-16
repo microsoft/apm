@@ -35,6 +35,7 @@ from tests.utils.local_github_https_fixture import openssl_executable
 from tests.utils.local_scripted_https_proxy import basic_authorization
 
 pytestmark = [
+    pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
@@ -138,6 +139,8 @@ def test_policy_signin_redirect_without_helper_is_reported_as_auth_required(
     assert report["outcome"] != "found"
     text = json.dumps(report)
     assert "Refusing HTTP redirect" not in text, text
+    # policy status only reads: the project manifest is left as written.
+    assert (project / "apm.yml").read_text(encoding="utf-8") == "name: consumer\nversion: 1.0.0\n"
     assert "ADO_APM_PAT" in text or "credential" in text.lower(), text
     assert scenario.helper is not None and scenario.helper.gets(), "helper was not consulted"
 
@@ -186,6 +189,7 @@ def test_audit_ci_warn_names_unreachable_ado_policy(tmp_path: Path, apm_binary_p
         audit = scenario.run(("audit", "--ci"), cwd=project, env=scenario.env(proxy), step="warn")
     text = flat(audit)
     assert "enforcement skipped" in text, describe(audit)
+    assert audit.returncode == 0, describe(audit)  # warn announces, never fails the gate
 
 
 @pytest.mark.parametrize(

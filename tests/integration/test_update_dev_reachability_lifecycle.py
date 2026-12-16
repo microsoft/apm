@@ -21,7 +21,7 @@ import pytest
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._dependency_graph_world import NO_POLICY, World, remote, set_deps
 
-pytestmark = [pytest.mark.integration, pytest.mark.requires_apm_binary]
+pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.requires_apm_binary]
 
 
 def test_update_follows_parent_repin_drop_and_add(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -84,7 +84,8 @@ def test_uninstalling_prod_parent_keeps_dev_reachable_dep(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     world = _dev_world(tmp_path, apm_binary_path)
-    world.apm("uninstall", "test/c")
+    removed = world.apm("uninstall", "test/c")
+    assert removed.returncode == 0, removed.stderr
     assert set(world.locked()) == {"test/dev", "test/e"}
     assert world.locked()["test/e"]["resolved_by"] == "test/dev"
     assert world.deployed() == {"dev.instructions.md", "e.instructions.md"}

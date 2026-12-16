@@ -25,7 +25,7 @@ from tests.integration._dependency_graph_world import (
     write_package,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.requires_apm_binary]
+pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.requires_apm_binary]
 
 _OTHER = f"{GENERIC_HOST}/test/tool"
 _PORTED_HOST = "github.com:8443"
@@ -67,7 +67,9 @@ def test_same_repo_from_two_hosts_is_rejected_before_fetch(
         # Dry-run reports resolution errors as an incomplete preview.
         (("install", "--dry-run", "--verbose", NO_POLICY), 0),
     ):
-        output = _output(world.apm(*command, expect=code))
+        result = world.apm(*command, expect=code)
+        output = _output(result)
+        assert result.returncode == code, command
         assert f"github.com/test/tool and {_OTHER} are different packages" in output, command
         assert _SHARED in output, command
         assert "replacement in progress" not in output, command

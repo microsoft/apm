@@ -21,7 +21,7 @@ from tests.integration._target_compile_kit import (
     write_project,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.requires_apm_binary]
+pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.requires_apm_binary]
 
 INSTALL = ("install", "--no-policy")
 USER_FILES = {
@@ -86,4 +86,5 @@ def test_edited_managed_file_still_reports_modified(tmp_path: Path, apm_binary_p
     prompt.write_text(prompt.read_text(encoding="utf-8") + "local edit\n", encoding="utf-8")
 
     report = scenario.run("audit", "--ci", "--no-policy", "--format", "json", cwd=project, expect=1)
+    assert report.returncode == 1
     assert _drift(report) == {".github/prompts/hello.prompt.md": "modified"}

@@ -19,7 +19,7 @@ import pytest
 
 from tests.integration._dependency_graph_world import NO_POLICY, World, remote
 
-pytestmark = [pytest.mark.integration, pytest.mark.requires_apm_binary]
+pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.requires_apm_binary]
 
 _E_FILE = "e.instructions.md"
 
@@ -45,7 +45,8 @@ def test_install_after_drop_keeps_shared_transitive(tmp_path: Path, apm_binary_p
     lock_before = world.lock_bytes()
     world.apm("install", NO_POLICY, "--frozen")
     assert world.lock_bytes() == lock_before
-    world.apm("uninstall", "test/d")
+    removed = world.apm("uninstall", "test/d")
+    assert removed.returncode == 0, removed.stderr
     assert not world.modules()
     assert world.deployed() == set()
 

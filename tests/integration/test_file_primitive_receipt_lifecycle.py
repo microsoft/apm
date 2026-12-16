@@ -23,6 +23,7 @@ from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
+    pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
@@ -192,6 +193,7 @@ def test_a_receiptless_clone_install_receipts_every_file_quietly(
     receipts = _receipts(isolated)
     for relative in _FILE_PRIMITIVES:
         path = project / relative
+        assert path.is_file(), relative
         assert receipts.get(path.resolve().as_posix()) == compute_file_hash(path), (
             relative,
             receipts,
@@ -203,14 +205,16 @@ def test_a_repeat_install_shows_no_adoption_even_verbose(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """RA-007: receipted, unchanged files are unchanged, not adopted, in --verbose too."""
-    isolated, _project, apm = _setup(tmp_path, apm_binary_path)
+    isolated, project, apm = _setup(tmp_path, apm_binary_path)
     apm("install", "--no-policy")
     store = _receipt_store(isolated)
+    lock = (project / "apm.lock.yaml").read_bytes()
 
     repeat = apm("install", "--no-policy", "--verbose")
 
     assert "adopted" not in repeat, repeat
     assert _receipt_store(isolated) == store
+    assert (project / "apm.lock.yaml").read_bytes() == lock
 
 
 _EDITED = {

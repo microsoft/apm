@@ -15,6 +15,7 @@ import pytest
 from tests.integration._marketplace_pack_kit import MarketplacePackWorld, skill_md, write
 
 pytestmark = [
+    pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
 ]
@@ -80,4 +81,5 @@ def test_project_bundle_rows_keep_project_scope(tmp_path: Path, apm_binary_path:
 
     (row,) = _bundle_rows(world.lock(consumer))
     assert (row["scope"], row["active_owner"]) == ("project", "local-bundle")
-    world.apm(consumer, "audit", "--ci", "--no-policy")
+    audit = world.apm(consumer, "audit", "--ci", "--no-policy")
+    assert audit.returncode == 0, audit.stderr
