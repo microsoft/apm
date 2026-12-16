@@ -775,6 +775,49 @@ def test_a_reader_sharing_a_linked_apm_yml_not_named_apm_yml_stops_on_the_other_
     assert not (second / "AGENTS.md").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_the_printed_install_clears_a_torn_record_the_shared_link_target_lists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (manifest_journal.py:741): P1/apm.yml and P2/apm.yml both link to
+    T/shared.yml, and P1's install died and tore its record, which T's marker lists. A
+    reader in P2 prints ``apm install``; that install sets T's torn record aside too, so
+    the next reader passes instead of stopping again."""
+    from apm_cli.cli import cli
+    from apm_cli.install.locking import release_record_owner
+    from apm_cli.install.manifest_journal import (
+        ManifestJournal,
+        forget_invocation_state,
+        publish_staged_manifest,
+    )
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CI", "true")
+    first, second, target = tmp_path / "P1", tmp_path / "P2", tmp_path / "T"
+    for folder in (first, second, target):
+        folder.mkdir()
+    prior = b"name: proj\nversion: 1.0.0\n"
+    (target / "shared.yml").write_bytes(prior)
+    (first / "apm.yml").symlink_to(target / "shared.yml")
+    (second / "apm.yml").symlink_to(target / "shared.yml")
+    killed = ManifestJournal(first / "apm.yml", first, prior, ["./x"])
+    killed.publish(prior.decode() + "description: changed\n")
+    publish_staged_manifest(killed)  # the shared file changed; the lock never did
+    killed.path.write_bytes(b"{not json\n")  # the kill tore the record
+    forget_invocation_state()
+    release_record_owner(killed.path)  # its process is dead
+    monkeypatch.chdir(second)
+
+    stopped = CliRunner().invoke(cli, ["compile"])
+    assert stopped.exit_code == 1 and "apm install" in stopped.output, stopped.output
+    remedy = CliRunner().invoke(cli, ["install"])
+    forget_invocation_state()
+    again = CliRunner().invoke(cli, ["compile"])
+
+    assert "An interrupted" not in again.output, (remedy.output, again.output)
+    assert not killed.path.exists(), "the torn record was never set aside"
+
+
 @pytest.mark.parametrize(
     ("argv", "stops"),
     [(["config"], True), (["config", "list"], False)],
