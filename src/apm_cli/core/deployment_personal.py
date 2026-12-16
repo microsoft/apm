@@ -32,7 +32,8 @@ def adopt_personal_receipts(
     The bytes are proven without hashing when the file still shows the token the
     overlay recorded with its digest and that token had aged out of the racy window
     (:mod:`apm_cli.utils.stat_token`); otherwise the file is hashed once. A locked
-    path whose receipted copy the developer edited is bound and added to *kept*.
+    path whose receipted copy the developer edited is bound and added to *kept*;
+    with *kept* ``None`` it is left unbound.
     """
     from apm_cli.install.deployed_paths import deployed_path_entry, skill_dir_entry
 
@@ -65,9 +66,10 @@ def adopt_personal_receipts(
             continue  # the lock claims the path for another owner or other bytes: it wins
         path = Path(physical)
         held = _token_holds(path, stamp, verified_at) or session._holds(path, record)
-        if held or locked:
+        if held or (locked and kept is not None):
             # An edited copy of a locked path is still this clone's write: bound, the
-            # deploy sees the edit and keeps it, never an unprovable baseline.
+            # deploy sees the edit and keeps it, never an unprovable baseline. Without
+            # *kept* (unmanaged_files: deny) it stays unbound and the install refuses.
             session._claims[value] = locked or [record]
             session._bindings[key] = [owner, session._claim_signature(value)]
             session._migrated[key], session._dirty = value, True

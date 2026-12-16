@@ -306,7 +306,9 @@ def _personal_claimed(ctx, skill) -> frozenset[str]:
 
     claims = {**promoted, **personal_claims(ctx.project_root, ctx.personal_targets)}
     session = getattr(skill, "_materialization_session", None)
-    kept: set[str] = set()
+    policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
+    denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
+    kept: set[str] | None = None if denied else set()  # deny: an edit refuses, any route
     ctx.personal_claimed |= adopt_personal_receipts(session, claims, ctx.targets, kept)
     if kept and ctx.logger is not None and hasattr(ctx.logger, "record_kept_edited"):
         ctx.logger.record_kept_edited(kept)  # the deploy keeps and names each one (#6608)

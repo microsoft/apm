@@ -313,9 +313,12 @@ class SkillConflict:
     untrusted: bool = False
     directory: str | None = None
     user_scope: bool = False
+    reason: str | None = None  # a refusal an owner already worded (policy, #6608)
 
     def message(self) -> str:
         """Name the source, local file and affected targets in ordinary output."""
+        if self.reason:
+            return printable_ascii_text(self.reason)
         if self.untrusted:
             return printable_ascii_text(
                 untrusted_baseline_message(self.path, self.directory, user_scope=self.user_scope)
