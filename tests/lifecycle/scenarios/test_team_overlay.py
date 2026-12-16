@@ -771,8 +771,9 @@ def test_a_non_utf8_exclude_file_keeps_its_bytes_and_gets_the_block(tmp_path: Pa
 
 def test_a_failed_exclude_write_publishes_no_receipt(tmp_path: Path) -> None:
     # #6608 QL FERjR: the ignore block is written before the receipt. The exclude write
-    # fails at the exclude itself (a folder stands at .git/info/exclude): the install
-    # fails and no receipt is published. The ordering itself is mutation-proven at the
+    # fails at the exclude itself (a folder stands at .git/info/exclude): every personal
+    # write is withheld with one [!] (QL FPpIu, J's FN7M0), the team install goes on,
+    # and no receipt is published. The ordering itself is mutation-proven at the
     # owner (test_harness_overlay_rules.py::test_a_failed_exclude_write_publishes_no_receipt).
     world = TeamWorld(tmp_path)
     _team_project(world)
@@ -784,8 +785,12 @@ def test_a_failed_exclude_write_publishes_no_receipt(tmp_path: Path) -> None:
 
     result = bob.apm("install")
 
-    assert result.returncode != 0, _args(bob, result)
-    assert _receipt_digests(bob) == {}, _args(bob, result)
+    args = _args(bob, result)
+    said = [ln for ln in result.stdout.splitlines() if ln.startswith("[!]")]
+    assert result.returncode == 0, args
+    assert len(said) == 1 and ".git/info/exclude" in said[0], (said, args)
+    assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
+    assert _receipt_digests(bob) == {}, args
 
 
 def _linked_worktree(bob: Dev, tmp_path: Path) -> Dev:
