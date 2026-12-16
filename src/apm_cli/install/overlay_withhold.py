@@ -156,6 +156,7 @@ def personal_writes(ctx, entries) -> list[str]:
     team = [t for t in getattr(ctx, "targets", ()) or () if getattr(t, "name", t) not in personal]
     roots = _primitive_roots(personal) - _primitive_roots(team)
     receipt, root, written = load_receipt(ctx.project_root), ctx.project_root, set()
+    gone = getattr(ctx, "personal_missing", None) or frozenset()  # restored: a write
     for entry in {str(e).replace("\\", "/") for e in entries}:
         if not any(entry == r or entry.startswith(f"{r}/") for r in roots):
             continue
@@ -169,7 +170,7 @@ def personal_writes(ctx, entries) -> list[str]:
             prior = receipt.get(rel)
             if tracked_mark(rel):  # git tracks it: the team's file, never a personal write
                 continue
-            if digest is not None and (prior is None or prior.sha256 != digest):
+            if digest is not None and (prior is None or prior.sha256 != digest or rel in gone):
                 written.add(rel)
     return sorted(written)
 
@@ -255,6 +256,25 @@ def protect_tracked_outputs(ctx, harnesses) -> None:
         protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
     except TrackingUnknownError as unknown:  # fail closed: keep every existing file
         protect_tracked_personal((), harnesses, unknown=str(unknown))
+    ctx.personal_missing = missing_personal(ctx.project_root)
+
+
+def missing_personal(project_root: Path) -> frozenset[str]:
+    """Receipted personal files absent before this run writes (#6608 C3d 2(b)): a
+    restore matches its receipt bytes, yet it is a write the run names and counts.
+    Only a missing entry is absent; an entry that cannot be examined is not claimed.
+    cost: one lstat per personal receipt row, on runs with personal targets only."""
+    from apm_cli.install.overlay_state import load_receipt
+
+    missing = set()
+    for path in load_receipt(project_root):
+        try:
+            os.lstat(project_root / path)
+        except (FileNotFoundError, NotADirectoryError):
+            missing.add(path)
+        except OSError:
+            continue
+    return frozenset(missing)
 
 
 def _record_withheld(ctx, name: str, path: str, kind: str) -> None:
@@ -502,10 +522,11 @@ def name_stated_override(ctx, harnesses) -> None:
 def note_personal_changes(ctx, previous, current, deleted) -> None:
     """Count the personal files this run wrote (new or changed receipt bytes) or
     retired, so the install summary never calls such a run unchanged (QL F2)."""
+    gone = getattr(ctx, "personal_missing", None) or frozenset()  # restored (C3d 2(b))
     written = sum(
         1
         for path, entry in current.items()
-        if path not in previous or previous[path].sha256 != entry.sha256
+        if path not in previous or previous[path].sha256 != entry.sha256 or path in gone
     )
     record = getattr(getattr(ctx, "logger", None), "record_personal_changes", None)
     if record is not None and written + len(deleted):
