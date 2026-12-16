@@ -871,13 +871,25 @@ def _plugin_claims(
         PluginClaim(
             plugin_id=_printable(f"{own.record.name}@{own.record.marketplace}"),
             source=_apm_source(lockfile, key, ctx.scope, declared_in),
-            present="yes" if (ctx.deploy_root / own.record.root).is_dir() else "no",
+            present=_root_present(ctx.deploy_root / own.record.root),
             evidence_source=lock_path,
         )
         for key, own in native_ownership(lockfile).items()
         if CLAUDE in own.activated
     ]
     return tuple(sorted(claims, key=lambda claim: claim.plugin_id))
+
+
+def _root_present(root: Path) -> Present:
+    """Whether a locked plugin root is deployed; ``unknown`` when it cannot be probed.
+
+    A parent without search permission raises on ``is_dir``; the claim stays,
+    unjudged, rather than aborting the whole listing (#6764 review).
+    """
+    try:
+        return "yes" if root.is_dir() else "no"
+    except OSError:
+        return "unknown"
 
 
 def recorded_paths(layers: Mapping[str, ApmLayer]) -> frozenset[str]:
