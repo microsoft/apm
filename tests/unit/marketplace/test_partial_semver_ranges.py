@@ -214,6 +214,30 @@ def test_a_prerelease_the_range_names_stays_admitted():
     assert satisfies_range(parse_semver("1.5.0-rc.2"), ">=1.5.0-rc.1 <1.6")
 
 
+def test_a_prerelease_opt_in_holds_only_in_the_alternative_that_names_it():
+    # node-semver scopes the opt-in to the comparator set naming the tuple.
+    assert pick_best("* || =1.2.3-beta.1", ["1.2.3-beta.1"]) == "1.2.3-beta.1"
+    assert pick_best("* || =1.2.3-beta.1", ["1.2.3-beta.2"]) is None
+    assert pick_best(">=1.2.3-beta.0 <1.3.0", ["1.2.3-beta.2"]) == "1.2.3-beta.2"
+
+
+@pytest.mark.parametrize(
+    ("ref", "kind"),
+    [
+        ("1.xml", "literal"),
+        ("1.x-maintenance", "literal"),
+        ("1.x", "semver"),
+        ("1.2.x", "semver"),
+        ("1.x.x", "semver"),
+    ],
+)
+def test_a_wildcard_part_is_a_range_only_as_a_whole_token(ref, kind):
+    dep = DependencyReference.parse_from_dict(
+        {"git": "https://github.com/acme/repo.git", "ref": ref}
+    )
+    assert dep.ref_kind == kind
+
+
 @pytest.mark.parametrize("spec", ["1" * 40, "2", "20241231"])
 def test_a_bare_number_stays_a_literal_ref_on_every_path(spec):
     dep = DependencyReference.parse_from_dict(
