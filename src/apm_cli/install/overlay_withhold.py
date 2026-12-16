@@ -138,10 +138,12 @@ def _primitive_roots(harnesses) -> set[str]:
     return roots
 
 
-def personal_writes(ctx, entries) -> list[str]:
+def personal_writes(ctx, entries, targets=None) -> list[str]:
     """The personal files a package wrote this run, from its deployed *entries* (#6608
     R5): the receipt's own rule (not recorded, or recorded with other bytes), on the
-    folders only a personal harness writes, so the tree names what the summary counts."""
+    folders only a personal harness writes, so the tree names what the summary counts.
+    *targets* is the package's own plan: a shared root (.agents/skills) is personal for
+    a dependency no team harness of that plan reads (C3e, J v2 point 9)."""
     personal = tuple(getattr(ctx, "personal_targets", ()) or ())
     if not personal or not entries:
         return []
@@ -153,7 +155,8 @@ def personal_writes(ctx, entries) -> list[str]:
 
     if is_previewing():
         return []
-    team = [t for t in getattr(ctx, "targets", ()) or () if getattr(t, "name", t) not in personal]
+    planned = getattr(ctx, "targets", ()) if targets is None else targets
+    team = [t for t in planned or () if getattr(t, "name", t) not in personal]
     roots = _primitive_roots(personal) - _primitive_roots(team)
     receipt, root, written = load_receipt(ctx.project_root), ctx.project_root, set()
     gone = getattr(ctx, "personal_missing", None) or frozenset()  # restored: a write
@@ -254,10 +257,10 @@ def team_paths(ctx, paths, project_root: Path) -> list:
     return [path for path in paths if not own(path)]
 
 
-def log_package_tail(ctx, deployed, changed, log_integration) -> None:
+def log_package_tail(ctx, deployed, changed, log_integration, targets=None) -> None:
     """Name the personal files this package wrote (as the receipt and the summary count
     them, #6608 R5); say "(files unchanged)" only when it wrote nothing at all."""
-    personal = personal_writes(ctx, deployed) if ctx is not None else []
+    personal = personal_writes(ctx, deployed, targets) if ctx is not None else []
     if personal:
         noun = "file" if len(personal) == 1 else "files"
         log_integration(f"  |-- {len(personal)} personal {noun} -> {', '.join(personal)}")
@@ -439,6 +442,20 @@ def retire_unstated(ctx, gone: set[str]) -> None:
             "no --target names it now and it is not saved for this clone.",
         )
     name_kept_personal(ctx, retired)
+
+
+def receipt_claims(project_root: Path) -> set[str]:
+    """The physical paths this clone's per-clone receipt claims (S4): a replay's orphan
+    check never calls a personal harness file an orphan."""
+    from apm_cli.install.overlay_state import load_receipt
+
+    return {(project_root / rel).resolve().as_posix() for rel in load_receipt(project_root)}
+
+
+def policy_replay_refusal(project_root: Path, manifest, policy) -> str | None:
+    """:func:`personal_replay_refusal` for the diff-apply replay, judging *policy*."""
+    constrains = policy_constrains_targets(policy)
+    return personal_replay_refusal(project_root, manifest, policy_constrains=constrains)
 
 
 def policy_constrains_targets(policy) -> bool:

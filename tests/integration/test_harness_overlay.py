@@ -242,6 +242,47 @@ def test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones(
     assert "/.cursor/rules/b.mdc" in _exclude(project).read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands in for a junction")
+@pytest.mark.parametrize("swapped", [True, False], ids=["parent-swapped", "control"])
+def test_a_parent_swapped_for_a_link_before_the_delete_keeps_the_file(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, swapped: bool
+) -> None:
+    """#6608 C3e (QL, security): retirement checks containment and the hash, then
+    unlinks by path. A folder swapped for a link in between redirected the delete to
+    a same-named file outside the project. The unlink is pinned to the folder identity
+    the check saw: on a mismatch the file is kept and named, never counted removed.
+    Control: no swap, removed. Cost: one open plus fstat per retired file."""
+    project = _repo(tmp_path / "p")
+    target = project / ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {".cursor/rules/a.mdc": _written(project, ".cursor/rules/a.mdc")})
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.mdc").write_text("mine\n", encoding="utf-8")
+    real_read = Path.read_bytes
+
+    def read_then_swap(path: Path) -> bytes:
+        data = real_read(path)
+        if swapped and path == target:
+            (project / ".cursor/rules").rename(project / ".cursor/rules.moved")
+            (project / ".cursor/rules").symlink_to(outside, target_is_directory=True)
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", read_then_swap)
+
+    result = overlay.retire_personal(project, keep=[])
+
+    if not swapped:
+        assert result.deleted == (".cursor/rules/a.mdc",), result
+        assert not target.exists()
+        return
+    assert result.deleted == (), result
+    assert (outside / "a.mdc").read_text(encoding="utf-8") == "mine\n"
+    assert (project / ".cursor/rules.moved/a.mdc").read_text(encoding="utf-8") == "mine\n"
+    (line,) = result.unknown_lines()
+    assert ".cursor/rules/a.mdc" in line and "changed while APM checked it" in line, line
+    assert set(overlay.load_receipt(project)) == {".cursor/rules/a.mdc"}
+
+
 def test_retire_prunes_only_folders_it_emptied(tmp_path: Path, home: Path) -> None:
     project = _repo(tmp_path / "p")
     overlay.save_receipt(project, {".cursor/rules/a.mdc": _written(project, ".cursor/rules/a.mdc")})

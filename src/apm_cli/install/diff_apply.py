@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from apm_cli.install.fast_edges import refuse_unproven_edges as _refuse_unproven_edges
+from apm_cli.install.overlay_withhold import policy_replay_refusal, receipt_claims
 
 # Escapes a JSON/TOML/YAML reader decodes into codepoints the ASCII guard cannot see.
 # The destination name the commit reserves a scratch slot for; never published.
@@ -328,15 +329,12 @@ def _discard_staging(staging: Path) -> None:
 
 def _refuse_orphans(project_root: Path, lock: Any, receipts: dict[str, str]) -> None:
     """APPLY never deletes: any receipted output the lock no longer claims runs the full pipeline."""
-    from apm_cli.install.overlay_state import load_receipt
-
     claimed = {
         (project_root / rel).resolve().as_posix()
         for dep in lock.dependencies.values()
         for rel in (getattr(dep, "deployed_file_hashes", None) or {})
     }
-    # This clone's personal harness files are claimed by its per-clone receipt (S4).
-    claimed |= {(project_root / rel).resolve().as_posix() for rel in load_receipt(project_root)}
+    claimed |= receipt_claims(project_root)  # this clone's personal files (S4)
     if any(physical not in claimed for physical in receipts):
         raise Decline("orphaned output")
 
@@ -584,7 +582,6 @@ def _refuse_target_switch(project_root: Path, targets: Any, policy: Any) -> tupl
 
     from apm_cli.core.scope import manifest_file
     from apm_cli.install.fast_output import install_targets
-    from apm_cli.install.overlay_withhold import personal_replay_refusal, policy_constrains_targets
     from apm_cli.models.apm_package import APMPackage
 
     try:
@@ -594,8 +591,7 @@ def _refuse_target_switch(project_root: Path, targets: Any, policy: Any) -> tupl
         raise Decline("target set") from None  # the full run reports it
     if set(resolved.targets) != {t.name for t in targets}:
         raise Decline("target set")
-    constrains = policy_constrains_targets(policy)
-    if why := personal_replay_refusal(project_root, manifest, policy_constrains=constrains):
+    if why := policy_replay_refusal(project_root, manifest, policy):
         raise Decline(why)
     return manifest, resolved
 
@@ -846,7 +842,9 @@ def try_apply(
             project_root, lock, fetch, frozen_disposition
         ):
             if decide_only:
-                _trace("no-op (attested record)")
+                from apm_cli.install.helpers.gitattributes import decided_noop
+
+                _trace(decided_noop(project_root, "no-op (attested record)"))
                 return True
             raise _AttestedCommitted(
                 _commit_attested(
@@ -879,10 +877,12 @@ def try_apply(
             _verify_staged(project_root, lock, stage_root, targets, fetch, bool(packages))
             if decide_only:
                 # Test seam (APM_INSTALL_FAST_PATH=decide): report the decision, write nothing.
+                from apm_cli.install.helpers.gitattributes import decided_noop
+
                 _trace(
                     f"applied a verified diff ({len(files)} files)"
                     if files or packages
-                    else "no-op (desired state already deployed)"
+                    else decided_noop(project_root, "no-op (desired state already deployed)")
                 )
                 return True
 

@@ -17,7 +17,8 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.agent_plugins.errors import enforce_agent_plugin_deployment_boundary
 from apm_cli.core.remediation import claude_native_switch_loose_hooks
 
-from .deployed_paths import bundle_entry_within, log_package_tail, personal_target, team_paths
+from . import deployed_paths as _paths
+from .deployed_paths import bundle_entry_within, log_package_tail, team_paths
 from .deployed_paths import deployed_path_entry as _deployed_path_entry
 from .deployed_paths import destination_tree_lines as _destination_tree_lines
 from .deployed_paths import format_target_collapse as _format_target_collapse
@@ -97,7 +98,7 @@ def _label_and_deploy_dir(prim_name: str, mapping, target, deploy_dir: str) -> t
         return "instruction(s)", deploy_dir
     if prim_name == "hooks":
         if target.hooks_config_display:
-            deploy_dir = target.hooks_config_display
+            deploy_dir = _paths.hooks_config_path(target)
         return "hook(s)", deploy_dir
     if prim_name == "canvas":
         return "canvas extension(s)", deploy_dir
@@ -216,7 +217,6 @@ def integrate_package_primitives(  # noqa: PLR0913
     enforce_agent_plugin_deployment_boundary(package_info)
 
     from apm_cli.core.deployment_ledger import recorded_writes
-    from apm_cli.core.deployment_personal import writing_for
     from apm_cli.integration.dispatch import get_dispatch_table
 
     from ..core.scope import InstallScope
@@ -443,6 +443,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     # (per the 1/2/3+ collapse rule), not one per target.
     # Structure: { prim_name: {"files": int, "adopted": int, "label": str, "paths": [str]} }
     _per_kind: dict[str, dict[str, Any]] = {}
+    _hook_state: list[str] = []  # sidecar-only hook writes (#6756)
     _hooks_registered = 0
     _hooks_retired = 0  # merged hook entries retired this run (#5541)
 
@@ -549,7 +550,7 @@ def integrate_package_primitives(  # noqa: PLR0913
                 _call_kwargs["is_first_party"] = is_first_party
                 _call_kwargs["package_name"] = package_name
             with recorded_writes(integrators.skill, _integrator, [_target], package_info):
-                with writing_for(_target.name):  # the tracked-file keep is the writer's (F-E)
+                with _paths.writing_as(_target):  # the tracked-file keep is the writer's (F-E)
                     _int_result = getattr(_integrator, _entry.integrate_method)(
                         _target, package_info, project_root, **_call_kwargs
                     )
@@ -578,9 +579,8 @@ def integrate_package_primitives(  # noqa: PLR0913
                 logger.hook_entries_retired(
                     package_name, retired_hook_lines(_retired, project_root, scope)
                 )
-            if (_int_result.files_integrated <= 0 and _adopted <= 0) or personal_target(
-                ctx, _target
-            ):
+            _hook_state += _paths.hook_state_paths(_prim_name, _target, _int_result)
+            if _paths.no_team_line(ctx, _target, _int_result, _adopted):
                 continue
             _agg_files += _int_result.files_integrated
             _agg_adopted += _adopted
@@ -600,7 +600,7 @@ def integrate_package_primitives(  # noqa: PLR0913
                 _agg_hook_payloads.extend(
                     p for p in getattr(_int_result, "display_payloads", []) or []
                 )
-            _agg_paths.append(_deploy_dir)
+            _agg_paths.extend(_paths.written_paths(_prim_name, _deploy_dir, _int_result))
 
         if _agg_files > 0 or _agg_adopted > 0:
             _per_kind[_prim_name] = {
@@ -645,6 +645,7 @@ def integrate_package_primitives(  # noqa: PLR0913
                 logger,
             )
         _emit_integration_hints(_prim_name, _info, _log_integration)
+    _paths.log_hook_state(_log_integration, _hook_state, _verbose)
 
     getattr(integrators.skill, "serve_natively", lambda _harnesses: None)(
         frozenset(native_target_names)
@@ -722,7 +723,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     result["hooks_contributed"] = _hooks_registered
     _direct = getattr(reconcile_package_targets, "retired", 0)  # direct target reconciles
     _hooks_retired += _direct if isinstance(_direct, int) else 0
-    log_package_tail(ctx, deployed, _total_integrated or _hooks_retired, _log_integration)
+    log_package_tail(ctx, deployed, _total_integrated or _hooks_retired, _log_integration, targets)
 
     from apm_cli.claude_plugins.admission import queue_native_claude
 

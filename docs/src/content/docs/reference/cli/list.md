@@ -100,8 +100,8 @@ right-aligned at column 80, or on the next line when the row is too long.
 | `modified` | Edited since install. |
 | `missing` | In `apm.yml`, not on disk. |
 | `orphaned` | Recorded by APM, no longer declared. |
-| `edits not tracked` | From an APM package, but APM did not record its files, so it cannot tell if they changed. |
-| `untracked` | No APM package for this path; who put it there is unknown. |
+| `edits not tracked` | From an APM package, but APM did not record its files, so it cannot tell if they changed. A Claude plugin APM enabled in `.claude/settings.json` shows this with its package. |
+| `untracked` | No APM package for this path; who put it there is unknown. A plugin you enabled yourself stays `untracked`. |
 
 `runs:` says what an MCP server or hook runs (a remote host, or a local
 program) without printing commands, arguments or values.
