@@ -620,13 +620,21 @@ class MemberWriters:
     # (key, member paths relative to the skill folder, skill roots it deploys to)
     providers: tuple[tuple[str, frozenset[str], frozenset[str]], ...] = ()
     listed: frozenset[str] = frozenset()  # providers whose current sources were read
+    # (member, root) -> the first provider in rank that ships it, built once (#6693 review).
+    _first: dict[tuple[str, str], str] = field(
+        init=False, repr=False, compare=False, default_factory=dict
+    )
+
+    def __post_init__(self) -> None:
+        first = self._first
+        for key, members, roots in self.providers:
+            for member in members:
+                for root in roots:
+                    first.setdefault((member, root), key)
 
     def writer(self, member: str, root: str) -> str | None:
-        """The first provider in rank that ships *member* into skill root *root*."""
-        for key, members, roots in self.providers:
-            if member in members and root in roots:
-                return key
-        return None
+        """The first provider in rank that ships *member* into skill root *root*: O(1)."""
+        return self._first.get((member, root))
 
 
 def _recorded_members(lockfile, key: str, name: str):

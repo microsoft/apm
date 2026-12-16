@@ -891,7 +891,8 @@ class BaseIntegrator:
 
         The first package to claim a path keeps it (``same_name_winners``); the
         project's own files are never claimed or skipped here. A package whose bytes
-        already match the file (not *contested*) still claims it but never loses it.
+        already match the file (not *contested*) loses it silently: it never reports a
+        path the winner holds, so a named install never moves the recorded owner (#6693).
         """
         from apm_cli.integration.same_name_winners import claim, claim_scope, lost_claim_message
         from apm_cli.utils.diagnostics import printable_ascii_text
@@ -901,8 +902,10 @@ class BaseIntegrator:
         if gate is None or scope is None or gate.owner == ".":
             return False
         winner = claim(scope, target_path, gate.owner)
-        if winner == gate.owner or not contested:
+        if winner == gate.owner:
             return False
+        if not contested:
+            return True
         message = lost_claim_message(
             printable_ascii_text(rel_path),
             printable_ascii_text(winner),
@@ -979,7 +982,8 @@ class BaseIntegrator:
         )
         plan = self._overwrite_plan
         if identical:
-            self._lost_same_name_claim(target_path, rel_path, diagnostics, contested=False)
+            if self._lost_same_name_claim(target_path, rel_path, diagnostics, contested=False):
+                return True, False
             target_paths.append(target_path)
             if plan is not None:
                 # Planning records only files it would keep, and an identical

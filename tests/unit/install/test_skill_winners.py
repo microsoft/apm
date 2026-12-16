@@ -1117,3 +1117,41 @@ def test_keeping_a_skipped_member_never_scans_the_withheld_set(tmp_path) -> None
     assert not keeps_skipped_member(integrator, skills / "w7.md")
     assert keeps_skipped_member(integrator, skills / "own.md")
     assert _CountingSet.walks == 0
+
+
+class _CountingMembers(frozenset):
+    """A provider's member set that counts membership checks."""
+
+    checks = 0
+
+    def __contains__(self, item) -> bool:
+        type(self).checks += 1
+        return super().__contains__(item)
+
+
+def test_resolving_tied_members_costs_no_per_member_provider_scan() -> None:
+    """#6693 review: N=3 tied providers each shipping K=4 unique members plus SKILL.md;
+    resolving every member's writer is one index lookup each, never a walk over the
+    providers (K*N*(N+1)/2 membership checks before)."""
+    from apm_cli.install.skill_winners import MemberWriters
+
+    root = ".claude/skills"
+    providers = tuple(
+        (
+            key,
+            _CountingMembers({"SKILL.md", *(f"{key}-{index}.md" for index in range(4))}),
+            frozenset({root}),
+        )
+        for key in ("a", "b", "c")
+    )
+    decision = MemberWriters(providers=providers)
+    _CountingMembers.checks = 0
+
+    writers = {
+        member: decision.writer(member, root) for _, members, _ in providers for member in members
+    }
+
+    assert writers["SKILL.md"] == "a"
+    assert all(writers[f"{key}-{index}.md"] == key for key in "abc" for index in range(4))
+    assert decision.writer("SKILL.md", ".agents/skills") is None
+    assert _CountingMembers.checks == 0
