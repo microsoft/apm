@@ -15,7 +15,7 @@ the same rank.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -150,7 +150,13 @@ def rebuild_rank(lockfile: Any, declared: dict[str, int]):
     return key
 
 
-def replay_in_rank(prepared: Sequence[tuple], declared: dict[str, int]) -> Iterator[tuple]:
+def replay_in_rank(
+    prepared: Sequence[tuple],
+    declared: dict[str, int],
+    *,
+    lockfile: Any = None,
+    render_root: Path | None = None,
+) -> Iterator[tuple]:
     """Audit replay's ``(lock_dep, ...)`` entries in install's integration order.
 
     While the replay loop runs, same-name paths are claimed as install claims
@@ -166,9 +172,36 @@ def replay_in_rank(prepared: Sequence[tuple], declared: dict[str, int]) -> Itera
 
     token = _REPLAY.set(_ReplayRun())
     try:
+        if render_root is not None:
+            seed_recorded_owners(lockfile, render_root)
         yield from (entry for _, entry in sorted(enumerate(prepared), key=rank))
     finally:
         _REPLAY.reset(token)
+
+
+def path_winner(candidates: Iterable[str], depths: Mapping[str, int], declared: Mapping[str, int]):
+    """The package a fresh install leaves a same-name path with: the first to claim it in
+    integration order, shallowest first, then declaration rank (#6610). Uninstall's
+    re-anchor predicts writers through this, never its own ranking."""
+    ranked_keys = sorted(
+        candidates, key=lambda key: (depths.get(key, _UNRANKED), declared.get(key, _UNRANKED), key)
+    )
+    return ranked_keys[0] if ranked_keys else None
+
+
+def seed_recorded_owners(lockfile: Any, render_root: Path) -> None:
+    """In the audit replay in progress, each path the lock records holds its recorded
+    owner, as replay keeps skills' recorded owners: replay restores what install
+    deployed, and moving a winner is a writable install's job (#6751 review)."""
+    scope = _REPLAY.get()
+    if scope is None or lockfile is None:
+        return
+    claims = _CLAIMS.setdefault(scope, {})
+    for row in lockfile.get_all_dependencies():
+        owner = row.get_unique_key()
+        for path in row.deployed_files or ():
+            if not path.endswith(("/", "\\")):
+                claims.setdefault(_claim_key(scope, Path(render_root) / path), (owner, None, False))
 
 
 def claim_scope(session: Any) -> Any:

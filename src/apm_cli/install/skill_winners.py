@@ -775,11 +775,12 @@ def keep_won_skills(skill_integrator, package_info, selection, diagnostics):
     return SkillSourceSelection(selection.route, selection.native_root, kept)
 
 
-def ranked(prepared, config):
+def ranked(prepared, config, lockfile=None, render_root=None):
     """Audit replay's prepared packages in install's order, claiming as install does.
 
     Same-name agents, prompts and instructions go to the shallowest, then first
-    declared, package (#6610), so the replay renders what install deployed. An
+    declared, package (#6610); a path *lockfile* records keeps its recorded owner,
+    rendered under *render_root*, so the replay renders what install deployed. An
     attribution replay (``config.on_package``) needs every package's own output,
     so it ranks nothing and claims nothing, as :func:`replay_skill_winners` does.
     """
@@ -790,4 +791,5 @@ def ranked(prepared, config):
         return iter(prepared)
 
     root = manifest_root(config.project_root, user_scope=config.user_scope)
-    return replay_in_rank(prepared, project_declaration_order(root))
+    declared = project_declaration_order(root)
+    return replay_in_rank(prepared, declared, lockfile=lockfile, render_root=render_root)

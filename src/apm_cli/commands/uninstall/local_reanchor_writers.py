@@ -80,7 +80,7 @@ def carried_writers(
             eligible_by_skill[skill] = _shallowest(candidates, rank, declared)
         eligible = candidates if skill is None else eligible_by_skill[skill]
         writer = (
-            _ranked_writer(rendered, eligible, rank)
+            _same_name_writer(rendered, eligible, rank, declared)
             if skill is None
             else _first_declared_writer(rendered, eligible, rank, declared)
         )
@@ -153,16 +153,15 @@ def _shallowest(
     return frozenset(key for key in candidates if key not in deeper)
 
 
-def _ranked_writer(rendered: Any, eligible: Any, rank: dict[str, tuple[int, int]]) -> str | None:
-    """The writer a fresh install records for a path *rendered* by some packages.
+def _same_name_writer(
+    rendered: Any, eligible: Any, rank: dict[str, tuple[int, int]], declared: dict[str, int]
+) -> str | None:
+    """A non-skill path's writer: the package a fresh install lets claim it first, through
+    the same-name precedence owner (``same_name_winners.path_winner``, #6610)."""
+    from ...integration.same_name_winners import path_winner
 
-    *rank* is each key's (depth, position in install's order). Among the
-    *eligible* packages that actually render the path, as for any other
-    primitive, the one install integrates last writes it; ``None`` when no
-    eligible package renders it.
-    """
     writers = [key for key in rendered if key in eligible]
-    return max(writers, key=rank.__getitem__) if writers else None
+    return path_winner(writers, {key: rank[key][0] for key in writers}, declared)
 
 
 def _first_declared_writer(

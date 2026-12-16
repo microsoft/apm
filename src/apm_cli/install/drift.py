@@ -701,7 +701,8 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                     skill_integrator=integrators["skill"],
                     config=config,
                 )
-                for lock_dep, install_path, package_info, selection in ranked(prepared, config):
+                ordered = ranked(prepared, config, lock, scratch_root)
+                for lock_dep, install_path, package_info, selection in ordered:
                     dep_key = lock_dep.get_unique_key()
                     if served.serve(lock_dep, install_path, package_info, selection):
                         continue
