@@ -216,6 +216,29 @@ def test_a_hermes_home_outside_the_home_folder_is_named_not_blocking(
         assert found == {"alt-hermes/skills/demo": "supported"}, found
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the cell needs a directory symlink")
+def test_a_linked_hermes_root_under_home_stays_unsafe(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL check on the outside-HOME fold: only a root an env variable places outside the
+    scan root is named and skipped. A ~/.hermes symlink that resolves outside HOME is a
+    link under the scan root, so it is still reported unsafe, never downgraded."""
+    env = _env(tmp_path)
+    elsewhere = env.work_root / "elsewhere-hermes"
+    _skill(elsewhere, "skills")
+    (env.home / ".hermes").symlink_to(elsewhere, target_is_directory=True)
+    cwd = env.work_root / "cwd"
+    cwd.mkdir()
+
+    result = _discover(env, apm_binary_path, cwd, "--global")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    hermes = {f["path"]: f["status"] for f in report["findings"] if ".hermes" in f["path"]}
+    assert hermes and set(hermes.values()) == {"unsafe"}, report["findings"]
+    assert "outside the home folder" not in result.stdout, result.stdout
+
+
 def test_discover_global_keeps_install_s_experimental_gate_for_openclaw(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
