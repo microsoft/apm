@@ -48,6 +48,7 @@ class AdminPolicyFile:
     path: Path
     label: str
     required: bool
+    system: bool = True
 
 
 def system_admin_policy_path() -> Path:
@@ -60,12 +61,13 @@ def system_admin_policy_path() -> Path:
     return Path("/etc/apm/policy.yml")
 
 
-def _candidates() -> list[tuple[Path, str]]:
+def _candidates() -> list[tuple[Path, str, bool]]:
+    """``(path, label, system)`` per admin layer; the seam only ever adds one."""
     system = system_admin_policy_path()
-    found = [(system, f"admin policy {system}")]
+    found = [(system, f"admin policy {system}", True)]
     seam = os.environ.get(SEAM_ENV, "").strip()
     if seam:
-        found.append((Path(seam), f"test seam: {seam}"))
+        found.append((Path(seam), f"test seam: {seam}", False))
     return found
 
 
@@ -100,74 +102,191 @@ def seam_notice() -> str | None:
     return f"{SEAM_ENV} adds a test-only policy layer from {seam}; never set it outside tests."
 
 
-def _check_trusted(path: Path, *, system: bool) -> None:
-    """Refuse a link, a non-file, or a file a non-administrator can write."""
-    try:
-        info = os.lstat(path)
-    except OSError as exc:
-        raise AdminPolicyRefused(f"{path} cannot be read ({exc.strerror})") from exc
-    if stat.S_ISLNK(info.st_mode):
-        raise AdminPolicyRefused(f"{path} is a link; an admin policy file must be a regular file")
-    if not stat.S_ISREG(info.st_mode):
-        raise AdminPolicyRefused(f"{path} is not a regular file")
-    if os.name == "nt":
-        return
-    if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-        raise AdminPolicyRefused(
-            f"{path} is writable by users other than its owner; an administrator must fix its mode"
-        )
-    owners = {0} if system else {0, os.geteuid()}
+class AdminFileAbsent(Exception):
+    """The admin file, or a directory above it, does not exist (ENOENT only)."""
+
+
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_FILE_FLAGS = (
+    os.O_RDONLY
+    | _NOFOLLOW
+    | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+    | getattr(os, "O_BINARY", 0)
+)
+
+
+def _owners(system: bool) -> set[int]:
+    return {0} if system else {0, os.geteuid()}
+
+
+def _refuse_untrusted_stat(info: os.stat_result, where: str, owners: set[int]) -> None:
     if info.st_uid not in owners:
-        raise AdminPolicyRefused(f"{path} is not owned by an administrator")
+        raise AdminPolicyRefused(f"{where} is not owned by an administrator")
+    writable = info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    # A root-owned sticky directory (/tmp) lets no one replace another user's entry.
+    sticky_root = stat.S_ISDIR(info.st_mode) and info.st_mode & stat.S_ISVTX and info.st_uid == 0
+    if writable and not sticky_root:
+        raise AdminPolicyRefused(
+            f"{where} is writable by users other than its owner; an administrator must fix its mode"
+        )
 
 
-def _read_no_follow(path: Path) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    descriptor = os.open(path, flags)
+class _LinkedParent(Exception):
+    """A directory above the admin file is a link; resolve parents and walk again."""
+
+
+def _is_link_errno(exc: OSError) -> bool:
+    import errno
+
+    return exc.errno in (errno.ELOOP, errno.EMLINK, errno.ENOTDIR)
+
+
+def _open_failure(exc: OSError, where: Path) -> Exception:
+    import errno
+
+    if exc.errno == errno.ENOENT:
+        return AdminFileAbsent(str(where))
+    if exc.errno in (errno.ELOOP, errno.EMLINK, errno.ENOTDIR):
+        return AdminPolicyRefused(f"{where} is a link; an admin policy file must be a regular file")
+    return AdminPolicyRefused(f"{where} cannot be read ({exc.strerror})")
+
+
+def _open_trusted_parent(directory: Path, owners: set[int]) -> int:
+    """Open *directory* one component at a time from ``/`` without following a link,
+    refusing any directory a non-administrator owns or can write."""
+    current = Path(directory.anchor)
+    descriptor = os.open(current, _DIR_FLAGS)
+    try:
+        _refuse_untrusted_stat(os.fstat(descriptor), str(current), owners)
+        for name in directory.parts[1:]:
+            current = current / name
+            try:
+                child = os.open(name, _DIR_FLAGS | _NOFOLLOW, dir_fd=descriptor)
+            except OSError as exc:
+                failure = _open_failure(exc, current)
+                if isinstance(failure, AdminPolicyRefused) and _is_link_errno(exc):
+                    raise _LinkedParent(str(current)) from exc
+                raise failure from exc
+            os.close(descriptor)
+            descriptor = child
+            _refuse_untrusted_stat(os.fstat(descriptor), str(current), owners)
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def _windows_trusted(descriptor: int, path: Path, *, system: bool) -> None:
+    """The Windows owner and ACL check on the open file (#6724 threads 2 and 3)."""
+
+
+def read_trusted(path: Path, *, system: bool) -> bytes:
+    """The bytes of one admin-chain file, read once from a descriptor that was
+    checked: no link at any component, every directory and the file owned by an
+    administrator and writable by no one else, a regular file. Raises
+    :class:`AdminFileAbsent` only for ENOENT; any other failure refuses.
+
+    Parent links are resolved first (``/var`` -> ``/private/var`` on macOS); the
+    resolved path is then opened component by component with ``O_NOFOLLOW``, so
+    what is read lies only in directories an administrator controls.
+    """
+    path = Path(os.path.abspath(path))
+    if os.name == "nt":
+        try:
+            descriptor = os.open(path, _FILE_FLAGS)
+        except OSError as exc:
+            raise _open_failure(exc, path) from exc
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or os.path.islink(path):
+                raise AdminPolicyRefused(f"{path} is not a regular file")
+            _windows_trusted(descriptor, path, system=system)
+            with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                return handle.read()
+        finally:
+            os.close(descriptor)
+    owners = _owners(system)
+    parent = path.parent
+    try:
+        directory = _open_trusted_parent(parent, owners)
+    except _LinkedParent:
+        # Only now resolve parent links; the resolved path is walked the same way.
+        parent = Path(os.path.realpath(parent))
+        directory = _open_trusted_parent(parent, owners)
+    shown = parent / path.name
+    try:
+        try:
+            descriptor = os.open(path.name, _FILE_FLAGS, dir_fd=directory)
+        except OSError as exc:
+            raise _open_failure(exc, shown) from exc
+    finally:
+        os.close(directory)
     with os.fdopen(descriptor, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise AdminPolicyRefused(f"{path} is not a regular file")
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise AdminPolicyRefused(f"{shown} is not a regular file")
+        _refuse_untrusted_stat(info, str(shown), owners)
         return handle.read()
 
 
-def admin_policy_files() -> list[AdminPolicyFile]:
-    """Every admin layer that applies; raises :class:`AdminPolicyRefused` for an untrusted one."""
+@dataclass(frozen=True)
+class _AdminRead:
+    """One admin layer read through :func:`read_trusted`, or why it was refused."""
+
+    layer: AdminPolicyFile | None
+    raw: bytes | None
+    refused: AdminPolicyRefused | None
+
+
+def _read_layers() -> list[_AdminRead]:
+    """Each admin layer on its own: a refused seam never hides the system file."""
     import yaml
 
-    layers = []
-    for path, label in _candidates():
-        try:
-            layer = _admin_layer(path, label, yaml)
-        except AdminPolicyRefused as exc:
-            raise AdminPolicyRefused(str(exc), label=refused_label(label)) from exc
-        if layer is not None:
-            layers.append(layer)
-    return layers
-
-
-def _admin_layer(path: Path, label: str, yaml) -> AdminPolicyFile | None:
-    """One candidate admin file, checked and read; ``None`` when the system file is absent."""
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    seam = label.startswith("test seam:")
-    if not os.path.lexists(path):
-        if seam:
+    reads = []
+    for path, label, system in _candidates():
+        try:
+            raw = read_trusted(path, system=system)
+            document = _parse(path, raw, yaml)
+        except AdminFileAbsent:
+            if system:
+                continue
             # A file named on purpose must exist; the system path is optional.
             shown = printable_ascii_text(str(path))
-            raise AdminPolicyRefused(f"{SEAM_ENV} names {shown}, which does not exist")
-        return None
-    _check_trusted(path, system=not seam)
-    try:
-        raw = _read_no_follow(path)
-    except OSError as exc:
-        raise AdminPolicyRefused(f"{path} cannot be read ({exc.strerror})") from exc
+            refused = AdminPolicyRefused(f"{SEAM_ENV} names {shown}, which does not exist")
+            reads.append(_AdminRead(None, None, _labelled(refused, label)))
+            continue
+        except AdminPolicyRefused as exc:
+            reads.append(_AdminRead(None, None, _labelled(exc, label)))
+            continue
+        required = isinstance(document, dict) and document.get(_REQUIRED_KEY) is True
+        reads.append(_AdminRead(AdminPolicyFile(path, label, required, system), raw, None))
+    return reads
+
+
+def _labelled(exc: AdminPolicyRefused, label: str) -> AdminPolicyRefused:
+    return AdminPolicyRefused(str(exc), label=refused_label(label))
+
+
+def _parse(path: Path, raw: bytes, yaml) -> object:
     try:
         document = yaml.safe_load(raw.decode("utf-8")) or {}
     except (ValueError, yaml.YAMLError) as exc:
         raise AdminPolicyRefused(f"{path} cannot be parsed ({exc})") from exc
     _refuse_host_qualified_extends(path, document)
-    required = isinstance(document, dict) and document.get(_REQUIRED_KEY) is True
-    return AdminPolicyFile(path, label, required)
+    return document
+
+
+def admin_policy_files() -> list[AdminPolicyFile]:
+    """Every admin layer that applies; raises :class:`AdminPolicyRefused` for an untrusted one."""
+    reads = _read_layers()
+    refused = next((read.refused for read in reads if read.refused is not None), None)
+    if refused is not None:
+        raise refused
+    return [read.layer for read in reads if read.layer is not None]
 
 
 def _local_extends_path(ref: str) -> bool:
@@ -202,12 +321,15 @@ def _refuse_host_qualified_extends(path: Path, document: object) -> None:
 
 
 def required_admin_file() -> AdminPolicyFile | None:
-    """The first admin layer that sets ``required: true``, if any (a refused file counts)."""
-    try:
-        layers = admin_policy_files()
-    except AdminPolicyRefused:
-        return None
-    return next((layer for layer in layers if layer.required), None)
+    """The first admin layer that sets ``required: true``. A refused layer counts as
+    required (it cannot be shown not to be), and a refused seam never hides a
+    required system file, which comes first."""
+    for read in _read_layers():
+        if read.refused is not None:
+            return AdminPolicyFile(Path(), read.refused.label or ADMIN_FILE_LABEL, True, False)
+        if read.layer is not None and read.layer.required:
+            return read.layer
+    return None
 
 
 def bypass_refusal(*, no_policy: bool, disabled_by_env: bool) -> str | None:
@@ -230,34 +352,119 @@ def discover_admin_layer(
     """The admin layer (#3703 slice 2): ``(policy, None)``, ``(None, failure)`` or ``(None, None)``.
 
     An untrusted admin file always fails closed; an unloadable one fails
-    closed when it sets ``required: true`` and is skipped otherwise.
+    closed when it sets ``required: true`` and is skipped otherwise. The
+    chain is parsed from the bytes :func:`read_trusted` returned, never re-read.
     """
-    from dataclasses import replace
-
-    from .discovery import _discover_one_with_chain
-    from .outcome_routing import POLICY_DISCOVERY_ERRORS
     from .selected_source import is_usable, selected_source_failure
 
-    try:
-        layers = admin_policy_files()
-    except AdminPolicyRefused as exc:
-        failed = PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
-        return None, selected_source_failure(failed, "", label=exc.label or ADMIN_FILE_LABEL)
+    del project_root, no_cache, cache_only  # a local leaf: no discovery, no cache
     composed: PolicyFetchResult | None = None
-    for layer in layers:
+    for read in _read_layers():
+        if read.refused is not None:
+            failed = PolicyFetchResult(error=str(read.refused), outcome="cache_miss_fetch_fail")
+            label = read.refused.label or ADMIN_FILE_LABEL
+            return None, selected_source_failure(failed, "", label=label)
+        layer = read.layer
         try:
-            result = _discover_one_with_chain(
-                project_root, None, str(layer.path), no_cache=no_cache, cache_only=cache_only
-            )
-        except POLICY_DISCOVERY_ERRORS as exc:
-            result = PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
+            result = _admin_chain(layer, read.raw)
+        except AdminPolicyRefused as exc:
+            failed = PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
+            return None, selected_source_failure(failed, "", label=refused_label(layer.label))
         if not is_usable(result) or result.policy is None:
             if layer.required:
                 return None, selected_source_failure(result, "", label=layer.label)
             continue
-        result = replace(result, source=layer.label)
         composed = result if composed is None else _merge_admin(composed, result)
     return composed, None
+
+
+def _resolve_local_extends(referrer: Path, ref: str) -> Path:
+    """A local ``extends:`` resolves against the referring file's folder, never the CWD."""
+    target = Path(ref).expanduser()
+    return target if target.is_absolute() else referrer.parent / target
+
+
+class _ChainStop(Exception):
+    """The chain cannot be completed; *result* is the unusable outcome to route."""
+
+    def __init__(self, result: PolicyFetchResult) -> None:
+        super().__init__(result.error)
+        self.result = result
+
+
+def _walk_chain(layer: AdminPolicyFile, raw: bytes):
+    """Yield ``(path, raw, policy, warnings)`` from the admin leaf to its root: each
+    file read through :func:`read_trusted`, each ``extends:`` refused at any depth
+    when it is not a local file. Raises :class:`_ChainStop` or
+    :class:`AdminPolicyRefused`."""
+    import yaml
+
+    from .inheritance import MAX_CHAIN_DEPTH
+    from .parser import PolicyValidationError, load_policy
+
+    path, visited = layer.path, [os.path.abspath(layer.path)]
+    while True:
+        try:
+            policy, warnings = load_policy(raw.decode("utf-8"))
+        except (UnicodeDecodeError, PolicyValidationError) as exc:
+            error = f"Invalid policy file {path}: {exc}"
+            raise _ChainStop(PolicyFetchResult(error=error, outcome="malformed")) from exc
+        yield path, raw, policy, warnings
+        if not policy.extends:
+            return
+        _parse(path, raw, yaml)  # the local-only rule, at every depth
+        target = _resolve_local_extends(path, policy.extends)
+        key = os.path.abspath(target)
+        if key in visited or len(visited) >= MAX_CHAIN_DEPTH:
+            error = f"Policy chain from {layer.path} loops or exceeds {MAX_CHAIN_DEPTH} levels"
+            raise _ChainStop(PolicyFetchResult(error=error, outcome="incomplete_chain"))
+        visited.append(key)
+        try:
+            raw = read_trusted(target, system=layer.system)
+        except AdminFileAbsent as exc:
+            error = f"Policy chain incomplete: {target} does not exist"
+            raise _ChainStop(PolicyFetchResult(error=error, outcome="incomplete_chain")) from exc
+        path = target
+
+
+def _admin_chain(layer: AdminPolicyFile, raw: bytes) -> PolicyFetchResult:
+    """The admin leaf and its local ancestors, merged root first (tighten-only)."""
+    from .discovery_support import merged_outcome
+    from .inheritance import resolve_policy_chain
+
+    policies, warnings = [], []
+    try:
+        for _path, _raw, policy, found in _walk_chain(layer, raw):
+            policies.append(policy)
+            warnings.extend(found)
+    except _ChainStop as stop:
+        return stop.result
+    merged = resolve_policy_chain(list(reversed(policies)))
+    return PolicyFetchResult(
+        policy=merged,
+        source=layer.label,
+        outcome=merged_outcome(merged, ()),
+        warnings=warnings,
+    )
+
+
+def admin_identity() -> tuple[str, ...]:
+    """What the admin layers are made of: each chain file's path and the sha256 of the
+    bytes read through :func:`read_trusted`, or a refused layer's refusal. Any edit an
+    administrator makes to any file in a chain changes it (#6724 thread 10)."""
+    import hashlib
+
+    identity = []
+    for read in _read_layers():
+        if read.refused is not None:
+            identity.append(f"refused {read.refused.label}: {read.refused}")
+            continue
+        try:
+            for path, raw, _policy, _warnings in _walk_chain(read.layer, read.raw):
+                identity.append(f"{path} {hashlib.sha256(raw).hexdigest()}")
+        except (_ChainStop, AdminPolicyRefused) as exc:
+            identity.append(f"unusable {read.layer.label}: {exc}")
+    return tuple(identity)
 
 
 def _merge_admin(parent: PolicyFetchResult, child: PolicyFetchResult) -> PolicyFetchResult:
