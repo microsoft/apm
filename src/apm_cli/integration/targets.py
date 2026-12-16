@@ -1560,14 +1560,14 @@ def should_use_legacy_skill_paths() -> bool:
 
 
 def _resolve_copilot_cowork_root() -> Path | None:
-    """Thin wrapper around ``copilot_cowork_paths.resolve_copilot_cowork_skills_dir()``.
+    """Thin wrapper around ``copilot_cowork_paths.cowork_skills_dir()`` (once per command).
 
     Used as the ``user_root_resolver`` callable for the cowork target.
     Exceptions propagate to the caller (``for_scope`` / install pipeline).
     """
-    from apm_cli.integration.copilot_cowork_paths import resolve_copilot_cowork_skills_dir
+    from apm_cli.integration.copilot_cowork_paths import cowork_skills_dir
 
-    return resolve_copilot_cowork_skills_dir()
+    return cowork_skills_dir()
 
 
 def _resolve_copilot_app_root() -> Path | None:
