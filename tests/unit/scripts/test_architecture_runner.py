@@ -648,6 +648,7 @@ contracts-tooling-source-replacements
 contracts-tooling-strip-charset
 contracts-tooling-update-plan-recorded-ref
 contracts-tooling-vcs-metadata-membership
+contracts-tooling-yaml-roundtrip-bom
 install-deployment-approval-outcome-routing
 install-deployment-approval-store-identity
 install-deployment-approve-command
