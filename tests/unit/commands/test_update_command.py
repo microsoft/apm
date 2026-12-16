@@ -2032,3 +2032,37 @@ def test_json_update_keeps_stray_stdout_before_the_run_off_the_document(tmp_path
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["command"] == "update"
     assert "stray notice" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("selection", "printed"),
+    [
+        (
+            ["acme/release-kit", "acme/tools"],
+            ["apm", "update", "acme/release-kit", "acme/tools", "--dry-run", "--format", "json"],
+        ),
+        ([], ["apm", "update", "--dry-run", "--format", "json"]),
+    ],
+    ids=["two-packages", "no-selection"],
+)
+def test_a_json_update_outside_a_project_prints_its_own_selection(
+    tmp_path, monkeypatch, selection, printed
+):
+    """The no-project refusal's preview keeps the packages the user named, word for word."""
+    import json
+    import re
+    import shlex
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(outside)
+
+    result = CliRunner().invoke(cli, ["update", *selection, "--dry-run", "--format", "json"])
+
+    assert result.exit_code == 1, result.output
+    error = json.loads(result.stdout)["errors"][0]
+    assert error["code"] == "project-scope-required"
+    command = re.search(r"run '(apm update[^']*)' inside a project", error["message"])
+    assert command is not None, error["message"]
+    assert shlex.split(command.group(1)) == printed
