@@ -9,7 +9,9 @@ cell runs red against a build that prints it.
 from __future__ import annotations
 
 import re
+import shlex
 from dataclasses import dataclass
+from urllib.parse import ParseResult, urlparse
 
 _LEAD = re.compile(
     r"to install it at user scope, "
@@ -47,3 +49,21 @@ def printed_user_scope_remedies(output: str) -> list[PrintedRemedy]:
     if found:
         return found
     return [PrintedRemedy(m["command"]) for m in _EARLIER.finditer(" ".join(output.split()))]
+
+
+def registry_flag(command: str) -> tuple[ParseResult, list[str]]:
+    """The parsed ``--registry`` URL of a printed remedy and the rest of its argv."""
+    argv = shlex.split(command)
+    at = argv.index("--registry")
+    return urlparse(argv[at + 1]), argv[:at] + argv[at + 2 :]
+
+
+def same_registry(printed: ParseResult, expected: str) -> bool:
+    """Whether *printed* names the registry *expected*, compared on parsed components."""
+    want = urlparse(expected)
+    return (printed.scheme, printed.hostname, printed.port, printed.path.rstrip("/")) == (
+        want.scheme,
+        want.hostname,
+        want.port,
+        want.path.rstrip("/"),
+    )

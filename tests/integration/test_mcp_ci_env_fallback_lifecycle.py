@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from tests.integration._harness_output_kit import HarnessScene, describe, warning_segments
-from tests.utils.user_scope_remedy import printed_user_scope_remedies
+from tests.utils.user_scope_remedy import printed_user_scope_remedies, registry_flag, same_registry
 
 pytestmark = [
     pytest.mark.integration,
@@ -34,13 +34,13 @@ _VALUE_TARGETS = {"antigravity", "claude", "codex", "copilot", "hermes", "windsu
 _SKIPPED_CELLS = {("antigravity", False)}
 
 
-def _skip_line(registry: str) -> str:
-    return (
-        f"[!] Skipping MCP server '{_SERVER}' for antigravity: its env value comes from the "
-        "environment, and this project file cannot reference environment variables; nothing "
-        "was written for it. Add it in Antigravity's own settings, or, to install it at user "
-        f"scope, run: apm install -g --mcp {_SERVER} --target antigravity --registry {registry}"
-    )
+# The skip line up to its remedy's --registry flag; the URL is compared parsed.
+_SKIP_LINE = (
+    f"[!] Skipping MCP server '{_SERVER}' for antigravity: its env value comes from the "
+    "environment, and this project file cannot reference environment variables; nothing "
+    "was written for it. Add it in Antigravity's own settings, or, to install it at user "
+    f"scope, run: apm install -g --mcp {_SERVER} --target antigravity --registry "
+)
 
 
 _CELLS = [
@@ -131,7 +131,9 @@ def test_a_dependency_registry_server_gets_no_token_in_ci(
     named = [s for s in warning_segments(result) if "ACME_API_KEY" in s]
     if (target, user) in _SKIPPED_CELLS:
         output = " ".join(f"{result.stdout}\n{result.stderr}".split())
-        assert output.count(_skip_line(registry)) == 1, describe(result)
+        assert output.count(_SKIP_LINE) == 1, describe(result)
+        [remedy] = printed_user_scope_remedies(result.stdout + result.stderr)
+        assert same_registry(registry_flag(remedy.command)[0], registry), remedy.command
         assert named == [], describe(result)
         config = scene.project / ".agents" / "mcp_config.json"
         written = config.read_text(encoding="utf-8") if config.is_file() else ""
