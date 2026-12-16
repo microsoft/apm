@@ -1889,6 +1889,36 @@ journeys:
     files: []
     oracles:
     - I3
+  - n: 7
+    cmd: new skill folder over a lockfile_version '1' lock that records hashes; apm init --discover --apply --yes
+    kind: edit
+    exit: 1
+    key_lines:
+    - '[x] apm.lock.yaml predates the format a pin needs.'
+    forbidden_lines: []
+    files:
+    - none changed by apply (setup edits only)
+    oracles:
+    - O5
+    - O6
+    - O8a
+  - n: 8
+    cmd: apm init --discover --apply --yes (after the step-7 advice, apm install)
+    argv:
+    - - apm
+      - init
+      - --discover
+      - --apply
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml and apm.lock.yaml with the pinned skill
+    oracles:
+    - O6
+    - O9
 - id: P01
   persona: producer
   title: Create and release a package

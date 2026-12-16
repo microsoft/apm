@@ -573,6 +573,30 @@ def test_apply_keeps_every_row_of_a_legacy_apm_lock(tmp_path: Path, apm_binary_p
     assert rows[_REFERENCE].deployed_files == []
 
 
+def test_apply_over_a_legacy_apm_lock_keeps_its_untranslated_mcp_stamp(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6550 thread: a pre-0.37 apm.lock whose ``copilot`` claims still mean
+    .github/mcp.json keeps its apm_version when the pin writes apm.lock.yaml, as a
+    plain install's carry-forward does; a fresh stamp would read them as .mcp.json."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    legacy = LockFile()
+    legacy.add_dependency(LockedDependency(repo_url="owner/kept", resolved_commit="a" * 40))
+    legacy.set_content_hash_stream(framed=False)
+    legacy.apm_version = "0.36.0"
+    legacy.mcp_servers = ["legacy-srv"]
+    legacy.mcp_target_servers = {"copilot": ["legacy-srv"]}
+    (onboarding.root / "apm.lock").write_text(legacy.to_yaml(), encoding="utf-8")
+
+    onboarding.run(_APPLY, "apply-over-pre-037-lock")
+
+    written = (onboarding.root / "apm.lock.yaml").read_text(encoding="utf-8")
+    pinned = LockFile.read(onboarding.root / "apm.lock.yaml")
+    assert pinned.apm_version == "0.36.0", written
+    assert pinned.mcp_target_servers == {"copilot": ["legacy-srv"]}
+    assert _REFERENCE in pinned.dependencies
+
+
 @pytest.mark.parametrize(
     ("name", "key"),
     [
