@@ -31,6 +31,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
 | 0.1.99 | #6298 | Deprecation notice (removal scheduled at the next major) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
+| 0.1.102 | #5955 | Substantive, not behavior-neutral (Section 9.2) | [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) (revised in place: explicit-only is per scope); Section 4.2.1 explicit-only definition; Target Registry companion `agent-skills` user-scope predicate | Adopted for 1.0.0 final by maintainer decision, 2026-12-16 |
 
 ## Amendment text
 
@@ -615,6 +616,66 @@ next new policy schema resource (rc.3 or 1.0.0, never a published one)
 tightens `$schema` to the policy identity pattern and drops the no-op
 nested `x-` pattern properties, or states why they stay.
 
+### 0.1.102: `agent-skills` user-scope detection predicate (#5955)
+
+For issue #5955 (scope record
+https://github.com/microsoft/apm/issues/5955#issuecomment-7778116911: "At
+user scope (`-g`), an existing `~/.agents/skills/` selects
+`agent-skills`"). Status: adopted for OpenAPM 1.0.0 final by maintainer
+decision of 2026-12-16. Review panels are not run before 1.0, so no
+Section 9.3 panel or public comment period was held for it.
+
+v0.1 makes `agent-skills` explicit-only at every scope: the OpenAPM
+Target Registry publishes no detection predicate for it, so
+[req-tg-001](/apm/specs/openapm-v01/#req-tg-001) forbids auto-detecting
+it. This entry makes explicit-only a property of a target at a scope.
+The companion publishes one user-scope predicate for `agent-skills`; at
+project scope it stays explicit-only, and `all` keeps excluding it at
+both scopes. Class: substantive under Section 9.2, because a user-scope
+install with `~/.agents/skills/` present now also deploys to
+`agent-skills`. No requirement ID, keyword or statement count changes;
+req-tg-001 is revised in place. Proposed amendment 0.1.94 (#6608)
+revises other clauses of the same statement; the two compose.
+
+The req-tg-001 sentences about explicit-only targets to read:
+
+> A target registered without a detection predicate for the scope being
+> resolved MUST NOT be auto-detected at that scope; such a target is
+> **explicit-only** at that scope and MUST be selected explicitly there
+> via `--target <name>` or via the manifest's `target:` field. A target
+> that is explicit-only at project scope MUST be excluded from the
+> expansion of `all` at both scopes. At 1.0.0, `antigravity`, `hermes`
+> and `grok-bot` are explicit-only at both scopes, and `agent-skills` is
+> explicit-only at project scope only.
+
+The Section 4.2.1 sentences on auto-detectable and explicit-only targets
+to read:
+
+> A target is **auto-detectable** at a scope when the OpenAPM Target
+> Registry publishes at least one detection predicate for it at that
+> scope; a target with no predicate at a scope is **explicit-only** there
+> and MUST be selected explicitly at that scope. At 1.0.0 the
+> explicit-only targets are `antigravity`, `hermes` and `grok-bot` at both
+> scopes and `agent-skills` at project scope, and `all` excludes all four
+> at both scopes.
+
+The OpenAPM Target Registry companion entry for `agent-skills` to read:
+
+> **Detection.** At project scope, never auto-detected; select it with
+> `--target agent-skills`. At user scope (`-g`), detected when
+> `~/.agents/skills/` is an existing directory, with symbolic links
+> followed as for the other user-root predicates. A bare `~/.agents/`
+> without `skills/` does not select it. `all` never includes it.
+
+Conformance: user-scope fixtures under
+`tests/fixtures/spec-conformance/` exercise req-tg-001. They are
+positive for `~/.agents/skills/` alone and beside `~/.claude/`, and
+negative for a bare `~/.agents/` beside `~/.claude/`. The existing
+project-scope cell (explicit-only targets are never auto-detected and
+never in `all`) is unchanged. The fixtures, the companion edit and the
+conformance statement land with the reference implementation in the same
+train.
+
 ## OpenAPM 1.0.0-rc.2 cut: migration ledger (seed)
 
 The #6299 decision
@@ -930,7 +991,7 @@ Seed totals:
 | [req-pr-003](/apm/specs/openapm-v01/#req-pr-003) | MUST | 8.3 | consumer | - | - | carried unchanged |
 | [req-pr-004](/apm/specs/openapm-v01/#req-pr-004) | MUST | 7.8 | producer | - | - | carried unchanged |
 | [req-pr-005](/apm/specs/openapm-v01/#req-pr-005) | SHOULD | 7.8 | producer | - | - | carried unchanged |
-| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | MUST | 8.4 | consumer | 0.1.87 (verdict only); 0.1.94 pending registry entry (PR #6608): revised | 0.1.45 (adopted) | revised |
+| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | MUST | 8.4 | consumer | 0.1.87 (verdict only); 0.1.94 pending registry entry (PR #6608): revised; 0.1.102: revised, explicit-only per scope | 0.1.45 (adopted) | revised |
 | [req-tg-002](/apm/specs/openapm-v01/#req-tg-002) | MUST | 8.5 | consumer | - | - | carried unchanged |
 | [req-tg-003](/apm/specs/openapm-v01/#req-tg-003) | MUST | 8.5 | consumer | - | - | carried unchanged |
 | [req-tg-004](/apm/specs/openapm-v01/#req-tg-004) | MUST | 4.2.1 | consumer | - | - | carried unchanged |
