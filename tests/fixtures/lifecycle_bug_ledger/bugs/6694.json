@@ -1,0 +1,29 @@
+{
+  "issue": 6694,
+  "pr": 6698,
+  "fixed_in": "Unreleased",
+  "summary": "APM wrote hooks under events some harnesses do not document (Copilot preTaskExecution/postTaskExecution; any stray name for Kiro, Codex and Antigravity) and wrote Windsurf hooks to .windsurf/hooks.json, a file Windsurf (now Devin Local) never reads. Each harness now has a pinned, cited documented event list and skips any other event with one warning; Windsurf gets no hooks and the next install retires the entries APM wrote there.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "hooks.written_event_is_documented"
+  ],
+  "why_missed": "no oracle tied a written hook file to a location and event set the harness documents; tests pinned the files APM wrote, never whether the harness reads them; the rule (e) sweep searched test text for windsurf, so cells parametrized at runtime from _MERGE_HOOK_TARGETS were missed, and the Lifecycle Smoke shards first ran after L1's MATCH; runtime-derived cells parametrized from a table that mixed active and retired targets; an unknown Copilot event still passed through under R77 although the #6644 (7749419823) and #6694 (7750015735) records skip any event without a documented equivalent.",
+  "negative_control": "tests/unit/integration/test_hook_event_contract.py::test_every_hook_target_has_a_pinned_cited_event_list",
+  "regression_tests": [
+    "tests/unit/integration/test_hook_event_contract.py::test_an_undocumented_event_is_never_written",
+    "tests/unit/integration/test_hook_event_contract.py::test_every_mapped_event_is_one_the_harness_documents",
+    "tests/unit/integration/test_hook_event_contract.py::test_a_no_hooks_harness_retires_the_hooks_an_older_apm_wrote",
+    "tests/lifecycle/upgrade/test_upgrade_lane.py::test_n_1_windsurf_hooks_are_retired_on_upgrade_and_the_users_entry_stays",
+    "tests/integration/test_audit_primitive_contract.py::test_a_windsurf_hooks_file_is_never_credited_as_a_deployed_hook",
+    "tests/unit/integration/test_cursor_hook_native_contract.py::test_cursor_windsurf_widen_then_narrow_writes_no_windsurf_hook",
+    "tests/unit/install/test_services.py::test_windsurf_hooks_notice_is_one_line_per_install_naming_every_package",
+    "tests/unit/install/test_services.py::test_a_scope_without_hooks_is_not_reported_as_a_retired_hook_target",
+    "tests/unit/integration/test_hook_event_contract.py::test_a_documented_event_is_written_under_its_documented_name",
+    "tests/unit/integration/test_hook_event_contract.py::test_a_no_hooks_harness_retires_an_older_local_bundles_hooks_too",
+    "tests/unit/integration/test_hook_event_normalization.py::test_unknown_copilot_event_is_skipped_with_one_notice",
+    "tests/integration/test_user_scope_links_lifecycle.py::test_a_foreign_link_at_a_nested_user_hook_root_is_never_written_through",
+    "tests/unit/integration/test_hook_event_contract.py::test_only_retirement_reads_the_retired_hook_table"
+  ]
+}

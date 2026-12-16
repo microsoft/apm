@@ -27,6 +27,8 @@ from scripts.architecture_linter.models import Rule, Violation
 RULE_ID = "contracts-tooling-kept-note-owner"
 _SRC = "src/apm_cli/"
 _OWNER = "src/apm_cli/core/remediation.py"
+# Catalog entries the owner imports and re-exports (move-only split of the owner).
+_OWNER_PARTS = frozenset({_OWNER, "src/apm_cli/core/remediation_install_policy.py"})
 _RAW_KEPT = re.compile(r"^\s*(?:\[!\]\s*)?(?:Kept|Would keep)\s")
 
 # Raw kept lines that predate the rule, per file. Shrink-only: migrate a site
@@ -57,7 +59,7 @@ def raw_kept_lines(
 
 
 def _scanned(path: str) -> bool:
-    return path.startswith(_SRC) and path.endswith(".py") and path != _OWNER
+    return path.startswith(_SRC) and path.endswith(".py") and path not in _OWNER_PARTS
 
 
 def _check(provider: FactsProvider) -> Iterable[Violation]:

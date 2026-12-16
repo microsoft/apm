@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import errno
 import tomllib
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -331,6 +331,7 @@ def _scan_deployed_trees(
     *,
     user_scope: bool = False,
     cache: dict[PrimitiveSurface, FileScanResult] | None = None,
+    personal: frozenset[str] = frozenset(),
 ) -> FileScanResult:
     """Discover recognized primitives without consulting a deployment baseline."""
     from ..integration.targets import resolve_targets
@@ -345,10 +346,13 @@ def _scan_deployed_trees(
     for surface in primitive_surfaces(project_root, scoped, user_scope=user_scope):
         try:
             for path in iter_surface_files(surface):
+                label = _label(path, surface, project_root)
+                if label in personal:
+                    continue  # one developer's personal copy, never the team's audit
                 result = _scan_primitive(
                     path,
                     surface,
-                    _label(path, surface, project_root),
+                    label,
                     tracked=False,
                     cache=cache,
                 )
@@ -690,7 +694,31 @@ def scan_project_result(
         recorded_hashes=DeploymentLedgerCodec.deployed_file_hashes(lock) if lock else {},
     )
     if include_deployed_trees:
+        personal = frozenset() if user_scope else _personal_copies(deploy_root, claims)
         result = result.merged(
-            _scan_deployed_trees(deploy_root, scoped, user_scope=user_scope, cache=cache)
+            _scan_deployed_trees(
+                deploy_root, scoped, user_scope=user_scope, cache=cache, personal=personal
+            )
         )
     return result
+
+
+def _personal_copies(project_root: Path, claims: Mapping[str, object]) -> frozenset[str]:
+    """The exact paths this checkout's personal record claims and the team lock does not.
+
+    Audit's verdict and output never depend on personal state (#6490). A CI run
+    reads no personal state; an unreadable record excludes nothing, the one named
+    exception: its copies are then scanned like any other file (a Git folder that
+    cannot be examined also prints one warning).
+    """
+    from ..lens.ci_scope import is_ci
+    from ..personal.store import audit_exclusions
+
+    if is_ci():
+        return frozenset()
+    result = audit_exclusions(project_root, claims)
+    if result.warning is not None:
+        from ..utils.console import _rich_warning
+
+        _rich_warning(result.warning, symbol="warning", err=True)
+    return result.paths  # an unreadable record excludes nothing: audit fails toward scanning

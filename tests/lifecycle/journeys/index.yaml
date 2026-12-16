@@ -192,7 +192,6 @@ journeys:
     - O5
     - O6
     - O9
-    - O10
   - n: 5
     cmd: git add apm.yml apm.lock.yaml .gitignore .gitattributes .github .claude .agents && git commit -m 'Add agent dependencies' && git status --porcelain
     kind: shell
@@ -461,7 +460,6 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O8a
     - O5
   - n: 7
     cmd: edit apm.yml to add a dep without re-locking; apm install --frozen
@@ -1283,6 +1281,39 @@ journeys:
     files: []
     oracles:
     - O5
+  - n: 10
+    cmd: apm install -g p-skill@lifecycle-market --target claude
+    argv:
+    - - apm
+      - install
+      - -g
+      - p-skill@lifecycle-market
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - '[x]'
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O9
+  - n: 11
+    cmd: corrupt the user released-source record; drop receipts; apm uninstall -g p-skill@lifecycle-market; follow 'apm install -g'
+    kind: edit
+    exit: 1
+    key_lines:
+    - could not be read; running 'apm install -g' rebuilds it conservatively (nothing is deleted).
+    - '[x] Uninstall refused: deleting these tracked files needs deployment evidence that APM wrote them.'
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O8a
+    - O9
 - id: J11
   persona: consumer
   title: Deploy a bundle
@@ -1417,8 +1448,7 @@ journeys:
     key_lines: []
     forbidden_lines: []
     files: []
-    oracles:
-    - O8a
+    oracles: []
   - n: 4
     cmd: apm audit; apm list p-skill
     argv:
@@ -1445,6 +1475,54 @@ journeys:
     oracles:
     - O6
     - O8a
+  - n: 6
+    cmd: commit an edited deployed file with its lock hash; CI=true apm install; follow the frozen restore as printed
+    kind: edit
+    exit: 1
+    key_lines:
+    - '--frozen: deployed files do not match the hashes recorded in apm.lock.yaml.'
+    - run 'apm install --no-frozen' to restore the locked content, then commit the result
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O8a
+    - O9
+  - n: 7
+    cmd: apm profile apply mine
+    argv:
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 8
+    cmd: 'follow hint: apm profile save mine <source>...; apm profile apply mine --dry-run'
+    argv:
+    - - apm
+      - profile
+      - save
+      - mine
+      - ./mine-pkg
+    - - apm
+      - profile
+      - apply
+      - mine
+      - --dry-run
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
 - id: J13
   persona: consumer
   title: Run scripts (experimental)
@@ -2157,6 +2235,47 @@ journeys:
     oracles:
     - O6
     - I4
+  - n: 6
+    cmd: apm lifecycle trust; apm install
+    argv:
+    - - apm
+      - lifecycle
+      - trust
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+  - n: 7
+    cmd: apm lifecycle trust
+    argv:
+    - - apm
+      - lifecycle
+      - trust
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 8
+    cmd: apm lifecycle untrust
+    argv:
+    - - apm
+      - lifecycle
+      - untrust
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
 - id: E01
   persona: enterprise
   title: Org policy rollout and CI policy gate

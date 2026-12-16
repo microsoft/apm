@@ -22,13 +22,14 @@ import hashlib
 import itertools
 import json
 import re
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
 from apm_cli.core.remediation import ORPHANED_PACKAGES
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.install.argv import _split_argv_at_double_dash
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
 from tests.lifecycle import list_oracle, receipts
@@ -219,10 +220,35 @@ _MODIFIER_FLAGS = {
 MUTATING_COMMANDS = frozenset(
     {"install", "update", "uninstall", "prune", "compile", "lock", "approve", "deny"}
 )
+# Subcommands that write the project: profile apply and reset write this checkout's
+# personal skill copies (save and delete write only APM_HOME).
+MUTATING_SUBCOMMANDS: dict[str, frozenset[str]] = {"profile": frozenset({"apply", "reset"})}
 # Read-only by contract (the list read_only law): I5 holds them to an empty write
 # set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
 # is the ``run`` command, not ``list`` (the scripts_transition law).
 READ_ONLY_COMMANDS = frozenset({"list"})
+# Flags under which a mutating command writes nothing: help, version and a dry run.
+_NO_WRITE_FLAGS = frozenset({"--help", "--version", "--dry-run"})
+
+
+def mutates(args: Sequence[str]) -> bool:
+    """Whether the APM command *args* (without ``apm``) may change durable state.
+
+    The one owner: ``operation_for``, the journey runner and the journey oracle
+    predicate (``tests/lifecycle/journeys/effective.py`` ``mutating_step``) ask here.
+    """
+    # Arguments after ``--`` belong to the forwarded command (apm install --mcp x -- srv --help).
+    own = _split_argv_at_double_dash(list(args))[0]
+    if not own or _NO_WRITE_FLAGS & set(own):
+        return False
+    return own[0] in MUTATING_COMMANDS or (
+        len(own) > 1 and own[1] in MUTATING_SUBCOMMANDS.get(own[0], ())
+    )
+
+
+def user_scope(args: Sequence[str]) -> bool:
+    """Whether the APM command *args* (without ``apm``) runs at user scope, as the CLI parses it."""
+    return _scope_of(tuple(args)) == "user"
 
 
 def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: object) -> Operation:
@@ -238,7 +264,7 @@ def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: ob
         first == "--format" and second == "json" for first, second in itertools.pairwise(args)
     )
     defaults: dict[str, object] = {
-        "mutating": command in MUTATING_COMMANDS and "DRYRUN" not in modifiers,
+        "mutating": mutates(args),
         "json_output": json_output,
     }
     if command in READ_ONLY_COMMANDS:
@@ -882,11 +908,19 @@ def _i4_gate_monotonicity(
 
     A deny, revoke or tightening shrinks the allowed set, so the next mutating
     step must retire what it no longer allows. One violation per surface, so a
-    known cell never hides another surface.
+    known cell never hides another surface. A failed mutating step need not
+    retire anything, but it never widens what is deployed: every surface it
+    leaves that was not deployed before must be allowed (#6372). A step that
+    only edits inputs (an approve or deny decision) retires nothing itself.
     """
-    del before
-    if not op.mutating or (result is not None and result.returncode != 0):
+    if not op.mutating or op.edit_only:
         return None
+    if result is not None and result.returncode != 0:
+        widened = after.deployed - before.deployed - model.allowed_surfaces()
+        return [
+            Violation("I4", f"{surface} deployed by a failed {op.name} but not allowed")
+            for surface in sorted(widened)
+        ]
     output = "" if result is None else f"{result.stdout}\n{result.stderr}"
     found: list[Violation] = []
     exempt = False

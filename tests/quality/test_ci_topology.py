@@ -66,10 +66,12 @@ RATCHET_CONTRACT_WORKERS = ("-n", "4", "--dist", "loadgroup")
 RATCHET_AGGREGATE_STEP = "Require the architecture contracts"
 RATCHET_SCALING_CHECK = "Architecture Scaling (Linux)"
 RATCHET_EQUIVALENCE_CHECK = "Architecture Equivalence (Linux)"
-# The wall-clock ratio runs alone in its job, never beside other work (#5804).
+# The wall-clock ratios run alone in their job, one after another, never beside
+# other work (#5804); the second is the Codex config round-trip (#6595).
 ARCHITECTURE_SCALING_TARGETS = (
     "tests/perf/test_architecture_linter_scaling.py::"
     "test_ci_real_catalog_work_scales_below_fifteen_x_after_fixed_cost_subtraction",
+    "tests/perf/test_codex_config_scaling.py",
     # The session-cache 2.2x wall-clock ratio stays off CI (timing asserts
     # flake); the deterministic parse-once guard gates the cache instead.
 )

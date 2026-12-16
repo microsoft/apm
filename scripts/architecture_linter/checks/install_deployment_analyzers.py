@@ -89,9 +89,11 @@ from scripts.architecture_linter.checks.install_frozen_and_audit import (
     _GUARD_LIFECYCLE_SERIALIZATION,
     _GUARD_MCP_OWNERSHIP,
     _GUARD_UNINSTALL_REACHABILITY,
+    GUARD_LIFECYCLE_LOCK_HOLDER_MARKER,
     check_audit_replay,
     check_frozen,
     check_frozen_flag_reader,
+    check_lifecycle_lock_holder_marker,
     check_lifecycle_serialization,
     check_mcp_ownership_migration,
     check_uninstall_reachability,
@@ -288,6 +290,7 @@ from scripts.architecture_linter.checks.install_skills_root_derivation import (
 )
 from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_BUNDLE_ADMISSION,
+    GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
     GUARD_BUNDLE_USER_SCOPE_ROOT,
     GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT,
     GUARD_LOCAL_BUNDLE_HOOK_TRUST,
@@ -297,6 +300,7 @@ from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_UPDATE_MARKETPLACE_PROVENANCE,
     GUARD_UPDATE_REGISTRY_INTEGRITY,
     check_bundle_admission_owner,
+    check_bundle_markdown_recheck_once,
     check_bundle_user_scope_root,
     check_local_bundle_hook_retirement,
     check_local_bundle_hook_trust,
@@ -568,6 +572,11 @@ RULES: tuple[Rule, ...] = (
         check_local_bundle_hook_trust,
     ),
     _rule(
+        GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
+        "Only the scope re-check runs the bundle Markdown hook preflight and retirement.",
+        check_bundle_markdown_recheck_once,
+    ),
+    _rule(
         GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT,
         "A bundle reinstall retires earlier hooks through the local-bundle hook trust owner.",
         check_local_bundle_hook_retirement,
@@ -821,6 +830,11 @@ RULES: tuple[Rule, ...] = (
         _GUARD_LIFECYCLE_SERIALIZATION,
         "Lifecycle mutators route through install/locking.py.",
         check_lifecycle_serialization,
+    ),
+    _rule(
+        GUARD_LIFECYCLE_LOCK_HOLDER_MARKER,
+        "A lifecycle script's environment marks the lock-holding APM command.",
+        check_lifecycle_lock_holder_marker,
     ),
     _rule(
         GUARD_LIFECYCLE_SERIALIZATION_CLOSED,

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -237,11 +238,11 @@ def test_audit_names_install_for_a_nested_file_an_earlier_apm_wrote(
     assert before.returncode == 1, before.stdout + before.stderr
     said = " ".join((before.stdout + before.stderr).split())
     assert _COPILOT in said, said
+    # No retired renderer proves this earlier render, so it is restored like an edit (RA-020).
+    assert "renders them differently" not in said, said
     assert (
-        "1 file(s) still match apm.lock.yaml but this APM version renders them differently; "
-        "run 'apm install' to adopt the new rendering, then commit the result"
-    ) in said, said
-    assert "aside" not in said, said
+        "move the edited files aside, then run 'apm install' to restore the locked content"
+    ) in said.lower(), said
 
     upgrade = _install(apm_binary_path, env, root, "copilot-flat-hooks-audit-install")
     assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
@@ -295,12 +296,12 @@ def test_frozen_install_names_no_frozen_for_a_nested_file_an_earlier_apm_wrote(
 
     assert frozen.returncode == 1, frozen.stdout + frozen.stderr
     said = " ".join((frozen.stdout + frozen.stderr).split())
+    # No retired renderer proves this earlier render, so it is restored like an edit (RA-020).
     assert (
-        "Tip: apm.lock.yaml records 1 file(s) in a rendering this APM version no longer "
-        "writes; run 'apm install --no-frozen' to adopt the new rendering (keeping --root DIR "
-        "or --global if specified), then commit the result"
+        "Tip: 1 file(s) differ from what the locked packages render; move the listed files "
+        "aside, then run 'apm install --no-frozen' to restore the locked content, then commit "
+        "the result"
     ) in said, said
-    assert "aside" not in said, said
     assert "were still deployed" not in said, said
     assert generated.read_bytes() == earlier
     assert (root / "apm.lock.yaml").read_bytes() == lock_before
@@ -333,3 +334,294 @@ def test_frozen_install_keeps_edit_advice_for_an_edited_earlier_render(
     assert "Move the edited files aside, then run 'apm install'" in said, said
     assert "renders them differently" not in said, said
     assert generated.read_bytes() == edited
+
+
+_ALL_SKIPPED = {"hooks": {"PreToolUse": [_group("echo notebook-only", matcher="Notebook.*")]}}
+
+
+def _all_skipped_world(tmp_path: Path, document: dict):
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    sources = LocalPackageFactory(isolated.package_root)
+    package = sources.create(_PACKAGE)
+    hook = sources.add_hook(package, "events", document)
+    consumer = LocalPackageFactory(isolated.work_root).create(
+        "flat-hook-consumer",
+        dependencies=({"path": str(package.root)},),
+        targets=("claude", "copilot"),
+    )
+    return isolated.subprocess_env(), consumer.root, hook
+
+
+def _lock_rows(root: Path) -> list[str]:
+    lock = yaml.safe_load((root / "apm.lock.yaml").read_text(encoding="utf-8"))
+    return [
+        row
+        for dep in lock.get("dependencies", [])
+        for row in dep.get("deployed_files", [])
+        if row.startswith(".github/hooks/")
+    ]
+
+
+def test_a_package_whose_copilot_groups_are_all_skipped_gets_no_copilot_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6261: nothing left to deploy for Copilot writes no empty hook file."""
+    env, root, _ = _all_skipped_world(tmp_path, _ALL_SKIPPED)
+
+    result = _install(apm_binary_path, env, root, "copilot-all-skipped-install")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (root / _COPILOT).exists()
+    assert _lock_rows(root) == []
+    output = " ".join((result.stdout + result.stderr).split())
+    assert output.count("matcher 'Notebook.*' has no Copilot equivalent") == 1, output
+    claude = json.loads((root / _CLAUDE).read_text(encoding="utf-8"))["hooks"]
+    assert claude["PreToolUse"][0]["matcher"] == "Notebook.*"
+
+    # Converged: the unchanged package does not warn again (#6261 item 4).
+    again = _install(apm_binary_path, env, root, "copilot-all-skipped-repeat")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert "skipped for Copilot only" not in again.stdout + again.stderr
+    assert not (root / _COPILOT).exists()
+
+
+def test_an_earlier_copilot_file_is_retired_once_every_group_is_skipped(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6261: a package edited down to skipped groups retires its Copilot file."""
+    env, root, hook = _all_skipped_world(tmp_path, _DOCUMENT)
+    first = _install(apm_binary_path, env, root, "copilot-all-skipped-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert (root / _COPILOT).is_file()
+    hook.write_text(json.dumps(_ALL_SKIPPED), encoding="utf-8")
+
+    result = _install(apm_binary_path, env, root, "copilot-all-skipped-retire")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (root / _COPILOT).exists()
+    assert _lock_rows(root) == []
+    output = " ".join((result.stdout + result.stderr).split())
+    assert output.count("matcher 'Notebook.*' has no Copilot equivalent") == 1, output
+
+
+def test_a_matcher_only_edit_announces_the_new_skipped_set_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6261 item 4: the warning follows the skipped set, not only a file rewrite."""
+    env, root, hook = _all_skipped_world(tmp_path, _DOCUMENT)
+    first = _install(apm_binary_path, env, root, "copilot-skip-set-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    rendered = (root / _COPILOT).read_bytes()
+    edited = json.loads(hook.read_text(encoding="utf-8"))
+    for group in edited["hooks"]["PreToolUse"]:
+        if group.get("matcher") == "Notebook.*":
+            group["matcher"] = "Notebook.+"
+    hook.write_text(json.dumps(edited), encoding="utf-8")
+
+    result = _install(apm_binary_path, env, root, "copilot-skip-set-edit")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / _COPILOT).read_bytes() == rendered
+    output = " ".join((result.stdout + result.stderr).split())
+    assert output.count("matcher 'Notebook.+' (2 groups) has no Copilot equivalent") == 1, output
+    again = _install(apm_binary_path, env, root, "copilot-skip-set-repeat")
+    assert "skipped for Copilot only" not in again.stdout + again.stderr
+
+
+def test_a_partial_skip_that_becomes_all_skipped_retires_the_file_and_warns_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6261 item 4: an unchanged lock row with a new skipped set (a translator change)."""
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    env, root, hook = _all_skipped_world(tmp_path, _DOCUMENT)
+    first = _install(apm_binary_path, env, root, "copilot-translator-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    hook.write_text(json.dumps(_ALL_SKIPPED, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    lock_path = root / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    for dep in lock["dependencies"]:
+        if dep.get("content_hash"):
+            dep["content_hash"] = compute_package_hash(hook.parents[2], framed=True)
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+
+    result = _install(apm_binary_path, env, root, "copilot-translator-retire")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (root / _COPILOT).exists()
+    output = " ".join((result.stdout + result.stderr).split())
+    assert output.count("matcher 'Notebook.*' has no Copilot equivalent") == 1, output
+
+
+def test_an_edited_copilot_file_keeps_its_script_once_every_group_is_skipped(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6261: the all-skipped retirement passes the edit gate; a kept file keeps its script."""
+    scripted = {"hooks": {"PreToolUse": [_group("bash ./scripts/gate.sh", matcher="*")]}}
+    env, root, hook = _all_skipped_world(tmp_path, scripted)
+    script = hook.parent / "scripts" / "gate.sh"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    first = _install(apm_binary_path, env, root, "copilot-edited-all-skipped-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    deployed = [p for p in (root / ".github").rglob("gate.sh") if p.is_file()]
+    assert deployed, "the Copilot hook script was not deployed"
+    config = root / _COPILOT
+    edited = config.read_bytes().replace(b'"version": 1', b'"version": 1, "note": "mine"')
+    assert edited != config.read_bytes()
+    config.write_bytes(edited)
+    skipped = {"hooks": {"PreToolUse": [_group("bash ./scripts/gate.sh", matcher="Notebook.*")]}}
+    hook.write_text(json.dumps(skipped), encoding="utf-8")
+
+    result = _install(apm_binary_path, env, root, "copilot-edited-all-skipped-keep")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    output = " ".join((result.stdout + result.stderr).split())
+    assert output.count(f"Kept {_COPILOT}: it was modified since APM deployed it.") == 1, output
+    assert config.read_bytes() == edited
+    assert all(path.is_file() for path in deployed), deployed
+    rows = _lock_rows(root)
+    assert _COPILOT in rows, rows
+    assert all(portable in rows for portable in (p.relative_to(root).as_posix() for p in deployed))
+
+
+def test_an_empty_event_beside_skipped_groups_writes_no_copilot_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6261: an empty event array is no handler; the file is not written."""
+    document = {"hooks": {"SessionStart": [], **_ALL_SKIPPED["hooks"]}}
+    env, root, _ = _all_skipped_world(tmp_path, document)
+
+    result = _install(apm_binary_path, env, root, "copilot-empty-event-install")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (root / _COPILOT).exists()
+    assert _lock_rows(root) == []
+
+
+def test_adding_copilot_to_an_unchanged_package_announces_its_skips_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6261: a newly selected Copilot target is not an announced skip set."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    sources = LocalPackageFactory(isolated.package_root)
+    package = sources.create(_PACKAGE)
+    sources.add_hook(package, "events", _ALL_SKIPPED)
+    sources.add_instruction(package, "style", "---\napplyTo: '**'\n---\nKeep it short.\n")
+    consumers = LocalPackageFactory(isolated.work_root)
+    consumer = consumers.create(
+        "flat-hook-consumer", dependencies=({"path": str(package.root)},), targets=("claude",)
+    )
+    env, root = isolated.subprocess_env(), consumer.root
+    claude_only = _install(apm_binary_path, env, root, "copilot-added-claude-only")
+    assert claude_only.returncode == 0, claude_only.stdout + claude_only.stderr
+    assert "no Copilot equivalent" not in claude_only.stdout + claude_only.stderr
+    consumers.set_targets(consumer, ("claude", "copilot"))
+
+    added = _install(apm_binary_path, env, root, "copilot-added-announce")
+
+    assert added.returncode == 0, added.stdout + added.stderr
+    output = " ".join((added.stdout + added.stderr).split())
+    assert output.count("matcher 'Notebook.*' has no Copilot equivalent") == 1, output
+    assert not (root / _COPILOT).exists()
+    again = _install(apm_binary_path, env, root, "copilot-added-repeat")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert "skipped for Copilot only" not in again.stdout + again.stderr
+
+
+def test_the_frozen_restore_tip_runs_as_printed_under_ci(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """RA-020: the frozen tip's restore runs as printed with CI=true still set (plain
+    'apm install' would re-enter frozen mode and refuse) and restores the package render."""
+    import re
+    import shlex
+
+    env, root = _world(tmp_path)
+    first = _install(apm_binary_path, env, root, "copilot-flat-hooks-ci-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    generated = root / _COPILOT
+    flat_bytes = generated.read_bytes()
+    _record_as_039_render(env, root, generated)
+    env = {**env, "CI": "true"}
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    frozen = runner.run(("install",), scenario_id="ci-frozen", cwd=root, env=env)
+
+    assert frozen.returncode == 1, frozen.stdout + frozen.stderr
+    said = " ".join((frozen.stdout + frozen.stderr).split())
+    printed = re.search(r"move the listed files aside, then run '([^']+)'", said)
+    assert printed is not None, said
+    argv = shlex.split(printed.group(1))
+    assert argv[:3] == ["apm", "install", "--no-frozen"], argv
+    aside = tmp_path / "aside"
+    aside.mkdir()
+    shutil.move(str(generated), str(aside / generated.name))  # the remedy, as printed
+
+    restored = runner.run(tuple(argv[1:]), scenario_id="ci-restore", cwd=root, env=env)
+
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert generated.read_bytes() == flat_bytes
+    clean = runner.run(("audit", "--ci"), scenario_id="ci-audit", cwd=root, env=env)
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+
+
+def _hook_only_world(tmp_path: Path, *, targets: tuple[str, ...], dep_targets=None):
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    sources = LocalPackageFactory(isolated.package_root)
+    package = sources.create(_PACKAGE)
+    sources.add_hook(package, "events", _ALL_SKIPPED)
+    dependency: dict[str, Any] = {"path": str(package.root)}
+    if dep_targets is not None:
+        dependency["targets"] = list(dep_targets)
+    consumers = LocalPackageFactory(isolated.work_root)
+    consumer = consumers.create("flat-hook-consumer", dependencies=(dependency,), targets=targets)
+    return isolated.subprocess_env(), consumer.root
+
+
+def _run(apm_binary_path: Path, env: dict[str, str], root: Path, args: tuple, scenario: str):
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    return runner.run(args, scenario_id=scenario, cwd=root, env=env)
+
+
+_SKIP_LINE = "matcher 'Notebook.*' has no Copilot equivalent"
+
+
+@pytest.mark.parametrize("explicit", [True, False], ids=["target-flag", "auto-detected"])
+def test_an_unchanged_all_skipped_package_warns_once_without_declared_targets(
+    tmp_path: Path, apm_binary_path: Path, explicit: bool
+) -> None:
+    """#6261: no targets: declared and nothing deployed for Copilot still settles."""
+    env, root = _hook_only_world(tmp_path, targets=())
+    (root / ".github" / "hooks").mkdir(parents=True, exist_ok=True)
+    args = (*_INSTALL, "--target", "copilot") if explicit else _INSTALL
+    outputs = []
+    for attempt in ("first", "again", "third"):
+        result = _run(apm_binary_path, env, root, args, f"copilot-undeclared-{attempt}")
+        assert result.returncode == 0, result.stdout + result.stderr
+        outputs.append(" ".join((result.stdout + result.stderr).split()))
+    assert outputs[0].count(_SKIP_LINE) == 1, outputs[0]
+    assert _SKIP_LINE not in outputs[1] and _SKIP_LINE not in outputs[2], outputs[1:]
+    assert not (root / _COPILOT).exists()
+
+
+def test_widening_a_dependency_to_copilot_announces_its_skips_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6261: the dependency's own targets: subset gaining Copilot is a new skip set."""
+    env, root = _hook_only_world(tmp_path, targets=("claude", "copilot"), dep_targets=("claude",))
+    first = _install(apm_binary_path, env, root, "copilot-widen-claude-only")
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert _SKIP_LINE not in " ".join((first.stdout + first.stderr).split())
+    manifest = root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"][0]["targets"] = ["claude", "copilot"]
+    dump_yaml(data, manifest)
+
+    widened = _install(apm_binary_path, env, root, "copilot-widen-announce")
+
+    assert widened.returncode == 0, widened.stdout + widened.stderr
+    assert " ".join((widened.stdout + widened.stderr).split()).count(_SKIP_LINE) == 1
+    again = _install(apm_binary_path, env, root, "copilot-widen-repeat")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert _SKIP_LINE not in again.stdout + again.stderr

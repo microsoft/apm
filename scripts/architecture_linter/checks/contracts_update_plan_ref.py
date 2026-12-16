@@ -5,6 +5,10 @@ the branch name the resolver reports. A dependency declared without a ref is
 recorded with an absent ref, so the plan must project the fresh ref through
 ``_recorded_ref`` before comparing (for an existing row and a new one alike);
 otherwise every update reports a change, and a removed ref is reported as kept.
+
+The plan's primitive changes (#6331) are read by one caller: only
+``install/helpers/plan_inputs.py`` indexes package trees, so the plan module
+itself stays pure and no other path walks a package for the plan.
 """
 
 from __future__ import annotations
@@ -12,12 +16,21 @@ from __future__ import annotations
 import ast
 
 from scripts.architecture_linter.checks.contracts_test_shared import _summary
+from scripts.architecture_linter.checks.install_deployment_shared import (
+    _facts_for,
+    _lines,
+    _python_paths,
+)
 from scripts.architecture_linter.facts import FactsProvider
 from scripts.architecture_linter.groups.common import checked_facts
 from scripts.architecture_linter.models import Rule, Violation
 
 RULE = "contracts-tooling-update-plan-recorded-ref"
 OWNER = "src/apm_cli/install/plan.py"
+_INDEX_CALL = "package_primitive_index("
+_INDEX_CALLERS = frozenset(
+    {"src/apm_cli/install/helpers/plan_inputs.py", "src/apm_cli/install/primitive_index.py"}
+)
 
 
 def _assigns_projection(function: ast.AST) -> bool:
@@ -52,7 +65,29 @@ def check_update_plan_recorded_ref(provider: FactsProvider) -> tuple[Violation, 
                 RULE, OWNER, "_recorded_ref must plan the absent ref of an unpinned dependency"
             )
         )
+    findings.extend(_index_callers(provider))
     return tuple(findings)
+
+
+def _index_callers(provider: FactsProvider) -> list[Violation]:
+    """Closed world: only plan_inputs indexes a package tree for the update plan."""
+    findings: list[Violation] = []
+    for path in _python_paths(provider, "src/apm_cli/"):
+        if path in _INDEX_CALLERS:
+            continue
+        facts, failures = _facts_for(provider, path, RULE)
+        if failures:
+            continue
+        if any(_INDEX_CALL in line for line in _lines(facts)):
+            findings.append(
+                _summary(
+                    RULE,
+                    path,
+                    "Index package primitives for the update plan only in "
+                    "install/helpers/plan_inputs.py (#6331)",
+                )
+            )
+    return findings
 
 
 RULES = (
@@ -60,7 +95,7 @@ RULES = (
         id=RULE,
         group="contracts_tests",
         guard_ids=(RULE,),
-        description="Update plans compare the ref the lockfile records.",
+        description="Update plans compare the recorded ref and index packages in one place.",
         check=check_update_plan_recorded_ref,
     ),
 )

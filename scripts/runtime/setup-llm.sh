@@ -104,12 +104,7 @@ EOF
     
     # Test installation
     log_info "Testing LLM installation..."
-    if "$llm_wrapper" --version >/dev/null 2>&1; then
-        local version=$("$llm_wrapper" --version)
-        log_success "LLM runtime installed successfully! Version: $version"
-    else
-        log_warning "LLM installed but version check failed. It may still work."
-    fi
+    require_runnable "$llm_wrapper" "LLM runtime" "Reinstall it with 'apm runtime setup llm'."
     
     # Show next steps
     echo ""
