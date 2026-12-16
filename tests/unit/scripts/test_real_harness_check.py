@@ -611,6 +611,23 @@ def test_a_split_session_loads_own_files_and_the_last_sessions_hooks(tmp_path: P
     assert upgrade_cells.split_verdict("v1", "v2", elsewhere)[0] == "PARTIAL"
 
 
+def test_a_post_remedy_session_must_run_its_own_hook(tmp_path: Path) -> None:
+    """VL: after the remedy, a stale hook or a session that never started fails the row."""
+    own = tmp_path / "different"
+    loads = {
+        "started": True,
+        "cwd": str(own),
+        "versions": ["1.0.0"],
+        "paths": [str(own / ".agents" / "plugins" / "rh-up")],
+        "hook": ["RH_UP_V1"],
+    }
+    assert upgrade_cells.remedy_session_problem(loads) is None
+    stale = upgrade_cells.remedy_session_problem({**loads, "hook": ["RH_UP_V2"]})
+    assert stale is not None and stale[0] == "DOES NOT LOAD", stale
+    never = upgrade_cells.remedy_session_problem({"cwd": str(own), "started": False})
+    assert never is not None and never[0] == "ERROR", never
+
+
 def test_shared_reports_count_each_kind_of_other_checkout_line() -> None:
     warn = (
         f"[!] x lists marketplace 'm' at /a, {upgrade_cells.SHARED_WARN}. Sessions started\n"

@@ -177,6 +177,18 @@ def split_verdict(own: str, hooks_from: str, seen: dict) -> tuple[str, str]:
     return "LOADS", f"files {own} from this checkout, hooks {hooks_from} from the last session's"
 
 
+def remedy_session_problem(seen: dict) -> tuple[str, str] | None:
+    """The verdict of the post-remedy session in the second checkout, unless it LOADS.
+
+    After the remedy, that checkout's session must load its own v1 files AND run
+    its own v1 hook; anything else is the row's verdict, never a later pass.
+    """
+    verdict, reason = version_verdict("v1", seen)
+    if verdict == "LOADS":
+        return None
+    return verdict, f"the in-checkout session after the remedy: {reason}"
+
+
 def by_name_verdict(want: str, seen: dict, checkout: Path) -> tuple[str, str]:
     """LOADS only when a name-resolved session loads *want* from *checkout*'s own copy.
 
@@ -597,7 +609,12 @@ class UpgradeCell(probe.Cell):
         if self.apm("shared-remedy-install", ["install", "--no-policy"], different).returncode:
             self.add_row("shared-remedy", "ERROR", "apm install after the remedy failed")
             return
-        self.observe("shared-remedy-session", different, self.home)
+        seen = self.observe("shared-remedy-session", different, self.home)
+        failed_session = remedy_session_problem(seen)
+        if failed_session:
+            # VL: the remedy must fix this checkout's own hooks first (record 7763696654).
+            self.add_row("shared-remedy", *failed_session, seen)
+            return
         self.enable_by_name()
         self.by_name_row("shared-remedy", "v1", outside, different)
 
