@@ -348,8 +348,12 @@ def lifecycle_operation(
     try:
         check = recheck or lifecycle_recheck()
         if check is not None:
-            check()
-        yield
+            check()  # the reader gate again, before anything is captured (#6383)
+        from apm_cli.deps.previous_user_state import captured_for_command
+
+        # Before the command reads or edits state: the pair a -g rollback restores (#6330).
+        with captured_for_command():
+            yield
     finally:
         lock.release()
 
