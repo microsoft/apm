@@ -81,7 +81,9 @@ def test_a_disabled_logger_does_not_leak_into_the_next_test(
         )
 
 
-def test_a_logger_created_inside_the_block_is_reset_to_notset() -> None:
+def test_a_logger_created_inside_the_block_is_reset_to_notset(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """#6720 review: a logger the test created and re-levelled keeps no level."""
     import logging
 
@@ -93,9 +95,14 @@ def test_a_logger_created_inside_the_block_is_reset_to_notset() -> None:
         logging.getLogger(name).setLevel(logging.ERROR)
     assert logging.getLogger(name).level == logging.NOTSET
     assert logging.getLogger(name).disabled is False
+    with caplog.at_level("DEBUG"):
+        logging.getLogger(name).debug("probe after restore")
+    assert [r.getMessage() for r in caplog.records if r.name == name] == ["probe after restore"]
 
 
-def test_a_cli_level_on_a_placeholder_parent_is_undone() -> None:
+def test_a_cli_level_on_a_placeholder_parent_is_undone(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """#6720 review: ``apm_cli`` may exist only as a PlaceHolder (its children were
     created first); the CLI's setLevel(WARNING) on it must not outlive the test."""
     import logging
@@ -108,3 +115,8 @@ def test_a_cli_level_on_a_placeholder_parent_is_undone() -> None:
     with apm_logger_state_restored():
         logging.getLogger(parent).setLevel(logging.WARNING)
     assert logging.getLogger(parent).level == logging.NOTSET
+    with caplog.at_level("DEBUG"):
+        logging.getLogger(f"{parent}.child").debug("child probe after restore")
+    assert [r.getMessage() for r in caplog.records if r.name == f"{parent}.child"] == [
+        "child probe after restore"
+    ]
