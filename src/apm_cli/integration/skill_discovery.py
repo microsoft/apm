@@ -1208,9 +1208,12 @@ class _Walk:
                 f"Ignored {relative}: larger than {self.limits.max_config_bytes} bytes."
             )
             return None
+        from apm_cli.utils.sealed_probe import read_package_text, reraise_integrity
+
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            return json.loads(read_package_text(path))
         except (OSError, UnicodeError, ValueError) as exc:
+            reraise_integrity(exc)
             self.warnings.append(f"Ignored {relative}: {exc}")
             return None
 
@@ -1273,13 +1276,8 @@ class _Walk:
         return result
 
 
-def read_frontmatter_prefix(path: Path, limit: int) -> str:
-    """Return *path*'s frontmatter block, reading at most *limit* bytes.
-
-    The file must be a regular file reached without following a final link.
-    A file without frontmatter yields ``""``. A block still open after
-    *limit* bytes, or open at the end of the file, raises ``ValueError``.
-    """
+def _prefix_bytes(path: Path, limit: int) -> bytes:
+    """At most *limit* + 1 bytes of a regular file, opened without following a final link."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     descriptor = os.open(path, flags)
     try:
@@ -1295,7 +1293,21 @@ def read_frontmatter_prefix(path: Path, limit: int) -> str:
             remaining -= len(chunk)
     finally:
         os.close(descriptor)
-    data = b"".join(chunks)
+    return b"".join(chunks)
+
+
+def read_frontmatter_prefix(path: Path, limit: int) -> str:
+    """Return *path*'s frontmatter block, reading at most *limit* bytes.
+
+    The file must be a regular file reached without following a final link.
+    A file without frontmatter yields ``""``. A block still open after
+    *limit* bytes, or open at the end of the file, raises ``ValueError``.
+    A sealed member is read from its verified bytes (#6704).
+    """
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    sealed = verified_bytes(path)
+    data = _prefix_bytes(path, limit) if sealed is None else sealed[: limit + 1]
     truncated = len(data) > limit
     text = data[:limit].decode("utf-8", errors="replace").removeprefix("\ufeff")
     lines = text.splitlines(keepends=True)
@@ -1382,8 +1394,15 @@ def _same_bytes(first: Path, second: Path, size: int) -> bool:
     """Compare two regular files of listed *size* in 64 KiB chunks, reading at most *size* + 1.
 
     Opened without following a final link and without blocking; a file that is
-    no longer regular, or grew since it was listed, is not the same.
+    no longer regular, or grew since it was listed, is not the same. Sealed
+    members compare their verified bytes (#6704); a sealed and an unsealed file
+    are not proven the same.
     """
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    sealed = verified_bytes(first), verified_bytes(second)
+    if sealed != (None, None):
+        return None not in sealed and sealed[0] == sealed[1] and len(sealed[0]) == size
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     descriptors: list[int] = []
     try:
