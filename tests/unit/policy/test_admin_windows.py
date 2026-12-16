@@ -547,11 +547,17 @@ def test_a_folder_that_cannot_be_inspected_is_refused_never_skipped(monkeypatch,
     monkeypatch.setattr(os, "lstat", lstat)
     failure = directory_chain_problem(policy)
     _as_windows(monkeypatch)
+    from apm_cli.policy import admin_windows
+
+    opened = []
+    monkeypatch.setattr(admin_windows, "open_no_reparse", lambda path: opened.append(path))
 
     assert failure is not None and failure[0] == policy.parent, failure
     assert "cannot be inspected" in failure[1], failure
     with pytest.raises(admin_source.AdminPolicyRefused, match="cannot be inspected"):
         admin_source.read_trusted(policy, system=True)
+    # #6724 P1: the no-link scan stopped there, so the leaf is never opened.
+    assert opened == []
 
 
 @_POSIX_LINK
@@ -604,6 +610,8 @@ _FOLDER_GRANTS = {
     "write-owner-only": _standard(_ace(USERS, 0x80000)),
     # An inherit-only entry applies to children, never to the folder itself.
     "inherit-only-create": _standard(_ace(USERS, 0x6, inherit_only=True)),
+    # P2: a deny makes the grant uncertain; the denied open refuses, never absent.
+    "deny-then-allow-create": [_ace(EVERYONE, 0x2, kind="deny"), *_standard(_ace(USERS, 0x6))],
 }
 _USERS_MAY_CREATE = {"user-creatable", "write-dac-only", "write-owner-only"}
 
