@@ -22,9 +22,10 @@ fields without prompts.
 
 With `--discover`, inventories existing skill and package
 directories in recognized layouts. It
-does not copy, translate, or execute their content. With `--global`, it reads
-each target's user skills where `apm install -g` places them (for example
-`~/.claude/skills`, `~/.pi/agent/skills`, `~/.hermes/skills`). Add `--apply` (or `--write`)
+does not copy, translate, or execute their content. It reads each target's
+skills where `apm install` places them, at either scope (for example
+`agent-data/workflows/` for grok-bot, and with `--global` `~/.pi/agent/skills`
+or `~/.hermes/skills`). Add `--apply` (or `--write`)
 to merge missing local package references into `apm.yml`; `--apply` implies
 `--discover`.
 
