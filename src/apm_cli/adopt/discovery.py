@@ -145,9 +145,13 @@ def _as_configured(profile: Any, root: Path, *, user_scope: bool) -> tuple[Path 
     configured, base = None, root / profile.root_dir
     if user_scope and profile.name in USER_ROOT_VARIABLES:
         configured = configured_user_root(profile.name)
-    elif (dynamic := profile.resolved_deploy_root) is not None:
-        # A chosen Cowork folder is resolved by its resolver; check it as written.
-        chosen = configured_cowork_skills_dir()
+    elif (dynamic := profile.resolved_deploy_root) is not None and "skills" in profile.primitives:
+        # A chosen Cowork folder is resolved by its resolver; check it as written. A
+        # profile that resolved while Cowork's selection fails is not Cowork's.
+        try:
+            chosen = configured_cowork_skills_dir()
+        except CoworkResolutionError:
+            chosen = None
         if chosen is not None and chosen.resolve() == dynamic.resolve():
             configured, base = chosen, dynamic
     if configured is None:
