@@ -276,12 +276,15 @@ def name_native_withheld(ctx) -> None:
 
 def name_stated_override(ctx, harnesses) -> None:
     """Name once a harness --target deploys outside the team set (T6): for this
-    developer only, with apm.yml and apm.lock.yaml unchanged (#6608 :634, QL F3)."""
+    developer only, the flag never written to apm.yml or apm.lock.yaml (#6608 :634,
+    QL F3). The clause is about the flag: a package argument still adds the package
+    to both files (QL F-D)."""
     if harnesses and getattr(ctx, "logger", None):
+        flag = f"--target {', '.join(harnesses)}"
         _record_hint(
             ctx,
-            f"--target {', '.join(harnesses)} is outside this project's team "
-            "targets: deployed for you only; apm.yml and apm.lock.yaml are unchanged.",
+            f"{flag} is outside this project's team targets: deployed for you only; "
+            f"{flag} is not written to apm.yml or apm.lock.yaml.",
         )
 
 

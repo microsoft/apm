@@ -138,20 +138,51 @@ def test_the_first_target_run_names_the_personal_deploy_once(tmp_path: Path) -> 
     _team_project(world)
     bob = world.dev("bob", harness="claude")
     lock_before = world.lock_bytes(bob)
+    manifest_before = (bob.project / "apm.yml").read_bytes()
 
     result = bob.apm("install", "--target", "claude,cursor")
 
     args = _args(bob, result)
     text = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 0, args
-    line = "--target cursor is outside this project's team targets: deployed for you only"
+    line = (
+        "--target cursor is outside this project's team targets: deployed for you only; "
+        "--target cursor is not written to apm.yml or apm.lock.yaml."
+    )
     assert text.count(line) == 1, args
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    # F-D (b): with no package argument apm.yml keeps its bytes too.
+    assert (bob.project / "apm.yml").read_bytes() == manifest_before, args
     # Negative control: a team-only --target names no personal deploy.
     team = bob.apm("install", "--target", "claude")
     assert team.returncode == 0 and "is outside this project's team" not in team.stdout, _args(
         bob, team
     )
+
+
+def test_a_package_install_with_a_personal_target_never_claims_the_files_unchanged(
+    tmp_path: Path,
+) -> None:
+    # #6608 QL F-D (Seat J R15): `apm install <pkg> --target <personal>` adds the
+    # package to apm.yml and the lock, so the personal-deploy line names only what the
+    # FLAG leaves out of them; it never says the two files are unchanged.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    bob.write("pkgs/h/SKILL.md", _SKILL.replace("name: review", "name: h"))
+    manifest_before = (bob.project / "apm.yml").read_bytes()
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install", "./pkgs/h", "--target", "cursor")
+
+    args = _args(bob, result)
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, args
+    assert (bob.project / "apm.yml").read_bytes() != manifest_before, args
+    assert world.lock_bytes(bob) != lock_before, args
+    assert "are unchanged" not in text, args
+    flag = "--target cursor is not written to apm.yml or apm.lock.yaml."
+    assert text.count(flag) == 1, args
 
 
 def test_an_install_that_only_writes_personal_files_says_so(tmp_path: Path) -> None:
