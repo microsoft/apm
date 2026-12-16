@@ -9,9 +9,12 @@ import pytest
 
 from tests.unit.scripts.test_release_scorecard import (
     _SCRIPT,
+    ADVISORIES,
     CHANGELOG,
+    FORBIDDEN,
     TAG_DATES,
     TIMELINE_CHANGELOG,
+    _advisory_api,
     _completed,
     main,
 )
@@ -158,3 +161,57 @@ def test_an_unknown_or_reversed_range_fails_instead_of_picking_another_release(
 
     assert str(raised.value).startswith(message)
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    ("returncode", "line", "status"),
+    [
+        (0, "oldest untriaged repository advisory: 15 days", "not met"),
+        (1, "oldest untriaged repository advisory: not measured", "not measured"),
+    ],
+    ids=["readable", "forbidden"],
+)
+def test_the_scorecard_prints_the_advisory_age_and_no_advisory_detail(
+    tmp_path, monkeypatch, capfd, returncode: int, line: str, status: str
+) -> None:
+    advisory_api = _advisory_api(ADVISORIES, returncode=returncode)
+
+    def run(args, **_):
+        if args[:2] == ["git", "rev-parse"]:
+            return _completed(
+                args, returncode=0 if args[-1][len("refs/tags/v") :] in TAG_DATES else 1
+            )
+        if args[:2] == ["git", "log"]:
+            return _completed(args, TAG_DATES[args[-1][1:]])
+        if args[:2] == ["gh", "api"]:
+            return advisory_api(args)
+        return _completed(args, "[]")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(_SCRIPT, "datetime", _FixedNow)
+    monkeypatch.chdir(tmp_path)
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(TIMELINE_CHANGELOG, encoding="utf-8")
+
+    main(["--from", "v0.1.1", "--to", "v0.1.2", "--changelog", str(changelog), "--scorecard"])
+    captured = capfd.readouterr()
+
+    assert line in captured.out.splitlines()
+    assert f"| 7 | No security advisory waits more than 14 days for triage | {status} |" in (
+        captured.out
+    )
+    for detail in (
+        *(a["ghsa_id"] for a in ADVISORIES),
+        *(a["summary"] for a in ADVISORIES),
+        "GHSA",
+        "HTTP 403",
+        FORBIDDEN,
+    ):
+        assert detail not in captured.out and detail not in captured.err
+    assert sorted(p.name for p in tmp_path.rglob("*")) == ["CHANGELOG.md"]
+
+
+class _FixedNow(_SCRIPT.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 12, 16, 23, 0, tzinfo=tz)
