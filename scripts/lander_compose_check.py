@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import shutil
+import site
 import subprocess
 import sys
 import tempfile
@@ -249,6 +250,29 @@ def _steps_to_run(
     return [step for step in steps if step.name != "arch"]
 
 
+def tree_python(scratch: Path, tree: Path) -> str:
+    """A scratch venv's python that imports *tree*'s code before the lander's packages.
+
+    Gate tests spawn ``python`` without PYTHONPATH; in this venv they still import the
+    composed tree's ``apm_cli`` (a ``.pth`` line), never the lander checkout's.
+    """
+    venv = scratch / "venv"
+    made = _run([sys.executable, "-m", "venv", "--without-pip", str(venv)], scratch)
+    if made.returncode != 0:
+        raise Undecidable("could not create the gate venv")
+    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    out = _run(
+        [str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], scratch
+    )
+    if out.returncode != 0:
+        raise Undecidable("could not locate the gate venv's site-packages")
+    lines = [str(tree / "src"), str(tree), *site.getsitepackages()]
+    (Path(out.stdout.strip()) / "lander_tree.pth").write_text(
+        "\n".join(lines) + "\n", encoding="utf-8"
+    )
+    return str(python)
+
+
 def _composed_worktree(repo: Path, tree: str, main: str, head: str, scratch: Path) -> Path:
     env = {**os.environ, **_IDENTITY}
     commit = git(
@@ -283,13 +307,15 @@ def check(
     result.tree = tree
     paths = landing_paths(repo, result.main, result.head)
     gates = default_steps(sys.executable, arch_workers()) if steps is None else steps
-    to_run = _steps_to_run(gates, paths, result.main, main_green)
+    to_run = [step.name for step in _steps_to_run(gates, paths, result.main, main_green)]
     scratch = Path(tempfile.mkdtemp(prefix="apm-lander-", dir=scratch_dir))
     try:
         worktree = _composed_worktree(repo, tree, result.main, result.head, scratch)
         try:
             env = pr_env(worktree)
-            for step in to_run:
+            if steps is None:
+                gates = default_steps(tree_python(scratch, worktree), arch_workers())
+            for step in (step for step in gates if step.name in to_run):
                 result.ran.append(step.name)
                 result.rcs[step.name] = runner(step.argv, worktree, env)
         finally:

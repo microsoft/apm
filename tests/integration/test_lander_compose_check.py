@@ -195,3 +195,22 @@ def test_the_arch_linter_is_skipped_only_for_an_untouched_input_on_a_green_main(
     skipped = lander.ARCH_SKIPPED in capsys.readouterr().out.splitlines()
     assert skipped is (ran == ["quality"])
     assert asked == ([] if "src/apm_cli/x.py" in files else [_git(repo, "rev-parse", "main")])
+
+
+def test_the_gate_python_imports_the_composed_tree_without_pythonpath(tmp_path: Path) -> None:
+    package = tmp_path / "tree" / "src" / "apm_cli"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("WHERE = 'composed tree'\n", encoding="utf-8")
+    python = lander.tree_python(tmp_path, tmp_path / "tree")
+    env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+
+    out = subprocess.run(
+        [python, "-c", "import apm_cli, pytest; print(apm_cli.WHERE)"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "composed tree"
