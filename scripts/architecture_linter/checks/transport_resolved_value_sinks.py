@@ -217,12 +217,14 @@ def _check_unmasked_output(provider: FactsProvider) -> tuple[Violation, ...]:
     findings: list[Violation] = []
     owner_path, owner_name = _UNMASKED_OWNER
     owner_writes = False
+    owner_unreadable = False
     for path in python_paths(provider, under="src/apm_cli/"):
         facts, failures = checked_facts(
             provider, path, UNMASKED_OUTPUT_RULE_ID, require_python=True
         )
         findings.extend(failures)
         if failures:
+            owner_unreadable = owner_unreadable or path == owner_path
             continue
         text = source_text(facts)
         if "os.write" not in text and "sys.__std" not in text:
@@ -245,7 +247,7 @@ def _check_unmasked_output(provider: FactsProvider) -> tuple[Violation, ...]:
                     line=node.lineno,
                 )
             )
-    if not owner_writes:
+    if not owner_writes and not owner_unreadable:  # an unreadable owner is reported once
         findings.append(
             violation(
                 UNMASKED_OUTPUT_RULE_ID,
