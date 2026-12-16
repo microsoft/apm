@@ -209,10 +209,8 @@ def _local_package(path: Path, name: str) -> Path:
 @pytest.mark.req("req-mf-016")
 def test_consumer_recognises_absolute_local_paths_at_project_scope():
     """In the consumer's own apm.yml only, absolute and home-relative entries are
-    recognised as local-path entries and are not refused at project scope; v0.1
-    refuses only `..` segments that escape the project root. This cell says nothing
-    about a path a declared dependency names, which clause (e) of proposed 0.1.93
-    governs."""
+    recognised as local-path entries, and parsing them at project scope does not
+    refuse them. Nothing here covers a path a declared dependency names."""
     from apm_cli.models.dependency.reference import DependencyReference
 
     for entry in ("/abs/pkg", "~/pkg"):
