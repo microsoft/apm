@@ -1281,6 +1281,39 @@ journeys:
     files: []
     oracles:
     - O5
+  - n: 10
+    cmd: apm install -g p-skill@lifecycle-market --target claude
+    argv:
+    - - apm
+      - install
+      - -g
+      - p-skill@lifecycle-market
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - '[x]'
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O9
+  - n: 11
+    cmd: corrupt the user released-source record; drop receipts; apm uninstall -g p-skill@lifecycle-market; follow 'apm install -g'
+    kind: edit
+    exit: 1
+    key_lines:
+    - could not be read; running 'apm install -g' rebuilds it conservatively (nothing is deleted).
+    - '[x] Uninstall refused: deleting these tracked files needs deployment evidence that APM wrote them.'
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O8a
+    - O9
 - id: J11
   persona: consumer
   title: Deploy a bundle

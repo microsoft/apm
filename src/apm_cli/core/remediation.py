@@ -165,6 +165,16 @@ KEPT_UNPROVEN_REASON = (
 KEPT_DELETE_MANUALLY = "Delete it manually if you no longer need it."
 # A legacy skill folder reached through a link: APM never deletes through it (#6254).
 KEPT_LINK_REMOVE_YOURSELF = "Remove it yourself if it is APM's."
+# An unreadable released-source record: the scope's own install rebuilds it (#6553).
+RELEASED_RECORD_RECOVERY = "running 'apm install' rebuilds it conservatively (nothing is deleted)."
+RELEASED_RECORD_RECOVERY_USER = (
+    "running 'apm install -g' rebuilds it conservatively (nothing is deleted)."
+)
+# ... unless a deployment root it was written under is gone: no install can rebuild it.
+RELEASED_RECORD_MISSING_ROOT = (
+    "it cannot be rebuilt while {root}, a deployment root it was written under, is missing. "
+    "Restore {root}, or remove {record} to drop the releases it holds."
+)
 # A hook config cleanup could not rewrite; its entries stay until it is repaired.
 KEPT_HOOK_PATH_NEXT_STEP = (
     "Repair it, or replace a linked one with a regular file, then rerun the command "
