@@ -1553,3 +1553,22 @@ def test_reset_names_every_file_it_removes(lifecycle_world: World) -> None:
     assert removed == [".claude/skills/my-a/SKILL.md", ".claude/skills/my-a2/SKILL.md"]
     assert [line for line in lines if line in removed] == removed
     assert f"removed {len(removed)} file(s), kept 0." in reset.stdout
+
+
+def test_reset_prints_each_removed_path_on_one_printable_line(lifecycle_world: World) -> None:
+    """A package-controlled file name never forges an output line: a newline or an ANSI
+    escape in a removed path prints escaped on its one line; a plain path prints verbatim."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    folder = pkg / ".apm" / "skills" / "my-a"
+    (folder / "a\n[x] forged.md").write_bytes(b"x\n")
+    (folder / "b\x1b[31mred.md").write_bytes(b"x\n")
+    _run(a, "profile", "save", "mine", str(pkg))
+    _run(a, "profile", "apply", "mine")
+    reset = _run(_offline(a), "profile", "reset", "mine")
+    lines = reset.stdout.splitlines()
+    assert "  .claude/skills/my-a/SKILL.md" in lines  # control: plain path verbatim
+    assert not any(line.startswith("[x] forged") for line in lines)
+    assert "\x1b[31m" not in reset.stdout
+    assert sum("forged" in line for line in lines) == 1
+    assert sum("red.md" in line for line in lines) == 1
