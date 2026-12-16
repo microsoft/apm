@@ -586,33 +586,55 @@ def test_user_scope_install_refuses_a_link_another_user_owns(
     assert link.name in text, text
 
 
-def test_foreign_link_refusal_names_the_full_user_path(
-    tmp_path: Path, apm_binary_path: Path
+# Hook targets that still merge a -g config under a nested user root (registry-derived).
+_NESTED_USER_HOOK_TARGETS = sorted(
+    name
+    for name in _MERGE_HOOK_TARGETS
+    if KNOWN_TARGETS[name].supports_at_user_scope("hooks")
+    and "/" in (KNOWN_TARGETS[name].user_root_dir or "")
+)
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["empty", "older-apm-entry"])
+def test_a_foreign_link_at_a_nested_user_hook_root_is_never_written_through(
+    tmp_path: Path, apm_binary_path: Path, legacy: bool
 ) -> None:
-    """A foreign-owned -g config link below a nested harness root is named in full,
-    ``~/.codeium/windsurf/hooks.json -> <target>``, never by its last two parts (R81)."""
+    """A foreign-owned -g hook config link below a nested harness root is never written
+    through (R81). No hook target merges under a nested user root today
+    (_NESTED_USER_HOOK_TARGETS is empty), so the cell uses Windsurf's: APM writes no
+    Windsurf hooks (#6694), and retiring what an older APM wrote there must not
+    follow the link either: it names the link once and leaves it."""
+    assert not _NESTED_USER_HOOK_TARGETS, "a nested hook root exists: point the cell at it"
     world, _ = _user_world(tmp_path, apm_binary_path, "windsurf")
     home = world.isolated.home
     profile = KNOWN_TARGETS["windsurf"]
-    rel = f"{profile.user_root_dir or profile.root_dir}/{_MERGE_HOOK_TARGETS['windsurf'].config_filename}"
+    rel = f"{profile.user_root_dir}/hooks.json"
     link = home / rel
     link.parent.mkdir(parents=True)
     real = home / "dotfiles" / link.name
     real.parent.mkdir()
-    real.write_text("{}\n", encoding="utf-8")
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash ./p.sh"}]}
+    real.write_text(json.dumps({"hooks": {"PreToolUse": [entry]}} if legacy else {}) + "\n")
+    if legacy:  # an older APM's claim on that entry
+        claim = {"PreToolUse": [{**entry, "_apm_source": "p"}]}
+        write(link.parent / "apm-hooks.json", json.dumps(claim))
     os.symlink(real, link)
-    pointer = os.readlink(link)
+    pointer, content = os.readlink(link), real.read_bytes()
     _foreign(world, link)
     before = _home_state(home)
 
     result = world.apm("install", "-g", cwd=home, expect=None)
 
     text = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 1, text
-    assert f"link you do not own: ~/{rel} -> {pointer}" in text, text
-    assert link.is_symlink() and os.readlink(link) == pointer
-    assert real.read_text(encoding="utf-8") == "{}\n"
-    assert _home_state(home) == before, text
+    assert link.is_symlink() and os.readlink(link) == pointer, text
+    assert real.read_bytes() == content, text
+    after = _home_state(home)
+    after.pop(".apm/apm.lock.yaml", None)  # the first -g install records its lockfile
+    assert after == before, text
+    # Retirement is best-effort: the link is kept and named once, never skipped silently (I7).
+    refusal = f"[!] Refusing to write hooks through a link you do not own: ~/{rel} -> {pointer}"
+    assert text.count(refusal) == (1 if legacy else 0), text  # nothing of APM's: no line
+    assert result.returncode == 0, text
 
 
 @pytest.mark.parametrize("kind", _FOREIGN_KINDS)

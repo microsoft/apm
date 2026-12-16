@@ -27,7 +27,7 @@ see [Primitive types](../primitive-types/).
 | gemini          | `.gemini/`             |     [ ]      |   [ ]   |  [x]   |  [x]   |   [x]    |  [x]  | [x] |
 | antigravity     | `.agents/`             |     [x]      |   [ ]   |  [ ]   |  [x]   |   [ ]    |  [x]  | [x] |
 | opencode        | `.opencode/`           |     [ ]      |   [ ]   |  [x]   |  [x]   |   [x]    |  [ ]  | [x] |
-| windsurf        | `.windsurf/` + `.agents/` |     [x]      |   [ ]   |  [ ]   |  [x]   |   [x]    |  [x]  | [x] |
+| windsurf        | `.windsurf/` + `.agents/` |     [x]      |   [ ]   |  [ ]   |  [x]   |   [x]    |  [ ]  | [x] |
 | kiro            | `.kiro/`               |     [x]      |   [x]   |  [x]   |  [x]   |   [ ]    |  [x]  | [x] |
 | pi              | `.pi/` + `.agents/` (`~/.pi/agent/` user scope) | [ ] | [ ] | [ ] | [x] | [x] | [ ] | [x] |
 | intellij        | user MCP config; files via Copilot |    [x] (*)   | [x] (*) | [x] (*) | [x] (*) |   [ ]    | [x] (*) | [x] |
@@ -151,7 +151,10 @@ mode no longer gets MCP servers; use the Copilot harness.
     (`Bash` becomes `bash|powershell`). Any other matcher, such as a regex, an unknown
     name or an `mcp__` tool, has no Copilot equivalent, so APM skips the group for Copilot
     only and, when it writes the hook file, prints one warning naming the package, hook
-    file, event and matcher. Claude and the other targets keep it.
+    file, event and matcher. Claude and the other targets keep it. Only events the
+    [Copilot hooks reference](https://docs.github.com/en/copilot/reference/hooks-reference)
+    documents are written (camelCase or their VS Code compatible PascalCase names);
+    `preTaskExecution` and `postTaskExecution` are not, so those hooks are skipped with one warning.
   - mcp: root `.mcp.json` (project, shared with Claude Code, which ignores
     Copilot `tools` allow-lists) or `~/.copilot/mcp-config.json` (user)
   - generated: `.github/copilot-instructions.md` (compile output, project scope only)
@@ -245,7 +248,7 @@ OpenAI Codex CLI.
 - **File conventions.**
   - agents: `.codex/agents/<name>.toml`
   - skills: `.agents/skills/<name>/SKILL.md`
-  - hooks: `.codex/hooks.json`
+  - hooks: `.codex/hooks.json`, only for events the [Codex hooks reference](https://developers.openai.com/codex/hooks) documents; any other event is skipped with one warning
 - **Compile output.** `AGENTS.md` only. Per-file instructions are not installed for Codex.
 - **Plugin manifest.** For `targets: [codex]`, `apm pack` writes
   `.codex-plugin/plugin.json`; see [`apm pack`](../cli/pack/).
@@ -342,12 +345,12 @@ Windsurf / Cascade.
 
 - **Detection.** `.windsurf/` directory.
 - **Deploy directory.** Native primitives deploy under `.windsurf/` at project scope and `~/.codeium/windsurf/` at user scope; skills converge on `.agents/skills/` at both scopes (`~/.agents/skills/` at user scope).
-- **Supported primitives.** instructions, skills, commands, hooks, mcp.
+- **Supported primitives.** instructions, skills, commands, mcp.
 - **File conventions.**
   - instructions: `.windsurf/rules/<name>.md`
   - skills: `.agents/skills/<name>/SKILL.md`
   - commands: `.windsurf/workflows/<name>.md`
-  - hooks: `.windsurf/hooks.json`
+- **Hooks.** Not supported. Windsurf (now Devin Local) reads project hooks only from `.devin/hooks.v1.json` ([Devin hooks](https://docs.devin.ai/cli/extensibility/hooks/overview.md#where-hooks-live), linked from [Windsurf hooks](https://docs.windsurf.com/windsurf/cascade/hooks.md)), never the `.windsurf/hooks.json` earlier APM releases wrote. `apm install` writes no Windsurf hooks, names a package's skipped hooks once, and removes the entries an earlier release wrote there (your own entries stay).
 - **Agents.** Not deployed. Cascade auto-invokes any `SKILL.md` by its `description:` frontmatter, so a separate agents primitive would collide with skills on the same path. Ship personas as skills under `.apm/skills/<name>/SKILL.md` instead.
 - **User scope.** Partial. `instructions` is excluded at user scope; Windsurf stores global memory in a single `~/.codeium/windsurf/memories/global_rules.md` file with a different format.
 
@@ -384,7 +387,7 @@ Kiro IDE and CLI V3 target layout.
     prompts; APM warns when dropping these or other unsupported fields.
     Workflow-only prompts are excluded. Relative body links are resolved
     using the source package, as for other prompt targets.
-  - hooks: one JSON file per hook action under `.kiro/hooks/`. Kiro shows each
+  - hooks: one JSON file per hook action under `.kiro/hooks/`, only for the [Kiro v1 triggers](https://kiro.dev/docs/ide/whats-new-v1/hooks/) the docs state; any other event is skipped with one warning. Kiro shows each
     hook's `name`: `<package> <name>` when the handler sets `name`, otherwise
     `<package> <Event> <n>`.
   - mcp: `.kiro/settings/mcp.json` (project) or `~/.kiro/settings/mcp.json` (user)
