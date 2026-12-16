@@ -42,9 +42,9 @@ def _locked(anchor: str) -> LockFile:
 
 def _lines(existing: LockFile | None, **fields: object) -> list[str]:
     logger = MagicMock()
-    ctx = SimpleNamespace(
-        deps_to_install=[_ref()], existing_lockfile=existing, logger=logger, **fields
-    )
+    fields.setdefault("frozen", False)
+    refs = fields.pop("refs", None) or [_ref()]
+    ctx = SimpleNamespace(deps_to_install=refs, existing_lockfile=existing, logger=logger, **fields)
     _disclose_absolute_anchors(ctx)
     return [call.args[0] for call in logger.info.call_args_list]
 
@@ -64,8 +64,8 @@ def test_a_changed_absolute_anchor_is_disclosed_again() -> None:
     assert f"by its absolute path {ANCHOR}:" in line
 
 
-def test_an_anchor_a_replacement_row_records_is_not_repeated() -> None:
-    """A replacement row keeps its original identity as its key; its anchor still counts."""
+def test_an_anchor_a_row_records_under_another_key_is_not_repeated() -> None:
+    """A row keyed under another identity still records the anchor: nothing new is written."""
     lock = LockFile()
     row = LockedDependency.from_dependency_ref(_ref(), None, 1, None)
     row.repo_url = "lifecycle/p-skill"
@@ -84,3 +84,25 @@ def test_a_context_without_install_fields_discloses_nothing() -> None:
     logger = MagicMock()
     _disclose_absolute_anchors(SimpleNamespace(logger=logger))
     assert logger.info.call_args_list == []
+
+
+def test_a_replacement_source_is_never_disclosed() -> None:
+    """A `with: {path: ./fork}` replacement inside the project: the lock records the original
+    identity and the declared path, never the in-memory absolute anchor, so nothing is
+    disclosed; the control (a real absolute anchor) is disclosed once."""
+    from apm_cli.models.dependency.replacement import ReplacementBinding, parse_replace_block
+
+    block = [{"for": {"git": "https://github.com/acme/tool"}, "with": {"path": "./fork"}}]
+    original = DependencyReference(repo_url="acme/tool", host="github.com")
+    fork = DependencyReference(
+        repo_url="_local/fork",
+        source="local",
+        is_local=True,
+        local_path="./fork",
+        anchored_local_path="/abs/project/fork",
+    )
+    fork.replacement = ReplacementBinding(original, parse_replace_block(block)[0])
+
+    assert _lines(None, refs=[fork]) == []
+    (line,) = _lines(None, refs=[fork, _ref()])
+    assert f"by its absolute path {ANCHOR}:" in line
