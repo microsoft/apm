@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -95,6 +97,68 @@ def test_u3_reports_an_exit_change_an_unclean_audit_and_a_list_schema_bump() -> 
         "U3 'audit --ci' exit 1 under candidate, 0 under 0.40.3",
         "U3 'audit --ci' exit 1",
         "U3 list schema_version 2 != 1",
+    ]
+
+
+_LISTING = ("list", "--format", "json")
+_PRODUCED = {
+    "schema_version": 1,
+    "summary": {"copies": {"total": 1, "locked": 1}},
+    "items": [{"name": "x", "source": {"layer": "lock"}, "locations": [{"status": "locked"}]}],
+}
+
+
+def _u3_list(after: dict) -> list[str]:
+    baseline = _run("0.41.0", {_LISTING: _step(0, stdout=json.dumps(_PRODUCED))})
+    candidate = _run("candidate", {_LISTING: _step(0, stdout=json.dumps(after))})
+    return oracles.u3_exit_parity(baseline, candidate)
+
+
+def _changed(**edits) -> dict:
+    after = copy.deepcopy(_PRODUCED)
+    for path, value in edits.items():
+        *keys, last = path.split("__")
+        holder = after
+        for key in keys:
+            holder = holder[int(key)] if key.isdigit() else holder[key]
+        if value is _DROP:
+            del holder[last]
+        else:
+            holder[last] = value
+    return after
+
+
+_DROP = object()
+_SHAPE_CHANGED = ["U3 'list --format json' payload shape changed"]
+
+
+def test_u3_accepts_an_additive_list_superset() -> None:
+    """Rule (e) (QL 07:20): keys added under one schema_version, at the top, in a nested
+    object and inside a list element (F1's personal fields), keep the list compatible."""
+    after = _changed(
+        summary__copies__personal=0, items__0__personal=True, items__0__source__package="p"
+    )
+    assert _u3_list(after) == []
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        {"summary__copies__locked": _DROP},
+        {"items__0__source__layer": _DROP},
+        {"summary__copies__locked": "1"},
+        {"items__0__name": 1},
+        {"items__0__locations": {"status": "locked"}},
+    ],
+    ids=["removed", "removed-in-element", "retyped", "retyped-in-element", "element-type"],
+)
+def test_u3_fails_a_removed_or_retyped_list_key(edits: dict) -> None:
+    assert _u3_list(_changed(**edits)) == _SHAPE_CHANGED
+
+
+def test_u3_fails_a_list_schema_version_change_even_when_additive() -> None:
+    assert _u3_list(_changed(schema_version=2, summary__copies__personal=0)) == [
+        "U3 list schema_version 2 != 1"
     ]
 
 
