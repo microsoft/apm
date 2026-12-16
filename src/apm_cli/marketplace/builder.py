@@ -189,7 +189,7 @@ class MetadataEnrichmentOutcome:
 
     @property
     def metadata(self) -> dict[str, str]:
-        """Return this outcome's mapper-ready description/version values."""
+        """Return this outcome's mapper-ready description/displayName/version values."""
         return dict(self.values)
 
     def to_json_dict(self) -> dict[str, Any]:
@@ -1128,13 +1128,13 @@ class MarketplaceBuilder:
     # -- description/version metadata fetchers ------------------------------
 
     def _fetch_local_metadata(self, pkg: ResolvedPackage) -> dict[str, str] | None:
-        """Best-effort: read ``description`` and ``version`` from a
-        local-path package's ``apm.yml`` on disk.
+        """Best-effort: read ``description``, ``displayName`` and ``version``
+        from a local-path package's ``apm.yml`` on disk.
 
         Local-path packages (``source: ./...``) record the curator's
         ``source`` value on ``ResolvedPackage.subdir``; the package's
         own ``apm.yml`` lives at ``<project_root>/<subdir>/apm.yml``.
-        Returns a dict with ``description`` and/or ``version`` keys, or
+        Returns a dict with any of those keys, or
         ``None`` when the file is missing or unreadable.  Mirrors
         ``_fetch_remote_metadata``: cosmetic enrichment only, failures
         are logged at debug level and never propagate.
@@ -1172,6 +1172,9 @@ class MarketplaceBuilder:
             desc = data.get("description")
             if isinstance(desc, str) and desc:
                 result["description"] = desc
+            display_name = data.get("displayName")
+            if isinstance(display_name, str) and display_name.strip():
+                result["displayName"] = display_name.strip()
             ver = data.get("version")
             if ver is not None:
                 ver_str = str(ver).strip()
@@ -1359,6 +1362,9 @@ class MarketplaceBuilder:
             desc = data.get("description")
             if isinstance(desc, str) and desc:
                 result["description"] = desc
+            display_name = data.get("displayName")
+            if isinstance(display_name, str) and display_name.strip():
+                result["displayName"] = display_name.strip()
             ver = data.get("version")
             if ver is not None:
                 ver_str = str(ver).strip()

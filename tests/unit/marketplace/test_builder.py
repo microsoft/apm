@@ -26,6 +26,7 @@ from apm_cli.marketplace.errors import (
     NoMatchingVersionError,
     RefNotFoundError,
 )
+from apm_cli.marketplace.output_mappers import ClaudeMarketplaceMapper
 from apm_cli.marketplace.ref_resolver import RemoteRef
 from apm_cli.marketplace.semver import (
     SemVer,  # noqa: F401
@@ -78,6 +79,21 @@ def _write_yml(tmp_path: Path, content: str) -> Path:
     p = tmp_path / "marketplace.yml"
     p.write_text(textwrap.dedent(content), encoding="utf-8")
     return p
+
+
+_DISPLAY_NAME_CASES = pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ('""', {}),
+        ('"  "', {}),
+        ('"  Code Reviewer  "', {"displayName": "Code Reviewer"}),
+        ("123", {}),
+        ("[Code Reviewer]", {}),
+        ("null", {}),
+        ("Revisi\u00f3n de c\u00f3digo", {"displayName": "Revisi\u00f3n de c\u00f3digo"}),
+    ],
+    ids=["empty", "blank", "padded", "int", "list", "null", "unicode"],
+)
 
 
 def _make_refs(*tags: str, branches: list[str] | None = None) -> list[RemoteRef]:
@@ -1796,6 +1812,17 @@ class TestFetchRemoteMetadata:
         assert result["version"] == "3.0.0"
         assert "description" not in result
 
+    @_DISPLAY_NAME_CASES
+    def test_display_name_takes_only_a_non_blank_string(
+        self, tmp_path: Path, raw: str, expected: dict
+    ) -> None:
+        pkg = self._make_pkg()
+        builder = self._make_builder(tmp_path)
+        yaml_body = f"name: my-tool\ndisplayName: {raw}\nversion: 3.0.0\n".encode()
+        with patch_metadata_urlopen(return_value=_FakeHTTPResponse(yaml_body)):
+            result = builder._fetch_remote_metadata(pkg)
+        assert result == {**expected, "version": "3.0.0"}
+
     def test_network_failure_returns_none(self, tmp_path: Path) -> None:
         """URLError from urlopen -> returns None, no crash."""
         import urllib.error
@@ -1985,6 +2012,20 @@ class TestFetchLocalMetadata:
         assert result is not None
         assert result["description"] == "Only desc"
         assert "version" not in result
+
+    @_DISPLAY_NAME_CASES
+    def test_display_name_takes_only_a_non_blank_string(
+        self, tmp_path: Path, raw: str, expected: dict
+    ) -> None:
+        pkg_dir = tmp_path / "packages" / "local-tool"
+        pkg_dir.mkdir(parents=True)
+        (pkg_dir / "apm.yml").write_text(
+            f"name: local-tool\ndisplayName: {raw}\nversion: 1.2.3\n",
+            encoding="utf-8",
+        )
+        builder = self._make_builder(tmp_path)
+        result = builder._fetch_local_metadata(self._make_pkg())
+        assert result == {**expected, "version": "1.2.3"}
 
     def test_missing_apm_yml_returns_none(self, tmp_path: Path) -> None:
         """Subdir exists but has no apm.yml -> None, no crash."""
@@ -2239,6 +2280,30 @@ class TestMetadataEnrichment:
             result = builder.compose_marketplace_json(resolved)
         assert "description" not in result["plugins"][0]
         assert result["plugins"][0]["version"] == "4.5.6"
+
+    @pytest.mark.parametrize(
+        ("meta", "second_key", "title"),
+        [
+            ({"displayName": "Code Reviewer"}, "displayName", "Code Reviewer"),
+            ({}, "description", None),
+            ({"displayName": ""}, "description", None),
+        ],
+        ids=["set", "absent", "empty"],
+    )
+    def test_claude_mapper_puts_display_name_right_after_name(
+        self, tmp_path: Path, meta: dict, second_key: str, title: str | None
+    ) -> None:
+        builder = MarketplaceBuilder(_write_yml(tmp_path, _BASIC_YML))
+        pkg = ResolvedPackage(
+            "code-reviewer", "acme/code-reviewer", None, "v2.0.0", _SHA_A, "^2.0.0", (), False
+        )
+        plugin = (
+            ClaudeMarketplaceMapper()
+            .compose(config=builder._load_yml(), resolved=(pkg,), remote_metadata={pkg.name: meta})
+            .document["plugins"][0]
+        )
+        assert list(plugin)[:2] == ["name", second_key]
+        assert plugin.get("displayName") == title
 
 
 # ---------------------------------------------------------------------------

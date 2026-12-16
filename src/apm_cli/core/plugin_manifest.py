@@ -642,14 +642,14 @@ def build_plugin_manifest(
     * **claude**: author kept as ``{"name": ...}``; ``mcpServers`` included when
       a ``.mcp.json`` is present (APM-managed servers excluded, credential-bearing
       keys stripped).
-    * **copilot**: author kept as ``{"name": ...}``; ``mcpServers`` omitted
-      (not part of the Copilot plugin manifest schema).
+    * **copilot**: author kept as ``{"name": ...}``; ``mcpServers`` and
+      ``displayName`` omitted (not part of the Copilot plugin manifest schema).
     * **codex**: the documented Codex compatibility manifest. Declares
       ``skills: "./skills/"`` and ``mcpServers: "./.mcp.json"`` only when those
       regular paths exist (and ``.mcp.json`` holds no APM-managed server), so
       Codex reads the author's own MCP file natively and no server data is
-      copied or translated. No ``interface`` is
-      generated, so Codex has no listing presentation metadata for it.
+      copied or translated. ``displayName`` moves to ``interface.displayName``;
+      no other ``interface`` field is generated.
 
     Convention directories (``agents/``, ``skills/``, ``commands/``) are
     otherwise auto-discovered by the host, so they are not listed explicitly.
@@ -674,6 +674,7 @@ def build_plugin_manifest(
         _apply_codex_components(project_root, manifest, logger=logger)
     elif ecosystem == "copilot":
         manifest.pop("mcpServers", None)
+        manifest.pop("displayName", None)
     else:
         raise ValueError(f"Unknown plugin manifest ecosystem {ecosystem!r}")
 
@@ -726,10 +727,13 @@ def _codex_may_reference_root_mcp(project_root: Path, *, logger: Any = None) -> 
 def _apply_codex_components(project_root: Path, manifest: dict, *, logger: Any = None) -> None:
     """Shape *manifest* as the documented ``.codex-plugin/plugin.json``."""
     manifest.pop("mcpServers", None)
+    display_name = manifest.pop("displayName", None)
     if _is_regular(project_root / "skills", directory=True):
         manifest["skills"] = "./skills/"
     if _codex_may_reference_root_mcp(project_root, logger=logger):
         manifest["mcpServers"] = "./.mcp.json"
+    if display_name:
+        manifest["interface"] = {"displayName": display_name}
 
     author = manifest.get("author")
     missing = [field for field in ("version", "description") if not manifest.get(field)]
