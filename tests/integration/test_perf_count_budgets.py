@@ -38,6 +38,7 @@ counting ``sitecustomize`` loads; a frozen binary would not load it.
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import os
 import shutil
@@ -63,11 +64,15 @@ from tests.fixtures.perf.count_budgets import (
     flatten,
     load_budgets,
 )
-from tests.fixtures.perf.counters import run_counted
+from tests.fixtures.perf.counters import run_counted as _run_counted
 from tests.fixtures.perf.generator import TreeFixture, consumer_manifest, package_spec, write_lf
 from tests.fixtures.perf.plugins import NEW_SKILLS, build_plugin_world
 from tests.fixtures.perf.recipes import TreeRecipe
 from tests.fixtures.perf.restore import restore_in_place
+
+# Rule (e): every count row runs its child in a pinned env (old: the host env, so the
+# verdict key's env inputs made hashed_bytes follow PATH and the checkout path).
+run_counted = functools.partial(_run_counted, pin=True)
 
 
 def _measures_the_installed_build() -> bool:
@@ -600,6 +605,34 @@ def test_loose_plugin_journey_stays_within_its_count_budget(
 ) -> None:
     """#6332: a repeat install of a plugin no target loads natively replays within budget."""
     _assert_within_budget(journey, *loose_plugin_runs[journey])
+
+
+def test_the_loose_plugin_row_hashes_the_same_bytes_on_any_host_env(
+    apm_engine_command, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rule (e): a long host PATH and a long checkout path leave hashed_bytes unchanged.
+
+    The verdict key hashes the env the run reads; the row's pinned env keeps those
+    inputs one length on every host. The one accepted jitter is a verdict record's
+    ``repr(time.time())`` width: two bytes per character, for each record's two
+    timestamps (two records per run).
+    """
+    journey = LOOSE_PLUGIN_JOURNEYS[0]
+    hashed = []
+    for pad in ("", "x" * 300):
+        if pad:
+            monkeypatch.setenv("PATH", os.pathsep.join((f"/{pad}", os.environ.get("PATH", ""))))
+            for name in ("PWD", "VIRTUAL_ENV", "PYTHONPATH"):
+                monkeypatch.setenv(name, f"/{pad}/{name.lower()}")
+        work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+        try:
+            runs = _run_plugin_noop_journey(work, list(apm_engine_command), journey, ("opencode",))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        result, replayed, observed = runs[journey]
+        assert result.returncode == 0 and replayed, result.stderr[-3000:]
+        hashed.append(observed["fs.hashed_bytes"])
+    assert abs(hashed[1] - hashed[0]) <= 8, hashed
 
 
 @pytest.mark.parametrize("journey", LIST_JOURNEYS)

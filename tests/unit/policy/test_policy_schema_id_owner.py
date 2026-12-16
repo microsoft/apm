@@ -172,3 +172,62 @@ def test_the_published_rc2_policy_id_is_enforced_as_without_it() -> None:
 
     assert pinned == unpinned
     assert pinned_warnings == unpinned_warnings
+
+
+def test_a_not_published_refusal_names_the_published_pins() -> None:
+    """0.1.100: the remedy names the published ids this APM reads, not an upgrade."""
+    from urllib.parse import urlparse
+
+    with pytest.raises(UnsupportedPolicySchemaError) as caught:
+        _load(f"{_SCHEMAS}policy-1.0.0-rc.1.schema.json")
+    message = str(caught.value)
+    parsed = [urlparse(word) for word in message.split()]
+    named = {url.path for url in parsed if url.scheme == "https"}
+
+    assert "Set $schema to a published policy schema this APM reads" in message
+    assert "Upgrade APM" not in message
+    assert named >= {
+        "/apm/specs/schemas/policy-v0.1.schema.json",
+        "/apm/specs/schemas/policy-1.0.0-rc.2.schema.json",
+    }, message
+
+
+def test_a_major_1_newer_notice_names_the_major_1_pin() -> None:
+    """0.1.100: the notice names the newest published pin of the named major."""
+    _, warnings = _load(f"{_SCHEMAS}policy-1.1.0.schema.json")
+
+    assert warnings == [
+        "policy uses schema 1.1.0, newer than this APM supports (1.0.0-rc.2); "
+        "unknown fields are ignored. Schema 1.1.0 is not known to be published, so a "
+        "later APM may refuse it. Upgrade APM to a release that reads OpenAPM policy "
+        "schema 1.1.0, or set $schema to "
+        "https://microsoft.github.io/apm/specs/schemas/policy-1.0.0-rc.2.schema.json, "
+        "a published policy schema this APM reads."
+    ]
+
+
+@pytest.mark.parametrize(
+    "schema", [f"{_SCHEMAS}policy-v0.9.schema.json", f"{_SCHEMAS}policy-1.1.0.schema.json"]
+)
+def test_the_notice_pin_is_a_runnable_schema(schema: str) -> None:
+    """0.1.100: the pin a notice names loads when pasted back into $schema."""
+    from urllib.parse import urlparse
+
+    _, warnings = _load(schema)
+    pins = [w for w in warnings[0].rstrip(".,").split() if urlparse(w).scheme == "https"]
+    assert len(pins) == 1, warnings
+    policy, pinned_warnings = _load(pins[0].rstrip(","))
+
+    assert policy == _plain()[0]
+    assert pinned_warnings == []
+
+
+def test_an_unknown_major_refusal_names_the_upgrade_before_any_pin() -> None:
+    """0.1.100: for a major this APM does not read, re-pinning is not the first remedy."""
+    with pytest.raises(UnsupportedPolicySchemaError) as caught:
+        _load(f"{_SCHEMAS}policy-2.0.0.schema.json")
+    message = str(caught.value)
+    first_url = message.index("https://", message.index("this APM supports"))
+
+    assert -1 < message.find("Upgrade APM") < first_url, message
+    assert "only if the policy uses nothing beyond it" in message

@@ -7,6 +7,13 @@ filter, and the process output stream that ``cli.main`` installs on
 ``sys.stdout``/``sys.stderr`` before anything runs), and only
 ``credential_rendering`` reaches the registry's ``mask_registered``.
 
+``transport-platform-unmasked-output-owner``: the one output that is not masked
+is a command's intentional stdout (``apm auth <host> --export``), written by
+``utils/console.emit_intentional_stdout`` straight to fd 1. Closed world over
+``src/apm_cli``: no other function writes fd 1 or fd 2 directly
+(``os.write(1|2, ...)``, ``os.write(sys.stdout.fileno(), ...)``) or uses
+``sys.__stdout__``/``sys.__stderr__``, so nothing else can print around the sink owner.
+
 ``transport-platform-resolved-value-registration``: every credential
 resolution point calls ``register_secret`` with the value it resolved.
 
@@ -51,10 +58,12 @@ SINK_RULE_ID = "transport-platform-resolved-value-sinks"
 REGISTRATION_RULE_ID = "transport-platform-resolved-value-registration"
 DIRECT_OUTPUT_RULE_ID = "transport-platform-direct-output-sites"
 INHERITED_STDIO_RULE_ID = "transport-platform-inherited-stdio-children"
+UNMASKED_OUTPUT_RULE_ID = "transport-platform-unmasked-output-owner"
 _OWNER = "src/apm_cli/utils/credential_rendering.py"
 _REGISTRY = "src/apm_cli/utils/secret_registry.py"
 _CONSOLE = "src/apm_cli/utils/console.py"
 _AUTH = "src/apm_cli/core/auth.py"
+_UNMASKED_OWNER = (_CONSOLE, "emit_intentional_stdout")
 BASELINE_PATH = ".apm/architecture/direct-output-baseline.json"
 
 # (path, function qualname, the call it must make).
@@ -174,6 +183,74 @@ def _check_sinks(provider: FactsProvider) -> tuple[Violation, ...]:
                 path,
                 "only utils/credential_rendering.py reaches the registry's mask_registered; "
                 "render through mask_resolved_values",
+            )
+        )
+    return tuple(findings)
+
+
+def _raw_stream_write(node: ast.AST) -> bool:
+    """``os.write(1|2, ...)``, ``os.write(sys.std*.fileno(), ...)`` or ``sys.__std*__``."""
+    if isinstance(node, ast.Attribute) and node.attr in ("__stdout__", "__stderr__"):
+        return isinstance(node.value, ast.Name) and node.value.id == "sys"
+    if not (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "write"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "os"
+        and node.args
+    ):
+        return False
+    target = node.args[0]
+    if isinstance(target, ast.Constant):
+        return target.value in (1, 2)
+    return (
+        isinstance(target, ast.Call)
+        and isinstance(target.func, ast.Attribute)
+        and target.func.attr == "fileno"
+        and isinstance(target.func.value, ast.Attribute)
+        and target.func.value.attr in ("stdout", "stderr")
+    )
+
+
+def _check_unmasked_output(provider: FactsProvider) -> tuple[Violation, ...]:
+    findings: list[Violation] = []
+    owner_path, owner_name = _UNMASKED_OWNER
+    owner_writes = False
+    for path in python_paths(provider, under="src/apm_cli/"):
+        facts, failures = checked_facts(
+            provider, path, UNMASKED_OUTPUT_RULE_ID, require_python=True
+        )
+        findings.extend(failures)
+        if failures:
+            continue
+        text = source_text(facts)
+        if "os.write" not in text and "sys.__std" not in text:
+            continue
+        tree = ast.parse(text, filename=path)
+        owner = _functions(tree).get(owner_name) if path == owner_path else None
+        exempt = {id(node) for node in ast.walk(owner)} if owner is not None else set()
+        for node in ast.walk(tree):
+            if not _raw_stream_write(node):
+                continue
+            if id(node) in exempt:
+                owner_writes = True
+                continue
+            findings.append(
+                violation(
+                    UNMASKED_OUTPUT_RULE_ID,
+                    path,
+                    "writes stdout/stderr directly, around the output sink owner; only "
+                    "utils/console.emit_intentional_stdout may (apm auth --export)",
+                    line=node.lineno,
+                )
+            )
+    if not owner_writes:
+        findings.append(
+            violation(
+                UNMASKED_OUTPUT_RULE_ID,
+                owner_path,
+                f"{owner_name} must write the intentional stdout itself (os.write on fd 1)",
             )
         )
     return tuple(findings)
@@ -375,6 +452,16 @@ RULES: tuple[Rule, ...] = (
             "utils/secret_registry.register_secret."
         ),
         check=_check_registration,
+    ),
+    Rule(
+        id=UNMASKED_OUTPUT_RULE_ID,
+        group=GROUP,
+        guard_ids=(UNMASKED_OUTPUT_RULE_ID,),
+        description=(
+            "The one unmasked output is utils/console.emit_intentional_stdout (apm auth "
+            "--export); nothing else writes fd 1/2 or sys.__std*__ directly."
+        ),
+        check=_check_unmasked_output,
     ),
     Rule(
         id=INHERITED_STDIO_RULE_ID,

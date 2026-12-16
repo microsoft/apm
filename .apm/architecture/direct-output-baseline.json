@@ -5,7 +5,6 @@
     "src/apm_cli/cli.py": 5,
     "src/apm_cli/commands/_update_json.py": 4,
     "src/apm_cli/commands/audit.py": 32,
-    "src/apm_cli/commands/auth.py": 1,
     "src/apm_cli/commands/cache.py": 2,
     "src/apm_cli/commands/compile/cli.py": 2,
     "src/apm_cli/commands/config.py": 14,
