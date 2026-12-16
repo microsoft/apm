@@ -163,7 +163,9 @@ def _plugin_json(install_path: Path, registry) -> Path | None:
 
 
 def _sealed_bytes(registry, path: Path) -> bytes | None:
-    return None if registry is None else registry.read_sealed(path)
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    return None if registry is None else verified_bytes(path)
 
 
 def classify_agent_source_file(

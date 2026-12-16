@@ -268,10 +268,10 @@ def _matches_sealed(target: Path, source: Path) -> bool:
     The seal serves those bytes (hashing only a member whose file changed since it
     was sealed), so an unchanged member is compared without hashing either file.
     """
-    from apm_cli.utils.sealed_files import read_sealed
+    from apm_cli.utils.sealed_probe import verified_bytes
 
     try:
-        return target.is_file() and target.read_bytes() == read_sealed(source)
+        return target.is_file() and target.read_bytes() == verified_bytes(source)
     except OSError:
         return False
 
