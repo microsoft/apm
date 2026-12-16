@@ -5,9 +5,11 @@ from __future__ import annotations
 import ast
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from scripts.lifecycle_ledger import read_ledger
+from tests.quality.taxonomy import behavioral_marker
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 _FAILURE_MODES = frozenset(
@@ -268,16 +270,33 @@ def test_ledger_not_applicable_needs_an_accepted_reason() -> None:
 
 # -- A bug row names the cell that models its class (Regent standing hold) ----------
 #
-# A row's class is modelled when one regression test drives the real CLI
-# (tests/lifecycle, tests/integration) or a real harness (scripts/real_harness).
-# A row whose class has no lifecycle surface says so with
+# A row's class is modelled when one regression test lives in an e2e module, as
+# the taxonomy owner classifies it (tests.quality.taxonomy.behavioral_marker: the
+# module's pytestmark, else its directory), or drives a real harness
+# (scripts/real_harness). A component module under tests/integration does not
+# count. A row whose class has no lifecycle surface says so with
 # ``component_only: "<kind>: <why>"``. Rows unmodelled when the rule landed are
-# frozen in ledger_modelling_baseline.json: it never grows, and a row is pruned
-# from it once modelled.
+# frozen in ledger_modelling_baseline.json: a row is pruned once modelled, and
+# scripts/check_ledger_modelling_baseline.py keeps the file shrink-only against
+# the base revision (lint chain).
 
-_MODELLING_ROOTS = ("tests/lifecycle/", "tests/integration/", "scripts/real_harness/")
+_HARNESS_ROOT = "scripts/real_harness/"
+_MODELLING_TIER = "e2e"
 _COMPONENT_ONLY_KINDS = frozenset({"ci-gate", "oracle", "pure-function"})
 _MODELLING_BASELINE = Path(__file__).resolve().parent / "ledger_modelling_baseline.json"
+
+
+def _module_tier(module: str) -> str | None:
+    """The behavioral marker of test module *module*, from the taxonomy owner."""
+    path = _REPOSITORY_ROOT / module
+    if not path.is_file():
+        return None
+    return behavioral_marker(module, ast.parse(path.read_text(encoding="utf-8")))
+
+
+def _models(test: str, tier: Callable[[str], str | None]) -> bool:
+    module = test.partition("::")[0]
+    return module.startswith(_HARNESS_ROOT) or tier(module) == _MODELLING_TIER
 
 
 def _component_only_problem(row: dict) -> str | None:
@@ -289,7 +308,9 @@ def _component_only_problem(row: dict) -> str | None:
     return None
 
 
-def _modelling_problems(rows: list[dict], baseline: set[int]) -> list[str]:
+def _modelling_problems(
+    rows: list[dict], baseline: set[int], tier: Callable[[str], str | None] = _module_tier
+) -> list[str]:
     """Rows naming no modelling cell outside *baseline*, and stale baseline entries."""
     problems = []
     unmodelled = set()
@@ -299,13 +320,13 @@ def _modelling_problems(rows: list[dict], baseline: set[int]) -> list[str]:
             if problem is None:
                 continue
             problems.append(problem)
-        elif any(test.startswith(_MODELLING_ROOTS) for test in row["regression_tests"]):
+        elif any(_models(test, tier) for test in row["regression_tests"]):
             continue
         unmodelled.add(row["issue"])
         if row["issue"] not in baseline:
             problems.append(
-                f"{row['issue']}: no regression test in {', '.join(_MODELLING_ROOTS)} models "
-                "this class; add one, or component_only '<kind>: <why>'"
+                f"{row['issue']}: no regression test in an e2e module or {_HARNESS_ROOT} "
+                "models this class; add one, or component_only '<kind>: <why>'"
             )
     problems.extend(
         f"{issue}: modelled now, prune it from {_MODELLING_BASELINE.name}"
@@ -327,37 +348,73 @@ def test_every_bug_row_names_a_modelling_cell() -> None:
 
 
 _UNIT = "tests/unit/test_a.py::test_a"
-_LIFE = "tests/lifecycle/scenarios/test_a.py::test_a"
+_COMPONENT = "tests/integration/test_c.py::test_c"
+_E2E = "tests/integration/test_e.py::test_e"
+_LIFE = "tests/lifecycle/scenarios/test_l.py::test_l"
+_HARNESS = "scripts/real_harness/test_h.py::test_h"
+_TIERS = {
+    "tests/unit/test_a.py": "unit",
+    "tests/integration/test_c.py": "component",
+    "tests/integration/test_e.py": "e2e",
+    "tests/lifecycle/scenarios/test_l.py": "e2e",
+}
+
+
+def _problems(rows: list[dict], baseline: set[int]) -> list[str]:
+    return _modelling_problems(rows, baseline, _TIERS.get)
 
 
 def test_a_new_unmodelled_row_fails_and_a_modelled_one_passes() -> None:
-    rows = [{"issue": 7000, "regression_tests": [_UNIT]}]
-    assert _modelling_problems(rows, set()) == [
-        "7000: no regression test in tests/lifecycle/, tests/integration/, "
-        "scripts/real_harness/ models this class; add one, or component_only '<kind>: <why>'"
-    ]
-    assert _modelling_problems(rows, {7000}) == []
-    for root in _MODELLING_ROOTS:
-        modelled = [{"issue": 7000, "regression_tests": [_UNIT, f"{root}test_a.py::test_a"]}]
-        assert _modelling_problems(modelled, set()) == []
+    unmodelled = (
+        "7000: no regression test in an e2e module or scripts/real_harness/ models this "
+        "class; add one, or component_only '<kind>: <why>'"
+    )
+    for tests in ([_UNIT], [_COMPONENT], [_UNIT, _COMPONENT]):
+        assert _problems([{"issue": 7000, "regression_tests": tests}], set()) == [unmodelled]
+        assert _problems([{"issue": 7000, "regression_tests": tests}], {7000}) == []
+    for cell in (_E2E, _LIFE, _HARNESS):
+        assert _problems([{"issue": 7000, "regression_tests": [_UNIT, cell]}], set()) == []
+
+
+def test_the_taxonomy_owner_classifies_a_cited_module() -> None:
+    # A component module under tests/integration is not a modelling cell.
+    assert (
+        _module_tier("tests/integration/marketplace/test_pack_lock_commit_check.py") == "component"
+    )
+    assert _module_tier("tests/integration/test_perf_count_budgets.py") == "e2e"
+    assert _module_tier("tests/lifecycle/journeys/test_journeys.py") == "e2e"
+    assert _module_tier("tests/unit/test_auth_command.py") in (None, "unit")
+    assert _module_tier("tests/integration/test_no_such_module.py") is None
 
 
 def test_a_modelled_row_left_in_the_baseline_fails() -> None:
-    rows = [{"issue": 7000, "regression_tests": [_LIFE]}]
     stale = "7000: modelled now, prune it from ledger_modelling_baseline.json"
-    assert _modelling_problems(rows, {7000}) == [stale]
-    assert _modelling_problems([], {7000}) == [stale]
+    assert _problems([{"issue": 7000, "regression_tests": [_LIFE]}], {7000}) == [stale]
+    assert _problems([], {7000}) == [stale]
     owned = [{"issue": 7000, "regression_tests": [_UNIT], "component_only": "oracle: O2"}]
-    assert _modelling_problems(owned, {7000}) == [stale]
+    assert _problems(owned, {7000}) == [stale]
 
 
 def test_component_only_needs_a_known_kind_and_a_reason() -> None:
     for kind in sorted(_COMPONENT_ONLY_KINDS):
         row = {"issue": 7000, "regression_tests": [_UNIT], "component_only": f"{kind}: why"}
-        assert _modelling_problems([row], set()) == []
+        assert _problems([row], set()) == []
     malformed = "7000: component_only must be '<ci-gate|oracle|pure-function>: <why>'"
     for value in ("ci-gate:", "ci-gate:  ", "ci-gate", "unit: a helper", "", "CI-gate: why"):
         row = {"issue": 7000, "regression_tests": [_UNIT], "component_only": value}
-        problems = _modelling_problems([row], set())
+        problems = _problems([row], set())
         assert problems[0] == malformed, value
         assert len(problems) == 2, problems  # malformed, and so still unmodelled
+
+
+def test_a_baseline_entry_added_beside_its_unmodelled_row_fails_the_shrink_only_check() -> None:
+    from scripts.check_ledger_modelling_baseline import growth
+
+    rows = [{"issue": issue, "regression_tests": [_UNIT]} for issue in (6999, 7000)]
+    assert _problems(rows, {6999, 7000}) == []  # the row rule alone is satisfied
+    assert growth({6999, 7000}, {6999}) == [
+        "7000: added to tests/quality/ledger_modelling_baseline.json; model the row "
+        "instead, the baseline only shrinks"
+    ]
+    assert growth({6999}, {6999, 7000}) == []
+    assert growth({6999, 7000}, {6999, 7000}) == []
