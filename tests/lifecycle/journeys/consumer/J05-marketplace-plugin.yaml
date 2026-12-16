@@ -54,8 +54,9 @@ steps:
     run: []
     exit: 0
     note: >-
-      manual harness check (Claude /plugin listing or a recorded vendor sample);
-      O11 has no hermetic implementation yet
+      manual harness check: O11 validates the plugin tree and catalog step 3
+      deployed (.agents/plugins/) against the recorded Claude Code shapes, but no
+      apm command names those files, so the real-harness lane credits it (#6513)
   - n: 5
     run: [apm install broken-paths@claude-code-plugins]
     exit: 1
