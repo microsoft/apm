@@ -140,7 +140,10 @@ def _hook_module_type(package_path: Path, hook_source_root: Path) -> str:
         return node_module_type(None)
     try:
         resolved = ensure_path_within(package_json, package_path)
-        data = json.loads(read_regular_file(resolved).decode("utf-8"))
+        from apm_cli.utils.sealed_probe import verified_bytes
+
+        raw = verified_bytes(resolved)  # a sealed member's verified bytes (#6704)
+        data = json.loads((read_regular_file(resolved) if raw is None else raw).decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError, OSError, PathTraversalError):
         return node_module_type(None)
     package_type = data.get("type") if isinstance(data, dict) else None

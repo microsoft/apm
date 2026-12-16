@@ -47,7 +47,13 @@ def _file_digest(root: Path, path: Path) -> str | None:
         relative = path.relative_to(root).as_posix().encode("utf-8")
         payload = (b"link:" + str(path.readlink()).encode("utf-8")) if path.is_symlink() else None
         if payload is None:
-            payload = read_regular_file(path)  # non-blocking: a FIFO is refused, never waited on
+            from apm_cli.utils.sealed_probe import verified_bytes
+
+            # A sealed member's verified bytes (#6704); else non-blocking: a FIFO is
+            # refused, never waited on.
+            payload = verified_bytes(path)
+            if payload is None:
+                payload = read_regular_file(path)
     except (OSError, ValueError, PathTraversalError):
         return None
     return hashlib.sha256(relative + b"\0" + payload).hexdigest()
