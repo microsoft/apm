@@ -209,6 +209,19 @@ def _windows_trusted(descriptor: int, path: Path, *, system: bool) -> None:
     problem = admin_windows.trusted_file_problem(descriptor, system=system)
     if problem is not None:
         raise AdminPolicyRefused(f"{path} {problem}")
+    _windows_trusted_folders(path, system=system)
+
+
+def _windows_trusted_folders(path: Path, *, system: bool) -> None:
+    """Every folder above the system file is admin-only, or the layer is refused: an
+    account that may empty one could remove the admin's file (#6724 thread 3)."""
+    if not system:
+        return
+    from . import admin_windows
+
+    problem = admin_windows.directory_chain_problem(path)
+    if problem is not None:
+        raise AdminPolicyRefused(f"{path}: {problem}")
 
 
 def read_trusted(path: Path, *, system: bool) -> bytes:
@@ -226,6 +239,8 @@ def read_trusted(path: Path, *, system: bool) -> bytes:
         try:
             descriptor = os.open(path, _FILE_FLAGS)
         except OSError as exc:
+            # An absent file under a folder another account may empty is refused, not absent.
+            _windows_trusted_folders(path, system=system)
             raise _open_failure(exc, path) from exc
         try:
             info = os.fstat(descriptor)
