@@ -159,6 +159,39 @@ def _check_checkout_state_owner(provider: FactsProvider) -> Iterable[Violation]:
     return tuple(findings)
 
 
+_DENY_RULE_ID = "registry_delegation.deny_refusal_owner"
+_DENY_OWNER = "src/apm_cli/core/deployment_personal.py"
+_DENY_LINE = re.compile(r"unmanaged_files: deny does not let")
+
+
+def _check_deny_refusal_owner(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Only core/deployment_personal.deny_edit_refusal spells the deny refusal (#6608 R17c)."""
+    from scripts.architecture_linter.checks.contracts_remediation_advice import literal_text
+
+    findings: list[Violation] = []
+    for path in _python_paths(provider, under=_SRC):
+        if path == _DENY_OWNER:
+            continue
+        facts, failures = checked_facts(provider, path, _DENY_RULE_ID, require_python=True)
+        if failures:
+            findings.extend(failures)
+            continue
+        index = facts.tree_index
+        findings.extend(
+            violation(
+                _DENY_RULE_ID,
+                path,
+                "the unmanaged_files: deny refusal of an edited file has one renderer, "
+                "core/deployment_personal.deny_edit_refusal; ask personal_edit_refusal for it",
+                line=node.lineno,
+            )
+            for node in (() if index is None else index.nodes)
+            if _DENY_LINE.search(literal_text(node) or "")
+            and not isinstance(index.parent(node), ast.JoinedStr | ast.Expr)
+        )
+    return tuple(findings)
+
+
 RULES: tuple[Rule, ...] = (
     Rule(
         id=_RULE_ID,
@@ -176,12 +209,25 @@ RULES: tuple[Rule, ...] = (
     Rule(
         id=_STATE_RULE_ID,
         group=GROUP,
-        guard_ids=("registry-delegation-checkout-state-owner",),
+        guard_ids=(
+            "registry-delegation-checkout-state-owner",
+            "registry-delegation-checkout-state-owner-released-sources",
+        ),
         description=(
             "Per-clone state under <git-dir>/apm/ has one path owner, "
             "core/git_checkout.checkout_state_file; every state file there is reached through it."
         ),
         check=_check_checkout_state_owner,
+    ),
+    Rule(
+        id=_DENY_RULE_ID,
+        group=GROUP,
+        guard_ids=("registry-delegation-deny-refusal-owner",),
+        description=(
+            "The unmanaged_files: deny refusal of an edited file is rendered only by "
+            "core/deployment_personal.deny_edit_refusal; every refusal branch asks it."
+        ),
+        check=_check_deny_refusal_owner,
     ),
 )
 

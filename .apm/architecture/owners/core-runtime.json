@@ -222,7 +222,8 @@
       "guards": [
         "registry-delegation-personal-state-readers",
         "registry-delegation-personal-state-readers-audit",
-        "registry-delegation-checkout-state-owner"
+        "registry-delegation-checkout-state-owner",
+        "registry-delegation-checkout-state-owner-released-sources"
       ]
     },
     {

@@ -217,3 +217,31 @@ def test_a_harness_promoted_on_an_earlier_run_has_nothing_to_adopt(tmp_path: Pat
     assert personal_claims(project, ["claude"]) == {}
     session = SimpleNamespace(verify_only=False)
     assert adopt_personal_receipts(session, {}, [KNOWN_TARGETS["claude"]]) == frozenset()
+
+
+def test_a_deny_mark_never_outlives_its_invocation() -> None:
+    # #6608 QL (F-B): the invocation-wide deny mark lives in the invocation memo, so a
+    # second command in the same process, without deny, never inherits the refusal.
+    from apm_cli.core.deployment_personal import personal_edit_refusal, refuse_personal_edits
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    with invocation_scope():
+        refuse_personal_edits(None, {_RULE})
+        denied = personal_edit_refusal(None, _RULE)
+    with invocation_scope():
+        allowed = personal_edit_refusal(None, _RULE)
+
+    assert denied is not None and "unmanaged_files: deny" in denied
+    assert allowed is None
+
+
+def test_outside_an_invocation_the_session_mark_still_names_deny() -> None:
+    # Fail safe: with no invocation scope the memo is gone, and the session mark the
+    # deploy holds still renders the deny refusal.
+    from apm_cli.core.deployment_personal import personal_edit_refusal, refuse_personal_edits
+
+    session = SimpleNamespace()
+    refuse_personal_edits(session, {_RULE})
+
+    refusal = personal_edit_refusal(session, _RULE)
+    assert refusal is not None and "unmanaged_files: deny" in refusal
