@@ -79,7 +79,9 @@ def _held_parent(project_root: Path, relative: str) -> int | str:
 def _held_digest(parent: int, name: str) -> str | None:
     """sha256 of the regular file *name* in the held folder, read without following a link."""
     try:
-        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+        # Non-blocking: a FIFO here opens at once and fails the regular-file check (L1).
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+        descriptor = os.open(name, flags, dir_fd=parent)
     except OSError:
         return None
     try:
