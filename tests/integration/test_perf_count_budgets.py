@@ -597,6 +597,34 @@ def test_loose_plugin_journey_stays_within_its_count_budget(
     _assert_within_budget(journey, *loose_plugin_runs[journey])
 
 
+def test_the_loose_plugin_row_hashes_the_same_bytes_on_any_host_env(
+    apm_engine_command, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rule (e): a long host PATH and a long checkout path leave hashed_bytes unchanged.
+
+    The verdict key hashes the env the run reads; the row's pinned env keeps those
+    inputs one length on every host. The one accepted jitter is a verdict record's
+    ``repr(time.time())`` width: two bytes per character, for each record's two
+    timestamps (two records per run).
+    """
+    journey = LOOSE_PLUGIN_JOURNEYS[0]
+    hashed = []
+    for pad in ("", "x" * 300):
+        if pad:
+            monkeypatch.setenv("PATH", os.pathsep.join((f"/{pad}", os.environ.get("PATH", ""))))
+            for name in ("PWD", "VIRTUAL_ENV", "PYTHONPATH"):
+                monkeypatch.setenv(name, f"/{pad}/{name.lower()}")
+        work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+        try:
+            runs = _run_plugin_noop_journey(work, list(apm_engine_command), journey, ("opencode",))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        result, replayed, observed = runs[journey]
+        assert result.returncode == 0 and replayed, result.stderr[-3000:]
+        hashed.append(observed["fs.hashed_bytes"])
+    assert abs(hashed[1] - hashed[0]) <= 8, hashed
+
+
 @pytest.mark.parametrize("journey", LIST_JOURNEYS)
 def test_list_journey_stays_within_its_count_budget(journey: str, list_runs) -> None:
     """v25: apm list compares 50 copy pairs by content within its read budget (#5916)."""
