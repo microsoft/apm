@@ -806,8 +806,7 @@ def _denied_edit(conflict, claim, current):
     return replace(
         conflict,
         reason=f"Refused {conflict.path}: you edited it since APM deployed it, and policy "
-        "unmanaged_files: deny does not let the team's install keep an edited file. "
-        "Restore it or move it aside, then run 'apm install'.",
+        "unmanaged_files: deny does not let the team's install keep an edited file.",
     )
 
 
