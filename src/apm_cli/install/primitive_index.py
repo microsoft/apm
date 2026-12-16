@@ -45,15 +45,15 @@ def _file_digest(root: Path, path: Path) -> str | None:
     try:
         ensure_path_within(path.parent, root)
         relative = path.relative_to(root).as_posix().encode("utf-8")
-        payload = (b"link:" + str(path.readlink()).encode("utf-8")) if path.is_symlink() else None
-        if payload is None:
-            from apm_cli.utils.sealed_probe import verified_bytes
+        from apm_cli.utils.sealed_probe import verified_bytes
 
-            # A sealed member's verified bytes (#6704); else non-blocking: a FIFO is
-            # refused, never waited on.
-            payload = verified_bytes(path)
-            if payload is None:
-                payload = read_regular_file(path)
+        # The seal is asked first (#6704): a sealed member swapped for a link is
+        # refused, never indexed by its link text.
+        payload = verified_bytes(path)
+        if payload is None and path.is_symlink():
+            payload = b"link:" + str(path.readlink()).encode("utf-8")
+        if payload is None:
+            payload = read_regular_file(path)  # non-blocking: a FIFO is refused, never waited on
     except (OSError, ValueError, PathTraversalError):
         return None
     return hashlib.sha256(relative + b"\0" + payload).hexdigest()
