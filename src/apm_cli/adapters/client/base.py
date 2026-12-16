@@ -9,8 +9,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
-from apm_cli.utils import interactive
-
 from ...core.command_logger import library_logger
 from ...core.remediation import MCP_ENV_VARS_UNRESOLVED
 from ...mcp_env_reference import RuntimeEnvSubstitution, resolve_launcher_argument
@@ -1647,6 +1645,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                 prompt_text = f"Enter value for {name}"
                 if description := env_var.get("description", ""):
                     prompt_text += f" ({description})"
+                from apm_cli.utils import interactive
+
                 value = interactive.rich_prompt(prompt_text, password=True)
 
             if value and value.strip():
@@ -1693,6 +1693,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             env_name = match.group(1) or match.group(2)
             env_value = env_overrides.get(env_name) or os.getenv(env_name)
             if not env_value and not skip_prompting:
+                from apm_cli.utils import interactive
+
                 env_value = interactive.rich_prompt(f"Enter value for {env_name}", password=True)
             config_journal.note_resolved_value(self, env_value)
             return env_value if env_value else match.group(0)
@@ -2076,6 +2078,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                     prompt_text += f" ({description})"
                 # A value with no registry default is usually a credential: never echo it.
                 is_secret = "token" in name.lower() or "key" in name.lower()
+                from apm_cli.utils import interactive
+
                 user_input = interactive.rich_prompt(
                     prompt_text, default=default_value, password=is_secret or not default_value
                 )

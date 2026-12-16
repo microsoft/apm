@@ -15,7 +15,6 @@ from typing import Any, Union
 import click
 
 from apm_cli.core.scope import manifest_file
-from apm_cli.utils import interactive
 
 from ...core.null_logger import NullCommandLogger
 from ...core.remediation import PROJECT_MANIFEST_MISSING
@@ -117,6 +116,8 @@ def add_mcp_to_apm_yml(
             # see what they are about to confirm.
             for line in diff:
                 log.tree_item(line)
+            from apm_cli.utils import interactive
+
             if not interactive.confirm(f"Replace MCP server '{name}'?", default=False):
                 return "skipped", diff
             mcp_list[existing_idx] = entry
