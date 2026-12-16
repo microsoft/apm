@@ -475,7 +475,12 @@ Non-secret values resolve every matching `{variable}` launcher reference.
 At project scope, a variable whose value comes from the environment is written
 as the harness's reference, as a secret is; Codex CLI and Pi skip the server
 with one warning (they expand no reference in `args`): declare it with
-`registry: false` and a literal argument, or install with `-g`.
+`registry: false` and a literal argument, or follow the warning's user-scope
+step exactly as printed (it names any variable to set, then runs
+`apm install -g --mcp <server> --target <harness>` with the declaration's
+`registry:`/`transport:`/`version:` as flags, or, for any other declared
+setting, has you copy the declaration into the user manifest and run
+`apm install -g --target <harness>`).
 An optional variable left unset is written as an empty value, never as its
 `{variable}` template.
 A missing required value declines that target configuration, except at project
