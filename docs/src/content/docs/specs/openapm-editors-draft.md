@@ -722,10 +722,10 @@ amendment the cut did not adopt as "amendment 0.1.NN, not adopted in
     as a declared empty team, and in a dependency package's manifest, as
     no package-side restriction, which OpenAPM 1.0.0 rejects (amendment
     0.1.89, not adopted in 1.0.0)."
-  - Closing sentence: "APM rejects every other unregistered token, except
-    an experimental target, which it accepts only while that target's
-    experimental feature flag is enabled; it also rejects a null or
-    empty-string `targets:`, an empty singular `target:` and an empty
+    - Closing sentence: "APM rejects every other token outside the
+    canonical set and the `x-<vendor>-<name>` form, except an experimental
+    target, which it accepts only while that target's experimental feature
+    flag is enabled; it also rejects a null or empty-string `targets:`, an empty singular `target:` and an empty
     `targets:` list in a user-scope manifest."
 
   The 0.1.89 clause lands with PR #6613; until then the conformance
@@ -736,15 +736,18 @@ amendment the cut did not adopt as "amendment 0.1.NN, not adopted in
   amendment not adopted, in amendment order, followed by the closing
   sentence:
   - 0.1.92: "In a policy that sets `schema_required: true`
-    with a published `$schema` pin, APM fails closed on any unknown
+    with an accepted `$schema` pin, APM fails closed on any unknown
     top-level key, where OpenAPM 1.0.0 requires a warning, and on any
     unknown nested key; vendor-extension keys are excepted from both. It
     also refuses that policy when `$schema` names a newer policy schema
     version than APM reads, and fails closed on `schema_required` set
     without `$schema` (amendment 0.1.92, not adopted in 1.0.0)."
-  - 0.1.100: "APM fails closed on a malformed, unpublished,
-    unknown-major or null `$schema`, whether or not the policy sets
-    `schema_required` (amendment 0.1.100, not adopted in 1.0.0)."
+  - 0.1.100: "APM fails closed on a malformed, foreign-kind,
+    unknown-major or null `$schema`, and on a major-1 identity that is not published and orders
+    at or below the newest version APM reads (req-sid-002), whether or not
+    the policy sets `schema_required`. It accepts any other well-formed
+    pin, including a major-0 identity and a later major-1 identity
+    (amendment 0.1.100, not adopted in 1.0.0)."
   - Closing sentence: "Otherwise, unknown keys warn and never fail
     parsing."
 - [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (0.1.93, held for
@@ -764,13 +767,18 @@ amendment the cut did not adopt as "amendment 0.1.NN, not adopted in
   - the refusal diagnostic can include resolved filesystem locations
     (clause (e));
   - an absolute `anchored_local_path` is recorded without install-output
-    disclosure (clause (h)).
+        disclosure (clause (h));
+  - it classifies a declarer by a source-string heuristic that treats an
+    unrecognised source as local, not by its Section 7.1 kind (clause
+    (e)(4)), until PR #6781 lands;
+  - a refused entry is skipped and the install exits zero (clause (e)),
+    until PR #6781 lands.
 
-  Two clause (e) gaps carry no deviation text, because PR #6781 closes
-  them: a refused local path now fails the install with a non-zero exit,
-  and a declarer whose Section 7.1 kind is unknown now fails closed
-  instead of being treated as local (clause (e)(4)). Per the Regent's
-  ruling, the non-zero exit closes before the final cut in any case.
+  The last two items carry no deviation text once PR #6781 (signed, not
+  yet landed) lands: it makes a refused local path fail the install with
+  a non-zero exit, and a declarer whose Section 7.1 kind is unknown fail
+  closed instead of being treated as local. Per the Regent's ruling, the
+  non-zero exit closes before the final cut in any case.
 
   Each evidence gap still open at the cut is listed as:
   "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for:"
