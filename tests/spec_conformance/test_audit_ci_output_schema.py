@@ -27,6 +27,7 @@ from tests.utils.audit_ci_schema import (
     SCHEMA_PATH,
     audit_ci_schema,
     audit_ci_schema_errors,
+    audit_ci_schema_failures,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-DOC-audit-ci-output-schema")]
@@ -182,6 +183,45 @@ REJECTED: dict[str, Callable[[Doc], None]] = {
 }
 
 
+# Why each mutation fails: the JSON path and schema keyword of an expected error.
+# dependency-denylist is checks[2] and lockfile-exists is checks[0] in the example.
+_ROW = "$.checks[2].policy_attribution[0]"
+REASONS: dict[str, tuple[str, str]] = {
+    "version-2": ("$.schema_version", "const"),
+    "version-string": ("$.schema_version", "type"),
+    "version-bool": ("$.schema_version", "type"),
+    "version-missing": ("$", "required"),
+    "passed-renamed": ("$", "required"),
+    "checks-renamed": ("$", "required"),
+    "summary-renamed": ("$", "required"),
+    "passed-string": ("$.passed", "type"),
+    "summary-warned-missing": ("$.summary", "required"),
+    "summary-warned-string": ("$.summary.warned", "type"),
+    "summary-negative": ("$.summary.failed", "minimum"),
+    "check-name-missing": ("$.checks[0]", "required"),
+    "check-details-string": ("$.checks[0].details", "type"),
+    "check-warned-string": ("$.checks[2].warned", "type"),
+    "remediation-without-command": ("$.checks[0].remediation", "required"),
+    "remediations-empty": ("$.checks[0].remediations", "minItems"),
+    "policy-missing": ("$", "required"),
+    "policy-enforcement-unknown": ("$.policy.enforcement", "enum"),
+    "policy-source-number": ("$.policy.source", "type"),
+    "policy-chain-empty": ("$.policy.chain", "minItems"),
+    "attribution-basis-unknown": (f"{_ROW}.basis", "enum"),
+    "attribution-source-string": (f"{_ROW}.sources[0]", "type"),
+    "attribution-negative-index": (f"{_ROW}.detail_index", "minimum"),
+    "attribution-rule-missing": (_ROW, "required"),
+    "drift-kind-unknown": ("$.drift.drift[0].kind", "enum"),
+    "drift-list-missing": ("$.drift", "required"),
+    "finding-severity-unknown": ("$.checks[0].content_findings[0].severity", "enum"),
+    "finding-without-coordinates": ("$.checks[0].content_findings[0]", "oneOf"),
+    "coverage-status-unknown": ("$.checks[0].primitive_coverage[0].status", "enum"),
+    "hybrid-scan-findings": ("$", "not"),
+    "hybrid-scan-exit-code": ("$", "not"),
+    "hybrid-error-envelope": ("$", "not"),
+}
+
+
 def test_the_schema_is_a_draft_2020_12_schema_served_at_its_id() -> None:
     schema = audit_ci_schema()
     Draft202012Validator.check_schema(schema)
@@ -208,12 +248,16 @@ def test_the_published_example_validates_and_its_counts_agree() -> None:
     assert _check(example, "lockfile-exists")["remediations"]
 
 
-@pytest.mark.parametrize("mutation", REJECTED.values(), ids=REJECTED.keys())
-def test_the_schema_rejects(mutation: Callable[[Doc], None]) -> None:
-    document = _example()
-    mutation(document)
+def test_every_rejection_names_its_reason() -> None:
+    assert REASONS.keys() == REJECTED.keys()
 
-    assert audit_ci_schema_errors(document)
+
+@pytest.mark.parametrize("case", REJECTED, ids=REJECTED.keys())
+def test_the_schema_rejects(case: str) -> None:
+    document = _example()
+    REJECTED[case](document)
+
+    assert REASONS[case] in audit_ci_schema_failures(document), audit_ci_schema_errors(document)
 
 
 @pytest.mark.parametrize(
@@ -222,7 +266,7 @@ def test_the_schema_rejects(mutation: Callable[[Doc], None]) -> None:
     ids=["scan-report", "error-envelope", "scan-report-with-checks"],
 )
 def test_other_audit_documents_are_not_audit_ci_reports(document: Doc) -> None:
-    assert audit_ci_schema_errors(document)
+    assert ("$", "not") in audit_ci_schema_failures(document), audit_ci_schema_errors(document)
 
 
 def test_a_lockfile_refusal_validates_without_policy_or_drift() -> None:
@@ -230,21 +274,29 @@ def test_a_lockfile_refusal_validates_without_policy_or_drift() -> None:
 
 
 @pytest.mark.parametrize(
-    "mutation",
+    ("mutation", "reason"),
     [
-        lambda doc: doc.update(policy={"enforced": False, "source": None, "enforcement": None}),
-        lambda doc: doc.update(drift={"drift": []}),
-        lambda doc: doc.update(passed=True),
-        lambda doc: doc["checks"][0].update(passed=True),
-        lambda doc: doc["checks"].append(deepcopy(_example()["checks"][0])),
+        (
+            lambda doc: doc.update(policy={"enforced": False, "source": None, "enforcement": None}),
+            ("$", "not"),
+        ),
+        (lambda doc: doc.update(drift={"drift": []}), ("$", "not")),
+        (lambda doc: doc.update(passed=True), ("$.passed", "const")),
+        (lambda doc: doc["checks"][0].update(passed=True), ("$.checks[0].passed", "const")),
+        (
+            lambda doc: doc["checks"].append(deepcopy(_example()["checks"][0])),
+            ("$.checks", "maxItems"),
+        ),
     ],
     ids=["with-policy", "with-drift", "passing-verdict", "passing-check", "second-check"],
 )
-def test_a_lockfile_refusal_is_only_its_failed_check(mutation: Callable[[Doc], None]) -> None:
+def test_a_lockfile_refusal_is_only_its_failed_check(
+    mutation: Callable[[Doc], None], reason: tuple[str, str]
+) -> None:
     document = deepcopy(REFUSAL)
     mutation(document)
 
-    assert audit_ci_schema_errors(document)
+    assert reason in audit_ci_schema_failures(document), audit_ci_schema_errors(document)
 
 
 @pytest.mark.parametrize(

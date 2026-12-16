@@ -26,3 +26,9 @@ def audit_ci_schema_errors(document: Any) -> list[str]:
     return sorted(
         f"{error.json_path}: {error.message}" for error in validator.iter_errors(document)
     )
+
+
+def audit_ci_schema_failures(document: Any) -> set[tuple[str, str]]:
+    """The (JSON path, schema keyword) of every validation error, to pin why a document fails."""
+    validator = Draft202012Validator(audit_ci_schema())
+    return {(error.json_path, str(error.validator)) for error in validator.iter_errors(document)}

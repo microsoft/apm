@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.deps.lockfile import LOCKFILE_NAME, LockFile
-from tests.utils.audit_ci_schema import audit_ci_schema_errors
+from tests.utils.audit_ci_schema import audit_ci_schema_errors, audit_ci_schema_failures
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -77,7 +77,10 @@ def _schema_breaks(report: dict) -> bool:
     """Negative control on the real report: no policy, or a renamed verdict, fails."""
     without_policy = {key: value for key, value in report.items() if key != "policy"}
     renamed = {("pass" if key == "passed" else key): value for key, value in report.items()}
-    return bool(audit_ci_schema_errors(without_policy)) and bool(audit_ci_schema_errors(renamed))
+    missing = ("$", "required")
+    return missing in audit_ci_schema_failures(without_policy) and missing in (
+        audit_ci_schema_failures(renamed)
+    )
 
 
 _POLICY_CASES = {
@@ -193,4 +196,4 @@ def test_a_lockfile_refusal_validates_as_its_one_failed_check(
     assert report["passed"] is False and report["summary"] == _counts(report)
     assert "policy" not in report and "drift" not in report
     with_policy = {**report, "policy": {"enforced": False, "source": None, "enforcement": None}}
-    assert audit_ci_schema_errors(with_policy)
+    assert ("$", "not") in audit_ci_schema_failures(with_policy)
