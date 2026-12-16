@@ -16,7 +16,8 @@
     "tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_install_leaves_the_identical_adopted_entry_the_users",
     "tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_install_refuses_an_entry_that_is_not_the_adopted_connection",
     "tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_removing_the_adopted_server_leaves_the_users_entry",
-    "tests/unit/install/test_collision_preflight.py::test_a_first_install_without_a_lockfile_projects_unowned_collisions"
+    "tests/unit/install/test_collision_preflight.py::test_a_first_install_without_a_lockfile_projects_unowned_collisions",
+    "tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_install_keeps_an_adopted_entry_holding_a_secret_value"
   ],
   "negative_control": "mutation: src/apm_cli/install/mcp/collision_preflight.py ownerships = (name in recorded,) (the pre-fix single managed compare) -> tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_install_leaves_the_identical_adopted_entry_the_users 'reinstall' fails with 'MCP server 'fs' conflicts with the existing claude connection' (observed locally before 5341951a)"
 }

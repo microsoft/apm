@@ -359,25 +359,18 @@ _SECRET = "s3cr3t-v4lue"
 
 
 @pytest.mark.parametrize(
-    ("initial", "native"),
-    [
-        (None, {**_SERVER_ENTRY, "args": ["-y", "other-server"]}),
-        (None, {"type": None, **_SERVER_ENTRY}),
-        ({**_SERVER_ENTRY, "env": {"TOKEN": _SECRET}}, None),
-    ],
-    ids=["differing-args", "null-type", "secret-literal"],
+    "native",
+    [{**_SERVER_ENTRY, "args": ["-y", "other-server"]}, {"type": None, **_SERVER_ENTRY}],
+    ids=["differing-args", "null-type"],
 )
 def test_install_refuses_an_entry_that_is_not_the_adopted_connection(
-    tmp_path: Path, apm_binary_path: Path, initial: dict | None, native: dict | None
+    tmp_path: Path, apm_binary_path: Path, native: dict
 ) -> None:
     """A native entry that differs from what apply recorded stays the user's: install
-    refuses, keeps the bytes and never prints a secret value (#3239, #5478)."""
+    refuses and keeps the bytes (#3239, #5478)."""
     world = _world(tmp_path, apm_binary_path, ("claude", "project"), plugins={})
-    if initial is not None:
-        world.mcp.write_text(json.dumps({"mcpServers": {_SERVER: initial}}, indent=2) + "\n")
     world.run("init", "--discover", "--apply", "--yes", phase="apply")
-    if native is not None:
-        world.mcp.write_text(json.dumps({"mcpServers": {_SERVER: native}}, indent=2) + "\n")
+    world.mcp.write_text(json.dumps({"mcpServers": {_SERVER: native}}, indent=2) + "\n")
     before = ArtifactSnapshot.capture(world.mcp)
 
     installed = world.run("install", phase="install", ok=False)
@@ -385,7 +378,29 @@ def test_install_refuses_an_entry_that_is_not_the_adopted_connection(
     assert installed.returncode != 0, installed.stdout
     delta = before.diff(ArtifactSnapshot.capture(world.mcp))
     assert not (delta.added or delta.removed or delta.changed), ".mcp.json bytes changed"
-    assert (installed.stdout + installed.stderr).count(_SECRET) == 0
+
+
+@pytest.mark.req("req-mf-026")
+def test_install_keeps_an_adopted_entry_holding_a_secret_value(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Apply records the server's env by name (``${TOKEN}``); the user's entry holds the
+    value, which APM cannot show it wrote, so the entry is left unchanged, the install
+    fails, and the diagnostic names the field, never the value (req-mf-026, #5478)."""
+    world = _world(tmp_path, apm_binary_path, ("claude", "project"), plugins={})
+    entry = {**_SERVER_ENTRY, "env": {"TOKEN": _SECRET}}
+    world.mcp.write_text(json.dumps({"mcpServers": {_SERVER: entry}}, indent=2) + "\n")
+    world.run("init", "--discover", "--apply", "--yes", phase="apply")
+    before = ArtifactSnapshot.capture(world.mcp)
+
+    installed = world.run("install", phase="install", ok=False)
+
+    output = installed.stdout + installed.stderr
+    assert installed.returncode != 0, output
+    delta = before.diff(ArtifactSnapshot.capture(world.mcp))
+    assert not (delta.added or delta.removed or delta.changed), ".mcp.json bytes changed"
+    assert "Affected: TOKEN" in output, output
+    assert output.count(_SECRET) == 0
 
 
 def test_removing_the_adopted_server_leaves_the_users_entry(

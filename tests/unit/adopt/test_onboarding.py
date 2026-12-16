@@ -174,8 +174,11 @@ def test_root_context_guidance_agrees_across_formats_without_adoption(workspace:
         "manifest",
         "findings",
         "additions",
+        "mcp_additions",
+        "marketplace_additions",
         "applied",
     }
+    assert report["mcp_additions"] == report["marketplace_additions"] == []
     findings = {item["path"]: item for item in report["findings"]}
     assert set(findings) == {
         ".claude/CLAUDE.md",

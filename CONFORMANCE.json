@@ -1401,6 +1401,7 @@
     },
     {
       "behavioral_tests": [
+        "tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_install_keeps_an_adopted_entry_holding_a_secret_value",
         "tests/spec_conformance/test_claude_mcp_reference_reqs.py::test_project_config_keeps_references_instead_of_values",
         "tests/spec_conformance/test_claude_mcp_reference_reqs.py::test_reinstall_keeps_values_it_cannot_show_it_wrote",
         "tests/spec_conformance/test_claude_mcp_reference_reqs.py::test_reinstall_replaces_values_the_consumer_wrote"
@@ -1410,8 +1411,9 @@
       "keyword": "MUST",
       "section": "4.5",
       "status": "active",
-      "test_count": 3,
+      "test_count": 4,
       "tests": [
+        "tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_install_keeps_an_adopted_entry_holding_a_secret_value",
         "tests/spec_conformance/test_claude_mcp_reference_reqs.py::test_project_config_keeps_references_instead_of_values",
         "tests/spec_conformance/test_claude_mcp_reference_reqs.py::test_reinstall_keeps_values_it_cannot_show_it_wrote",
         "tests/spec_conformance/test_claude_mcp_reference_reqs.py::test_reinstall_replaces_values_the_consumer_wrote"
