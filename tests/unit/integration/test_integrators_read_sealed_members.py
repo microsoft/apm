@@ -503,3 +503,75 @@ def test_a_sealed_primitive_edited_after_the_seal_is_refused_by_the_index(
 
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
         _file_digest(image, member)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating links needs privileges on Windows")
+def test_a_sealed_primitive_swapped_for_a_link_is_refused_by_the_index(tmp_path: Path) -> None:
+    """The seal is asked before the link branch: a sealed primitive replaced by a
+    link is refused, never indexed by its link text."""
+    from apm_cli.install.primitive_index import _file_digest
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, ".apm/prompts/p.prompt.md", _ORIGINAL)
+    image = member.parents[2]
+    other = image / "other.md"
+    other.write_text("other\n", encoding="utf-8")
+    member.unlink()
+    member.symlink_to(other)
+
+    with pytest.raises(SealedImageChangedError, match=r"kit"):
+        _file_digest(image, member)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating links needs privileges on Windows")
+def test_an_unsealed_primitive_link_still_indexes_its_link_text(tmp_path: Path) -> None:
+    from apm_cli.install.primitive_index import _file_digest
+
+    root = tmp_path / "pkg"
+    (root / ".apm" / "prompts").mkdir(parents=True)
+    (root / "target.md").write_text("t\n", encoding="utf-8")
+    link = root / ".apm" / "prompts" / "p.prompt.md"
+    link.symlink_to(root / "target.md")
+    expected = hashlib.sha256(
+        b".apm/prompts/p.prompt.md\0link:" + str(root / "target.md").encode()
+    ).hexdigest()
+
+    assert _file_digest(root, link) == expected
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating links needs privileges on Windows")
+def test_a_sealed_package_json_swapped_for_a_link_to_another_sealed_json_is_refused(
+    tmp_path: Path,
+) -> None:
+    """The seal is asked for the package.json path itself, before resolving it: a
+    link to another sealed member never lends that member's module type."""
+    from apm_cli.integration.hook_bundle import _hook_module_type
+    from apm_cli.utils.sealed_files import SealedImageChangedError, seal_image
+
+    image = tmp_path / "apm_modules" / "_local" / "kit"
+    files = {"package.json": b'{"type": "commonjs"}', "esm/package.json": b'{"type": "module"}'}
+    for rel, data in files.items():
+        (image / rel).parent.mkdir(parents=True, exist_ok=True)
+        (image / rel).write_bytes(data)
+    (image / "hooks").mkdir()
+    seal_image(
+        image, {}, {rel: hashlib.sha256(d).hexdigest() for rel, d in files.items()}, owner="kit"
+    )
+    (image / "package.json").unlink()
+    (image / "package.json").symlink_to(image / "esm" / "package.json")
+
+    with pytest.raises(SealedImageChangedError, match=r"kit"):
+        _hook_module_type(image, image / "hooks")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating links needs privileges on Windows")
+def test_an_unsealed_package_json_link_inside_the_package_still_resolves(tmp_path: Path) -> None:
+    from apm_cli.integration.hook_bundle import _hook_module_type, node_module_type
+
+    root = tmp_path / "pkg"
+    (root / "esm").mkdir(parents=True)
+    (root / "hooks").mkdir()
+    (root / "esm" / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+    (root / "package.json").symlink_to(root / "esm" / "package.json")
+
+    assert _hook_module_type(root, root / "hooks") == node_module_type("module")
