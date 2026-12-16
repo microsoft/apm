@@ -145,6 +145,39 @@ def test_an_empty_team_retires_a_personal_output_its_package_dropped(tmp_path: P
     assert [line for line in ana.status() if ".claude" in line] == [], args
 
 
+def _harness_records(dev: Dev) -> dict:
+    """Each dependency's harness output fields in apm.lock.yaml, as parsed."""
+    import yaml
+
+    lock = yaml.safe_load((dev.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    return {
+        str(entry.get("repo_url") or entry.get("local_path") or index): {
+            field: entry[field] for field in _HARNESS_OUTPUT if field in entry
+        }
+        for index, entry in enumerate(lock.get("dependencies") or [])
+    }
+
+
+def test_a_source_update_outside_git_keeps_the_preserved_team_record(tmp_path: Path) -> None:
+    """req-mf-030 (c) outside git: after a hand edit to [], an ``install --target claude``
+    that follows a source update keeps every prior harness record byte for byte (the
+    prior record wins over the one this run made)."""
+    ana = _team(TeamWorld(tmp_path), "[claude]")
+    assert ana.apm("install").returncode == 0
+    shutil.rmtree(ana.project / ".git")
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("targets: [claude]", "targets: []"))
+    before = _harness_records(ana)
+    assert any(before.values()), before
+    ana.write("packages/review/SKILL.md", _skill("review") + "Also check the tests.\n")
+
+    result = ana.apm("install", "--target", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert _harness_records(ana) == before, f"a preserved team record changed: {args}"
+
+
 def test_a_hand_edit_to_an_empty_team_changes_nothing_on_disk(tmp_path: Path) -> None:
     """req-mf-030 (c), negative control for the migration: editing apm.yml to []
     keeps every deployed file and the records the lockfile already holds."""

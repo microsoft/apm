@@ -1029,7 +1029,9 @@ def lock_records_for(split: TargetSplit, records: dict, prior: Iterable = ()) ->
     owners (MCP, LSP, legacy) always stay. An empty team set (``targets: []``,
     amendment 0.1.89 req-mf-030 (c)) keeps every record the prior lockfile holds,
     taken from *prior* when it maps keys to records, even one this run did not
-    make (its harness is now the developer's own), and adds none.
+    make (its harness is now the developer's own), and adds none. The prior
+    harness record wins over one this run made for the same key (a source update):
+    clause (c) keeps it unchanged until the migration.
     """
     if split.mode != "declared" or "all" in split.declared:
         return dict(records)
@@ -1044,7 +1046,10 @@ def lock_records_for(split: TargetSplit, records: dict, prior: Iterable = ()) ->
     }
     if not team and isinstance(prior, Mapping):
         for key, record in prior.items():
-            kept.setdefault(key, record)
+            if record.locator.target in _NON_HARNESS_LEDGER_TARGETS:
+                kept.setdefault(key, record)  # MCP/LSP state stays this run's
+            else:
+                kept[key] = record
     return kept
 
 
