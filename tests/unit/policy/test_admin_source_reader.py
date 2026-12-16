@@ -273,6 +273,9 @@ def test_the_admin_merge_keeps_both_layers_warnings() -> None:
     assert admin_source._merge_admin(admin, child).warnings == ["a", "c"]
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="a tmp seam fails the Windows ACL check; the routing is OS-neutral"
+)
 def test_a_nul_in_an_admin_extends_refuses_the_layer(tmp_path, monkeypatch) -> None:
     """An extends with an embedded NUL passes the local-path shape but no OS can open
     it: the layer is refused and the identity still computes (#6724 review)."""
@@ -287,6 +290,9 @@ def test_a_nul_in_an_admin_extends_refuses_the_layer(tmp_path, monkeypatch) -> N
     assert any(entry.startswith("unusable ") for entry in admin_source.admin_identity())
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="a tmp seam fails the Windows ACL check; the routing is OS-neutral"
+)
 def test_a_failing_lower_discovery_never_discards_the_admin_layer(tmp_path, monkeypatch) -> None:
     """A lower-layer discovery error routes instead of escaping, so the loaded admin
     deny still applies or the command blocks (#6724 review)."""

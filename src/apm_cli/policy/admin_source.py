@@ -412,8 +412,6 @@ def _read_layers() -> tuple[_AdminRead, ...]:
     once per invocation (#6724 R10): every reader sees the same checked bytes."""
     import yaml
 
-    from apm_cli.utils.diagnostics import printable_ascii_text
-
     notice = seam_notice()
     if notice is not None:
         from apm_cli.utils.console import _rich_warning
@@ -429,6 +427,8 @@ def _read_layers() -> tuple[_AdminRead, ...]:
             if system:
                 continue
             # A file named on purpose must exist; the system path is optional.
+            from apm_cli.utils.diagnostics import printable_ascii_text
+
             shown = printable_ascii_text(str(path))
             refused = AdminPolicyRefused(f"{SEAM_ENV} names {shown}, which does not exist")
             reads.append(_AdminRead(None, None, _labelled(refused, label)))
