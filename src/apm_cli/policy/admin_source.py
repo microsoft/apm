@@ -263,12 +263,15 @@ def discover_admin_layer(
 def _merge_admin(parent: PolicyFetchResult, child: PolicyFetchResult) -> PolicyFetchResult:
     from dataclasses import replace
 
+    from .discovery_support import merged_outcome
     from .inheritance import merge_policies
 
+    merged = merge_policies(parent.policy, child.policy)
     return replace(
         child,
-        policy=merge_policies(parent.policy, child.policy),
+        policy=merged,
         source=f"{parent.source} + {child.source}",
+        outcome=merged_outcome(merged, (parent.outcome, child.outcome)),
     )
 
 

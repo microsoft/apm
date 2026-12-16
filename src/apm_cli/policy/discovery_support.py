@@ -190,6 +190,14 @@ def _policy_fingerprint(serialized: str) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:32]
 
 
+def merged_outcome(merged: ApmPolicy, outcomes: tuple[str | None, ...]) -> str:
+    """The outcome of a tighten-only merge of layers: judged on the merged policy,
+    never on one layer, so a deny in any layer is never reported as empty."""
+    if "cached_stale" in outcomes:
+        return "cached_stale"
+    return "empty" if _is_policy_empty(merged) else "found"
+
+
 def _is_policy_empty(policy: ApmPolicy) -> bool:
     """Return True only when the policy has no actionable restrictions."""
     return not any(

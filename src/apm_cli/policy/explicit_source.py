@@ -216,7 +216,7 @@ def _compose_one(
 ) -> PolicyFetchResult:
     """Apply one explicit child, preserving the routing of each failed component."""
     from . import inheritance
-    from .discovery import _is_policy_empty
+    from .discovery_support import merged_outcome
     from .outcome_routing import POLICY_NOT_PUBLISHED_OUTCOMES
 
     if explicit.outcome == "disabled":
@@ -247,10 +247,7 @@ def _compose_one(
         (r for r in (discovered, explicit) if r.outcome == "cached_stale"),
         None,
     )
-    if stale is not None:
-        outcome = "cached_stale"
-    else:
-        outcome = "empty" if _is_policy_empty(merged) else "found"
+    outcome = merged_outcome(merged, (discovered.outcome, explicit.outcome))
     return replace(
         discovered,
         policy=merged,

@@ -63,6 +63,7 @@ from .discovery_support import (
     _policy_fingerprint,
     _redact_policy_ref,
     _strip_source_prefix,
+    merged_outcome,
 )
 from .explicit_source import audit_policy_is_required, compose_explicit_policy
 from .outcome_routing import keep_policy_answer
@@ -919,7 +920,7 @@ def _resolve_and_persist_chain(
         fetch_result.cache_stale = True
         fetch_result.cache_age_seconds = stale_ancestor.cache_age_seconds
         return
-    fetch_result.outcome = "empty" if _is_policy_empty(merged) else "found"
+    fetch_result.outcome = merged_outcome(merged, ())
 
 
 def _level_origins(result: PolicyFetchResult, policy: ApmPolicy):
