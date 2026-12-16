@@ -253,6 +253,13 @@ def test_a_kept_member_edited_before_integrate_is_refused_and_nothing_deploys(
     assert result.returncode == 1, output
     assert "alpha/SKILL.md" in output and "nothing was recorded" in output, output
     assert capture_stamps(world.project, _DURABLE) == before, output
+    deployed = [
+        path
+        for root in (".github", ".claude", ".agents", ".cursor")
+        for path in (world.project / root).rglob("alpha/SKILL.md")
+    ]
+    assert deployed, "precondition: the converged install deployed alpha"
+    assert not [p for p in deployed if "Injected." in p.read_text(encoding="utf-8")], deployed
 
 
 def test_a_local_source_edit_still_recopies_its_image(lifecycle_world: World) -> None:
