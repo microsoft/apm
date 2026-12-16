@@ -26,6 +26,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from apm_cli.install.overlay_services import (  # noqa: F401  (the overlay's public surface)
+    is_personal_target,
+    policy_decision,
+    team_service_decision,
+)
 from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public surface)
     BLOCK_END,
     BLOCK_START,
@@ -978,64 +983,3 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
         {k: v for k, v in hashes.items() if k not in mine},
         replace(ledger, records=records),
     )
-
-
-def team_service_decision(ctx, decision, package):
-    """The MCP/LSP target decision without harnesses outside the team set.
-
-    A personal harness never gets a server in a shared MCP or LSP file, so a
-    tracked one is never edited for one developer; its own per-user MCP scope
-    comes with native local files (X5). A decision naming only harnesses
-    outside the team falls back to the team set. Read from the manifest, as
-    the service run may not carry the targets phase's context.
-    """
-    root = getattr(ctx, "project_root", None) or Path.cwd()
-    # Outside git there is no overlay: the services keep legacy semantics.
-    if decision is None or package is None or not in_git_checkout(root):
-        return decision
-    from apm_cli.core.scope import InstallScope
-    from apm_cli.core.target_detection import EffectiveTargetDecision, split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
-
-    value = decision.value
-    names = [] if value is None else ([value] if isinstance(value, str) else list(value))
-    if "all" in names:
-        # Compare expanded harness names, not the sentinel (--target all).
-        names = [*(decision.canonical_targets or ()), *(n for n in names if n != "all")]
-    split = split_declared_targets(
-        package_target_selection(package),
-        names or None,
-        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
-    )
-    outside = {*split.outside, *(getattr(ctx, "personal_targets", ()) or ())}
-    if split.mode == "legacy" or not outside & set(names):
-        return decision
-    kept = [name for name in names if name not in outside]
-    if kept:
-        return EffectiveTargetDecision(kept, decision.source)
-    from apm_cli.core.target_detection import resolve_package_target_decision
-
-    return resolve_package_target_decision(
-        root,
-        package=package,
-        explicit_target=None,
-        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
-    )
-
-
-def policy_decision(ctx, decision):
-    """The target decision policy judges: the team's plus this run's personal harnesses."""
-    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
-    if not personal:
-        return decision
-    from apm_cli.core.target_detection import EffectiveTargetDecision
-
-    value = decision.value if decision is not None else None
-    team = [] if value is None else ([value] if isinstance(value, str) else list(value))
-    names = [*team, *(name for name in personal if name not in team)]
-    return EffectiveTargetDecision(names, decision.source if decision else "personal")
-
-
-def is_personal_target(ctx, name: str) -> bool:
-    """Whether *name* is a personal (non-team) target of this install run."""
-    return name in (getattr(ctx, "personal_targets", ()) or ())
