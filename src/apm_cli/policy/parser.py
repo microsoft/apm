@@ -64,6 +64,12 @@ _KNOWN_TOP_LEVEL_KEYS = {
     "executables",
 }
 
+# Keys the `mcp` block understands. The published v0.1 schema leaves `mcp`
+# open, so a misspelled key is only caught by this warning (#5542).
+_KNOWN_MCP_KEYS = frozenset(
+    {"allow", "deny", "transport", "self_defined", "trust_transitive", "require_pinned_version"}
+)
+
 
 class PolicyValidationError(Exception):
     """Raised when policy YAML is malformed or violates schema constraints."""
@@ -108,6 +114,7 @@ _ENUM_FIELDS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
 _BOOL_FIELDS: tuple[tuple[str, ...], ...] = (
     ("dependencies", "require_pinned_constraint"),
     ("mcp", "trust_transitive"),
+    ("mcp", "require_pinned_version"),
     ("compilation", "source_attribution"),
     ("manifest", "require_explicit_includes"),
     ("manifest", "require_explicit_targets"),
@@ -269,6 +276,7 @@ def validate_policy(data: dict) -> tuple[list[str], list[str]]:
 
     mcp = data.get("mcp")
     if isinstance(mcp, dict):
+        _warn_unknown_mcp_keys(mcp, warnings)
         _warn_unknown_mcp_transports(mcp.get("transport"), warnings)
     audit = _field(data, ("security", "audit"))
     if isinstance(audit, dict):
@@ -337,6 +345,9 @@ def _build_policy(data: dict) -> ApmPolicy:
         ),
         self_defined=mcp_data.get("self_defined", McpPolicy.self_defined),
         trust_transitive=mcp_data.get("trust_transitive", McpPolicy.trust_transitive),
+        require_pinned_version=bool(
+            mcp_data.get("require_pinned_version", McpPolicy.require_pinned_version)
+        ),
     )
 
     comp_data = data.get("compilation") or {}
@@ -584,6 +595,27 @@ def _parse_transport_allow(val: Any) -> tuple[str, ...] | None:
     if allow is None:
         return None
     return canonical_transport_names(str(item) for item in allow)
+
+
+def _warn_unknown_mcp_keys(mcp: dict, warnings: list[str]) -> None:
+    """Warn on keys under ``mcp`` that no policy field reads, naming the closest known key.
+
+    Such a key is ignored, so a typo like ``require_pinned_versions`` would
+    otherwise leave the intended rule silently off. Vendor-extension keys
+    (``x-...``) stay silent, as they do at the top level (req-pl-009).
+    """
+    unknown = sorted(
+        str(key) for key in mcp if key not in _KNOWN_MCP_KEYS and not is_extension_key(key)
+    )
+    if not unknown:
+        return
+    from difflib import get_close_matches
+
+    known = sorted(_KNOWN_MCP_KEYS)
+    for key in unknown:
+        close = get_close_matches(key, known, n=1, cutoff=0.6)
+        hint = f"; did you mean 'mcp.{close[0]}'?" if close else ""
+        warnings.append(f"Unknown key under mcp: '{key}' (ignored{hint})")
 
 
 def _warn_unknown_mcp_transports(transport: Any, warnings: list[str]) -> None:
