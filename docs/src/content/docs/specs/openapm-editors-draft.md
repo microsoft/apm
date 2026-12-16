@@ -29,6 +29,8 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.92 | #6626, #6638 | minor | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | Proposed |
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
 
+## Amendment text
+
 ### 0.1.87 (proposed): Section 4.2.1 canonical target set
 
 Proposed 2026-12-14. Replaces the Section 4.2.1 canonical-set block of
@@ -163,6 +165,189 @@ table already requires and changes no requirement ID, keyword, statement
 count, schema or conformance fixture. The `comma-and` case of
 `tests/fixtures/spec-conformance/resolution/semver-dialect.json` stays as
 it is.
+
+## OpenAPM 1.0.0-rc.2 cut: migration ledger (seed)
+
+The #6299 decision
+(https://github.com/microsoft/apm/issues/6299#issuecomment-7762143608)
+requires each release cut to carry a migration ledger covering every
+requirement ID. The first 1.0.0 release candidate is **rc.2**. It adopts
+0.1.89 (`targets: []`), which the published
+`manifest-1.0.0-rc.1.schema.json` rejects. Under the rc.1 note below, that
+resource stays published but is not listed in the cut, its `$id` is never
+reassigned, and rc.2 publishes `manifest-1.0.0-rc.2.schema.json` instead.
+This seed lists all 153 OpenAPM v0.1 requirements and the one new
+requirement the amendments above add. The editor completes it before the
+cut.
+
+- **Carried unchanged:** no amendment after the freeze touches it, and no
+  v0.1 PROPOSED row names it.
+- **Carried; verdict note:** its text is unchanged, but an adopted
+  amendment changes or clarifies what conforms.
+- **Revised** or **new:** an amendment above changes or adds its text.
+- **To settle:** a v0.1 Appendix D row still marked (proposed) names it.
+  The editor adopts or withdraws each such row before the cut.
+- **Waits on the 0.1.93 Section 9.3 panel:** not adopted until the panel
+  and public comment close.
+
+Seed totals: 104 carried unchanged, 39 to settle, 7 revised, 2 carried; verdict note, 1 waits on the 0.1.93 Section 9.3 panel, 1 new.
+
+| Requirement | Keyword | Section | Class | Amendments after the freeze | v0.1 PROPOSED rows naming it | Disposition in the cut |
+|---|---|---|---|---|---|---|
+| [req-mf-001](/apm/specs/openapm-v01/#req-mf-001) | MUST | 4.1 | producer | - | - | carried unchanged |
+| [req-mf-002](/apm/specs/openapm-v01/#req-mf-002) | MUST | 4.1 | producer | - | - | carried unchanged |
+| [req-mf-003](/apm/specs/openapm-v01/#req-mf-003) | MUST | 4.1 | producer | - | - | carried unchanged |
+| [req-mf-004](/apm/specs/openapm-v01/#req-mf-004) | SHOULD | 4.1 | producer | - | - | carried unchanged |
+| [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | MUST | 4.2.1 | producer | 0.1.87 (verdict only) | - | carried; verdict note |
+| [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) | MUST | 4.1 | consumer | - | 0.1.46 | to settle |
+| [req-mf-007](/apm/specs/openapm-v01/#req-mf-007) | MUST | 4.3.1 | consumer | - | - | carried unchanged |
+| [req-mf-008](/apm/specs/openapm-v01/#req-mf-008) | MUST | 4.3.3 | consumer | - | - | carried unchanged |
+| [req-mf-009](/apm/specs/openapm-v01/#req-mf-009) | MUST | 4.3.4 | consumer | - | - | carried unchanged |
+| [req-mf-010](/apm/specs/openapm-v01/#req-mf-010) | MUST | 4.3.2 | consumer | - | - | carried unchanged |
+| [req-mf-011](/apm/specs/openapm-v01/#req-mf-011) | MUST | 4.3.2 | consumer | - | - | carried unchanged |
+| [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) | MUST | 4.3.6 | consumer | - | - | carried unchanged |
+| [req-mf-013](/apm/specs/openapm-v01/#req-mf-013) | MUST | 4.5 | consumer | - | - | carried unchanged |
+| [req-mf-014](/apm/specs/openapm-v01/#req-mf-014) | MUST | 4.2.3 | producer | - | - | carried unchanged |
+| [req-mf-015](/apm/specs/openapm-v01/#req-mf-015) | MUST | 4.2.3 | producer | - | - | carried unchanged |
+| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | MUST | 4.3.5 | consumer | 0.1.93 (changed MUST; #4660 open) | - | waits on the 0.1.93 Section 9.3 panel |
+| [req-mf-017](/apm/specs/openapm-v01/#req-mf-017) | MUST | 4.7 | producer | - | - | carried unchanged |
+| [req-mf-018](/apm/specs/openapm-v01/#req-mf-018) | MUST | 4.6.1 | consumer | - | - | carried unchanged |
+| [req-mf-019](/apm/specs/openapm-v01/#req-mf-019) | MUST | 4.2.4 | consumer | - | 0.1.67 | to settle |
+| [req-mf-020](/apm/specs/openapm-v01/#req-mf-020) | MUST | 4.1 | consumer | - | - | carried unchanged |
+| [req-mf-021](/apm/specs/openapm-v01/#req-mf-021) | MUST | 4.8 | producer | - | - | carried unchanged |
+| [req-mf-022](/apm/specs/openapm-v01/#req-mf-022) | MUST | 4.3.2 | consumer | - | 0.1.47 | to settle |
+| [req-mf-023](/apm/specs/openapm-v01/#req-mf-023) | MUST | 4.5 | consumer | - | - | carried unchanged |
+| [req-mf-024](/apm/specs/openapm-v01/#req-mf-024) | MUST | 4.3.2 | consumer | - | - | carried unchanged |
+| [req-mf-025](/apm/specs/openapm-v01/#req-mf-025) | MUST | 4.3.2 | consumer | - | - | carried unchanged |
+| [req-mf-026](/apm/specs/openapm-v01/#req-mf-026) | MUST | 4.5 | consumer | - | 0.1.57 | to settle |
+| [req-mf-027](/apm/specs/openapm-v01/#req-mf-027) | MUST | 4.5 | consumer | - | - | carried unchanged |
+| [req-mf-028](/apm/specs/openapm-v01/#req-mf-028) | MUST | 4.2.5 | consumer | - | 0.1.73 | to settle |
+| [req-mf-029](/apm/specs/openapm-v01/#req-mf-029) | MUST | 4.2.5 | consumer | - | 0.1.73 | to settle |
+| [req-ext-001](/apm/specs/openapm-v01/#req-ext-001) | MUST | 4.1 | consumer | - | - | carried unchanged |
+| [req-ext-002](/apm/specs/openapm-v01/#req-ext-002) | MUST | 4.1 | producer | - | - | carried unchanged |
+| [req-ext-003](/apm/specs/openapm-v01/#req-ext-003) | MUST | 4.6.2 | consumer | - | 0.1.46 | to settle |
+| [req-lk-001](/apm/specs/openapm-v01/#req-lk-001) | MUST | 5.1 | consumer | - | - | carried unchanged |
+| [req-lk-002](/apm/specs/openapm-v01/#req-lk-002) | MUST | 5.4 | consumer | - | - | carried unchanged |
+| [req-lk-003](/apm/specs/openapm-v01/#req-lk-003) | MUST | 5.2 | consumer | - | 0.1.81 | to settle |
+| [req-lk-004](/apm/specs/openapm-v01/#req-lk-004) | MUST | 5.4 | consumer | - | 0.1.68 | to settle |
+| [req-lk-005](/apm/specs/openapm-v01/#req-lk-005) | MUST | 5.5 | consumer | - | - | carried unchanged |
+| [req-lk-006](/apm/specs/openapm-v01/#req-lk-006) | MUST | 5.5 | consumer | - | 0.1.56, 0.1.80 | to settle |
+| [req-lk-007](/apm/specs/openapm-v01/#req-lk-007) | SHOULD | 5.5 | consumer | - | - | carried unchanged |
+| [req-lk-008](/apm/specs/openapm-v01/#req-lk-008) | MUST | 5.6 | consumer | - | - | carried unchanged |
+| [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) | MUST | 5.6 | consumer | - | - | carried unchanged |
+| [req-lk-010](/apm/specs/openapm-v01/#req-lk-010) | MUST | 5.6 | consumer | - | - | carried unchanged |
+| [req-lk-011](/apm/specs/openapm-v01/#req-lk-011) | MUST | 5.2 | consumer | - | - | carried unchanged |
+| [req-lk-012](/apm/specs/openapm-v01/#req-lk-012) | MUST | 5.2 | consumer | - | 0.1.56, 0.1.77, 0.1.80 | to settle |
+| [req-lk-013](/apm/specs/openapm-v01/#req-lk-013) | MUST | 5.2 | consumer | - | - | carried unchanged |
+| [req-lk-014](/apm/specs/openapm-v01/#req-lk-014) | MUST | 5.2 | consumer | - | - | carried unchanged |
+| [req-lk-015](/apm/specs/openapm-v01/#req-lk-015) | MUST | 5.6.4 | consumer | - | - | carried unchanged |
+| [req-lk-016](/apm/specs/openapm-v01/#req-lk-016) | MUST | 5.2 | consumer | - | 0.1.68, 0.1.77 | to settle |
+| [req-lk-017](/apm/specs/openapm-v01/#req-lk-017) | MUST | 5.2 | consumer | - | 0.1.56, 0.1.80 | to settle |
+| [req-lk-018](/apm/specs/openapm-v01/#req-lk-018) | SHOULD | 5.5 | consumer | - | - | carried unchanged |
+| [req-lk-019](/apm/specs/openapm-v01/#req-lk-019) | MUST | 5.2 | consumer | - | - | carried unchanged |
+| [req-lk-020](/apm/specs/openapm-v01/#req-lk-020) | MUST | 5.2 | consumer | 0.1.89 (back-reference; #6613 open) | - | revised |
+| [req-lk-021](/apm/specs/openapm-v01/#req-lk-021) | MUST | 5.2 | consumer | 0.1.89 (back-reference; #6613 open) | - | revised |
+| [req-lk-022](/apm/specs/openapm-v01/#req-lk-022) | MUST | 5.2 | consumer | - | - | carried unchanged |
+| [req-lk-023](/apm/specs/openapm-v01/#req-lk-023) | MUST | 5.2.1 | consumer | - | 0.1.52 | to settle |
+| [req-lk-024](/apm/specs/openapm-v01/#req-lk-024) | MUST | 5.2 | consumer | - | 0.1.77, 0.1.84 | to settle |
+| [req-lk-025](/apm/specs/openapm-v01/#req-lk-025) | MUST | 5.2 | consumer | - | 0.1.83 | to settle |
+| [req-pl-001](/apm/specs/openapm-v01/#req-pl-001) | MUST | 6.1 | governance | 0.1.95 (revised; #6659 open) | 0.1.55, 0.1.85 | revised |
+| [req-pl-002](/apm/specs/openapm-v01/#req-pl-002) | MUST | 6.2 | governance | - | - | carried unchanged |
+| [req-pl-003](/apm/specs/openapm-v01/#req-pl-003) | MUST | 6.4 | governance | - | - | carried unchanged |
+| [req-pl-004](/apm/specs/openapm-v01/#req-pl-004) | MUST | 6.4 | governance | - | - | carried unchanged |
+| [req-pl-005](/apm/specs/openapm-v01/#req-pl-005) | MUST | 6.5 | governance | - | - | carried unchanged |
+| [req-pl-006](/apm/specs/openapm-v01/#req-pl-006) | MUST | 6.4 | governance | - | - | carried unchanged |
+| [req-pl-007](/apm/specs/openapm-v01/#req-pl-007) | MUST | 6.3.1 | governance | - | - | carried unchanged |
+| [req-pl-008](/apm/specs/openapm-v01/#req-pl-008) | MUST | 6.3.1 | governance | - | - | carried unchanged |
+| [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | MUST | 6.6 | governance | 0.1.92 (revised) | - | revised |
+| [req-pl-010](/apm/specs/openapm-v01/#req-pl-010) | MUST | 6.2 | governance | - | - | carried unchanged |
+| [req-pl-011](/apm/specs/openapm-v01/#req-pl-011) | MUST | 6.1.1 | governance | - | - | carried unchanged |
+| [req-pl-012](/apm/specs/openapm-v01/#req-pl-012) | MUST | 6.1.1 | governance | - | - | carried unchanged |
+| [req-pl-013](/apm/specs/openapm-v01/#req-pl-013) | MUST | 6.8 | governance | - | - | carried unchanged |
+| [req-pl-014](/apm/specs/openapm-v01/#req-pl-014) | MUST | 6.8 | governance | - | - | carried unchanged |
+| [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) | MUST | 6.3.5 | governance | - | - | carried unchanged |
+| [req-pl-016](/apm/specs/openapm-v01/#req-pl-016) | MUST | 6.8 | governance | - | - | carried unchanged |
+| [req-pl-017](/apm/specs/openapm-v01/#req-pl-017) | MUST | 6.8 | governance | - | - | carried unchanged |
+| [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) | MUST | 6.3.1 | governance | - | 0.1.59, 0.1.67, 0.1.82 | to settle |
+| [req-pl-019](/apm/specs/openapm-v01/#req-pl-019) | MUST | 6.8.1 | governance | - | 0.1.42 | to settle |
+| [req-pl-020](/apm/specs/openapm-v01/#req-pl-020) | MUST | 6.8.1 | governance | - | 0.1.42 | to settle |
+| [req-pl-021](/apm/specs/openapm-v01/#req-pl-021) | MUST | 6.1 | governance | - | 0.1.55, 0.1.85 | to settle |
+| [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) | MUST | 6.1 | governance | - | 0.1.85 | to settle |
+| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | MUST | 7.2 | consumer | - | - | carried unchanged |
+| [req-rs-002](/apm/specs/openapm-v01/#req-rs-002) | MUST | 7.3 | consumer | - | - | carried unchanged |
+| [req-rs-003](/apm/specs/openapm-v01/#req-rs-003) | MUST | 7.3 | consumer | - | - | carried unchanged |
+| [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) | MUST | 7.5 | consumer | - | 0.1.79 | to settle |
+| [req-rs-005](/apm/specs/openapm-v01/#req-rs-005) | MUST | 7.6 | consumer | - | - | carried unchanged |
+| [req-rs-006](/apm/specs/openapm-v01/#req-rs-006) | MUST | 7.2 | consumer | - | - | carried unchanged |
+| [req-rs-007](/apm/specs/openapm-v01/#req-rs-007) | MUST | 7.3 | consumer | 0.1.96 (errata, text unchanged) | - | carried; verdict note |
+| [req-rs-008](/apm/specs/openapm-v01/#req-rs-008) | MUST | 7.1 | consumer | - | - | carried unchanged |
+| [req-rs-009](/apm/specs/openapm-v01/#req-rs-009) | MUST | 7.5.1 | consumer | - | - | carried unchanged |
+| [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) | MUST | 7.2 | consumer | - | - | carried unchanged |
+| [req-rs-011](/apm/specs/openapm-v01/#req-rs-011) | MUST | 7.7 | consumer | - | - | carried unchanged |
+| [req-rs-012](/apm/specs/openapm-v01/#req-rs-012) | MUST | 7.7 | consumer | - | - | carried unchanged |
+| [req-rs-013](/apm/specs/openapm-v01/#req-rs-013) | MUST | 7.2 | consumer | - | - | carried unchanged |
+| [req-rs-014](/apm/specs/openapm-v01/#req-rs-014) | MUST | 7.3.1 | consumer | - | - | carried unchanged |
+| [req-rs-015](/apm/specs/openapm-v01/#req-rs-015) | MUST | 7.5 | consumer | - | 0.1.79 | to settle |
+| [req-rs-016](/apm/specs/openapm-v01/#req-rs-016) | MUST | 7.2 | consumer | - | - | carried unchanged |
+| [req-rs-017](/apm/specs/openapm-v01/#req-rs-017) | MUST | 7.7 | consumer | - | - | carried unchanged |
+| [req-rs-018](/apm/specs/openapm-v01/#req-rs-018) | MUST | 7.4.1 | consumer | - | 0.1.60 | to settle |
+| [req-pr-001](/apm/specs/openapm-v01/#req-pr-001) | MUST | 8.2 | consumer | - | - | carried unchanged |
+| [req-pr-002](/apm/specs/openapm-v01/#req-pr-002) | MUST | 8.3 | consumer | - | - | carried unchanged |
+| [req-pr-003](/apm/specs/openapm-v01/#req-pr-003) | MUST | 8.3 | consumer | - | - | carried unchanged |
+| [req-pr-004](/apm/specs/openapm-v01/#req-pr-004) | MUST | 7.8 | producer | - | - | carried unchanged |
+| [req-pr-005](/apm/specs/openapm-v01/#req-pr-005) | SHOULD | 7.8 | producer | - | - | carried unchanged |
+| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | MUST | 8.4 | consumer | 0.1.87 (verdict only); 0.1.94 (revised; #6608 open) | 0.1.45 | revised |
+| [req-tg-002](/apm/specs/openapm-v01/#req-tg-002) | MUST | 8.5 | consumer | - | - | carried unchanged |
+| [req-tg-003](/apm/specs/openapm-v01/#req-tg-003) | MUST | 8.5 | consumer | - | - | carried unchanged |
+| [req-tg-004](/apm/specs/openapm-v01/#req-tg-004) | MUST | 4.2.1 | consumer | - | - | carried unchanged |
+| [req-tg-005](/apm/specs/openapm-v01/#req-tg-005) | MUST | 8.5 | consumer | - | 0.1.56, 0.1.80 | to settle |
+| [req-tg-006](/apm/specs/openapm-v01/#req-tg-006) | MUST | 8.5 | consumer | - | - | carried unchanged |
+| [req-tg-007](/apm/specs/openapm-v01/#req-tg-007) | MUST | 8.5 | consumer | - | - | carried unchanged |
+| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | MUST | 8.5.3 | consumer | 0.1.87 (verdict only); 0.1.89 (revised; #6613 open) | - | revised |
+| [req-tg-009](/apm/specs/openapm-v01/#req-tg-009) | MUST | 8.5.1 | consumer | - | - | carried unchanged |
+| [req-tg-010](/apm/specs/openapm-v01/#req-tg-010) | MUST | 8.5.4 | consumer | - | - | carried unchanged |
+| [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) | MUST | 8.5.5 | consumer | - | - | carried unchanged |
+| [req-tg-012](/apm/specs/openapm-v01/#req-tg-012) | MUST | 8.5.6 | consumer | - | - | carried unchanged |
+| [req-tg-013](/apm/specs/openapm-v01/#req-tg-013) | MUST | 8.5.7 | consumer | - | 0.1.74 | to settle |
+| [req-tg-014](/apm/specs/openapm-v01/#req-tg-014) | MUST | 8.5.8 | consumer | - | - | carried unchanged |
+| [req-tg-015](/apm/specs/openapm-v01/#req-tg-015) | MUST | 8.5.1 | consumer | - | 0.1.43 | to settle |
+| [req-tg-016](/apm/specs/openapm-v01/#req-tg-016) | MUST | 8.5.9 | consumer | - | 0.1.44 | to settle |
+| [req-tg-017](/apm/specs/openapm-v01/#req-tg-017) | MUST | 8.5.9 | consumer | - | 0.1.44 | to settle |
+| [req-tg-018](/apm/specs/openapm-v01/#req-tg-018) | MUST | 8.5.10 | consumer | - | 0.1.58 | to settle |
+| [req-na-001](/apm/specs/openapm-v01/#req-na-001) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
+| [req-na-002](/apm/specs/openapm-v01/#req-na-002) | MUST | 8.5.11 | consumer | 0.1.89 (back-reference; #6613 open) | 0.1.66, 0.1.74 | revised |
+| [req-na-003](/apm/specs/openapm-v01/#req-na-003) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
+| [req-na-004](/apm/specs/openapm-v01/#req-na-004) | MUST | 8.5.11 | consumer | - | 0.1.66, 0.1.74 | to settle |
+| [req-na-005](/apm/specs/openapm-v01/#req-na-005) | MUST | 8.5.11 | consumer | - | 0.1.66, 0.1.74 | to settle |
+| [req-na-006](/apm/specs/openapm-v01/#req-na-006) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
+| [req-na-007](/apm/specs/openapm-v01/#req-na-007) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
+| [req-pr-006](/apm/specs/openapm-v01/#req-pr-006) | MUST | 8.1 | consumer | - | - | carried unchanged |
+| [req-pr-007](/apm/specs/openapm-v01/#req-pr-007) | MUST | 8.1 | consumer | - | - | carried unchanged |
+| [req-pr-008](/apm/specs/openapm-v01/#req-pr-008) | MUST | 8.3.1 | consumer | - | 0.1.53 | to settle |
+| [req-sc-001](/apm/specs/openapm-v01/#req-sc-001) | MUST | 10.4 | consumer | - | - | carried unchanged |
+| [req-sc-002](/apm/specs/openapm-v01/#req-sc-002) | MUST | 10.9 | consumer | - | - | carried unchanged |
+| [req-sc-003](/apm/specs/openapm-v01/#req-sc-003) | MUST | 10.3 | consumer | - | - | carried unchanged |
+| [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) | MUST | 10.5 | consumer | - | - | carried unchanged |
+| [req-sc-005](/apm/specs/openapm-v01/#req-sc-005) | MUST | 10.3 | consumer | - | - | carried unchanged |
+| [req-sc-006](/apm/specs/openapm-v01/#req-sc-006) | MUST | 4.2.3 | consumer | - | - | carried unchanged |
+| [req-sc-007](/apm/specs/openapm-v01/#req-sc-007) | MUST | 10.3 | consumer | - | - | carried unchanged |
+| [req-sc-008](/apm/specs/openapm-v01/#req-sc-008) | SHOULD | 10.3 | consumer | - | - | carried unchanged |
+| [req-sc-009](/apm/specs/openapm-v01/#req-sc-009) | MUST | 10.13 | consumer | - | - | carried unchanged |
+| [req-sc-010](/apm/specs/openapm-v01/#req-sc-010) | MUST | 10.13 | consumer | - | 0.1.64 | to settle |
+| [req-sc-011](/apm/specs/openapm-v01/#req-sc-011) | MUST | 10.14 | consumer | - | 0.1.64 | to settle |
+| [req-sc-012](/apm/specs/openapm-v01/#req-sc-012) | MUST | 10.14 | consumer | - | - | carried unchanged |
+| [req-sc-013](/apm/specs/openapm-v01/#req-sc-013) | MUST | 10.3 | consumer | - | - | carried unchanged |
+| [req-sc-014](/apm/specs/openapm-v01/#req-sc-014) | MUST | 10.15 | consumer | - | - | carried unchanged |
+| [req-sc-015](/apm/specs/openapm-v01/#req-sc-015) | MUST | 10.16 | consumer | - | - | carried unchanged |
+| [req-sc-016](/apm/specs/openapm-v01/#req-sc-016) | MUST | 10.13 | consumer | - | 0.1.64, 0.1.76 | to settle |
+| [req-rg-001](/apm/specs/openapm-v01/#req-rg-001) | MUST | 11.3.3 | registry | - | - | carried unchanged |
+| [req-cf-001](/apm/specs/openapm-v01/#req-cf-001) | MUST | 12.5 | consumer | - | - | carried unchanged |
+| [req-cf-002](/apm/specs/openapm-v01/#req-cf-002) | MUST | 12.3 | consumer | - | - | carried unchanged |
+| [req-rpl-001](/apm/specs/openapm-v01/#req-rpl-001) | MUST | 4.8.1 | consumer | - | 0.1.54 | to settle |
+| [req-rpl-002](/apm/specs/openapm-v01/#req-rpl-002) | MUST | 4.8.1 | consumer | - | 0.1.67 | to settle |
+| [req-rpl-003](/apm/specs/openapm-v01/#req-rpl-003) | MUST | 4.8.1 | consumer | - | - | carried unchanged |
+| [req-rpl-004](/apm/specs/openapm-v01/#req-rpl-004) | MUST | 4.8.1 | consumer | - | 0.1.54 | to settle |
+| req-mf-030 (new) | MUST | 4.2.1 | consumer | 0.1.89 (new; #6613 open) | - | new |
 
 ## OpenAPM 1.0.0-rc.1 notes
 
