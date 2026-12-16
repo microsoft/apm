@@ -865,10 +865,13 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
         target = canonical_target_token(record.locator.target)
         owners.setdefault(record.locator.value, set()).add(target)
     team_roots = _team_root_owners(ctx)
+    # A path the lock already held stays the team's record (a narrowed team keeps
+    # what it locked); only a new personal output leaves the lock (#6608).
+    locked = {r.locator.value for r in prior_ledger.records.values()} if prior_ledger else set()
     mine = {
         path
         for path, targets in owners.items()
-        if targets <= personal and _team_owner(path, team_roots) is None
+        if targets <= personal and _team_owner(path, team_roots) is None and path not in locked
     }
     if not mine:
         return files, hashes, ledger

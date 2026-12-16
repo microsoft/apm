@@ -95,8 +95,11 @@ def _read_state(project_root: Path) -> dict:
     path = state_path(project_root)
     if path is None:
         return {}
+    from apm_cli.utils.path_security import read_regular_file
+
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        # Only a regular file: a FIFO or device there never blocks audit or install.
+        data = json.loads(read_regular_file(path).decode("utf-8"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
