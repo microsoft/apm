@@ -184,3 +184,26 @@ def test_a_hook_whose_script_changed_is_a_changed_hook(tmp_path: Path) -> None:
 
     assert diff_primitives(old, new).changed == (("hook", "guard"),)
     assert diff_primitives(old, same).changed == ()
+
+
+def _native_skill_package(root: Path, children: tuple[str, ...]) -> Path:
+    root.mkdir(parents=True)
+    (root / "SKILL.md").write_text("---\nname: pkg\ndescription: p\n---\n# p\n", encoding="utf-8")
+    for child in children:
+        (root / ".apm" / "skills" / child).mkdir(parents=True)
+        (root / ".apm" / "skills" / child / "SKILL.md").write_text(
+            f"---\nname: {child}\ndescription: c\n---\n# {child}\n", encoding="utf-8"
+        )
+    return root
+
+
+def test_a_native_skill_lists_its_promoted_children_as_their_own_skills(tmp_path: Path) -> None:
+    old = package_primitive_index(_native_skill_package(tmp_path / "a" / "pkg", ("one",)), "pkg")
+    new = package_primitive_index(
+        _native_skill_package(tmp_path / "b" / "pkg", ("one", "two")), "pkg"
+    )
+
+    changes = diff_primitives(old, new)
+
+    assert ("skill", "one") in old and ("skill", "pkg") in old
+    assert (changes.added, changes.changed) == ((("skill", "two"),), ())

@@ -10,6 +10,7 @@ skipped, and nothing outside the package root is read.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from collections.abc import Iterable
@@ -63,12 +64,39 @@ def _folder_digest(root: Path, folder: Path) -> str | None:
         return None
 
 
+def _native_skill(root: Path, name: str) -> PrimitiveIndex:
+    """A root ``SKILL.md`` deploys itself without ``.apm/``; its ``.apm/skills`` children
+    are promoted as their own skills (``SkillIntegrator._integrate_native_skill``)."""
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    found: PrimitiveIndex = {}
+    apm_dir = root / ".apm"
+    # The parent copy leaves .apm/ out; compute_package_hash excludes exact file paths.
+    excluded = (
+        {portable_relpath(path, root) for path in apm_dir.rglob("*")}
+        if apm_dir.is_dir() and not apm_dir.is_symlink()
+        else set()
+    )
+    with contextlib.suppress(OSError, ValueError):
+        found[("skill", name)] = compute_package_hash(root, exclude=excluded, framed=True)
+    children = apm_dir / "skills"
+    if children.exists() and not _contained(root, children):
+        _refuse_outward(name, ".apm/skills")
+        return found
+    for child in sorted(SkillIntegrator._skill_names_in_directory(children)):
+        digest = _folder_digest(root, children / child)
+        if digest:
+            found[("skill", promoted_skill_name(child))] = digest
+    return found
+
+
 def _skills(root: Path, name: str) -> PrimitiveIndex:
     from apm_cli.integration.skill_integrator import SkillIntegrator
 
     if (root / "SKILL.md").is_file():
-        digest = _folder_digest(root, root)
-        return {("skill", name): digest} if digest else {}
+        return _native_skill(root, name)
     from apm_cli.models.validation import detect_package_type
 
     # The package type routes skill discovery: a skill repository's bundle
