@@ -611,6 +611,12 @@ def test_a_test_that_moved_app_data_keeps_its_own(
 
     with windows_app_data(tmp_path / "root", windows=True):
         inside = os.environ["LOCALAPPDATA"]
+        config = Path(inside) / "github-copilot" / "intellij" / "mcp.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"servers": {}}', encoding="utf-8")
 
     assert inside == pinned
     assert os.environ["LOCALAPPDATA"] == pinned
+    written = tmp_path / "pinned" / "github-copilot" / "intellij" / "mcp.json"
+    assert written.read_bytes() == b'{"servers": {}}'
+    assert not (tmp_path / "root").exists()
