@@ -653,14 +653,23 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
     # The seal that binds the kept bytes lives for one command (as for plugins).
     if not source.is_dir() or not invocation_active():
         return False  # a single-file package is synthesized, so it is recopied
+    from apm_cli.utils.path_security import descriptor_walk_supported
+
+    if not descriptor_walk_supported():
+        return False  # no dir_fd (Windows): the walk cannot be pinned, so recopy
+    folders: list[int] = []
     try:
-        written = _copier_listing(source, source_side=True)
-        image = _copier_listing(install_path, source_side=False)
+        written = _copier_listing(source, source_side=True, folders=folders)
+        image = _copier_listing(install_path, source_side=False, folders=folders)
         if written is None or image is None or _shape(image) != _shape(written, copied=True):
             return False
         proven = _paired_files(written, image)
     except OSError:
         return False
+    finally:
+        for descriptor in folders:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
     if proven is None:
         return False
     files = {rel: digest for rel, (digest, _stamp) in proven.items()}
@@ -703,38 +712,52 @@ def kept_local_image(ctx, dep_key: str, install_path: Path):
     return digests if sealed_files.seal_of(install_path, dep_key) is token else None
 
 
-def _copier_listing(root: Path, *, source_side: bool) -> dict[str, tuple[str, int, str]] | None:
-    """``{rel: (kind, mode or 0, path)}`` of every folder and file the copier writes.
+def _copier_listing(
+    root: Path, *, source_side: bool, folders: list[int]
+) -> dict[str, tuple[str, int, tuple[int, str]]] | None:
+    """``{rel: (kind, mode or 0, (folder descriptor, name))}`` of what the copier writes.
 
-    One walk, no link followed, no file opened here: a folder's mode comes from its
-    entry, a file's from its open descriptor in :func:`_paired_files`. On the source
-    side the entries the copier leaves out
+    One descriptor walk: *root* and every folder below it are opened no-follow,
+    each relative to its parent's descriptor, checked against the listing's own
+    entry (device, inode), and scanned through that descriptor, so the walk never
+    re-resolves a path: a folder swapped for a link after its parent was listed
+    fails (ELOOP or another inode) and the image is recopied. Files are opened
+    later relative to their folder's descriptor (:func:`_paired_files`). On the
+    source side the entries the copier leaves out
     (:func:`apm_cli.security.gate.is_vcs_metadata_name`, the rule the copier itself
     reads) are left out; in an image one means it is not the copier's output. A
-    link or an unreadable folder proves nothing (the copier dereferences links),
-    so the listing is None and the image is recopied.
+    link proves nothing (the copier dereferences links), so the listing is None.
+    The opened descriptors are appended to *folders*; the caller closes them.
     """
-    listing: dict[str, tuple[str, int, str]] = {}
-    pending = [(os.fspath(root), "")]
+    from apm_cli.utils.path_security import open_directory_at
+
+    listing: dict[str, tuple[str, int, tuple[int, str]]] = {}
+    top = open_directory_at(root)
+    folders.append(top)
+    pending = [(top, "")]
     while pending:
-        directory, prefix = pending.pop()
-        with os.scandir(directory) as children:
-            for child in children:
-                if is_vcs_metadata_name(child.name):
-                    if source_side:
-                        continue
+        folder, prefix = pending.pop()
+        with os.scandir(folder) as children:
+            entries = list(children)
+        for child in entries:
+            if is_vcs_metadata_name(child.name):
+                if source_side:
+                    continue
+                return None
+            rel = prefix + child.name
+            if child.is_symlink():
+                return None
+            if child.is_dir(follow_symlinks=False):
+                listed = child.stat(follow_symlinks=False)
+                opened = open_directory_at(child.name, folder)
+                folders.append(opened)
+                status = os.fstat(opened)
+                if (status.st_dev, status.st_ino) != (listed.st_dev, listed.st_ino):
                     return None
-                rel = prefix + child.name
-                if child.is_symlink():
-                    return None
-                if child.is_dir(follow_symlinks=False):
-                    info = child.stat(follow_symlinks=False)
-                    if getattr(info, "st_reparse_tag", 0):
-                        return None
-                    listing[rel] = ("dir", stat.S_IMODE(info.st_mode), child.path)
-                    pending.append((child.path, rel + "/"))
-                else:
-                    listing[rel] = ("file", 0, child.path)
+                listing[rel] = ("dir", stat.S_IMODE(status.st_mode), (folder, child.name))
+                pending.append((opened, rel + "/"))
+            else:
+                listing[rel] = ("file", 0, (folder, child.name))
     return listing
 
 
@@ -750,13 +773,13 @@ def _shape(listing: dict[str, tuple[str, int, str]], *, copied: bool = False) ->
 def _paired_files(written, image) -> dict[str, tuple[str, tuple[int, ...]]] | None:
     """``{rel: (sha256, stamp)}`` of image files equal to their source files, else None.
 
-    Both files are opened without following a link (the path-security owner,
-    ``S_ISREG`` on the descriptor), and mode and link count come from those
+    Both files are opened relative to their folder's descriptor without following a
+    link (the path-security owner, ``S_ISREG`` on the descriptor), and mode and link count come from those
     descriptors: a file swapped for a link mid-walk is refused, never read through.
     The two are compared chunk by chunk and only the image is hashed, once; its
     digest and its descriptor's stamp (:func:`_stamp`) seal it.
     """
-    from apm_cli.utils.path_security import open_regular_file
+    from apm_cli.utils.path_security import open_regular_file_at
 
     proven: dict[str, tuple[str, tuple[int, ...]]] = {}
     owner_rw = stat.S_IRUSR | stat.S_IWUSR
@@ -764,12 +787,12 @@ def _paired_files(written, image) -> dict[str, tuple[str, tuple[int, ...]]] | No
         if kind != "file":
             continue
         try:
-            source_file = open_regular_file(Path(written[rel][2]))
+            source_file = open_regular_file_at(*written[rel][2])
         except OSError:
             return None
         with source_file:
             try:
-                image_file = open_regular_file(Path(image_path))
+                image_file = open_regular_file_at(*image_path)
             except OSError:
                 return None
             with image_file:

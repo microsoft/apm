@@ -12,6 +12,6 @@
   "regression_tests": [
     "tests/lifecycle/scenarios/test_converged_install_writes_nothing.py::test_a_converged_install_keeps_a_local_package_image"
   ],
-  "why_missed": "the converged-install oracle compares deployed content, never write events under apm_modules/_local or the plugin marketplace, so same-bytes rewrites and a false 'Installed' summary passed; and no cell made the keep proof face what the copier really writes (pycache, the root pin, folder modes), a file swapped for a link mid-walk, or an image edited between the keep and its deploy, so a kept image could differ from its recorded digest",
+  "why_missed": "the converged-install oracle compares deployed content, never write events under apm_modules/_local or the plugin marketplace, so same-bytes rewrites and a false 'Installed' summary passed; and no cell made the keep proof face what the copier really writes (pycache, the root pin, folder modes), a file swapped for a link mid-walk, or an image edited between the keep and its deploy, so a kept image could differ from its recorded digest; and no cell swapped a folder of the image for a link between the walk's listing and its descent, which a path-based walk follows",
   "negative_control": "tests/lifecycle/scenarios/test_converged_install_writes_nothing.py::test_a_local_source_edit_still_recopies_its_image"
 }

@@ -1544,6 +1544,41 @@ def read_regular_file(path: Path, *, follow_links: bool = False) -> bytes:
         os.close(descriptor)
 
 
+def descriptor_walk_supported() -> bool:
+    """Whether folders can be opened no-follow and their children opened relative to
+    them (POSIX ``openat``); Windows has no ``dir_fd``."""
+    return (
+        hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+        and "open" in {getattr(fn, "__name__", "") for fn in os.supports_dir_fd}
+        and "scandir" in {getattr(fn, "__name__", "") for fn in os.supports_fd}
+    )
+
+
+def open_directory_at(name: str | Path, dir_fd: int | None = None) -> int:
+    """A descriptor of the folder *name* (relative to *dir_fd* when given), never
+    through a link: ``O_NOFOLLOW`` makes a folder swapped for a link fail (ELOOP).
+    The caller closes it."""
+    return os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=dir_fd)
+
+
+def open_regular_file_at(dir_fd: int, name: str) -> BinaryIO:
+    """:func:`open_regular_file` for *name* inside the folder open as *dir_fd*.
+
+    The open is relative to that descriptor, so no path is re-resolved: a parent
+    folder swapped for a link after it was opened cannot redirect the read.
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    descriptor = os.open(name, flags, dir_fd=dir_fd)
+    try:
+        if not S_ISREG(os.fstat(descriptor).st_mode):
+            raise NotRegularFileError(errno.EINVAL, "not a regular file", name)
+        return os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
 def _open_regular_descriptor(path: Path, *, follow_links: bool) -> tuple[int, int]:
     """The non-blocking open and ``S_ISREG`` judgment behind :func:`open_regular_file`.
 
