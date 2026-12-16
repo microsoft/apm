@@ -686,3 +686,11 @@ def test_a_valid_mcp_block_warns_nothing() -> None:
         "  transport:\n    allow: [stdio]\n"
     )
     assert warnings == [], warnings
+
+
+def test_an_overlong_numeric_pin_refuses_instead_of_crashing() -> None:
+    """A 5000-digit patch is not a published id: unsupported_schema, never a traceback."""
+    with pytest.raises(
+        UnsupportedPolicySchemaError, match="is not a published OpenAPM policy schema"
+    ):
+        load_policy(_doc(f"{_SCHEMAS}policy-v0.1.{'9' * 5000}.schema.json"))

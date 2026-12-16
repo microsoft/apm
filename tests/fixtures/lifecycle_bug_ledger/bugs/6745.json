@@ -9,7 +9,7 @@
   "properties": [
     "outcome.printed_remedy_converges"
   ],
-  "why_missed": "the registry-only egress tests asserted only that the lookup was refused and named MCP_REGISTRY_URL; no oracle ran the printed refusal advice, so a remedy missing its value slot passed (found by the #6510 O8a journey oracle).",
+  "why_missed": "the refusal advice was never run as printed, because E03 lacked the refusal step until #6746; the registry-only egress tests asserted only that the lookup was refused and named MCP_REGISTRY_URL (found by the #6510 O8a journey oracle).",
   "negative_control": "mutation: src/apm_cli/core/remediation.py mcp-registry-url-set command 'apm config set mcp-registry-url' (drop ' <url>') -> tests/unit/test_registry_client.py::TestRegistryOnlyEgress::test_the_refusal_prints_a_runnable_remedy_with_a_value_slot assertIn fails",
   "regression_tests": [
     "tests/unit/test_registry_client.py::TestRegistryOnlyEgress::test_the_refusal_prints_a_runnable_remedy_with_a_value_slot"

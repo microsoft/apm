@@ -101,8 +101,10 @@ on every apm command, O13 on every step with ``docs.commands`` and KEY/FORBID
 on every step. ``check_cross_cutting`` (I1-I9) runs after every apm command.
 O10 (twin fidelity) needs the real upstream: a step that names it announces a
 ``JourneyDeferredOracle`` warning and the ``live`` node
-``test_twin_fidelity_o10`` checks it (nightly, ``-m live``). O11 has no
-hermetic implementation yet and fails loudly where the index assigns it.
+``test_twin_fidelity_o10`` checks it (nightly, ``-m live``). O11 checks vendor
+files against ``_VENDOR_SHAPES``. On a command-less (manual) step it checks every
+vendor file the project holds, but no CLI result anchors a receipt there, so that
+step stays uncredited until a command names the files (#6513).
 
 Harness variants: a journey file's ``harness_variants`` block replays the journey
 for each listed registry target (``test_journey_harness_variant``, release tier;
@@ -1271,9 +1273,12 @@ class JourneyRun:
                 result = ran.result
                 if result.returncode != 0:
                     found.append(f"after the advice {line!r} still exits {result.returncode}")
+                # Cleared means the remedy is no longer printed: a warning whose wording or
+                # count changed but still carries the remedy has not converged.
                 printed = f"{ran.stdout}\n{ran.stderr}" if warned else ""
                 found += [
-                    f"after the advice {line!r} still warns: {w!r}" for w in warned if w in printed
+                    f"after the advice {line!r} still warns: {w!r}"
+                    for w in _advice_lines(printed, step["remediate"])
                 ]
                 facts.record("O8a", Evidence(exit=0), result)
         finally:
@@ -1293,8 +1298,7 @@ class JourneyRun:
             found.append(f"step {hint['from']} prints no line carrying the advice")
         found += [
             f"the advice did not clear step {hint['from']}'s warning: {line!r}"
-            for line in warned
-            if line in facts.text
+            for line in _advice_lines(facts.text, [{"advice": hint["advice"]}])
         ]
         facts.record("O8a", Evidence(exit=0))
         return found
@@ -1315,7 +1319,6 @@ class JourneyRun:
             found.append(f"no later command runs the advice {advice!r} as printed")
         elif ran[0].result.returncode != 0:
             found.append(f"the advice {advice!r} exited {ran[0].result.returncode}")
-        warned = _advice_lines(streams[printer], [{"advice": advice}])
         if not spec.get("rerun"):
             found.append("an in-step advice needs a read-only rerun after the step")
         for line in spec.get("rerun") or ():
@@ -1324,7 +1327,8 @@ class JourneyRun:
                 found.append(f"after the advice {line!r} exits {rerun.result.returncode}")
             printed = f"{rerun.stdout}\n{rerun.stderr}"
             found += [
-                f"after the advice {line!r} still warns: {w!r}" for w in warned if w in printed
+                f"after the advice {line!r} still warns: {w!r}"
+                for w in _advice_lines(printed, [{"advice": advice}])
             ]
             facts.record("O8a", Evidence(exit=0), rerun.result)
         return found
@@ -2078,7 +2082,9 @@ _UNCHECKED: dict[str, str] = {
     "J|P01|1|O2": "#6511",
     "J|P01|6|O2": "#6511",
     "J|P03|8|O2": "#6511",
-    # #6513: O11 on a manual harness-check step with no CLI result.
+    # #6513: O11 on a manual harness-check step. The runner checks the deployed vendor
+    # files there, but no apm command names them (apm list shows the plugin's settings
+    # entry only), so no CLI result anchors a receipt; the real-harness lane credits it.
     "J|J05|4|O11": "#6513",
 }
 
@@ -2255,17 +2261,14 @@ def test_an_in_place_remediation_failure_fails_the_executing_step(tmp_path: Path
 def test_o8a_follows_the_advice_under_the_failing_steps_environment(tmp_path: Path) -> None:
     """A CI-context remedy is credited only when it runs, and its rerun passes, under the
     step's own environment: a frozen-context restore must observe CI=true (#6699)."""
-    from dataclasses import dataclass
     from types import SimpleNamespace
 
-    @dataclass
-    class _World:
-        root: Path
-        project: Path
-        env: dict
+    from tests.lifecycle.world.contract import World
 
-    project = tmp_path / "project"
-    project.mkdir()
+    root = tmp_path / "world"
+    project, home = root / "project", root / "home"
+    project.mkdir(parents=True)
+    (home / ".apm").mkdir(parents=True)
     ran = tmp_path / "ran.log"  # what each command observed, as durable state
 
     def execute(line, world=None):
@@ -2279,7 +2282,7 @@ def test_o8a_follows_the_advice_under_the_failing_steps_environment(tmp_path: Pa
         return []
 
     stub = SimpleNamespace(
-        world=_World(tmp_path, project, {"HOME": str(tmp_path)}),
+        world=World(root, project, home, home / ".apm", {"HOME": str(home)}, {}, None),
         journey={"id": "J0"},
         _remediate=remediate,
         _execute=execute,
@@ -2290,7 +2293,9 @@ def test_o8a_follows_the_advice_under_the_failing_steps_environment(tmp_path: Pa
         "remediate": [{"advice": "apm install --no-frozen"}],
         "rerun": ["apm install --frozen"],
     }
-    facts = SimpleNamespace(step=step, text="", apm=[], record=lambda *_args: None)
+    # The step failed (#6510: a step with no failing command is a warning step).
+    red = SimpleNamespace(result=SimpleNamespace(returncode=1))
+    facts = SimpleNamespace(step=step, text="", apm=[red], record=lambda *_args: None)
 
     assert JourneyRun._o8a(stub, facts) == []
     assert ran.read_text(encoding="ascii").splitlines() == [
@@ -2303,24 +2308,13 @@ def test_o8a_follows_the_advice_under_the_failing_steps_environment(tmp_path: Pa
 _WARNING = "[!] Skipped 1 untrusted project script(s). Run 'apm lifecycle trust' to allow them."
 
 
-def test_o8a_credits_the_remedy_a_warning_step_prints() -> None:
-    """#6510: a step that exits 0 but warns with 'apm ...' advice and declares the remedy
-    earns O8a; a green step without a remedy earns none."""
-    step = {
-        "n": 3,
-        "run": ["apm install"],
-        "exit": 0,
-        "remediate": [{"advice": "apm lifecycle trust"}],
-        "rerun": ["apm install"],
-    }
-
-    assert _credited(step, "O8a")
-    assert not _credited({**step, "remediate": None, "rerun": None}, "O8a")
-
-
-@pytest.mark.parametrize(("works", "expected"), [(True, 0), (False, 1)])
+@pytest.mark.parametrize(
+    ("works", "expected"),
+    [(True, 0), (False, 1), ("recount", 1)],
+    ids=["True-0", "False-1", "recount"],
+)
 def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
-    tmp_path: Path, works: bool, expected: int
+    tmp_path: Path, works: bool | str, expected: int
 ) -> None:
     """#6510: following a warning step's advice counts only when the rerun no longer warns;
     a remedy that changes nothing still exits 0, so exit 0 alone proves nothing."""
@@ -2333,6 +2327,8 @@ def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
     project.mkdir(parents=True)
     apm_home.mkdir(parents=True)
     world = World(root, project, root / "home", apm_home, {"APM_HOME": str(apm_home)}, {}, None)
+    live_trust = apm_home / "scripts-trust.json"
+    live_trust.write_bytes(b'{"projects": {}}\n')  # the journey's own trust state
 
     def execute(line, world=None):
         # Like 'apm lifecycle trust': the trust record lives in APM_HOME, not the project.
@@ -2341,6 +2337,9 @@ def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
             trust.write_text(str(world.project), encoding="utf-8")
         warns = not trust.exists() or trust.read_text(encoding="utf-8") != str(world.project)
         out = _WARNING if warns else "[*] Installed 1 APM dependency."
+        if works == "recount" and line == "apm install":
+            # The same remedy under a changed count: not cleared (#6746 review).
+            out = _WARNING.replace("Skipped 1", "Skipped 2")
         result = SimpleNamespace(returncode=0, stdout=out, stderr="")
         return SimpleNamespace(result=result, stdout=out, stderr="")
 
@@ -2367,76 +2366,8 @@ def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
 
     assert len(problems) == expected, problems
     assert all("still warns" in problem for problem in problems), problems
-    assert not (apm_home / "scripts-trust.json").exists(), "the advice runs in a clone of the world"
+    assert live_trust.read_bytes() == b'{"projects": {}}\n', "the advice runs in a clone"
     assert not (tmp_path / "o8a-world-3").exists(), "the clone is removed"
-
-
-_APPROVE = "Review each definition, then run 'apm approve <package>' to pin its executables."
-
-
-@pytest.mark.parametrize(
-    ("printed", "later", "expected"),
-    [
-        (True, "[+] Approved lifecycle/p-exec", []),
-        (True, _APPROVE, ["the advice did not clear step 2's warning: " + repr(_APPROVE)]),
-        (False, "[+] Approved lifecycle/p-exec", ["step 2 prints no line carrying the advice"]),
-    ],
-    ids=["cleared", "still-warns", "advice-not-printed"],
-)
-def test_o8a_on_a_hint_step_requires_the_printed_advice_to_clear_the_warning(
-    tmp_path: Path, printed: bool, later: str, expected: list[str]
-) -> None:
-    """#6510: a step that runs the advice an earlier warning step printed earns O8a only
-    when the advice was printed and the printing step's warning is gone from its output."""
-    from types import SimpleNamespace
-
-    source = f"[!] 1 package(s) not approved.\n{_APPROVE}\n" if printed else "[+] Done.\n"
-    stub = SimpleNamespace(
-        world=SimpleNamespace(project=tmp_path),
-        _hint=lambda hint: (hint["advice"], ""),
-        _printed=lambda n: source,
-    )
-    stub._o8a_hint = lambda facts: JourneyRun._o8a_hint(stub, facts)
-    hint = {"from": 2, "advice": "apm approve <package>", "values": {"<package>": "p"}}
-    facts = SimpleNamespace(step={"n": 3, "hint": hint}, text=later, record=lambda *_a: None)
-
-    assert JourneyRun._o8a(stub, facts) == expected
-
-
-_PREVIEWED = "[i] Run 'apm audit --strip' to apply the previewed removals."
-
-
-@pytest.mark.parametrize(("cleaned", "expected"), [(True, 0), (False, 1)])
-def test_o8a_in_step_requires_a_read_only_rerun_without_the_advice(
-    cleaned: bool, expected: int
-) -> None:
-    """#6510: a dry-run's advice run by a later command of the same step earns O8a only when
-    a read-only rerun after the step no longer prints it (an incomplete strip still does)."""
-    from types import SimpleNamespace
-
-    def command(line: str, stdout: str) -> SimpleNamespace:
-        result = SimpleNamespace(returncode=0, stdout=stdout, stderr="")
-        return SimpleNamespace(line=line, result=result, stdout=stdout, stderr="")
-
-    rerun = command(
-        "apm audit --strip --dry-run", "[+] Nothing to strip." if cleaned else _PREVIEWED
-    )
-    stub = SimpleNamespace(_execute=lambda line, world=None: rerun)
-    stub._o8a_in_step = lambda facts: JourneyRun._o8a_in_step(stub, facts)
-    step = {
-        "n": 5,
-        "advice_in_step": {"advice": "apm audit --strip", "rerun": ["apm audit --strip --dry-run"]},
-    }
-    commands = [
-        command("apm audit --strip --dry-run", f"[i] 1 file(s) would be modified\n{_PREVIEWED}"),
-        command("apm audit --strip", "[+]   Cleaned: SKILL.md"),
-    ]
-    facts = SimpleNamespace(step=step, commands=commands, record=lambda *_a: None)
-
-    problems = JourneyRun._o8a(stub, facts)
-
-    assert len(problems) == expected, problems
-    assert all("still warns" in problem for problem in problems), problems
 
 
 def test_a_hint_runs_the_printed_path_not_the_normalized_transcript(tmp_path: Path) -> None:

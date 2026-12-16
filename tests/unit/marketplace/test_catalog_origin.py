@@ -251,3 +251,22 @@ def test_rebound_alias_remedy_reads_the_user_manifest_at_user_scope(monkeypatch,
         "'git.example.invalid/acme/mkta/plugins/x#v1.0.0' from ~/.apm/apm.yml, "
         "then run 'apm install -g'"
     ) in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("locked_ref", "read_ref", "expected"),
+    [("main", "main", "mirror"), ("main", "v1", "acme")],
+    ids=["same-ref-borrows", "other-ref-keeps-locked-alias"],
+)
+def test_a_moved_declaration_is_read_through_another_alias_only_on_its_ref(
+    monkeypatch, locked_ref: str, read_ref: str, expected: str
+) -> None:
+    """Two aliases of one repository on different refs are two catalogs (#6478)."""
+    refs = {"acme": locked_ref, "mirror": read_ref}
+    monkeypatch.setattr(
+        catalog_origin,
+        "get_marketplace_by_name",
+        lambda name: MarketplaceSource(name=name, url=_A, ref=refs[name]),
+    )
+
+    assert catalog_origin._catalog_read_alias("acme", "mirror") == expected

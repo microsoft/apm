@@ -638,7 +638,8 @@ def test_a_clone_with_different_plugins_warns_and_audit_reports_it(
     assert f"[!] {world.known} lists marketplace '{world.name()}' at {other}" in text, _evidence(
         result
     )
-    assert "Sessions started in this checkout load its own plugins." in text
+    assert "Sessions started in this checkout load its own plugin files and skills" in text
+    assert f"but run plugin hooks from {other}, the last checkout" in text
     assert (
         "then run 'apm install' to have Claude Code resolve the marketplace from this checkout."
         in text
