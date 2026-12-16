@@ -10,6 +10,7 @@ line and no file. Team files and ``apm.lock.yaml`` never change.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +19,7 @@ import pytest
 
 from apm_cli.install.overlay_state import exclude_pattern
 from tests.lifecycle.team_world import Dev, TeamWorld
+from tests.utils.apm_launcher import apm_command
 
 pytestmark = [
     pytest.mark.e2e,
@@ -495,7 +497,7 @@ def test_watch_mode_refuses_a_personal_target(tmp_path: Path) -> None:
 
     try:
         result = subprocess.run(
-            [sys.executable, "-m", "apm_cli.cli", "compile", "--watch", "--target", "claude"],
+            [*apm_command(env=bob.env), "compile", "--watch", "--target", "claude"],
             cwd=bob.project,
             env=dict(bob.env),
             capture_output=True,
@@ -556,3 +558,101 @@ def test_a_context_link_in_the_personal_file_resolves_from_the_project(tmp_path:
     assert result.returncode == 0, args
     text = (bob.project / _LOCAL).read_text(encoding="utf-8")
     assert "(../context/rules.context.md)" not in text, (text, args)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX git shim on PATH")
+def test_no_personal_file_is_written_when_git_cannot_name_its_exclude_file(
+    tmp_path: Path,
+) -> None:
+    # git rev-parse --git-common-dir fails: APM cannot keep the file out of git, so
+    # it writes nothing and says why, rather than a stageable "kept out of git" file.
+    import shutil
+
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    shim = tmp_path / "git-shim"
+    shim.mkdir()
+    real = shutil.which("git", path=bob.env.get("PATH"))
+    assert real is not None
+    (shim / "git").write_text(
+        "#!/bin/sh\n"
+        'for arg in "$@"; do [ "$arg" = --git-common-dir ] && exit 128; done\n'
+        f'exec "{real}" "$@"\n',
+        encoding="utf-8",
+    )
+    (shim / "git").chmod(0o755)
+    bob.env["PATH"] = f"{shim}{os.pathsep}{bob.env.get('PATH', '')}"
+    tracked = _tracked(bob)
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert not (bob.project / _LOCAL).exists(), args
+    assert _tracked(bob) == tracked, args
+    assert _LOCAL in result.stdout + result.stderr, args
+
+
+def test_removal_keeps_the_exclusion_while_your_notes_remain(tmp_path: Path) -> None:
+    # Your own lines outside APM's section stay in CLAUDE.local.md after removal, so
+    # the file stays out of git: git add -A never stages your private notes.
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("compile")
+    assert first.returncode == 0, _args(bob, first)
+    local = bob.project / _LOCAL
+    local.write_text(local.read_text(encoding="utf-8") + "my private notes\n", encoding="utf-8")
+
+    removed = bob.apm("targets", "remove", "claude", "--local")
+
+    args = _args(bob, removed)
+    assert removed.returncode == 0, args
+    assert local.read_text(encoding="utf-8") == "my private notes\n", args
+    assert exclude_pattern(_LOCAL) in _exclude_block(bob), args
+    assert _LOCAL not in bob.git("status", "--porcelain", "--untracked-files=all").stdout, args
+
+
+def test_the_manifest_resolve_links_setting_is_honoured(tmp_path: Path) -> None:
+    # compilation.resolve_links: false in apm.yml leaves links as written, in the
+    # personal file exactly as in the team compile.
+    world = TeamWorld(tmp_path)
+    ana = _team(world)
+    ana.write(".apm/context/rules.context.md", "---\ndescription: Rules\n---\nShared rules.\n")
+    ana.write(
+        ".apm/instructions/team.instructions.md",
+        _INSTRUCTION + "See [rules](../context/rules.context.md).\n",
+    )
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [cursor]\ncompilation:\n  resolve_links: false\n",
+    )
+    ana.commit_push("links left as written")
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    text = (bob.project / _LOCAL).read_text(encoding="utf-8")
+    assert "[rules](../context/rules.context.md)" in text, (text, args)
+
+
+def test_a_compile_with_no_instructions_left_takes_out_the_stale_section(
+    tmp_path: Path,
+) -> None:
+    # Every instruction is gone: the old section must not stay active.
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("compile")
+    assert first.returncode == 0, _args(bob, first)
+    assert (bob.project / _LOCAL).is_file(), _args(bob, first)
+    (bob.project / ".apm" / "instructions" / "team.instructions.md").unlink()
+
+    result = bob.apm("compile", "--clean")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert not (bob.project / _LOCAL).exists(), args
