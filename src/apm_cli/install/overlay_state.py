@@ -177,6 +177,22 @@ def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
     return common / "info" / "exclude", top
 
 
+def stageable_reason(project_root: Path, relative: str) -> str | None:
+    """Why git would still stage *relative* after APM's exclude line, or None when
+    git ignores it (``git check-ignore``).
+
+    A repository ``.gitignore`` rule such as ``!CLAUDE.local.md`` beats
+    ``info/exclude``; APM never edits the team's ``.gitignore``, so the caller
+    does not write the file.
+    """
+    done = git_run(project_root, "check-ignore", "-q", "--", relative)
+    if done is not None and done.returncode == 0:
+        return None
+    if done is not None and done.returncode == 1:
+        return "a .gitignore rule in this repository un-ignores it, so it would not stay out of git"
+    return "git could not confirm it is ignored, so it would not stay out of git"
+
+
 def exclude_pattern(relative: str) -> str:
     """An exact, anchored gitignore pattern for one repository-relative file."""
     escaped = "".join(f"\\{char}" if char in _PATTERN_SPECIALS else char for char in relative)

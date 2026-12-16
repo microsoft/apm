@@ -27,6 +27,7 @@ from apm_cli.install.overlay_state import (
     in_git_checkout,
     load_receipt,
     lock_claims,
+    stageable_reason,
     sync_exclude,
 )
 
@@ -322,7 +323,7 @@ def _write(project_root: Path, harness: str, name: str, section: str, warn) -> b
             f"updated to keep it out of git ({type(exc).__name__})"
         )
         return False
-    stageable = _stageable(project_root, name)
+    stageable = stageable_reason(project_root, name)
     if stageable is not None:
         _save(project_root, previous)
         warn(f"Not writing {name} for your {harness}: {stageable}")
@@ -334,22 +335,6 @@ def _write(project_root: Path, harness: str, name: str, section: str, warn) -> b
             _store(project_root, previous)
             raise
     return True
-
-
-def _stageable(project_root: Path, name: str) -> str | None:
-    """Why git would still stage *name* after APM's exclude line, or None when ignored.
-
-    A repository ``.gitignore`` rule such as ``!CLAUDE.local.md`` beats
-    ``.git/info/exclude``; the team's file is never edited, so the write stops.
-    """
-    from apm_cli.install.overlay_state import git_run
-
-    done = git_run(project_root, "check-ignore", "-q", "--", name)
-    if done is not None and done.returncode == 0:
-        return None
-    if done is not None and done.returncode == 1:
-        return "a .gitignore rule in this repository un-ignores it, so it would not stay out of git"
-    return "git could not confirm it is ignored, so it would not stay out of git"
 
 
 def _split(text: str) -> tuple[str, str, str] | None:
