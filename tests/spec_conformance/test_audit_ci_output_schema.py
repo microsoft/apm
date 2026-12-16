@@ -288,7 +288,7 @@ def test_a_lockfile_refusal_validates_without_policy_or_drift() -> None:
         ),
         (lambda doc: doc.update(drift={"drift": []}), ("$", "not")),
         (lambda doc: doc.update(passed=True), ("$.passed", "const")),
-        (lambda doc: doc["checks"][0].update(passed=True), ("$.checks[0].passed", "const")),
+        (lambda doc: doc["checks"][0].update(passed=True), ("$", "required")),
         (
             lambda doc: doc["checks"].append(deepcopy(_example()["checks"][0])),
             ("$.checks", "maxItems"),
