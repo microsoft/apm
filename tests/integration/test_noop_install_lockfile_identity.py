@@ -1,10 +1,12 @@
 """A no-op install leaves apm.lock.yaml untouched: same bytes, same inode.
 
 A converged project adds a second local package, then runs a bare ``apm install``
-that changes nothing. The lock writer must not publish the lockfile again: an
-atomic replace would keep the bytes but give the file a new inode and mtime.
-The world mirrors the perf harness's journal journeys (two local skill packages
-that ship the same skills).
+twice. Both packages ship the same skills byte for byte, so the recorded owner of
+every shared path must stay the first declared package (the precedence winner,
+#6693) after every step, never the package a named or bare install integrated last.
+The last bare install changes nothing, so the lock writer must not publish the
+lockfile again: an atomic replace would keep the bytes but give the file a new
+inode and mtime. The world mirrors the perf harness's journal journeys.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.fixtures.perf.offline import isolated_environment
 from tests.utils.apm_launcher import guarded_env, is_engine_command
 
@@ -47,6 +49,23 @@ def _install(apm: list[str], project: Path, env: dict, *args: str) -> subprocess
     )
 
 
+def _recorded_owners(lock: Path) -> dict[str, tuple[tuple[str, ...], tuple[str, ...], str]]:
+    """Per deployed path: (packages listing it, deployment owners, active owner)."""
+    data = load_yaml(lock)
+    listed: dict[str, list[str]] = {}
+    for dep in data.get("dependencies") or ():
+        for rel in dep.get("deployed_files") or ():
+            listed.setdefault(rel, []).append(dep["local_path"])
+    return {
+        row["value"]: (
+            tuple(listed.get(row["value"], ())),
+            tuple(row.get("owners") or ()),
+            row.get("active_owner"),
+        )
+        for row in data.get("deployments") or ()
+    }
+
+
 def _lock_identity(lock: Path) -> tuple[bytes, int, int]:
     stat = lock.stat()
     return lock.read_bytes(), stat.st_ino, stat.st_mtime_ns
@@ -68,10 +87,19 @@ def test_a_noop_install_never_republishes_the_lockfile(tmp_path: Path, apm_binar
         "dependencies": {"apm": [str(installed)]},
     }
     dump_yaml(manifest, project / "apm.yml")
-    for args in ((), (str(added),)):
+    lock = project / "apm.lock.yaml"
+    winner = str(installed)
+    shared = {f".claude/skills/s{i:02d}{leaf}" for i in range(3) for leaf in ("", "/SKILL.md")}
+    # The add, then a bare install that settles; both keep the first declared owner.
+    for args in ((), (str(added),), ()):
         result = _install(apm, project, env, *args)
         assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
-    lock = project / "apm.lock.yaml"
+        owners = _recorded_owners(lock)
+        assert set(owners) == shared, owners
+        assert all(owner == ((winner,), (winner,), winner) for owner in owners.values()), (
+            args,
+            owners,
+        )
     before = _lock_identity(lock)
 
     noop = _install(apm, project, env)
@@ -83,3 +111,4 @@ def test_a_noop_install_never_republishes_the_lockfile(tmp_path: Path, apm_binar
         "a no-op install re-published apm.lock.yaml (new inode or mtime)"
     )
     assert not list(project.glob("apm-atomic-*")), "a lock publish left its temp file"
+    assert _recorded_owners(lock) == owners
