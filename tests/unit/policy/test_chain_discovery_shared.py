@@ -525,3 +525,21 @@ def test_policy_disabled_by_env_accepts_only_the_documented_value(
 
     monkeypatch.setenv("APM_POLICY_DISABLE", value)
     assert policy_disabled_by_env() is disabled
+
+
+def test_a_required_admin_file_leaves_the_switch_requested_but_never_disabling(
+    monkeypatch, tmp_path
+) -> None:
+    """#6724 review: the one switch owner refuses APM_POLICY_DISABLE=1 under a required
+    admin file, so no command that reads it skips policy; the refusal line still sees it."""
+    from apm_cli.policy import admin_source
+    from apm_cli.policy.discovery import policy_disabled_by_env
+
+    required = admin_source.AdminPolicyFile(tmp_path / "policy.yml", "admin policy x", True)
+    monkeypatch.setenv("APM_POLICY_DISABLE", "1")
+    monkeypatch.setattr(admin_source, "required_admin_file", lambda: required)
+    assert policy_disabled_by_env() is False
+    assert policy_disabled_by_env(requested=True) is True
+
+    monkeypatch.setattr(admin_source, "required_admin_file", lambda: None)
+    assert policy_disabled_by_env() is True

@@ -468,6 +468,7 @@ def _inputs(
                 digest.put(f"policy-mtime:{name}", b"%d" % entry.stat().st_mtime_ns)
                 digest.file(f"policy:{name}", entry.path)
     _key_selected_policy_file(digest)
+    _key_admin_policy(digest)
     from apm_cli.install import verdict_inputs
 
     verdict_inputs.key_startup(digest, root, notice, surfaces)
@@ -503,6 +504,21 @@ def _key_selected_policy_file(digest: _Digest) -> None:
     value = selected_file_fingerprint(ref)
     if value is not None:
         digest.put("policy-source-file", value)
+
+
+def _key_admin_policy(digest: _Digest) -> None:
+    """The admin policy files are live inputs (#3703 slice 2, #6724 review): adding,
+    removing, tightening or replacing one never replays a verdict recorded without it.
+
+    The admin owner computes the identity; one it cannot compute never replays.
+    """
+    from apm_cli.policy.admin_source import admin_identity
+
+    try:
+        identity = admin_identity()
+    except Exception as exc:
+        raise ValueError("admin policy identity") from exc
+    digest.put("admin-policy", repr(identity).encode("utf-8", "surrogateescape"))
 
 
 # deps/lockfile.FRAMED_CONTENT_HASH_VERSION (asserted equal in the cells): importing

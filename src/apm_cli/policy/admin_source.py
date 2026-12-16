@@ -54,8 +54,10 @@ class AdminPolicyFile:
 def system_admin_policy_path() -> Path:
     """The system path an administrator writes, for this operating system."""
     if sys.platform == "win32":
-        root = os.environ.get("PROGRAMDATA") or r"C:\ProgramData"
-        return Path(root) / "apm" / "policy.yml"
+        from .admin_windows import program_data_dir
+
+        # The known folder, never the user-controlled PROGRAMDATA variable (#6724).
+        return program_data_dir() / "apm" / "policy.yml"
     if sys.platform == "darwin":
         return Path("/Library/Application Support/apm/policy.yml")
     return Path("/etc/apm/policy.yml")
@@ -202,6 +204,11 @@ def _read_dir_link(descriptor: int, where: Path, hops: int) -> Path:
 
 def _windows_trusted(descriptor: int, path: Path, *, system: bool) -> None:
     """The Windows owner and ACL check on the open file (#6724 threads 2 and 3)."""
+    from . import admin_windows
+
+    problem = admin_windows.trusted_file_problem(descriptor, system=system)
+    if problem is not None:
+        raise AdminPolicyRefused(f"{path} {problem}")
 
 
 def read_trusted(path: Path, *, system: bool) -> bytes:

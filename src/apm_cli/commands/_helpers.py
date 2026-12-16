@@ -751,7 +751,9 @@ def refuse_no_policy_with_selected_source(no_policy: bool, *, user_scope: bool =
     notice = seam_notice()
     if notice is not None:
         _rich_warning(notice, symbol="warning")
-    refusal = bypass_refusal(no_policy=no_policy, disabled_by_env=policy_disabled_by_env())
+    refusal = bypass_refusal(
+        no_policy=no_policy, disabled_by_env=policy_disabled_by_env(requested=True)
+    )
     if refusal is not None:
         _rich_error(refusal, symbol="error")
         sys.exit(1)

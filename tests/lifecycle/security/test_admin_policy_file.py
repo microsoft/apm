@@ -314,6 +314,35 @@ def test_a_required_admin_file_refuses_every_policy_bypass(
     assert not _deployed(world, "user")
 
 
+#: Every command that honours APM_POLICY_DISABLE=1 (#6724 review): the deprecated
+#: ``deps update`` route reaches the install policy gate without the command helper.
+_ENV_BYPASS_COMMANDS = {
+    "install": ["install"],
+    "update": ["update", "--yes"],
+    "deps-update": ["deps", "update"],
+}
+
+
+@pytest.mark.parametrize("command", sorted(_ENV_BYPASS_COMMANDS))
+def test_a_required_admin_file_refuses_the_env_bypass_on_every_command(
+    lifecycle_world: World, command: str
+) -> None:
+    world = lifecycle_world
+    assert _install(world, "project").returncode == 0
+    lock = world.project / "apm.lock.yaml"
+    before = lock.read_bytes()
+    admin = _admin_file(world, _deny(required=True))
+    world.env["APM_POLICY_DISABLE"] = "1"
+
+    result = driver.run(world, _ENV_BYPASS_COMMANDS[command], scope="project")
+
+    said = _output(result)
+    assert result.returncode == 1, said
+    assert said.count("[x]") == 1, said
+    assert admin.name in said and "APM_POLICY_DISABLE=1 is refused" in said, said
+    assert lock.read_bytes() == before
+
+
 @pytest.mark.parametrize("how", ["flag", "env"])
 def test_without_required_each_policy_bypass_works_as_today(
     lifecycle_world: World, how: str
