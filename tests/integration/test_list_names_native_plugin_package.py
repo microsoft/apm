@@ -180,12 +180,8 @@ def test_an_unreadable_user_lock_keeps_the_project_lock_package(
     assert plugin["source"]["package"] == "acme/commit-commands", plugin
 
 
-def test_a_project_override_keeps_the_user_lock_package(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A project settings entry overriding a user-installed APM plugin falls back to the
-    user lock's claim instead of reading as untracked (#6764 review)."""
-    _outside_ci(monkeypatch)
+def _user_installed_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A user-installed APM plugin (user lock + Claude install record) a project overrides."""
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     home = tmp_path / "home"
     home.mkdir()
@@ -216,6 +212,15 @@ def test_a_project_override_keeps_the_user_lock_package(
     )
     _cache_in_claude(tmp_path, plugin_id)
     monkeypatch.chdir(project)
+
+
+def test_a_project_override_keeps_the_user_lock_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A project settings entry overriding a user-installed APM plugin falls back to the
+    user lock's claim instead of reading as untracked (#6764 review)."""
+    _outside_ci(monkeypatch)
+    _user_installed_plugin(tmp_path, monkeypatch)
 
     listed = _list("-f", "json")
 
@@ -270,3 +275,21 @@ def test_a_same_id_entry_of_another_harness_never_folds(
     (location,) = codex[0]["locations"]
     assert location["status"] == "untracked", codex
     assert claude[0]["scope"] == "project", claude
+
+
+def test_a_ci_list_never_reads_the_user_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control for the cells above: under CI, apm list reads only the project scope, so the
+    user lock and the user install record are never listed (report 2.2)."""
+    _user_installed_plugin(tmp_path, monkeypatch)
+    monkeypatch.setenv("CI", "true")
+
+    listed = _list("-f", "json")
+
+    assert listed.exit_code == 0, listed.output
+    report = json.loads(listed.stdout)
+    assert {"scope": "user", "reason": "ci"} in report["context"]["scopes_not_read"], report
+    plugins = [item for item in report["items"] if item["kind"] == "plugin"]
+    assert all(item["scope"] == "project" for item in plugins), plugins
+    assert all(item["source"].get("layer") != "apm-user" for item in plugins), plugins
