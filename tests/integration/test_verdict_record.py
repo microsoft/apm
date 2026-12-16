@@ -2305,6 +2305,12 @@ def test_a_record_is_written_only_against_the_admin_bytes_the_run_enforced(
         pytest.param(".github/../custom", False, id="dotdot-escape"),
         pytest.param("./.github/../custom", False, id="dot-escape"),
         pytest.param(".github//x", False, id="empty-segment"),
+        # M1, the absolute class: every flavour is outside the keyed trees.
+        pytest.param("/.github/x", False, id="abs-slash"),
+        pytest.param("\\.github\\x", False, id="abs-backslash"),
+        pytest.param("C:/.github/x", False, id="abs-drive"),
+        pytest.param("//host/.github/x", False, id="abs-unc"),
+        pytest.param("~/.github/x", False, id="abs-home"),
         pytest.param(".github/agents", True, id="canonical-control"),
     ],
 )

@@ -319,6 +319,59 @@ def test_a_failing_lower_discovery_never_discards_the_admin_layer(tmp_path, monk
     assert blocks or denies, result
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes (a tmp seam fails the Windows ACL check)")
+@pytest.mark.parametrize("outcome", ["cache_miss_fetch_fail", "malformed"])
+def test_an_org_policy_that_failed_without_blocking_is_still_reported_under_the_admin_layer(
+    tmp_path, monkeypatch, outcome: str
+) -> None:
+    """#6724 M2: under fetch_failure_default warn, an org policy that failed to load used
+    to vanish beneath a loaded admin layer, so the command never warned that the org's
+    restrictions were not applied. The failure stays in unavailable_sources, routed
+    as the unresolved warning, while the admin deny is still enforced."""
+    from apm_cli.policy.discovery_support import PolicyFetchResult
+    from apm_cli.policy.outcome_routing import classify_discovery_outcome
+
+    admin = tmp_path / "admin.yml"
+    admin.write_text("name: admin\nversion: '1.0'\ndependencies:\n  deny: ['acme/x']\n")
+    admin.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(admin))
+
+    def failing(project_root, **_options):
+        return PolicyFetchResult(source="org:acme/.github", outcome=outcome, error="unreachable")
+
+    result = admin_source.with_admin_layer(failing)(tmp_path, no_cache=False, cache_only=False)
+    route = classify_discovery_outcome(result, fetch_failure_default="warn")
+
+    assert result.policy is not None and "acme/x" in result.policy.dependencies.effective_deny
+    assert [failed.source for failed in result.unavailable_sources] == ["org:acme/.github"]
+    assert route.unresolved and not route.blocks, route
+
+
+def test_the_admin_merge_names_both_sources_and_drops_partial_attribution() -> None:
+    """#6724 M3: the merge kept only the child's chain_sources and rule_origins, so
+    structured audit output could omit the machine policy and attribute its rules to
+    the child. Both layers' sources are named, in merge order, and the evidence that
+    covers only the child is cleared, as explicit composition does."""
+    from apm_cli.policy.attribution import RuleOrigins
+    from apm_cli.policy.discovery_support import PolicyFetchResult
+    from apm_cli.policy.parser import load_policy_text
+
+    policy, _ = load_policy_text("name: p\nversion: '1.0'\n")
+    admin = PolicyFetchResult(policy=policy, source="admin policy", outcome="found")
+    child = PolicyFetchResult(
+        policy=policy,
+        source="file:./allow.yml",
+        outcome="found",
+        chain_sources=["./allow.yml"],
+        rule_origins=RuleOrigins(size=1, rules={}),
+    )
+
+    merged = admin_source._merge_admin(admin, child)
+
+    assert merged.chain_sources == ["admin policy", "./allow.yml"], merged.chain_sources
+    assert merged.rule_origins is None
+
+
 class _FakeAclLibc:
     """The macOS ACL calls, answered per inode; every decision in _mac_acl runs for
     real (errno mapping, entry walk, tag check), only the OS calls are replaced."""
