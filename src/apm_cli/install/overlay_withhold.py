@@ -324,11 +324,9 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
 
 def establish_exclude(ctx) -> str | None:
     """Rewrite this clone's exclude block in place before any personal write (#6608
-    FPpIu): it keeps the receipted files out of git, and a block that cannot be
-    rewritten now would leave this run's new files stageable once published. The
-    post-commit publish adds their exact lines (a folder line here would hide a
-    ``.gitignore`` negation from the C3d probe). Why it cannot be, else ``None``."""
-    from apm_cli.install.overlay_state import EXCLUDE_DISPLAY, exclude_target
+    FPpIu) and hand it to :func:`cover_personal`, which adds each personal file's exact
+    line before its bytes are written. Why it cannot be established, else ``None``."""
+    from apm_cli.install.overlay_state import exclude_target
     from apm_cli.utils.atomic_io import atomic_write_text
 
     located = exclude_target(ctx.project_root)
@@ -346,11 +344,65 @@ def establish_exclude(ctx) -> str | None:
         text = data.decode("utf-8", errors="surrogateescape")
         atomic_write_text(exclude, text, normalize_line_endings=False, errors="surrogateescape")
     except (OSError, ValueError) as error:
-        reason = getattr(error, "strerror", None) or str(error)
-        return (
-            f"APM could not update {EXCLUDE_DISPLAY} ({reason}), so git could stage "
-            "them; make it writable, then retry"
-        )
+        return exclude_failure(error)
+    _remember_cover(Path(ctx.project_root), located, text)
+    return None
+
+
+def exclude_failure(error: Exception) -> str:
+    from apm_cli.install.overlay_state import EXCLUDE_DISPLAY
+
+    reason = getattr(error, "strerror", None) or str(error)
+    return (
+        f"APM could not update {EXCLUDE_DISPLAY} ({reason}), so git could stage "
+        "them; make it writable, then retry"
+    )
+
+
+_COVER = "personal-exclude-cover"
+
+
+def _remember_cover(root: Path, located, text: str) -> None:
+    """The block :func:`cover_personal` grows: the receipt and the lines it holds now
+    (a killed run's over-exclusion stays until the publish settles it)."""
+    import re
+
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.install.overlay_state import _block_patterns, load_receipt
+
+    memo = invocation_memo(_COVER)
+    if memo is None:
+        return
+    try:
+        offset = root.resolve().relative_to(located[1]).as_posix()
+    except ValueError:
+        return
+    prefix = "" if offset == "." else offset + "/"
+    lines = (re.sub(r"\\(.)", r"\1", p[1:]) for p in _block_patterns(text, located[1]))
+    paths = {*load_receipt(root), *(p[len(prefix) :] for p in lines if p.startswith(prefix))}
+    state = {"located": located, "paths": paths}
+    memo[os.fspath(root)] = memo[os.fspath(root.resolve())] = state
+
+
+def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
+    """Add *keys* (exact files relative to *root*) to this run's exclude block before
+    they are written (#6608 FPpIu): a run killed before its post-commit publish leaves
+    only over-exclusion, which that publish settles to the receipted lines. Never a
+    folder line: it would outrank a ``.gitignore`` negation (C3d). Returns why the block
+    cannot take them, else ``None``. cost: one exclude read and write per batch (a
+    skill folder, or one other file) holding a path the block lacks; none otherwise."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.install.overlay_state import sync_exclude
+
+    memo = invocation_memo(_COVER) or {}
+    state = memo.get(os.fspath(root)) or memo.get(os.fspath(root.resolve()))
+    if state is None or not (new := set(keys) - state["paths"]):
+        return None
+    state["paths"] |= new
+    try:
+        sync_exclude(root, state["paths"], state["located"])
+    except (OSError, ValueError) as error:
+        return exclude_failure(error)
     return None
 
 
@@ -358,7 +410,9 @@ def publish_established(ctx) -> None:
     """Publish this run's personal state once its lockfile commits, unless its exclude
     block was never established: then no personal file was written and the receipt,
     saved choice and exclude file stay as they were (#6608 FN7M0, FPpIu)."""
-    if getattr(ctx, "personal_exclude_refused", None):
+    from apm_cli.core.deployment_personal import exclude_refused
+
+    if getattr(ctx, "personal_exclude_refused", None) or exclude_refused():
         ctx.personal_publish = []
         return
     from apm_cli.install.harness_overlay import publish_personal
