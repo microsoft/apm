@@ -159,7 +159,9 @@ def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
         "the evidence of [req-lk-024](/apm/specs/openapm-v01/#req-lk-024), never a lockfile hash alone,",
         "lockfile, and MUST write it only to a path that the project's version",
         "MUST emit a diagnostic naming it. (f) It MUST NOT natively activate a",
-        "where clause (c) or (d) permits removal. A plugin's content for a",
+        "lockfile requires nothing because of it, and the consumer removes the",
+        "otherwise skips its deployment with the req-tg-011 diagnostic. (g)",
+        "apply the root-digest drift check of this requirement to the plugin",
         "project manifest that declares an empty `targets:` list, term (a) is the",
         "consumer MUST reject an empty `targets:` list before any write, with a",
         "records are preserved and migrated under clauses (c) and (d) of",
@@ -184,9 +186,9 @@ def _write_manifest(root: Path, body: str) -> Path:
 @pytest.mark.xfail(
     strict=True,
     reason=(
-        "#6615: deviation ahead of proposed amendment 0.1.89 (INT R-6613): APM accepts an empty "
-        "targets: list that OpenAPM v0.1 req-tg-008 rejects; remove this mark in the cut that "
-        "adopts 0.1.89 (req-tg-008 revised in the editor's draft)"
+        "#6299: deviation ahead of proposed amendment 0.1.89 (#6615, INT R-6613): APM accepts an "
+        "empty targets: list that OpenAPM v0.1 req-tg-008 rejects; remove this mark in the cut "
+        "that adopts 0.1.89 (req-tg-008 revised in the editor's draft)"
     ),
 )
 def test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests(

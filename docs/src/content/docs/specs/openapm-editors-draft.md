@@ -168,8 +168,19 @@ MUST emit a diagnostic naming it. (f) It MUST NOT natively activate a
 plugin at project scope under [Section 8.5.11](/apm/specs/openapm-v01/#8511-native-plugin-activation-profile): it MUST NOT deploy a plugin
 root under the project profile root, generate or change the project
 marketplace file, or write a project-scope activation entry, except
-where clause (c) or (d) permits removal. A plugin's content for a
-harness the developer selects is personal output under clause (e). (g) In a user-scope manifest, the
+removal under clause (d) or [req-lk-024](/apm/specs/openapm-v01/#req-lk-024). Notwithstanding
+[req-na-004](/apm/specs/openapm-v01/#req-na-004), a `native_plugin` record that clause (c) preserves adds
+nothing to the set of plugins activated at project scope, the next
+lockfile requires nothing because of it, and the consumer removes the
+plugin root, marketplace entry and activation entries that it names
+only under clause (d) or req-lk-024. A plugin's content for a harness
+the developer selects is personal output under clause (e). For a
+schema-bearing Agent Plugins v1 dependency,
+[req-tg-011](/apm/specs/openapm-v01/#req-tg-011) governs that output:
+the consumer registers the dependency under
+[req-tg-013](/apm/specs/openapm-v01/#req-tg-013) only where the
+registration writes solely to paths that clause (e) admits, and
+otherwise skips its deployment with the req-tg-011 diagnostic. (g) In a user-scope manifest, the
 consumer MUST reject an empty `targets:` list before any write, with a
 diagnostic naming the declaration.
 
@@ -247,7 +258,11 @@ read instead:
 > (f) of [req-mf-030](#req-mf-030) forbids project-scope native activation,
 > and clause (c) preserves a prior `native_plugin` record byte for byte;
 > the deployed plugin roots and the generated marketplace file that such a
-> record names stay project files under this requirement.
+> record names stay project files under this requirement. Until clause
+> (d) of [req-mf-030](#req-mf-030) or [req-lk-024](/apm/specs/openapm-v01/#req-lk-024) removes the record, the consumer MUST
+> apply the root-digest drift check of this requirement to the plugin
+> roots it names, without writing to them, and MUST report a mismatch
+> with the drift diagnostic this requirement defines.
 
 The req-na-002 lockfile-only derivation, its ignore-file prohibition and
 its requirements-manifest note are unchanged, as are
@@ -663,6 +678,14 @@ consumer deploys personal targets it MUST:
   and keep and name edited ones, under the [req-lk-024](/apm/specs/openapm-v01/#req-lk-024)
   evidence; native activation for a personal target follows 0.1.89
   clause (f).
+
+Through that cross-reference, adopting 0.1.94 forbids project-scope
+native activation for the personal targets of any team, not only an
+empty one (accepted by the #6608 scope owner, INT, 16 Dec), and the
+[req-na-002](/apm/specs/openapm-v01/#req-na-002) back-reference of 0.1.89
+adds "or a personal target under amendment 0.1.94". Under
+[req-tg-008](/apm/specs/openapm-v01/#req-tg-008), term (a) also includes
+the personal targets that 0.1.94 admits beside any team target set.
 
 Outside a git working copy, or with no team target set, there are no
 personal targets and selection is as in OpenAPM v0.1 Section 8.4.
