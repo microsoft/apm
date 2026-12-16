@@ -36,6 +36,14 @@ def verified_bytes(path: str | os.PathLike[str]) -> bytes | None:
     return None if registry is None else registry.read_sealed(path)
 
 
+def reraise_integrity(exc: BaseException) -> None:
+    """Re-raise *exc* when it is the sealed-image refusal: a broad ``except`` that
+    tolerates an unreadable file must never swallow an integrity failure."""
+    registry = loaded_sealed_files()
+    if registry is not None and isinstance(exc, registry.SealedImageChangedError):
+        raise exc
+
+
 def read_package_text(path: str | os.PathLike[str]) -> str:
     """``Path(path).read_text(encoding="utf-8")``, from a sealed member's verified bytes.
 

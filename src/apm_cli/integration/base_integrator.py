@@ -28,6 +28,7 @@ from apm_cli.utils.path_security import (
 from apm_cli.utils.paths import is_within, relative_to, stored_alias
 from apm_cli.utils.realpath import resolve_path
 from apm_cli.utils.sealed_files import member_digest
+from apm_cli.utils.sealed_probe import verified_bytes
 
 if TYPE_CHECKING:
     from apm_cli.core.deployment_ledger import OverwriteGate
@@ -780,7 +781,11 @@ class BaseIntegrator:
                 return False
             try:
                 target_bytes = _read_bytes_no_follow(target_path)
-                source_bytes = _read_bytes_no_follow(source_path)
+                # A sealed member compares as its verified bytes (#5838); a member
+                # changed after its seal raises the refusal, never adopted.
+                source_bytes = verified_bytes(source_path)
+                if source_bytes is None:
+                    source_bytes = _read_bytes_no_follow(source_path)
             except _SymlinkRaceError:
                 # The path turned into a symlink between the pre-check
                 # and the open() -- treat as non-identical so the caller

@@ -15,6 +15,7 @@ from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
 from apm_cli.utils.paths import portable_relpath
 from apm_cli.utils.sealed_probe import read_package_text
+from apm_cli.utils.sealed_probe import reraise_integrity as _reraise_integrity
 from apm_cli.utils.yaml_io import load_frontmatter, loads_frontmatter
 
 if TYPE_CHECKING:
@@ -376,7 +377,8 @@ class PromptIntegrator(BaseIntegrator):
             else:
                 try:
                     _meta = load_frontmatter(str(source_file)).metadata
-                except Exception:
+                except Exception as exc:
+                    _reraise_integrity(exc)
                     _meta = {}
                 if _is_workflow_shape(_meta):
                     files_skipped += 1
