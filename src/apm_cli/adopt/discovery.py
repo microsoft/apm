@@ -36,8 +36,13 @@ from .manifest_edit import local_directory, package_entry, read_manifest
 from .safety import MAX_DEPTH, MAX_ENTRIES, checked_file, checked_path, checked_tree
 
 
-def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
-    """Invert scope-resolved profiles, including legacy skill roots, once per path."""
+def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str, Path]]:
+    """Invert scope-resolved profiles, including legacy skill roots, once per path.
+
+    Each finding carries the boundary it is read within: the scan root, or for a
+    target whose user root an env variable places outside it (HERMES_HOME=/mnt/hermes)
+    that validated root itself (#6784), in traversal here and admission in discover.
+    """
     # Read every target where `apm install [-g]` places it: the same scope-resolved
     # profiles (resolve_targets), never a second expansion (#6784).
     # A scan reports a linked target root as unsafe below, rather than aborting, and an
@@ -60,7 +65,8 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
     profiles = profiles + resolve_skill_layout(profiles, legacy_skill_paths=True)
     directories: dict[Path, str] = {}
     shallow: set[Path] = set()
-    outside: dict[str, Path] = {}
+    outside: dict[str, tuple[Path, str]] = {}
+    boundaries: dict[Path, Path] = {}
     for profile in profiles:
         configured, lexical = _as_configured(profile, root, user_scope=user_scope)
         queued: list[tuple[Path, str | None]] = []
@@ -78,9 +84,16 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
             directory = lexical(directory)
             if not _within(directory, root):
                 # An env-configured root outside the scan root (HERMES_HOME=/mnt/hermes,
-                # CODEX_HOME=/mnt/codex) is named once, never scanned or refused (#6784).
-                outside.setdefault(profile.name, configured or directory)
-            elif primitive is None:
+                # CODEX_HOME=/mnt/codex) is read within that root once validated; any
+                # other is named once with why, never scanned (#6784).
+                boundary, why = _source_boundary(configured, root)
+                if boundary is None or not _within(directory, boundary):
+                    outside.setdefault(profile.name, (configured or directory, why))
+                    continue
+                if primitive is None:
+                    continue  # only the harness's known layout, never the root's listing
+                boundaries[directory] = boundary
+            if primitive is None:
                 shallow.add(directory)
             else:
                 directories[directory] = primitive
@@ -97,24 +110,27 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
     if (root / "SKILL.md").exists():
         found[root] = "package"
     count = 0
-    pending = [(directory, kind, 0) for directory, kind in directories.items()]
-    pending.extend((d, "native", MAX_DEPTH) for d in shallow if d not in directories)
+    pending = [(d, kind, 0, boundaries.get(d, root)) for d, kind in directories.items()]
+    pending.extend(
+        (d, "native", MAX_DEPTH, boundaries.get(d, root)) for d in shallow if d not in directories
+    )
     visited: set[Path] = set()
+    within: dict[Path, Path] = {}
     while pending:
-        directory, kind, depth = pending.pop()
+        directory, kind, depth, boundary = pending.pop()
         if directory in visited:
             continue
         visited.add(directory)
         try:
-            checked_path(directory, root)
+            checked_path(directory, boundary)
         except ValueError:
             if directory.exists() or directory.is_symlink():
-                found[directory] = "unsafe"
+                found[directory], within[directory] = "unsafe", boundary
             continue
         if not directory.is_dir():
             continue
         if (directory / "SKILL.md").exists() or manifest_file(directory).exists():
-            found[directory] = "package"
+            found[directory], within[directory] = "package", boundary
             continue
         for child in directory.iterdir():
             count += 1
@@ -122,17 +138,42 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
                 raise ValueError(
                     "Discovery entry limit exceeded. Narrow the project before retrying."
                 )
+            within[child] = boundary
             if child.is_symlink():
                 found[child] = "unsafe"
             elif child.is_file():
                 found[child] = kind
             elif child.is_dir() and depth < MAX_DEPTH:
-                pending.append((child, kind, depth + 1))
+                pending.append((child, kind, depth + 1, boundary))
             elif not child.is_dir() or kind != "native":
                 found[child] = "unsafe"
-    found.update((path, f"outside:{name}") for name, path in outside.items())
+    for name, (path, why) in outside.items():
+        found[path] = f"outside:{name}:{why}"
     found.update((root / name, f"unresolved:{name}") for name in unresolved)
-    return sorted(found.items(), key=lambda item: item[0].as_posix())
+    return sorted(
+        ((path, kind, within.get(path, root)) for path, kind in found.items()),
+        key=lambda item: item[0].as_posix(),
+    )
+
+
+def _source_boundary(configured: Path | None, root: Path) -> tuple[Path | None, str]:
+    """A configured user root outside *root* as the boundary it is read within, or why not.
+
+    It must be an existing real directory (not a link) that does not hold the home
+    folder and is not inside the project, so reading it never widens the scan past
+    that one target's root and never records what the project scan reads (#6784).
+    """
+    if configured is None:
+        return None, "not scanned"
+    if configured.is_symlink() or not configured.is_dir():
+        return None, "not scanned: the configured root is not a real directory"
+    real = configured.resolve()  # containment is judged on real paths, links allowed above
+    if root.resolve().is_relative_to(real):
+        return None, "not scanned: the configured root contains the home folder"
+    if real.is_relative_to(Path.cwd().resolve()):
+        # The project scan reads it; a second, user-scope record would duplicate it.
+        return None, "not scanned: the configured root is inside the project"
+    return configured, ""
 
 
 def _as_configured(profile: Any, root: Path, *, user_scope: bool) -> tuple[Path | None, Any]:
@@ -170,6 +211,17 @@ def _within(path: Path, root: Path) -> bool:
     lexical = Path(os.path.normpath(path))
     # The root may itself be reached through a link (macOS /var -> /private/var).
     return any(lexical.is_relative_to(base) for base in (os.path.normpath(root), root.resolve()))
+
+
+def _finding_path(path: Path, root: Path, boundary: Path) -> str:
+    """A finding's path: under the scan root relative, under an outside root absolute."""
+    if path.is_relative_to(root):
+        return path.relative_to(root).as_posix()
+    if boundary != root:
+        from apm_cli.core.json_envelope import local_path_field
+
+        return local_path_field(path, mode="text")  # CI logs never name its parents
+    return str(path)
 
 
 def _managed_paths(consumer: Path, root: Path) -> set[Path]:
@@ -229,10 +281,11 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
             )
     supported: list[tuple[dict[str, Any], Path, Path]] = []
     root_contexts = {root / name for name in catalog_root_context_markers()}
-    for path, kind in _inventory(root, user_scope=user_scope):
+    for path, kind, boundary in _inventory(root, user_scope=user_scope):
         if kind.startswith("outside:"):
             from apm_cli.core.json_envelope import local_path_field
 
+            name, why = kind[8:].split(":", 1)
             where = "the home folder" if user_scope else "the project"
             label = local_path_field(path, mode="text")  # CI logs never name its parents
             findings.append(
@@ -240,7 +293,7 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
                     "path": label,
                     "kind": "native",
                     "status": "unsupported",
-                    "reason": f"{kind[8:]} files at {label} are outside {where} and were not scanned",
+                    "reason": f"{name} files at {label} are outside {where} and were {why}",
                     "dependency": None,
                 }
             )
@@ -262,7 +315,7 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
             )
             continue
         finding = {
-            "path": path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path),
+            "path": _finding_path(path, root, boundary),
             "kind": kind,
             "status": "unsupported",
             "reason": (
@@ -276,7 +329,7 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
         }
         findings.append(finding)
         try:
-            checked_path(path, root)
+            checked_path(path, boundary)
             if kind == "unsafe":
                 raise ValueError("Unsafe path; use a regular directory within the discovery root.")
             if any(path == owned or path.is_relative_to(owned) for owned in managed) or (
@@ -287,7 +340,7 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
                 )
                 continue
             if kind != "package":
-                checked_file(path, root)
+                checked_file(path, boundary)
                 continue
             if path == consumer or consumer.is_relative_to(path):
                 finding.update(
@@ -295,9 +348,9 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
                     reason="Source contains the consumer; self-dependencies are refused.",
                 )
                 continue
-            checked_tree(path, root)
+            checked_tree(path, boundary)
             if manifest_file(path).exists():
-                read_manifest(manifest_file(path), root)
+                read_manifest(manifest_file(path), boundary)
             admission = validate_apm_package(path, read_only=True)
             if not admission.is_valid:
                 finding["reason"] = (
