@@ -109,15 +109,39 @@ def test_an_admin_file_anyone_can_change_is_refused_never_honoured(
     assert not _deployed(world, "user")
 
 
-def test_a_required_admin_file_whose_policy_cannot_resolve_fails_closed(
-    lifecycle_world: World,
+_NOT_ROOT = pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="root reads a mode-000 file"
+)
+
+
+def _flawed_admin(world: World, flaw: str) -> Path:
+    folder = world.root / "admin"
+    folder.mkdir(exist_ok=True)
+    path = folder / "admin-policy.yml"
+    world.env[ADMIN_ENV] = str(path)
+    required = {"name": "admin", "version": "1.0", "required": True}
+    if flaw == "unparsable":
+        path.write_text("required: true\nname: [unclosed\n", encoding="utf-8")
+    elif flaw == "unresolvable":
+        extends = str(folder / "missing-parent.yml")
+        path.write_text(yaml.safe_dump({**required, "extends": extends}), encoding="utf-8")
+    elif flaw == "unreadable":
+        path.write_text(yaml.safe_dump(required), encoding="utf-8")
+    if path.exists():
+        path.chmod(0o000 if flaw == "unreadable" else 0o644)
+    return path
+
+
+@pytest.mark.parametrize(
+    "flaw",
+    ["missing", pytest.param("unreadable", marks=_NOT_ROOT), "unparsable", "unresolvable"],
+)
+def test_a_required_admin_file_that_cannot_load_fails_closed_with_one_error(
+    lifecycle_world: World, flaw: str
 ) -> None:
+    """Missing, unreadable (EACCES), unparsable or unresolvable: one [x] names the file."""
     world = lifecycle_world
-    missing = world.root / "admin" / "missing-parent.yml"
-    admin = _admin_file(
-        world,
-        {"name": "admin", "version": "1.0", "required": True, "extends": str(missing)},
-    )
+    admin = _flawed_admin(world, flaw)
 
     result = _install(world, "user")
 
@@ -125,6 +149,28 @@ def test_a_required_admin_file_whose_policy_cannot_resolve_fails_closed(
     named = [line for line in _output(result).splitlines() if "[x]" in line and admin.name in line]
     assert len(named) == 1, _output(result)
     assert "APM_POLICY_SOURCE" not in _output(result), _output(result)
+    assert not _deployed(world, "user")
+
+
+def test_a_host_qualified_extends_in_the_admin_file_is_refused_without_a_fetch(
+    lifecycle_world: World,
+) -> None:
+    """req-pl-004 as written: a local admin leaf cannot extend a host-qualified policy;
+    it is refused when the file is parsed, so nothing is fetched."""
+    world = lifecycle_world
+    path = "/policies/admin-allow.yml"
+    body = yaml.safe_dump(policy_documents()["allow"]).encode()
+    world.services.script(SOURCE_HOST, path, 200, {"Content-Type": "text/yaml"}, body)
+    admin = _admin_file(
+        world, {"name": "admin", "version": "1.0", "extends": f"https://{SOURCE_HOST}{path}"}
+    )
+
+    result = _install(world, "user")
+
+    assert result.returncode == 1, _output(result)
+    named = [line for line in _output(result).splitlines() if "[x]" in line and admin.name in line]
+    assert len(named) == 1 and "cross-host reference rejected" in named[0], _output(result)
+    assert not [e for e in world.services.egress_log() if e.get("host") == SOURCE_HOST]
     assert not _deployed(world, "user")
 
 
@@ -163,34 +209,6 @@ def test_without_required_each_policy_bypass_works_as_today(
 
     assert result.returncode == 0, _output(result)
     assert _deployed(world, "user")
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="req-pl-004 rejects a file leaf extending an https host; ruling pending on #6724",
-)
-def test_a_required_admin_file_uses_a_fresh_cached_policy_offline(lifecycle_world: World) -> None:
-    world = lifecycle_world
-    path = "/policies/admin-allow.yml"
-    body = yaml.safe_dump(policy_documents()["allow"]).encode()
-    world.services.script(SOURCE_HOST, path, 200, {"Content-Type": "text/yaml"}, body)
-    _admin_file(
-        world,
-        {
-            "name": "admin",
-            "version": "1.0",
-            "required": True,
-            "extends": f"https://{SOURCE_HOST}{path}",
-        },
-    )
-    online = _install(world, "user")
-    assert online.returncode == 0, _output(online)
-    world.services.script(SOURCE_HOST, path, 503, {"Content-Type": "text/yaml"}, b"down")
-
-    offline = _install(world, "user")
-
-    assert offline.returncode == 0, _output(offline)
-    assert "[x]" not in _output(offline), _output(offline)
 
 
 def test_the_test_seam_says_so_once_on_every_command(lifecycle_world: World) -> None:
