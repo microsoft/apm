@@ -594,15 +594,6 @@ class _JourneyModel:
         self.seen.add(cell_id)
 
 
-def _profile_writes_checkout(args: tuple[str, ...]) -> bool:
-    """profile apply or reset outside a preview (they write the checkout, not APM_HOME)."""
-    return (
-        args[:1] == ("profile",)
-        and args[1:2] in (("apply",), ("reset",))
-        and ("--dry-run" not in args)
-    )
-
-
 def _killed_only(facts) -> bool:
     """Whether a killing seam ended every apm command of the step (#6668 review)."""
     return not facts.apm and any(command.killed for command in facts.commands)
@@ -969,11 +960,7 @@ class JourneyRun:
         """One apm command with I1-I9 (check_cross_cutting) around it."""
         scope = step.get("scope", "project")
         args = driver.command_args(_sub(line))
-        # profile apply and reset write this checkout's copies and its .git/apm record,
-        # so their write set is checked as a writer's; a preview stays read-only and its
-        # empty write set is enforced (#6668 review). Runner-only: no oracle derives
-        # from this, mutates() stays the owner of APM's mutating commands.
-        mutating = mutates(args) or _profile_writes_checkout(args)
+        mutating = mutates(args)
         model = _JourneyModel(bool(step.get("converged")), cells, self.seen)
         before = self._observe(step)
         command = self._execute(line, scope=scope)
