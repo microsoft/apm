@@ -662,8 +662,11 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
     folders: list[int] = []
     try:
         written = _copier_listing(source, source_side=True, folders=folders)
+        image_root = len(folders)
         image = _copier_listing(install_path, source_side=False, folders=folders)
         if written is None or image is None or _shape(image) != _shape(written, copied=True):
+            return False
+        if not _root_as_copier_creates(folders[image_root]):
             return False
         proven = _paired_files(written, image, manifest_file(install_path).name)
     except OSError:
@@ -767,6 +770,14 @@ def _copier_listing(
             else:
                 listing[rel] = ("file", 0, (folder, child.name))
     return listing
+
+
+def _root_as_copier_creates(descriptor: int) -> bool:
+    """Whether the image root has the mode the copier gives it (``mkdir`` under this
+    process's umask); a root widened since is not its output, so it is recopied."""
+    from apm_cli.cache.deploy_store import process_umask
+
+    return stat.S_IMODE(os.fstat(descriptor).st_mode) == 0o777 & ~process_umask()
 
 
 def _shape(listing: dict[str, tuple[str, int, str]], *, copied: bool = False) -> dict:
