@@ -566,6 +566,7 @@ def name_stageable_personal(ctx) -> None:
     from apm_cli.install.frozen_withdrawal import after_frozen_verdict
 
     def check() -> None:
+        from apm_cli.install.overlay_ignore import published_negations
         from apm_cli.install.overlay_state import (
             contained_file,
             ignore_rules,
@@ -576,8 +577,12 @@ def name_stageable_personal(ctx) -> None:
 
         root = ctx.project_root
         personal = sorted(path for path in load_receipt(root) if contained_file(root, path))
-        rules = ignore_rules(root, personal)
-        exposed = [p for p in personal if rules is not None and stageable_rule(rules.get(p))]
+        rules = published_negations(root, personal)  # one probe per run (#6608 C3d)
+        if rules is not None:
+            exposed = [p for p in personal if rules.get(p)]
+        else:
+            rules = ignore_rules(root, personal)
+            exposed = [p for p in personal if rules is not None and stageable_rule(rules.get(p))]
         for path in exposed:
             source, line, pattern = (rules or {}).get(path) or ("", "", "")
             why = (

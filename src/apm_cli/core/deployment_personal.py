@@ -208,6 +208,27 @@ def line_break_personal_refusal(rel_path: str) -> str | None:
     )
 
 
+def negated_personal_refusal(rel_path: str, target_path: Path) -> str | None:
+    """The one line for a personal file a git ignore negation re-includes, else ``None``
+    (#6608 C3d clause (e)): the exclude block cannot keep it out of git, so a personal
+    harness never writes it. Asked before the write (install/overlay_ignore)."""
+    if not personal_writer(*_WRITER.get()):
+        return None
+    key = rel_path.replace("\\", "/")
+    parts = Path(key).parts
+    if not parts or Path(key).is_absolute() or target_path.parts[-len(parts) :] != parts:
+        return None
+    from apm_cli.install.overlay_ignore import negating_rule
+
+    rule = negating_rule(target_path.parents[len(parts) - 1], key)
+    if rule is None:
+        return None
+    return (
+        f"Not writing {key} for you: {rule[0]}:{rule[1]}:{rule[2]} re-includes it, so git "
+        "would stage a personal copy. Drop that negation to get the file."
+    )
+
+
 def tracked_mark(rel_path: str) -> bool:
     """Whether git tracks *rel_path* under this run's personal roots (the F-E marks)."""
     from apm_cli.core.invocation_memo import invocation_memo

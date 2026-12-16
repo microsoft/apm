@@ -1384,20 +1384,19 @@ class SkillIntegrator(BaseIntegrator):
                 )
                 if not (target_existed or kept):  # a deleted tracked skill stays deleted (F-E)
                     kept = self.keeps_tracked(target_skill_dir, rel_path, mine, force, diagnostics)
-            if kept:
-                self._skill_can_complete = False
-                continue
-
-            copied = self._copy_skill_bundle(
-                package_path,
-                target_skill_dir,
-                project_root,
-                ignore=native_ignore,
-                managed_files=collision_managed,
-                force=force,
-                diagnostics=diagnostics,
-                unchanged=unchanged,
-            )
+                if kept:
+                    self._skill_can_complete = False
+                    continue
+                copied = self._copy_skill_bundle(
+                    package_path,
+                    target_skill_dir,
+                    project_root,
+                    ignore=native_ignore,
+                    managed_files=collision_managed,
+                    force=force,
+                    diagnostics=diagnostics,
+                    unchanged=unchanged,
+                )
             if target_skill_dir / "SKILL.md" in copied:
                 all_target_paths.append(target_skill_dir)
                 if is_primary:
