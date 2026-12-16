@@ -9,6 +9,7 @@ updates the CLI binary.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -53,6 +54,15 @@ def _refuse(code: str, message: str) -> None:
     raise JsonOutcome(refusal_report(code, message), 1)
 
 
+# A word every shell (POSIX, cmd, PowerShell) reads literally, unquoted.
+_PLAIN_WORD = re.compile(r"[A-Za-z0-9_.:/-][A-Za-z0-9_.:/#@+-]*")
+
+
+def _plain_words(words: Sequence[str]) -> bool:
+    """Whether *words* print as typed; otherwise the remedy omits them (no quoting)."""
+    return bool(words) and all(_PLAIN_WORD.fullmatch(word) for word in words)
+
+
 def _resolve_scope(
     global_: bool,
     check_only: bool,
@@ -66,7 +76,6 @@ def _resolve_scope(
     *packages* is the user's selection; the no-project preview repeats it.
     """
     from apm_cli.core.scope import InstallScope, get_manifest_path
-    from apm_cli.install.manifest_journal import shell_words
 
     if check_only:
         # Refused in every scope: --check never means "apply" in JSON output.
@@ -81,7 +90,7 @@ def _resolve_scope(
             _refuse(MANIFEST_NOT_FOUND, "No apm.yml found in the APM user home.")
         return InstallScope.USER, manifest_path.parent
     if project_manifest is None:
-        selection = f" {shell_words(list(packages))}" if packages else ""
+        selection = "".join(f" {p}" for p in packages) if _plain_words(packages) else ""
         _refuse(
             PROJECT_SCOPE_REQUIRED,
             "Cannot update: no project apm.yml found. JSON output updates dependencies only: "
