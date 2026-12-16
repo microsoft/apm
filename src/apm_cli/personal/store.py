@@ -211,15 +211,25 @@ def find_checkout(project: Path) -> Checkout | None:
     point back at it. A ``.git`` that is a link is refused before anything is
     resolved, so no checkout can reach another checkout's record.
     """
-    project = Path(os.path.realpath(project))
+    import stat
+
+    from ..utils.path_security import is_link_stat
+    from ..utils.realpath import resolve_path
+
+    # One lstat per folder: the resolved project has no link on its path, so a
+    # ``.git`` folder that is not a link is its own resolved form.
+    project = resolve_path(Path(project))
     for candidate in (project, *project.parents):
         marker = candidate / ".git"
-        if _linked_marker(marker):
+        try:
+            info = os.lstat(marker)
+        except FileNotFoundError:
+            continue
+        if is_link_stat(info):
             raise ProfileError(f"The checkout marker {marker} is a link; it is not followed.")
-        if marker.is_dir():
-            return Checkout(project=project, git_dir=Path(os.path.realpath(marker)))
-        if os.path.lexists(marker):
-            return Checkout(project=project, git_dir=_linked_worktree(candidate, marker))
+        if stat.S_ISDIR(info.st_mode):
+            return Checkout(project=project, git_dir=marker)
+        return Checkout(project=project, git_dir=_linked_worktree(candidate, marker))
     return None
 
 
