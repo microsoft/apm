@@ -1,0 +1,25 @@
+{
+  "issue": 6765,
+  "pr": [
+    6765
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "A logged GitLab token is masked in full. The .mcp.json value scrubber covered only glpat- and stopped at the first '.', the git diagnostic redactor also stopped at '.', and credential_rendering.redact_secrets had no GitLab pattern, so a routable (dotted) token or a non-PAT prefix kept characters in diagnostics. One owner, credential_rendering.gitlab_token_pattern, now names every documented GitLab prefix and masks through '.' and '-' segments; all three redactors build from it, and an architecture rule keeps the prefixes in that owner.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "why_missed": "three redactors each carried their own GitLab mask; the cells used only plain glpat- tokens, never a routable token with '.' segments or another documented prefix, and no cell drove a GitLab token through redact_secrets",
+  "note": "PR-keyed",
+  "regression_tests": [
+    "tests/unit/test_gitlab_token_masking.py::test_a_dotted_gitlab_token_is_masked_in_full",
+    "tests/unit/test_gitlab_token_masking.py::test_a_plain_gitlab_token_is_masked_and_the_sentence_keeps_its_bytes",
+    "tests/unit/test_gitlab_token_masking.py::test_every_documented_gitlab_token_prefix_is_masked_in_full",
+    "tests/unit/test_gitlab_token_masking.py::test_one_owner_names_every_documented_gitlab_token_prefix",
+    "tests/unit/test_gitlab_token_masking.py::test_each_output_that_renders_through_the_owner_masks_the_whole_token",
+    "tests/integration/test_config_credential_rendering_lifecycle.py::test_every_documented_gitlab_token_form_is_masked_in_mcp_output"
+  ],
+  "negative_control": "mutation: src/apm_cli/core/plugin_manifest.py _KNOWN_SECRET_TOKEN_RE restores r\"|glpat-[A-Za-z0-9_-]{20,}\" -> tests/unit/test_gitlab_token_masking.py::test_a_dotted_gitlab_token_is_masked_in_full fails with the tail after '.' unmasked, and rule transport-platform-gitlab-token-mask-owner reports the literal"
+}

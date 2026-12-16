@@ -1321,6 +1321,18 @@ def _sync_integrations_after_uninstall(
             logger=logger,
         )
     )
+    # Survivors rebuild in the rank install uses, so a same-name agent, prompt or
+    # instruction keeps its declared winner after an uninstall (#6610).
+    from ...core.scope import manifest_root as _manifest_root
+    from ...install.skill_winners import project_declaration_order as _declared_rank
+    from ...integration.same_name_winners import rebuild_rank
+
+    validated_survivors = sorted(
+        validated_survivors,
+        key=rebuild_rank(
+            lockfile, _declared_rank(_manifest_root(project_root, user_scope=user_scope), lockfile)
+        ),
+    )
 
     # Phase 2 re-integration walks the on-disk primitive set after Phase 1
     # has removed the uninstalled package's files. The process-scoped
@@ -1602,6 +1614,8 @@ def _sync_integrations_after_uninstall(
     )
     # One same-name skill decision for every survivor, rebuilt or kept, before the
     # first rebuild write: the shallowest declaration wins, as install decides (#5832).
+    from ...core.scope import manifest_root
+    from ...install.skill_winners import project_declaration_order
     from .local_survivors import survivor_skill_winners
 
     planned = {
@@ -1613,6 +1627,8 @@ def _sync_integrations_after_uninstall(
         [(ref, info, planned.get(ref.get_unique_key(), [])) for ref, info in validated_survivors],
         lockfile,
         _resolved_targets,
+        project_declaration_order(manifest_root(project_root, user_scope=user_scope), lockfile),
+        integrator=_integrators["skills"],
     )
     with _integrators["skills"].ownership_snapshot(materialization_session=materialization_session):
         for dep_ref, pkg_info, authorized_targets in target_survivor_plan:

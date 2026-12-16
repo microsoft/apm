@@ -691,10 +691,13 @@ def test_unknown_claude_event_is_skipped_and_other_targets_keep_their_bytes(
     for _ in range(2):  # the second run is the I2 rerun
         step = scenario.run("install")
         assert step.result.returncode == 0, step.output
-        assert step.output.count(f"[!] {_ENTRY_NOTICE}") == 1, step.output
-        start = step.output.index(f"{_ENTRY_NOTICE} Claude Code:")
-        notice = step.output[start : step.output.index("unaffected", start)]
-        assert "'f-event'" in notice and "event 'PreToolUseX'" in notice, notice
+        # Claude and Antigravity each document their events (#5584, #6694): one notice apiece.
+        assert step.output.count(f"[!] {_ENTRY_NOTICE}") == 2, step.output
+        for harness in ("Claude Code", "Antigravity"):
+            assert step.output.count(f"[!] {_ENTRY_NOTICE} {harness}:") == 1, step.output
+            start = step.output.index(f"{_ENTRY_NOTICE} {harness}:")
+            notice = step.output[start : step.output.index("unaffected", start)]
+            assert "'f-event'" in notice and "event 'PreToolUseX'" in notice, notice
         claude = json.loads(settings.read_text(encoding="utf-8"))["hooks"]
         assert set(claude) == {"PreToolUse"}
         assert "PreToolUseX" not in settings.read_text(encoding="utf-8")

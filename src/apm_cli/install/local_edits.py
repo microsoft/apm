@@ -412,13 +412,33 @@ def frozen_file_advice(drifted, lockfile, user_scope: bool) -> str:
 
 def _frozen_scope(lockfile: Path) -> tuple[bool, Path | None]:
     """``(user scope, --root DIR or None)`` of the frozen install that read *lockfile*."""
-    from apm_cli.core.scope import InstallScope, get_lockfile_dir, get_source_root_override
+    from apm_cli.core.scope import get_source_root_override, is_user_workspace
 
     try:
-        user_scope = lockfile.parent.resolve() == get_lockfile_dir(InstallScope.USER).resolve()
+        user_scope = is_user_workspace(lockfile.parent)  # the one owner of that decision
     except OSError:
         user_scope = False
     return user_scope, lockfile.parent if get_source_root_override() is not None else None
+
+
+def _root_word(root: str, *, windows: bool) -> str:
+    """*root* as one literal word for the shell the tip is pasted into (RA-048, #6713).
+
+    The one quoting owner of the frozen restore's --root word: the bare path when it
+    holds nothing a shell reads, else single quotes, so ``$``, a backtick and history's
+    ``!`` stay literal -- POSIX shells escape a ``'`` as ``'\\''``, PowerShell doubles
+    it. Never double quotes, which both shells expand inside.
+    """
+    import re
+    import shlex
+
+    if not windows:
+        if shlex.quote(root) == root:
+            return root
+        return "'" + root.replace("'", "'\\''") + "'"
+    if re.fullmatch(r"[\w@%+=:,./\\-]+", root):
+        return root
+    return "'" + root.replace("'", "''") + "'"
 
 
 def frozen_deployed_tip(
@@ -442,20 +462,22 @@ def frozen_deployed_tip(
 
     if drifted and not unresolved:
         import dataclasses
-        import shlex
+        import os
 
         if lockfile is not None:  # the frozen install's scope, from its lockfile
             user_scope, root = _frozen_scope(lockfile)
         # A frozen install is the context: plain 'apm install' would re-enter frozen mode
         # under CI and refuse the repair, so the restore runs --no-frozen in the same scope
         # (--global or --root DIR, one literal shell word bound through a placeholder so a
-        # path holding braces stays literal) and the re-recorded lock is committed.
+        # path holding braces stays literal); a project commits the re-recorded lock, while
+        # the user scope has nothing to commit (RA-049).
         command = "apm install --no-frozen" + (" -g" if user_scope else "")
         command += " --root {root}" if root is not None else ""
         bound = remediation.RESTORE_EDITED.with_command(command).bind(
-            subject="the listed files", root=shlex.quote(str(root)) if root is not None else ""
+            subject="the listed files",
+            root=_root_word(str(root), windows=os.name == "nt") if root is not None else "",
         )
-        restore = dataclasses.replace(bound, then="commit the result")
+        restore = bound if user_scope else dataclasses.replace(bound, then="commit the result")
         return (
             f"Tip: {len(drifted)} file(s) differ from what the locked packages render; "
             f"{restore.clause()}"

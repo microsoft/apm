@@ -73,7 +73,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "marketplace-ref-swap-accept-install": "installed-CLI remedy executed by "
     "test_a_different_commit_is_refused_and_the_printed_install_accepts_it (#5526)",
     "marketplace-shared-source": "installed-CLI remedy executed by "
-    "test_a_stuck_project_recovers_by_the_printed_steps_keeping_either_declaration (#6406)",
+    "test_a_stuck_project_recovers_by_the_printed_steps_keeping_either_declaration (#6406) "
+    "and, in its -g form, test_update_g_names_the_user_scope_recovery_and_its_printed_steps_converge "
+    "(#6483)",
     "marketplace-stale-root": "installed-CLI remedy executed by "
     "test_plain_install_names_a_stale_root_once and test_update_migration_is_a_fixed_point (#5669)",
     "marketplace-root-switch": "needs a catalog that moves the plugin to another repository; "

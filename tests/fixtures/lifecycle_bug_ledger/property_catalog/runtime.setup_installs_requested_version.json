@@ -1,0 +1,6 @@
+{
+  "id": "runtime.setup_installs_requested_version",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "`apm runtime setup <runtime> --version X` installs exactly X, or fails before installing anything when X is not a version or dist-tag; without --version it installs the runtime's latest."
+}

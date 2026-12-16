@@ -33,7 +33,6 @@ _ADO_PATH_SEGMENT_RE = r"^[a-zA-Z0-9._\- ]+$"
 _NON_ADO_PATH_SEGMENT_RE = r"^[a-zA-Z0-9._~-]+$"
 _PERCENT_ENCODED_NON_ADO_PATH_SEGMENT_RE = r"^(?:[a-zA-Z0-9._~-]|%[0-9A-Fa-f]{2})+$"
 
-_RANGE_PREFIX_RE = re.compile(r"^(>=|<=|>|<|\^|~|=)")
 _POLICY_HOST_PORT_RE = re.compile(r":[0-9]{1,5}$")
 # The host segment of a dependency key as an older lockfile or receipt spelled it.
 # A single-label host is recognised only by its trailing dot: an owner never ends in one.
@@ -456,8 +455,10 @@ class InvalidSemverRangeError(ValueError):
 
 
 def _looks_like_invalid_semver_range(spec: str) -> bool:
-    """Return whether *spec* starts like a semver range but is invalid."""
-    return bool(_RANGE_PREFIX_RE.match(spec.strip()))
+    """Return whether *spec* is written as a semver range (it failed to parse as one)."""
+    from ...marketplace.semver import looks_like_range
+
+    return looks_like_range(spec)
 
 
 _BACKSLASH_LOCAL_PREFIXES = (".\\", "..\\", "~\\")

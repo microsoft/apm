@@ -57,10 +57,12 @@ AGENT_SKILLS = Twin(
 
 # -- J05: anthropics/claude-code marketplace -> claude-plugins-official ------
 
-MARKETPLACE_TAG = "v2.1.0"
+MARKETPLACE_TAG = "v2.1.328"  # the tag the quickstart and coming-from pages pin
 PLUGINS_REPO = "anthropics/claude-plugins-official"
 BAD_PATH_PLUGIN = "broken-paths"
-_PLUGINS = (
+# The real catalog at MARKETPLACE_TAG, the 12 plugins a reader sees (the nightly
+# test_marketplace_twin_catalog_is_the_real_one keeps it equal to the upstream).
+UPSTREAM_PLUGINS = (
     "agent-sdk-dev",
     "code-review",
     "commit-commands",
@@ -74,6 +76,9 @@ _PLUGINS = (
     "ralph-loop",
     "security-guidance",
 )
+_PLUGINS = UPSTREAM_PLUGINS
+# Entries only the twin serves: J05 installs broken-paths to see a missing path refused.
+TWIN_ONLY_PLUGINS = (BAD_PATH_PLUGIN,)
 _COMMIT_COMMANDS = ("commit", "commit-push-pr", "clean_gone")
 
 
@@ -102,8 +107,9 @@ _MARKETPLACE = {
     "version": "1.0.0",
     "description": "Lifecycle twin of the Claude Code plugins marketplace",
     "owner": {"name": "Anthropic"},
-    "plugins": [_plugin_entry(name) for name in (*_PLUGINS, BAD_PATH_PLUGIN)],
+    "plugins": [_plugin_entry(name) for name in (*_PLUGINS, *TWIN_ONLY_PLUGINS)],
 }
+MARKETPLACE_CATALOG = _MARKETPLACE
 CLAUDE_CODE = Twin(
     "anthropics/claude-code",
     MARKETPLACE_TAG,

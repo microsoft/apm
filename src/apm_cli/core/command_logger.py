@@ -188,6 +188,10 @@ class CommandLogger:
         """Log a warning."""
         _rich_warning(message, symbol=symbol)
 
+    def policy_schema_notice(self, notice: str) -> None:
+        """Warn once per invocation that the policy pins a newer schema minor (#6626)."""
+        self.warning_once(notice)
+
     def warning_once(self, message: str, symbol: str = "warning") -> None:
         """Log *message* the first time this command emits it; repeats are dropped.
 

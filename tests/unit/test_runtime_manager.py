@@ -231,6 +231,60 @@ class TestRuntimeManagerSetupRuntime:
                 manager.setup_runtime("codex", vanilla=True)
         mock_run.assert_called_once_with("s", "c", ["--vanilla"])
 
+    @pytest.mark.parametrize("platform", ["linux", "win32"])
+    @pytest.mark.parametrize("version", ["--vanilla", "-Vanilla", "-x", "1.0 --vanilla", ""])
+    def test_an_option_shaped_version_is_refused_before_any_script_runs(
+        self, platform, version, capsys
+    ):
+        """#6585: a version is a value, never a script option, on bash and PowerShell."""
+        manager = RuntimeManager()
+        with (
+            patch.object(manager, "get_embedded_script", return_value="s"),
+            patch.object(manager, "get_common_script", return_value="c"),
+            patch.object(manager, "run_embedded_script", return_value=True) as mock_run,
+            patch("apm_cli.runtime.manager.sys") as mock_sys,
+        ):
+            mock_sys.platform = platform
+            assert manager.setup_runtime("copilot", version=version) is False
+        mock_run.assert_not_called()
+        assert f"Invalid runtime version '{version}'" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        ("version", "shown"),
+        [
+            ("1.0\x1b[31m", "1.0?[31m"),
+            ("a\n[x] forged", "a?[x] forged"),
+            ("\x1b[2J", "?[2J"),
+            ("1.0 --vanilla", "1.0 --vanilla"),  # control: a printable refusal stays verbatim
+        ],
+    )
+    def test_a_refused_version_is_echoed_as_one_printable_line(self, version, shown, capsys):
+        """#6726 review: the refusal never echoes control bytes or forges a second line."""
+        from colorama import Fore, Style
+
+        manager = RuntimeManager()
+        with patch.object(manager, "run_embedded_script", return_value=True) as mock_run:
+            assert manager.setup_runtime("copilot", version=version) is False
+        mock_run.assert_not_called()
+        err = capsys.readouterr().err
+        line = err.replace(Fore.RED, "").replace(Style.RESET_ALL, "")
+        assert line.count("\n") == 1 and line.endswith("\n"), repr(err)
+        assert all(" " <= char <= "~" for char in line[:-1]), repr(err)
+        assert f"Invalid runtime version '{shown}'" in line
+
+    @pytest.mark.parametrize("version", ["1.0.122", "latest", "rust-v0.5.0", "1.0.0-rc.1+b2"])
+    def test_a_value_shaped_version_is_forwarded(self, version):
+        manager = RuntimeManager()
+        with (
+            patch.object(manager, "get_embedded_script", return_value="s"),
+            patch.object(manager, "get_common_script", return_value="c"),
+            patch.object(manager, "run_embedded_script", return_value=True) as mock_run,
+            patch("apm_cli.runtime.manager.sys") as mock_sys,
+        ):
+            mock_sys.platform = "linux"
+            assert manager.setup_runtime("codex", version=version) is True
+        mock_run.assert_called_once_with("s", "c", [version])
+
 
 class TestRuntimeManagerRemoveRuntime:
     def test_unknown_runtime_returns_false(self):
@@ -400,6 +454,16 @@ class TestRuntimeSetupCommand:
             MockMgr.return_value = mock_mgr
             result = runner.invoke(runtime_group, ["setup", "copilot", "--version", "2.0"])  # noqa: F841
         mock_mgr.setup_runtime.assert_called_once_with("copilot", "2.0", False)
+
+    @pytest.mark.parametrize("flag", ["--version=--vanilla", "--version=-x", "--version=-Vanilla"])
+    def test_an_option_shaped_version_flag_exits_1_and_runs_no_script(self, flag):
+        """#6585: --version=-* is refused after parsing; no setup script runs."""
+        runner = CliRunner()
+        result = runner.invoke(runtime_group, ["setup", "copilot", flag])
+        assert result.exit_code == 1, result.output
+        assert f"Invalid runtime version '{flag.split('=', 1)[1]}'" in result.output
+        assert "Setting up copilot runtime:" not in result.output  # refused before any script
+        assert "Installing with APM defaults" not in result.output
 
     def test_setup_with_vanilla_flag(self):
         runner = CliRunner()
