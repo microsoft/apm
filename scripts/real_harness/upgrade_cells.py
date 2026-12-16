@@ -548,7 +548,12 @@ class UpgradeCell(probe.Cell):
         self.add_row(step, *by_name_verdict(want, seen, checkout), seen)
 
     def apply_remedy(self, checkout: Path) -> str | None:
-        """Run the printed remedy; the reason it failed (exit or timeout), else None."""
+        """Run the remedy APM prints, rebuilt from this home's marketplace name.
+
+        The unit owner pins the printed text; this cell proves the command
+        converges against a real Claude Code. Returns the reason it failed
+        (exit or timeout), else None.
+        """
         proc = self.run(
             "shared-remedy-remove",
             ["claude", "plugin", "marketplace", "remove", self.marketplace()],
