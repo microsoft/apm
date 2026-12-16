@@ -664,10 +664,14 @@ succeed, and a lockfile row may have its `resolved_by`, `constraint` or
 fail, so the Section 9.5 migration window does not apply.
 
 Determinism check, done by the editor in place of the panel: (a) for a
-given root manifest, release manifests and candidate tag lists, clause 1
-fixes the traversal schedule, each selection, chain order and the
-attributable chain, so two conforming implementations record identical
-selected releases and identical `resolved_by` values; (b) an OpenAPM
+fresh resolution (no lockfile), or for identical lockfile state, and for
+a given root manifest (with its declaration order), release manifests and
+candidate tag lists, clause 1 fixes the traversal schedule, each
+selection, chain order and the attributable chain, so two conforming
+implementations record identical selected releases and identical
+`resolved_by` values; a different declaration order can select
+differently through re-selection, and Replay keeps a locked release that
+a fresh resolution might not select, both by design; (b) an OpenAPM
 v0.1 `apm.lock.yaml` replays under `--frozen` with the same result,
 because Replay forbids remote re-resolution and a frozen failure solely
 on a `resolved_by`, `constraint` or `depth` that differs; (c) a deeper
@@ -706,6 +710,18 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    the order in which edges are seen,
 >    MUST NOT depend on fetch completion order or concurrency. The
 >    traversal ends when the queue is empty.
+>
+>    **Literal requirements.** An edge that names a tag or a commit
+>    instead of a range is a literal requirement on the identity; once
+>    seen, it stays considered like a range. It admits only the release
+>    that tag names, or the release whose commit it names (compared by
+>    commit). Every selection and re-selection MUST honour every literal
+>    requirement seen so far as well as every considered range. When no
+>    candidate satisfies all of them, the install MUST fail closed under
+>    clause 2, naming each range and literal with its chain. A release
+>    selected under a literal requirement is never re-selected: when a
+>    range seen later excludes it, the install fails closed under clause
+>    2.
 >
 >    **Re-selection.** When an edge seen after an identity was selected
 >    under this clause carries a range that excludes the selected release,
@@ -771,8 +787,10 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    attributable chain's final-edge range excludes it, it is the
 >    shallowest, then first, attributable chain. A discarded range
 >    constrains selection but MUST NOT be recorded as `constraint`, and
->    its chain MUST NOT be the forcing chain. Only the forcing chain,
->    never the selected release, depends on chain order. For a transitive
+>    its chain MUST NOT be the forcing chain. Choosing the forcing chain
+>    never changes the selected release: the forcing-chain rule decides
+>    attribution only, and the selected release is deterministic given the
+>    declaration order (see the note under Re-selection). For a transitive
 >    entry the consumer MUST record the forcing chain's parent `repo_url`
 >    as `resolved_by` (Section 5.2) and the forcing chain's final-edge
 >    range, verbatim, as `constraint`, so that the two name the same
@@ -1280,7 +1298,7 @@ awaiting merge, or open. The last column says whether the row holds the
 |---|---|---|---|
 | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | Fix #6803 (resolver); amendment 0.1.101 text #6799, adopted at the cut | #6803 open; #6799 approved, awaiting merge, paired with #6803 | y until #6803 and #6799 land (no panel; adopted at the cut) |
 | [req-rs-015](/apm/specs/openapm-v01/#req-rs-015) | Deviation text #6796 (named proxy-route exemption; the req-rs-015 text states it at the cut) | Approved, awaiting merge | n |
-| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Fix #6781 (clause (e) non-zero exit, clause (e)(4) kind classification); 0.1.93 text #4660; deviation text #6806 for the remaining clause (e)(2), (e) and (h) gaps | #6781 approved, awaiting merge; #4660 landed; #6806 open; 0.1.93 adopted at the cut | y until #6781 lands (the clause (e) exit closes before the cut; no panel) |
+| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Fix #6781 (clause (e) non-zero exit, clause (e)(4) kind classification); 0.1.93 text #4660; deviation text #6806 for the remaining clause (e)(2), (e) and (h) gaps | #6781 approved, awaiting merge; #4660 landed; #6806 open; 0.1.93 adopted at the cut | y until #6781 lands and either #6806 (its deviation text) or the clause (e)(2), (e) and (h) fixes land (the clause (e) exit closes before the cut; no panel) |
 | [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | 0.1.87: deviation text #6806; 0.1.89: amendment #6613 and adoption path #6805 (R-6613) | All open; #6805 lands paired with #6613 | n |
 | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | 0.1.87: deviation text #6806 | Open | n |
 | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | 0.1.92 and 0.1.100: deviation text #6806; conformance note #6808 | Both open | n |
