@@ -48,6 +48,7 @@ from tests.spec_conformance._helpers import (
     validate_against,
     waive,
 )
+from tests.spec_conformance._manifest import EDITORS_DRAFT_PATH, SPEC_PATH
 from tests.utils.apm_launcher import apm_command
 from tests.utils.config_cache import config_cache_for
 
@@ -1195,6 +1196,81 @@ def test_dependency_vscode_narrows_like_copilot_without_warning(
     )
 
     assert tuple(target.name for target in effective.targets) == ("copilot",)
+
+
+_PROPOSED_0187_TARGETS = ("kiro", "grok-build", "pi")
+
+
+# Amendment-ahead cells (ruling R-AHEAD): they assert what only proposed
+# 0.1.87 allows, so they carry no v0.1 req marker.
+@pytest.mark.promise("P-OWN-accepted-target-vocabulary")
+@pytest.mark.parametrize("name", _PROPOSED_0187_TARGETS)
+def test_proposed_canonical_targets_are_accepted_and_restrict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Proposed 0.1.87: `targets: [<name>]` loads and narrows a dependency to exactly it."""
+    project = tmp_path / "project"
+    dependency = project / "apm_modules" / "owner" / f"{name}-pkg"
+    dependency.mkdir(parents=True)
+    monkeypatch.chdir(project)
+    root = APMPackage.from_mapping(
+        {"name": "app", "version": "1.0.0", "targets": [name]},
+        package_path=project,
+        manifest_path=project / "apm.yml",
+        create_config=False,
+    )
+    assert tuple(root.target_declaration.canonical) == (name,)
+
+    package = APMPackage.from_mapping(
+        {"name": f"{name}-pkg", "version": "1.0.0", "targets": [name]},
+        package_path=dependency,
+        manifest_path=dependency / "apm.yml",
+        create_config=False,
+    )
+    effective = resolve_effective_package_targets(
+        [KNOWN_TARGETS[name], KNOWN_TARGETS["claude"]],
+        None,
+        package,
+        DiagnosticCollector(),
+        f"owner/{name}-pkg",
+    )
+    assert tuple(target.name for target in effective.targets) == (name,)
+    assert f", {name}, " in EDITORS_DRAFT_PATH.read_text(encoding="utf-8")
+
+
+@pytest.mark.promise("P-OWN-accepted-target-vocabulary")
+@pytest.mark.parametrize("name", _PROPOSED_0187_TARGETS)
+def test_proposed_canonical_targets_are_accepted_under_target(name: str) -> None:
+    """Proposed 0.1.87: `target: [<name>]` is accepted; an unregistered token is named."""
+    from apm_cli.core.target_detection import UnknownTargetValueError
+
+    declaration = ManifestTargetDeclaration.from_mapping({"target": [name]})
+    assert tuple(declaration.canonical) == (name,)
+    with pytest.raises(UnknownTargetValueError, match=rf"'{name}-unregistered'"):
+        _ = ManifestTargetDeclaration.from_mapping({"target": [f"{name}-unregistered"]}).canonical
+    assert f", {name}, " in EDITORS_DRAFT_PATH.read_text(encoding="utf-8")
+
+
+@pytest.mark.promise("P-OWN-accepted-target-vocabulary")
+@pytest.mark.parametrize("field", ["target", "targets"])
+def test_amendment_ahead_0187_admits_only_its_three_targets(field: str) -> None:
+    """Pin the shipped deviation from v0.1 req-mf-005 and req-tg-008 (R-AHEAD).
+
+    APM accepts the three targets proposed amendment 0.1.87 adds, which the
+    v0.1 canonical set does not name; every other unregistered target is
+    still rejected. Adopting 0.1.87 in the rc.1 cut clears the deviation.
+    """
+    from apm_cli.core.errors import UnknownTargetError
+    from apm_cli.core.target_detection import UnknownTargetValueError
+
+    rejected = UnknownTargetValueError if field == "target" else UnknownTargetError
+    spec = SPEC_PATH.read_text(encoding="utf-8")
+    for name in _PROPOSED_0187_TARGETS:
+        assert f", {name}, " not in spec
+        assert tuple(ManifestTargetDeclaration.from_mapping({field: [name]}).canonical) == (name,)
+    for unknown in ("kiro-next", "grokbuild", "pi2"):
+        with pytest.raises(rejected, match=rf"'{unknown}'"):
+            _ = ManifestTargetDeclaration.from_mapping({field: [unknown]}).canonical
 
 
 @pytest.mark.req("req-tg-008")

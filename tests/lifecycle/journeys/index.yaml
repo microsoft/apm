@@ -192,7 +192,6 @@ journeys:
     - O5
     - O6
     - O9
-    - O10
   - n: 5
     cmd: git add apm.yml apm.lock.yaml .gitignore .gitattributes .github .claude .agents && git commit -m 'Add agent dependencies' && git status --porcelain
     kind: shell
@@ -461,7 +460,6 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O8a
     - O5
   - n: 7
     cmd: edit apm.yml to add a dep without re-locking; apm install --frozen
@@ -1283,6 +1281,39 @@ journeys:
     files: []
     oracles:
     - O5
+  - n: 10
+    cmd: apm install -g p-skill@lifecycle-market --target claude
+    argv:
+    - - apm
+      - install
+      - -g
+      - p-skill@lifecycle-market
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - '[x]'
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O9
+  - n: 11
+    cmd: corrupt the user released-source record; drop receipts; apm uninstall -g p-skill@lifecycle-market; follow 'apm install -g'
+    kind: edit
+    exit: 1
+    key_lines:
+    - could not be read; running 'apm install -g' rebuilds it conservatively (nothing is deleted).
+    - '[x] Uninstall refused: deleting these tracked files needs deployment evidence that APM wrote them.'
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O8a
+    - O9
 - id: J11
   persona: consumer
   title: Deploy a bundle
@@ -1417,8 +1448,7 @@ journeys:
     key_lines: []
     forbidden_lines: []
     files: []
-    oracles:
-    - O8a
+    oracles: []
   - n: 4
     cmd: apm audit; apm list p-skill
     argv:
@@ -1445,6 +1475,54 @@ journeys:
     oracles:
     - O6
     - O8a
+  - n: 6
+    cmd: commit an edited deployed file with its lock hash; CI=true apm install; follow the frozen restore as printed
+    kind: edit
+    exit: 1
+    key_lines:
+    - '--frozen: deployed files do not match the hashes recorded in apm.lock.yaml.'
+    - run 'apm install --no-frozen' to restore the locked content, then commit the result
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O8a
+    - O9
+  - n: 7
+    cmd: apm profile apply mine
+    argv:
+    - - apm
+      - profile
+      - apply
+      - mine
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 8
+    cmd: 'follow hint: apm profile save mine <source>...; apm profile apply mine --dry-run'
+    argv:
+    - - apm
+      - profile
+      - save
+      - mine
+      - ./mine-pkg
+    - - apm
+      - profile
+      - apply
+      - mine
+      - --dry-run
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
 - id: J13
   persona: consumer
   title: Run scripts (experimental)
@@ -2157,6 +2235,47 @@ journeys:
     oracles:
     - O6
     - I4
+  - n: 6
+    cmd: apm lifecycle trust; apm install
+    argv:
+    - - apm
+      - lifecycle
+      - trust
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+  - n: 7
+    cmd: apm lifecycle trust
+    argv:
+    - - apm
+      - lifecycle
+      - trust
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 8
+    cmd: apm lifecycle untrust
+    argv:
+    - - apm
+      - lifecycle
+      - untrust
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
 - id: E01
   persona: enterprise
   title: Org policy rollout and CI policy gate
@@ -3194,3 +3313,117 @@ journeys:
     - O5
     - O6
     - O9
+- id: J29
+  persona: consumer
+  title: Upgrade and roll back
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/update-and-refresh.mdx
+  fixtures:
+  - package with tags v1.0.0, v1.1.0 (acme/release-kit, as J07)
+  - real-harness half in scripts/real_harness/upgrade_cells.py (#5749)
+  steps:
+  - n: 1
+    cmd: apm update --yes; git commit
+    argv:
+    - - apm
+      - update
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines:
+    - <pkg> ref -> v1.1.0
+    forbidden_lines: []
+    files:
+    - lock updated; deployed files replaced, added, removed
+    oracles:
+    - O1
+    - O4
+    - O6
+    - O9
+  - n: 2
+    cmd: 'harness check: a fresh session loads v1.1.0 and not v1.0.0 (real-harness cell)'
+    kind: manual
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 3
+    cmd: edit one deployed skill; apm list <skill>
+    argv:
+    - - apm
+      - list
+      - review
+    kind: apm
+    exit: 0
+    key_lines:
+    - modified
+    forbidden_lines: []
+    files:
+    - the edited skill
+    oracles:
+    - O3
+    - O9
+  - n: 4
+    cmd: git checkout HEAD~1 -- apm.yml apm.lock.yaml
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml and apm.lock.yaml restored
+    oracles:
+    - O9
+  - n: 5
+    cmd: apm install --frozen
+    argv:
+    - - apm
+      - install
+      - --frozen
+    kind: apm
+    exit: 1
+    key_lines:
+    - --frozen
+    forbidden_lines: []
+    files:
+    - 'apm.yml and apm.lock.yaml restored by git; apm writes nothing'
+    oracles:
+    - O5
+    - O6
+    - O9
+  - n: 6
+    cmd: mkdir -p edits-backup; mv <edited skill> edits-backup/
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - the edited skill moved aside
+    oracles:
+    - O9
+  - n: 7
+    cmd: apm install --no-frozen
+    argv:
+    - - apm
+      - install
+      - --no-frozen
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - deployed files back at v1.0.0; the moved-aside edit kept
+    oracles:
+    - O1
+    - O6
+    - O9
+  - n: 8
+    cmd: 'harness check: a fresh session loads v1.0.0 and not v1.1.0 (real-harness cell)'
+    kind: manual
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []

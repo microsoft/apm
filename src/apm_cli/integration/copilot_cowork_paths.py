@@ -72,6 +72,24 @@ class CoworkResolutionError(Exception):
 # ---------------------------------------------------------------------------
 
 
+def cowork_skills_dir() -> Path | None:
+    """:func:`resolve_copilot_cowork_skills_dir`, resolved once per command invocation.
+
+    Cleanup and the deployment-root table both need the root in one command; each
+    command (a watcher runs several in one process) resolves it afresh. An error is
+    never memoized: it raises again on the next call.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("cowork_skills_dir")
+    if memo is not None and "root" in memo:
+        return memo["root"]
+    root = resolve_copilot_cowork_skills_dir()
+    if memo is not None:
+        memo["root"] = root
+    return root
+
+
 def resolve_copilot_cowork_skills_dir() -> Path | None:
     """Locate the Cowork skills directory on the current machine.
 

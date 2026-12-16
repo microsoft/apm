@@ -169,27 +169,26 @@ def declared_policy_subjects(
         evidence = LockEvidence(Path(project_root) / APM_MODULES_DIR)
         return required_presence_graph(apm_deps, lock=lock, evidence=evidence)
 
+    from apm_cli.deps.lockfile_support import policy_source
+
     verified = verified_sources or {}
-    sources = tuple(
-        verified.get((dep.marketplace_name, dep.marketplace_plugin_name), dep)
-        if dep.is_marketplace
-        else dep
-        for dep in apm_deps
-    )
+    sources = tuple(policy_source(dep, verified) for dep in apm_deps)
     # Only allow/deny judge the verified source; the pin and require checks
     # keep judging the authored declarations.
     changed = any(source is not dep for source, dep in zip(sources, apm_deps, strict=True))
     return RequiredGraphSubjects(tuple(apm_deps), graph, sources if changed else None)
 
 
-def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
-    """Preview org policy on the declared dependencies when no pipeline ran."""
+def preview_declared_policy(ctx: Any, plan: Any, logger: Any, apm_package: Any) -> None:
+    """Preview org policy on the declared dependencies of *apm_package* when no pipeline ran."""
     from apm_cli.policy.install_preflight import run_policy_preflight
+    from apm_cli.policy.mcp_version_pinning import mcp_policy_subjects
 
+    selected = list(plan.selected_mcp_dependencies)
     run_policy_preflight(
         project_root=ctx.project_root,
         apm_deps=declared_policy_subjects(ctx.project_root, list(plan.selected_apm_dependencies)),
-        mcp_deps=list(plan.selected_mcp_dependencies) or None,
+        mcp_deps=mcp_policy_subjects(selected, apm_package) if selected else None,
         no_policy=ctx.no_policy,
         logger=logger,
         dry_run=True,
@@ -203,13 +202,16 @@ def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
 def enforce_declared_policy(
     project_root: Any,
     apm_deps: list,
-    mcp_deps: list | None,
+    mcp_deps: Any,
     logger: Any,
     *,
     dry_run: bool,
     verified_sources: Any = None,
 ) -> None:
-    """Apply org policy to declared dependencies when no install pipeline runs (#4458)."""
+    """Apply org policy to declared dependencies when no install pipeline runs (#4458).
+
+    *mcp_deps* is an ``McpPolicySubjects`` (servers with their root declarations) or ``None``.
+    """
     from apm_cli.policy.install_preflight import run_policy_preflight
 
     run_policy_preflight(

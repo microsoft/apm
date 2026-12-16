@@ -299,13 +299,19 @@ def run_upgrade_cell(root: Path, world_name: str, producer: Engine, candidate: E
     return cell
 
 
-def findings(cell: Cell) -> list[str]:
-    """Every U1 to U4 finding for *cell*; empty means the law holds."""
+def candidate_findings(cell: Cell) -> list[str]:
+    """The U1 to U4 findings that rest on the candidate's own runs only.
+
+    U1 compares with the state the producer wrote before its baseline run, so
+    none of them depends on that run: a known producer refusal (#6332) never
+    hides them.
+    """
     from tests.lifecycle.upgrade import oracles
 
     upgraded = cell.upgraded.step("install").after
-    out = oracles.u1_no_churn(cell.producer_state, upgraded)
     control = cell.control.step("install")
+    out = oracles.u1_no_churn(cell.producer_state, upgraded)
+    out += oracles.u3_candidate(cell.upgraded)
     if control.returncode != 0:
         # No reference without a successful fresh install: an error, never a pass.
         out.append(
@@ -313,23 +319,11 @@ def findings(cell: Cell) -> list[str]:
             f"{control.output[-800:]}"
         )
     out += oracles.u2_control_equality(upgraded, control.after, roots=cell.roots)
-    out += oracles.u3_exit_parity(cell.baseline, cell.upgraded)
-    # Every other command's post-state against the producer's own run of it: a
-    # command that damages state with matching output is still caught.
-    for args, step in cell.upgraded.steps.items():
-        base = cell.baseline.steps.get(args)
-        if args == ("install",) or base is None:
-            continue
-        out += oracles.u1_command_state(args, base.after, step.after)
-    probes = [
-        ("control", cell.candidate.label, control),
-        *(("back", cell.producer.label, step) for step in cell.back.values()),
-    ]
-    out += [
-        f"U3 '{' '.join(step.args)}' output oracle ({where}, {label}): {step.oracle_error}"
-        for where, label, step in probes
-        if step.oracle_error
-    ]
+    if control.oracle_error:
+        out.append(
+            f"U3 '{' '.join(control.args)}' output oracle (control, {cell.candidate.label}): "
+            f"{control.oracle_error}"
+        )
     if cell.prep is None or cell.prep.returncode != 0:
         exit_code = "not run" if cell.prep is None else f"exit {cell.prep.returncode}"
         out.append(
@@ -339,6 +333,30 @@ def findings(cell: Cell) -> list[str]:
         out.append(
             f"U3 'install' output oracle (prep, {cell.candidate.label}): {cell.prep.oracle_error}"
         )
+    return out
+
+
+def findings(cell: Cell) -> list[str]:
+    """Every U1 to U4 finding for *cell*; empty means the law holds."""
+    from tests.lifecycle.upgrade import oracles
+
+    out = candidate_findings(cell)
+    out += [
+        line for line in oracles.u3_exit_parity(cell.baseline, cell.upgraded) if line not in out
+    ]
+    # Every other command's post-state against the producer's own run of it: a
+    # command that damages state with matching output is still caught.
+    for args, step in cell.upgraded.steps.items():
+        base = cell.baseline.steps.get(args)
+        if args == ("install",) or base is None:
+            continue
+        out += oracles.u1_command_state(args, base.after, step.after)
+    out += [
+        f"U3 '{' '.join(step.args)}' output oracle (back, {cell.producer.label}): "
+        f"{step.oracle_error}"
+        for step in cell.back.values()
+        if step.oracle_error
+    ]
     if ("install", "--frozen") in cell.back:
         frozen = cell.back[("install", "--frozen")]
         known = [
