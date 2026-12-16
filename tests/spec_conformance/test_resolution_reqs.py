@@ -26,7 +26,7 @@ from apm_cli.deps.git_remote_ops import (
     validate_ls_remote_tag_output,
 )
 from apm_cli.deps.plugin_parser import _map_plugin_artifacts
-from apm_cli.deps.registry.semver import pick_best
+from apm_cli.deps.registry.semver import is_semver_range, pick_best
 from apm_cli.deps.revision_pins import (
     RevisionPinResolutionError,
     RevisionPinResolutionResult,
@@ -448,32 +448,38 @@ def test_resolver_honours_prerelease_inclusion_rules():
     assert pr, "oracle MUST exercise pre-release / build-metadata cases"
 
 
-# Oracle cases whose range grammar (partial versions, comma AND, `||`
-# OR, X-ranges) the registry parse-time gate `is_semver_range` does not
-# accept yet. Widening that shared gate is outside the #3466 scope.
-_REGISTRY_GRAMMAR_GAPS = frozenset({"tilde-0_x", "comma-and", "or-union"})
+# Oracle cases the registry gate read only once #6702 widened the shared
+# range grammar: a partial version under `~` and the `||` union are
+# node-semver forms. The comma AND is an APM extension node-semver lacks,
+# so its cell lives in tests/unit/registry/test_semver.py, outside this suite.
+_PARTIAL_AND_UNION_CASES = frozenset({"tilde-0_x", "or-union"})
+_COMMA_AND_EXTENSION_CASES = frozenset({"comma-and"})
 
 
-def _registry_oracle_cases(*, grammar_gaps: bool) -> list:
+def _registry_oracle_cases(*, only: frozenset[str] | None = None) -> list:
     oracle = load_json_fixture("resolution", "semver-dialect.json")
+    later = _PARTIAL_AND_UNION_CASES | _COMMA_AND_EXTENSION_CASES
     return [
         pytest.param(case, id=case["id"])
         for case in oracle["cases"]
-        if not case["prerelease_optin"] and (case["id"] in _REGISTRY_GRAMMAR_GAPS) == grammar_gaps
+        if not case["prerelease_optin"]
+        and (case["id"] in only if only is not None else case["id"] not in later)
     ]
 
 
 @pytest.mark.req("req-rs-007")
 @pytest.mark.req("req-rs-014")
-@pytest.mark.parametrize("case", _registry_oracle_cases(grammar_gaps=False))
+@pytest.mark.parametrize("case", _registry_oracle_cases())
 def test_registry_picker_matches_semver_dialect_oracle(case):
     """Registry version selection honours section 7.3.1 pre-release opt-in."""
     assert pick_best(case["range"], case["tags"]) == case["expected"]
 
 
-@pytest.mark.xfail(strict=True, reason="#3648 registry range grammar does not accept this form yet")
-@pytest.mark.parametrize("case", _registry_oracle_cases(grammar_gaps=True))
-def test_registry_picker_range_grammar_gaps(case):
+@pytest.mark.req("req-rs-007")
+@pytest.mark.parametrize("case", _registry_oracle_cases(only=_PARTIAL_AND_UNION_CASES))
+def test_registry_picker_reads_partial_and_union_ranges_as_node_semver(case):
+    """A partial version under `~` and a `||` union pick the oracle's tag (#6702)."""
+    assert is_semver_range(case["range"]), "the registry gate admits the node-semver form"
     assert pick_best(case["range"], case["tags"]) == case["expected"]
 
 
