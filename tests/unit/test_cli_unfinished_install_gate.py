@@ -606,6 +606,7 @@ def test_the_gate_pre_check_probes_apm_home_only_for_a_command_that_reads_it(
         ("approve", ["delta"]),
         ("deny", ["--user", "delta"]),
         ("lifecycle", ["validate"]),
+        ("view", ["--file", "--", "-g"]),  # "--" is the --file value (#6649 review)
     ):
         assert _may_read_marked(verb, args, str(project)), (verb, args)
     from apm_cli.lens.ci_scope import CI_ENV_VARS
@@ -700,3 +701,36 @@ def test_a_reader_through_a_linked_apm_yml_stops_on_the_install_its_folder_left(
     assert result.exit_code == 1, result.output
     assert "An interrupted" in result.output, result.output
     assert not (source / "AGENTS.md").exists() and not (target / "AGENTS.md").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_user_scope_reader_through_a_linked_user_apm_yml_stops_on_its_folders_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (cli.py:713; red at 46f373e5: APM home was checked, T never):
+    $APM_HOME/apm.yml links to T/apm.yml and an add killed in T marked only T.
+    ``apm compile -g`` from an unrelated folder reads that apm.yml, so both the
+    pre-check and the full check stop on T's install."""
+    from apm_cli.cli import _may_read_marked, cli
+    from apm_cli.install.manifest_journal import manifest_record_path
+    from apm_cli.install.unfinished_marker import marker_path
+
+    home, target, clean = tmp_path / "home", tmp_path / "T", tmp_path / "clean"
+    for folder in (home, target, clean):
+        folder.mkdir()
+    monkeypatch.setenv("APM_HOME", str(home))
+    (target / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    (home / "apm.yml").symlink_to(target / "apm.yml")
+    record = manifest_record_path(target)
+    record.parent.mkdir(parents=True)
+    record.write_text("{not json", encoding="utf-8")
+    marker_path(target).parent.mkdir(parents=True)
+    marker_path(target).touch()
+    monkeypatch.chdir(clean)
+
+    assert _may_read_marked("compile", ["-g"], str(clean))
+    result = CliRunner().invoke(cli, ["compile", "-g"])
+
+    assert result.exit_code == 1, result.output
+    assert "An interrupted" in result.output, result.output
+    assert not any(clean.iterdir()) and not (target / "AGENTS.md").exists()

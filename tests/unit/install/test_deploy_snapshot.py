@@ -3539,6 +3539,29 @@ def test_a_corrupt_journal_is_kept_and_refused(tmp_path: Path, apm_home: Path, s
     assert (project / "a.md").read_bytes() == b"killed\n"
 
 
+def test_a_journal_header_naming_no_root_is_refused_however_its_last_line_ends(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#6649 review (journal_modes.py:523; red at 46f373e5: set aside as torn): a header
+    with this APM's format and version but no deploy root or workspace is refused on its
+    own, so a cut-short line appended after it never makes it safe to set aside."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    project = tmp_path / "project"
+    store = _killed_journal(apm_home, project, project / "a.md")
+    journal = store / "journal.jsonl"
+    header = json.loads(journal.read_bytes().split(b"\n", 1)[0])
+    del header["root"]
+    journal.write_bytes(json.dumps(header, sort_keys=True).encode() + b'\n{"path":')
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+
+    assert "names no deploy root" in " ".join(r for _p, r in kept.value.issues)
+    assert list((apm_home / "install-snapshots").iterdir()), "the journal was not kept"
+    assert (project / "a.md").read_bytes() == b"killed\n"
+
+
 def test_a_journal_a_newer_apm_wrote_is_refused_however_its_last_line_ends(
     tmp_path: Path, apm_home: Path
 ) -> None:
