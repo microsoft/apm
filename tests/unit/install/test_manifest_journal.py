@@ -1123,6 +1123,33 @@ def test_a_user_save_equal_to_the_staged_bytes_is_never_restored_over(workspace:
     assert restore_overwrites_user(workspace / "apm.yml") is False
 
 
+def test_the_file_apm_published_stays_apms_where_stat_and_fstat_disagree(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 (Windows recovery cells): the write token is recorded on the published
+    file's descriptor, and a restore reads it the same way, so a platform whose path
+    stat reports other identity fields than fstat still restores APM's own write."""
+    from apm_cli.install.manifest_journal import restore_overwrites_user
+
+    journal = _begun(ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]))
+    journal.publish(_NEW.decode())
+    publish_staged_manifest(journal)
+    real_stat, published = os.stat, str(workspace / "apm.yml")
+
+    def path_stat(path, *args, **kwargs):  # as Windows: another file id by path than by fd
+        result = real_stat(path, *args, **kwargs)
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) == published:
+            fields = list(result)
+            fields[stat.ST_INO] += 1
+            return os.stat_result(fields)
+        return result
+
+    monkeypatch.setattr(os, "stat", path_stat)
+
+    assert restore_overwrites_user(workspace / "apm.yml") is False
+    assert (workspace / "apm.yml").read_bytes() == _NEW
+
+
 @pytest.mark.skipif(os.name == "nt", reason="st_ctime_ns is the creation time on Windows")
 def test_an_in_place_save_with_its_mtime_restored_is_the_users(workspace: Path) -> None:
     """#6649 (QL on 214e387e): the write token carries the change time, so a user's
