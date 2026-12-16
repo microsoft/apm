@@ -503,3 +503,40 @@ def test_a_missing_record_reads_missing_never_expired() -> None:
     assert er.evidence_status(record, now=NOW, pinned=PINNED) == "missing"
     assert er.evidence_status(record, now=NOW, pinned=set()) == "missing"
     assert not er.is_full_load(record, now=NOW, pinned=PINNED)
+
+
+@pytest.mark.parametrize(
+    ("tail", "status"),
+    [("Error: No authentication information found.", "blocked"), ("", "partial")],
+    ids=["auth-failed", "no-model-reply"],
+)
+def test_a_copilot_session_load_without_a_model_reply_is_never_a_full_load(
+    tail: str, status: str
+) -> None:
+    """probe.check fails these when a token was provided; the record says so too."""
+    cell = _cell("LOADS", harness="copilot")
+    cell["signals"] = {"mcp_initialized": True, "model_reply_tool_ok": False}
+    cell["evidence"] = {"screen_tail": tail}
+
+    record = er.build_record(cell, artifact=ARTIFACT, run=RUN, pin="1.0.122", session=True, now=NOW)
+
+    assert record["status"] == status
+    assert not er.is_full_load(record, now=NOW, pinned=PINNED)
+
+
+def test_a_copilot_session_load_with_a_model_reply_is_a_full_load() -> None:
+    cell = _cell("LOADS", harness="copilot")
+    cell["signals"] = {"mcp_initialized": True, "model_reply_tool_ok": True}
+
+    record = er.build_record(cell, artifact=ARTIFACT, run=RUN, pin="1.0.122", session=True, now=NOW)
+
+    assert record["status"] == "loads"
+
+
+def test_a_base64_token_wrapped_at_76_columns_is_refused() -> None:
+    record = _record()
+    blob = base64.b64encode(("x" * 40 + _TOKEN + "y" * 40).encode()).decode()
+    record["reason"] = "\n".join(blob[i : i + 76] for i in range(0, len(blob), 76))
+
+    with pytest.raises(er.EvidenceError, match="token"):
+        er.public_text(record, _TOKEN)

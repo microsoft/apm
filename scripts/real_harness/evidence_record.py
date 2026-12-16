@@ -113,11 +113,28 @@ def build_record(
         "conditions": conditions(env),
         "run": dict(run),
         "recorded_at": now.astimezone(UTC).isoformat(timespec="seconds"),
-        "status": status_of(cell.get("verdict"), session=session),
+        "status": _session_status(cell, session=session),
         "verdict": cell.get("verdict"),
         "reason": str(cell.get("reason", "")),
         "signals": {k: v for k, v in (cell.get("signals") or {}).items() if isinstance(v, bool)},
     }
+
+
+def _session_status(cell: dict, *, session: bool) -> str:
+    """The cell's status; a Copilot session load needs an authenticated model reply.
+
+    probe.check fails a Copilot LOADS without RH_PROBE_TOOL_OK when a token was
+    provided; such a cell proved startup signals only, never a full load.
+    """
+    status = status_of(cell.get("verdict"), session=session)
+    if status != LOADS or cell.get("harness") != "copilot":
+        return status
+    if (cell.get("signals") or {}).get("model_reply_tool_ok") is True:
+        return status
+    evidence = cell.get("evidence") or {}
+    output = str(evidence.get("headless_tail", "")) + str(evidence.get("screen_tail", ""))
+    blockers = ("could not be validated", "rate limit exceeded", "No authentication")
+    return "blocked" if any(marker in output for marker in blockers) else "partial"
 
 
 def missing_record(cell_id: str, *, artifact: dict, run: dict, pin: str, now: datetime) -> dict:
@@ -254,7 +271,8 @@ def public_text(record: dict, token: str) -> str:
     raw, encoded = secret_needles(token)
     for value in _strings(record):
         data = value.encode("utf-8")
-        if any(n in data for n in raw) or any(n in data for n in encoded):
+        joined = data.replace(b"\r", b"").replace(b"\n", b"")  # a wrapped base64 block
+        if any(n in data for n in raw) or any(n in data or n in joined for n in encoded):
             raise EvidenceError("the record carries the Copilot token")
         if _HOME_PATH.search(value):
             raise EvidenceError("the record carries a home directory path")
