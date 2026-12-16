@@ -17,6 +17,11 @@ the baseline is lowered.
 literal emitted under ``src/apm_cli`` has exactly one ``DRIFT_KIND_REMEDIATION``
 row, and every row names an emitted kind.
 
+``contracts-tooling-remediation-part-importers``: a catalog part (a module
+the owner imports last and re-exports) is imported only by
+``core/remediation.py``. Callers keep ``remediation.NAME``, and importing a
+part before the owner is circular. The matcher reads AST import facts.
+
 Regenerate the baseline with
 ``python -m scripts.architecture_linter.checks.contracts_remediation_advice --write-baseline``.
 """
@@ -37,8 +42,12 @@ from scripts.architecture_linter.models import Rule, Violation
 
 ADVICE_RULE_ID = "contracts-tooling-remediation-advice"
 DRIFT_RULE_ID = "contracts-tooling-remediation-drift-kinds"
+PART_IMPORT_RULE_ID = "contracts-tooling-remediation-part-importers"
 _SRC = "src/apm_cli/"
 _OWNER = "src/apm_cli/core/remediation.py"
+# Catalog entries the owner imports and re-exports (move-only split of the owner).
+_PARTS = frozenset({"src/apm_cli/core/remediation_install_policy.py"})
+_OWNER_PARTS = frozenset({_OWNER, *_PARTS})
 BASELINE_PATH = ".apm/architecture/remediation-advice-baseline.json"
 
 _ADVICE = re.compile(
@@ -135,7 +144,7 @@ def advice_lines(
 
 
 def _scanned(path: str) -> bool:
-    return path.startswith(_SRC) and path.endswith(".py") and path != _OWNER
+    return path.startswith(_SRC) and path.endswith(".py") and path not in _OWNER_PARTS
 
 
 def _baseline(provider: FactsProvider) -> tuple[dict[str, int] | None, list[Violation]]:
@@ -316,6 +325,44 @@ def _check_drift_kinds(provider: FactsProvider) -> Iterable[Violation]:
     return findings
 
 
+# -- Catalog part importers ----------------------------------------------------
+
+
+def _part_imports(node: ast.AST, stems: frozenset[str]) -> set[str]:
+    """The catalog part stems *node* imports, by module path or imported name."""
+    if isinstance(node, ast.ImportFrom):
+        module = (node.module or "").split(".")
+        named = {alias.name.split(".")[-1] for alias in node.names}
+        return stems & (set(module[-1:]) | named)
+    if isinstance(node, ast.Import):
+        return stems & {alias.name.split(".")[-1] for alias in node.names}
+    return set()
+
+
+def _check_part_importers(provider: FactsProvider) -> Iterable[Violation]:
+    stems = frozenset(Path(part).stem for part in _PARTS)
+    findings: list[Violation] = []
+    for path in sorted(p for p in provider.inventory if p.startswith(_SRC)):
+        if not path.endswith(".py") or path == _OWNER:
+            continue
+        facts, failures = checked_facts(provider, path, PART_IMPORT_RULE_ID, require_python=True)
+        if failures:
+            findings.extend(failures)
+            continue
+        for node in () if facts.tree_index is None else facts.tree_index.nodes:
+            for stem in sorted(_part_imports(node, stems)):
+                findings.append(
+                    violation(
+                        PART_IMPORT_RULE_ID,
+                        path,
+                        f"imports the remediation catalog part {stem}: only {_OWNER} may; "
+                        "import the entry from core.remediation",
+                        line=node.lineno,
+                    )
+                )
+    return findings
+
+
 RULES = (
     Rule(
         ADVICE_RULE_ID,
@@ -331,6 +378,13 @@ RULES = (
         (DRIFT_RULE_ID,),
         "Every emitted drift kind maps to exactly one DRIFT_KIND_REMEDIATION row.",
         _check_drift_kinds,
+    ),
+    Rule(
+        PART_IMPORT_RULE_ID,
+        "contracts_tests",
+        (PART_IMPORT_RULE_ID,),
+        "Only core/remediation.py imports its catalog parts; callers use remediation.NAME.",
+        _check_part_importers,
     ),
 )
 

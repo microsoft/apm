@@ -883,10 +883,10 @@
     },
     "uninstall-g-50-skills": {
       "fs.files_written": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "12 -> 11: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
-        "pr": "#5847"
+        "budget": 13,
+        "measured": 13,
+        "reason": "12 -> 13 (measured 11 -> 13, +2): #6717 (#6330) keeps the previous user-scope apm.yml and apm.lock.yaml under ~/.apm/previous/ when uninstall -g changes the user lockfile, the record's two writes (one mkstemp each); measured on composed T-A2 f621b33f + #6717 bbb11dd5, --no-editable",
+        "pr": "#6717"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -951,10 +951,10 @@
     },
     "uninstall-g-50-skills-linked": {
       "fs.files_written": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "12 -> 11: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
-        "pr": "#5847"
+        "budget": 13,
+        "measured": 13,
+        "reason": "12 -> 13 (measured 11 -> 13, +2): #6717 (#6330) keeps the previous user-scope apm.yml and apm.lock.yaml under ~/.apm/previous/ when uninstall -g changes the user lockfile, the record's two writes (one mkstemp each); measured on composed T-A2 f621b33f + #6717 bbb11dd5, --no-editable",
+        "pr": "#6717"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -1213,10 +1213,10 @@
         "pr": "#6346"
       },
       "fs.scandir_calls": {
-        "budget": 1799,
-        "measured": 1713,
-        "reason": "1175 -> 1713: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
-        "pr": "#6346"
+        "budget": 2032,
+        "measured": 1935,
+        "reason": "1713 -> 1935: a sealed plugin image proves every member its deploy plan does not list is still a regular file with no link on the way by listing each folder on the way once per plan build (os.scandir, entry types from d_type; a package's plan is built at up to six sites) instead of lstat-ing every path component, which holds fs.lstat_calls at main's row; a member deleted or swapped after the seal is refused instead of silently left out (#6704 integrity); non-editable Linux PR CI Lifecycle Smoke run 49821436600 at ee6dc1e2 merged with main",
+        "pr": "#6704"
       },
       "fs.stat_calls": {
         "budget": 13052,
@@ -1537,10 +1537,10 @@
         "pr": "#6383"
       },
       "fs.files_written": {
-        "budget": 280,
-        "measured": 280,
-        "reason": "success path writes no file beyond main's: exact (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 282,
+        "measured": 282,
+        "reason": "280 -> 282: the shipped apm entrypoint (#6573, #6346) writes its two local re-pass records (.apm-local/apm-atomic-*) on a first install; exact, no file beyond those (CI job 152889226596, composed tree 03410a33 + main a0aff642)",
+        "pr": "#6467"
       },
       "fs.hash_objects": {
         "budget": 451,
@@ -1555,10 +1555,10 @@
         "pr": "#6383"
       },
       "fs.lockfile_reads": {
-        "budget": 8,
-        "measured": 7,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical)); #6383 head reads the same 7",
-        "pr": "#6383"
+        "budget": 11,
+        "measured": 10,
+        "reason": "7 -> 10: shipped apm entrypoint (#6573) on the journaled add; the same switch moved main's sibling local-install journeys 26 -> 30 (#6346) (CI job 152889226596, composed tree 03410a33 + main a0aff642)",
+        "pr": "#6467"
       },
       "fs.lstat_calls": {
         "budget": 2148,
@@ -1573,10 +1573,10 @@
         "pr": "#6383"
       },
       "fs.realpath_calls": {
-        "budget": 172,
-        "measured": 163,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 184,
+        "measured": 175,
+        "reason": "163 -> 175: shipped apm entrypoint (#6573) on the journaled add; the same switch moved main's sibling local-install journeys 217 -> 235 (#6346) (CI job 152889226596, composed tree 03410a33 + main a0aff642)",
+        "pr": "#6467"
       },
       "fs.scandir_calls": {
         "budget": 687,

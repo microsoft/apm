@@ -24,7 +24,15 @@ _VERIFIED = {
     "gemini": ("command",),
     "kiro": ("command", "bash"),
 }
-_UNVERIFIED_WITH_USER_HOOKS = ("codex", "cursor", "windsurf")
+# Registry-derived: user-scope hook targets with no verified home reference
+# (Windsurf carries no hooks since #6694).
+_UNVERIFIED_WITH_USER_HOOKS = tuple(
+    sorted(
+        name
+        for name, profile in KNOWN_TARGETS.items()
+        if profile.supports_at_user_scope("hooks") and name not in _VERIFIED
+    )
+)
 
 
 class TestCapabilityCatalog:
@@ -35,9 +43,10 @@ class TestCapabilityCatalog:
             if profile.user_hook_home_reference is not None
         }
         assert enabled == _VERIFIED
+        assert _UNVERIFIED_WITH_USER_HOOKS, "no unverified user-hook target left to check"
         for name in _UNVERIFIED_WITH_USER_HOOKS:
-            assert KNOWN_TARGETS[name].supports_at_user_scope("hooks")
             assert KNOWN_TARGETS[name].user_hook_home_reference is None
+        assert not KNOWN_TARGETS["windsurf"].supports_at_user_scope("hooks")
 
     @pytest.mark.parametrize("name", sorted(_VERIFIED))
     def test_enabled_capability_cites_official_docs(self, name: str) -> None:

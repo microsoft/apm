@@ -99,15 +99,19 @@ def _write(path: Path, record: dict[str, Any], *, own: bool = False) -> None:
     atomic_write_text(path, json.dumps(record, sort_keys=True), new_file_mode=0o600)
 
 
+def _abandon_in_process(path: Path) -> None:
+    """This process journals the record at *path* no longer: no overlay or companion stays."""
+    global _ACTIVE
+    if _ACTIVE is not None and _ACTIVE.path == path:
+        _ACTIVE._forget_staged()
+        _ACTIVE = None
+
+
 def _remove(path: Path) -> None:
     """Delete the record and, like a discarded deploy journal, its parent once empty."""
     from apm_cli.utils.realpath_win import release_held
 
-    global _ACTIVE
-    if _ACTIVE is not None and _ACTIVE.path == path:
-        _ACTIVE._forget_staged()  # replay abandons it: no stale overlay or companion stays
-        _ACTIVE = None  # this process journals that record no longer
-
+    _abandon_in_process(path)
     with contextlib.suppress(FileNotFoundError):
         path.unlink()
     from apm_cli.install.locking import release_record_owner
@@ -213,9 +217,9 @@ def publish_journaled_manifest(path: Path, data: Any) -> bool:
     journal = _ACTIVE
     if journal is None or Path(os.path.abspath(path)) != journal.manifest_path:
         return False
-    from apm_cli.utils.yaml_io import yaml_roundtrip_to_str
+    from apm_cli.utils.yaml_io import yaml_roundtrip_for
 
-    journal.publish(yaml_roundtrip_to_str(data))
+    journal.publish(yaml_roundtrip_for(path, data))
     return True
 
 
@@ -256,6 +260,8 @@ class ManifestJournal:
         }
         self.staged: tuple[Path, str, bool] | None = None  # (path, text, exact) at the commit
         self._publishing = False  # the staged apm.yml may already be on disk (an interrupt)
+        if not any(ref() is not None for ref in _OWNERS):
+            forget_invocation_state()  # a new attempt: nothing an earlier one kept applies
         _JOURNALED.add(self.manifest_path)  # a restore of it puts back only our bytes
         from apm_cli.install.unfinished_marker import mark
 
@@ -265,6 +271,7 @@ class ManifestJournal:
         _ACTIVE = self
 
     def _add(self, digests: list[str]) -> None:
+        _WRITTEN.update(digests)  # every byte form this command names, exact CRLF too
         new = [d for d in digests if d not in self._record["written"]]
         if new:
             self._record["written"].extend(new)
@@ -305,11 +312,12 @@ class ManifestJournal:
         publish_staged_manifest(self)
 
     def seal(self) -> None:
-        """Record the manifest this attempt wrote (or staged), so replay may undo exactly it."""
-        try:
-            data = _STAGED.get(self.staged[0]) if self.staged else self.manifest_path.read_bytes()
-        except OSError:
-            return
+        """Record the manifest this attempt staged, so replay may undo exactly it.
+
+        Never the bytes on disk: this attempt names what it writes before writing
+        it, so unnamed bytes there are the user's and no restore may claim them.
+        """
+        data = _STAGED.get(self.staged[0]) if self.staged else None
         if data is not None:
             self._add([_digest(data)])
 
@@ -325,9 +333,9 @@ class ManifestJournal:
             from apm_cli.deps.lockfile_write_authority import forget_lockfile_companion
 
             forget_lockfile_companion(self._publish_staged)
-            _STAGED.pop(self.staged[0], None)
-            self.staged = None
+            _STAGED.pop(self.staged[0], None)  # the overlay first: an interrupt here retries
             _forget_manifest_reads()
+            self.staged = None
 
     def discard(self) -> None:
         self._forget_staged()
@@ -379,16 +387,23 @@ def publish_staged_manifest(journal: ManifestJournal) -> None:
     """Write the staged apm.yml to disk at the commit point, just before the lockfile (#6383)."""
     staged = journal.staged
     if staged is not None:
+        from apm_cli.install.errors import InstallFailureAlreadyRendered
+
         _refuse_if_edited(journal, staged[0])
         journal._publishing = True  # an interrupt from here on may land after the rename
-        try:
-            _write_manifest(*staged)  # a failed write keeps the overlay, so a rollback drops it
-        except OSError:
+
+        def still_ours() -> bool:  # checked again with the temp file complete, at the rename
+            _refuse_if_edited(journal, staged[0])
+            return True
+
+        try:  # a failed write keeps the overlay, so a rollback drops it
+            _write_manifest(*staged, before_publish=still_ours)
+        except (OSError, InstallFailureAlreadyRendered):
             journal._publishing = False  # the rename never happened: apm.yml holds its bytes
             raise
-        journal.staged = None
-        _STAGED.pop(staged[0], None)
+        _STAGED.pop(staged[0], None)  # before the reference: an interrupt leaves it to drop
         _forget_manifest_reads()
+        journal.staged = None
 
 
 def _refuse_if_edited(journal: ManifestJournal, target: Path) -> None:
@@ -459,6 +474,24 @@ _JOURNALED: set[Path] = set()
 _WRITTEN: set[str] = set()
 
 
+def forget_invocation_state() -> None:
+    """End one attempt: no kept edit, digest, overlay or journal reaches the next (#6467).
+
+    Run when a command ends and when a journal starts with no transaction of this
+    process live, so a later command in the same process restores its own apm.yml.
+    """
+    global _ACTIVE
+    _KEPT_FOR_USER.clear()
+    _JOURNALED.clear()
+    _WRITTEN.clear()
+    if _ACTIVE is not None:
+        _ACTIVE._forget_staged()  # its lockfile companion too
+        _ACTIVE = None
+    if _STAGED:
+        _STAGED.clear()
+        _forget_manifest_reads()
+
+
 def publish_now(journal: ManifestJournal) -> Callable[[], None]:
     """Nothing staged for the lockfile: publish the staged apm.yml now, then drop the record."""
 
@@ -486,16 +519,20 @@ def drop_staged_manifest(journal: ManifestJournal | None, logger: Any) -> bool:
     return True
 
 
-def _write_manifest(path: Path, text: str, exact: bool) -> None:
+def _write_manifest(
+    path: Path, text: str, exact: bool, before_publish: Callable[[], bool] | None = None
+) -> None:
     """Replace the manifest (a link's referent) with *text* in one rename."""
     from apm_cli.utils.atomic_io import atomic_write_text, umask_file_mode
 
     target = _resolved(path)  # renaming onto a link would replace the link
     atomic_write_text(
-        target, text, new_file_mode=umask_file_mode(target), normalize_line_endings=not exact
+        target,
+        text,
+        new_file_mode=umask_file_mode(target),
+        normalize_line_endings=not exact,
+        before_publish=before_publish,
     )
-    with contextlib.suppress(OSError):
-        _WRITTEN.add(_digest(target.read_bytes()))  # the bytes this command put there
 
 
 def _forget_manifest_reads() -> None:
@@ -639,6 +676,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
 
     workspace = Path(os.path.abspath(workspace))
     path = _record_path(workspace)
+    _abandon_in_process(path)  # an earlier attempt of this process, refused or not (#6467)
     if not os.path.lexists(path):
         return
     try:

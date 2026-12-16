@@ -112,12 +112,9 @@ def test_apm_home_at_home_is_still_user_scope(tmp_path, monkeypatch) -> None:
     assert "export-patch" not in text, text
 
 
-@pytest.mark.parametrize(
-    "path",
-    [".codeium/windsurf/hooks.json", ".gemini/config/hooks.json", "<claude-config>/settings.json"],
-)
+@pytest.mark.parametrize("path", [".gemini/config/hooks.json", "<claude-config>/settings.json"])
 def test_user_scope_merged_hook_configs_are_merged(tmp_path, monkeypatch, path: str) -> None:
-    """R191c applies at every user-scope root: windsurf, antigravity, a relocated Claude dir."""
+    """R191c applies at every user-scope root: antigravity, a relocated Claude dir."""
     from apm_cli.install.local_edits import is_merged_hook_config
 
     claude = tmp_path / "claude-config"
@@ -133,3 +130,14 @@ def test_user_scope_merged_hook_configs_are_merged(tmp_path, monkeypatch, path: 
     text = render_drift_text([DriftFinding(path=resolved, kind="modified", package="org/pkg")])
     assert text.count("Remove or restore the entry") == 1, text
     assert "Move the edited files aside" not in text and "export-patch" not in text, text
+
+
+def test_a_retired_windsurf_hook_config_is_not_a_merged_config(tmp_path, monkeypatch) -> None:
+    """#6694: APM writes no Windsurf hooks, so a legacy ~/.codeium/windsurf/hooks.json is not
+    a merged config for the edit hint (retirement still edits it entry by entry; see
+    test_hook_event_contract::test_a_no_hooks_harness_retires_the_hooks_an_older_apm_wrote)."""
+    from apm_cli.install.local_edits import is_merged_hook_config
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert not is_merged_hook_config(".codeium/windsurf/hooks.json")
+    assert not is_merged_hook_config(".windsurf/hooks.json")

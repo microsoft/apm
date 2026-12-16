@@ -247,7 +247,10 @@ def test_batch_still_refuses_a_link_below_an_already_checked_directory(tmp_path:
     regular = project / "a" / "b" / "x.md"
     linked = project / "a" / "link" / "y.md"
 
-    with pytest.raises(OSError, match=r"symlinked path component: a/link/y\.md"):
+    pointer = os.readlink(project / "a" / "link")
+    with pytest.raises(
+        OSError, match=re.escape(f"symlinked path component: a/link -> {pointer}. ")
+    ):
         CompiledOutputWriter(base_dir=project).write_many({regular: "# x\n", linked: "# y\n"})
 
     assert not regular.exists()
@@ -291,7 +294,7 @@ def test_directory_swapped_for_a_link_during_the_batch_is_refused_at_write(
 
     monkeypatch.setattr(ow, "atomic_write_text", write_then_swap)
 
-    with pytest.raises(OSError, match=r"symlinked path component: a/c/y\.md"):
+    with pytest.raises(OSError, match=re.escape(f"symlinked path component: a/c -> {outside}. ")):
         CompiledOutputWriter(base_dir=project).write_many({first: "# x\n", swapped: "# y\n"})
 
     assert first.read_text(encoding="utf-8") == "# x\n"
@@ -367,7 +370,10 @@ def test_differently_cased_root_aliases_are_resolved_separately(tmp_path: Path):
         tmp_path / "ALIAS" / ".github" / "y.md": "# y\n",
     }
 
-    with pytest.raises(OSError, match=r"symlinked path component: \.github/y\.md"):
+    pointer = os.readlink(project / ".github")
+    with pytest.raises(
+        OSError, match=re.escape(f"symlinked path component: .github -> {pointer}. ")
+    ):
         CompiledOutputWriter(base_dir=project).write_many(outputs)
 
     assert list(linked.iterdir()) == []

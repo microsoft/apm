@@ -1,0 +1,24 @@
+{
+  "issue": 6511,
+  "fixed_in": "Unreleased",
+  "summary": "Journey steps whose docs page shows the command's output now carry that block, and O2 checks it against what the CLI prints. E05|2, J04|1, J05|1, J05|3, J06|1 and J09|1 are credited. Seven steps whose pages show no output block are named removals. The quickstart, coming-from and apm targets blocks that had drifted from the CLI are regenerated from its output.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "docs.output_matches_cli"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J05]",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J06]",
+    "tests/unit/test_journey_o2_docs_output.py::test_a_transcribed_docs_output_is_what_the_cli_prints",
+    "tests/unit/test_journey_o2_docs_output.py::test_a_docs_output_line_the_cli_does_not_print_fails_o2",
+    "tests/unit/test_journey_o2_docs_output.py::test_a_docs_block_that_drops_a_warning_the_cli_prints_fails_o2",
+    "tests/unit/test_journey_o2_docs_output.py::test_the_marketplace_twin_serves_the_real_catalog_and_the_page_its_count",
+    "tests/unit/lifecycle/test_twin_layout_diff.py::test_catalog_drift_names_each_entry_unlike_the_recorded_upstream",
+    "tests/quality/test_twin_layout.py::test_the_nightly_selects_every_live_node_of_the_journey_runner"
+  ],
+  "why_missed": "The O2 rows were seeded with an empty docs.output, so the oracle ran with nothing to compare and never failed; meanwhile the quickstart and coming-from blocks kept hand-wrapped lines, pre-native plugin output and no [!] lines, and the apm targets sample lost a row.",
+  "negative_control": "With main 55a5358b's J05 and J06 journeys (no transcription) the transcription cells are red. One character changed in a transcribed line makes O2 report 'docs line not printed in order', and a block that drops the Claude trust warning fails 'extra diagnostic not in the docs block' even with the project's marketplace id masked.",
+  "pr": 6753
+}

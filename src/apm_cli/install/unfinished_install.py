@@ -123,7 +123,12 @@ def candidate_workspaces(
     verb = command[0] if command else ""
     global_scope, root = scope_and_root(params)
     if root:
-        source = [(InstallScope.PROJECT, cwd, False)] if verb in ("install", "compile") else []
+        # install reads only its source apm.yml there; compile also its installed packages.
+        source = (
+            [(InstallScope.PROJECT, cwd, verb == "compile")]
+            if verb in ("install", "compile")
+            else []
+        )
         deploy = Path(os.path.realpath(cwd / root))  # as Click resolves it (resolve_path)
         return [(InstallScope.PROJECT, deploy, True), *source]
     if command[:2] == ("deps", "list") and params.get("show_all"):

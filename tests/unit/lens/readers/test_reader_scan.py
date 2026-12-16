@@ -304,3 +304,27 @@ def test_project_activation_entry_overrides_user_and_local_overrides_shared(tmp_
         evidence.configured,
         evidence.evidence_source,
     ) == ("p", "yes", "not-checked", "disabled", ".claude/settings.local.json")
+
+
+def test_a_folded_plugin_declaration_keeps_its_owning_scope() -> None:
+    """#6764: a project settings entry folded into a user install record of the same
+    plugin id leaves its own scope on the record, so the project lock's claim matches."""
+    from apm_cli.lens.readers import _join_plugin_declarations
+    from apm_cli.lens.readers.sources import Observation
+
+    install = Observation(
+        "plugin", "kit", "user", "/home/me/.claude/plugins/installed_plugins.json",
+        "plugins.kit@apm-p-1", "harness-plugin", "~/.claude/plugins/installed_plugins.json",
+        record_kind="claude plugin", plugin_id="kit@apm-p-1",
+    )  # fmt: skip
+    declaration = Observation(
+        "plugin", "kit", "project", "/work/proj/.claude/settings.json",
+        "enabledPlugins.kit@apm-p-1", "harness-plugin", ".claude/settings.json",
+        record_kind="claude plugin", plugin_id="kit@apm-p-1", configured="enabled",
+        declaration=True,
+    )  # fmt: skip
+
+    (kept,) = _join_plugin_declarations([install, declaration])
+
+    assert kept is install
+    assert (kept.scope, kept.declared_scope, kept.configured) == ("user", "project", "enabled")

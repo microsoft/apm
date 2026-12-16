@@ -1275,7 +1275,11 @@ def test_a_reanchor_ranks_shared_skill_writers_as_install_orders_them(
 def test_reanchor_keeps_a_unique_member_from_an_earlier_tied_provider(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Both siblings move one level deeper; y still owns the directory, x its sole asset."""
+    """Both siblings move one level deeper; x, first in lock order at their depth, keeps it all.
+
+    x and y tie as transitive packages, ranked in lockfile order, so x owns the
+    shared directory and its sole asset before and after the re-anchor (#6300).
+    """
     from tests.lifecycle import driver, oracles
     from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
@@ -1311,7 +1315,7 @@ def test_reanchor_keeps_a_unique_member_from_an_earlier_tied_provider(
         assert (world.project / asset).read_bytes() == b"only x\n"
         lock = load_yaml(world.project / "apm.lock.yaml")
         owners = {row["value"]: row["active_owner"] for row in lock["deployments"]}
-        assert owners[asset] == "local:vendor/x" and owners[_SHARED_SKILL] == "local:vendor/y"
+        assert owners[asset] == "local:vendor/x" and owners[_SHARED_SKILL] == "local:vendor/x"
         if args[0] == "uninstall":
             assert after.lockfile_bytes != before.lockfile_bytes
             assert "local:vendor/e" in owners.values()
@@ -1324,9 +1328,9 @@ def test_a_reanchor_weighs_every_provider_of_a_shared_skill(
 ) -> None:
     """#5048 R2: e, z and y ship ``shared``; the prediction weighs every provider.
 
-    e and z are direct (depth 1) and z, installed after e, writes ``shared``; y
-    is transitive and never wins it (#5832). After the re-anchor e and y share
-    depth 2, so z stays the shallowest writer: not the re-anchored package.
+    e and z are direct (depth 1) and e, declared first, writes ``shared`` (#6300);
+    y is transitive and never wins it (#5832). After the re-anchor e and y share
+    depth 2, so z becomes the shallowest writer: not the re-anchored package.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
@@ -1345,7 +1349,7 @@ def test_a_reanchor_weighs_every_provider_of_a_shared_skill(
         row["value"]: row["active_owner"]
         for row in load_yaml(world.project / "apm.lock.yaml")["deployments"]
     }
-    assert owners[_SHARED_SKILL] == "./vendor/z", owners
+    assert owners[_SHARED_SKILL] == "./vendor/e", owners
 
     world.apm("uninstall", "./vendor/e")
 

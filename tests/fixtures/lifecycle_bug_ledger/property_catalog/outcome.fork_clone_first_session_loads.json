@@ -1,0 +1,6 @@
+{
+  "id": "outcome.fork_clone_first_session_loads",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A clone whose origin names another repository (a fork, mirror or local-path clone) loads the team's native plugins, skills and hooks included, in its first Claude Code session, with committed files byte-identical to the team's; a registry entry under that name for another checkout is never overwritten."
+}
