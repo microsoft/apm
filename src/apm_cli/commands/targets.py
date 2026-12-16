@@ -335,10 +335,10 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     try:
         team, unchanged = edit(Path.cwd(), names)
     except LastTeamTargetError as exc:
-        local = " ".join(names) or "<harness>"
         _rich_error(
-            "apm.yml declares no team targets, so there is nothing to remove. "
-            f"To stop deploying it only for yourself, run: apm targets remove {local} --local"
+            "apm.yml declares no team targets, so there is nothing to remove. A team "
+            "harness deploys for everyone, so it cannot be turned off for one clone. "
+            "To change which harnesses the team uses, declare them under targets: in apm.yml."
         )
         raise SystemExit(2) from exc
     except (TargetResolutionError, click.UsageError, ValueError) as exc:

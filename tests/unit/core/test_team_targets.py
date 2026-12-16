@@ -204,7 +204,14 @@ def test_removing_from_an_undeclared_team_is_refused_and_writes_nothing(
 
     assert result.exit_code == 2, result.output
     assert "apm.yml declares no team targets" in result.output
-    assert "apm targets remove claude --local" in result.output
+    # #6608 review :347: an inferred team harness can't be turned off for one clone,
+    # so the refusal never offers a personal opt-out.
+    text = " ".join(result.output.split())
+    assert "it cannot be turned off for one clone." in text, result.output
+    assert (
+        "To change which harnesses the team uses, declare them under targets: in apm.yml."
+    ) in text, result.output
+    assert "--local" not in result.output, result.output
     assert (root / "apm.yml").read_bytes() == original
 
 
