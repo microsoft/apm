@@ -758,3 +758,61 @@ def test_a_first_declared_provider_not_read_this_run_keeps_its_recorded_members(
         "acme/a",
     ]
     assert decision.listed == {"acme/a"}
+
+
+def test_a_frozen_replay_keeps_the_recorded_per_file_owner(tmp_path) -> None:
+    """#6662 review: the lock records shared.txt for B; the ranking would pick A. A
+    replay restores B's file; the ranking applies only to unrecorded paths."""
+    from apm_cli.install.skill_winners import member_write_allowed, member_writers
+
+    listings = {
+        "acme/a": _native(tmp_path, "acme/a", "shared.txt"),
+        "acme/b": _native(tmp_path, "acme/b", "shared.txt"),
+    }
+    winners = _tie("acme/a", "acme/b")
+    folder = ".agents/skills/review"
+    integrator = SimpleNamespace(
+        skill_winners=winners,
+        skill_member_writers=member_writers(winners, listings),
+        skill_member_owners={},
+        _replay_owners={f"{folder}/shared.txt": "acme/b"},
+    )
+
+    def allowed(owner: str, member: str) -> bool:
+        return member_write_allowed(integrator, f"{folder}/{member}", owner, "review", folder)
+
+    assert allowed("acme/b", "shared.txt") and not allowed("acme/a", "shared.txt")
+    assert allowed("acme/a", "SKILL.md") and not allowed("acme/b", "SKILL.md")  # unrecorded
+
+
+def test_a_retained_member_only_provider_still_claims_the_skill() -> None:
+    """#6662 review: B owns only review/shared.txt, yet a targeted install keeps B's claim."""
+    from apm_cli.install.skill_winners import _retained_claims
+
+    lock = _lock(_locked("acme/b", 1, ".agents/skills/review/shared.txt"))
+
+    claims = _retained_claims(lock, set(), {"acme/b": (1, "acme/b")})
+
+    assert [claim.names for claim in claims] == [frozenset({"review"})]
+
+
+def test_a_paired_skill_reserves_only_the_roots_it_is_paired_with(tmp_path) -> None:
+    """#6662 review: A pairs review with Claude only, so it reserves nothing in Codex's root."""
+    from apm_cli.install.skill_winners import member_writers
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    class _Pairing:
+        def selects_target(self, name: str) -> bool:
+            return True
+
+        def skills_for_target(self, name: str):
+            return ("review",) if name == "claude" else ("lint",)
+
+    targets = [KNOWN_TARGETS["claude"], KNOWN_TARGETS["codex"]]
+    plans = {k: SimpleNamespace(projection_targets=targets, source_plan=None) for k in ("a", "b")}
+    listings = {"a": _native(tmp_path, "a"), "b": _native(tmp_path, "b")}
+
+    decision = member_writers(_tie("a", "b"), listings, plans, pairings={"a": _Pairing()})["review"]
+
+    assert decision.writer("SKILL.md", KNOWN_TARGETS["claude"].skills_rel_root) == "a"
+    assert decision.writer("SKILL.md", KNOWN_TARGETS["codex"].skills_rel_root) == "b"
