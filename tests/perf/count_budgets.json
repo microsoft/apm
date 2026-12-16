@@ -1549,10 +1549,10 @@
         "pr": "#6383"
       },
       "fs.hashed_bytes": {
-        "budget": 258264,
-        "measured": 245965,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 208238,
+        "measured": 198321,
+        "reason": "re-seeded from measurement: observed 198321 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 245965, budget 258264, seeded before the J2 and G2 folds",
+        "pr": "#6649"
       },
       "fs.lockfile_reads": {
         "budget": 11,
@@ -1573,10 +1573,10 @@
         "pr": "#6383"
       },
       "fs.realpath_calls": {
-        "budget": 184,
-        "measured": 175,
-        "reason": "163 -> 175: shipped apm entrypoint (#6573) on the journaled add; the same switch moved main's sibling local-install journeys 217 -> 235 (#6346) (CI job 152889226596, composed tree 03410a33 + main a0aff642)",
-        "pr": "#6467"
+        "budget": 167,
+        "measured": 159,
+        "reason": "re-seeded from measurement: observed 159 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 175, budget 184, seeded before the J2 and G2 folds",
+        "pr": "#6649"
       },
       "fs.scandir_calls": {
         "budget": 687,
@@ -1623,16 +1623,16 @@
         "pr": "#6467"
       },
       "fs.hash_objects": {
-        "budget": 445,
-        "measured": 423,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 236,
+        "measured": 224,
+        "reason": "re-seeded from measurement: observed 224 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 423, budget 445, seeded before the J2 and G2 folds",
+        "pr": "#6649"
       },
       "fs.hashed_bytes": {
-        "budget": 124063,
-        "measured": 118155,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 65894,
+        "measured": 62756,
+        "reason": "re-seeded from measurement: observed 62756 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 118155, budget 124063, seeded before the J2 and G2 folds",
+        "pr": "#6649"
       },
       "fs.lockfile_reads": {
         "budget": 19,
@@ -1641,22 +1641,22 @@
         "pr": "#6383"
       },
       "fs.lstat_calls": {
-        "budget": 2540,
-        "measured": 2419,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 2003,
+        "measured": 1907,
+        "reason": "re-seeded from measurement: observed 1907 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 2419, budget 2540, seeded before the J2 and G2 folds",
+        "pr": "#6649"
       },
       "fs.open_reads": {
-        "budget": 1065,
-        "measured": 1014,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 642,
+        "measured": 611,
+        "reason": "re-seeded from measurement: observed 611 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 1014, budget 1065, seeded before the J2 and G2 folds",
+        "pr": "#6649"
       },
       "fs.realpath_calls": {
-        "budget": 220,
-        "measured": 209,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 204,
+        "measured": 194,
+        "reason": "re-seeded from measurement: observed 194 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 209, budget 220, seeded before the J2 and G2 folds",
+        "pr": "#6649"
       },
       "fs.scandir_calls": {
         "budget": 720,
