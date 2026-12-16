@@ -32,6 +32,12 @@ pytestmark = [
 _PRIOR = b"name: proj\nversion: 1.0.0\n"
 
 
+def _begun(journal):
+    """An attempt journals once it names the apm.yml it is about to write (QL, #6649)."""
+    journal.expect("name: proj\nversion: 2.0.0\n")
+    return journal
+
+
 @pytest.fixture
 def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
@@ -126,7 +132,7 @@ def test_a_killed_lockfile_migration_still_restores(workspace: Path) -> None:
 def test_the_advice_repeats_the_interrupted_command_exactly(
     workspace: Path, options: tuple[list[str], list[str]], retry: str, kept: str
 ) -> None:
-    journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"], options)
+    journal = _begun(ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"], options))
     journal.expect((_PRIOR + b"dependencies:\n  apm: [./x]\n").decode())
     (workspace / "apm.yml").write_bytes(_PRIOR + b"dependencies:\n  apm: [./x]\n")
     logger = MagicMock()
@@ -135,7 +141,7 @@ def test_the_advice_repeats_the_interrupted_command_exactly(
     assert not journal.path.exists()
     assert f"Run '{retry}' to add it again." in logger.warning.call_args.args[0]
 
-    journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"], options)
+    journal = _begun(ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"], options))
     (workspace / "apm.yml").write_bytes(b"# hand edit\n")
     replay_abandoned_manifest(workspace, logger, workspace / "apm.yml")
     assert (workspace / "apm.yml").read_bytes() == b"# hand edit\n"
@@ -986,7 +992,7 @@ def test_a_record_replay_cannot_trust_stays_a_refusal(
         target.write_text(json.dumps(body), encoding="utf-8")
         record.symlink_to(target)
     elif refused == "another-workspace":
-        journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+        journal = _begun(ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]))
         data = json.loads(journal.path.read_text(encoding="utf-8"))
         data["workspace"] = str(tmp_path / "other")
         record.write_text(json.dumps(data), encoding="utf-8")

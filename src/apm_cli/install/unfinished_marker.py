@@ -118,6 +118,15 @@ def mark(workspace: Path, record: Path | None = None) -> None:
             _fsync_fd(held)
 
 
+def mark_record_folders(workspace: Path, manifest: Path, record: dict, path: Path) -> None:
+    """Mark each folder a manifest record names, before the record is written (#6383):
+    its workspace, its apm.yml's folder and the folder a linked apm.yml names. Every
+    folder but the workspace lists the record at *path* (#6649)."""
+    named = Path(record["resolved"]).parent
+    for folder in dict.fromkeys([workspace, manifest.parent, named]):
+        mark(folder, None if folder == workspace else path)
+
+
 def _refuse_linked_marker(path: Path, opened: os.stat_result | None = None) -> None:
     """The path fallback's own no-follow (#6649): refuse a marker that is a link or a
     junction, and after the open, one that is no longer the file *opened*."""

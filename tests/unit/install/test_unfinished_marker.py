@@ -25,6 +25,12 @@ pytestmark = [
 _PRIOR = b"name: proj\nversion: 1.0.0\n"
 
 
+def _begun(journal):
+    """An attempt journals once it names the apm.yml it is about to write (QL, #6649)."""
+    journal.expect("name: proj\nversion: 2.0.0\n")
+    return journal
+
+
 @pytest.fixture
 def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
@@ -56,7 +62,7 @@ def test_the_marker_reaches_disk_before_the_install_record(workspace: Path, tmp_
     snapshots.write_bytes(b"")  # the record cannot be written: the crash window
 
     with pytest.raises(OSError):
-        ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+        _begun(ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]))
 
     assert _marker(workspace).is_file()
     assert not manifest_record_path(workspace).exists()
@@ -85,7 +91,7 @@ def test_a_settled_install_leaves_no_marker(workspace: Path, tmp_path: Path):
 def test_the_first_journal_to_settle_leaves_the_marker_for_the_other(
     workspace: Path, tmp_path: Path, first: str
 ):
-    record = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+    record = _begun(ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]))
     deploy = _deploy(workspace, tmp_path / "home")
     settle = [record.discard, deploy.discard]
     if first == "deploy":
@@ -124,7 +130,7 @@ def test_a_settled_install_leaves_apm_modules_as_it_found_it(workspace: Path, ex
 
 
 def test_apm_modules_the_install_filled_is_kept(workspace: Path):
-    record = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+    record = _begun(ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]))
     (workspace / "apm_modules" / "pkg").mkdir()
 
     record.discard()
@@ -163,7 +169,7 @@ def test_a_fresh_apm_modules_is_flushed_before_the_record_is_written(
     monkeypatch.setattr(os, "open", recording_open)
     monkeypatch.setattr(os, "fsync", recording_fsync)
 
-    ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+    _begun(ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]))
 
     marker = _marker(workspace)
     flushed = events[: events.index(str(marker.parent)) + 2]
@@ -199,7 +205,7 @@ def test_a_marker_that_cannot_be_flushed_stops_the_record(
     monkeypatch.setattr(os, "fsync", failing_fsync)
 
     with pytest.raises(OSError):
-        ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+        _begun(ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]))
 
     assert not manifest_record_path(workspace).exists()
 
@@ -263,9 +269,9 @@ def test_a_record_naming_the_apm_yml_keeps_its_folders_marker(tmp_path: Path, mo
     first, second = tmp_path / "D1", tmp_path / "D2"
     first.mkdir()
     second.mkdir()
-    killed = ManifestJournal(source / "apm.yml", first, _PRIOR, ["./x"])
+    killed = _begun(ManifestJournal(source / "apm.yml", first, _PRIOR, ["./x"]))
 
-    ManifestJournal(source / "apm.yml", second, _PRIOR, ["./y"]).discard()
+    _begun(ManifestJournal(source / "apm.yml", second, _PRIOR, ["./y"])).discard()
     kept = _marker(source).is_file()
     killed.discard()
 
@@ -295,7 +301,7 @@ def test_a_settled_deploy_keeps_the_marker_a_root_record_naming_the_apm_yml_need
     install in S then rolls back its own deploy. S stays marked for D's record."""
     deploy = tmp_path / "D"
     deploy.mkdir()
-    ManifestJournal(workspace / "apm.yml", deploy, _PRIOR, ["./x"])  # killed: never settles
+    _begun(ManifestJournal(workspace / "apm.yml", deploy, _PRIOR, ["./x"]))  # killed: never settles
 
     _deploy(workspace, tmp_path / "home").discard()
 
@@ -309,7 +315,7 @@ def test_a_removed_journal_reaches_disk_before_its_marker_goes(
     """#6649 review (unfinished_marker.py:77): after a power loss the marker may be gone
     only if the journal's removal is on disk too, so APM home's journal folder and its
     entry are flushed after the record is unlinked and before the marker is."""
-    journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+    journal = _begun(ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]))
     home, marker = tmp_path / "home", _marker(workspace)
     opened: dict[int, str] = {}
     events: list[tuple[str, str]] = []
@@ -378,7 +384,7 @@ def test_a_linked_apm_yml_marks_and_settles_the_folder_it_names(tmp_path: Path, 
     (target / "apm.yml").write_bytes(_PRIOR)
     (later / "apm.yml").write_bytes(_PRIOR)
     (source / "apm.yml").symlink_to(target / "apm.yml")
-    journal = ManifestJournal(source / "apm.yml", source, _PRIOR, ["./x"])
+    journal = _begun(ManifestJournal(source / "apm.yml", source, _PRIOR, ["./x"]))
     marked = _marker(target).is_file()
 
     (source / "apm.yml").unlink()
@@ -483,7 +489,7 @@ def test_a_marker_that_is_a_link_is_refused_and_its_target_untouched(tmp_path: P
     _marker(source).symlink_to(victim)
 
     with pytest.raises(OSError):
-        ManifestJournal(source / "apm.yml", deploy, _PRIOR, ["./x"])
+        _begun(ManifestJournal(source / "apm.yml", deploy, _PRIOR, ["./x"]))
 
     assert victim.read_bytes() == b"mine\n"
     assert _marker(source).is_symlink()
@@ -875,7 +881,7 @@ def test_a_hard_linked_marker_is_refused_and_the_other_file_untouched(tmp_path: 
     os.link(victim, _marker(source))
 
     with pytest.raises(OSError):
-        ManifestJournal(source / "apm.yml", deploy, _PRIOR, ["./x"])
+        _begun(ManifestJournal(source / "apm.yml", deploy, _PRIOR, ["./x"]))
 
     assert victim.read_bytes() == b"mine\n"
     assert not list((tmp_path / "home").glob("install-snapshots/manifest-*.json"))
@@ -942,7 +948,8 @@ def test_settling_a_folder_never_unlinks_another_folders_marker_through_a_link(
     tmp_path: Path, monkeypatch, capsys
 ):
     """#6649 review (unfinished_marker.py:209): when S/apm_modules links to T/apm_modules,
-    settling S leaves T's marker in place; only a marker reached without a link is removed."""
+    settling S leaves T's marker in place; only a marker reached without a link is removed.
+    QL class B: a linked apm_modules is skipped silently, never acted on through the link."""
     from apm_cli.install.unfinished_marker import clear
 
     monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
@@ -958,7 +965,7 @@ def test_settling_a_folder_never_unlinks_another_folders_marker_through_a_link(
     clear(other, lambda: False)
 
     assert kept
-    assert "[x]" in said.out + said.err and str(_marker(source)) in said.out + said.err
+    assert "[x]" not in said.out + said.err
     assert not _marker(other).exists()
 
 
@@ -1120,7 +1127,7 @@ def test_a_marker_link_is_refused_where_no_folder_handle_exists(tmp_path: Path, 
     _marker(source).symlink_to(victim)
 
     with pytest.raises(OSError):
-        ManifestJournal(source / "apm.yml", deploy, _PRIOR, ["./x"])
+        _begun(ManifestJournal(source / "apm.yml", deploy, _PRIOR, ["./x"]))
 
     assert victim.read_bytes() == b"mine\n"
     assert _marker(source).is_symlink()
@@ -1195,3 +1202,14 @@ def test_a_marker_that_cannot_be_removed_is_named_once(workspace: Path, capsys) 
 
     printed = capsys.readouterr()
     assert (printed.out + printed.err).count("APM left the install marker") == 1
+
+
+def test_an_attempt_that_names_no_write_leaves_no_marker_and_no_record(workspace: Path) -> None:
+    """QL J1 (#6649): an install that never names an apm.yml write journals nothing, so a
+    no-op leaves no marker, no record and no apm_modules folder it made."""
+    journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+
+    assert not _marker(workspace).exists()
+    assert not manifest_record_path(workspace).exists()
+    journal.discard()
+    assert not (workspace / "apm_modules").exists()

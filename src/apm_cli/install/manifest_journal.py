@@ -135,8 +135,7 @@ def continue_remedy(user_scope: bool) -> Any:
 
 
 def _retire(path: Path, record: dict[str, Any]) -> None:
-    """Drop a record replay settled, and unmark both folders it named (#6649): the
-    workspace it is keyed by and the source folder of the apm.yml it names (--root)."""
+    """Drop a record replay settled and unmark the folders it named (#6649, --root)."""
     _remove(path)
     settle_marker(Path(record["workspace"]), Path(record["manifest"]), record.get("resolved"))
 
@@ -288,8 +287,7 @@ class ManifestJournal:
             "written": [],
             "commit": None,
             "packages": list(packages),
-            # The command the replay advice repeats: ``install`` or ``update`` (#5676).
-            "command": command,
+            "command": command,  # the one replay advice repeats: install or update (#5676)
             "options": list(options[0]),
             "bootstrap_options": list(options[1]),
             # A symlinked apm.yml: the link text and the file it names (#5454).
@@ -301,21 +299,22 @@ class ManifestJournal:
         if not any(ref() is not None for ref in _OWNERS):
             forget_invocation_state()  # a new attempt: nothing an earlier one kept applies
         _JOURNALED.add(self.manifest_path)  # a restore of it puts back only our bytes
-        from apm_cli.install.unfinished_marker import mark
-
-        # Before the record: a reader stats it first (#6383). The folder a linked apm.yml
-        # names is marked too, and every folder but the record's own lists it (#6649).
-        named = Path(self._record["resolved"]).parent
-        for marked in dict.fromkeys([self.workspace, self.manifest_path.parent, named]):
-            mark(marked, None if marked == self.workspace else self.path)
-        _write(self.path, self._record, own=True)
+        self._begun = False  # QL: no record (or marker) before the first write it names
         _ACTIVE = self
+
+    def _persist(self) -> None:
+        if not self._begun:  # marked first: a reader stats it before the record (#6383)
+            from apm_cli.install.unfinished_marker import mark_record_folders
+
+            mark_record_folders(self.workspace, self.manifest_path, self._record, self.path)
+        _write(self.path, self._record, own=not self._begun)
+        self._begun = True
 
     def _add(self, digests: list[str]) -> None:
         new = [d for d in digests if d not in self._record["written"]]
         if new:
             self._record["written"].extend(new)
-            _write(self.path, self._record)
+            self._persist()
 
     def expect(self, text: str) -> None:
         """Record the bytes a write is about to publish, as LF or platform newlines."""
@@ -364,7 +363,7 @@ class ManifestJournal:
         """Name the lockfile about to commit: a kill after its write settles the record."""
         self.seal()
         self._record["commit"] = lockfile_identity
-        _write(self.path, self._record)
+        self._persist()
 
     def _forget_staged(self) -> None:
         """Drop the staged apm.yml and its lockfile companion: it will never be published."""
@@ -378,7 +377,8 @@ class ManifestJournal:
 
     def discard(self) -> None:
         self._forget_staged()
-        _remove(self.path)
+        if self._begun:
+            _remove(self.path)
         settle_marker(self.workspace, self.manifest_path, self._record["resolved"])
 
 
