@@ -25,6 +25,7 @@ _DECLARES_THE_ESCAPE_HATCH = frozenset(
         ("commands/audit.py", "_audit_ci_gate"),
         ("commands/_helpers.py", "explicit_policy_option"),
         ("commands/_helpers.py", "refuse_no_policy_with_selected_source"),
+        ("commands/_helpers.py", "refuse_policy_with_no_policy"),
         ("commands/install.py", "install"),
         ("commands/lock.py", "lock"),
         ("personal/plan.py", "_project_policy"),

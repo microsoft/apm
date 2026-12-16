@@ -4164,11 +4164,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         rule_id="install-deployment-trust-policy-outcome",
         path="src/apm_cli/security/executables.py",
         old=(
-            "    policy = resolve_trust_policy(\n"
-            "        manifest_root(project_root, user_scope=user_scope),\n"
-            "        consult_policy=not no_policy,\n"
-            "        logger=logger,\n"
-            "    )\n"
+            "    policy = resolve_trust_policy(root, consult_policy=not no_policy, logger=logger)\n"
         ),
         new=(
             "    from apm_cli.policy.discovery import discover_policy_with_chain\n\n"
