@@ -137,6 +137,10 @@ def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: Upd
             continue
         path = dependency.get_install_path(ctx.apm_modules_dir)
         prior = staging.prior_copy(path) if staging is not None else None
+        if prior is None and _matches_lock(path, locked):
+            # Resolve kept the locked copy (a revision pin's dry run fetches no
+            # new revision), so there is no new copy to compare: claim nothing.
+            continue
         if prior is not None and not _matches_lock(prior, locked):
             prior = None
 
