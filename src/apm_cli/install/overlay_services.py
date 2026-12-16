@@ -111,10 +111,13 @@ def _declares_services(ctx) -> bool:
 def _judged_names(ctx) -> set:
     """The servers the target policy check knows of: the root manifest's and the lock's."""
     package, lock = getattr(ctx, "apm_package", None), getattr(ctx, "existing_lockfile", None)
-    names = set(lock.mcp_servers) | set(lock.lsp_servers) if lock is not None else set()
-    if package is not None:
-        declared = [*package.get_all_mcp_dependencies(), *package.get_lsp_dependencies()]
-        names.update(getattr(dep, "name", dep) for dep in declared)
+    names = {
+        *(getattr(lock, "mcp_servers", None) or ()),
+        *(getattr(lock, "lsp_servers", None) or ()),
+    }
+    for reader in ("get_all_mcp_dependencies", "get_lsp_dependencies"):
+        declared = getattr(package, reader, None)  # a stand-in without it declares none
+        names.update(getattr(dep, "name", dep) for dep in (declared() if declared else ()))
     return names
 
 
