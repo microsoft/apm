@@ -220,3 +220,26 @@ def unstated_receipt(project_root: Path, manifest) -> set[str]:
     if split.mode == "legacy":
         return set()
     return unstated_personal(project_root, (), {*split.team, *(split.declared or ())})
+
+
+def name_native_withheld(ctx) -> None:
+    """Name once each native plugin a personal harness does not receive (QL P2).
+
+    A native plugin is turned on in its harness's shared settings file, which a
+    personal harness never edits, so the package reaches only the team's
+    harnesses; saying so keeps the omission from passing as a deploy.
+    """
+    personal = set(getattr(ctx, "personal_targets", ()) or ())
+    plugins = getattr(ctx, "claude_native_plugins", None) or {}
+    if not personal or not plugins or not getattr(ctx, "logger", None):
+        return
+    for key, plugin in sorted(plugins.items()):
+        name = getattr(plugin, "name", None) or key
+        for harness in sorted(personal & set(getattr(plugin, "harnesses", ()) or ())):
+            _record_hint(
+                ctx,
+                f"Not deploying {name} to your {harness}: it is a native plugin, "
+                f"turned on in {harness}'s shared settings file, which APM never edits "
+                f"for one developer. Add {harness} to targets: in apm.yml to deploy it "
+                f"for the team.",
+            )
