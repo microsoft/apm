@@ -787,6 +787,29 @@ class TestRegistryOnlyEgress(unittest.TestCase):
         mock_get.assert_not_called()
 
     @mock.patch("requests.Session.get")
+    def test_the_refusal_prints_a_runnable_remedy_with_a_value_slot(self, mock_get):
+        """#6745: the printed 'apm config set' remedy carries its <url> slot, so it runs."""
+        from apm_cli.registry.client import RegistryEgressRefusedError
+
+        with mock.patch.dict(os.environ, {"PROXY_REGISTRY_ONLY": "1"}, clear=False):
+            os.environ.pop("MCP_REGISTRY_URL", None)
+            with mock.patch("apm_cli.config.get_mcp_registry_url", return_value=None):
+                client = SimpleRegistryClient()
+            client._http_cache = None
+            with self.assertRaises(RegistryEgressRefusedError) as refused:
+                client.list_servers()
+        message = str(refused.exception)
+        self.assertIn(
+            "Point MCP_REGISTRY_URL at your proxied registry, or run "
+            "'apm config set mcp-registry-url <url>' to use your proxied MCP registry "
+            "(replace <url>).",
+            message,
+        )
+        self.assertNotIn("'apm config set mcp-registry-url')", message)
+        self.assertTrue(message.isascii())
+        mock_get.assert_not_called()
+
+    @mock.patch("requests.Session.get")
     def test_configured_registry_is_allowed(self, mock_get):
         mock_get.return_value = _streamed_response({"servers": [], "metadata": {}})
         env = {"PROXY_REGISTRY_ONLY": "1", "MCP_REGISTRY_URL": "https://mcp.proxy.example"}

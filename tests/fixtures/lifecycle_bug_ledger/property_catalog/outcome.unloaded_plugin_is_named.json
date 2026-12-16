@@ -1,0 +1,6 @@
+{
+  "id": "outcome.unloaded_plugin_is_named",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "When a harness will not load an APM-installed plugin from this checkout (a managed marketplace allowlist blocks APM's marketplace, or the per-home registry names another checkout's copy), apm install and apm audit name it and the remedy, with exit codes unchanged; nothing is skipped silently."
+}
