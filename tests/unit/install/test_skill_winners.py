@@ -816,3 +816,17 @@ def test_a_paired_skill_reserves_only_the_roots_it_is_paired_with(tmp_path) -> N
 
     assert decision.writer("SKILL.md", KNOWN_TARGETS["claude"].skills_rel_root) == "a"
     assert decision.writer("SKILL.md", KNOWN_TARGETS["codex"].skills_rel_root) == "b"
+
+
+def test_an_external_root_target_ranks_members_under_its_encoded_root(tmp_path) -> None:
+    """#6662 review: copilot-cowork entries live under cowork://skills, not the static root."""
+    from apm_cli.install.skill_winners import member_writers
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    cowork = KNOWN_TARGETS["copilot-cowork"]
+    plans = {k: SimpleNamespace(projection_targets=[cowork], source_plan=None) for k in ("a", "b")}
+    listings = {"a": _native(tmp_path, "a"), "b": _native(tmp_path, "b")}
+
+    decision = member_writers(_tie("a", "b"), listings, plans)["review"]
+
+    assert decision.writer("SKILL.md", "cowork://skills") == "a"
