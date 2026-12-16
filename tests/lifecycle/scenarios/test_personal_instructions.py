@@ -348,6 +348,11 @@ def test_a_personal_target_flag_writes_only_its_personal_file(
         assert _RULE in (bob.project / _LOCAL).read_text(encoding="utf-8"), args
 
 
+# How long the held-lock run must stay blocked. Long enough that a phase which
+# skips the lock has certainly written (process start plus one compile); do not
+# shorten it, or a slow runner turns the red signal into a flake.
+_BLOCKED_FOR_SECONDS = 8
+
 _PERSONAL_PHASE = """
 import inspect
 from pathlib import Path
@@ -391,7 +396,7 @@ def test_the_personal_phase_waits_for_the_lifecycle_lock_and_writes_nothing(
 
     with lock.acquire(timeout=5):
         with pytest.raises(subprocess.TimeoutExpired):
-            _run_personal_phase(bob, timeout=8)
+            _run_personal_phase(bob, timeout=_BLOCKED_FOR_SECONDS)
         assert bob.snapshot() == before
         assert (exclude_file.read_bytes() if exclude_file.exists() else None) == exclude
         assert not (bob.project / ".git" / "apm" / "harness-overlay.json").exists()
