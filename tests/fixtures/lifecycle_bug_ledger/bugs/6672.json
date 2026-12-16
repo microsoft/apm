@@ -31,7 +31,10 @@
     "tests/lifecycle/scenarios/test_personal_instructions.py::test_no_personal_file_is_written_when_git_cannot_name_its_exclude_file",
     "tests/lifecycle/scenarios/test_personal_instructions.py::test_removal_keeps_the_exclusion_while_your_notes_remain",
     "tests/lifecycle/scenarios/test_personal_instructions.py::test_the_manifest_resolve_links_setting_is_honoured",
-    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_compile_with_no_instructions_left_takes_out_the_stale_section"
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_compile_with_no_instructions_left_takes_out_the_stale_section",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_gitignore_that_un_ignores_the_file_stops_the_write",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_no_personal_file_is_written_when_git_cannot_say_what_it_tracks",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_an_edited_section_kept_when_no_instruction_is_left_is_named"
   ],
   "why_missed": "no cell compiled for a personal harness at all, and the first owner cut kept its section rows in a bare overlay-state map that the state writer drops as empty (it stores only sections holding files): a cloud run at f743b80b was red on exactly these three cells (no exclude line, removal found nothing to retire) while the write itself looked right",
   "negative_control": "tests/lifecycle/scenarios/test_personal_instructions.py::test_your_own_claude_local_md_without_apms_markers_is_never_overwritten; control pin, green before the fold: tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_target_flag_writes_only_its_personal_file[tracked] (root_context_protection already refused a hand-authored tracked CLAUDE.md; the red-first param is [absent], where compile created CLAUDE.md)"

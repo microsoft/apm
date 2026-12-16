@@ -28,7 +28,6 @@ from apm_cli.install.overlay_state import (
     load_receipt,
     lock_claims,
     sync_exclude,
-    tracked_paths,
 )
 
 MARK_START = "<!-- >>> APM-managed team instructions; each compile replaces edits here -->"
@@ -97,7 +96,11 @@ def compile_personal_instructions(
     )
     if not section:
         # No instruction left to render: an old section must not stay active.
-        retire_personal_instructions(project_root, personal)
+        _name_kept(
+            retire_personal_instructions(project_root, personal).kept_edited,
+            "the team has no instructions left for it",
+            warn,
+        )
         return []
 
     written: list[str] = []
@@ -123,11 +126,19 @@ def retire_personal_instructions(project_root: Path, harnesses: Iterable[str]) -
     """Take out APM's section for *harnesses*; an edited section is kept and named."""
     rows = _rows(project_root)
     removed, kept = [], []
-    for name, row in sorted(rows.items()):
-        if not isinstance(row, dict) or row.get("harness") not in set(harnesses):
-            continue
+    mine = sorted(
+        name
+        for name, row in rows.items()
+        if isinstance(row, dict) and row.get("harness") in set(harnesses)
+    )
+    try:
+        tracked = _tracked(project_root, mine) if mine else frozenset()
+    except _TrackingUnknown:
+        return RetireResult((), tuple(mine))  # tracking unknown: keep every file and record
+    for name in mine:
+        row = rows[name]
         path = project_root / name
-        if name in tracked_paths(project_root, [name]) or name in lock_claims(project_root):
+        if name in tracked or name in lock_claims(project_root):
             del rows[name]  # the team's file now: never edited by a personal retirement
             continue
         text = _read(path) if contained_file(project_root, name) else None
@@ -158,17 +169,27 @@ def retire_personal_instructions(project_root: Path, harnesses: Iterable[str]) -
 def promote_personal_instructions(project_root: Path, harnesses: Iterable[str]) -> None:
     """A harness the team now declares compiles its shared file: take out its personal
     section (an unchanged one goes, an edited one is kept and named)."""
-    from apm_cli.core.remediation import kept_note
     from apm_cli.utils.console import _rich_warning
 
-    for name in retire_personal_instructions(project_root, harnesses).kept_edited:
-        _rich_warning(
+    _name_kept(
+        retire_personal_instructions(project_root, harnesses).kept_edited,
+        "that harness is now the team's",
+        lambda message: _rich_warning(message, symbol="warning"),
+    )
+
+
+def _name_kept(names: Iterable[str], why: str, warn) -> None:
+    """Name each personal file a retirement kept (an edited section, an unreadable
+    file, or tracking git could not report)."""
+    from apm_cli.core.remediation import kept_note
+
+    for name in names:
+        warn(
             kept_note(
                 f"your {name}",
-                "you changed APM's section in it, and that harness is now the team's",
+                f"APM could not take its section out safely, and {why}",
                 "Remove the section yourself if you no longer want it.",
-            ),
-            symbol="warning",
+            )
         )
 
 
@@ -212,13 +233,42 @@ def _render(
     return f"# Team instructions\n\n{body.strip()}\n"
 
 
+class _TrackingUnknown(Exception):
+    """Git could not report which files it tracks: never read as "nothing tracked"."""
+
+
+def _tracked(project_root: Path, names: Iterable[str]) -> frozenset[str]:
+    """The *names* git tracks; raise :class:`_TrackingUnknown` when git cannot say."""
+    from apm_cli.install.overlay_state import git_run
+
+    wanted = sorted(set(names))
+    done = git_run(project_root, "ls-files", "-z", "--", *wanted)
+    if done is None:
+        raise _TrackingUnknown("git could not run")
+    if done.returncode != 0:
+        raise _TrackingUnknown(f"git ls-files exited {done.returncode}")
+    listed = {path for path in done.stdout.decode("utf-8").split("\0") if path}
+    return frozenset(name for name in wanted if name in listed)
+
+
+def _unknown_tracking(reason: str) -> str:
+    return (
+        f"git could not report which files it tracks ({reason}), so a personal harness "
+        "leaves existing files alone"
+    )
+
+
 def _withheld(project_root: Path, name: str) -> str | None:
-    if name in tracked_paths(project_root, [name]) or name in lock_claims(project_root):
+    try:
+        tracked = _tracked(project_root, [name, "CLAUDE.md"])
+    except _TrackingUnknown as unknown:
+        return _unknown_tracking(str(unknown))
+    if name in tracked or name in lock_claims(project_root):
         return "it is the team's file (git tracks it), so it is left as it is"
     if not contained_file(project_root, name) and (project_root / name).exists():
         return "it is not a regular file inside this project"
     if name == _SILENCES_AGENTS_MD and (project_root / "AGENTS.md").is_file():
-        if "CLAUDE.md" not in tracked_paths(project_root, ["CLAUDE.md"]):
+        if "CLAUDE.md" not in tracked:
             return (
                 "Claude Code stops reading AGENTS.md once CLAUDE.local.md exists, and this "
                 "repository tracks no CLAUDE.md (Claude setting claude-md-and-agents-md)"
@@ -272,6 +322,11 @@ def _write(project_root: Path, harness: str, name: str, section: str, warn) -> b
             f"updated to keep it out of git ({type(exc).__name__})"
         )
         return False
+    stageable = _stageable(project_root, name)
+    if stageable is not None:
+        _save(project_root, previous)
+        warn(f"Not writing {name} for your {harness}: {stageable}")
+        return False
     if content != existing:
         try:
             _write_file(project_root, path, content)
@@ -279,6 +334,22 @@ def _write(project_root: Path, harness: str, name: str, section: str, warn) -> b
             _store(project_root, previous)
             raise
     return True
+
+
+def _stageable(project_root: Path, name: str) -> str | None:
+    """Why git would still stage *name* after APM's exclude line, or None when ignored.
+
+    A repository ``.gitignore`` rule such as ``!CLAUDE.local.md`` beats
+    ``.git/info/exclude``; the team's file is never edited, so the write stops.
+    """
+    from apm_cli.install.overlay_state import git_run
+
+    done = git_run(project_root, "check-ignore", "-q", "--", name)
+    if done is not None and done.returncode == 0:
+        return None
+    if done is not None and done.returncode == 1:
+        return "a .gitignore rule in this repository un-ignores it, so it would not stay out of git"
+    return "git could not confirm it is ignored, so it would not stay out of git"
 
 
 def _split(text: str) -> tuple[str, str, str] | None:

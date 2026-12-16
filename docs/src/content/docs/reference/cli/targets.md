@@ -108,8 +108,9 @@ that is Claude Code's `CLAUDE.local.md`:
   and named.
 - The path is kept out of git by the same `.git/info/exclude` block, and
   the file is written only once that block is in place. If the exclude
-  file cannot be found or updated, nothing is written and one warning
-  says why.
+  file cannot be found or updated, a repository `.gitignore` un-ignores
+  the file, or git cannot report what it tracks, nothing is written and
+  one warning says why.
   `apm.lock.yaml` and every team file stay byte-identical.
 - The section is rendered as the team compile renders it: pre-compile
   scripts run first, links resolve from each instruction's own file, and
