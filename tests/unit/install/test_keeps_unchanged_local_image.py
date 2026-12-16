@@ -928,6 +928,7 @@ def test_two_invocations_in_one_process_share_no_seal_trust(
 
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.utils.sealed_files import member_digest, read_sealed, seal_image
+    from apm_cli.utils.stat_token import stamp_of
 
     hashes: list[int] = []
     real_sha256 = hashlib.sha256
@@ -935,6 +936,17 @@ def test_two_invocations_in_one_process_share_no_seal_trust(
     with invocation_scope():
         image, members = _trusted_image(tmp_path, ("a",))
         member = members["skills/a/SKILL.md"]
+        assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
+        # Stamped once the file has settled, so the trusted read below is deterministic.
+        seal_image(
+            image,
+            {},
+            {"skills/a/SKILL.md": real_sha256(member.read_bytes()).hexdigest()},
+            owner="probe",
+            stamps={"skills/a/SKILL.md": stamp_of(os.stat(member))},
+            verified_at={"skills/a/SKILL.md": time.time_ns() + 10_000_000_000},
+            ctime_is_change_time=True,
+        )
         hashes.clear()
         assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
         assert hashes == [], _trust_evidence(member)
