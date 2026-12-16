@@ -71,7 +71,9 @@ def _write(project_root: Path, update) -> tuple[list[str], list[str]]:
             _edit_in_place(declared, targets)
         else:
             data["targets"] = targets  # architecture-authority-exempt: team-set-writer
-        write_yaml_text_atomic(path, yaml_roundtrip_to_str(data))
+        # Keep the file's own line endings: a CRLF apm.yml stays CRLF (#6608 C2).
+        newline = "\r\n" if b"\r\n" in path.read_bytes() else "\n"
+        write_yaml_text_atomic(path, yaml_roundtrip_to_str(data), newline=newline)
     return targets, unchanged
 
 
