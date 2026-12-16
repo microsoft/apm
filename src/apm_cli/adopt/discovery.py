@@ -6,6 +6,7 @@ onboarding result is restricted to existing installable local package roots.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -123,8 +124,12 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
 
 
 def _within(path: Path, root: Path) -> bool:
-    """Whether *path* lies under the scan *root* (both resolved, links followed)."""
-    return path.resolve(strict=False).is_relative_to(root.resolve(strict=False))
+    """Whether *path* lies under the scan *root*, lexically: only a root an env variable
+    places elsewhere (HERMES_HOME=/mnt/hermes) is outside. A link under the root that
+    resolves elsewhere stays inside, so the scan still reports it unsafe."""
+    lexical = Path(os.path.normpath(path))
+    # The root may itself be reached through a link (macOS /var -> /private/var).
+    return any(lexical.is_relative_to(base) for base in (os.path.normpath(root), root.resolve()))
 
 
 def _managed_paths(consumer: Path, root: Path) -> set[Path]:
