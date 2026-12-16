@@ -663,7 +663,7 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
         image = _copier_listing(install_path, source_side=False, folders=folders)
         if written is None or image is None or _shape(image) != _shape(written, copied=True):
             return False
-        proven = _paired_files(written, image)
+        proven = _paired_files(written, image, manifest_file(install_path).name)
     except OSError:
         return False
     finally:
@@ -672,7 +672,8 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
                 os.close(descriptor)
     if proven is None:
         return False
-    files = {rel: digest for rel, (digest, _stamp) in proven.items()}
+    files = {rel: digest for rel, (digest, _stamp, _kept) in proven.items()}
+    manifest = {rel: kept for rel, (_digest, _stamp, kept) in proven.items() if kept is not None}
     # The digests integrate records for this image, from the hashes just taken; a
     # v1-3 lock records the legacy stream, which needs the bytes once more.
     digests = (
@@ -683,14 +684,16 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
     # Every reader that deploys a member takes only bytes hashing to its digest
     # here (sealed_files.read_sealed), so the recorded digests always describe the
     # deployed bytes: a member changed after this check is refused, nothing recorded.
-    # The stamp lets an unchanged member be served without hashing it again.
+    # The stamp lets an unchanged member be served without hashing it again; the
+    # manifest's verified bytes are sealed too, so every manifest reader
+    # (yaml_io.sealed_bytes) parses exactly what was hashed.
     token = sealed_files.seal_image(
         install_path,
-        {},
+        manifest,
         files,
         owner=dep_ref.get_display_name(),
         key=dep_key,
-        stamps={rel: stamp for rel, (_digest, stamp) in proven.items()},
+        stamps={rel: stamp for rel, (_digest, stamp, _kept) in proven.items()},
     )
     ctx.kept_local_images[dep_key] = (digests, token)
     return True
@@ -770,7 +773,7 @@ def _shape(listing: dict[str, tuple[str, int, str]], *, copied: bool = False) ->
     }
 
 
-def _paired_files(written, image) -> dict[str, tuple[str, tuple[int, ...]]] | None:
+def _paired_files(written, image, manifest_name: str) -> dict[str, tuple] | None:
     """``{rel: (sha256, stamp)}`` of image files equal to their source files, else None.
 
     Both files are opened relative to their folder's descriptor without following a
@@ -781,7 +784,7 @@ def _paired_files(written, image) -> dict[str, tuple[str, tuple[int, ...]]] | No
     """
     from apm_cli.utils.path_security import open_regular_file_at
 
-    proven: dict[str, tuple[str, tuple[int, ...]]] = {}
+    proven: dict[str, tuple] = {}
     owner_rw = stat.S_IRUSR | stat.S_IWUSR
     for rel, (kind, _mode, image_path) in image.items():
         if kind != "file":
@@ -802,14 +805,15 @@ def _paired_files(written, image) -> dict[str, tuple[str, tuple[int, ...]]] | No
                     stat.S_IMODE(source_status.st_mode) | owner_rw
                 ):
                     return None
-                digest = _hash_if_equal(source_file, image_file)
+                keep_bytes = rel == manifest_name
+                digest, kept = _hash_if_equal(source_file, image_file, keep_bytes=keep_bytes)
                 # The stamp must describe the bytes hashed: an edit landing during
                 # the read moves the descriptor's stamp, so the image is recopied.
                 if _stamp(os.fstat(image_file.fileno())) != _stamp(status):
                     return None
         if digest is None:
             return None
-        proven[rel] = (digest, _stamp(status))
+        proven[rel] = (digest, _stamp(status), kept)
     return proven
 
 
@@ -823,16 +827,21 @@ def _stamp(status: os.stat_result) -> tuple[int, int, int, int, int]:
     return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
 
 
-def _hash_if_equal(source_file, image_file) -> str | None:
-    """The image's SHA-256 when its bytes equal the source's, else None (fixed buffer)."""
+def _hash_if_equal(source_file, image_file, *, keep_bytes: bool = False):
+    """``(sha256, bytes or None)`` of the image when its bytes equal the source's,
+    else ``(None, None)``; a fixed buffer, the bytes kept only when asked (the
+    manifest, sealed for its readers)."""
     hasher = hashlib.sha256()
+    chunks: list[bytes] | None = [] if keep_bytes else None
     while True:
         chunk = image_file.read(1 << 16)
         if chunk != source_file.read(len(chunk) or 1):
-            return None
+            return None, None
         if not chunk:
-            return hasher.hexdigest()
+            return hasher.hexdigest(), (b"".join(chunks) if chunks is not None else None)
         hasher.update(chunk)
+        if chunks is not None:
+            chunks.append(chunk)
 
 
 def copy_local_dependency(dep_ref, install_path, *, declaring_dir, source_root, user_scope):
