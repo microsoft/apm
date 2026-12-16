@@ -210,7 +210,56 @@ def test_a_marker_that_cannot_be_flushed_stops_the_record(
     assert not manifest_record_path(workspace).exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows has no directory handle to flush")
+def test_a_short_marker_write_still_lists_the_whole_record(tmp_path: Path, monkeypatch):
+    """``os.write`` may write part of a line without raising. The marker of a ``--root``
+    install's source still lists the record's full path, so its readers find it."""
+    from apm_cli.install.unfinished_marker import listed
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source, deploy = tmp_path / "S", tmp_path / "D"
+    source.mkdir()
+    deploy.mkdir()
+    (source / "apm.yml").write_bytes(_PRIOR)
+    marker, real_write = _marker(source), os.write
+
+    def short_write(fd: int, data) -> int:
+        if marker.is_file() and os.fstat(fd).st_ino == marker.stat().st_ino and len(data) > 1:
+            return real_write(fd, bytes(data)[: len(data) // 2])
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", short_write)
+    _begun(ManifestJournal(source / "apm.yml", deploy, _PRIOR, ["./x"]))
+
+    assert [str(path) for path in listed(source)] == [os.path.abspath(manifest_record_path(deploy))]
+
+
+def test_a_torn_marker_tail_never_hides_the_next_record_from_its_readers(
+    tmp_path: Path, monkeypatch
+):
+    """A kill mid-write left S's marker ending in an unterminated line. The next
+    ``apm install --root D`` from S appends its record's line after it and is killed too,
+    tearing its record, so only the marker ties it to S. S's readers still stop on it:
+    the torn tail never swallows the line, and a torn record reads as unfinished."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.manifest_journal import forget_invocation_state
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source, deploy = tmp_path / "S", tmp_path / "D"
+    source.mkdir()
+    deploy.mkdir()
+    _marker(source).parent.mkdir()
+    _marker(source).write_text(str(tmp_path / "home" / "install-snapshots" / "manifest-0a"))
+    killed = ManifestJournal(source / "apm.yml", deploy, None, ["./x"])
+    killed.publish("name: s\nversion: 1.0.0\ndependencies:\n  apm: [./x]\n")
+    killed.path.write_bytes(b"{not json\n")  # the second kill tore the record
+    forget_invocation_state()
+
+    stopped = unfinished_install_advice(InstallScope.PROJECT, source, stops=True)
+
+    assert stopped is not None and str(killed.path) in stopped, stopped
+
+
 def test_every_folder_the_marker_creates_is_flushed_in_its_parent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

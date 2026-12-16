@@ -734,3 +734,42 @@ def test_a_user_scope_reader_through_a_linked_user_apm_yml_stops_on_its_folders_
     assert result.exit_code == 1, result.output
     assert "An interrupted" in result.output, result.output
     assert not any(clean.iterdir()) and not (target / "AGENTS.md").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_reader_sharing_a_linked_apm_yml_not_named_apm_yml_stops_on_the_other_projects_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (unfinished_install.py:73): P1/apm.yml and P2/apm.yml both link to
+    T/shared.yml. An install in P1 published through the link and died, which marked T,
+    not P2. ``apm compile`` from P2 reads that shared file, so it stops on P1's install:
+    T's marker lists the record, whatever name the shared file has."""
+    from apm_cli.cli import cli
+    from apm_cli.install.locking import release_record_owner
+    from apm_cli.install.manifest_journal import (
+        ManifestJournal,
+        forget_invocation_state,
+        publish_staged_manifest,
+    )
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CI", "true")
+    first, second, target = tmp_path / "P1", tmp_path / "P2", tmp_path / "T"
+    for folder in (first, second, target):
+        folder.mkdir()
+    prior = b"name: proj\nversion: 1.0.0\n"
+    (target / "shared.yml").write_bytes(prior)
+    (first / "apm.yml").symlink_to(target / "shared.yml")
+    (second / "apm.yml").symlink_to(target / "shared.yml")
+    killed = ManifestJournal(first / "apm.yml", first, prior, ["./x"])
+    killed.publish(prior.decode() + "dependencies:\n  apm: [./x]\n")
+    publish_staged_manifest(killed)  # the shared file changed; the lock never did
+    forget_invocation_state()
+    release_record_owner(killed.path)  # its process is dead
+    monkeypatch.chdir(second)
+
+    result = CliRunner().invoke(cli, ["compile"])
+
+    assert result.exit_code == 1, result.output
+    assert "An interrupted" in result.output, result.output
+    assert not (second / "AGENTS.md").exists()

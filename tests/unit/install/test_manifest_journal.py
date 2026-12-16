@@ -1339,3 +1339,32 @@ def test_a_fifo_left_for_apm_yml_never_hangs_the_transaction_rollback(workspace:
     assert not blocked
     assert len(failed) == 1
     assert stat.S_ISFIFO(os.lstat(manifest).st_mode)
+
+
+def test_a_save_made_while_a_rollback_stages_its_restore_is_kept_and_named(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (manifest_journal.py:944): the user saves apm.yml after a failed
+    install's rollback decided to restore it, while the restore stages its copy. Nothing is
+    published over that save: the user's bytes stay, and the warning names the file."""
+    import tempfile
+
+    from apm_cli.install.manifest_journal import rollback_manifest
+
+    manifest = workspace / "apm.yml"
+    manifest.write_bytes(_NEW)  # what the failed install wrote
+    real_mkstemp = tempfile.mkstemp
+
+    def save_while_staging(*args, **kwargs):
+        staged = real_mkstemp(*args, **kwargs)
+        manifest.write_bytes(_USERS)  # the editor saves now
+        return staged
+
+    monkeypatch.setattr(tempfile, "mkstemp", save_while_staging)
+    logger = MagicMock()
+
+    rollback_manifest(manifest, _PRIOR, logger, True)
+
+    assert manifest.read_bytes() == _USERS
+    warned = " ".join(str(call.args[0]) for call in logger.warning.call_args_list)
+    assert str(manifest) in warned and "kept" in warned, warned
