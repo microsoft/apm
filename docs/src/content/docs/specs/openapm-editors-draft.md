@@ -26,6 +26,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.87 | #5772 | Substantive, not behavior-neutral (Section 9.2) | req-mf-005, req-tg-008, req-tg-001 (verdicts only, no text change) | Proposed, not adopted |
 | 0.1.88 | #5542 | Additive: optional policy field `mcp.require_pinned_version` | None (no requirement ID, keyword or statement count changes) | Proposed; pending editor decision, not adopted |
 | 0.1.92 | #6626, #6638 | minor | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | Proposed |
+| 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
 
 ### 0.1.87 (proposed): Section 4.2.1 canonical target set
 
@@ -114,6 +115,29 @@ major refuses the policy and fails closed offline, naming the required
 schema and the upgrade, and any unknown top-level or nested key of that
 policy fails closed. The statement count is unchanged. The APM CLI reports
 req-pl-009 as partial until the cut (amendment ahead).
+
+### 0.1.96 (errata): Section 7.3.1 comma range list
+
+[Section 7.3.1](/apm/specs/openapm-v01/#731-semver-dialect-normative) of
+OpenAPM v0.1 pins the semver-range dialect to node-semver, and its range
+operator table also defines a comma-separated range list as logical AND
+(`>=1.0.0, <2.0.0`). node-semver has no comma form: its only AND separator
+is whitespace. The two statements therefore disagree on what "the
+node-semver dialect" admits.
+
+This errata states the table's rule as the one explicit OpenAPM extension
+to the node-semver dialect. Append to the first paragraph of Section 7.3.1:
+
+> The dialect is node-semver with one extension: within a range list, a
+> comma (with optional surrounding whitespace) separates comparators
+> exactly as whitespace does, so `A, B` is read as `A B`. Every other
+> range form follows node-semver.
+
+Behavior-neutral under Section 9.4: it restates what the Section 7.3.1
+table already requires and changes no requirement ID, keyword, statement
+count, schema or conformance fixture. The `comma-and` case of
+`tests/fixtures/spec-conformance/resolution/semver-dialect.json` stays as
+it is.
 
 ## OpenAPM 1.0.0-rc.1 notes
 
