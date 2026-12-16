@@ -371,10 +371,11 @@ def preflight_skill_materializations(
         local = build_project_local_package_info(ctx.source_root or ctx.project_root)
         local_plan = local_deployment_plan(ctx, local)
         check(local, local_plan)
-    from apm_cli.install.harness_overlay import withhold_conflicting_personal
+    from apm_cli.install.harness_overlay import keep_edited_promoted, withhold_conflicting_personal
 
     if withhold_conflicting_personal(ctx, conflicts):
         return preflight_skill_materializations(ctx, prepared)
+    conflicts = keep_edited_promoted(ctx, conflicts)
     unmanaged = [conflict for conflict in conflicts if not conflict.untrusted]
     if unmanaged:
         raise DirectDependencyError(format_skill_conflicts(unmanaged))

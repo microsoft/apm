@@ -425,6 +425,37 @@ def personal_claims(project_root: Path, personal: Iterable[str]) -> dict[str, tu
     }
 
 
+def stash_promoted(project_root: Path, claims: Mapping[str, tuple], harness_of: Mapping) -> None:
+    """Keep the claims of harnesses ``apm targets add`` promoted, for the next install (#6608 F4).
+
+    The promotion drops their receipt entries at once (R6); the install that then
+    deploys the harness for the team still needs each file's recorded digest to tell
+    the developer's edit from APM's copy. Stored in this clone's overlay state only.
+    """
+    kept = dict((_read_state(project_root).get("promoted") or {}).get("files") or {})
+    for path, (owner, digest, _stamp, _verified) in claims.items():
+        kept[path] = {"harness": harness_of[path], "owner": owner, "digest": digest}
+    if kept:
+        _write_state(project_root, "promoted", {"files": kept})
+
+
+def promoted_claims(project_root: Path, team: Iterable[str]) -> dict[str, tuple]:
+    """The stashed claims of the team harnesses *team*; prune those it no longer holds."""
+    current = set(team)
+    section = _read_state(project_root).get("promoted") or {}
+    stashed = section.get("files") if isinstance(section, dict) else None
+    if not isinstance(stashed, dict) or not stashed:
+        return {}
+    held = {
+        path: entry
+        for path, entry in stashed.items()
+        if isinstance(entry, dict) and entry.get("harness") in current
+    }
+    if held != stashed:
+        _write_state(project_root, "promoted", {"files": held})
+    return {path: (e.get("owner"), e.get("digest"), (), 0) for path, e in held.items()}
+
+
 def contained_file(project_root: Path, relative: str) -> bool:
     """Whether *relative* stays inside the project with no linked folder or file on the way."""
     from apm_cli.utils.path_security import has_symlink_component

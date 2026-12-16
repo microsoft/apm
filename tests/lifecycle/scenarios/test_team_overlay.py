@@ -570,6 +570,45 @@ def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(tmp_pat
     assert not files, (files, args)
 
 
+@pytest.mark.parametrize("promote", ["targets-add", "manifest-edit"])
+def test_widening_the_team_skips_an_edited_personal_file_and_names_it_once(
+    tmp_path: Path, promote: str
+) -> None:
+    # #6608 F4 (QL): the developer promotes a harness whose personal copy they edited
+    # (apm targets add). The install keeps the edit, skips that file, names it once
+    # and exits 0. (A teammate's committed outputs would replace an excluded file at
+    # git pull, before APM runs, so the edit must be on disk at promotion.)
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    personal = sorted(json.loads(state.read_text("utf-8"))["receipt"]["files"])
+    edited_rel = next(p for p in personal if p.endswith("SKILL.md"))
+    edited = bob.project / edited_rel
+    edited.write_text(edited.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    mine = edited.read_bytes()
+    if promote == "targets-add":
+        widen = bob.apm("targets", "add", "cursor")
+    else:
+        manifest = bob.project / "apm.yml"
+        text = manifest.read_text(encoding="utf-8")
+        manifest.write_text(text.replace("targets: [claude]", "targets: [claude, cursor]"), "utf-8")
+        widen = bob.apm("targets")
+    assert widen.returncode == 0, _args(bob, widen)
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, widen), _args(bob, result))
+    assert result.returncode == 0, args
+    assert edited.read_bytes() == mine, args
+    output = result.stdout + result.stderr
+    named = [line for line in output.splitlines() if edited_rel in line]
+    assert len(named) == 1 and "[!]" in named[0], (named, args)
+    assert all(ord(c) < 128 for c in output), args
+
+
 @pytest.mark.parametrize("drop", ["codex", "cursor"])
 def test_removing_one_personal_harness_keeps_a_file_another_still_uses(
     tmp_path: Path, drop: str
