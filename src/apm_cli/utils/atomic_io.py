@@ -320,22 +320,41 @@ def _validate_temp_name_fragment(fragment: str, parameter: str) -> None:
 
 
 def _report_written(
-    path: Path, wrote: os.stat_result | None, written: Callable[[os.stat_result], None] | None
+    path: Path,
+    wrote: os.stat_result | None,
+    data: bytes,
+    written: Callable[[os.stat_result], None] | None,
 ) -> None:
     """Report the published file to *written* while *path* still holds what was written.
 
-    Read after the rename, which changes the change time on some filesystems; any
-    other difference (an edit since) means the file is no longer this write's.
+    Read after the rename, which changes the change time on some filesystems. The
+    file is opened once and judged on that descriptor: identical status before and
+    after reading it, the inode, mtime and size of the write, and the very bytes it
+    wrote. Anything else (an edit since, even same-size with its mtime set back) is
+    not this write's.
     """
     if written is None or wrote is None:
         return
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        published = os.stat(path)
+        fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
     except OSError:
         return
-    fields = ("st_dev", "st_ino", "st_mtime_ns", "st_size")
-    if all(getattr(published, f) == getattr(wrote, f) for f in fields):
-        written(published)
+    try:
+        before = os.fstat(fd)
+        chunks = []
+        while chunk := os.read(fd, max(before.st_size + 1, 1 << 16)):
+            chunks.append(chunk)
+        after = os.fstat(fd)
+    except OSError:
+        return
+    finally:
+        os.close(fd)
+    stable = ("st_dev", "st_ino", "st_mtime_ns", "st_ctime_ns", "st_size")
+    same = all(getattr(before, f) == getattr(after, f) for f in stable)
+    ours = all(getattr(after, f) == getattr(wrote, f) for f in stable if f != "st_ctime_ns")
+    if same and ours and stat.S_ISREG(after.st_mode) and b"".join(chunks) == data:
+        written(after)
 
 
 def atomic_write_text(
@@ -406,8 +425,9 @@ def atomic_write_text(
                 os.fchmod(fd, mode)
         fh = os.fdopen(fd, "w", encoding="utf-8", newline="")
         fd_wrapped = True
+        text = normalize_crlf_to_lf(data) if normalize_line_endings else data
         with fh:
-            fh.write(normalize_crlf_to_lf(data) if normalize_line_endings else data)
+            fh.write(text)
             if written is not None:
                 fh.flush()
                 wrote = os.fstat(fh.fileno())
@@ -419,9 +439,10 @@ def atomic_write_text(
             os.unlink(tmp_name)
         else:
             _replace_atomic_file(tmp_name, path)
-        _report_written(path, wrote, written)
+        _report_written(path, wrote, text.encode("utf-8"), written)
     except BaseException:  # a cancellation still removes the staged file
-        _report_written(path, wrote, written)  # an interrupt after the rename: still ours
+        if wrote is not None:  # an interrupt after the rename: still ours
+            _report_written(path, wrote, text.encode("utf-8"), written)
         if not fd_wrapped:
             # fdopen never took ownership of the descriptor; close it so
             # Windows can release its lock and the tmp file can be unlinked.
