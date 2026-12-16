@@ -3,7 +3,7 @@
   "pr": 6693,
   "fixed_in": "Unreleased",
   "summary": "When two dependencies shipped an agent, prompt or instruction with the same name, the first install kept one package and reported APM's own same-run files as unmanaged, and the second install switched to the other; the shallower, then first declared, package now wins on every install, the other copy is skipped with one warning, and audit replay agrees.",
-  "why_missed": "collision cells ran one install, never a repeat install, a reversed declaration order, a named install of the losing package, or an uninstall that rebuilds tied survivors",
+  "why_missed": "collision cells ran one install, never a repeat install, a reversed declaration order, a named install of the losing package, or an uninstall that rebuilds tied survivors; and the rank rebuild's fallback granted ownership where the refusal owner required a declared rule (a byte-identical second provider was skipped instead of sharing the file)",
   "failure_modes": [
     "outcome",
     "idempotency",

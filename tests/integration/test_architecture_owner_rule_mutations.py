@@ -460,8 +460,8 @@ def test_manifest_rewrite_cannot_drop_the_atomic_publish(replacement: str) -> No
         ),
         pytest.param(
             "src/apm_cli/integration/base_integrator.py",
-            "if self._lost_same_name_claim(target_path, rel_path, diagnostics):",
-            "if False:",
+            "winner = claim(scope, target_path, gate.owner)",
+            "winner = gate.owner",
             id="skip-same-name-claim",
         ),
         pytest.param(
