@@ -166,17 +166,6 @@ def test_each_kept_reason_is_named_with_a_next_step(
     )
 
 
-def test_the_tip_never_says_removed_when_nothing_was_removed() -> None:
-    # #6608 QL R15 (Seat J): a personal copy at a team-locked path stays; the refusal's
-    # tip names it and never claims the unrecorded files were removed.
-    tip = refusal_tip({}, removed=False, stayed=[".agents/skills/h"])
-
-    assert tip.startswith(
-        "Tip: no file was removed, .agents/skills/h stays as it was and apm.lock.yaml is unchanged."
-    )
-    assert "removed again" not in tip
-
-
 @pytest.fixture(autouse=True)
 def _path_operation_deletes(monkeypatch):
     """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""

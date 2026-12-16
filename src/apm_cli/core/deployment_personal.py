@@ -221,7 +221,7 @@ def _git_tracks(path: Path) -> bool:
     import subprocess
 
     from apm_cli.cache.cached_repo import inert_git_args
-    from apm_cli.utils.git_env import get_git_executable
+    from apm_cli.utils.git_env import get_git_executable, git_subprocess_env
 
     try:
         command = [get_git_executable(), *inert_git_args(), "-C", str(path.parent)]
@@ -230,6 +230,7 @@ def _git_tracks(path: Path) -> bool:
             capture_output=True,
             check=False,
             timeout=30,
+            env=git_subprocess_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return True

@@ -24,14 +24,17 @@ _STATE_NAME = "harness-overlay"
 def git_run(project_root: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
     """Run git in *project_root* with inert arguments; ``None`` when git cannot run."""
     from apm_cli.cache.cached_repo import inert_git_args
-    from apm_cli.utils.git_env import get_git_executable
+    from apm_cli.utils.git_env import get_git_executable, git_subprocess_env
 
     try:
+        # The scrubbed env: an inherited GIT_INDEX_FILE / GIT_DIR / GIT_WORK_TREE never
+        # redirects what this checkout tracks or excludes (#6608 9ZhD).
         return subprocess.run(
             [get_git_executable(), *inert_git_args(), "-C", str(project_root), *args],
             capture_output=True,
             check=False,
             timeout=30,
+            env=git_subprocess_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return None

@@ -220,6 +220,39 @@ def test_a_ci_install_leaves_a_saved_personal_target_untouched(tmp_path: Path) -
     assert "Removed" not in result.stdout + result.stderr, args
 
 
+def test_personal_writes_are_named_in_the_tree_and_the_summary(tmp_path: Path) -> None:
+    # #6608 QL R5 (Seat J): the team (copilot) commits its outputs; Bob's first install
+    # writes his personal claude copy beside the adopted team one. The package's tree
+    # line says the skill was integrated (never "(files unchanged)"), the summary counts
+    # the personal writes, and the converged rerun says "No changes".
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with committed outputs")
+    bob = world.dev("bob", harness="claude")
+
+    first = bob.apm("install")
+    again = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, again))
+    assert first.returncode == 0 and again.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    lines = first.stdout.splitlines()
+    review = lines.index(next(line for line in lines if "[+] ./packages/review" in line))
+    assert "(files unchanged)" not in lines[review + 1], args
+    assert "Skill integrated" in lines[review + 1], args
+    summary = next(line for line in lines if line.startswith("[*] Installed"))
+    assert "updated 1 personal file" in summary, args
+    assert "No changes" in again.stdout, args
+
+
 def test_an_install_that_only_writes_personal_files_says_so(tmp_path: Path) -> None:
     # #6608 QL F2: a run whose only writes are personal files never reports
     # "No changes"; the summary counts them.
@@ -920,6 +953,29 @@ def test_a_personal_force_install_keeps_existing_files_when_git_cannot_say(
         if ".agents/skills/review" in line and "git could not report" in line
     ]
     assert len(named) == 1 and "[!]" in named[0], (named, args)
+
+
+def test_an_inherited_git_index_never_hides_a_tracked_file(tmp_path: Path) -> None:
+    # #6608 QL 9ZhD (security): the tracked-file probe runs with git's scrubbed env, so
+    # an inherited GIT_INDEX_FILE naming a foreign index cannot make the team's tracked
+    # file look untracked; a personal --force keeps it with the tracked wording.
+    world = TeamWorld(tmp_path)
+    _shared_skill_team(world, "claude")
+    bob = world.dev("bob", harness="cursor")
+    skill = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    team_bytes = skill.read_bytes()
+    bob.env["GIT_INDEX_FILE"] = str(tmp_path / "foreign.index")
+
+    result = bob.apm("install", "--force", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert skill.read_bytes() == team_bytes, args
+    named = [
+        line
+        for line in (result.stdout + result.stderr).splitlines()
+        if ".agents/skills/review" in line and "git tracks it" in line
+    ]
+    assert len(named) == 1, (named, args)
 
 
 def test_a_team_force_install_overwrites_when_git_cannot_say(tmp_path: Path) -> None:
