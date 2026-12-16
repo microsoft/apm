@@ -33,7 +33,6 @@ def _plain():
     "schema",
     [
         f"{_SCHEMAS}policy-1.0.0-rc.2.schema.json",
-        f"{_SCHEMAS}policy-1.0.0-rc.1.schema.json",
         f"{_SCHEMAS}policy-v0.1.schema.json",
         f"{_SCHEMAS}policy-0.1.0.schema.json",
         f"{_SCHEMAS}policy-v0.1.92.schema.json",
@@ -104,3 +103,31 @@ def test_an_unknown_major_refuses_naming_the_supported_majors(schema: str, major
 def test_an_id_outside_the_shared_grammar_refuses(schema: str) -> None:
     with pytest.raises(UnsupportedPolicySchemaError):
         _load(schema)
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [f"{_SCHEMAS}policy-1.0.0-rc.1.schema.json", f"{_SCHEMAS}policy-v1.0.schema.json"],
+)
+def test_an_unpublished_major_1_id_fails_closed_as_unknown(schema: str) -> None:
+    """Record 7762636920: #6299 published no policy rc.1 (nor a v-prefixed 1.x)."""
+    with pytest.raises(UnsupportedPolicySchemaError) as caught:
+        _load(schema)
+    assert "not a published OpenAPM policy schema" in str(caught.value), str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("schema", "newer"),
+    [
+        (f"{_SCHEMAS}policy-1.0.schema.json", "1.0"),
+        (f"{_SCHEMAS}policy-1.0-rc.3.schema.json", "1.0-rc.3"),
+    ],
+)
+def test_a_major_1_id_without_patch_above_rc2_is_newer(schema: str, newer: str) -> None:
+    """L1: a missing patch counts as 0 for major 1, so 1.0 and 1.0-rc.3 sort after rc.2."""
+    policy, warnings = _load(schema)
+    assert policy == _plain()[0]
+    assert len(warnings) == 1 and newer in warnings[0], warnings
+    with pytest.raises(UnsupportedPolicySchemaError) as caught:
+        _load(schema, schema_required=True)
+    assert "requires OpenAPM policy schema" in str(caught.value)
