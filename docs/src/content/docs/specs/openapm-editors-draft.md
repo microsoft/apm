@@ -903,66 +903,18 @@ https://github.com/microsoft/apm/issues/6299#issuecomment-7762143608 the first
 OpenAPM cut is 1.0.0-rc.2. No rc.1 cut ships, and whether
 `manifest-1.0.0-rc.1` is listed is decided by the rc.2 release-ledger entry.
 
-## OpenAPM 1.0.0 final cut: Section 9.3 panel readiness (2026-12-16)
+## OpenAPM 1.0.0 final cut: Section 9.3 review before 1.0 (2026-12-16)
 
-OpenAPM 1.0.0 final is not cut until each held amendment's Section 9.3
-panel adopts or withdraws it. Section 9.3 needs a panel of at least two
-non-author reviewers (one with implementation experience, one with
-consumer or integrator experience) to approve, and then a 14-day public
-comment period. The window therefore ends no earlier than 14 days after
-the panel approves, whatever date a PR opened for comment. The 48-hour
-card is the date by which the maintainer gets a decision card if no
-requested panel reviewer has reviewed: 48 hours after the request. A
-CODEOWNERS auto-request is not a panel request. The 1.0.0 milestone has
-no due date. No held amendment has a panel approval yet, so even a panel
-that approved today could not adopt one in a cut before 2026-12-30.
-
-| Amendment | Reviewers (implementation; consumer/integrator) | Comment window end | 48-hour card | Still missing |
-|---|---|---|---|---|
-| 0.1.48 (#3223; panel PR #6759) | sergio-sisternes-epam; nadav-y (requested 2026-12-16 08:45 UTC) | Not before panel approval + 14 days. #6759 opened comment for 2026-12-16 to 2026-12-30, but under step 4 the period counts from approval | 2026-12-18 08:45 UTC | Both panel approvals; then 14 days of comment; #6759 to land; the editor's adoption or withdrawal |
-| 0.1.93 (#2818; text PR #4660, landed 2026-12-16 without panel approvals) | sergio-sisternes-epam; nadav-y (requested 2026-11-21, re-requested 2026-12-15 22:58 UTC) | Not opened; panel approval + 14 days | Overdue since 2026-11-23 for the first request; 2026-12-17 22:58 UTC for the re-request | Both panel approvals (no review in 25 days); a comment window, opened on #2818 or a panel PR; the editor's adoption or withdrawal; and the req-mf-016 conformance gaps (#6781, signed, waiting on admin) |
-| 0.1.101 (#6797; text PR #6799) | None requested. sergio-sisternes-epam is a CODEOWNERS auto-request only | Not opened; panel approval + 14 days | 48 hours after COM sends the request | The panel request (drafted below; it goes out through COM on Daniel's go); both panel approvals; 14 days of comment; #6799 and resolver #6803 to land |
-
-**Draft panel request for 0.1.101 (not sent).** It goes out only through
-COM, on Daniel's go:
-
-> **OpenAPM Section 9.3 panel request: amendment 0.1.101 (req-rs-001
-> intersection pick), PR #6799, issue #6797.**
->
-> We ask for two non-author reviewers: one with implementation
-> experience of a dependency resolver (implementation), and one who
-> consumes `apm.lock.yaml` or builds on it, such as a governance or audit
-> integrator (consumer/integrator).
->
-> What to review, in the "0.1.101 (proposed)" entry of the editor's
-> draft at the PR head:
->
-> 1. req-rs-001 clause 1: the breadth-first first-in, first-out
->    traversal, selection at first reach, monotone re-selection with
->    re-expansion, termination, the final resolution and live chains,
->    and attribution of the forcing chain to a parent one level shallower
->    so that `resolved_by` stays reachable under req-pl-018 (g).
-> 2. The replay rules: local pair repair, the replay considered set, and
->    frozen fail-closed when a later range excludes a replayed release.
-> 3. Clause 2: the empty-intersection diagnostic and its discarded-range
->    marking.
-> 4. The consequential edits to req-rs-010, req-lk-009 and req-rs-004.
-> 5. The Section 7.4 fragment replacement and the compatibility note.
->
-> Two choices are open to challenge:
->
-> - Declaration order can change an outcome through re-selection.
-> - A deeper bounding range constrains the pick but is not recorded.
->
-> Earlier advisory rounds are on the PR (comments 7776770251 and
-> 7777824893). The resolver PR #6803 shows the behaviour.
->
-> Please approve, or request changes, on #6799. After both reviewers
-> approve, a 14-day public comment period runs on #6799.
-
-The held amendments that cannot finish their panel before a 1.0.0 cut
-dated before 2026-12-30: all three (0.1.48, 0.1.93 and 0.1.101). None has
-a panel approval yet, and each then needs 14 days of comment.
+Maintainer ruling, 2026-12-16 18:27 UTC: "we skip review process
+pre-1.0, go ahead and just ship". The Section 9.3 reviewer panel and
+14-day public comment period are not run for the amendments held for
+them: 0.1.48 (#3223, PR #6759), 0.1.93 (#2818, PR #4660) and 0.1.101
+(#6797, PR #6799). No panel request is posted. The editor adopts or
+withdraws each of them at the cut like any other amendment, and its
+Appendix D row records this ruling instead of a panel approval. The
+ledger dispositions that read "held for its Section 9.3 panel" are
+recomputed at the cut; the "held" legend no longer gates OpenAPM 1.0.0
+final.
 
 ## OpenAPM 1.0.0-rc.2 notes
 
