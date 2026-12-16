@@ -37,6 +37,23 @@ _CHANGE_RIGHTS = 0x2 | 0x4 | 0x10000 | 0x40000 | 0x80000 | 0x40000000 | 0x100000
 _EMPTY_RIGHTS = 0x10000 | 0x40 | 0x40000 | 0x80000 | 0x10000000
 
 
+def is_admin_sid(sid: str | None) -> bool:
+    """The one administrator test (#6724 Q2): SYSTEM, Administrators, TrustedInstaller,
+    or a machine's or domain's built-in Administrator account (``S-1-5-21-*-500``),
+    which owns what it creates when admin approval mode is off (a CI runner)."""
+    if sid is None:
+        return False
+    if sid in _ADMIN_SIDS:
+        return True
+    parts = sid.split("-")
+    return (
+        len(parts) == 8
+        and parts[:4] == ["S", "1", "5", "21"]
+        and all(part.isdigit() for part in parts[4:])
+        and parts[7] == "500"
+    )
+
+
 #: A file or folder whose owner is not an administrator: one it controls (#6724 Q1).
 NOT_ADMIN_OWNED = "is not owned by an administrator"
 
@@ -79,8 +96,12 @@ def trust_problem(
     directory is judged by the rights that let another account remove the file.
     """
     rights = _EMPTY_RIGHTS if directory else _CHANGE_RIGHTS
-    trusted = set(_ADMIN_SIDS) if system or user is None else {*_ADMIN_SIDS, user}
-    if owner not in trusted:
+    seam_user = None if system else user
+
+    def trusted(sid: str | None) -> bool:
+        return is_admin_sid(sid) or (seam_user is not None and sid == seam_user)
+
+    if not trusted(owner):
         return f"{NOT_ADMIN_OWNED} (owner must be SYSTEM or Administrators)"
     if aces is None:
         return "has no access control list, so anyone can change it"
@@ -89,7 +110,7 @@ def trust_problem(
             continue
         if ace.kind != "allow" or ace.sid is None:
             return "has an access entry that cannot be checked"
-        if ace.mask & rights and ace.sid not in trusted:
+        if ace.mask & rights and not trusted(ace.sid):
             return f"is writable by {ace.sid}; an administrator must remove that access"
     return None
 
@@ -102,7 +123,7 @@ def file_verdict(fd: int, *, system: bool) -> tuple[str | None, str | None]:
         user = None if system else current_user_sid()
     except (AttributeError, OSError, ValueError) as exc:
         return None, f"cannot have its owner and permissions checked ({exc})"
-    if system and owner not in _ADMIN_SIDS:
+    if system and not is_admin_sid(owner):
         return owner, None
     return None, trust_problem(owner, aces, system=system, user=user)
 
@@ -220,4 +241,4 @@ def users_may_create_in(folder: Path) -> bool | None:
         # A deny (or an entry this check cannot read) makes a grant uncertain: unresolved,
         # so a denied open refuses, never reads absent (#6724 P2).
         return None
-    return any(ace.sid not in _ADMIN_SIDS for ace in applied)
+    return any(not is_admin_sid(ace.sid) for ace in applied)
