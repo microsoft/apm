@@ -89,6 +89,7 @@
         "src/apm_cli/core/receipt_root.py",
         "src/apm_cli/core/deployment_reanchor.py",
         "src/apm_cli/core/deployment_reclaim.py",
+        "src/apm_cli/utils/stat_token.py",
         "src/apm_cli/core/receipt_orphans.py",
         "src/apm_cli/integration/skill_support.py",
         "src/apm_cli/install/pipeline.py",
