@@ -226,9 +226,11 @@ def _ignore_user_owned(path: Path, owner: str) -> None:
         from apm_cli.utils.console import _rich_warning
         from apm_cli.utils.diagnostics import printable_ascii_text
 
+        # One line for every placement; the untrusted bytes are never parsed for it.
         _rich_warning(
-            f"{printable_ascii_text(str(path))} is owned by {printable_ascii_text(owner)}, not "
-            "an administrator, so it is not an admin policy; ask an administrator to remove it",
+            f"Ignored admin policy {printable_ascii_text(str(path))}: owned by "
+            f"{printable_ascii_text(owner)}, not an administrator. Any rules it requires "
+            "are not enforced; have an administrator take ownership.",
             symbol="warning",
         )
     raise AdminFileAbsent(str(path))
