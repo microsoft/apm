@@ -723,10 +723,11 @@ def explicit_policy_option(command):
     def wrapper(*args, policy_source=None, **kwargs):
         if policy_source and kwargs.get("global_"):
             raise click.UsageError("--policy is not valid with --global (user scope)")
-        refuse_policy_with_no_policy(policy_source, bool(kwargs.get("no_policy")))
+        # A required admin file refuses the bypass before any usage error (#6724 R2).
         refuse_no_policy_with_selected_source(
             bool(kwargs.get("no_policy")), user_scope=bool(kwargs.get("global_"))
         )
+        refuse_policy_with_no_policy(policy_source, bool(kwargs.get("no_policy")))
         from ..policy.selected_source import bind_selected_policy_source
 
         bind_selected_policy_source(user_scope=bool(kwargs.get("global_")))

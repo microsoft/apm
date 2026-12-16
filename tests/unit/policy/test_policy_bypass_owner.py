@@ -123,37 +123,37 @@ def test_the_explicit_policy_cells_cover_audit_and_install() -> None:
     assert {("audit",), ("install",)} <= set(_explicit_policy_commands())
 
 
+@pytest.mark.parametrize("required", [False, True], ids=["no-admin-file", "required-admin-file"])
 @pytest.mark.parametrize("path", _explicit_policy_commands(), ids=" ".join)
-def test_an_explicit_policy_never_lifts_the_no_policy_refusal(path, monkeypatch, tmp_path) -> None:
-    """#6724 R2: ``--policy X`` only adds a layer, so ``--no-policy`` beside it is still
-    refused under a required admin file (audit used to pass every check)."""
+def test_an_explicit_policy_never_lifts_the_no_policy_refusal(
+    path, required, monkeypatch, tmp_path
+) -> None:
+    """#6724 R2: ``--policy X`` only adds a layer, so ``--no-policy`` beside it is refused
+    (audit used to pass every check). Each world has exactly one outcome."""
     from apm_cli.cli import cli
 
-    label = _required_seam(monkeypatch, tmp_path)
+    if required:
+        label = _required_seam(monkeypatch, tmp_path)
+    else:
+        monkeypatch.delenv(admin_source.SEAM_ENV, raising=False)
     monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+    monkeypatch.delenv("APM_POLICY_SOURCE", raising=False)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "loose.yml").write_text("enforcement: off\n", encoding="utf-8")
 
     result = CliRunner().invoke(cli, [*path, "--no-policy", "--policy", "./loose.yml"])
 
-    assert result.exit_code in (1, 2), result.output
-    assert "passed" not in result.output
-    assert (
-        f"--no-policy is refused: {label} sets required: true" in result.output
-        or "--policy and --no-policy are mutually exclusive" in result.output
-    ), result.output
-
-
-def test_audit_refuses_no_policy_beside_policy_as_install_does(tmp_path, monkeypatch) -> None:
-    from apm_cli.cli import cli
-
-    monkeypatch.delenv(admin_source.SEAM_ENV, raising=False)
-    monkeypatch.chdir(tmp_path)
-
-    result = CliRunner().invoke(cli, ["audit", "--ci", "--no-policy", "--policy", "./loose.yml"])
-
-    assert result.exit_code == 2, result.output
-    assert "--policy and --no-policy are mutually exclusive" in result.output
+    output = result.output
+    assert "passed" not in output
+    if required:
+        assert result.exit_code == 1, output
+        assert output.count("[x]") == 1, output
+        assert f"[x] --no-policy is refused: {label} sets required: true" in output, output
+        assert "Error:" not in output and "Usage:" not in output, output
+    else:
+        assert result.exit_code == 2, output
+        assert "Error: --policy and --no-policy are mutually exclusive" in output, output
+        assert "[x]" not in output and "is refused" not in output, output
 
 
 def test_a_seam_path_prints_as_printable_ascii(monkeypatch, tmp_path) -> None:
