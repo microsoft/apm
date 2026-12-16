@@ -18,6 +18,14 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from apm_cli.install.overlay_exclude import (
+    BLOCK_END,
+    BLOCK_START,
+    block_key,
+    block_keys,
+    exclude_pattern,
+    render_exclude,
+)
 from apm_cli.install.overlay_withhold import exclude_bytes
 from apm_cli.utils.pinned_delete import prune_empty_parents, retire_file
 
@@ -224,12 +232,10 @@ def _write_state(project_root: Path, key: str, value: object) -> Path | None:
 
 
 # --- .git/info/exclude: one APM-managed block per worktree (T5) -------------
+# The block text lives in install/overlay_exclude.
 
 # How the exclude file is named to the developer (the transcript renders it).
 EXCLUDE_DISPLAY = ".git/info/exclude"
-BLOCK_START = "# >>> APM-managed personal harness files: "
-BLOCK_END = "# <<< APM-managed personal harness files: "
-_PATTERN_SPECIALS = frozenset("*?[\\")
 
 
 def _rev_parse(project_root: Path, *flags: str) -> Path | None:
@@ -251,59 +257,6 @@ def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
     if common is None or top is None:
         return None
     return common / "info" / "exclude", top
-
-
-def exclude_pattern(relative: str) -> str:
-    """An exact, anchored gitignore pattern for one repository-relative file.
-
-    A name holding CR or LF has no single-line pattern: it is refused, never split
-    (#6608 FK1qS), so publication fails closed and no receipt is written.
-    """
-    if "\n" in relative or "\r" in relative:
-        raise ValueError(f"cannot exclude a file whose name holds a line break: {relative!r}")
-    escaped = "".join(f"\\{char}" if char in _PATTERN_SPECIALS else char for char in relative)
-    if escaped.endswith(" "):
-        escaped = escaped[:-1] + "\\ "
-    return "/" + escaped
-
-
-def _block_key(worktree: Path) -> str:
-    """*worktree* as printable ASCII, collision-free: other characters and ``\\`` escape.
-
-    An ASCII path keeps its key, so an existing block is still found.
-    """
-    return "".join(
-        char
-        if " " <= char <= "~" and char != "\\"
-        else (f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}")
-        for char in worktree.as_posix()
-    )
-
-
-def render_exclude(existing: str, worktree: Path, files: Iterable[str]) -> str:
-    """*existing* with this worktree's block set to *files*; every other byte kept.
-
-    An empty *files* removes the block. Sibling worktrees' blocks and lines
-    APM did not write are never rewritten.
-    """
-    key = _block_key(worktree)
-    start, end = BLOCK_START + key, BLOCK_END + key
-    lines = existing.splitlines(keepends=True)
-    stripped = [line.rstrip("\r\n") for line in lines]
-    first = next((i for i, line in enumerate(stripped) if line == start), None)
-    last = (
-        next((i for i in range(first, len(stripped)) if stripped[i] == end), None)
-        if first is not None
-        else None
-    )
-    patterns = sorted({exclude_pattern(path) for path in files})
-    block = [f"{start}\n", *(f"{p}\n" for p in patterns), f"{end}\n"] if patterns else []
-    if first is not None and last is not None:
-        return "".join(lines[:first] + block + lines[last + 1 :])
-    if not block:
-        return existing
-    prefix = existing if not existing or existing.endswith("\n") else existing + "\n"
-    return prefix + "".join(block)
 
 
 def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path | None:
@@ -331,7 +284,9 @@ def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path
         existing = data.decode("utf-8", errors="surrogateescape")
     except FileNotFoundError:
         existing = ""
-    updated = render_exclude(existing, worktree, rooted)
+    previous = _moved_worktrees(project_root, identity, worktree)
+    updated = render_exclude(existing, worktree, rooted, previous)
+    _name_unmatched_blocks(existing, worktree, previous)
     if updated != existing:
         from apm_cli.utils.atomic_io import atomic_write_text
 
@@ -522,7 +477,7 @@ def ignore_rules(project_root: Path, candidates: list[str]) -> dict | None:
 
 def _block_patterns(existing: str, worktree: Path) -> frozenset[str]:
     """The patterns of this worktree's managed block; none for an unterminated one."""
-    key = _block_key(worktree)
+    key = block_key(worktree)
     lines = [line.rstrip("\r\n") for line in existing.splitlines()]
     if BLOCK_START + key not in lines:
         return frozenset()
@@ -737,6 +692,47 @@ def _worktree_root(project_root: Path) -> Path:
 
     project = project_root.resolve()
     return nearest_git_entry(project) or project  # unexaminable is not absent
+
+
+def _moved_worktrees(project_root: Path, identity: list, worktree: Path) -> list[Path]:
+    """The worktree roots this checkout's own receipt was saved under before a move:
+    a recorded root whose identity is this checkout's live one (FQ6YE). A copy or a
+    second clone has another identity, so the original's block is never taken."""
+    data = _read_state(project_root).get("receipt")
+    roots = data.get("roots") if isinstance(data, dict) else None
+    if not isinstance(roots, dict) or not identity:
+        return []
+    parts = Path(_offset(project_root)).parts if _offset(project_root) != "." else ()
+    moved = []
+    for root, ident in roots.items():
+        old = Path(root)
+        if ident != identity or (parts and old.parts[-len(parts) :] != parts):
+            continue
+        old = Path(*old.parts[: len(old.parts) - len(parts)])
+        if old != worktree:
+            moved.append(old)
+    return moved
+
+
+_NAMED_BLOCKS: set[str] = set()
+
+
+def _name_unmatched_blocks(existing: str, worktree: Path, previous: list[Path]) -> None:
+    """Name, once, each managed block whose checkout is gone and that no verified receipt
+    claims (a copy, or a move to another filesystem): kept, never deleted (FQ6YE)."""
+    from apm_cli.utils.console import _rich_warning
+
+    mine = {block_key(worktree), *(block_key(old) for old in previous)}
+    for key in block_keys(existing):
+        if key in mine or "\\" in key or Path(key).exists() or key in _NAMED_BLOCKS:
+            continue
+        _NAMED_BLOCKS.add(key)
+        _rich_warning(
+            f"Kept the personal-file block for {key} in {EXCLUDE_DISPLAY}: no checkout is "
+            "there now and this clone cannot prove it was. Remove that block by hand if "
+            "that clone is gone.",
+            symbol="warning",
+        )
 
 
 def _offset(project_root: Path) -> str:
