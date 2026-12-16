@@ -19,6 +19,8 @@ pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-frontmatter-bom-
 ROOT = Path(__file__).resolve().parents[3]
 _YAML_IO = "src/apm_cli/utils/yaml_io.py"
 _ADOPT = "src/apm_cli/adopt/manifest_edit.py"
+_DUMP_KEEPER = "    text = yaml_roundtrip_for(path, data)\n"
+_ADOPT_KEEPER = "    content = yaml_roundtrip_for(path, data)\n"
 
 
 def _messages(overrides: dict[str, str] | None = None) -> list[tuple[str, str]]:
@@ -27,36 +29,29 @@ def _messages(overrides: dict[str, str] | None = None) -> list[tuple[str, str]]:
     return [(v.path, v.message) for v in report.violations if v.rule_id == BOM_RULE]
 
 
-def _bypassed(path: str, old: str, new: str) -> dict[str, str]:
-    source = (ROOT / path).read_text(encoding="utf-8")
-    assert source.count(old) == 1, old
-    return {path: source.replace(old, new)}
-
-
 def test_the_writers_render_through_the_keeper() -> None:
+    source = (ROOT / _YAML_IO).read_text(encoding="utf-8")
+
+    assert source.count(_DUMP_KEEPER) == 1
     assert _messages() == []
 
 
 def test_dump_yaml_roundtrip_rendering_without_the_keeper_is_refused() -> None:
-    overrides = _bypassed(
-        _YAML_IO,
-        "    text = yaml_roundtrip_for(path, data)\n",
-        "    text = yaml_roundtrip_to_str(data)\n",
-    )
+    source = (ROOT / _YAML_IO).read_text(encoding="utf-8")
+    assert source.count(_DUMP_KEEPER) == 1
+    bypassed = source.replace(_DUMP_KEEPER, "    text = yaml_roundtrip_to_str(data)\n")
 
-    assert _messages(overrides) == [
+    assert _messages({_YAML_IO: bypassed}) == [
         (_YAML_IO, "dump_yaml_roundtrip must render through yaml_io.yaml_roundtrip_for")
     ]
 
 
 def test_adopt_rendering_without_the_keeper_is_refused() -> None:
-    overrides = _bypassed(
-        _ADOPT,
-        "    content = yaml_roundtrip_for(path, data)\n",
-        "    content = yaml_roundtrip_to_str(data)\n",
-    )
+    source = (ROOT / _ADOPT).read_text(encoding="utf-8")
+    assert source.count(_ADOPT_KEEPER) == 1
+    bypassed = source.replace(_ADOPT_KEEPER, "    content = yaml_roundtrip_to_str(data)\n")
 
-    messages = _messages(overrides)
+    messages = _messages({_ADOPT: bypassed})
 
     assert (_ADOPT, "write_manifest must render through yaml_io.yaml_roundtrip_for") in messages
     assert {path for path, _ in messages} == {_ADOPT}
