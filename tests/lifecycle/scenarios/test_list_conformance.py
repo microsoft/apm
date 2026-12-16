@@ -38,6 +38,7 @@ from tests.lifecycle.scenarios._list_kit import (
     COMMAND,
     INSTRUCTION,
     SKILL,
+    TEAM,
     Scene,
     _author,
     _enable_flag,
@@ -96,20 +97,46 @@ def test_hc_list_03_targets(lifecycle_world: World, target, scope) -> None:
     )
 
 
+_FILE_AND_FOLDER_KINDS = ("skills", "instructions", "commands")
+
+
+def _personal_target() -> str:
+    """The first registry target outside the team that deploys a skill, an
+    instruction and a command under its own root at project scope (#6608)."""
+    return next(
+        target
+        for target, _ in sorted(
+            harness_contract.applicable("HC-LIST-01", scope=harness_contract.PROJECT)
+        )
+        if target not in TEAM
+        and all(
+            kind in KNOWN_TARGETS[target].primitives
+            and KNOWN_TARGETS[target].primitives[kind].deploy_root is None
+            for kind in _FILE_AND_FOLDER_KINDS
+        )
+    )
+
+
+def _deployed(root: Path, target: str, kind: str, name: str) -> str:
+    mapping = KNOWN_TARGETS[target].primitives[kind]
+    leaf = name if kind == "skills" else f"{name}{mapping.extension}"
+    return _real(root / KNOWN_TARGETS[target].root_dir / mapping.subdir / leaf)
+
+
 def test_hc_list_01_a_personal_skill_lists_as_its_folder_and_files_as_files(
     lifecycle_world: World,
 ) -> None:
     """Only a folder primitive collapses: a personal instruction or command is its file."""
-    target, scope = "claude", harness_contract.PROJECT
+    target, scope = _personal_target(), harness_contract.PROJECT
     as_git_checkout(lifecycle_world, target, scope)
     scene = _installed(lifecycle_world, target, scope)
     assert scene.personal
     before, result = scene.list_json()
-    root = scene.deploy_root / ".claude"
+    root = scene.deploy_root
     expected = {
-        _real(root / "skills" / SKILL): "ok",
-        _real(root / "rules" / f"{INSTRUCTION}.md"): "ok",
-        _real(root / "commands" / f"{COMMAND}.md"): "ok",
+        _deployed(root, target, "skills", SKILL): "ok",
+        _deployed(root, target, "instructions", INSTRUCTION): "ok",
+        _deployed(root, target, "commands", COMMAND): "ok",
     }
     scene.check_witness("HC-LIST-01", before, result, Evidence(json_equal={"@apm_paths": expected}))
 
@@ -120,7 +147,7 @@ def test_hc_list_01_a_personal_skill_lists_as_its_folder_and_files_as_files(
 
 
 def test_hc_list_01_outside_git_lists_no_personal_row(lifecycle_world: World) -> None:
-    target, scope = "claude", harness_contract.PROJECT
+    target, scope = _personal_target(), harness_contract.PROJECT
     as_git_checkout(lifecycle_world, target, scope)
     scene = _installed(lifecycle_world, target, scope)
     assert scene.personal

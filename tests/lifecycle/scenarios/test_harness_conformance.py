@@ -164,10 +164,18 @@ def test_outside_git_a_declared_project_deploys_and_locks_any_target(
     declared targets do not name deploys and locks as on main, and no personal state
     exists anywhere (cell (b), inside git, is the declared skill row above)."""
     world = lifecycle_world
-    expected = _skill_path(KNOWN_TARGETS["claude"])
+    declared = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))["targets"]
+    target = next(
+        param.values[0]
+        for param in _cells("HC-DEPLOY-01.skills", harness_contract.PROJECT)
+        if param.values[0] not in declared
+    )
+    profile = KNOWN_TARGETS[target]
+    _enable_flag(world, profile)
+    expected = _skill_path(profile)
 
     result = driver.run(
-        world, ("install", world.packages[f"{_SKILL}:git"].spec, "--target", "claude")
+        world, ("install", world.packages[f"{_SKILL}:git"].spec, "--target", target)
     )
 
     output = result.stdout + result.stderr
