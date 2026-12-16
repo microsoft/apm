@@ -1,0 +1,21 @@
+{
+  "issue": 6672,
+  "pr": 6761,
+  "fixed_in": "Unreleased",
+  "summary": "A developer whose harness the team does not declare had nowhere safe to get the team's instructions: apm compile wrote only team files. It now writes them into an APM-marked section of Claude Code's CLAUDE.local.md, kept out of git, never over your own lines, a tracked file or one that would hide AGENTS.md, and removal takes out only APM's section.",
+  "failure_modes": [
+    "ownership",
+    "routing"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_claude_gets_the_teams_instructions_in_claude_local_md",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_your_own_lines_survive_and_removal_takes_only_apms_section",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_an_edited_apm_section_is_kept_and_named_on_removal"
+  ],
+  "why_missed": "no cell compiled for a personal harness at all, and the first owner cut kept its section rows in a bare overlay-state map that the state writer drops as empty (it stores only sections holding files): a cloud run at f743b80b was red on exactly these three cells (no exclude line, removal found nothing to retire) while the write itself looked right",
+  "negative_control": "tests/lifecycle/scenarios/test_personal_instructions.py::test_your_own_claude_local_md_without_apms_markers_is_never_overwritten"
+}
