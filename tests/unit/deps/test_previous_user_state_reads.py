@@ -90,6 +90,25 @@ def test_the_lifecycle_lock_reads_the_user_pair_only_for_user_scope(
     assert sorted(opened) == expected
 
 
+def test_the_capture_never_tidies_what_a_crash_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The verdict record reads any APM_HOME rmtree as a mutation: capture must not write."""
+    import shutil
+
+    home = tmp_path / "apm-home"
+    for leftover in (".previous.staging", ".previous.retired"):
+        (home / leftover).mkdir(parents=True)
+        (home / leftover / "apm.yml").write_text("crashed\n", encoding="utf-8")
+    removed: list[str] = []
+    monkeypatch.setattr(shutil, "rmtree", lambda path, *a, **k: removed.append(str(path)))
+    monkeypatch.setattr(os, "replace", lambda *a, **k: removed.append(str(a)))
+    _opened_under(home, monkeypatch, user_scope=True, lifecycle=True)
+    assert removed == []
+    assert (home / ".previous.staging" / "apm.yml").is_file()
+    assert not (home / "previous").exists()
+
+
 def _commit_lockfile(home: Path, text: str) -> None:
     """Commit *text* as the user lockfile through the real write authority."""
     from apm_cli.deps.lockfile_write_authority import stage_lockfile

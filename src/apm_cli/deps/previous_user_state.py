@@ -15,7 +15,8 @@ middle of a command that later fails (a native plugin refusal) keeps nothing. On
 the user pair, so project commands pay no extra I/O. A run that commits
 nothing, or leaves the user lockfile byte-identical, never touches the kept
 pair. The new pair is written into a staging directory (manifest first, lock
-last) and swapped in, so a crash keeps the previous generation whole. Keeping
+last) and swapped in, so a crash keeps the previous generation whole; the next
+changing ``-g`` run tidies what a crash left (capture itself never writes). Keeping
 it is best effort: it never fails the command that changed the lockfile.
 """
 
@@ -108,7 +109,6 @@ def capture() -> UserStateSnapshot | None:
     from apm_cli.deps.lockfile import get_lockfile_path
 
     home = get_apm_home()
-    _recover(home)
     lockfile = Path(os.path.abspath(get_lockfile_path(home)))
     try:
         lockfile_bytes = _read_lockfile(lockfile) if lockfile.is_file() else None
@@ -139,7 +139,7 @@ def keep(snapshot: UserStateSnapshot, current: bytes | None) -> bool:
     home = snapshot.lockfile.parent
     staging = home / _STAGING
     with contextlib.suppress(OSError, ValueError):
-        shutil.rmtree(staging, ignore_errors=True)
+        _recover(home)  # only a changing run writes here; capture stays read-only
         staging.mkdir(mode=0o700)
         if snapshot.manifest_bytes is not None:
             _write(staging / _MANIFEST, snapshot.manifest_bytes)
@@ -163,12 +163,14 @@ def _swap_in(home: Path, staging: Path) -> None:
 
 def _recover(home: Path) -> None:
     """Put back a generation a crash left retired, and drop an unfinished staging pair."""
-    kept, retired = home / PREVIOUS_DIR, home / _RETIRED
+    kept, retired, staging = home / PREVIOUS_DIR, home / _RETIRED, home / _STAGING
     with contextlib.suppress(OSError):
         if retired.is_dir() and not kept.exists():
             os.replace(retired, kept)
-        shutil.rmtree(retired, ignore_errors=True)
-        shutil.rmtree(home / _STAGING, ignore_errors=True)
+        if retired.exists():
+            shutil.rmtree(retired, ignore_errors=True)
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def _read_lockfile(path: Path) -> bytes:
