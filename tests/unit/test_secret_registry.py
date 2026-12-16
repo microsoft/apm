@@ -33,7 +33,7 @@ def _redact(text: str) -> str:
 
 
 def _sentence(value: str) -> str:
-    return f"fetch failed: remote said 'bad credential {value}' (exit 128)"
+    return f"fetch failed: remote replied {value} at step 2 (exit 128)"
 
 
 def _env_precedence(monkeypatch, secret: str) -> None:
@@ -175,3 +175,93 @@ def test_a_run_without_credentials_renders_every_byte(monkeypatch):
     from apm_cli.utils import secret_registry
 
     assert secret_registry.registered_secret_count() == 0
+
+
+def _console_sink(monkeypatch, text: str) -> str:
+    import io
+
+    from apm_cli.utils import console
+
+    out = io.StringIO()
+    monkeypatch.setattr("sys.stdout", out)
+    console._reset_console()
+    console._rich_echo(text)
+    console._reset_console()
+    return out.getvalue()
+
+
+def _logging_sink(monkeypatch, text: str) -> str:
+    import io
+    import logging
+
+    from apm_cli.core.auth_outcome import SecretRedactionFilter
+
+    out = io.StringIO()
+    handler = logging.StreamHandler(out)
+    handler.addFilter(SecretRedactionFilter())
+    logger = logging.getLogger("apm_cli.test_secret_registry")
+    logger.addHandler(handler)
+    try:
+        logger.warning("%s", text)
+    finally:
+        logger.removeHandler(handler)
+    return out.getvalue()
+
+
+def _json_sink(monkeypatch, text: str) -> str:
+    import io
+
+    from apm_cli.core import json_envelope
+
+    out = io.StringIO()
+    monkeypatch.setattr("sys.stdout", out)
+    json_envelope.emit({"errors": [{"message": text}]})
+    return out.getvalue()
+
+
+def _git_stderr_sink(monkeypatch, text: str) -> str:
+    from apm_cli.utils.git_env import redact_git_diagnostic
+
+    return redact_git_diagnostic(text)
+
+
+def _process_stream_sink(monkeypatch, text: str) -> str:
+    import io
+
+    from apm_cli.utils.credential_rendering import _MaskingStream
+
+    out = io.StringIO()
+    _MaskingStream(out).write(text)
+    return out.getvalue()
+
+
+_SINKS = {
+    "console helper": _console_sink,
+    "logging filter": _logging_sink,
+    "JSON document": _json_sink,
+    "captured git stderr": _git_stderr_sink,
+    "process output stream": _process_stream_sink,
+}
+
+
+@pytest.mark.parametrize("sink", sorted(_SINKS))
+@pytest.mark.parametrize("point", sorted(_RESOLUTION_POINTS))
+def test_a_resolved_secret_never_reaches_any_sink(monkeypatch, point, sink):
+    secret = _random_secret()
+    _RESOLUTION_POINTS[point](monkeypatch, secret)
+    shown = _SINKS[sink](monkeypatch, _sentence(secret))
+    assert shown, "the sink wrote nothing"
+    assert secret not in shown, shown
+
+
+@pytest.mark.parametrize("sink", sorted(_SINKS))
+def test_a_sink_without_credentials_writes_every_byte(monkeypatch, sink):
+    text = _sentence("q-plain-word")
+    assert text in _SINKS[sink](monkeypatch, text)
+
+
+def test_a_secret_json_escapes_is_masked_in_the_json_document(monkeypatch):
+    secret = 'q7f3a"91c0e\\5d2b8e44'
+    _env_precedence(monkeypatch, secret)
+    shown = _json_sink(monkeypatch, _sentence(secret))
+    assert "7f3a" not in shown, shown
