@@ -196,12 +196,13 @@ def test_every_folder_from_programdata_down_is_checked(monkeypatch, tmp_path, ca
 
     policy = _programdata(monkeypatch, tmp_path, case)
 
-    problem = directory_chain_problem(policy)
+    failure = directory_chain_problem(policy)
 
     if case == "admin-owned":
-        assert problem is None, problem
+        assert failure is None, failure
     else:
-        assert problem is not None and str(policy.parent) in problem, problem
+        assert failure is not None and failure[0] == policy.parent, failure
+        assert _DIR_CASES[case][2] in failure[1], failure
 
 
 class _WindowsOs(types.ModuleType):
@@ -226,10 +227,16 @@ def test_a_squatted_folder_without_a_policy_file_warns_once_and_reads_absent(
     file there one [!] names it and the layer is absent (no cross-user denial of service)."""
     policy = _programdata(monkeypatch, tmp_path, "user-squatted")
     monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv(admin_source.SEAM_ENV, raising=False)
 
     for _ in range(2):
         with pytest.raises(admin_source.AdminFileAbsent):
             admin_source.read_trusted(policy, system=True)
+    # The layer is absent: nothing applies and nothing is required, so commands proceed.
+    assert admin_source.system_admin_policy_path() == policy
+    assert admin_source.admin_policy_files() == []
+    assert admin_source.required_admin_file() is None
 
     said = capsys.readouterr().out
     notices = [line for line in said.splitlines() if "is not admin-controlled" in line]
