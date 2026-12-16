@@ -101,13 +101,17 @@ def seal_image(
     owner: str = "",
     key: str = "",
     stamps: dict[str, tuple[int, ...]] | None = None,
+    verified_at: dict[str, int] | None = None,
 ) -> object:
     """Serve *files* (relative path -> bytes) and bind *members* (relative path -> sha256).
 
     *owner* names the plugin in a refusal. *stamps* (relative path ->
     ``(st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns)`` of the file the digest
     was taken from) lets
-    :func:`read_sealed` serve an unchanged member without hashing it again.
+    :func:`read_sealed` serve an unchanged member without hashing it again, once
+    that file was last written a full racy window before *verified_at* (relative
+    path -> ``time.time_ns()`` taken just before its bytes were read); a member
+    with no verification time stays racy and is hashed on read.
     Returns this seal's token: :func:`seal_of` answers it for (*root*, *key*)
     until the image is unsealed or sealed again.
     """
@@ -122,11 +126,13 @@ def seal_image(
                 _key(os.path.join(base, relative)): digest for relative, digest in members.items()
             }
             _MEMBERS.update(bound)
-            sealed_at = time.time_ns()
             for relative, stamp in (stamps or {}).items():
                 member = _key(os.path.join(base, relative))
                 _STAMPS[member] = stamp
-                if _written_at(stamp) <= sealed_at - _RACY_NS:
+                # Judged at this member's own read, never at the seal: hashing the
+                # rest of an image may take longer than the racy window.
+                read_at = (verified_at or {}).get(relative)
+                if read_at is not None and _written_at(stamp) <= read_at - _RACY_NS:
                     _TRUSTED.add(member)
                 else:
                     _TRUSTED.discard(member)
@@ -253,6 +259,7 @@ def read_sealed(path: str | Path) -> bytes | None:
         return synthesized
     if not digest:  # under a sealed image, but no member was verified there
         raise changed_error(path)
+    read_at = time.time_ns()
     try:
         data, status, after = _read_regular_file_status(path)
     except OSError as exc:
@@ -273,7 +280,7 @@ def read_sealed(path: str | Path) -> bytes | None:
         raise changed_error(path)
     # Verified once, the stamp is trusted for later reads only after its timestamp
     # tick has passed: inside it a same-size edit can keep the whole stamp.
-    if matches and time.time_ns() - _written_at(stamp) >= _RACY_NS:
+    if matches and read_at - _written_at(stamp) >= _RACY_NS:
         with _LOCK:
             _TRUSTED.add(member)
     return data

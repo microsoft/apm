@@ -39,6 +39,7 @@ import os
 import shutil
 import stat
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from io import BytesIO
@@ -672,8 +673,10 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
                 os.close(descriptor)
     if proven is None:
         return False
-    files = {rel: digest for rel, (digest, _stamp, _kept) in proven.items()}
-    manifest = {rel: kept for rel, (_digest, _stamp, kept) in proven.items() if kept is not None}
+    files = {rel: digest for rel, (digest, _stamp, _kept, _at) in proven.items()}
+    manifest = {
+        rel: kept for rel, (_digest, _stamp, kept, _at) in proven.items() if kept is not None
+    }
     # The digests integrate records for this image, from the hashes just taken; a
     # v1-3 lock records the legacy stream, which needs the bytes once more.
     digests = (
@@ -693,7 +696,8 @@ def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) 
         files,
         owner=dep_ref.get_display_name(),
         key=dep_key,
-        stamps={rel: stamp for rel, (_digest, stamp, _kept) in proven.items()},
+        stamps={rel: stamp for rel, (_digest, stamp, _kept, _at) in proven.items()},
+        verified_at={rel: at for rel, (_digest, _stamp, _kept, at) in proven.items()},
     )
     ctx.kept_local_images[dep_key] = (digests, token)
     return True
@@ -774,7 +778,7 @@ def _shape(listing: dict[str, tuple[str, int, str]], *, copied: bool = False) ->
 
 
 def _paired_files(written, image, manifest_name: str) -> dict[str, tuple] | None:
-    """``{rel: (sha256, stamp)}`` of image files equal to their source files, else None.
+    """``{rel: (sha256, stamp, kept, read_at)}`` of image files equal to their source, else None.
 
     Both files are opened relative to their folder's descriptor without following a
     link (the path-security owner, ``S_ISREG`` on the descriptor), and mode and link count come from those
@@ -799,6 +803,7 @@ def _paired_files(written, image, manifest_name: str) -> dict[str, tuple] | None
             except OSError:
                 return None
             with image_file:
+                read_at = time.time_ns()  # this member's stamp is judged at its own read
                 source_status = os.fstat(source_file.fileno())
                 status = os.fstat(image_file.fileno())
                 if status.st_nlink > 1 or stat.S_IMODE(status.st_mode) != (
@@ -813,7 +818,7 @@ def _paired_files(written, image, manifest_name: str) -> dict[str, tuple] | None
                     return None
         if digest is None:
             return None
-        proven[rel] = (digest, _stamp(status), kept)
+        proven[rel] = (digest, _stamp(status), kept, read_at)
     return proven
 
 
