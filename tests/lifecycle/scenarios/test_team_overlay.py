@@ -314,6 +314,42 @@ def test_a_personal_only_dependency_names_its_personal_file_in_the_tree(
     assert world.lock_bytes(bob) == lock_before, args
 
 
+def test_a_native_skill_first_written_by_a_personal_sharer_counts_as_changed(
+    tmp_path: Path,
+) -> None:
+    # #6608 C3f (Copilot FPpLh, QL R5 false credit): team [copilot] and
+    # --target agent-skills,copilot. The personal agent-skills target writes the shared
+    # .agents/skills root first and was not primary; copilot's later pass was skipped as
+    # already deployed, so a newly written skill was reported "(files unchanged)".
+    # Primary status comes from every harness sharing the root. Control: the converged
+    # rerun says "(files unchanged)".
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n.agents/\n.github/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup without committed outputs")
+    bob = world.dev("bob", harness="copilot")
+
+    first = bob.apm("install", "--target", "agent-skills,copilot")
+    again = bob.apm("install", "--target", "agent-skills,copilot")
+
+    args = (_args(bob, first), _args(bob, again))
+    assert first.returncode == 0 and again.returncode == 0, args
+    assert (bob.project / ".agents" / "skills" / "review" / "SKILL.md").is_file(), args
+    lines = first.stdout.splitlines()
+    review = lines.index(next(line for line in lines if "[+] ./packages/review" in line))
+    assert "(files unchanged)" not in lines[review + 1], args
+    rerun = again.stdout.splitlines()
+    converged = rerun.index(next(line for line in rerun if "[+] ./packages/review" in line))
+    assert rerun[converged + 1].strip() == "|-- (files unchanged)", args
+
+
 def test_a_restored_personal_file_is_named_never_reported_unchanged(tmp_path: Path) -> None:
     # #6608 C3d 2(b) (Seat J, red at 2d478699): a deleted personal skill came back on the
     # next install, yet its receipt bytes matched, so the run said "(files unchanged)"
