@@ -659,7 +659,7 @@ Remote dependency (git URL plus sub-path):
   alias: acme-sec
 ```
 
-`ref:` accepts either a literal git ref (`main`, `v2.0`, a 40-char commit SHA) or a **semver range** (`^1.2.0`, `~1.4`, `>=2.0 <3`, `1.5.x`). When `ref:` is a semver range, APM resolves it against the remote's tags at install time, matching against `v{version}`, `{name}--v{version}` and `{name}-v{version}` patterns (with `{version}` as a bare-tag fallback) and selecting the highest tag that satisfies the range.
+`ref:` accepts either a literal git ref (`main`, `v2.0`, a 40-char commit SHA) or a **semver range** (`^1.2.0`, `~1.4`, `>=2.0 <3`, `1.5.x`). When `ref:` is a semver range, APM resolves it against the remote's tags at install time, matching against `v{version}`, `{name}--v{version}` and `{name}-v{version}` patterns (with `{version}` as a bare-tag fallback) and selecting the highest tag that satisfies the range. Partial versions read as the [OpenAPM range table](../../specs/openapm-v01/#731-semver-dialect-normative): `^2.0` is `>=2.0.0 <3.0.0` and `~1.4` is `>=1.4.0 <1.5.0`; `^1 || ^2` and `1.2 - 2.3` also work. A bare partial with no operator, such as `1.4`, is a literal branch or tag.
 
 The lockfile records the original `constraint`, the `resolved_tag`, the resolved `version`, the `resolved_commit`, and a `resolved_at` timestamp so subsequent installs replay the same tag deterministically -- only `apm update` or a manifest change re-resolves. When no remote tag satisfies the range, APM surfaces `NoMatchingTagError` with the inspected patterns.
 
@@ -711,7 +711,7 @@ Marketplace dependency (resolved at install time):
 |---|---|---|---|---|
 | `name` | `string` | REQUIRED | `^[a-zA-Z0-9._-]+$` | Plugin identifier within the marketplace. |
 | `marketplace` | `string` | REQUIRED | `^[a-zA-Z0-9._-]+$` | Registered marketplace name. |
-| `version` | `string` | OPTIONAL | Semver range or exact version (e.g. `~2.1.0`, `^2.0`, `>=1.4`, `2.1.0`) | Version constraint resolved against git tags on the marketplace repository. When omitted the marketplace entry's default ref is used. |
+| `version` | `string` | OPTIONAL | Semver range or exact version (e.g. `~2.1.0`, `^2.0`, `>=1.4`, `2.1.0`) | Version constraint resolved against git tags on the marketplace repository. When omitted the marketplace entry's default ref is used. A value that looks like a range but does not parse, or a bare partial such as `1.4` (write `=1.4.0`, `~1.4` or `^1.4`), is refused when `apm.yml` is read. |
 
 The `marketplace` key is mutually exclusive with `git`, `path`, `registry`, and `id`; combining them raises a parse error. Unknown keys in a marketplace entry are rejected. During dependency resolution the resolver calls `resolve_marketplace_plugin()`. A plugin entry that declares `registry` plus a semver `version` becomes a registry-sourced dependency using its declared owner/repo repository identity; `apm install plugin@catalog` writes it to `apm.yml` in registry form (`id`, `registry`, `version`), and its lock row replays from the exact `version`, `resolved_url` and `resolved_hash`, with no commit. Other entries become concrete Git coordinates (owner/repo, ref, and optional virtual path).
 
