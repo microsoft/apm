@@ -405,6 +405,18 @@ CONTROLS: tuple[Control, ...] = (
         ),
         writes={".claude/skills/x/SKILL.md": "---\nname: x\n---\n"},
     ),
+    # #6513: an inspecting command writes nothing; O11 checks the folder it names.
+    _control(
+        "O11",
+        "design-named-folder",
+        "the plugin tree a command names holds a plugin.json without a name",
+        Scenario(
+            _step(run=("apm deps list",)),
+            (Scripted(0, "[i] 1 native plugin(s) activated from .agents/plugins: p\n"),),
+            seed_files={".agents/plugins/p/.claude-plugin/plugin.json": '{"name": "p"}\n'},
+        ),
+        seed_files={".agents/plugins/p/.claude-plugin/plugin.json": '{"version": "1"}\n'},
+    ),
     _control(
         "O12",
         "design",

@@ -1,0 +1,13 @@
+# apm journey golden v1: J05 step 4
+$ apm deps list
+[exit 0]
+--- stdout
+                                                              APM Dependencies (Project)
++---------------------------------------------------------------------------------------------------------------------------------------------------+
+| Package                                                    | Version | Source | Prompts | Instructions | Agents | Skills | Hooks | MCPs | Targets |
+|------------------------------------------------------------+---------+--------+---------+--------------+--------+--------+-------+------+---------|
+| anthropics/claude-plugins-official/plugins/commit-commands | 1.0.0   | github |    3    |      -       |   -    |   -    |   -   |  0   | unknown |
++---------------------------------------------------------------------------------------------------------------------------------------------------+
+Targets: unknown/ambiguous: none can be attributed.
+[i] 1 native plugin(s) activated from .agents/plugins: commit-commands
+--- stderr
