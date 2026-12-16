@@ -29,8 +29,6 @@ import hashlib
 import json
 import os
 import shlex
-import stat
-import tempfile
 import weakref
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
@@ -42,7 +40,6 @@ from apm_cli.utils.path_security import (
     folder_without_links,
     present,
     read_regular_or_none,
-    rename_in,
     unlink_in,
 )
 
@@ -771,8 +768,11 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         # install overwrite a live record: refuse until that source replays it.
         _settle_other_source(record, target, path, logger)
         return
+    from apm_cli.utils.atomic_io import entries_identity
+
     restore_to = _same_link(record, target, path, logger)
     prior = record["prior"]
+    judged = entries_identity(restore_to, _resolved(restore_to))  # what the check below proves
     current = _regular_or_none(target)
     retry = _retry(record)
     fix = _interrupted(record)
@@ -806,7 +806,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     if prior is None:
         unlink_in(None, restore_to)  # the file the install created, never a link to it
     else:
-        restore_manifest_from_snapshot(restore_to, prior)  # a link stays a link
+        restore_manifest_from_snapshot(restore_to, prior, judged)  # a link stays a link
     _retire(path, record)
     if logger is not None:
         logger.warning(
@@ -865,47 +865,13 @@ def unfinished_manifest_advice(
     return f"An interrupted install ('{fix}') left its record{stopped}; nothing was lost. {retry.sentence()}"
 
 
-def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None:
-    """Atomically replace *manifest_path* (a link's referent) with byte-exact *snapshot*.
+def restore_manifest_from_snapshot(
+    manifest_path: Path, snapshot: bytes, judged: tuple | None = None
+) -> None:
+    """:func:`apm_cli.install.manifest_restore.restore_manifest_from_snapshot` (#6649)."""
+    from apm_cli.install.manifest_restore import restore_manifest_from_snapshot as restore
 
-    apm.yml is user-authored: a link the user made stays a link and its target
-    gets the restored bytes, as :meth:`ManifestJournal.publish` writes it (R105
-    as amended); renaming onto the link would replace it.
-    """
-    from apm_cli.utils.atomic_io import entries_identity, refuse_changed, umask_file_mode
-
-    if user_edit_kept(manifest_path):
-        return  # the commit point kept the user's edit: nothing to put back (#6467)
-    destination = _resolved(manifest_path)
-    judged = entries_identity(manifest_path, destination)  # the link and the file restored
-    try:  # publish kept the file's mode, so the file on disk still carries the user's (#6398)
-        mode = stat.S_IMODE(os.stat(destination).st_mode)
-    except FileNotFoundError:
-        mode = umask_file_mode(destination)
-    fd, temporary_name = tempfile.mkstemp(
-        prefix="apm-restore-",
-        dir=str(destination.parent),
-    )
-    try:
-        if mode is not None:  # mkstemp creates 0600
-            if hasattr(os, "fchmod"):
-                os.fchmod(fd, mode)
-            else:
-                os.chmod(temporary_name, mode)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(snapshot)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            unlink_in(None, Path(temporary_name))
-        raise
-    try:
-        refuse_changed(judged, manifest_path, destination)  # a save while it staged stays
-        rename_in(None, Path(temporary_name), destination)
-    except OSError as exc:
-        raise OSError(
-            f"Could not restore {manifest_path}: {exc}. "
-            f"Prior manifest snapshot retained at {temporary_name} for recovery."
-        ) from exc
+    restore(manifest_path, snapshot, judged)
 
 
 def rollback_manifest(
@@ -941,15 +907,19 @@ def rollback_manifest(
                     "Inspect and remove that new manifest before retrying."
                 )
         return
-    try:
+    from apm_cli.install.manifest_restore import keep_unrestored_snapshot
+    from apm_cli.utils.atomic_io import entries_identity
+
+    try:  # the entries the ownership check below proves: a save after it is kept (#6649)
+        judged = entries_identity(manifest_path, _resolved(manifest_path))
         if snapshot is None or restore_overwrites_user(manifest_path):
             return  # nothing to put back, or the user's bytes are there now (#6467)
         if link is not None and manifest_link_identity(manifest_path) != link:
-            _keep_unrestored_snapshot(manifest_path, snapshot, logger)
+            keep_unrestored_snapshot(manifest_path, snapshot, logger)
             return
         if _regular_or_none(manifest_path) == snapshot:
             return
-        restore_manifest_from_snapshot(manifest_path, snapshot)  # a link stays a link
+        restore_manifest_from_snapshot(manifest_path, snapshot, judged)  # a link stays a link
         if logger is not None:
             logger.progress("apm.yml restored to its previous state.")
     except Exception as exc:
@@ -957,21 +927,6 @@ def rollback_manifest(
             logger.warning(
                 f"Failed to restore apm.yml: {exc}. Inspect the recovery data before retrying."
             )
-
-
-def _keep_unrestored_snapshot(manifest_path: Path, snapshot: bytes, logger: Any) -> None:
-    """Keep *snapshot* beside the link, which now names another file: never restore through it."""
-    fd, kept = tempfile.mkstemp(prefix="apm-yml-before-install-", dir=str(manifest_path.parent))
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(snapshot)
-    if logger is not None:
-        from apm_cli.utils.diagnostics import printable_ascii_text
-
-        logger.warning(
-            f"{manifest_path.name} now links to a different file than when this install "
-            f"started, so it was not restored. "
-            f"Its previous content is kept at {printable_ascii_text(kept)}."
-        )
 
 
 # Transactions holding the lifecycle lock in this process, innermost last; held

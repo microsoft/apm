@@ -615,6 +615,7 @@ _PROJECT_STATE_READERS = frozenset(
     {"audit", "compile", "deps", "list", "lock", "outdated", "pack", "prune", "run"}
     | {"uninstall", "view", "info", "approve", "deny", "preview"}
     | {"export-patch", "targets", "publish", "lifecycle", "doctor", "find", "profile"}
+    | {"config"}  # bare ``apm config`` prints the project's apm.yml; see :func:`_stops`
 )
 
 
@@ -726,6 +727,8 @@ def _stops(invocation: _Invocation) -> bool | None:
     if path[0] == "marketplace" and path[1:2] and path[1] not in _MARKETPLACE_AUTHORING:
         return None
     if path[0] == "profile" and path[1:2] not in (("apply",), ("reset",)):  # these read it
+        return None
+    if path[0] == "config" and path[1:]:  # its subcommands read APM's global settings only
         return None
     if path[0] in ("install", "update"):  # these entries replay the record; a dry run never does
         return True if params.get("dry_run") else None

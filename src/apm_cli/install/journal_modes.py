@@ -495,9 +495,9 @@ def journal_lines(text: str, refusal: Any = None) -> list[Any]:
     partial last line after complete lines that all parse; a lone partial line that is
     a prefix of a journal header. CORRUPT (``ValueError``: kept and reported): any
     complete line that does not parse, or a lone line that cannot start a header.
-    *refusal* judges a complete first line before a torn tail is forgiven (why that
-    header is no journal this APM replays, else ``None``): an invalid or foreign journal
-    stays a refusal however its last line ends, never set aside (#6649).
+    *refusal* judges the complete lines before a torn tail is forgiven (why they are no
+    journal this APM replays, else ``None``): a foreign header or a malformed write event
+    stays a refusal however the last line ends, never set aside (#6649).
     """
     import json
 
@@ -518,10 +518,21 @@ def journal_lines(text: str, refusal: Any = None) -> list[Any]:
             prefix = _HEADER_START.startswith(tail) or tail.startswith(_HEADER_START)
             if lone and not prefix:
                 raise ValueError(f"journal manifest is corrupt ({exc})") from None
-            if lines and refusal is not None and (problem := refusal(lines[0])):
+            if lines and refusal is not None and (problem := refusal(lines)):
                 raise ValueError(problem) from None
             raise JournalUnparsable(f"its journal cannot be parsed ({exc})") from None
     return lines
+
+
+def pending_event(line: dict[str, Any]) -> tuple[str, str | None, Any, int | None]:
+    """A write APM began: ``("pending", <expected hash>, <last seal>, <expected size>)``."""
+    expected = line.get("expected")
+    if expected is not None and not isinstance(expected, str):
+        raise ValueError("journal manifest holds a malformed expected hash")
+    size = line.get("size")
+    if size is not None and (type(size) is not int or size < 0):
+        raise ValueError("journal manifest holds a malformed expected size")
+    return ("pending", expected, None, size)
 
 
 class JournalUnparsable(ValueError):

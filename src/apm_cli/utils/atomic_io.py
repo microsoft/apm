@@ -465,7 +465,8 @@ def atomic_write_text(
             os.unlink(tmp_name)
         else:
             _replace_atomic_file(tmp_name, path)
-        _report_written(path, wrote, text.encode("utf-8"), written)
+        if written is not None:  # only a caller asking for the write token pays for it
+            _report_written(path, wrote, text.encode("utf-8"), written)
     except BaseException:  # a cancellation still removes the staged file
         if wrote is not None:  # an interrupt after the rename: still ours
             _report_written(path, wrote, text.encode("utf-8"), written)

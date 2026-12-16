@@ -438,7 +438,7 @@ def _read_manifest(
     # The store is this user's alone (#5134).
     _modes.require_private_store(store, allow_group_home=allow_group_home)
     try:  # a kill-torn tail is set aside; any other unparsable line is corrupt (#6649)
-        lines = _modes.journal_lines(_modes.read_private_journal(store / _MANIFEST), _refusal)
+        lines = _modes.journal_lines(_modes.read_private_journal(store / _MANIFEST), _torn_refusal)
     except OSError as exc:
         raise ValueError(f"journal manifest unreadable: {exc}") from exc
     except RecursionError:
@@ -457,6 +457,17 @@ def _refusal(header: Any) -> str | None:  # why it is no journal to replay (torn
         return "journal manifest has an unknown format or version"
     if not isinstance(header.get("root"), str) or not isinstance(header.get("workspace"), str):
         return "journal manifest names no deploy root or workspace"
+    return None
+
+
+def _torn_refusal(lines: list[Any]) -> str | None:
+    """Why lines before a torn tail are no journal to set aside: header or event (#6649)."""
+    if problem := _refusal(lines[0]):
+        return problem
+    try:
+        _parse(lines[1:])
+    except ValueError as exc:
+        return str(exc)
     return None
 
 
@@ -480,9 +491,9 @@ def _parse(lines: list[Any]) -> tuple[list[Any], dict[int, dict[str, Any]], dict
             )
             state = (
                 "pending",
-                _pending(line)[1],
+                _modes.pending_event(line)[1],
                 last[2] if isinstance(last, tuple) else last,
-                _pending(line)[3],
+                _modes.pending_event(line)[3],
             )
         if (
             type(index) is not int
@@ -495,17 +506,6 @@ def _parse(lines: list[Any]) -> tuple[list[Any], dict[int, dict[str, Any]], dict
             raise ValueError("journal manifest holds a malformed write event")
         events.setdefault(index, {})[sub] = state
     return units, events, marks
-
-
-def _pending(line: dict[str, Any]) -> tuple[str, str | None, Any, int | None]:
-    """A write APM began: ``("pending", <expected hash>, <last seal>, <expected size>)``."""
-    expected = line.get("expected")
-    if expected is not None and not isinstance(expected, str):
-        raise ValueError("journal manifest holds a malformed expected hash")
-    size = line.get("size")
-    if size is not None and (type(size) is not int or size < 0):
-        raise ValueError("journal manifest holds a malformed expected size")
-    return ("pending", expected, None, size)
 
 
 _MARKS = frozenset({"pending", "sealed", *_links.MARK_KEYS})
@@ -901,7 +901,7 @@ def _validated(
     for index, line in enumerate(lines):
         try:
             unit = _validate_unit(line, store, bases, ledger, seals.get(index))
-            events = {"": _pending(line), **seals.get(index, {})}
+            events = {"": _modes.pending_event(line), **seals.get(index, {})}
         except _links.LinkSettled:
             continue
         except _Unproven as exc:  # a link and the file through it: named once (I9)
