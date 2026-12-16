@@ -738,7 +738,13 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     _abandon_in_process(path)  # an earlier attempt of this process, refused or not (#6467)
     from apm_cli.install.unfinished_marker import replay_listed
 
-    replay_listed(Path(os.path.abspath(manifest)).parent, logger)  # records keyed elsewhere
+    folder = Path(os.path.abspath(manifest)).parent
+    replay_listed(folder, logger)  # records keyed elsewhere
+    from apm_cli.core.scope import manifest_referent_workspace
+
+    if (referent := manifest_referent_workspace(folder)) is not None:
+        # The folder a linked apm.yml names: the reader checks it, so install replays it.
+        replay_listed(referent, logger)
     if not present(path):
         return
     try:
@@ -803,10 +809,19 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
                 f"changed since, so it was kept as is. {kept.sentence()}"
             )
         return
-    if prior is None:
-        unlink_in(None, restore_to)  # the file the install created, never a link to it
-    else:
-        restore_manifest_from_snapshot(restore_to, prior, judged)  # a link stays a link
+    from apm_cli.install.manifest_restore import ManifestKept, remove_created_manifest
+
+    try:
+        if prior is None:  # the file the install created, never a link to it
+            remove_created_manifest(restore_to, judged)
+        else:
+            restore_manifest_from_snapshot(restore_to, prior, judged)  # a link stays a link
+    except ManifestKept as exc:  # the record stays: the next run judges the save (#6649)
+        if logger is not None:
+            logger.error(
+                f"{exc}; the interrupted install's record is kept at {path}. {retry_advice}"
+            )
+        raise InstallFailureAlreadyRendered(str(exc)) from None
     _retire(path, record)
     if logger is not None:
         logger.warning(
@@ -894,12 +909,21 @@ def rollback_manifest(
     if manifest_existed is None:
         manifest_existed = snapshot is not None or present(manifest_path, follow_links=True)
     if not manifest_existed:
-        if not present(manifest_path, follow_links=True) or restore_overwrites_user(manifest_path):
-            return  # gone, or the user edited the file this install created (#6649)
+        from apm_cli.install.manifest_restore import ManifestKept, remove_created_manifest
+        from apm_cli.utils.atomic_io import entries_identity
+
+        if not present(manifest_path, follow_links=True):
+            return
+        judged = entries_identity(manifest_path, _resolved(manifest_path))  # before the read
+        if restore_overwrites_user(manifest_path):
+            return  # the user edited the file this install created (#6649)
         try:
-            unlink_in(None, manifest_path)
+            remove_created_manifest(manifest_path, judged)
             if logger is not None:
                 logger.progress("Removed apm.yml created by the failed install.")
+        except ManifestKept as exc:
+            if logger is not None:
+                logger.warning(f"{exc}.")
         except Exception as exc:
             if logger is not None:
                 logger.warning(

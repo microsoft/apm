@@ -68,6 +68,26 @@ def restore_manifest_from_snapshot(
         ) from exc
 
 
+class ManifestKept(OSError):
+    """apm.yml changed after the caller's ownership check: the newer save stays (#6649)."""
+
+
+def remove_created_manifest(manifest_path: Path, judged: tuple) -> None:
+    """Remove the apm.yml an install created, only while it and the file it names are
+    still the entries *judged* (taken before the ownership read) names: a save since,
+    even of the same bytes, stays, and :class:`ManifestKept` says so."""
+    from apm_cli.install.manifest_journal import _resolved
+    from apm_cli.utils.atomic_io import refuse_changed
+
+    try:
+        refuse_changed(judged, manifest_path, _resolved(manifest_path))
+    except OSError:
+        raise ManifestKept(
+            f"{manifest_path} changed after the install checked it, so that newer save was kept"
+        ) from None
+    unlink_in(None, manifest_path)
+
+
 def keep_unrestored_snapshot(manifest_path: Path, snapshot: bytes, logger: Any) -> None:
     """Keep *snapshot* beside the link, which now names another file: never restore through it."""
     fd, kept = tempfile.mkstemp(prefix="apm-yml-before-install-", dir=str(manifest_path.parent))
