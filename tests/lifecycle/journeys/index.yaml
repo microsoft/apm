@@ -3901,12 +3901,12 @@ journeys:
     - O6
     - O9
   - n: 2
-    cmd: 'apm list (nothing to restore: no stop)'
+    cmd: 'apm list (stops on the record; names its retry)'
     argv:
     - - apm
       - list
     kind: apm
-    exit: 0
+    exit: 1
     key_lines: []
     forbidden_lines: []
     files: []

@@ -1,5 +1,5 @@
-# J32 An install killed part way: readers stop only where apm.yml declares what nothing
-# locked, and name the rerun (#6617, #6277 lane 3, #6383). Schema: test_journeys.py.
+# J32 An install killed part way: readers stop on any record it left, and name its own
+# rerun (#6617, #6277 lane 3, #6383). Schema: test_journeys.py.
 # Kills are named seams (engine preload), as a SIGKILL there would leave them. Rewritten
 # for the #6383 overlay (QL rule (e)): apm.yml stays staged until the lock commits.
 schema: 1
@@ -22,13 +22,15 @@ steps:
     run: [apm install ./pkg]
     exit: 137
     files: [apm_modules/]
-  # Step 2: apm.yml is as it was, so a reader has nothing to stop on.
+  # Step 2 (rule (e), #6649 G2): apm.yml is as it was, but the dead install's record is
+  # left, so a reader stops on it and names that install's own retry.
   - n: 2
     run: [apm list]
-    exit: 0
+    exit: 1
     files: []
-    forbidden_lines: ["An interrupted"]
-  # Step 3: killed after apm.yml reached disk and before its lockfile.
+    key_lines: ["Run 'apm install ./pkg' to add it again."]
+  # Step 3 runs that retry and is killed again, after apm.yml reached disk and before
+  # its lockfile; step 5 runs it once more and converges.
   - n: 3
     seam: killed-after-manifest-publish
     run: [apm install ./pkg]
