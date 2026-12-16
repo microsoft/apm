@@ -1,0 +1,20 @@
+{
+  "issue": 6752,
+  "pr": [6753],
+  "fixed_in": "Unreleased",
+  "summary": "Three docs pages showed output the CLI no longer prints: the quickstart skill install hand-wrapped its unpinned warning with an old hint, the quickstart and coming-from plugin installs showed pre-native output without the Claude trust and native-plugin warnings, and the apm targets sample lost its pi row. The blocks are regenerated from the CLI's output, and O2 now compares them on J04 step 1, J05 steps 1 and 3, J06 step 1, J09 step 1 and E05 step 2.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "docs.output_matches_cli"
+  ],
+  "regression_tests": [
+    "tests/unit/test_journey_o2_docs_output.py::test_a_transcribed_docs_output_is_what_the_cli_prints",
+    "tests/unit/test_journey_o2_docs_output.py::test_a_docs_output_line_the_cli_does_not_print_fails_o2",
+    "tests/unit/test_journey_o2_docs_output.py::test_a_docs_block_that_drops_a_warning_the_cli_prints_fails_o2",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey"
+  ],
+  "why_missed": "The O2 rows shipped with an empty docs.output, so the oracle compared nothing while the pages drifted.",
+  "negative_control": "One character changed in a transcribed line makes O2 report 'docs line not printed in order', and a block that drops the Claude trust warning fails 'extra diagnostic not in the docs block'; the regenerated blocks, which match the CLI, stay green on test_journey[J04], [J05] and [J06] (cloud seat at 51a6d624)."
+}

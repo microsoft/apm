@@ -7,7 +7,7 @@
   `--policy ./apm-policy.yml` replaces discovery; `--policy-add ./apm-policy.yml`
   tightens the discovered or explicitly selected base. Repeat `--policy-add` in
   order. Each named source must load. Do not combine additions with `--no-policy`.
-- **Local override:** `--policy ./path/to/apm-policy.yml`
+- **Local override:** `--policy ./path/to/apm-policy.yml`. A local policy file is passed as `./path`; a bare `owner/repo` or `host/path` is a repository reference.
 - **Selected source:** `APM_POLICY_SOURCE=<local file | https:// URL>` replaces
   Git-remote discovery for project `install`, `update`, `audit --ci` and
   `policy status` (no policy request derived from the Git remote; `extends: org`
@@ -43,14 +43,14 @@ native YAML type are rejected; for example, `cache` must be a mapping and
 `dependencies.allow` must be a list.
 
 `$schema` (optional) pins the published policy schema the file targets. This
-APM reads policy major 0 (`policy-v0.1`). With no `$schema`, or
-`policy-v0.1`, the policy is enforced exactly as without the pin. A later 0.x
-minor is enforced under v0.1 rules, and every command that enforces policy warns once. Any
-other major, or a value that is not a published OpenAPM policy schema URL,
-gives outcome `unsupported_schema`, which always blocks. The message names
-the supported major. `apm policy status` shows the pin as `Schema pin`
+APM reads policy major 0 (`policy-v0.1`, any 0.1.x revision; the revision `policy-v0.1.92.schema.json` documents both fields) and policy major 1 (`policy-1.0.0-rc.2`, published ids only). With no `$schema`,
+`policy-v0.1` or `policy-1.0.0-rc.2`, the policy is enforced exactly as without the pin. A later version of a known
+major (`policy-v0.2`, `policy-1.1.0`) is enforced under the newest rules this APM reads, and every command that enforces policy warns once, naming a published schema to pin instead. Any
+other major, an unpublished major-1 id (`policy-1.0.0-rc.1`), a major-1 id with a `v` prefix or without PATCH,
+or a value outside the schema identity grammar, gives outcome `unsupported_schema`, which always blocks. The message names
+the supported majors and a published schema URL of each major this APM reads. `apm policy status` shows the pin as `Schema pin`
 (`schema_pin` in JSON). Add `schema_required: true` (only with `$schema`) to require that
-minor: an older APM refuses the policy (`unsupported_schema`, always blocks,
+version: an older APM refuses the policy (`unsupported_schema`, always blocks,
 offline) and names the APM release to install, and any unknown top-level or
 nested key refuses the policy. Without it, unknown keys at any level warn
 (`Unknown policy key: 'mcp.transpot' (ignored; did you mean 'mcp.transport'?)`); `x-` keys stay silent.

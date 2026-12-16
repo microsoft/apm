@@ -33,7 +33,8 @@ def test_collision_loser_does_not_delete_winner_file(tmp_path: Path) -> None:
     current.add_dependency(LockedDependency(repo_url=winner))
     context = SimpleNamespace(
         frozen=False,
-        package_deployed_files={loser: [shared], winner: [shared]},
+        # Packages report in integration order (rank): the winner reports first (#6693).
+        package_deployed_files={winner: [shared], loser: [shared]},
         existing_lockfile=prior,
         targets=[SimpleNamespace(name="claude", root_dir=".claude", primitives={})],
         project_root=tmp_path,

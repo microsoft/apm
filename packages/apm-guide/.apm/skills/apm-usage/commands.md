@@ -102,9 +102,11 @@ outside-constraint upgrades, see the
 `apm update` remains constraint-respecting and writable; it does not take an
 outside-constraint `Latest`.
 
-Same-named skills keep other packages' unique assets and personal files;
-overlapping managed files retain last-writer behavior in project and global
-scope. Use ordinary `apm install` after source or target changes; `--frozen`
+Same-named skills keep other packages' unique assets and personal files; the
+shallower declaration wins, and at the same depth the first declared package
+wins (one line announces a changed winner) in project and global scope. Same-name agents, prompts and
+instructions follow the same rule on every install (the loser is skipped with
+one warning). Use ordinary `apm install` after source or target changes; `--frozen`
 keeps recorded ownership. Overwrite warnings name the previous owner when known.
 Fix unreadable sources before retrying, not by resetting the lockfile. See
 [shared-skill behavior](https://microsoft.github.io/apm/reference/cli/install/#behavior).
@@ -794,7 +796,7 @@ rewriting files. Explicit `--file` remains user-directed.
 
 | Command | Purpose | Key flags |
 |---------|---------|-----------|
-| `apm audit [PKG]` | Scan installed primitives for hidden Unicode, drift, and lockfile/policy violations; warns when a deployed file links to a missing `apm_modules/` target (run `apm install`); `--ci` reports a file an older apm rendered (lock hash matches and bytes equal a retired render) as a warned `stale-render` check, not drift (run `apm install`), and `install --frozen` keeps it unchanged with one `[i]` notice; with `-f json` an error that ends it before a report (including an unreadable lockfile or an explicit `--policy` that cannot load) prints `{"schema_version": 1, "ok": false, "errors": [...]}` on stdout and keeps its exit code (1, or 3 for an external scanner; usage errors exit 2 in plain text); every audit JSON document carries `schema_version` 1; `--ci -f json` adds `policy_attribution` (rule and `policy.chain` positions) to each check with policy violations | `--file PATH`, `--strip`, `--dry-run`, `-v`, `-f [text\|json\|sarif\|markdown]`, `-o PATH`, `--ci`, `--policy SOURCE`, `--policy-add REF` (repeatable, `--ci` only; tighten the selected base in order), `--no-policy`, `--no-cache`, `--no-fail-fast`, `--no-drift`, `--external NAME` (experimental; ingest a third-party SARIF scanner, e.g. `skillspector`), `--external-sarif PATH`, `--external-llm/--no-external-llm`, `--external-args TEXT` |
+| `apm audit [PKG]` | Scan installed primitives for hidden Unicode, drift, and lockfile/policy violations; warns when a deployed file links to a missing `apm_modules/` target (run `apm install`); `--ci` reports a file an older apm rendered (lock hash matches and bytes equal a retired render) as a warned `stale-render` check, not drift (run `apm install`), and `install --frozen` keeps it unchanged with one `[i]` notice; with `-f json` an error that ends it before a report (including an unreadable lockfile or an explicit `--policy` that cannot load) prints `{"schema_version": 1, "ok": false, "errors": [...]}` on stdout and keeps its exit code (1, or 3 for an external scanner; usage errors exit 2 in plain text); every audit JSON document carries `schema_version` 1; `--ci -f json` adds `policy_attribution` (rule and `policy.chain` positions) to each check with policy violations; `--ci` JSON reports (stdout or `-o *.json`) validate against `https://microsoft.github.io/apm/specs/schemas/audit-ci-output-v1.schema.json` | `--file PATH`, `--strip`, `--dry-run`, `-v`, `-f [text\|json\|sarif\|markdown]`, `-o PATH`, `--ci`, `--policy SOURCE`, `--policy-add REF` (repeatable, `--ci` only; tighten the selected base in order), `--no-policy`, `--no-cache`, `--no-fail-fast`, `--no-drift`, `--external NAME` (experimental; ingest a third-party SARIF scanner, e.g. `skillspector`), `--external-sarif PATH`, `--external-llm/--no-external-llm`, `--external-args TEXT` |
 | `apm policy status` | Show policy discovery outcome, source, enforcement, cache age, `extends` chain, and rule counts. Exits `0` by default; with `--check`, exits `1` when no usable policy is found | `--policy-source SOURCE`, `--no-cache`, `--json` / `-o [table\|json]` (JSON carries `schema_version` 1), `--check`, `-g` (user scope: no git remote, source `none`) |
 | `apm policy explain PKG` | Explain the effective executable-trust decision (allowed or not, deciding layer, shadowed layers) for an installed package | `-g/--global` for a package `apm install -g` installed |
 

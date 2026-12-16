@@ -44,8 +44,8 @@ oracles:
   O8a:
     name: REMEDIATION-TRUTH
     invariant: I3
-    check: 'parse every Run ''apm ...'' remediation advice from a failing step, execute it in the same state, re-run the failing command: it must now pass (or reach the documented next state)'
-    applies: every red step whose advice is remediation
+    check: 'parse every Run ''apm ...'' remediation advice a step prints, execute it as printed in the same state, re-run the command: a failing step must now pass (or reach the documented next state), and a warning step must no longer print the warning'
+    applies: every step that prints remediation advice (a red step, a warning step, or the step that runs the advice as printed)
   O8b:
     name: DIAGNOSTIC-TRUTH
     invariant: I3
@@ -59,8 +59,8 @@ oracles:
   O10:
     name: TWIN-FIDELITY
     invariant: '-'
-    check: hermetic content twins are byte-shape equal to the real upstream at the documented ref (nightly), and the first-run journey on the real upstream prints zero [!] lines
-    applies: J01, J04, J05, P01 (nightly real-network variant)
+    check: 'served hermetic content twins have the primitive layout recorded from the real upstream at the documented ref (PR tier, twins.twin_layouts.json; the nightly live node keeps the recording equal to the upstream), and, nightly only, the first-run journey on the real upstream prints zero [!] lines'
+    applies: J01 step 4 (recorded layout); J01, J04, J05, P01 first-run zero [!] lines (nightly real-network variant)
   O11:
     name: VENDOR-SHAPE
     invariant: '-'
@@ -150,7 +150,6 @@ journeys:
     - apm.yml
     oracles:
     - O1
-    - O2
     - O3
     - O4
     - O7
@@ -186,12 +185,12 @@ journeys:
     - .claude/
     oracles:
     - O1
-    - O2
     - O3
     - O4
     - O5
     - O6
     - O9
+    - O10
   - n: 5
     cmd: git add apm.yml apm.lock.yaml .gitignore .gitattributes .github .claude .agents && git commit -m 'Add agent dependencies' && git status --porcelain
     kind: shell
@@ -1148,7 +1147,6 @@ journeys:
     files:
     - .cursor/ files added; others unchanged
     oracles:
-    - O2
     - O6
     - O9
   - n: 3
@@ -1411,7 +1409,6 @@ journeys:
     - 'Skipped <file>: file exists with different content'
     files: []
     oracles:
-    - O2
     - O4
     - O6
     - O9
@@ -1535,8 +1532,7 @@ journeys:
     - '[+] No drift detected'
     forbidden_lines: []
     files: []
-    oracles:
-    - O8a
+    oracles: []
   - n: 5
     cmd: plant hidden Unicode; apm audit --strip --dry-run; apm audit --strip; apm audit --ci --no-drift
     kind: edit
@@ -1963,7 +1959,6 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O2
     - O3
     - O7
   - n: 2
@@ -2029,7 +2024,6 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O2
     - O4
     - O13
   - n: 7
@@ -2234,7 +2228,6 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
-    - O2
     - O4
   - n: 9
     cmd: apm init --plugin second-plugin --yes (removed in 0.37; prints the replacement)
@@ -2652,13 +2645,12 @@ journeys:
   - n: 2
     cmd: same env; apm install --mcp <registry server>
     kind: shell
-    exit: 1 with announced refusal, or 0 via configured MCP_REGISTRY_URL
+    exit: 0 via configured MCP_REGISTRY_URL
     key_lines: []
     forbidden_lines: []
     files: []
     oracles:
     - O12
-    - O8a
   - n: 3
     cmd: same env; apm marketplace add <catalog>
     kind: shell
@@ -2697,6 +2689,16 @@ journeys:
     files: []
     oracles:
     - O12
+  - n: 7
+    cmd: same env, no MCP registry configured; apm install --mcp <registry server>
+    kind: shell
+    exit: 1 with announced refusal
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O12
+    - O8a
 - id: E04
   persona: enterprise
   title: Private hosts (GHE, ADO, GitLab)

@@ -189,8 +189,14 @@ class Tee:
         self.stream = stream
         self.parts: list[str] = []
 
-    def write(self, text: str) -> int:
-        self.parts.append(text)
+    def write(self, text: str | bytes) -> int:
+        # Click probes a stream with write(b"") before a prompt (#6802): what is
+        # shown is text, so bytes are recorded decoded and an empty probe not at all.
+        if isinstance(text, (bytes, bytearray)):
+            if text:
+                self.parts.append(bytes(text).decode("utf-8", errors="replace"))
+        else:
+            self.parts.append(text)
         return self.stream.write(text)
 
     def __getattr__(self, name: str) -> Any:
