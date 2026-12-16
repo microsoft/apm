@@ -1,6 +1,6 @@
 {
   "issue": 6764,
-  "pr": 0,
+  "pr": 6766,
   "fixed_in": "Unreleased",
   "summary": "After apm install deployed a Claude Code plugin package, apm list showed the plugin APM enabled in .claude/settings.json as untracked with no APM package and origin unknown, although the lock records it (native_plugin). The APM layers now carry each lock-recorded native plugin as a claim, so the join names its package and judges the entry as APM's ('edits not tracked': recorded, not byte-verified); a plugin enabled by hand stays untracked.",
   "failure_modes": [
