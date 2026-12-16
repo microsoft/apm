@@ -9,6 +9,7 @@ A plugin enabled by hand, with no lock record, stays untracked.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -140,6 +141,30 @@ def test_a_record_apm_enabled_only_in_copilot_never_claims_the_claude_entry(
     assert location["status"] == "untracked", claude
     assert location["package"] is None, claude
     assert "package" not in claude["source"], claude
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX search permission; root bypasses it",
+)
+def test_an_unsearchable_plugin_root_keeps_the_claim_and_the_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deployed plugin root apm list cannot probe (a parent without search permission)
+    leaves the claim with unknown presence; the listing still succeeds (#6764 review)."""
+    project = _project(tmp_path, monkeypatch)
+    plugins = project / ".agents" / "plugins"
+    plugins.chmod(0o000)
+    try:
+        listed = _list("-f", "json")
+    finally:
+        plugins.chmod(0o755)
+
+    assert listed.exit_code == 0, listed.output
+    tracked = _plugin(json.loads(listed.stdout)["items"], "commit-commands")
+    assert tracked["source"]["package"] == "acme/commit-commands", tracked
+    (location,) = tracked["locations"]
+    assert location["evidence"]["present"] == "unknown", tracked
 
 
 def test_list_names_the_package_after_claude_cached_the_plugin(
