@@ -3849,22 +3849,17 @@ journeys:
     oracles:
     - O3
   - n: 5
-    cmd: 'apm update --format json --yes inside the project (step 4''s printed remedy)'
+    cmd: 'apm update --dry-run --format json inside the project (step 4''s printed preview)'
     argv:
     - - apm
       - update
+      - --dry-run
       - --format
       - json
-      - --yes
     kind: apm
     exit: 0
     key_lines: []
     forbidden_lines: []
-    files:
-    - apm.yml
-    - apm.lock.yaml
-    - apm_modules/
-    - .gitattributes
-    - .agents/skills/*
+    files: []
     oracles:
     - O3
