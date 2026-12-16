@@ -25,6 +25,17 @@ def loaded_sealed_files() -> ModuleType | None:
     return module
 
 
+def verified_bytes(path: str | os.PathLike[str]) -> bytes | None:
+    """A sealed member's verified bytes, or ``None`` when *path* is in no seal.
+
+    The one seal lookup every package reader shares: with no registry loaded it
+    costs no import and no syscall. A member changed after its seal raises the
+    sealed-image refusal.
+    """
+    registry = loaded_sealed_files()
+    return None if registry is None else registry.read_sealed(path)
+
+
 def read_package_text(path: str | os.PathLike[str]) -> str:
     """``Path(path).read_text(encoding="utf-8")``, from a sealed member's verified bytes.
 
@@ -36,8 +47,7 @@ def read_package_text(path: str | os.PathLike[str]) -> str:
     (``path_security.read_regular_file``): a FIFO, socket or device raises
     ``NotRegularFileError`` instead of blocking (#6397).
     """
-    registry = loaded_sealed_files()
-    verified = None if registry is None else registry.read_sealed(path)
+    verified = verified_bytes(path)
     if verified is None:
         from apm_cli.utils.path_security import read_regular_file
 
@@ -47,6 +57,5 @@ def read_package_text(path: str | os.PathLike[str]) -> str:
 
 def read_package_bytes(path: str | os.PathLike[str]) -> bytes:
     """``Path(path).read_bytes()``, from a sealed member's verified bytes (#5838)."""
-    registry = loaded_sealed_files()
-    verified = None if registry is None else registry.read_sealed(path)
+    verified = verified_bytes(path)
     return Path(path).read_bytes() if verified is None else verified

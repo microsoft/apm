@@ -467,11 +467,9 @@ def _referenced_hook_source_files(
 
 def _parse_hook_json(hook_file: Path, *, logger: logging.Logger) -> dict | None:
     """Parse a hook document, normalizing supported naked hook slices."""
-    from apm_cli.utils.sealed_probe import loaded_sealed_files
+    from apm_cli.utils.sealed_probe import verified_bytes
 
-    registry = loaded_sealed_files()
-    # A sealed member's verified bytes (#5838); a changed one raises the refusal.
-    verified = None if registry is None else registry.read_sealed(hook_file)
+    verified = verified_bytes(hook_file)  # a changed sealed member raises the refusal
     try:
         if verified is not None:
             data = json.loads(verified.decode("utf-8"))

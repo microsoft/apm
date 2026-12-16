@@ -414,9 +414,9 @@ def copy2(source: Path, destination: Path) -> Path:
     """
     if _previewing:
         return destination
-    from apm_cli.utils.sealed_files import read_sealed
+    from apm_cli.utils.sealed_probe import verified_bytes
 
-    verified = read_sealed(source)
+    verified = verified_bytes(source)
     if verified is not None:  # deploy only the bytes that were verified
         return _copy2_bytes(source, destination, verified)
     record_before_write(
@@ -455,9 +455,9 @@ def copyfile(source: Path, destination: Path) -> Path:
     """
     if _previewing:
         return destination
-    from apm_cli.utils.sealed_files import read_sealed
+    from apm_cli.utils.sealed_probe import verified_bytes
 
-    verified = read_sealed(source)
+    verified = verified_bytes(source)
     if verified is not None:
         return _copy2_bytes(source, destination, verified, metadata=False)
     record_before_write(
