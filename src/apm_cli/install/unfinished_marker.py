@@ -69,8 +69,11 @@ def mark(workspace: Path, record: Path | None = None) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags | getattr(os, "O_NONBLOCK", 0), 0o644)  # a link: ELOOP
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):  # a FIFO or device planted there
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):  # a FIFO or device planted there
             raise OSError(errno.EINVAL, "an install marker must be a regular file", str(path))
+        if opened.st_nlink > 1:  # a hard link: a write would land in the other file too
+            raise OSError(errno.EMLINK, "an install marker is never a hard-linked file", str(path))
         if record is not None:
             os.write(fd, f"{os.path.abspath(record)}\n".encode())
         os.fsync(fd)
