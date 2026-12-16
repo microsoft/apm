@@ -67,3 +67,13 @@ def test_global_discovery_never_names_home_or_its_parents_in_ci(
     if report is not None:
         assert len(report["additions"]) == 1, report
         assert report["applied"] is False
+        return
+    # Labels are output only: --apply still declares the real path in the user manifest.
+    applied = world.runner.run(
+        ("init", "--discover", "--global", "--apply", "--yes"), cwd=world.project, env=env
+    )
+    said = applied.stdout + applied.stderr
+    assert applied.returncode == 0, said
+    assert str(home) not in said, said
+    manifest = load_yaml_str((home / ".apm" / "apm.yml").read_text(encoding="utf-8"))
+    assert manifest["dependencies"]["apm"] == [{"path": skill}]
