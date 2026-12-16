@@ -249,6 +249,8 @@ even if the repository adds skills later; `apm update` looks again and prints
 `gitlab.example.com/acme/tool` (or two dependencies with the same `alias:`)
 would share `apm_modules/acme/tool`. Install fails before fetching and names
 both declarations; remove one, or set `alias:` on one of them.
+Two local paths with one directory name (`./a/review`, `./b/review`) would
+share `apm_modules/_local/review` and fail the same way; set `alias:` on one.
 
 Aliases are persisted in `apm.lock.yaml` for replay and removal without changing
 source identity or local `../sibling` source anchors. After upgrading an older
@@ -402,7 +404,7 @@ do not recommend a minimum released client or use unqualified readers.
 |-------|----------|-------------|
 | `name` | REQUIRED | Plugin identifier within the marketplace (`^[a-zA-Z0-9._-]+$`). |
 | `marketplace` | REQUIRED | Registered marketplace name (`^[a-zA-Z0-9._-]+$`). |
-| `version` | OPTIONAL | Semver range or exact version (e.g. `~2.1.0`, `^2.0`, `>=1.4`, `2.1.0`), literal branch/tag ref (e.g. `main`, `v1.2.3`), or full commit SHA. Semver selections resolve against git tags using the publisher's effective pattern: `packages[].tag_pattern`, then `marketplace.build.tagPattern`. Older metadata without `source.tag_pattern` uses the legacy `{name}--v{version}` fallback. Literal refs and pins bypass semver tag selection. |
+| `version` | OPTIONAL | Semver range or exact version (e.g. `~2.1.0`, `^2.0`, `>=1.4`, `2.1.0`), literal branch/tag ref (e.g. `main`, `v1.2.3`), or full commit SHA. Semver selections resolve against git tags using the publisher's effective pattern: `packages[].tag_pattern`, then `marketplace.build.tagPattern`. Older metadata without `source.tag_pattern` uses the legacy `{name}--v{version}` fallback. Literal refs and pins bypass semver tag selection. A range that does not parse, or a bare partial such as `1.4` (write `=1.4.0`, `~1.4` or `^1.4`), is refused when `apm.yml` is read. |
 
 During resolution, marketplace entries are looked up in the marketplace's
 `marketplace.json` and replaced with concrete git coordinates. When `version`
@@ -1040,7 +1042,9 @@ New named refs may need a Git lookup to establish equivalence.
 | No ref | `owner/repo` | Resolves default branch at install time |
 | Marketplace ref | `plugin@marketplace#ref` | Override marketplace source ref |
 
-Semver ranges accept `^1.2.0`, `~1.4`, `>=2.0 <3`, or `1.5.x`. At
+Semver ranges accept `^1.2.0`, `~1.4`, `>=2.0 <3`, `1.5.x`, `^1 || ^2` or
+`1.2 - 2.3`; partial versions read as the OpenAPM range table (`^2.0` is
+`>=2.0.0 <3.0.0`), and a bare `1.4` stays a literal branch or tag. At
 install time APM runs `git ls-remote` against the dep and picks the
 highest tag matching the range; the resolved tag, commit SHA, version,
 and original constraint are pinned in the lockfile. Subsequent

@@ -189,7 +189,7 @@ commit. Changes that need action:
   entries APM wrote, then review static `env:` values. With `default_host:` set, write GitHub
   packages as `github.com/owner/repo`.
 - **0.36:** `apm install --frozen` also fails when a deployed file differs from its locked hash.
-  Save local edits with `apm export-patch`, run `apm install`, and commit.
+  Save local edits with `apm export-patch`, move the edited files aside, run `apm install`, and commit.
 - **Shared skill folder:** skills for Copilot, Cursor, OpenCode, Codex, Gemini and Windsurf
   deploy to `.agents/skills/`. Your next `apm install` moves the files APM recorded and
   updates the lockfile; `--legacy-skill-paths` keeps the old per-harness folders.

@@ -17,6 +17,18 @@ apm update [OPTIONS] [PACKAGES...]
 
 `apm update` re-resolves every dependency in your project's `apm.yml` against the newest version or Git ref allowed by its constraint, prints a structured plan -- **added**, **updated**, **removed**, **unchanged** -- and prompts before changing refs. Full-SHA revision pins are refreshed by resolving the latest annotated semver tag from the authoritative upstream, then rewriting the SHA in `apm.yml` with a tag annotation after you accept the plan (for example `# v2.0.0`). Decline the prompt and APM exits cleanly: no manifest rewrite, no lockfile write, no filesystem changes.
 
+For each updated dependency, the plan lists the primitives the new version adds (`+`), removes (`-`) and changes (`~`), one line per kind:
+
+```text
+  [~] acme/toolkit
+      ref: main (0f677d2 -> dabd82c)
+      skills: +new-skill
+      agents: -old-agent
+      instructions: ~rules
+```
+
+A bump that changes no skill, agent, instruction, prompt, hook or MCP server prints `no primitive changes`. APM compares the copy already in `apm_modules/` with the one it just fetched, so the list costs no extra download. APM uses that copy only when it matches the hash `apm.lock.yaml` records. When it is missing (for example a fresh clone) or edited, the names come from `apm.lock.yaml` and the plan says `local copy differs from apm.lock.yaml; listing by name`. `apm.lock.yaml` has no name to match for a hook (it deploys under a target-specific name) or an MCP server (a config entry, not a file), so that listing says `hooks: not compared` or `MCP servers: not compared` instead of naming them. `--verbose` also lists the deployed files.
+
 When every ref is already current but the locked `apm_modules/` cache is empty, `apm update` restores the cache from the same resolved refs without prompting. It uses the normal dependency materialization path without changing `apm.yml` or `apm.lock.yaml`. `--dry-run` remains read-only and does not restore files.
 
 Pass one or more `PACKAGES` to refresh only those dependencies, or `-g/--global` to refresh the user-scope dependencies under the APM home (`$APM_HOME`, default `~/.apm`) instead of the current project. Target files do not move; see the [`APM_HOME` path contract](../../environment-variables/#apm_home-path-contract). With these flags `apm update` is a strict superset of the deprecated [`apm deps update`](../deps/#apm-deps-update).

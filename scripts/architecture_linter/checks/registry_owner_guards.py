@@ -270,6 +270,8 @@ _APM_HOME_CONSUMER_NEEDLES: dict[str, str] = {
     "src/apm_cli/core/deployment_ledger.py": (
         'state_path = get_apm_home() / "deployment-receipts" / f"{key}.json"'
     ),
+    # The frozen restore's scope: the user workspace check is the scope owner's (#6713).
+    "src/apm_cli/install/local_edits.py": "user_scope = is_user_workspace(lockfile.parent)",
 }
 
 
@@ -439,6 +441,10 @@ _TARGET_REWRITE_CALLS: dict[str, tuple[str, ...]] = {
     "src/apm_cli/commands/init.py": (
         "rewrite_target_names(ManifestTargetDeclaration.from_mapping(data, apm_yml_path))",
         "targets = option_target_names(target_flag)",
+    ),
+    # The compile -g hint respells a singular target: through the owner (#6572).
+    "src/apm_cli/install/phases/finalize.py": (
+        "declaration.targets_replacement(user_scope=True, adding=tuple(undeclared))",
     ),
     "src/apm_cli/install/manifest_helpers.py": (
         "return option_target_names(target)",

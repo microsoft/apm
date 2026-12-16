@@ -47,13 +47,19 @@
       "guards": ["registry-delegation-runtime-descriptors"]
     },
     {
+      "id": "runtime-setup-runnable",
+      "decision": "Runtime setup reports success only when the installed runtime runs (#6582)",
+      "owner": "scripts/runtime/setup-common.sh (require_runnable) + scripts/runtime/setup-common.ps1 (Assert-Runnable)",
+      "selectors": ["scripts/runtime/setup-common.sh", "scripts/runtime/setup-common.ps1"],
+      "guards": ["registry-delegation-runtime-setup-runnable"]
+    },
+    {
       "id": "user-facing-output-diagnostics",
       "decision": "User-facing output / diagnostics, including MCP client adapters and the safe MCP installer, which emit through CommandLogger, and the schema_version of every JSON object document (utils/json_output.py)",
       "owner": "core/command_logger.py (CommandLogger, library_output, library_logger); core/deprecations.py owns deprecation warning text",
       "selectors": [
         "src/apm_cli/core/command_logger.py",
         "src/apm_cli/core/deprecations.py",
-        "src/apm_cli/primitives/context_deprecation.py",
         "src/apm_cli/utils/json_output.py"
       ],
       "guards": ["registry-delegation-output-diagnostics", "registry-delegation-deprecation-catalog"]
@@ -202,12 +208,23 @@
     {
       "id": "personal-skill-selection",
       "decision": "Personal skill selections for one checkout (#5757): where saved selections and the per-checkout record live, what an apply may write, what a reset may remove, and who may read that private state",
-      "owner": "personal/store.py (saved selections under APM_HOME; the checkout record in the checkout's own Git directory) + personal/plan.py (plan_apply(): the only judgment of a selection, every refusal before any write) + personal/apply.py (the only writer and remover of personal copies); read only by commands/profile.py and lens/personal_layer.py",
+      "owner": "personal/store.py (saved selections under APM_HOME; the checkout record in the checkout's own Git directory, found by core/git_checkout.py find_git_checkout, the one reader of a checkout's .git, which core/released_sources.py also uses to keep its record there) + personal/plan.py (plan_apply(): the only judgment of a selection, every refusal before any write) + personal/apply.py (the only writer and remover of personal copies); read only by commands/profile.py, lens/personal_layer.py and security/file_scanner.py (which only leaves exactly the recorded personal copies out of audit, #6490)",
       "selectors": [
         "src/apm_cli/personal/*",
+        "src/apm_cli/core/git_checkout.py",
         "src/apm_cli/commands/profile.py"
       ],
-      "guards": ["registry-delegation-personal-state-readers"]
+      "guards": [
+        "registry-delegation-personal-state-readers",
+        "registry-delegation-personal-state-readers-audit"
+      ]
+    },
+    {
+      "id": "openapm-schema-id-grammar",
+      "decision": "OpenAPM schema $id grammar: the published schema base URL, parsing <kind>-[v]MAJOR.MINOR[.PATCH][-rc.N].schema.json identities and ordering their versions, shared by the manifest and policy $schema negotiators",
+      "owner": "models/openapm_schema_id.py (SCHEMA_BASE, SchemaVersion, parse_version, parse_schema_id); used by models/manifest_contract.py; policy/parser.py adopts it after #6656",
+      "selectors": ["src/apm_cli/models/openapm_schema_id.py"],
+      "guards": ["registry-delegation-openapm-schema-id-grammar"]
     }
   ]
 }
