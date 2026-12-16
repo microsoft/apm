@@ -181,6 +181,14 @@ reassigned. The rc.1 resource below stays published, is not listed in
 the cut, and APM keeps reading it as an earlier release candidate of
 major 1.
 
+The policy schema revision
+[`schemas/policy-v0.1.92.schema.json`](/apm/specs/schemas/policy-v0.1.92.schema.json)
+names and describes `$schema` and `schema_required` (amendment 0.1.92).
+APM reads it as policy 0.1, so a policy naming it is enforced exactly as
+the same file without `$schema`. The rc.2 policy resource,
+`policy-1.0.0-rc.2.schema.json`, is pending until the policy reader
+reads major 1 and release-candidate identities (W-POLICY).
+
 ## OpenAPM 1.0.0-rc.1 notes
 
 Schema resource row proposed for the

@@ -44,7 +44,7 @@ native YAML type are rejected; for example, `cache` must be a mapping and
 
 `$schema` (optional) pins the published policy schema the file targets. This
 APM reads policy major 0 (`policy-v0.1`). With no `$schema`, or
-`policy-v0.1`, the policy is enforced exactly as without the pin. A later 0.x
+`policy-v0.1` (the revision `policy-v0.1.92.schema.json` documents both fields), the policy is enforced exactly as without the pin. A later 0.x
 minor is enforced under v0.1 rules, and every command that enforces policy warns once. Any
 other major, or a value that is not a published OpenAPM policy schema URL,
 gives outcome `unsupported_schema`, which always blocks. The message names
