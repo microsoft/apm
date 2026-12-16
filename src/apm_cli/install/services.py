@@ -40,6 +40,7 @@ from .local_bundle_paths import target_bundle_deploy_prefixes as _target_bundle_
 from .local_bundle_renderings import normalized_bundle_text as _normalized_bundle_text
 from .local_bundle_renderings import render_bundle_rule as _render_bundle_rule
 from .local_bundle_renderings import warn_superseded_renderings as _warn_superseded
+from .overlay_withhold import log_package_tail, personal_target, team_paths
 from .project_package import build_project_local_package_info
 from .skill_winners import memoized_skill_sources
 from .target_filter import announced_reconcile, retired_hook_lines
@@ -578,7 +579,9 @@ def integrate_package_primitives(  # noqa: PLR0913
                 logger.hook_entries_retired(
                     package_name, retired_hook_lines(_retired, project_root, scope)
                 )
-            if _int_result.files_integrated <= 0 and _adopted <= 0:
+            if (_int_result.files_integrated <= 0 and _adopted <= 0) or personal_target(
+                ctx, _target
+            ):
                 continue
             _agg_files += _int_result.files_integrated
             _agg_adopted += _adopted
@@ -665,7 +668,7 @@ def integrate_package_primitives(  # noqa: PLR0913
             source_plan=source_plan,
         )
     _skill_target_paths = _skill_summary_paths(
-        skill_result.target_paths, project_root, targets
+        team_paths(ctx, skill_result.target_paths, project_root), project_root, targets
     ) or ["skills/"]
     _skill_suffix, _skill_expansion = _format_target_collapse(_skill_target_paths, _verbose)
     if skill_result.skill_created:
@@ -720,8 +723,6 @@ def integrate_package_primitives(  # noqa: PLR0913
     result["hooks_contributed"] = _hooks_registered
     _direct = getattr(reconcile_package_targets, "retired", 0)  # direct target reconciles
     _hooks_retired += _direct if isinstance(_direct, int) else 0
-    from apm_cli.install.overlay_withhold import log_package_tail
-
     log_package_tail(ctx, deployed, _total_integrated or _hooks_retired, _log_integration)
 
     from apm_cli.claude_plugins.admission import queue_native_claude

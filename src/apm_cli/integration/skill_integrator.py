@@ -1478,10 +1478,10 @@ class SkillIntegrator(BaseIntegrator):
             references_copied=files_copied,
             links_resolved=0,
             sub_skills_promoted=sub_skills_count,
-            # The root skill changed when any target's copy did (a personal copy beside an
-            # adopted team one included, #6608 R5), not only the primary target's.
             skills_changed=sub_skills_count
-            + any(p.name == skill_name and p in self._skill_changed_dirs for p in all_target_paths),
+            + (
+                primary_skill_md is not None and primary_skill_md.parent in self._skill_changed_dirs
+            ),
             target_paths=all_target_paths,
             deployed_files=tuple(self._skill_files),
             complete=self._skill_materialization_complete(project_root),

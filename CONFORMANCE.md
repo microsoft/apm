@@ -49,7 +49,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | Class | Active | Partial | Skipped | Xfail | Text-only | Unbound |
 |-------|-------:|--------:|--------:|------:|----------:|--------:|
 | Producer | 8 | 1 | 0 | 0 | 3 | 0 |
-| Consumer | 108 | 5 | 2 | 0 | 3 | 0 |
+| Consumer | 107 | 6 | 2 | 0 | 3 | 0 |
 | Registry | 0 | 0 | 0 | 0 | 1 | 0 |
 | Governance | 21 | 1 | 0 | 0 | 0 | 0 |
 

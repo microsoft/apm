@@ -247,9 +247,8 @@ def test_personal_writes_are_named_in_the_tree_and_the_summary(tmp_path: Path) -
     lines = first.stdout.splitlines()
     review = lines.index(next(line for line in lines if "[+] ./packages/review" in line))
     assert "(files unchanged)" not in lines[review + 1], args
-    assert "Skill integrated" in lines[review + 1], args
-    summary = next(line for line in lines if line.startswith("[*] Installed"))
-    assert "updated 1 personal file" in summary, args
+    assert "personal file -> .claude/skills/review/SKILL.md" in lines[review + 1], args
+    assert _summary_personal(first.stdout) == 1, args
     assert "No changes" in again.stdout, args
 
 
@@ -311,7 +310,14 @@ def test_the_tree_names_exactly_the_personal_files_the_receipt_records(
     args = (_args(bob, first), written)
     assert first.returncode == 0, args
     assert written, args
-    assert sorted(_tree_personal(first.stdout)) == written, args
+    named = _tree_personal(first.stdout)
+    assert sorted(named) == written and len(named) == len(set(named)), args
+    # Each personal path appears once in the tree: only on its package's personal line.
+    tree = [ln for ln in first.stdout.splitlines() if ln.lstrip().startswith("|--")]
+    for path in written:
+        root = path.rsplit("/", 2)[0] + "/"
+        assert sum(path in ln for ln in tree) == 1, (path, args)
+        assert not [ln for ln in tree if root in ln and "personal file" not in ln], (root, args)
     assert _summary_personal(first.stdout) == len(written), args
     assert "(files unchanged)" not in first.stdout, args
     again = bob.apm("install")
@@ -353,6 +359,75 @@ def test_a_ci_frozen_install_refuses_and_keeps_a_personal_copy_it_did_not_record
         world.lock_bytes(bob),
     ) == kept
     assert "removed again" not in output, args
+
+
+@pytest.mark.parametrize("state", ["plain-exclude", "gitignore-negation", "force-added"])
+def test_audit_suppresses_a_personal_file_only_when_git_ignores_it(
+    tmp_path: Path, state: str
+) -> None:
+    # #6608 QL _heD (privacy): an exclude-block line is not proof; git's effective ignore
+    # decides. A .gitignore negation or a force-added (tracked) path keeps the line but
+    # git stages the file, so the unmanaged-files check REPORTS it; a plain exclude is
+    # still suppressed (the control).
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    rel = next(p for p in _receipt_digests(bob) if p.endswith("SKILL.md"))
+    assert f"/{rel}" in (_exclude_block(bob) or []), _args(bob, first)
+    if state == "gitignore-negation":
+        gitignore = bob.project / ".gitignore"
+        gitignore.write_text(gitignore.read_text(encoding="utf-8") + f"!/{rel}\n", "utf-8")
+    elif state == "force-added":
+        bob.git("add", "-f", rel)
+    policy = tmp_path / "unmanaged-policy.yml"
+    policy.write_text(
+        'name: warn\nversion: "1.0"\nenforcement: warn\nunmanaged_files:\n  action: warn\n'
+        "  directories: [.agents]\n",
+        encoding="utf-8",
+    )
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+
+    audit = bob.apm("audit", "--ci")
+
+    args = _args(bob, audit)
+    assert f"/{rel}" in (_exclude_block(bob) or []), args
+    line = next(ln for ln in audit.stdout.splitlines() if "| unmanaged-files" in ln)
+    assert ("1 unmanaged file(s) found" in line) is (state != "plain-exclude"), (line, args)
+
+
+@KnownFailure(
+    "#5955",
+    "9Zis: a CRLF personal skill member's receipt digest differs from its record's",
+    "the personal copy did not update",
+).mark()
+def test_apms_unchanged_personal_copy_with_a_crlf_member_updates(tmp_path: Path) -> None:
+    # #6608 9Zis (QL: strict known cell; the digest fix is the follow-up PR): a skill
+    # member deployed byte-for-byte with CRLF endings is receipted by its raw sha256
+    # while the deployment record holds the normalized hash, so the next install reads
+    # APM's own unchanged personal copy as edited and keeps it instead of updating it.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    ana.write("packages/review/notes.md", "line one\r\nline two\r\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("a CRLF skill member")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    skill = next(bob.project / p for p in _receipt_digests(bob) if p.endswith("review/SKILL.md"))
+    assert b"\r\n" in (skill.parent / "notes.md").read_bytes(), _args(bob, first)
+    ana.write("packages/review/notes.md", "line one\r\nline two\r\nline three\r\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the CRLF member grows")
+    bob.pull()
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    notes = (skill.parent / "notes.md").read_bytes()
+    assert b"line three" in notes, ("the personal copy did not update", args)
 
 
 def test_an_install_that_only_writes_personal_files_says_so(tmp_path: Path) -> None:

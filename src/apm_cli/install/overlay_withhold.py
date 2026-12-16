@@ -170,6 +170,31 @@ def personal_writes(ctx, entries) -> list[str]:
     return sorted(written)
 
 
+def personal_target(ctx, target) -> bool:
+    """Whether *target* is one of this run's personal harnesses: its writes are named on
+    the package's personal line only, never counted in a team "integrated" line (R5)."""
+    return getattr(target, "name", target) in (getattr(ctx, "personal_targets", ()) or ())
+
+
+def team_paths(ctx, paths, project_root: Path) -> list:
+    """*paths* without those on folders only a personal harness writes (R5): the team's
+    "Skill integrated -> ..." line never names a personal copy twice."""
+    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
+    if not personal:
+        return list(paths)
+    team = [t for t in getattr(ctx, "targets", ()) or () if getattr(t, "name", t) not in personal]
+    roots = _primitive_roots(personal) - _primitive_roots(team)
+
+    def own(path) -> bool:
+        try:
+            rel = Path(path).relative_to(project_root).as_posix()
+        except ValueError:
+            rel = Path(path).as_posix()
+        return any(rel == r or rel.startswith(f"{r}/") for r in roots)
+
+    return [path for path in paths if not own(path)]
+
+
 def log_package_tail(ctx, deployed, changed, log_integration) -> None:
     """Name the personal files this package wrote (as the receipt and the summary count
     them, #6608 R5); say "(files unchanged)" only when it wrote nothing at all."""

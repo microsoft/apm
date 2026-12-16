@@ -391,7 +391,7 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
     except (OSError, UnicodeDecodeError, ValueError):
         return frozenset()
     locked = lock_claims(project_root)  # a lock claim always wins: never personal
-    return frozenset(
+    candidates = sorted(
         name
         for name, entry in receipt.items()
         if name not in locked
@@ -399,6 +399,31 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
         and contained_file(project_root, name)
         and _bytes_held(project_root / name, entry)
     )
+    return _effectively_ignored(project_root, candidates)
+
+
+def _effectively_ignored(project_root: Path, candidates: list[str]) -> frozenset[str]:
+    """The *candidates* git itself ignores (#6608 _heD): an exclude line is not proof, as
+    a ``.gitignore`` negation or a force-added (tracked) path keeps it while git stages
+    the file. One batched ``check-ignore`` per invocation; any failure counts none."""
+    if not candidates:
+        return frozenset()
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("overlay-check-ignore")
+    key = (os.fspath(project_root), tuple(candidates))
+    if memo is not None and key in memo:
+        return memo[key]
+    # One path per line, unquoted (receipt paths hold no newline).
+    done = git_run(project_root, "-c", "core.quotePath=false", "check-ignore", "--", *candidates)
+    if done is None or done.returncode not in (0, 1):
+        found: frozenset[str] = frozenset()  # unknown: the checks report the files
+    else:
+        ignored = set(done.stdout.decode("utf-8", errors="replace").splitlines())
+        found = frozenset(name for name in candidates if name in ignored)
+    if memo is not None:
+        memo[key] = found
+    return found
 
 
 def _block_patterns(existing: str, worktree: Path) -> frozenset[str]:
