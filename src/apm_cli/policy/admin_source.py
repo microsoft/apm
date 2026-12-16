@@ -233,16 +233,23 @@ def _read_dir_link(descriptor: int, where: Path, hops: int, owners: set[int]) ->
         raise AdminPolicyRefused(f"{where} is not a directory") from exc
 
 
-def _windows_trusted(descriptor: int, path: Path, *, system: bool) -> None:
-    """The Windows owner and ACL check on the open file (#6724 threads 2 and 3)."""
+def _windows_trusted(
+    descriptor: int, path: Path, *, system: bool, folder: tuple[Path, str] | None
+) -> None:
+    """The Windows owner and ACL check on the open entry (#6724 threads 2 and 3). The
+    owner comes first: an entry a non-administrator owns, even a directory, is ignored
+    and never fails another user closed (S4); then the type, the ACL and the folders."""
     from . import admin_windows
 
     owner, problem = admin_windows.file_verdict(descriptor, system=system)
     if owner is not None:
         _ignore_user_owned(path, owner)
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        raise AdminPolicyRefused(f"{path} is not a regular file")
     if problem is not None:
         raise AdminPolicyRefused(f"{path} {problem}")
-    _windows_trusted_folders(path, system=system)
+    if folder is not None:
+        raise AdminPolicyRefused(f"{path}: folder {folder[0]} {folder[1]}")
 
 
 #: Untrusted folders and user-owned files already named this process: one [!] each.
@@ -267,23 +274,36 @@ def _ignore_user_owned(path: Path, owner: str) -> None:
     raise AdminFileAbsent(str(path))
 
 
-def _windows_trusted_folders(path: Path, *, system: bool, absent: bool = False) -> None:
-    """Every folder above the system file is admin-only, or the layer is refused: an
-    account that may empty one could remove the admin's file (#6724 thread 3).
+def _windows_folders(path: Path, *, system: bool) -> tuple[Path, str] | None:
+    """The folders above the system file, checked before the leaf is opened (#6724 S2):
+    an open through a folder link could reach another machine. A missing folder is an
+    absent layer with no security read; a link is never followed and the layer is absent,
+    named once. Returns the first folder another account controls, or ``None``.
 
-    With no file there (*absent*), no working admin policy can live in that folder, so
-    one [!] names it and the layer stays absent: no cross-user denial of service.
+    An account that may empty a folder could remove the admin's file, so a file there is
+    refused; with no file, no working admin policy can live there: no cross-user denial.
     """
-    if not system or (absent and not os.path.lexists(path.parent)):
-        return  # no folder there: nothing to name, no security read
+    if not system:
+        return None
+    try:
+        os.lstat(path.parent)
+    except FileNotFoundError as exc:
+        raise AdminFileAbsent(str(path)) from exc
+    except OSError as exc:
+        raise AdminPolicyRefused(
+            f"{path.parent} cannot be inspected ({exc.strerror or exc})"
+        ) from exc
     from . import admin_windows
 
     failure = admin_windows.directory_chain_problem(path)
-    if failure is None:
-        return
-    folder, problem = failure
-    if not absent:
-        raise AdminPolicyRefused(f"{path}: folder {folder} {problem}")
+    if failure is not None and failure[1] == admin_windows.LINK_PROBLEM:
+        _name_untrusted_folder(*failure)
+        raise AdminFileAbsent(str(path))
+    return failure
+
+
+def _name_untrusted_folder(folder: Path, problem: str) -> None:
+    """One [!] per process for a folder no admin policy can live in."""
     if str(folder) in _UNTRUSTED_FOLDERS_NAMED:
         return
     _UNTRUSTED_FOLDERS_NAMED.add(str(folder))
@@ -324,21 +344,18 @@ def _read_trusted(path: Path, *, system: bool) -> bytes:
     if os.name == "nt":
         from . import admin_windows
 
+        folder = _windows_folders(path, system=system)
         try:
             # Never through a reparse point, checked on the handle, not the path (R8).
             descriptor = admin_windows.open_no_reparse(path)
         except OSError as exc:
             import errno
 
-            # Under a folder another account controls: a file there is refused; no file
-            # is absent, named once.
-            _windows_trusted_folders(path, system=system, absent=exc.errno == errno.ENOENT)
+            if folder is not None and exc.errno == errno.ENOENT:
+                _name_untrusted_folder(*folder)
             raise _open_failure(exc, path) from exc
         try:
-            info = os.fstat(descriptor)
-            if not stat.S_ISREG(info.st_mode):
-                raise AdminPolicyRefused(f"{path} is not a regular file")
-            _windows_trusted(descriptor, path, system=system)
+            _windows_trusted(descriptor, path, system=system, folder=folder)
             with os.fdopen(descriptor, "rb", closefd=False) as handle:
                 return handle.read()
         finally:
@@ -589,6 +606,13 @@ def with_admin_layer(discover):
             # A failing lower layer never discards a loaded admin layer (#6724 review):
             # it routes, and the admin restrictions still apply or the command blocks.
             below = discovery_failure_result(exc)
+        override = options.get("policy_override")
+        if override and below.policy is None:
+            from .selected_source import selected_source_failure
+
+            # An explicit --policy that cannot load stays a blocking component: the
+            # admin layer never stands in for the source the caller named (#6724 S3).
+            return selected_source_failure(below, override)
         return compose_admin_layer(project_root, admin, below)
 
     return composed

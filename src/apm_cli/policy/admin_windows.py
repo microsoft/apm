@@ -10,6 +10,7 @@ the file (#3703 slice 2, #6724 review).
 
 from __future__ import annotations
 
+import stat
 from pathlib import Path
 from typing import NamedTuple
 
@@ -108,12 +109,22 @@ def trusted_file_problem(fd: int, *, system: bool) -> str | None:
     return trust_problem(owner, aces, system=system, user=user)
 
 
+#: Why a link (symlink or junction) in the folder chain is never followed (#6724 S2).
+LINK_PROBLEM = "is a link or junction, which an admin policy folder never is"
+
+
+def _is_link(info) -> bool:
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
 def directory_chain_problem(path: Path) -> tuple[Path, str] | None:
     """The first folder from the ProgramData known folder down to *path*'s folder that is
     not admin-only, with why, or ``None``; the first missing folder ends the walk.
 
-    A link (even a dangling one) is a folder that is checked, never skipped. A file
-    outside ProgramData has each of its ancestors checked instead.
+    Every folder is inspected with ``lstat``: only ``FileNotFoundError`` is absence, any
+    other failure is a problem (#6724 S5). A link (even a dangling one) is never followed
+    (S2): it wins over an earlier problem, so a caller that sees no link may look below.
+    A file outside ProgramData has each of its ancestors checked instead.
     """
     import os
 
@@ -124,14 +135,24 @@ def directory_chain_problem(path: Path) -> tuple[Path, str] | None:
         chain = [root, *(root.joinpath(*below[: depth + 1]) for depth in range(len(below)))]
     except ValueError:
         chain = [*reversed(folder.parents), folder]
+    found: tuple[Path, str] | None = None
     for directory in chain:
-        if not os.path.lexists(directory):
-            return None
+        try:
+            info = os.lstat(directory)
+        except FileNotFoundError:
+            break
+        except OSError as exc:
+            return directory, f"cannot be inspected ({exc.strerror or exc})"
+        if _is_link(info):
+            return directory, LINK_PROBLEM
+        if found is not None:
+            continue  # only links matter below a problem: no further security read
         try:
             owner, aces = security_of_path(directory)
         except (AttributeError, OSError, ValueError) as exc:
-            return directory, f"cannot have its owner and permissions checked ({exc})"
+            found = directory, f"cannot have its owner and permissions checked ({exc})"
+            continue
         problem = trust_problem(owner, aces, system=True, user=None, directory=True)
         if problem is not None:
-            return directory, problem
-    return None
+            found = directory, problem
+    return found
