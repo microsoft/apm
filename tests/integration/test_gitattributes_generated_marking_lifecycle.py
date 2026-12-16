@@ -287,6 +287,38 @@ def test_fast_paths_keep_a_deleted_block_deleted_until_opted_in(
         assert "replace '# apm: generated-marking on' with" in hint, _evidence(restored)
 
 
+@pytest.mark.parametrize(
+    "installed_first", [False, True], ids=["pins-only-lock", "installed-row-lock"]
+)
+def test_the_first_install_after_an_init_pin_creates_the_block(
+    tmp_path: Path, apm_binary_path: Path, installed_first: bool
+) -> None:
+    """#6550 (QL ruling A): a lock holding only init pins has had no install, so the
+    first install creates the block. A lock with an installed row is an existing
+    locked project and is never given one unasked (#3207), a pin beside it or not."""
+    world = _World(tmp_path, apm_binary_path)
+    if installed_first:
+        world.depend(world.alpha)
+        world.ok("install")
+        world.attributes.unlink()
+    skill = world.root / ".claude" / "skills" / "review"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\nR\n", "ascii")
+    world.ok("init", "--discover", "--apply", "--yes")
+    assert "./.claude/skills/review" in (world.root / "apm.lock.yaml").read_text("utf-8")
+    assert not world.attributes.exists()
+    world.depend(world.beta)
+
+    installed = world.ok("install")
+
+    if installed_first:
+        assert not world.attributes.exists(), _evidence(installed)
+    else:
+        text = world.attributes.read_text("utf-8")
+        assert text.startswith("# BEGIN apm generated files: /\n"), _evidence(installed)
+        assert f"{_BETA_LINES[0]}\n" in text, text
+
+
 def _git(cwd: Path, *args: str) -> str:
     identity = (
         "-c",
