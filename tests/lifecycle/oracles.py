@@ -222,6 +222,9 @@ _MODIFIER_FLAGS = {
 MUTATING_COMMANDS = frozenset(
     {"install", "update", "uninstall", "prune", "compile", "lock", "approve", "deny"}
 )
+# Subcommands that write the project: profile apply and reset write this checkout's
+# personal skill copies (save and delete write only APM_HOME).
+MUTATING_SUBCOMMANDS: dict[str, frozenset[str]] = {"profile": frozenset({"apply", "reset"})}
 # Read-only by contract (the list read_only law): I5 holds them to an empty write
 # set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
 # is the ``run`` command, not ``list`` (the scripts_transition law).
@@ -238,7 +241,11 @@ def mutates(args: Sequence[str]) -> bool:
     """
     # Arguments after ``--`` belong to the forwarded command (apm install --mcp x -- srv --help).
     own = _split_argv_at_double_dash(list(args))[0]
-    return bool(own) and own[0] in MUTATING_COMMANDS and not _NO_WRITE_FLAGS & set(own)
+    if not own or _NO_WRITE_FLAGS & set(own):
+        return False
+    return own[0] in MUTATING_COMMANDS or (
+        len(own) > 1 and own[1] in MUTATING_SUBCOMMANDS.get(own[0], ())
+    )
 
 
 def user_scope(args: Sequence[str]) -> bool:
