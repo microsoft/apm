@@ -1206,15 +1206,16 @@ class _Walk:
         info = _lstat(path)
         if info is None or not stat.S_ISREG(info.st_mode):
             return None
-        if info.st_size > self.limits.max_config_bytes:
+        from apm_cli.utils.sealed_probe import read_package_text, reraise_integrity, verified_bytes
+
+        sealed = verified_bytes(path)  # an edited sealed member is refused at any size
+        if (info.st_size if sealed is None else len(sealed)) > self.limits.max_config_bytes:
             self.warnings.append(
                 f"Ignored {relative}: larger than {self.limits.max_config_bytes} bytes."
             )
             return None
-        from apm_cli.utils.sealed_probe import read_package_text, reraise_integrity
-
         try:
-            return json.loads(read_package_text(path))
+            return json.loads(read_package_text(path) if sealed is None else sealed)
         except (OSError, UnicodeError, ValueError) as exc:
             reraise_integrity(exc)
             self.warnings.append(f"Ignored {relative}: {exc}")
