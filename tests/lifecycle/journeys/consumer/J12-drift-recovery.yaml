@@ -64,6 +64,8 @@ steps:
     run: [apm audit --strip --dry-run, apm audit --strip, apm audit --ci --no-drift]
     exit: 0
     drift: true
+    # O8a (#6510): the dry-run's advice runs as printed; a read-only rerun no longer advises.
+    advice_in_step: {advice: apm audit --strip, rerun: [apm audit --strip --dry-run]}
     files: [.agents/skills/p-skill/SKILL.md]
     docs:
       page: reference/cli/audit.md

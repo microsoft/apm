@@ -3,7 +3,8 @@
 # metadata mirror are served by twins_enterprise.py under ghes.lifecycle.test;
 # every request still goes through the world's recording proxy (O12).
 # MCP_REGISTRY_URL already points at the world's MCP registry, so step 2 takes
-# the "0 via configured MCP_REGISTRY_URL" branch of the index.
+# the "0 via configured MCP_REGISTRY_URL" branch of the index; step 7 clears it
+# and takes the refusal branch (#6510).
 schema: 1
 id: E03
 persona: enterprise
@@ -57,4 +58,28 @@ steps:
     key_lines:
       - "[i] APM_RELEASE_METADATA_URL override active -- using mirrored metadata"
       - "[+] You're already on the latest version"
+  # The index's "1 with announced refusal" branch of step 2 (#6510): no operator
+  # registry, so registry-only mode refuses the direct MCP lookup and says how to
+  # point at the proxied registry. Its printed advice runs in a copy (O8a).
+  - n: 7
+    env:
+      MCP_REGISTRY_URL: ""
+    run: [apm install --mcp io.github.lifecycle/p-registry]
+    exit: 1
+    files: []
+    key_lines: ["PROXY_REGISTRY_ONLY is set: refusing direct MCP registry lookup at"]
+    remediate: [{advice: apm config set mcp-registry-url}]
+    rerun: [apm install --mcp io.github.lifecycle/p-registry]
 known_cells:
+  # #6745: the refusal quotes 'apm config set mcp-registry-url' without its value,
+  # so the advice cannot run as printed, and the retried install is still refused.
+  - id: refusal-advice-not-runnable
+    law: O8a
+    tracking: "#6745"
+    step: 7
+    match: "advice 'apm config set mcp-registry-url' exited"
+  - id: refusal-advice-does-not-remediate
+    law: O8a
+    tracking: "#6745"
+    step: 7
+    match: "after the advice 'apm install --mcp io.github.lifecycle/p-registry' still exits 1"

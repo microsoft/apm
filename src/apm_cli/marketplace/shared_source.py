@@ -33,12 +33,23 @@ def shared_source_message(first: str, second: str, source: str) -> str:
 
     Keeping one declaration is not enough for a project an earlier apm let in:
     ``apm install`` must record the survivor before ``apm update`` can verify it.
+    The recovery names the commands of the scope that was refused (#6483).
     """
     from apm_cli.core.remediation import MARKETPLACE_SHARED_SOURCE
 
+    from .catalog_origin import invocation_user_scope
+
+    if invocation_user_scope():
+        remedy = MARKETPLACE_SHARED_SOURCE.with_command("apm install -g").bind(
+            manifest="~/.apm/apm.yml", lock="~/.apm/apm.lock.yaml", update="apm update -g"
+        )
+    else:
+        remedy = MARKETPLACE_SHARED_SOURCE.bind(
+            manifest="apm.yml", lock="apm.lock.yaml", update="apm update"
+        )
     one, other = sorted((first, second))
     return (
         f"{one} and {other} resolve to the same Git source {source}; apm.lock.yaml "
         "records one marketplace per Git source, so the project could not be updated. "
-        f"{MARKETPLACE_SHARED_SOURCE.sentence()}"
+        f"{remedy.sentence()}"
     )
