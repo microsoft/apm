@@ -32,6 +32,7 @@ config, where an edit is user content (#4626).
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import shutil
@@ -404,9 +405,15 @@ def _deployed_native(world, targets: tuple[str, ...]) -> Scenario:
     return scenario
 
 
-def test_a_users_enable_in_an_undeclared_harness_is_kept(lifecycle_world) -> None:
+@pytest.mark.parametrize("clone", ["tracked", "untracked"])
+def test_a_users_enable_in_an_undeclared_harness_is_kept(lifecycle_world, clone) -> None:
     """#4874 control: the user enables APM's plugin in Claude, which APM never declared
-    it to; an install keeps that entry and its marketplace byte for byte."""
+    it to; an install keeps that entry and its marketplace byte for byte.
+
+    untracked: the user's own .claude then makes claude a personal harness (#6608
+    T13), which never reaches the team's state: apm.lock.yaml keeps its bytes and
+    native_declared stays the team's [copilot] (T1, P1).
+    """
     scenario = _deployed_native(lifecycle_world, ("copilot",))
     copilot = _settings(scenario, "copilot")
     (key,) = [key for key in copilot["enabledPlugins"] if key.startswith(f"{_NATIVE}@")]
@@ -416,8 +423,22 @@ def test_a_users_enable_in_an_undeclared_harness_is_kept(lifecycle_world) -> Non
         "extraKnownMarketplaces": {market: copilot["extraKnownMarketplaces"][market]},
     }
     scenario.user_write(_NATIVE_SETTINGS["claude"], json.dumps(mine, indent=2) + "\n")
+    if clone == "tracked":
+        _track(lifecycle_world, _NATIVE_SETTINGS["claude"])
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    lock_before = lock_path.read_bytes()
+    settings = scenario.deploy_root / _NATIVE_SETTINGS["claude"]
+    settings_before = settings.read_bytes()
     step = scenario.run("install")
-    assert_changes(step.changed, (), label="install beside the user's enable")
+    if clone == "tracked":
+        assert_changes(step.changed, (), label="install beside the user's enable")
+    lock_after = lock_path.read_bytes()
+    assert lock_after == lock_before, "".join(
+        difflib.unified_diff(
+            lock_before.decode().splitlines(True), lock_after.decode().splitlines(True)
+        )
+    )
+    assert settings.read_bytes() == settings_before, step.output
     lock = scenario.lock()
     (row,) = [dep for dep in lock.dependencies.values() if dep.native_plugin is not None]
     assert row.native_declared == ["copilot"], row.native_declared
