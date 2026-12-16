@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -319,19 +320,27 @@ def test_only_an_allowlisted_packed_artifact_is_ever_built() -> None:
             packed_cells.selected_artifact(name)
 
 
-def test_the_bundle_digest_names_every_path_and_byte(tmp_path: Path) -> None:
-    (tmp_path / "skills").mkdir()
-    (tmp_path / "skills" / "SKILL.md").write_text("a", "utf-8")
-    first = packed_cells.tree_digest(tmp_path)
+def test_the_bundle_digest_is_the_sha256_of_its_deterministic_tar(tmp_path: Path) -> None:
+    """QL fold 3: the attested subject is a file `gh attestation verify` can digest."""
+    import hashlib
 
-    (tmp_path / "skills" / "SKILL.md").write_text("b", "utf-8")
-    changed = packed_cells.tree_digest(tmp_path)
-    (tmp_path / "skills" / "SKILL.md").rename(tmp_path / "skills" / "OTHER.md")
-    (tmp_path / "skills" / "OTHER.md").write_text("a", "utf-8")
-    renamed = packed_cells.tree_digest(tmp_path)
+    bundle = tmp_path / "rh-probe-1.0.0"
+    (bundle / "skills").mkdir(parents=True)
+    (bundle / "skills" / "SKILL.md").write_text("a", "utf-8")
+    first = packed_cells.bundle_digest(bundle)
+    tar = tmp_path / "rh-probe-1.0.0.tar"
+    assert first == hashlib.sha256(tar.read_bytes()).hexdigest()
 
+    rebuilt = tmp_path / "again.tar"
+    assert er.bundle_tar(bundle, rebuilt) == first
+    assert rebuilt.read_bytes() == tar.read_bytes()
+
+    (bundle / "skills" / "SKILL.md").write_text("b", "utf-8")
+    changed = packed_cells.bundle_digest(bundle)
+    (bundle / "skills" / "SKILL.md").rename(bundle / "skills" / "OTHER.md")
+    (bundle / "skills" / "OTHER.md").write_text("a", "utf-8")
+    renamed = packed_cells.bundle_digest(bundle)
     assert len({first, changed, renamed}) == 3
-    assert packed_cells.tree_digest(tmp_path) == renamed
 
 
 def test_a_bundle_changed_after_packing_is_never_installed(tmp_path: Path) -> None:
@@ -339,7 +348,7 @@ def test_a_bundle_changed_after_packing_is_never_installed(tmp_path: Path) -> No
     bundle = tmp_path / "bundle"
     bundle.mkdir()
     (bundle / "plugin.json").write_text("{}", "utf-8")
-    cell.evidence["artifact"] = {"name": "rh-probe", "sha256": packed_cells.tree_digest(bundle)}
+    cell.evidence["artifact"] = {"name": "rh-probe", "sha256": packed_cells.bundle_digest(bundle)}
     (bundle / "plugin.json").write_text('{"swapped": true}', "utf-8")
 
     assert cell.apm_install(bundle) is False
@@ -465,6 +474,8 @@ def test_the_documented_read_back_pins_the_signer_workflow_and_main() -> None:
         assert "--signer-workflow microsoft/apm/.github/workflows/real-harness.yml" in command
         assert "--source-ref refs/heads/main" in command
         assert f"--predicate-type {er.PREDICATE_TYPE}" in command
+        assert "evidence_record.py bundle-tar" in command
+        assert re.search(r"gh attestation verify \S+\.tar ", command), command
 
 
 def test_the_records_are_scanned_with_the_token_the_probe_step_holds() -> None:
@@ -540,3 +551,50 @@ def test_a_base64_token_wrapped_at_76_columns_is_refused() -> None:
 
     with pytest.raises(er.EvidenceError, match="token"):
         er.public_text(record, _TOKEN)
+
+
+def test_a_failed_pack_is_an_error_with_no_digest_never_missing(tmp_path: Path) -> None:
+    """QL fold 1: a packed cell that wrote a result keeps its verdict and reason."""
+    out, dest = tmp_path / "rh", tmp_path / "records"
+    cell = {**_cell("ERROR", env="packed"), "cell": "claude-packed-project", "scope": "project"}
+    cell["reason"] = "apm install: apm pack exit 1: Error: apm.lock.yaml not found"
+    cell["evidence"] = {"apm_error": "apm pack exit 1"}
+    (out / "claude-packed-project").mkdir(parents=True)
+    (out / "claude-packed-project" / "cell.json").write_text(json.dumps(cell), "utf-8")
+
+    records = er.write_bundle(
+        out,
+        dest,
+        harness="claude",
+        pin="2.1.326",
+        session=True,
+        expected=_expected(tmp_path),
+        token=_TOKEN,
+        now=NOW,
+    )
+
+    (failed,) = [r for r in records if r["cell"] == "claude-packed-project"]
+    assert (failed["status"], failed["artifact"]["sha256"]) == ("error", None)
+    assert "apm pack exit 1" in failed["reason"]
+    assert "claude-packed-project" not in (dest / "subjects.txt").read_text(encoding="utf-8")
+
+
+def _packed_signals(**overrides: bool) -> dict:
+    sig = {
+        "hook_fired": True,
+        "mcp_initialized": True,
+        "mcp_tools_listed": True,
+        "list_mcp_spawned": True,
+        "tui_skill": True,
+    }
+    return {**sig, **overrides}
+
+
+def test_a_packed_claude_cell_without_its_skill_never_loads(tmp_path: Path) -> None:
+    """QL fold 2: a full load needs the skill, the hook and the MCP server."""
+    cell = packed_cells.PackedCell(tmp_path / "rh", "claude", "packed", "project")
+
+    assert cell.verdict(_packed_signals())[0] == "LOADS"
+    verdict, reason = cell.verdict(_packed_signals(tui_skill=False))
+    assert verdict == "PARTIAL"
+    assert "tui_skill" in reason

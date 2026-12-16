@@ -252,7 +252,7 @@ jobs:
           for path in */cell.json */*/cell.json */logs */markers */home/.claude */home/.claude.json \
               */home/.copilot/settings.json */pi-agent/skills */pi-agent/prompts */pi-agent/mcp.json \
               */work/*/.pi */work/*/.agents/skills */work/*/.claude */work/*/.github \
-              */work/*/apm.yml */work/*/apm.lock.yaml; do
+              */work/*/apm.yml */work/*/apm.lock.yaml */dist/*.tar; do
             cp -r --parents "$path" "$RUNNER_TEMP/evidence/"
           done
           if ! python3 "$GITHUB_WORKSPACE/scripts/real_harness/probe.py" scan "$RUNNER_TEMP/evidence"; then
@@ -345,11 +345,13 @@ jobs:
   # #5752: sign the evidence records of a main run so they outlive the 14-day
   # artifacts. Holds no Copilot token and runs no harness and no artifact: it
   # merges the record files (stdlib only, scanned again) and attests them against
-  # each packed artifact's sha256. Read back with `gh attestation verify --repo
-  # microsoft/apm --signer-workflow microsoft/apm/.github/workflows/real-harness.yml
-  # --source-ref refs/heads/main --predicate-type
-  # https://microsoft.github.io/apm/real-harness-evidence/v1` (the ref matters: a
-  # branch PR can attest under refs/pull/N/merge with the same workflow path);
+  # each packed artifact's sha256: the digest of the bundle's deterministic tar
+  # (staged as evidence; `evidence_record.py bundle-tar <bundle> --out b.tar`
+  # rebuilds it from any copy of the bundle). Read back with `gh attestation verify
+  # b.tar --repo microsoft/apm --signer-workflow
+  # microsoft/apm/.github/workflows/real-harness.yml --source-ref refs/heads/main
+  # --predicate-type https://microsoft.github.io/apm/real-harness-evidence/v1` (the
+  # ref matters: a branch PR can attest under refs/pull/N/merge with the same path);
   # evidence_record.accepted_attestation pins the same identity.
   attest:
     if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}

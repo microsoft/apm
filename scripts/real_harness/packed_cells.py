@@ -6,7 +6,7 @@ SessionStart hook; Agent Plugins v1 carries no hooks), packs
 it with ``apm pack --format <claude-plugin|agent-plugin>`` from this checkout,
 and installs that exact bundle. Everything after the install is the base
 cell's: the same sessions, signals and verdict. The bundle's sha256 is the
-cell's ``artifact``, so its evidence record (evidence_record.py) names the
+cell's ``artifact`` (the sha256 of the bundle's deterministic tar), so its evidence record (evidence_record.py) names the
 bytes the harness loaded.
 
 The artifact is built inside the job from this repository's code; the only
@@ -16,7 +16,6 @@ A name outside that file fails the cell: no submitted file is ever installed.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -43,15 +42,13 @@ def selected_artifact(name: str | None) -> str:
     return chosen
 
 
-def tree_digest(root: Path) -> str:
-    """The sha256 of a bundle directory: every file's relative path and bytes, sorted."""
-    digest = hashlib.sha256()
-    for path in sorted(p for p in root.rglob("*") if p.is_file()):
-        rel = path.relative_to(root).as_posix().encode("utf-8")
-        data = path.read_bytes()
-        digest.update(len(rel).to_bytes(4, "big") + rel)
-        digest.update(len(data).to_bytes(8, "big") + data)
-    return digest.hexdigest()
+def bundle_digest(bundle: Path) -> str:
+    """The sha256 of the bundle's deterministic tar, written beside it (evidence_record)."""
+    try:
+        from . import evidence_record
+    except ImportError:  # run as scripts/real_harness/probe.py
+        import evidence_record  # type: ignore[no-redef]
+    return evidence_record.bundle_tar(bundle, bundle.parent / f"{bundle.name}.tar")
 
 
 class PackedCell(probe.Cell):
@@ -116,7 +113,8 @@ class PackedCell(probe.Cell):
         bundle = bundles[0]
         self.evidence["artifact"] = {
             "name": name,
-            "sha256": tree_digest(bundle),
+            "sha256": bundle_digest(bundle),
+            "file": f"{bundle.name}.tar",
             "format": self.fixture,
         }
         return bundle
@@ -124,8 +122,19 @@ class PackedCell(probe.Cell):
     def apm_install(self, plugin: Path) -> bool:
         if self.evidence.get("apm_error"):
             return False
-        if tree_digest(plugin) != self.evidence["artifact"]["sha256"]:
+        if bundle_digest(plugin) != self.evidence["artifact"]["sha256"]:
             # Only the bytes this cell packed are ever installed (#5752).
             self.evidence["apm_error"] = "the packed bundle changed before install"
             return False
         return super().apm_install(plugin)
+
+    def verdict(self, sig: dict) -> tuple[str, str]:
+        """A packed Claude plugin loads only when its skill loaded too (#5752).
+
+        The base cell requires the TUI skill signal only for the normal and
+        worktree envs; a packed bundle proves all three: skill, hook and MCP.
+        """
+        verdict, reason = super().verdict(sig)
+        if verdict == "LOADS" and self.harness == "claude" and not sig.get("tui_skill"):
+            return "PARTIAL", "missing: tui_skill (the packed skill did not load)"
+        return verdict, reason

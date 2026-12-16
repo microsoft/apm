@@ -96,8 +96,7 @@ def build_record(
 
     *pin* is the workflow matrix's harness version for the job.
     """
-    if cell.get("verdict") is not None or artifact.get("sha256") is not None:
-        _check_artifact(artifact)
+    _check_artifact(artifact)
     env = str(cell.get("env", ""))
     return {
         "schema": SCHEMA,
@@ -308,7 +307,8 @@ def _cut_reasons(value: object) -> object:
 
 
 def _check_artifact(artifact: dict) -> None:
-    if not _SHA256.match(str(artifact.get("sha256", ""))):
+    digest = artifact.get("sha256")
+    if digest is not None and not _SHA256.match(str(digest)):
         raise EvidenceError("artifact sha256 must be 64 lowercase hex digits")
     if artifact.get("format") not in FORMATS:
         raise EvidenceError(f"artifact format must be one of {', '.join(FORMATS)}")
@@ -320,6 +320,35 @@ def _version(text: object) -> str:
     """The bare version of a ``<harness> --version`` first line (``2.1.326 (Claude Code)``)."""
     match = re.search(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?", str(text or ""))
     return match.group(0) if match else ""
+
+
+def _packed_format(cell: dict) -> str:
+    """The plugin format a packed cell packs: Agent Plugins only for Copilot at user scope."""
+    copilot_user = (cell.get("harness"), cell.get("scope")) == ("copilot", "user")
+    return "agent-plugin" if copilot_user else "claude-plugin"
+
+
+def bundle_tar(bundle: Path, out: Path) -> str:
+    """Write *bundle* as a deterministic tar at *out*; return the tar's sha256.
+
+    Sorted members, ustar format, mode 0644 or 0755, owner 0, mtime 0, no
+    compression: the same bundle bytes always give the same file, so the digest
+    an attestation names is the one ``gh attestation verify <tar>`` computes.
+    """
+    import hashlib
+    import io
+    import tarfile
+
+    files = sorted(p for p in bundle.rglob("*") if p.is_file())
+    with tarfile.open(out, "w", format=tarfile.USTAR_FORMAT) as tar:
+        for path in files:
+            data = path.read_bytes()
+            info = tarfile.TarInfo(path.relative_to(bundle).as_posix())
+            info.size, info.mtime, info.uid, info.gid = len(data), 0, 0, 0
+            info.uname = info.gname = ""
+            info.mode = 0o755 if os.access(path, os.X_OK) else 0o644
+            tar.addfile(info, io.BytesIO(data))
+    return hashlib.sha256(out.read_bytes()).hexdigest()
 
 
 def write_bundle(
@@ -350,16 +379,25 @@ def write_bundle(
         json.loads(path.read_text(encoding="utf-8"))
         for path in sorted([*out.glob("*/cell.json"), *out.glob("*/*/cell.json")])
     ]
+    name = os.environ.get("RH_PACKED_ARTIFACT") or "rh-probe"
+    # Every packed cell that wrote a result keeps its verdict: a failed pack is an
+    # ERROR with no digest, never `missing` (only a cell with no cell.json is).
     records = [
         build_record(
-            cell, artifact=cell["evidence"]["artifact"], run=run, pin=pin, session=session, now=now
+            cell,
+            artifact=(cell.get("evidence") or {}).get("artifact")
+            or {"name": name, "format": _packed_format(cell), "sha256": None},
+            run=run,
+            pin=pin,
+            session=session,
+            now=now,
         )
         for cell in cells
-        if isinstance((cell.get("evidence") or {}).get("artifact"), dict)
+        if cell.get("env") == "packed"
+        or isinstance((cell.get("evidence") or {}).get("artifact"), dict)
     ]
     seen = {record["cell"] for record in records}
     wanted = json.loads(expected.read_text(encoding="utf-8"))["cells"]
-    name = os.environ.get("RH_PACKED_ARTIFACT") or "rh-probe"
     for cell_id in sorted(wanted):
         if cell_id.startswith(f"{harness}-packed-") and cell_id not in seen:
             fmt = (
@@ -424,10 +462,16 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("--pin", required=True)
     rec.add_argument("--session", choices=("true", "false"), required=True)
     rec.add_argument("--expected", type=Path, default=Path(__file__).with_name("expected.json"))
+    btr = sub.add_parser("bundle-tar", help="rebuild the attested tar of a packed bundle")
+    btr.add_argument("bundle", type=Path)
+    btr.add_argument("--out", type=Path, required=True)
     mrg = sub.add_parser("merge", help="merge job records into one predicate to attest")
     mrg.add_argument("sources", type=Path, nargs="+")
     mrg.add_argument("--dest", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == "bundle-tar":
+        print(bundle_tar(args.bundle, args.out))
+        return 0
     if args.command == "merge":
         try:
             count = merge_bundles(args.sources, args.dest)
