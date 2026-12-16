@@ -421,6 +421,36 @@ def test_a_forced_install_records_the_package_whose_same_name_bytes_are_on_disk(
     ), said
 
 
+def test_a_same_name_warning_in_ci_never_names_an_absolute_local_parent(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6693 review (CI nondisclosure, core/json_envelope.local_path_field): two absolute
+    local dependencies ship the same-name agent; under CI the lost-claim warning labels
+    them through the one local-path form and never prints their parent directories."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    private = world.isolated.work_root / "private-parent-dir"
+    deps = []
+    for name in ("a", "b"):
+        root = private / name
+        write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+        write(
+            root / ".apm/agents/reviewer.agent.md",
+            f"---\nname: reviewer\ndescription: R\n---\nSOURCE={name}\n",
+        )
+        deps.append(str(root))
+    manifest = {"name": "proj", "version": "1.0.0", "targets": ["copilot"]}
+    dump_yaml({**manifest, "dependencies": {"apm": deps}}, world.project / "apm.yml")
+    world.env["CI"] = "true"
+
+    installed = world.apm("install")
+
+    said = installed.stdout + installed.stderr
+    named = [line for line in said.splitlines() if "both ship this file" in line]
+    assert len(named) == 1, said
+    assert "private-parent-dir" not in said, said
+    assert str(private) not in said, said
+
+
 def test_an_older_lock_keeps_its_recorded_owner_through_a_cold_audit(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
