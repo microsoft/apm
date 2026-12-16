@@ -256,8 +256,11 @@ satisfy each of the following clauses for local-path entries:
   a regular file and is copied as a regular file.) When copying a local
   directory package, the consumer MUST copy each link inside it as the
   content of its target only when that target resolves inside the real
-  package directory. A link that resolves outside it, is broken or forms
-  a cycle, or an entry that is a FIFO, socket or device file, MUST fail
+  package directory. Repository metadata is exempt from this copy: a
+  `.git` entry at any depth, and any link that resolves into one, is not
+  copied, and every other link keeps this containment rule. A link that
+  resolves outside the real package directory, is broken or forms a
+  cycle, or an entry that is a FIFO, socket or device file, MUST fail
   the install of that package, naming the entry; on failure the
   destination MUST be left as it was before the install, or absent. (2)
   A single-file local dependency whose declared path is a symbolic link
