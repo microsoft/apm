@@ -521,6 +521,40 @@ def test_a_clone_row_never_passes_on_the_original_checkouts_copy(tmp_path: Path)
     assert upgrade_cells.version_verdict("v2", elsewhere_in_clone)[0] == "PARTIAL"
 
 
+def test_a_name_resolved_session_must_load_the_named_checkouts_copy(tmp_path: Path) -> None:
+    """#6431: outside a checkout, the plugin root is the last-session checkout's, never cwd."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    outside = tmp_path / "outside"
+    seen = {"started": True, "hook": ["RH_UP_V2"], "versions": ["1.1.0"], "cwd": str(outside)}
+
+    def at(root: Path) -> dict:
+        return {**seen, "paths": [str(root / ".agents" / "plugins" / "rh-up")]}
+
+    assert upgrade_cells.by_name_verdict("v2", at(first), first)[0] == "LOADS"
+    assert upgrade_cells.by_name_verdict("v2", at(second), first)[0] == "PARTIAL"
+    assert upgrade_cells.by_name_verdict("v2", {**seen, "paths": []}, first)[0] == "PARTIAL"
+    assert upgrade_cells.by_name_verdict("v1", at(first), first)[0] == "DOES NOT LOAD"
+
+
+def test_shared_reports_count_each_kind_of_other_checkout_line() -> None:
+    warn = f"[!] x lists marketplace 'm' at /a, {upgrade_cells.SHARED_WARN}. Sessions ..."
+    info = f"[i] x lists marketplace 'm' at /a, {upgrade_cells.SHARED_INFO}, so ..."
+    assert upgrade_cells.shared_reports(warn) == {"warn": 1, "info": 0}
+    assert upgrade_cells.shared_reports(info) == {"warn": 0, "info": 1}
+    assert upgrade_cells.shared_reports("[+] installed") == {"warn": 0, "info": 0}
+
+
+def test_committed_shared_home_rows_pin_the_other_checkout_reports() -> None:
+    expected = json.loads(
+        (Path(probe.__file__).with_name("expected.json")).read_text(encoding="utf-8")
+    )["cells"]
+    rows = {step: expected[f"claude-upgrade-{step}-project"] for step in upgrade_cells.SHARED_STEPS}
+    assert all(row["verdict"] == "LOADS" for row in rows.values())
+    assert rows["shared-different"]["reports"] == {"warn": 1, "info": 0}
+    assert rows["shared-identical"]["reports"] == {"warn": 0, "info": 1}
+    assert expected["claude-upgrade-v1-project"]["reports"] == {"warn": 0, "info": 0}
+
+
 TOKEN = "github_pat_" + "A1b2C3d4E5" * 8 + "xyz"
 
 
