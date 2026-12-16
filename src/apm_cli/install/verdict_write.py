@@ -286,6 +286,9 @@ def _write(
 
         git_system = verdict_git._git_system()
         policy_files = opened_policy_files()
+        from apm_cli.install.overlay_withhold import home_harness_roots
+
+        home_roots = home_harness_roots()
         digest = vr._Digest(key)
         vr._inputs(
             digest,
@@ -298,6 +301,7 @@ def _write(
             deployed,
             notice,
             policy_files,
+            home_roots,
         )
         if kind == ATTESTED:
             if not vr._RUN_FROZEN:
@@ -320,6 +324,7 @@ def _write(
             "run_env": run_env,
             "surfaces": surfaces,
             "policy_files": policy_files,
+            "home_roots": home_roots,
             "git_system": git_system,
             "notice": notice,
             "kind": kind,

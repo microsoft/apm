@@ -156,6 +156,7 @@ def personal_writes(ctx, entries) -> list[str]:
     team = [t for t in getattr(ctx, "targets", ()) or () if getattr(t, "name", t) not in personal]
     roots = _primitive_roots(personal) - _primitive_roots(team)
     receipt, root, written = load_receipt(ctx.project_root), ctx.project_root, set()
+    gone = getattr(ctx, "personal_missing", None) or frozenset()  # restored: a write
     for entry in {str(e).replace("\\", "/") for e in entries}:
         if not any(entry == r or entry.startswith(f"{r}/") for r in roots):
             continue
@@ -169,7 +170,7 @@ def personal_writes(ctx, entries) -> list[str]:
             prior = receipt.get(rel)
             if tracked_mark(rel):  # git tracks it: the team's file, never a personal write
                 continue
-            if digest is not None and (prior is None or prior.sha256 != digest):
+            if digest is not None and (prior is None or prior.sha256 != digest or rel in gone):
                 written.add(rel)
     return sorted(written)
 
@@ -199,6 +200,7 @@ def planned_harness(ctx, owners, personal):
     def harness_of(record, target: str) -> str:
         subset = effective_dependency_selection(deps.get(record.active_owner)).target_subset
         allowed = None if subset is None else {canonical_target_token(n) for n in subset}
+        allowed = _package_plan(ctx, record.active_owner, allowed)
         path = record.locator.value
         if target not in team:
             owner = _team_owner(path, owners)
@@ -211,6 +213,26 @@ def planned_harness(ctx, owners, personal):
         )
 
     return harness_of
+
+
+def _package_plan(ctx, key, allowed):
+    """*allowed* narrowed by the package's own apm.yml ``targets:`` (#4850, #6608 C3d)."""
+    from apm_cli.core.target_detection import canonical_target_token
+    from apm_cli.install.target_filter import recorded_targets_exclude
+
+    recorded = (getattr(ctx, "package_targets", None) or {}).get(key)
+    if not recorded:
+        lock = getattr(ctx, "existing_lockfile", None)
+        locked = (getattr(lock, "dependencies", None) or {}).get(key)
+        recorded = getattr(locked, "package_targets", None)
+    if not recorded:
+        return allowed
+    names = {canonical_target_token(n) for n in recorded} | {
+        canonical_target_token(t.name)
+        for t in getattr(ctx, "targets", None) or ()
+        if not recorded_targets_exclude(t, recorded)
+    }
+    return names if allowed is None else allowed & names
 
 
 def team_paths(ctx, paths, project_root: Path) -> list:
@@ -255,6 +277,25 @@ def protect_tracked_outputs(ctx, harnesses) -> None:
         protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
     except TrackingUnknownError as unknown:  # fail closed: keep every existing file
         protect_tracked_personal((), harnesses, unknown=str(unknown))
+    ctx.personal_missing = missing_personal(ctx.project_root)
+
+
+def missing_personal(project_root: Path) -> frozenset[str]:
+    """Receipted personal files absent before this run writes (#6608 C3d 2(b)): a
+    restore matches its receipt bytes, yet it is a write the run names and counts.
+    Only a missing entry is absent; an entry that cannot be examined is not claimed.
+    cost: one lstat per personal receipt row, on runs with personal targets only."""
+    from apm_cli.install.overlay_state import load_receipt
+
+    missing = set()
+    for path in load_receipt(project_root):
+        try:
+            os.lstat(project_root / path)
+        except (FileNotFoundError, NotADirectoryError):
+            missing.add(path)
+        except OSError:
+            continue
+    return frozenset(missing)
 
 
 def _record_withheld(ctx, name: str, path: str, kind: str) -> None:
@@ -406,22 +447,44 @@ def policy_constrains_targets(policy) -> bool:
     return target is not None and bool(target.enforce or target.allow is not None)
 
 
-def personal_replay_refusal(project_root: Path, manifest, *, policy_constrains: bool) -> str | None:
+def home_harness_roots() -> list[str]:
+    """The home root of every harness detection reads (#6608 C3d): a verdict record
+    keys their kind, so a harness installed after it misses the record and the full
+    run detects it; the hit itself then never imports the detection owners."""
+    from apm_cli.install.harness_overlay import _harness_home_dir, _known_harnesses
+    from apm_cli.integration.targets import PathTraversalError, resolve_user_root
+
+    roots = set()
+    for name in _known_harnesses():
+        if _harness_home_dir(name) is None:
+            continue
+        try:
+            roots.add(str(resolve_user_root(name)))
+        except PathTraversalError:
+            continue
+    return sorted(roots)
+
+
+def personal_replay_refusal(
+    project_root: Path, manifest, *, policy_constrains: bool, probe_home: bool = True
+) -> str | None:
     """Why a replay cannot stand in for this run's personal deploy, else ``None``
     (#6608 FK1rW, FK1tR): the one check before both replay branches. *manifest* may be
     ``None``: it is read only once something personal exists.
 
-    cost: one receipt read; one stat per personal receipt row, and the home probe (one
-    stat per known harness) only when no choice is saved; nothing more when nothing is
-    personal.
+    cost: one receipt read; one stat per personal receipt row; with no saved choice, the
+    config read, one stat per known harness home and, when a harness folder no lock or
+    receipt records is present, one batched git ls-files; nothing more otherwise.
     """
-    from apm_cli.install.harness_overlay import detected_choice, read_saved_choice
+    from apm_cli.install.harness_overlay import personal_choice, read_saved_choice
     from apm_cli.install.overlay_state import load_receipt
 
     receipt = load_receipt(project_root)
     saved = read_saved_choice(project_root)
     found = (
-        () if saved is not None else detected_choice(project_root, probe_untracked=False).harnesses
+        ()  # a verdict record keys the home roots, the config and the harness folders
+        if saved is not None or not probe_home
+        else personal_choice(project_root).harnesses  # config default, home, untracked
     )
     if not (receipt or saved or found):
         return None
@@ -502,10 +565,11 @@ def name_stated_override(ctx, harnesses) -> None:
 def note_personal_changes(ctx, previous, current, deleted) -> None:
     """Count the personal files this run wrote (new or changed receipt bytes) or
     retired, so the install summary never calls such a run unchanged (QL F2)."""
+    gone = getattr(ctx, "personal_missing", None) or frozenset()  # restored (C3d 2(b))
     written = sum(
         1
         for path, entry in current.items()
-        if path not in previous or previous[path].sha256 != entry.sha256
+        if path not in previous or previous[path].sha256 != entry.sha256 or path in gone
     )
     record = getattr(getattr(ctx, "logger", None), "record_personal_changes", None)
     if record is not None and written + len(deleted):
@@ -524,6 +588,7 @@ def name_stageable_personal(ctx) -> None:
     from apm_cli.install.frozen_withdrawal import after_frozen_verdict
 
     def check() -> None:
+        from apm_cli.install.overlay_ignore import published_negations
         from apm_cli.install.overlay_state import (
             contained_file,
             ignore_rules,
@@ -534,8 +599,12 @@ def name_stageable_personal(ctx) -> None:
 
         root = ctx.project_root
         personal = sorted(path for path in load_receipt(root) if contained_file(root, path))
-        rules = ignore_rules(root, personal)
-        exposed = [p for p in personal if rules is not None and stageable_rule(rules.get(p))]
+        rules = published_negations(root, personal)  # one probe per run (#6608 C3d)
+        if rules is not None:
+            exposed = [p for p in personal if rules.get(p)]
+        else:
+            rules = ignore_rules(root, personal)
+            exposed = [p for p in personal if rules is not None and stageable_rule(rules.get(p))]
         for path in exposed:
             source, line, pattern = (rules or {}).get(path) or ("", "", "")
             why = (

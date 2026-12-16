@@ -285,11 +285,11 @@ def detected_choice(
     }
     if not probe_untracked:
         return PersonalChoice((), NOT_CHECKED_IN_DRY_RUN if present else SOURCE_UNTRACKED)
-    tracked = tracked_or_all(project_root, present.values())
     # A folder APM itself deployed (the lock records it, or this installation's
     # receipts prove its unchanged bytes) is no developer's signal: a harness the team
     # dropped never turns personal through its own outputs, a lost lock included.
     recorded = _lock_roots(project_root) | _receipt_roots(project_root)
+    tracked = tracked_or_all(project_root, [f for f in present.values() if f not in recorded])
     left = set(_read_state(project_root).get("left_team") or ())
     untracked = tuple(
         name
