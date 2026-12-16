@@ -170,15 +170,22 @@ def _agent_files(root: Path, name: str) -> list[Path]:
     return integrator.find_agent_files(root)
 
 
-def _refuse_outward(name: str, folder: str) -> None:
+def _refuse_outward(name: str, folder: str, consequence: str | None = None) -> None:
     from apm_cli.core.command_logger import library_logger
 
     # Both copies of one package are indexed: one line per package per command.
+    consequence = consequence or f"its {folder.rsplit('/', 1)[-1]} are not read or listed"
     library_logger().warning_once(
-        f"{name}: {folder} points outside the package; "
-        f"its {folder.rsplit('/', 1)[-1]} are not read or listed",
+        f"{name}: {folder} points outside the package; {consequence}",
         symbol="warning",
     )
+
+
+def _lexical_relpath(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.name
 
 
 def _contained(root: Path, path: Path) -> bool:
@@ -193,7 +200,8 @@ def _hooks(root: Path, name: str) -> PrimitiveIndex:
     """Each hook descriptor with the scripts and bundle files it deploys (#6331).
 
     The hook selection owner parses each descriptor to find what it deploys,
-    so a hook folder linked out of the package is refused first.
+    so a hook folder linked out of the package is refused first; a governing
+    ``package.json`` linked out of it is refused once per package.
     """
     from apm_cli.integration.hook_integrator import HookIntegrator
     from apm_cli.integration.targets import KNOWN_TARGETS
@@ -205,6 +213,7 @@ def _hooks(root: Path, name: str) -> PrimitiveIndex:
         else:
             _refuse_outward(name, portable_relpath(path.parent, root))
     found: PrimitiveIndex = {}
+    outward: set[str] = set()
     for descriptor in descriptors:
         selection = HookIntegrator.select_deployable_hook_sources(
             root, tuple(KNOWN_TARGETS), hook_files=[descriptor]
@@ -212,29 +221,46 @@ def _hooks(root: Path, name: str) -> PrimitiveIndex:
         deployed = sorted(selection.files - {descriptor})
         parts = [_file_digest(root, descriptor)]
         parts += [_file_digest(root, f) for f in deployed]
-        parts += _module_types(root, descriptor, deployed)
+        parts += _module_types(root, descriptor, deployed, outward)
         if parts[0] is not None and None not in parts:
             joined = "\0".join(part for part in parts if part is not None)
             found[("hook", _strip(descriptor.name, ".json"))] = hashlib.sha256(
                 joined.encode("utf-8")
             ).hexdigest()
+    for metadata in sorted(outward):
+        _refuse_outward(name, metadata, "it is not read for the hook module type")
     return found
 
 
-def _module_types(root: Path, descriptor: Path, deployed: list[Path]) -> list[str]:
+def _module_types(
+    root: Path, descriptor: Path, deployed: list[Path], outward: set[str]
+) -> list[str]:
     """The Node module type each deployed hook root runs under (its governing ``package.json``).
 
     The hook owner writes that type into the deployed sidecar, so a
-    ``commonjs`` to ``module`` switch changes the hook even when no deployed byte does.
+    ``commonjs`` to ``module`` switch changes the hook even when no deployed
+    byte does. A ``package.json`` resolving outside the package is never read
+    (the owner counts it absent); its relative path is collected in *outward*.
     """
-    from apm_cli.integration.hook_bundle import _hook_module_type, _hook_source_root
+    from apm_cli.integration.hook_bundle import (
+        _hook_module_type,
+        _hook_source_root,
+        governing_package_json,
+    )
 
-    roots = {_hook_source_root(root, descriptor.parent, path) for path in deployed}
-    return [
-        f"{portable_relpath(r, root)}={_hook_module_type(root, r)}"
-        for r in sorted(roots)
-        if _contained(root, r)
-    ]
+    roots = sorted(
+        {_hook_source_root(root, descriptor.parent, path) for path in deployed},
+    )
+    types = []
+    for hook_root in roots:
+        if not _contained(root, hook_root):
+            continue
+        metadata = governing_package_json(root, hook_root)
+        if metadata is not None and not _contained(root, metadata):
+            # Named lexically: resolving the link would print where it points.
+            outward.add(_lexical_relpath(metadata, root))
+        types.append(f"{portable_relpath(hook_root, root)}={_hook_module_type(root, hook_root)}")
+    return types
 
 
 def _files(root: Path, name: str) -> PrimitiveIndex:

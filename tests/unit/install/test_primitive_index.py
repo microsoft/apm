@@ -295,20 +295,52 @@ def test_a_fifo_hook_descriptor_is_refused_without_blocking(tmp_path: Path) -> N
     assert ("hook", "guard") not in package_primitive_index(package, "pkg")
 
 
-def test_an_outward_package_json_link_is_never_read_for_the_module_type(
-    tmp_path: Path,
+@pytest.mark.skipif(os.name == "nt", reason="creating links needs privileges on Windows")
+@pytest.mark.parametrize("inward", [False, True], ids=["outward", "inward"])
+def test_a_linked_package_json_is_contained_not_refused_in_preview_and_deploy(
+    inward: bool, tmp_path: Path, capsys
 ) -> None:
     import json
 
-    outside = tmp_path / "outside.json"
-    outside.write_text(json.dumps({"type": "module"}), encoding="utf-8")
-    plain = package_primitive_index(_js_hook_package(tmp_path / "a" / "pkg", "commonjs"), "pkg")
-    linked = _js_hook_package(tmp_path / "b" / "pkg", "commonjs")
-    (linked / "package.json").unlink()
-    (linked / "package.json").symlink_to(outside)
+    from apm_cli.integration.hook_bundle import _hook_module_type
+    from apm_cli.security.trust_fingerprint import hook_file_fingerprint
 
-    # The link counts as absent metadata, so the default (commonjs) type applies.
-    assert diff_primitives(plain, package_primitive_index(linked, "pkg")).changed == ()
+    plain = _js_hook_package(tmp_path / "a" / "pkg", "module")
+    linked = _js_hook_package(tmp_path / "b" / "pkg", "commonjs")
+    target = linked / "meta" / "package.json" if inward else tmp_path / "outside.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"type": "module"}), encoding="utf-8")
+    (linked / "package.json").unlink()
+    (linked / "package.json").symlink_to(target)
+
+    changed = diff_primitives(
+        package_primitive_index(plain, "pkg"), package_primitive_index(linked, "pkg")
+    ).changed
+    shown = capsys.readouterr()
+    warned = [line for line in (shown.out + shown.err).splitlines() if "[!]" in line]
+    hooks = linked / ".apm" / "hooks"
+    deployed_type = _hook_module_type(linked, hooks)
+    same_pin = hook_file_fingerprint(
+        plain, plain / ".apm" / "hooks" / "guard.json"
+    ) == hook_file_fingerprint(linked, hooks / "guard.json")
+
+    if inward:
+        assert (changed, deployed_type, same_pin, warned) == ((), "module", True, [])
+    else:
+        assert (changed, deployed_type, same_pin) == ((("hook", "guard"),), "commonjs", False)
+        assert len(warned) == 1 and "pkg: package.json points outside the package" in warned[0]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_a_fifo_package_json_reads_as_absent_without_blocking(tmp_path: Path) -> None:
+    from apm_cli.integration.hook_bundle import _hook_module_type
+
+    package = _js_hook_package(tmp_path / "pkg", "module")
+    (package / "package.json").unlink()
+    os.mkfifo(package / "package.json")
+
+    assert _hook_module_type(package, package / ".apm" / "hooks") == "commonjs"
+    assert ("hook", "guard") in package_primitive_index(package, "pkg")
 
 
 def test_a_hook_script_under_a_non_ascii_folder_is_indexed(tmp_path: Path) -> None:
