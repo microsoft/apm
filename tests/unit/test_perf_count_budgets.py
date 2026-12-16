@@ -22,6 +22,7 @@ from tests.fixtures.perf.count_budgets import (
     row_problems,
     slack,
 )
+from tests.fixtures.perf.counters import spawn_counter_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
 
@@ -159,3 +160,44 @@ def test_six_percent_over_v0_39_2_path_calls_fails_the_skill_budget(
 
     assert over and over[0].startswith(f"{journey} {counter}: budget "), over
     assert within == []
+
+
+class _CountingDigest:
+    """Counts the bytes a verdict digest is fed (its MAC and keyed tag see the same)."""
+
+    def __init__(self) -> None:
+        self.fed = 0
+
+    def put(self, tag: str, data: bytes) -> None:
+        self.fed += len(tag.encode()) + len(data)
+
+
+def _body_bytes(issued: float, checked: float) -> int:
+    from apm_cli.install import verdict_inputs, verdict_policy, verdict_record
+
+    expiry = issued + verdict_policy._RECORD_MAX_AGE
+    record = {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0,
+        "issued_at": issued,
+        "expires_at": min(expiry, checked + verdict_inputs._NOTICE_PERIOD),
+        "kind": "local",
+        "provenance": None,
+    }
+    digest = _CountingDigest()
+    verdict_record._body(digest, record)
+    return digest.fed
+
+
+def test_the_pinned_clock_hashes_one_width_for_any_reading() -> None:
+    """Rule (e): clock readings and update-check times of different repr() widths hash
+    equal record bytes once pinned (old: 2 bytes per character apart, a flaky row)."""
+    readings = (1765904178.5, 1765904178.1234567)
+    assert len({len(repr(raw)) for raw in readings}) == 2  # the two widths
+    for issued, checked in ((readings, (readings[0],) * 2), ((readings[0],) * 2, readings)):
+        raw = [_body_bytes(issued[run], checked[run] - 60) for run in (0, 1)]
+        assert raw[0] != raw[1], raw  # unpinned: the widths reach the hashed bytes
+    pin = spawn_counter_module().whole_seconds
+    pinned = [_body_bytes(pin(lambda r=r: r)(), pin(lambda r=r: r - 60)()) for r in readings]
+    assert pinned[0] == pinned[1], pinned
