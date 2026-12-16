@@ -688,29 +688,28 @@ conformance statement because APM ships an amendment before its adoption
 (ruling R-AHEAD). Each partial ends at the cut that adopts its amendment,
 provided APM then meets the adopted text. If OpenAPM 1.0.0 final is cut
 without that amendment, or APM still falls short of it, the conformance
-statement carries the deviation text below in place of its
-amendment-ahead note. A partial is explained when the conformance
-statement carries, in place of its note, a deviation text stated here or
-a revision of the requirement's own text, as for req-rs-015 above.
-No amendment-ahead partial on a MUST then stays unexplained. Other
-partial MUST rows, such as req-rs-001, are outside this paragraph and
-need their own text before the cut. If a withdrawn amendment turns a
-passing MUST row partial, as withdrawing 0.1.87 would for req-tg-001,
-that row takes a deviation text under the same rule. A deviation text
-describes what APM does; it does not permit any implementation to
-deviate. This paragraph is the canonical copy of each text, and the
-conformance generator copies it verbatim at the cut. A text names an
-amendment the cut did not adopt as "amendment 0.1.NN, not adopted in
-1.0.0".
+statement carries the deviation text below in place of its amendment-ahead
+note. A partial is explained when the conformance statement carries, in
+place of its note, a deviation text stated here or a revision of the
+requirement's own text, as for req-rs-015 above. No amendment-ahead
+partial on a MUST then stays unexplained. Other partial MUST rows, such as
+req-rs-001, are outside this paragraph and need their own text before the
+cut. If a withdrawn amendment turns a passing MUST row partial, as
+withdrawing 0.1.87 would for req-tg-001, that row takes a deviation text
+under the same rule. A deviation text describes what APM does; it does not
+permit any implementation to deviate. This paragraph is the canonical copy
+of each text, and the conformance generator copies it verbatim at the cut.
+A text names an amendment the cut did not adopt as "amendment 0.1.NN, not
+adopted in 1.0.0".
 
 - [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) (0.1.87). The partial
-  ends when 0.1.87 adds `kiro`, `grok-build` and `pi` to the Section
-  4.2.1 canonical set. Deviation: "APM does not reject `kiro`,
-  `grok-build` and `pi` under `target:`, which OpenAPM 1.0.0 does not
-  register (amendment 0.1.87, not adopted in 1.0.0); it rejects every
-  other value outside the canonical set, its recognised aliases and the
-  `x-<vendor>-<name>` form, except an experimental target, which it
-  accepts only while that target's experimental feature flag is enabled."
+  ends when 0.1.87 adds `kiro`, `grok-build` and `pi` to the Section 4.2.1
+  canonical set. Deviation: "APM does not reject `kiro`, `grok-build` and
+  `pi` under `target:`, which OpenAPM 1.0.0 does not register (amendment
+  0.1.87, not adopted in 1.0.0); it rejects every other value outside the
+  canonical set, its recognised aliases and the `x-<vendor>-<name>` form,
+  except an experimental target, which it accepts only while that target's
+  experimental feature flag is enabled."
 - [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (0.1.87, and 0.1.89
   (pending registry entry, PR #6613)). The partial ends when both are
   adopted. The deviation is the clause for each amendment not adopted, in
@@ -722,10 +721,11 @@ amendment the cut did not adopt as "amendment 0.1.NN, not adopted in
     as a declared empty team, and in a dependency package's manifest, as
     no package-side restriction, which OpenAPM 1.0.0 rejects (amendment
     0.1.89, not adopted in 1.0.0)."
-    - Closing sentence: "APM rejects every other token outside the
-    canonical set and the `x-<vendor>-<name>` form, except an experimental
-    target, which it accepts only while that target's experimental feature
-    flag is enabled; it also rejects a null or empty-string `targets:`, an empty singular `target:` and an empty
+  - Closing sentence: "APM rejects every other token outside the
+    canonical set and the `x-<vendor>-<name>` form, except an
+    experimental target, which it accepts only while that target's
+    experimental feature flag is enabled; it also rejects a null or
+    empty-string `targets:`, an empty singular `target:` and an empty
     `targets:` list in a user-scope manifest."
 
   The 0.1.89 clause lands with PR #6613; until then the conformance
@@ -735,39 +735,40 @@ amendment the cut did not adopt as "amendment 0.1.NN, not adopted in
   adds req-sid-001 to req-sid-003. The deviation is the clause for each
   amendment not adopted, in amendment order, followed by the closing
   sentence:
-  - 0.1.92: "In a policy that sets `schema_required: true`
-    with an accepted `$schema` pin, APM fails closed on any unknown
-    top-level key, where OpenAPM 1.0.0 requires a warning, and on any
-    unknown nested key; vendor-extension keys are excepted from both. It
-    also refuses that policy when `$schema` names a newer policy schema
-    version than APM reads, and fails closed on `schema_required` set
-    without `$schema` (amendment 0.1.92, not adopted in 1.0.0)."
-  - 0.1.100: "APM fails closed on a malformed, foreign-kind,
-    unknown-major or null `$schema`, and on a major-1 identity that is not published and orders
-    at or below the newest version APM reads (req-sid-002), whether or not
-    the policy sets `schema_required`. It accepts any other well-formed
-    pin, including a major-0 identity and a later major-1 identity
-    (amendment 0.1.100, not adopted in 1.0.0)."
+  - 0.1.92: "In a policy that sets `schema_required: true` with an
+    accepted `$schema` pin, APM fails closed on any unknown top-level key,
+    where OpenAPM 1.0.0 requires a warning, and on any unknown nested key;
+    vendor-extension keys are excepted from both. It also refuses that
+    policy when `$schema` names a newer policy schema version than APM
+    reads, and fails closed on `schema_required` set without `$schema`
+    (amendment 0.1.92, not adopted in 1.0.0)."
+  - 0.1.100: "APM fails closed on a malformed, foreign-kind, unknown-major
+    or null `$schema`, and on a major-1 identity that is not published and
+    orders at or below the newest version APM reads (req-sid-002), whether
+    or not the policy sets `schema_required`. It accepts any other
+    well-formed pin, including a major-0 identity and a later major-1
+    identity (amendment 0.1.100, not adopted in 1.0.0)."
   - Closing sentence: "Otherwise, unknown keys warn and never fail
     parsing."
-- [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (0.1.93, held for
-  panel #4660). OpenAPM 1.0.0 is not cut until that panel adopts or
-  withdraws 0.1.93. If it is withdrawn, the deviation reads: "APM admits a
-  local path anchored on its declaring manifest even when the path
-  escapes the project root through `..`, which OpenAPM 1.0.0 refuses
-  (amendment 0.1.93, not adopted in 1.0.0). Unanchored user-scope input,
+- [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (0.1.93, held for panel
+  #4660). OpenAPM 1.0.0 is not cut until that panel adopts or withdraws
+  0.1.93. If it is withdrawn, the deviation reads: "APM admits a local
+  path anchored on its declaring manifest even when the path escapes the
+  project root through `..`, which OpenAPM 1.0.0 refuses (amendment
+  0.1.93, not adopted in 1.0.0). Unanchored user-scope input,
   registry-declared paths and remote, symlink and destination escapes are
-  refused." If it is adopted, the partial ends only when APM meets every clause (a) to (h) and a passing
-  cell evidences each one. Each conformance gap still open at the cut is
-  listed as: "APM does not yet meet req-mf-016 as amended by 0.1.93:"
-  followed by the open items among these:
-  - a same-repository child falls back to the declarer's symbolic ref
-    when no full commit is available,
-    including after a ref-refresh error (clause (e)(2));
+  refused." If it is adopted, the partial ends only when APM meets every
+  clause (a) to (h) and a passing cell evidences each one. Each
+  conformance gap still open at the cut is listed as: "APM does not yet
+  meet req-mf-016 as amended by 0.1.93:" followed by the open items among
+  these:
+  - a same-repository child falls back to the declarer's symbolic ref when
+    no full commit is available, including after a ref-refresh error
+    (clause (e)(2));
   - the refusal diagnostic can include resolved filesystem locations
     (clause (e));
   - an absolute `anchored_local_path` is recorded without install-output
-        disclosure (clause (h));
+    disclosure (clause (h));
   - it classifies a declarer by a source-string heuristic that treats an
     unrecognised source as local, not by its Section 7.1 kind (clause
     (e)(4)), until PR #6781 lands;
@@ -775,14 +776,14 @@ amendment the cut did not adopt as "amendment 0.1.NN, not adopted in
     until PR #6781 lands.
 
   The last two items carry no deviation text once PR #6781 (signed, not
-  yet landed) lands: it makes a refused local path fail the install with
-  a non-zero exit, and a declarer whose Section 7.1 kind is unknown fail
+  yet landed) lands: it makes a refused local path fail the install with a
+  non-zero exit, and a declarer whose Section 7.1 kind is unknown fail
   closed instead of being treated as local. Per the Regent's ruling, the
   non-zero exit closes before the final cut in any case.
 
-  Each evidence gap still open at the cut is listed as:
-  "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for:"
-  followed by the open items among these:
+  Each evidence gap still open at the cut is listed as: "No passing cell
+  yet evidences req-mf-016 as amended by 0.1.93 for:" followed by the open
+  items among these:
   - marketplace classification through marketplace resolution (clause
     (e)(3));
   - frozen anchor recompute (clause (h)).
