@@ -34,7 +34,8 @@
     "tests/unit/test_claude_marketplaces_registry.py::test_another_checkout_with_different_plugins_warns_with_the_remedy",
     "tests/unit/test_claude_marketplaces_registry.py::test_same_plugin_folders_behind_another_catalog_are_not_the_same_plugins",
     "tests/unit/test_claude_marketplaces_registry.py::test_the_report_fingerprints_the_other_copy_only_when_the_paths_differ",
-    "tests/unit/test_claude_marketplaces_registry.py::test_the_report_reads_the_registry_once_and_fingerprints_nothing_for_its_own_entry"
+    "tests/unit/test_claude_marketplaces_registry.py::test_the_report_reads_the_registry_once_and_fingerprints_nothing_for_its_own_entry",
+    "tests/integration/test_claude_known_marketplace_lifecycle.py::test_an_install_reads_the_claude_registry_once"
   ],
   "why_missed": "P-OWN-claude-native-plugin-registration only checked that apm install registers this checkout's entry and never overwrites another's, so no oracle asked which checkout Claude's name-resolved sessions load; amendment 2 (#6755): the record assumed checkout-local loading for every primitive and no real-harness cell exercised hooks across two checkouts. Folded #6411: the real-harness strict cells judged only whether the harness loaded the plugin, never what apm install and apm audit said about the blocking managed policy (#6744); and every J29 clone ran under its own HOME, so no cell shared one per-home known_marketplaces.json between two checkouts.; the read-count cell counted the helper, not the file",
   "negative_control": "mutation: src/apm_cli/native_plugins/claude_marketplaces.py:408 insert 'return None' in shared_marketplace_report -> tests/unit/test_claude_marketplaces_registry.py::test_another_checkout_with_different_plugins_warns_with_the_remedy 'assert len(logger.warnings) == 1' fails (no warning)"

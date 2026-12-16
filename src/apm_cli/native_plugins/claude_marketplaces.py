@@ -26,6 +26,7 @@ install that already committed the project's declaration.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -93,7 +94,39 @@ def _regular_bytes(path: Path) -> bytes:
 
 def _read_registry() -> tuple[Path, dict[str, Any]]:
     registry = known_marketplaces_path()
-    return registry, _read(registry)[1]
+    return registry, _read_shared(registry)[1]
+
+
+_REGISTRY_MEMO = "claude-known-marketplaces"
+
+
+def _read_shared(path: Path) -> tuple[bytes | None, dict[str, Any]]:
+    """:func:`_read` once per invocation for the read-only registry lookups (#6431).
+
+    The fast path's replay check and the full install it falls back to run in one
+    invocation scope and share this snapshot; each caller gets its own copy of the
+    object. Outside a scope (direct API callers) every call reads the file. An
+    unusable registry is never memoized; :func:`_merge` keeps its own reads for its
+    compare-and-swap and drops the snapshot once it publishes.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_REGISTRY_MEMO)
+    if memo is None:
+        return _read(path)
+    key = os.path.abspath(path)
+    if key not in memo:
+        memo[key] = _read(path)
+    raw, data = memo[key]
+    return raw, copy.deepcopy(data)
+
+
+def _forget_shared(path: Path) -> None:
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_REGISTRY_MEMO)
+    if memo is not None:
+        memo.pop(os.path.abspath(path), None)
 
 
 def _read(path: Path) -> tuple[bytes | None, dict[str, Any]]:
@@ -159,6 +192,7 @@ def _merge(
             temp_suffix=".tmp",
             before_publish=unchanged,
         ):
+            _forget_shared(path)  # later lookups in this invocation see what was published
             return True
     raise _Skip(f"{_text(path)} kept changing while APM updated it")
 
@@ -288,7 +322,7 @@ def register_project_marketplace(
         elif logger is not None:
             logger.info(report.message)
 
-    known_now = _read(target)[1]
+    known_now = _read_shared(target)[1]
     if name in known_now:
         report_elsewhere(known_now)  # the registry this install already read (#6431)
         return
@@ -570,7 +604,7 @@ def project_marketplace_settled(name: str, root: Path, *, claude_declared: bool)
         return (
             not _is_linked_worktree(checkout)
             and claude_trusts(checkout)
-            and _registered_path(_read(registry)[1].get(name)) == str(root)
+            and _registered_path(_read_shared(registry)[1].get(name)) == str(root)
         )
     except (_Skip, OSError, ValueError):
         return False
