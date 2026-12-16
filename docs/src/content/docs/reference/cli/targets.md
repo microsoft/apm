@@ -61,10 +61,11 @@ apm targets remove copilot       # remove from apm.yml targets:
 ### Team targets and `--target`
 
 `targets:` in `apm.yml` is the team set: every developer's install deploys
-it and `apm.lock.yaml` records only it. A `--target` naming a harness
-outside that set is refused before any write (exit 2) with
-`Run 'apm targets add <name>' ...`, so a one-off personal harness never
-enters the shared lockfile.
+it and `apm.lock.yaml` records only it. In a git checkout, a `--target`
+naming a harness outside that set deploys it as a personal harness (see
+below): it never enters the shared lockfile. Outside a git checkout there
+are no personal harnesses, and `--target` behaves as it did before team
+targets. CI and `--frozen` installs deploy the team set only.
 
 ### Personal harnesses (`--local`)
 
