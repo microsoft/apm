@@ -28,7 +28,7 @@ import re
 import sys
 from collections.abc import Iterable
 from typing import Any
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 CREDENTIAL_MASK = "********"
 CREDENTIAL_PRESENT = f"{CREDENTIAL_MASK} (set)"
@@ -884,6 +884,40 @@ def _access_shaped_ref(ref: str | None) -> tuple[str, str] | None:
     if len(value) >= _MIN_BARE_VALUE or redact_secrets(f"{key}={value}") != f"{key}={value}":
         return key, value
     return None
+
+
+def note_declared_value(value: str | None) -> None:
+    """Record one literal credential *value* (a native argument or env value) for masking.
+
+    The value itself is masked in process output wherever it appears, whatever
+    its shape; files that keep it are the caller's to refuse.
+    """
+    value = (value or "").strip()
+    if value:
+        _declare([("", value)])
+
+
+_VARIABLE_REFERENCE_RE = re.compile(r"\$\{[^}]*\}")
+
+
+def url_holds_literal_credential(url: str) -> bool:
+    """Whether *url* carries userinfo or a literal query value; ``${VAR}`` values do not count.
+
+    Its credential components are recorded for output masking either way, so a
+    caller that reports the URL never prints them.
+    """
+    note_declared_source(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return True
+    literal = [
+        (name, value)
+        for name, value in parse_qsl(parts.query, keep_blank_values=True)
+        if not _VARIABLE_REFERENCE_RE.fullmatch(value)
+    ]
+    bare = urlunsplit(parts._replace(query=urlencode(literal)))
+    return redact_url_userinfo(bare) != bare
 
 
 def note_declared_ref(ref: str | None) -> None:

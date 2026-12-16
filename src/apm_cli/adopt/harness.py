@@ -10,18 +10,44 @@ and never recorded. MCP environment and header values are recorded by name only.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
 from apm_cli.lens.readers.records import READERS
 from apm_cli.lens.readers.sources import ScanContext, _lookup, parse_document, resolve
+from apm_cli.lens.readers.walk import read_file
 from apm_cli.native_plugins.settings import ENABLED_KEY, MARKETPLACES_KEY
-from apm_cli.utils.path_security import read_regular_file
+from apm_cli.utils.credential_rendering import (
+    note_declared_value,
+    redact_secrets,
+    redact_url_userinfo,
+    url_holds_literal_credential,
+)
 
 # The harnesses whose settings declare marketplace plugins (record scope).
 _PLUGIN_HARNESSES = frozenset({"claude", "copilot"})
 _HTTP_TRANSPORTS = frozenset({"http", "sse", "streamable-http"})
+_REFERENCE = re.compile(r"\$\{[^}]*\}")
+
+
+def _args_carry_credential(args: list[str]) -> bool:
+    """Whether native *args* hold a literal credential (a ``--token`` value, a token shape).
+
+    Each literal is recorded with the mask-by-value owner; ``${VAR}`` references are safe.
+    """
+    carried = any("://" in arg and url_holds_literal_credential(arg) for arg in args)
+    words = [_REFERENCE.sub("", arg) for arg in args]
+    for index, word in enumerate(words):
+        if not word:
+            continue
+        flag = words[index - 1] if index else ""
+        flagged = bool(flag) and redact_secrets(f"{flag} {word}") != f"{flag} {word}"
+        if redact_secrets(word) != word or (flagged and redact_secrets(flag) == flag):
+            carried = True
+            note_declared_value(word.partition("=")[2] or word)
+    return carried
 
 
 def _relative(path: Path, root: Path) -> str:
@@ -44,12 +70,17 @@ def _documents(root: Path, *, user_scope: bool) -> Iterator[tuple[str, Any, Path
                 continue
             for found in resolve(source, ctx) or ():
                 path = Path(found.path)
+                result = read_file(
+                    found.path,
+                    source.max_bytes,
+                    follow_user_link=user_scope,
+                    root_owned=source.root_owned,
+                )
+                if result.status != "read" or result.data is None:
+                    continue
                 try:
-                    data = read_regular_file(path, follow_links=True)
-                    if len(data) > source.max_bytes:
-                        continue
-                    document = parse_document(data, source.format)
-                except (OSError, ValueError, TypeError):
+                    document = parse_document(result.data, source.format)
+                except (ValueError, TypeError):
                     continue
                 if isinstance(document, Mapping):
                     yield harness, source, path, document
@@ -99,6 +130,16 @@ def _plugin_finding(
         )
         return finding
     location, ref = resolved
+    if url_holds_literal_credential(location):
+        finding.update(
+            status="unsupported",
+            source=f"{market} ({redact_url_userinfo(location)})",
+            reason=(
+                f"Marketplace '{market}' source in {where} carries a credential; the plugin "
+                "is not recorded. Use a source URL without one."
+            ),
+        )
+        return finding
     finding.update(
         source=f"{market} ({location})",
         ref=ref,
@@ -111,10 +152,26 @@ def _plugin_finding(
 
 
 def _names_only(value: Any) -> dict[str, str]:
-    """Secret-bearing maps by name only: each value becomes a ``${NAME}`` reference."""
+    """Secret-bearing maps by name only: a literal value becomes a ``${NAME}`` reference.
+
+    A value that already holds a ``${VAR}`` reference (``Bearer ${TOKEN}``) is kept
+    as written; a literal is recorded with the mask-by-value owner and never copied.
+    """
     if not isinstance(value, Mapping):
         return {}
-    return {str(key): f"${{{key}}}" for key in value if isinstance(key, str) and key}
+    named: dict[str, str] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not key:
+            continue
+        if isinstance(item, str) and _REFERENCE.search(item):
+            literal = _REFERENCE.sub("", item)
+            if redact_secrets(literal) == literal:
+                named[key] = item
+                continue
+        if isinstance(item, str):
+            note_declared_value(item)
+        named[key] = f"${{{key}}}"
+    return named
 
 
 def _mcp_dependency(name: str, entry: Any) -> dict[str, Any] | None:
@@ -152,7 +209,36 @@ def _mcp_dependency(name: str, entry: Any) -> dict[str, Any] | None:
     return dependency
 
 
+def _credential_field(entry: Any) -> str | None:
+    """The field of a native MCP *entry* that holds a literal credential, if any."""
+    if not isinstance(entry, Mapping):
+        return None
+    for key in ("url", "httpUrl", "serverUrl"):
+        if isinstance(entry.get(key), str) and url_holds_literal_credential(entry[key]):
+            return key
+    args = entry.get("args")
+    if isinstance(args, list) and _args_carry_credential([str(arg) for arg in args]):
+        return "args"
+    return None
+
+
 def _mcp_finding(name: str, entry: Any, harness: str, where: str) -> dict[str, Any]:
+    field = _credential_field(entry)
+    if field is not None:
+        return {
+            "kind": "mcp",
+            "name": name,
+            "harness": harness,
+            "path": where,
+            "source": where,
+            "ref": None,
+            "status": "unsupported",
+            "reason": (
+                f"MCP server '{name}' in {where} holds a literal credential in {field}; "
+                "it is not recorded. Replace the value with a ${VAR} reference."
+            ),
+            "dependency": None,
+        }
     dependency = _mcp_dependency(name, entry)
     return {
         "kind": "mcp",

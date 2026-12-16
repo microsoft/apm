@@ -211,21 +211,23 @@ def _as_run(client: Any, native: object) -> object:
     """An unowned command entry as its harness runs it (#5478).
 
     Only adapter data fills it in: an ABSENT ``type`` reads as the documented
-    default (``omitted_command_type``), and at user scope an ABSENT key reads as
+    default (``omitted_command_type``, declared on the adapter class itself), and at user scope an ABSENT key reads as
     its ``unowned_user_omitted_fields`` value while a present empty object in
     ``unowned_user_empty_fields`` reads as absent. ``null``, remote and owned
     entries compare as written, so equality never widens what APM may own.
     """
     if not isinstance(native, dict) or "command" not in native or "url" in native:
         return native
+    # Each adapter declares its own defaults; a subclass never inherits them.
+    declared = vars(type(client))
     view = dict(native)
-    default = getattr(client, "omitted_command_type", None)
+    default = declared.get("omitted_command_type")
     if default is not None and "type" not in view:
         view["type"] = default
     if getattr(client, "user_scope", False):
-        for key, value in getattr(client, "unowned_user_omitted_fields", {}).items():
+        for key, value in declared.get("unowned_user_omitted_fields", {}).items():
             view.setdefault(key, value)
-        for key in getattr(client, "unowned_user_empty_fields", ()):
+        for key in declared.get("unowned_user_empty_fields", ()):
             if key in view and view[key] == {}:
                 del view[key]
     return view

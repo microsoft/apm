@@ -161,7 +161,11 @@ the author and target harness remain responsible for compliance.
   source is `unresolvable`: it is reported with the reason and never recorded,
   and the run still exits `0`. An MCP server is recorded as a self-defined
   `dependencies.mcp` entry; `env` and `headers` values are recorded by name
-  only, as `${NAME}` references. Native settings files are never edited.
+  only, as `${NAME}` references, and an existing `${VAR}` reference is kept as
+  written. An item whose URL, arguments or marketplace source holds a literal
+  credential (userinfo, a secret query value, a `--token` value) is reported
+  as `unsupported` by name and never recorded or printed. Native settings files
+  are never edited.
   A following `apm install` leaves an adopted MCP entry that matches the
   declaration (a Claude entry without `type` runs over stdio; a `copilot mcp
   add` entry with `env: {}` matches at user scope) in place and does not take

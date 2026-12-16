@@ -146,8 +146,6 @@ class ClaudeClientAdapter(CopilotClientAdapter):
     # Claude Code runs a command entry without ``type`` over stdio, the default
     # the renderer writes explicitly; read by the native comparison owner.
     omitted_command_type: str | None = "stdio"
-    unowned_user_omitted_fields: ClassVar[dict[str, object]] = {}
-    unowned_user_empty_fields: ClassVar[tuple[str, ...]] = ()
 
     _runtime_config_label: ClassVar[str] = "the project .mcp.json"
     _runtime_launch_command: ClassVar[str] = "claude"
