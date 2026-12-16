@@ -156,10 +156,11 @@ def directory_chain_problem(path: Path) -> tuple[Path, str] | None:
     its ``lstat`` (missing is :data:`MISSING_PROBLEM`, a link even dangling is
     :data:`LINK_PROBLEM`, any other failure is :data:`UNINSPECTED`), then its owner and
     rights. A folder another account controls could be swapped for a junction, so no
-    lookup ever goes through one. The known folder's own child is the one lookup made
-    before the known folder's security read (no non-administrator can replace the known
-    folder), so a machine without ``apm`` costs no security read (L4). A file outside
-    ProgramData has each of its ancestors checked instead.
+    lookup ever goes through one. The first folder's own child is the one lookup made
+    before the first folder's security read: that folder is the known folder or, for a
+    file outside ProgramData, a drive root, and no non-administrator can replace either
+    (a root is never a junction). So a machine without ``apm`` costs no security read
+    (L4). A file outside ProgramData has each of its ancestors checked instead.
     """
     import os
 

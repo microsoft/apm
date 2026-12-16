@@ -105,6 +105,12 @@ def test_a_link_loop_above_the_admin_file_is_refused_not_a_crash(tmp_path) -> No
         admin_source.read_trusted(tmp_path / "loop" / "admin.yml", system=False)
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="the POSIX lstat fast path; on Windows the walk decides each folder above a "
+    "missing one first (#6724 R2), and the absent-apm cost is pinned by "
+    "test_admin_windows::test_an_absent_apm_folder_reads_absent_without_a_security_read",
+)
 def test_an_absent_admin_file_costs_no_open(tmp_path, monkeypatch) -> None:
     """No admin file: one lstat, no open (the install-noop budget's invariant)."""
     opened = []
