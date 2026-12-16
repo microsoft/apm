@@ -5,20 +5,13 @@ from __future__ import annotations
 import errno
 import re
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
 from ..core.deprecations import deprecation_message
 from ..mcp_transport import POLICY_TRANSPORTS, canonical_transport_names
 from ..models.extension_keys import is_extension_key
-from ..models.openapm_schema_id import (
-    SCHEMA_BASE,
-    SchemaVersion,
-    is_newer,
-    parse_schema_id,
-    parse_version,
-)
 from ..utils.diagnostics import printable_ascii_text
 from ..utils.yaml_io import load_yaml_str
 from .schema import (
@@ -41,6 +34,12 @@ from .schema import (
     SecurityPolicy,
     UnmanagedFilesPolicy,
 )
+
+if TYPE_CHECKING:  # pragma: no cover - type-checking only
+    from ..models.openapm_schema_id import SchemaVersion
+
+# The shared OpenAPM schema-id grammar is imported where a pin is read, so an
+# unpinned policy (the common case) never loads it (install import budget).
 
 # Valid enum values for schema fields
 _VALID_ENFORCEMENT = {"warn", "block", "off"}
@@ -108,17 +107,19 @@ class UnsupportedPolicySchemaError(PolicyValidationError):
 # major, the newest published policy schema it reads. A later version of a
 # known major loads under these rules plus the forward-compatibility rules
 # (req-pl-009), and any other major is refused.
-POLICY_SCHEMA_URI = f"{SCHEMA_BASE}policy-v0.1.schema.json"
 # Major 1 joins, with its published ids, in the PR that publishes a policy
 # 1.x schema (record 7762636920); until then a major-1 id is an unknown major.
 _NEWEST_KNOWN = {0: "0.1"}
 # From major 1 on, only the policy ids #6299 published are known: an unpublished
 # id at or below the newest fails closed as unknown.
 _PUBLISHED_FROM_MAJOR_1: frozenset[str] = frozenset()
+_POLICY_SCHEMA_ID = "policy-v0.1.schema.json"
 
 
 def _reads(version: SchemaVersion) -> SchemaVersion:
     """The newest version this APM reads of *version*'s major."""
+    from ..models.openapm_schema_id import parse_version
+
     known = parse_version(_NEWEST_KNOWN[version.major])
     if known is None:  # pragma: no cover - the table holds published versions only
         raise ValueError(f"unparseable reader version {_NEWEST_KNOWN[version.major]!r}")
@@ -130,6 +131,8 @@ def _newer_than_reader(version: SchemaVersion) -> bool:
     if version.major == 0:
         # Every published 0.1.x revision (policy-v0.1.92) reads as 0.1.
         return (version.major, version.minor) > (known.major, known.minor)
+    from ..models.openapm_schema_id import is_newer
+
     return is_newer(version, known)
 
 
@@ -152,7 +155,9 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
         return None
     pin = data["$schema"]
     majors = " or ".join(f"major {major}" for major in sorted(_NEWEST_KNOWN))
-    remedy = f"Upgrade APM, or set $schema to {POLICY_SCHEMA_URI}"
+    from ..models.openapm_schema_id import SCHEMA_BASE, parse_schema_id
+
+    remedy = f"Upgrade APM, or set $schema to {SCHEMA_BASE}{_POLICY_SCHEMA_ID}"
     version = parse_schema_id(pin, "policy")
     if version is not None and version.major in _NEWEST_KNOWN and _unpublished(pin, version):
         version = None
@@ -217,7 +222,11 @@ _NEWER_SCHEMA_RE = re.compile(r"policy uses schema (\S+), newer than this APM su
 def _notice_version(warning: str) -> SchemaVersion | None:
     """The version a newer-schema notice names, read through the shared grammar."""
     match = _NEWER_SCHEMA_RE.match(warning)
-    return parse_version(match.group(1)) if match else None
+    if not match:
+        return None
+    from ..models.openapm_schema_id import parse_version
+
+    return parse_version(match.group(1))
 
 
 def normalize_schema_notices(warnings: list[str]) -> list[str]:
@@ -264,6 +273,8 @@ def with_policy_contract(policy: ApmPolicy, pin: str | None, required: bool) -> 
 
 
 def _contract_version(pin: str) -> tuple:
+    from ..models.openapm_schema_id import parse_schema_id
+
     version = parse_schema_id(pin, "policy")
     return version.sort_key() if version is not None else (-1,)
 
