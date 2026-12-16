@@ -923,20 +923,25 @@ def test_two_invocations_in_one_process_share_no_seal_trust(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside_invocation: None
 ) -> None:
     """Each command's invocation scope starts with no seal and no trust: a second
-    invocation in the same process (CliRunner, repeated invoke()) hashes again."""
+    invocation in the same process (CliRunner, repeated invoke()) hashes again.
+    The first scope runs under this platform's ctime rule, as production does: the
+    cross-invocation trust property is proven on POSIX, and is vacuous on Windows,
+    where ctime is the creation time and no stamp is ever trusted (its read hashes
+    once). On Windows a path stat and a descriptor stat can differ too."""
     import hashlib
 
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.utils.sealed_files import member_digest, read_sealed, seal_image
-    from apm_cli.utils.stat_token import stamp_of
+    from apm_cli.utils.stat_token import platform_ctime_is_change_time, stamp_of
 
     hashes: list[int] = []
     real_sha256 = hashlib.sha256
     monkeypatch.setattr(hashlib, "sha256", lambda *x: hashes.append(1) or real_sha256(*x))
+    rule = platform_ctime_is_change_time()
     with invocation_scope():
         image, members = _trusted_image(tmp_path, ("a",))
         member = members["skills/a/SKILL.md"]
-        assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
+        assert read_sealed(member, ctime_is_change_time=rule) == member.read_bytes()
         # Stamped once the file has settled, so the trusted read below is deterministic.
         seal_image(
             image,
@@ -945,11 +950,11 @@ def test_two_invocations_in_one_process_share_no_seal_trust(
             owner="probe",
             stamps={"skills/a/SKILL.md": stamp_of(os.stat(member))},
             verified_at={"skills/a/SKILL.md": time.time_ns() + 10_000_000_000},
-            ctime_is_change_time=True,
+            ctime_is_change_time=rule,
         )
         hashes.clear()
-        assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
-        assert hashes == [], _trust_evidence(member)
+        assert read_sealed(member, ctime_is_change_time=rule) == member.read_bytes()
+        assert hashes == ([] if rule else [1]), _trust_evidence(member)
     with invocation_scope():
         assert member_digest(member) is None
         seal_image(
