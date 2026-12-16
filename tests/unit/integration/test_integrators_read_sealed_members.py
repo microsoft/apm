@@ -473,3 +473,33 @@ def test_a_kept_root_swapped_for_a_link_to_another_sealed_image_is_refused(
 
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
         _require_sealed_members_present((modules / "a").resolve(), [], modules / "a")
+
+
+def test_a_sealed_hook_package_json_edited_after_the_seal_is_refused(tmp_path: Path) -> None:
+    """The governing package.json picks the Node module type of deployed hooks."""
+    from apm_cli.integration.hook_bundle import _hook_module_type
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, "package.json", '{"type": "commonjs"}')
+    image = member.parent
+    (image / "hooks").mkdir()
+    member.write_text('{"type": "module"}', encoding="utf-8")
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        _hook_module_type(image, image / "hooks")
+
+
+def test_a_sealed_primitive_edited_after_the_seal_is_refused_by_the_index(
+    tmp_path: Path,
+) -> None:
+    """The primitive index digests package files for the update plan."""
+    from apm_cli.install.primitive_index import _file_digest
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, ".apm/prompts/p.prompt.md", _ORIGINAL)
+    image = member.parents[2]
+    assert _file_digest(image, member) is not None
+    member.write_text(_ORIGINAL.replace("kept", "edited"), encoding="utf-8")
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        _file_digest(image, member)
