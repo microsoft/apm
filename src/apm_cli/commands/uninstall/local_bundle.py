@@ -52,6 +52,31 @@ def _is_bundle_path(package: str) -> bool:
     return path.exists() and looks_like_local_bundle(path)
 
 
+def declared_bundle_aliases(
+    packages: tuple[str, ...] | list[str], current_deps: list, lockfile: Any, *, scope: Any
+) -> tuple[str, ...]:
+    """Each bundle path that ``apm install`` recorded as a declared entry, as that entry.
+
+    ``apm install <bundle folder>`` for Claude records the bundle the way a user
+    declares it (#6823), so the path the user typed uninstalls that entry.
+    """
+    from ...core.scope import is_user_scope
+    from ...install.bundle_route import declared_bundle_path
+
+    aliased = []
+    for package in packages:
+        if (
+            _is_bundle_path(package)
+            and select_manifest_dependency(package, current_deps, lockfile).status
+            is DependencySelectionStatus.NOT_FOUND
+        ):
+            spec = declared_bundle_path(Path(package), user_scope=is_user_scope(scope))
+            found = select_manifest_dependency(spec, current_deps, lockfile).status
+            package = spec if found is DependencySelectionStatus.MATCHED else package
+        aliased.append(package)
+    return tuple(aliased)
+
+
 def _is_bare_name(package: str) -> bool:
     return not DependencyReference.is_local_path(package) and not any(
         sep in package for sep in ("/", "@", ":")

@@ -89,7 +89,7 @@ from .engine import (
     retire_dropped_approvals,
 )
 from .hook_absence import absence_proven, held_hook_scripts, root_identity
-from .local_bundle import uninstall_selected_local_bundles
+from .local_bundle import declared_bundle_aliases, uninstall_selected_local_bundles
 from .local_reanchor import (
     _UNSAVED_LOCK,
     _abort_unsaved_reanchor,
@@ -1185,6 +1185,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
         lockfile_path = get_lockfile_path(apm_dir)
         lockfile = LockFile.read(lockfile_path)
 
+        packages = declared_bundle_aliases(packages, current_deps, lockfile, scope=scope)
         # A local bundle is not in apm.yml; its hooks leave through the hook owner (#3700).
         if uninstall_selected_local_bundles(
             packages,

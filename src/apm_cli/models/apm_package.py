@@ -82,7 +82,10 @@ __all__ = [  # noqa: RUF022
 # anchors for relative ``local_path`` deps depending on which parent package
 # declared them. Sharing one APMPackage instance across both would let the
 # resolver mutate ``source_path`` and poison the cache for the other consumer.
-_apm_yml_cache: dict[tuple[Path, Path | None, bool], "APMPackage"] = {}
+# Each entry carries the manifest's stat signature when it was read: a lookup
+# whose file has since been rewritten misses, so no caller can read a stale
+# parse after any writer changes apm.yml (#6823).
+_apm_yml_cache: dict[tuple[Path, Path | None, bool], tuple[tuple[int, ...], "APMPackage"]] = {}
 # Guards every structural mutation of ``_apm_yml_cache``. The parallel
 # pre-download executor and the BFS resolver pool both insert entries from
 # worker threads while ``invalidate_apm_yml_cache_entry`` iterates the dict;
@@ -1004,22 +1007,27 @@ class APMPackage:
         """Load an APM package from an ``apm.yml`` file.
 
         Results are cached by ``(resolved apm.yml path, resolved source_path,
-        create_config)`` for the lifetime of the process. ``source_path`` is
-        part of the cache identity so two logical loads of the same file with
-        different anchors for relative ``local_path`` dependencies each get
-        their own package instance.
+        create_config)`` for the lifetime of the process, and served only while
+        the file's stat signature (mtime, ctime, size, inode) is unchanged, so a
+        rewrite of the manifest is always re-read. ``source_path`` is part of
+        the cache identity so two logical loads of the same file with different
+        anchors for relative ``local_path`` dependencies each get their own
+        package instance.
         """
         from apm_cli.utils.realpath import resolve_path
 
-        if not apm_yml_path.exists():
-            raise FileNotFoundError(f"apm.yml not found: {apm_yml_path}")
+        try:
+            stat = apm_yml_path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            raise FileNotFoundError(f"apm.yml not found: {apm_yml_path}") from None
+        signature = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
 
         resolved = resolve_path(apm_yml_path)
         resolved_source = resolve_path(source_path) if source_path is not None else None
         cache_key = (resolved, resolved_source, create_config)
         cached = _apm_yml_cache.get(cache_key)
-        if cached is not None:
-            return cached
+        if cached is not None and cached[0] == signature:
+            return cached[1]
 
         # Snapshot BEFORE reading the file: if an invalidation lands while
         # this thread parses (a concurrent rewrite of the manifest), the
@@ -1049,7 +1057,7 @@ class APMPackage:
         )
         with _apm_yml_cache_lock:
             if _apm_yml_cache_generation == generation_snapshot:
-                _apm_yml_cache[cache_key] = result
+                _apm_yml_cache[cache_key] = (signature, result)
         return result
 
     def get_apm_dependencies(self) -> list[DependencyReference]:

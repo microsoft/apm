@@ -187,6 +187,7 @@ def install_local_bundle(  # noqa: PLR0913
             if bundle_declares_mcp(bundle_info) and bundle_info.source_dir is not None
             else [],
             bundle_arg=bundle_arg,
+            archive=bundle_info.is_archive,
             logger=logger,
         )
         bundle_lsp_deps = (
