@@ -11,10 +11,12 @@ from __future__ import annotations
 import ast
 import contextlib
 import hashlib
+import json
 import os
 import re
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -776,6 +778,148 @@ def test_a_native_root_mode_change_misses(project: Path, capsys) -> None:
     capsys.readouterr()
 
     skill.chmod(0o666)
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+_CLAUDE_ROW = (
+    "  native_plugin:\n    name: x\n    root: .agents/plugins/x\n"
+    f"    fingerprint: sha256:{'0' * 64}\n"
+    "    marketplace:\n      name: m\n      path: ./.agents/plugins\n"
+    "  native_declared:\n  - claude\n"
+)
+
+
+def _claude_registered(project: Path) -> Path:
+    """A native row Claude loads, as Claude's registry lists it after a session."""
+    with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+        handle.write(_CLAUDE_ROW)
+    plugins = project.parent / "user" / ".claude" / "plugins"
+    tree = plugins / "cache" / "m" / "x" / "1.0.0"
+    (tree / "skills" / "s").mkdir(parents=True)
+    (tree / "skills" / "s" / "SKILL.md").write_text("---\nname: s\n---\nX.\n", "utf-8")
+    known = {"m": {"source": {"source": "directory", "path": str(project)}}, "o": {"a": 1}}
+    (plugins / "known_marketplaces.json").write_text(json.dumps(known), "utf-8")
+    install = {"scope": "project", "projectPath": str(project), "installPath": str(tree)}
+    installed = {"version": 2, "plugins": {"x@m": [install], "y@o": [{"scope": "user"}]}}
+    (plugins / "installed_plugins.json").write_text(json.dumps(installed), "utf-8")
+    return plugins
+
+
+def _edit_json(path: Path, change: Callable[[dict], None]) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    change(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _set_key(data: dict, path: tuple[str, ...], value: object) -> None:
+    for key in path[:-1]:
+        data = data[key]
+    data[path[-1]] = value
+
+
+_CLAUDE_MISSES: dict[str, Callable[[Path], None]] = {
+    "our marketplace entry edited": lambda p: _edit_json(
+        p / "known_marketplaces.json", lambda d: _set_key(d, ("m", "source", "path"), "/elsewhere")
+    ),
+    "our marketplace entry removed": lambda p: _edit_json(
+        p / "known_marketplaces.json", lambda d: d.pop("m")
+    ),
+    "uninstalled out of band": lambda p: _edit_json(
+        p / "installed_plugins.json", lambda d: d["plugins"].pop("x@m")
+    ),
+    "installed twice for this checkout": lambda p: _edit_json(
+        p / "installed_plugins.json", lambda d: d["plugins"]["x@m"].append(d["plugins"]["x@m"][0])
+    ),
+    "install path outside claude": lambda p: _edit_json(
+        p / "installed_plugins.json",
+        lambda d: _set_key(d["plugins"]["x@m"][0], ("installPath",), str(p.parent.parent)),
+    ),
+    "install tree tampered": lambda p: (
+        p / "cache" / "m" / "x" / "1.0.0" / "skills" / "s" / "SKILL.md"
+    ).write_text("tampered\n", "utf-8"),
+    "install tree mode widened": lambda p: (
+        p / "cache" / "m" / "x" / "1.0.0" / "skills" / "s" / "SKILL.md"
+    ).chmod(0o666),
+    "install tree deleted": lambda p: shutil.rmtree(p / "cache" / "m" / "x"),
+    "registry not json": lambda p: (p / "installed_plugins.json").write_text("{", "utf-8"),
+    "registry a link": lambda p: (
+        (p / "known.real").write_bytes((p / "known_marketplaces.json").read_bytes()),
+        (p / "known_marketplaces.json").unlink(),
+        (p / "known_marketplaces.json").symlink_to(p / "known.real"),
+    ),
+}
+
+
+@pytest.mark.parametrize("change", sorted(_CLAUDE_MISSES))
+def test_a_claude_registry_change_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys, change: str
+) -> None:
+    """#6332 item 5 (red at main: Claude's registry was no verdict input): a hit skips
+    the native registration check, so each change to this row's registration misses."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    plugins = _claude_registered(project)
+    (plugins / "cache" / "m" / "x" / "1.0.0" / "skills" / "s" / "SKILL.md").chmod(0o600)
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    _CLAUDE_MISSES[change](plugins)
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+def test_claude_rewriting_an_unrelated_entry_keeps_the_hit(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Only this row's entries are keyed, never the whole registry file, and each
+    registry file is opened once per hit (the count trap of the Claude key)."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    plugins = _claude_registered(project)
+    _record()
+    capsys.readouterr()
+    _edit_json(plugins / "known_marketplaces.json", lambda d: _set_key(d, ("o", "a"), 2))
+    _edit_json(plugins / "installed_plugins.json", lambda d: d["plugins"].pop("y@o"))
+    opened: list[str] = []
+    real_open = os.open
+
+    def counted(path, *args, **kwargs):
+        opened.append(os.fspath(path))
+        return real_open(path, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "open", counted)
+        hit = verdict_record.replay(["install"])
+
+    assert hit is True
+    assert "up to date in " in capsys.readouterr().out
+    for name in ("known_marketplaces.json", "installed_plugins.json"):
+        assert sum(path.endswith(name) for path in opened) == 1, opened
+
+
+_PENDING_NATIVE_WORK = {
+    # codex_plugins/ledger.ledger_path_for: only the full run's Codex client settles it.
+    "codex ownership ledger": ".codex-native/ownership.json",
+    # native_plugins/claude_marketplaces._receipt_path: a release the full run owes (#5258).
+    "claude release receipt": "home:claude-known-marketplaces.json",
+}
+
+
+@pytest.mark.parametrize("work", sorted(_PENDING_NATIVE_WORK))
+def test_pending_native_work_misses(project: Path, capsys, work: str) -> None:
+    """QL proof (1): a hit skips native_replay.refusal, so a marker of pending native
+    work appearing after the record (a Codex ledger, a Claude release receipt) misses."""
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+    rel = _PENDING_NATIVE_WORK[work]
+    path = _home(project) / rel[5:] if rel.startswith("home:") else project / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"pending": true}\n', encoding="utf-8")
 
     assert verdict_record.replay(["install"]) is False
     assert capsys.readouterr().out == ""

@@ -39,15 +39,13 @@ def refusal(project_root: Path, lock: Any, targets: Any, policy: Any = None) -> 
         return "claude marketplace registration" if project_release_pending(project_root) else None
     from apm_cli.claude_plugins.registrar import native_ownership, project_replay_refusal
     from apm_cli.install import verdict_record
-    from apm_cli.native_plugins.scopes import CLAUDE
 
-    # The verified-state record keys each native root's bytes and file modes and
-    # both settings files, but not Claude's registry (a user file): a row Claude
-    # may load never records, so each run re-checks here (#6361, #6332).
-    if any(
-        own.declared is None or CLAUDE in own.declared for own in native_ownership(lock).values()
-    ):
-        verdict_record.unknown("claude native plugin")
+    # The verified-state record keys each native root's bytes and file modes, both
+    # settings files, and Claude's registry entries for a row Claude loads
+    # (install/verdict_claude.py); a row whose harnesses the lock does not record
+    # never records, so each run re-checks here (#6361, #6332).
+    if any(own.declared is None for own in native_ownership(lock).values()):
+        verdict_record.unknown("native plugin harnesses unknown")
     try:
         return project_replay_refusal(
             modules_dir=modules_dir,

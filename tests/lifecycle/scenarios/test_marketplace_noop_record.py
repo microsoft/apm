@@ -80,8 +80,8 @@ def _target(world: World, *targets: str) -> None:
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
 
-def _converge(world: World, *targets: str) -> None:
-    """Install the catalog plugin, prove the no-op once (it records), trace after."""
+def _converge(world: World, *targets: str, before_record=None) -> None:
+    """Install the catalog plugin, then prove the no-op once: it records."""
     # A CA directory turns the record off (verdict_record._NO_HIT_ENV); these cells need it on.
     world.env.pop("SSL_CERT_DIR", None)
     world.env["APM_INSTALL_FAST_PATH"] = "verdict"
@@ -93,6 +93,8 @@ def _converge(world: World, *targets: str) -> None:
     lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
     assert f"discovered_via: {MARKETPLACE_NAME}" in lock, "precondition: a catalog row"
     assert "native_plugin:" in lock, "precondition: a native row"
+    if before_record is not None:
+        before_record(world)
     recorded = _run(world, "install")  # a verified no-op: it writes the record
     assert "[i] verdict record: recorded" in recorded, recorded
 
@@ -140,12 +142,20 @@ def _drop_settings_entry(world: World) -> None:
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
+def _edit_claude_settings(world: World) -> None:
+    """Copilot-only world: Claude's project settings are keyed too (native_replay)."""
+    path = world.project / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"enabledPlugins": {"other@elsewhere": true}}\n', encoding="utf-8")
+
+
 DOUBTS = {
     "native-file-tampered": _tamper,
     "native-file-truncated": _truncate,
     "native-file-missing": _delete,
     "native-file-mode-widened": _widen_mode,
     "copilot-settings-entry-edited": _drop_settings_entry,
+    "claude-settings-edited": _edit_claude_settings,
 }
 
 
@@ -238,16 +248,78 @@ def test_a_policy_that_denies_the_source_refuses_the_repeat(
     assert "p-skill" in output, output
 
 
-def test_a_row_claude_may_load_still_re_proves_every_repeat(lifecycle_world: World) -> None:
-    """QL (e), the named residual: Claude's marketplace registry is a user file the
-    record does not key, so a native row declared for Claude never records."""
+def _claude_plugins(world: World) -> Path:
+    configured = world.env.get("CLAUDE_CONFIG_DIR")
+    return (Path(configured) if configured else world.home / ".claude") / "plugins"
+
+
+def _marketplace(world: World) -> str:
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    rows = [row for row in lock["dependencies"] if row.get("native_plugin")]
+    return rows[0]["native_plugin"]["marketplace"]["name"]
+
+
+def _claude_session_installed(world: World) -> None:
+    """What a Claude session leaves after loading the plugin: its install entry and tree."""
+    plugins, marketplace = _claude_plugins(world), _marketplace(world)
+    tree = plugins / "cache" / marketplace / _PLUGIN / "1.0.0"
+    (tree / "skills" / _PLUGIN).mkdir(parents=True)
+    (tree / "skills" / _PLUGIN / "SKILL.md").write_text("Claude's copy.\n", encoding="utf-8")
+    install = {"scope": "project", "projectPath": str(world.project), "installPath": str(tree)}
+    installed = {"version": 2, "plugins": {f"{_PLUGIN}@{marketplace}": [install]}}
+    (plugins / "installed_plugins.json").write_text(json.dumps(installed), encoding="utf-8")
+
+
+def test_a_claude_loaded_catalog_plugin_replays_until_its_registration_changes(
+    lifecycle_world: World,
+) -> None:
+    """INT/QL ruling (red at main: a row Claude loads never recorded): a converged
+    Claude + Copilot catalog row is served by the record; removing its registry entry
+    out of band misses, and the full run registers it again (#6361's check)."""
     world = lifecycle_world
     trusted = {"projects": {str(world.project.resolve()): {"hasTrustDialogAccepted": True}}}
     (world.home / ".claude.json").write_text(json.dumps(trusted), encoding="utf-8")
-    _converge(world, "claude", "copilot")
+    _converge(world, "claude", "copilot", before_record=_claude_session_installed)
+    known = _claude_plugins(world) / "known_marketplaces.json"
+    marketplace = _marketplace(world)
+    assert _HIT in _run(world, "install")
 
+    data = json.loads(known.read_text(encoding="utf-8"))
+    entry = data.pop(marketplace)
+    known.write_text(json.dumps(data), encoding="utf-8")
     result = driver.run(world, ("install",))
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert _HIT not in result.stderr, result.stderr
-    assert "no-op form unknown: claude native plugin" in result.stderr, result.stderr
+    assert json.loads(known.read_text(encoding="utf-8"))[marketplace] == entry
+
+
+def _durable(world: World) -> dict[str, bytes]:
+    """The lock, the native roots and the settings an install writes, by content."""
+    files = {"apm.lock.yaml": (world.project / "apm.lock.yaml").read_bytes()}
+    for name in (".agents", ".github", ".claude"):
+        for path in sorted((world.project / name).rglob("*")):
+            if path.is_file():
+                files[path.relative_to(world.project).as_posix()] = path.read_bytes()
+    return files
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_deny_after_a_hit_is_decided_as_the_full_run_decides(
+    lifecycle_world: World, scope: str
+) -> None:
+    """QL proof (2): `apm deny` writes apm.yml or the user config (both verdict
+    inputs), so the next install misses, and its outcome equals a forced full run's."""
+    world = lifecycle_world
+    _converge(world)
+    assert _HIT in _run(world, "install"), "precondition: a recorded hit"
+    _run(world, "deny", f"{_REPO}/{_DIR}", *(("--user",) if scope == "user" else ()))
+
+    decided = driver.run(world, ("install",))
+    after = _durable(world)
+    world.env["APM_INSTALL_FAST_PATH"] = "off"
+    full = driver.run(world, ("install",))
+
+    assert _HIT not in decided.stderr, decided.stderr
+    assert decided.returncode == full.returncode, decided.stdout + full.stdout
+    assert _durable(world) == after, "the full run changed what the decided install left"
