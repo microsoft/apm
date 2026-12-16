@@ -67,14 +67,17 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
 )
 from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's public surface)
     _name_import_withholds,
+    _read_hinted,
     _record_hint,
     _record_withheld,
     _withhold_imported_hooks,
+    _write_hinted,
     local_remedy,
     merged_config_files,
     name_conflict_withholds,
     name_kept_personal,
     name_stated_override,
+    new_harness_hints,
     note_personal_changes,
     note_withheld_hooks,
     retire_unstated,
@@ -304,32 +307,6 @@ def _remember_left_team(project_root: Path, team: Iterable[str]) -> None:
     known = set(_read_state(project_root).get("left_team") or ())
     if gone - known:
         _write_state(project_root, "left_team", sorted(known | gone))
-
-
-def _read_hinted(project_root: Path) -> set[str]:
-    names = _read_state(project_root).get("hinted")
-    return set(names) if isinstance(names, list) else set()
-
-
-def _write_hinted(project_root: Path, names: set[str]) -> None:
-    _write_state(project_root, "hinted", sorted(names))
-
-
-def new_harness_hints(
-    project_root: Path, saved: Iterable[str], team: Iterable[str], detected: PersonalChoice
-) -> list[str]:
-    """One line per harness found here that is neither saved for this clone nor the team's.
-
-    Each harness is named once per clone (recorded in the clone's state dir);
-    it is never deployed until the developer adds it.
-    """
-
-    hinted = _read_hinted(project_root)
-    known = {*saved, *team, *hinted}
-    new = [name for name in detected.harnesses if name not in known]
-    if new:
-        _write_hinted(project_root, hinted | set(new))
-    return [f"Found {name} ({detected.source}); {local_remedy(name)}" for name in new]
 
 
 def personal_targets(split: TargetSplit, choice: PersonalChoice) -> PersonalChoice:
