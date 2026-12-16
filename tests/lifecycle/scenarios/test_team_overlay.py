@@ -2404,7 +2404,7 @@ def test_a_target_policy_judges_where_the_team_lsp_write_lands(tmp_path: Path) -
     _lsp_team(world, "copilot")
     bob = world.dev("bob", harness="claude")
     lsp = bob.project / ".github" / "lsp.json"
-    before = lsp.read_bytes() if lsp.is_file() else None
+    lsp.unlink(missing_ok=True)  # the service write must create it for this run
     policy = tmp_path / "claude-only.yml"
     policy.write_text(
         'name: claude-only\nversion: "1.0"\nenforcement: block\n'
@@ -2417,7 +2417,7 @@ def test_a_target_policy_judges_where_the_team_lsp_write_lands(tmp_path: Path) -
 
     args = _args(bob, result)
     assert result.returncode != 0, args
-    assert (lsp.read_bytes() if lsp.is_file() else None) == before, args
+    assert not lsp.exists(), args
     assert "copilot" in result.stdout + result.stderr, args
 
 
