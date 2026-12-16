@@ -763,3 +763,231 @@ def test_a_literal_arriving_after_the_pick_is_checked_against_it(
     assert "consumer -> org/parent@HEAD -> org/shared@<1.5" in diagnostic, diagnostic
     assert f"org/mid@HEAD -> org/shared@{pin * 40}\n" in diagnostic, diagnostic
     assert not (tmp_path / "apm.lock.yaml").exists(), diagnostic
+
+
+def test_a_late_literal_is_checked_against_a_replayed_pick(tmp_path: Path) -> None:
+    """#6797 round 5 (Copilot, integrity): the ``^1.2.0``/``<1.5`` diamond replays the
+    lock's v1.4.2 at commit c; org/deep -> org/mid later pins org/shared at commit d.
+    The replayed pick's commit is the lock's resolved_commit, so the pin is checked
+    against it and the non-frozen install fails closed naming both chains."""
+    modules = tmp_path / "apm_modules" / "org"
+    _manifest(modules / "other", "other", ["org/shared#^1.2.0"])
+    _manifest(modules / "parent", "parent", ["org/shared#<1.5"])
+    _manifest(modules / "deep", "deep", ["org/mid"])
+    _manifest(modules / "mid", "mid", ["org/shared#" + "d" * 40])
+    _manifest(tmp_path, "consumer", ["org/other", "org/parent", "org/deep"])
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="org/shared",
+            resolved_ref="v1.4.2",
+            resolved_commit="c" * 40,
+            version="1.4.2",
+            constraint="^1.2.0",
+            resolved_by="org/other",
+        )
+    )
+    tags = (("v1.4.2", "c"), ("v1.9.0", "d"))
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=_tag_download("v1.4.2", tags),
+        reference_resolver=_tag_resolver(tags),
+        existing_lockfile=lock,
+    ).resolve_dependencies(tmp_path)
+
+    assert not graph.is_valid()
+    diagnostic = "\n".join(graph.resolution_errors)
+    assert "consumer -> org/parent@HEAD -> org/shared@<1.5" in diagnostic, diagnostic
+    assert "org/mid@HEAD -> org/shared@" + "d" * 40 + "\n" in diagnostic, diagnostic
+    assert not (tmp_path / "apm.lock.yaml").exists(), diagnostic
+
+
+def test_conflicting_literals_queued_after_the_excluding_edge_are_discarded_unseen(
+    tmp_path: Path,
+) -> None:
+    """#6797 round 5 (Copilot, FLNwL class): roots org/parent then org/shared ``^1.2.0``;
+    org/parent needs ``<1.5`` and shared@v1.9.0 pins org/shared at two different
+    commits. The ``<1.5`` edge is seen first and re-selects v1.4.2, so v1.9.0's two
+    conflicting pins are discarded unseen and never compared: v1.4.2 installs."""
+    _manifest(tmp_path / "apm_modules" / "org" / "parent", "parent", ["org/shared#<1.5"])
+    _manifest(tmp_path, "consumer", ["org/parent", "org/shared#^1.2.0"])
+    tags = (("v1.4.2", "c"), ("v1.9.0", "d"))
+    pins = ["org/shared#" + "d" * 40, "org/shared#" + "e" * 40]
+
+    def download(dep_ref, modules_dir, parent_chain=""):
+        if dep_ref.ref_kind == "semver":
+            pick = getattr(dep_ref, "range_pick", None)
+            dep_ref.reference = next((t for t, _ in tags if t.lstrip("v") == pick), "v1.9.0")
+            path = dep_ref.get_install_path(modules_dir)
+            own = pins if dep_ref.reference == "v1.9.0" else []
+            _manifest(path, f"shared-{dep_ref.reference}", own)
+            invalidate_apm_yml_cache_entry(path / "apm.yml")
+        return dep_ref.get_install_path(modules_dir)
+
+    refs = _tag_resolver(tags)
+    refs.resolve_git_reference = lambda dep: Mock(resolved_commit=dep.reference)
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=download,
+        reference_resolver=refs,
+    ).resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    assert graph.dependency_tree.get_node("org/shared").dependency_ref.reference == "v1.4.2"
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.2"
+
+
+_SENTINEL = "org/sentinel"
+
+
+def _release_graph(tmp_path: Path, roots: list[str], deps: dict) -> tuple:
+    """Resolve *roots* over releases ``deps[(key, tag)] -> edges``; return the graph, the
+    number of resolver passes (restarts + 1) and the final tag per identity. Passes are
+    counted at the download boundary: every pass fetches the sentinel root once."""
+    _manifest(tmp_path, "consumer", [_SENTINEL, *roots])
+    tags = sorted({tag for _key, tag in deps if tag})
+
+    def listing(dep):
+        key = dep.get_unique_key()
+        return [
+            RemoteRef(name=tag, ref_type=GitReferenceType.TAG, commit_sha=tag[1] * 40)
+            for k, tag in deps
+            if k == key
+        ]
+
+    refs = Mock()
+    refs.list_remote_refs = listing
+
+    passes = []
+
+    def download(dep_ref, modules_dir, parent_chain=""):
+        key = dep_ref.get_unique_key()
+        if key == _SENTINEL:
+            passes.append(1)
+            path = dep_ref.get_install_path(modules_dir)
+            _manifest(path, "sentinel", [])
+            return path
+        if dep_ref.ref_kind == "semver":
+            pick = getattr(dep_ref, "range_pick", None)
+            dep_ref.reference = f"v{pick}" if pick else max(t for k, t in deps if k == key)
+        path = dep_ref.get_install_path(modules_dir)
+        _manifest(path, key.split("/")[1], deps[(key, dep_ref.reference)])
+        invalidate_apm_yml_cache_entry(path / "apm.yml")
+        return path
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=download,
+        reference_resolver=refs,
+    ).resolve_dependencies(tmp_path)
+    final = {}
+    if graph.is_valid():
+        for key in {k for k, _ in deps}:
+            node = graph.dependency_tree.get_node(key)
+            final[key] = node.dependency_ref.reference if node else None
+    assert len(passes) <= len(tags) * len({k for k, _ in deps}), passes
+    return graph, len(passes), final
+
+
+def _assert_consistent(final: dict, deps: dict) -> None:
+    """Every edge each finally-selected release declares is satisfied by the final pick."""
+    from apm_cli.deps.git_semver_resolver import parse_semver, satisfies_range
+
+    for key, tag in final.items():
+        for edge in deps[(key, tag)] if tag else ():
+            target, _, rng = edge.partition("#")
+            assert satisfies_range(parse_semver(final[target].lstrip("v")), rng), (
+                key,
+                tag,
+                edge,
+                final,
+            )
+
+
+def test_a_cycle_that_forces_several_reselections_terminates(tmp_path) -> None:
+    """#6797 (Regent, termination): org/a and org/b at v1..v3 require each other with
+    excluding ranges (a@3 -> b<3, b@3 -> a<3, a@2 -> b<2, b@2 -> a<2). Restart-from-roots
+    re-selection terminates within sum(tags) passes and the install is consistent."""
+    deps = {
+        ("org/a", "v3.0.0"): ["org/b#<3.0.0"],
+        ("org/a", "v2.0.0"): ["org/b#<2.0.0"],
+        ("org/a", "v1.0.0"): [],
+        ("org/b", "v3.0.0"): ["org/a#<3.0.0"],
+        ("org/b", "v2.0.0"): ["org/a#<2.0.0"],
+        ("org/b", "v1.0.0"): [],
+    }
+
+    graph, passes, final = _release_graph(tmp_path, ["org/a#>=1.0.0", "org/b#>=1.0.0"], deps)
+
+    assert graph.is_valid(), graph.resolution_errors
+    assert passes > 2, "the cycle must force several re-selections"
+    _assert_consistent(final, deps)
+    shared = tmp_path / "apm_modules" / "org" / "a" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "a"
+
+
+def test_a_chain_where_each_restart_lowers_one_identity_terminates(tmp_path) -> None:
+    """#6797 (Regent, termination, worst case): each re-selection lowers one identity and
+    exposes the range that lowers the next (a@3 -> b<3, b@2 -> c<2). The passes stay
+    within sum(tags) and the final selection satisfies every edge it declares."""
+    deps = {
+        ("org/a", "v3.0.0"): ["org/b#<3.0.0"],
+        ("org/a", "v2.0.0"): [],
+        ("org/a", "v1.0.0"): [],
+        ("org/b", "v3.0.0"): [],
+        ("org/b", "v2.0.0"): ["org/c#<2.0.0"],
+        ("org/b", "v1.0.0"): [],
+        ("org/c", "v3.0.0"): [],
+        ("org/c", "v2.0.0"): [],
+        ("org/c", "v1.0.0"): [],
+    }
+
+    graph, passes, final = _release_graph(
+        tmp_path, ["org/a#>=1.0.0", "org/b#>=1.0.0", "org/c#>=1.0.0"], deps
+    )
+
+    assert graph.is_valid(), graph.resolution_errors
+    assert final == {"org/a": "v3.0.0", "org/b": "v2.0.0", "org/c": "v1.0.0"}, final
+    assert passes == 3, passes
+    _assert_consistent(final, deps)
+    assert (tmp_path / "apm_modules" / "org" / "c" / "apm.yml").is_file()
+
+
+@pytest.mark.parametrize("order", ["a-first", "b-first"])
+def test_the_cross_required_ab_graph_installs_a_consistent_pair(tmp_path, order: str) -> None:
+    """#6797 (QL (C), Copilot range_selection:86, #6809 0.1.101 note): roots a, b ``>=1``;
+    a@2 -> a<2 (and c), a@1 -> b<2, b@2 -> a>=2. Restart-from-roots re-selection: a first
+    installs a@1 and b@1, a consistent selection (every final edge holds) after three
+    passes, and c, expanded only under the abandoned a@2, is not in the final tree.
+    b first fails closed under clause 2 (>=1.0.0, >=2.0.0, <2.0.0 admit no release)."""
+    deps = {
+        ("org/a", "v2.0.0"): ["org/a#<2.0.0", "org/c#>=1.0.0"],
+        ("org/a", "v1.0.0"): ["org/b#<2.0.0"],
+        ("org/b", "v2.0.0"): ["org/a#>=2.0.0"],
+        ("org/b", "v1.0.0"): [],
+        ("org/c", "v1.0.0"): [],
+        (_SENTINEL, None): [],
+    }
+
+    roots = ["org/a#>=1.0.0", "org/b#>=1.0.0"]
+    graph, passes, final = _release_graph(
+        tmp_path, roots if order == "a-first" else roots[::-1], deps
+    )
+
+    if order == "b-first":
+        assert not graph.is_valid()
+        diagnostic = "\n".join(graph.resolution_errors)
+        assert "No release satisfies every range (>=1.0.0, >=2.0.0, <2.0.0)." in diagnostic
+        assert "consumer -> org/b@v2.0.0 -> org/a@>=2.0.0" in diagnostic, diagnostic
+        assert not (tmp_path / "apm.lock.yaml").exists()
+        return
+    assert graph.is_valid(), graph.resolution_errors
+    assert (final["org/a"], final["org/b"]) == ("v1.0.0", "v1.0.0"), final
+    assert passes == 3, passes
+    # org/c was expanded only under the abandoned a@2: it is not in the final tree.
+    assert graph.dependency_tree.get_node("org/c") is None
+    _assert_consistent({k: v for k, v in final.items() if v}, deps)
+    assert (tmp_path / "apm_modules" / "org" / "b" / "apm.yml").is_file()

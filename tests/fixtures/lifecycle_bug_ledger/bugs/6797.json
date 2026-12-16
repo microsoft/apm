@@ -31,7 +31,14 @@
     "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_literal_queued_after_the_excluding_edge_is_discarded_unseen",
     "tests/lifecycle/scenarios/test_graph_version.py::test_a_policy_denied_diamond_lists_no_tags_before_the_refusal",
     "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_literal_arriving_after_the_pick_is_checked_against_it",
-    "tests/lifecycle/scenarios/test_graph_version.py::test_a_literal_selected_row_keeps_the_git_literal_lock_shape"
+    "tests/lifecycle/scenarios/test_graph_version.py::test_a_literal_selected_row_keeps_the_git_literal_lock_shape",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_late_literal_is_checked_against_a_replayed_pick",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_conflicting_literals_queued_after_the_excluding_edge_are_discarded_unseen",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cycle_that_forces_several_reselections_terminates",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_chain_where_each_restart_lowers_one_identity_terminates",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_the_cross_required_ab_graph_installs_a_consistent_pair",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_the_ab_graph_installs_a_consistent_pair_and_no_abandoned_rows",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_the_section_7_4_fragment_records_the_qux_chain_at_v1_7_4"
   ],
   "negative_control": "tests/lifecycle/scenarios/test_graph_version.py::test_compatible_version_ranges_still_resolve: a diamond whose selected release already satisfies every range keeps its versions and a byte-identical lockfile"
 }

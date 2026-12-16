@@ -1073,3 +1073,118 @@ def test_a_literal_selected_row_keeps_the_git_literal_lock_shape(lifecycle_world
     assert "Cannot resolve lifecycle/g-tags: conflicting version ranges." in refused.output
     assert "which does not satisfy >=1.5.1" in refused.output, refused.output
     scenario.finish()
+
+
+def _ab_graph(lifecycle_world) -> None:
+    """Copilot's A/B graph: g-a and g-b at v1.0.0 and v2.0.0; g-a@2 requires g-a ``<2.0.0``
+    and g-c, g-a@1 requires g-b ``<2.0.0``, g-b@2 requires g-a ``>=2.0.0``."""
+    factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
+    needs = {
+        ("g-a", "v2.0.0"): ("lifecycle/g-a#<2.0.0", "lifecycle/g-c#>=1.0.0"),
+        ("g-a", "v1.0.0"): ("lifecycle/g-b#<2.0.0",),
+        ("g-b", "v2.0.0"): ("lifecycle/g-a#>=2.0.0",),
+    }
+    for name, tags in (("g-a", ("v1.0.0", "v2.0.0")), ("g-b", ("v1.0.0", "v2.0.0"))):
+        repository = factory.create(
+            name, source_tree=skill_package(LocalPackageFactory(lifecycle_world.root / name), name)
+        )
+        for tag in tags:
+            tree = skill_package(
+                LocalPackageFactory(lifecycle_world.root / f"{name}-{tag}"),
+                name,
+                dependencies=needs.get((name, tag), ()),
+            )
+            (repository.worktree / "apm.yml").write_bytes((tree / "apm.yml").read_bytes())
+            (repository.worktree / "skills" / name / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: {name} {tag}.\n---\n\nUse {name} {tag}.\n",
+                encoding="ascii",
+            )
+            factory.tag(repository, tag, factory.commit(repository, message=f"{name} {tag}"))
+        serve_repository(lifecycle_world, f"lifecycle/{name}", repository.origin)
+    plain = LocalPackageFactory(lifecycle_world.root / "g-c")
+    c = factory.create("g-c", source_tree=skill_package(plain, "g-c"))
+    factory.tag(c, "v1.0.0", factory.commit(c, message="g-c v1"))
+    serve_repository(lifecycle_world, "lifecycle/g-c", c.origin)
+
+
+def test_the_ab_graph_installs_a_consistent_pair_and_no_abandoned_rows(lifecycle_world) -> None:
+    """#6797 (QL (C), Copilot range_selection:86): restart-from-roots re-selection on the
+    A/B graph installs g-a v1.0.0 and g-b v1.0.0, exit 0, a selection every final edge
+    accepts. g-c, expanded only under the abandoned g-a@2, has no lock row and is not
+    deployed: the lock holds exactly g-a and g-b."""
+    _ab_graph(lifecycle_world)
+    scenario = _scenario(
+        lifecycle_world,
+        {"g-a": "lifecycle/g-a#>=1.0.0", "g-b": "lifecycle/g-b#>=1.0.0"},
+        kinds={"g-a": ("skill",), "g-b": ("skill",)},
+    )
+
+    step = scenario.run("install g-a g-b")
+
+    rows = {row.repo_url: row.resolved_ref for row in scenario.lock().get_package_dependencies()}
+    assert rows == {"lifecycle/g-a": "v1.0.0", "lifecycle/g-b": "v1.0.0"}, step.output
+    assert not (lifecycle_world.project / ".agents" / "skills" / "g-c").exists(), step.output
+    scenario.assert_deployed()
+    again = scenario.run("install")
+    assert_changes(again.changed, (), label="the A/B pick repeats")
+    scenario.finish()
+
+
+def _section_74(lifecycle_world) -> dict[str, str]:
+    """OpenAPM 0.1.101 Section 7.4: g-bar@2 -> g-foo ``^1.5.0``, g-qux@1 -> g-foo
+    ``~1.7.0``; g-foo is tagged v1.7.4 and v1.8.0."""
+    factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
+    for name, tag, deps in (
+        ("g-bar", "v2.0.0", ("lifecycle/g-foo#^1.5.0",)),
+        ("g-qux", "v1.0.0", ("lifecycle/g-foo#~1.7.0",)),
+    ):
+        tree = skill_package(
+            LocalPackageFactory(lifecycle_world.root / name), name, dependencies=deps
+        )
+        repository = factory.create(name, source_tree=tree)
+        factory.tag(repository, tag, factory.commit(repository, message=f"{name} {tag}"))
+        serve_repository(lifecycle_world, f"lifecycle/{name}", repository.origin)
+    foo = factory.create(
+        "g-foo",
+        source_tree=skill_package(LocalPackageFactory(lifecycle_world.root / "foo"), "g-foo"),
+    )
+    commits = {}
+    for tag in ("v1.7.4", "v1.8.0"):
+        (foo.worktree / "skills" / "g-foo" / "SKILL.md").write_text(
+            f"---\nname: g-foo\ndescription: g-foo {tag}.\n---\n\nUse g-foo {tag}.\n",
+            encoding="ascii",
+        )
+        commit = factory.commit(foo, message=f"g-foo {tag}")
+        factory.tag(foo, tag, commit)
+        commits[tag] = commit.sha
+    serve_repository(lifecycle_world, "lifecycle/g-foo", foo.origin)
+    return commits
+
+
+def test_the_section_7_4_fragment_records_the_qux_chain_at_v1_7_4(lifecycle_world) -> None:
+    """#6809 0.1.101 Section 7.4: root -> g-bar ``^2.0.0`` -> g-foo ``^1.5.0`` and root ->
+    g-qux ``^1.0.0`` -> g-foo ``~1.7.0``. The pick is v1.7.4, the highest release both
+    ranges admit (v1.8.0 is excluded by ``~1.7.0``); the row records ``~1.7.0``, the
+    forcing chain's range, resolved_by g-qux and depth 2."""
+    commits = _section_74(lifecycle_world)
+    use_policy(lifecycle_world, "allow")
+
+    step = driver.run(
+        lifecycle_world, ("install", "lifecycle/g-bar#^2.0.0", "lifecycle/g-qux#^1.0.0")
+    )
+
+    output = step.stdout + step.stderr
+    assert step.returncode == 0, output
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    rows = {r.repo_url: r for r in LockFile.read(lock_path).get_package_dependencies()}
+    assert set(rows) == {"lifecycle/g-bar", "lifecycle/g-qux", "lifecycle/g-foo"}, output
+    row = rows["lifecycle/g-foo"]
+    assert (row.resolved_ref, row.resolved_commit) == ("v1.7.4", commits["v1.7.4"]), output
+    assert (row.constraint, row.depth) == ("~1.7.0", 2), output
+    assert row.resolved_by and row.resolved_by.endswith("g-qux"), output
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-foo" / "SKILL.md"
+    assert "Use g-foo v1.7.4." in deployed.read_text(encoding="ascii"), output
+    before = lock_path.read_bytes()
+    frozen = driver.run(lifecycle_world, ("install", "--frozen"))
+    assert frozen.returncode == 0, frozen.stdout + frozen.stderr
+    assert lock_path.read_bytes() == before, "frozen replay rewrote the lock"

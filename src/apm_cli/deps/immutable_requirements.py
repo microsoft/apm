@@ -156,6 +156,7 @@ class ImmutableRequirements:
         self._literals: dict[str, list[tuple[int, _Requirement]]] = {}
         # One queue position per range or literal edge (the FIFO schedule's cutoff).
         self._seq: dict[int, int] = {}
+        self._conflicts: list[tuple[int, ImmutableRequirementError]] = []
         self._commits: dict[str, str | None] = {}
         self._remote_refs: dict[str, dict[tuple[str, GitReferenceType], list[RemoteRef]]] = {}
         self._ranges: dict[str, list[_Requirement]] = {}
@@ -195,7 +196,14 @@ class ImmutableRequirements:
             first_commit = self._commit(first, requirement.chain)
             commit = self._commit(requirement, first.chain)
             if first_commit is not None and commit is not None:
-                self._require_equal(first.chain, first_commit, requirement.chain, commit, key)
+                try:
+                    self._require_equal(first.chain, first_commit, requirement.chain, commit, key)
+                except ImmutableRequirementError as conflict:
+                    if self._frozen:
+                        raise  # --frozen re-selects nothing: no edge is discarded unseen
+                    # Raised when the queue reaches this edge (require_ranges): an
+                    # excluding edge seen first discards it unseen (F1' FIFO, #6797).
+                    self._conflicts.append((self._seq[id(requirement)], conflict))
             elif first_commit is None and commit is not None:
                 self._first[key] = requirement
         if self._frozen:
@@ -237,7 +245,10 @@ class ImmutableRequirements:
         # selection decides (the pinned FIFO schedule): edges after it are not seen yet.
         edges = [(self._seq[id(r)], key, r) for key, r in self._order]
         edges += [(at, key, r) for key, listed in self._literals.items() for at, r in listed]
+        conflicts = dict(self._conflicts)
         for at, key, requirement in sorted(edges, key=lambda edge: edge[0]):
+            if at in conflicts:
+                raise conflicts[at]
             node, selected = selections.get(key, (None, None))
             if selected is None or self._edge_admits(key, requirement, selected):
                 continue
@@ -257,15 +268,23 @@ class ImmutableRequirements:
     def _edge_admits(self, key: str, requirement: _Requirement, selected: tuple) -> bool:
         if requirement.dependency.ref_kind == "semver":
             return _admits(requirement, selected[0])
-        sha = self._release_sha(key, selected[1])
-        return sha is None or self._literal_admits(requirement, sha)
+        sha = self._release_sha(key, selected[1], requirement.dependency)
+        # An unestablished commit never counts as compatible (fail closed, clause 2).
+        return sha is not None and self._literal_admits(requirement, sha)
 
-    def _release_sha(self, key: str, tag: str) -> str | None:
-        """The commit a selected release tag names, from this install's one listing."""
-        forced = self._forced.get(key)
-        if forced is not None and forced.tag == tag and forced.sha:
-            return forced.sha
-        return next((sha for _v, t, sha, _p in self._releases.get(key, []) if t == tag), None)
+    def _release_sha(self, key: str, tag: str, dep: DependencyReference) -> str | None:
+        """The commit a selected release tag names: the pick's own (a replayed pick's is
+        the lock's resolved_commit), this install's one listing, else the tag resolved."""
+        for pick in (self._forced.get(key), self._picks.get(key)):
+            if isinstance(pick, RangePick) and pick.tag == tag and pick.sha:
+                return pick.sha
+        listed = next((sha for _v, t, sha, _p in self._releases.get(key, []) if t == tag), None)
+        if listed is not None or self._resolver is None:
+            return listed
+        try:
+            return self._resolve_commit(replace(dep, reference=tag))
+        except (OSError, RuntimeError, ValueError):
+            return None
 
     def _satisfies_all(self, key: str, version: SemVer) -> bool:
         return all(_admits(r, version) for r in self._seen(key))
@@ -395,6 +414,9 @@ class ImmutableRequirements:
         release = _locked_release(locked)
         if release is None or not all(_admits(r, release[0]) for r in ranges):
             return None
+        literals = self._live_literals(key)
+        if not all(self._literal_admits(r, locked.resolved_commit or "") for r in literals):
+            return None  # a seen literal excludes the locked release: its replay ends
         declaring = [r for r in ranges if r.dependency.reference == locked.constraint]
         if not declaring:
             return None
