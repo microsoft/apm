@@ -1,0 +1,19 @@
+{
+  "issue": 6719,
+  "pr": 6719,
+  "fixed_in": "Unreleased",
+  "summary": "apm profile reset deleted this checkout's personal copies but printed only a count ('removed 1 file(s)'), never which files, so a mutating command left its writes unnamed. Reset now prints each removed file before the summary, and the journey owner oracles.mutates() treats profile apply and reset (not --dry-run) as mutating, so O6 holds their steps to naming every write.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "the profile commands' writes were exempted from O6, so an unnamed write passed",
+  "note": "PR-keyed",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_personal_profile.py::test_reset_names_every_file_it_removes",
+    "tests/quality/test_journey_index.py::test_one_owner_decides_whether_a_journey_command_mutates"
+  ],
+  "negative_control": "mutation: src/apm_cli/commands/profile.py reset_cmd drops the 'for path in sorted(result.removed)' echo loop -> tests/lifecycle/scenarios/test_personal_profile.py::test_reset_names_every_file_it_removes fails on 'assert [] == [.claude/skills/my-a/SKILL.md, .claude/skills/my-a2/SKILL.md]'"
+}
