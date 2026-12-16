@@ -452,6 +452,26 @@ def test_a_target_made_personal_while_compile_waits_never_reaches_the_team_file(
     assert new_rule in (bob.project / _LOCAL).read_text(encoding="utf-8"), args
 
 
+def test_an_uncontended_team_target_compile_still_writes_the_team_file(tmp_path: Path) -> None:
+    # Control for the cell above: with no concurrent change, a team target is compiled
+    # into the shared CLAUDE.md as before, under the one lock.
+    world = TeamWorld(tmp_path)
+    _team(world, targets="claude")
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("compile")
+    assert first.returncode == 0, _args(bob, first)
+    new_rule = "Name every lock a compile takes."
+    bob.write(".apm/instructions/lock.instructions.md", _INSTRUCTION.replace(_RULE, new_rule))
+
+    result = bob.apm("compile", "--target", "claude")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert new_rule in (bob.project / "CLAUDE.md").read_text(encoding="utf-8"), args
+    assert "Another APM operation is running" not in result.stdout + result.stderr, args
+    assert not (bob.project / _LOCAL).exists(), args
+
+
 def test_two_projects_in_one_worktree_keep_their_own_personal_files(tmp_path: Path) -> None:
     # a/ (the team project at the root) and sub/ (a second project) both compile for
     # a personal Claude: each keeps its record and its exact exclude line.
