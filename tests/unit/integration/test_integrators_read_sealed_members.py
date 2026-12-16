@@ -368,17 +368,40 @@ def test_a_skills_config_edited_past_the_size_limit_is_refused_not_ignored(
         discover_skills(member.parent)
 
 
-def test_a_sealed_skills_config_parses_as_its_unsealed_twin(tmp_path: Path) -> None:
-    """Sealed and unsealed reads accept the same encodings: a UTF-8-BOM config the
-    plain read ignores is ignored when sealed too, so a kept image discovers the
-    same skills as the bytes it was copied from."""
-    from apm_cli.integration.skill_discovery import discover_skills
-    from apm_cli.utils.sealed_files import seal_image
+_SKILL = b"---\nname: x\ndescription: custom\n---\nbody\n"
+_CONFIG = '{"paths": ["custom"]}'
+# One row per encoding or shape a sealed read could take differently from the plain
+# read. A new parity bug is a new row here, never a new test.
+_TWIN_CORPUS = {
+    "plain": {"skills.sh.json": _CONFIG.encode()},
+    "utf8-bom-config": {"skills.sh.json": b"\xef\xbb\xbf" + _CONFIG.encode()},
+    "utf16-config": {"skills.sh.json": _CONFIG.encode("utf-16")},
+    "invalid-utf8-config": {"skills.sh.json": b'{"paths": ["\xff"]}'},
+    "oversized-config": {"skills.sh.json": _CONFIG.encode() + b" " * (64 * 1024 + 1)},
+    "empty-config": {"skills.sh.json": b""},
+    "crlf-config": {"skills.sh.json": b'{\r\n"paths": ["custom"]\r\n}\r\n'},
+    "crlf-skill": {"custom/x/SKILL.md": _SKILL.replace(b"\n", b"\r\n")},
+    "utf8-bom-skill": {"custom/x/SKILL.md": b"\xef\xbb\xbf" + _SKILL},
+    "invalid-utf8-skill": {"custom/x/SKILL.md": _SKILL.replace(b"body", b"\xff\xfe")},
+}
 
-    files = {
-        "skills.sh.json": b'\xef\xbb\xbf{"paths": ["custom"]}',
-        "custom/x/SKILL.md": b"---\nname: x\ndescription: custom\n---\nbody\n",
-    }
+
+def _outcome(read, path: Path):
+    try:
+        return ("ok", read(path))
+    except Exception as exc:  # the refusal or error class is part of the contract
+        return ("error", type(exc).__name__)
+
+
+@pytest.mark.parametrize("row", sorted(_TWIN_CORPUS))
+def test_a_sealed_tree_reads_exactly_as_its_unsealed_twin(tmp_path: Path, row: str) -> None:
+    """Class oracle: a kept (sealed) image and the plain bytes it was copied from give
+    identical discovery results, warnings and deploy-read bytes, for every row."""
+    from apm_cli.integration.skill_discovery import discover_skills, read_frontmatter_prefix
+    from apm_cli.utils.sealed_files import seal_image
+    from apm_cli.utils.sealed_probe import read_package_bytes, read_package_text
+
+    files = {"custom/x/SKILL.md": _SKILL, **_TWIN_CORPUS[row]}
     roots = []
     for base in ("apm_modules/_local/kit", "plain/kit"):
         root = tmp_path / base
@@ -386,9 +409,21 @@ def test_a_sealed_skills_config_parses_as_its_unsealed_twin(tmp_path: Path) -> N
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_bytes(data)
         roots.append(root)
-    digests = {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()}
-    seal_image(roots[0], {}, digests, owner="kit")
+    seal_image(
+        roots[0], {}, {rel: hashlib.sha256(d).hexdigest() for rel, d in files.items()}, owner="kit"
+    )
 
-    sealed, plain = discover_skills(roots[0]), discover_skills(roots[1])
-    assert sealed.subpaths() == plain.subpaths()
-    assert sealed.warnings == plain.warnings
+    def observed(root: Path):
+        found = discover_skills(root)
+        reads = {
+            rel: (
+                _outcome(read_package_bytes, root / rel),
+                _outcome(read_package_text, root / rel),
+                _outcome(lambda p: read_frontmatter_prefix(p, 4096), root / rel),
+            )
+            for rel in sorted(files)
+        }
+        text = repr((found.subpaths(), found.warnings, found.skipped, reads))
+        return text.replace(str(root), "<root>")
+
+    assert observed(roots[0]) == observed(roots[1])
