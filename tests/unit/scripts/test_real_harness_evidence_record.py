@@ -598,3 +598,34 @@ def test_a_packed_claude_cell_without_its_skill_never_loads(tmp_path: Path) -> N
     verdict, reason = cell.verdict(_packed_signals(tui_skill=False))
     assert verdict == "PARTIAL"
     assert "tui_skill" in reason
+
+
+def test_the_bundle_tar_is_byte_identical_across_copies_and_clocks(tmp_path: Path) -> None:
+    """QL: the attested tar verifies on any machine: order, times, owners, modes and format fixed."""
+    import os
+    import shutil
+    import tarfile
+
+    first = tmp_path / "a" / "rh-probe-1.0.0"
+    (first / "skills" / "s").mkdir(parents=True)
+    (first / "skills" / "s" / "SKILL.md").write_text("skill", "utf-8")
+    (first / "skills" / "s" / "probe.js").write_text("js", "utf-8")
+    (first / "plugin.json").write_text("{}", "utf-8")
+    second = tmp_path / "b" / "elsewhere" / "rh-probe-1.0.0"
+    shutil.copytree(first, second)
+    for offset, root in ((1_000_000, first), (2_000_000, second)):
+        for path in root.rglob("*"):
+            os.utime(path, (offset, offset + 7))
+
+    one = er.bundle_tar(first, tmp_path / "one.tar")
+    two = er.bundle_tar(second, tmp_path / "two.tar")
+
+    assert one == two
+    assert (tmp_path / "one.tar").read_bytes() == (tmp_path / "two.tar").read_bytes()
+    with tarfile.open(tmp_path / "one.tar") as tar:
+        members = tar.getmembers()
+    # Written as USTAR: no member carries PAX headers (no extended times or names).
+    assert [m.pax_headers for m in members] == [{} for _ in members]
+    assert [m.name for m in members] == sorted(m.name for m in members)
+    assert {(m.mtime, m.uid, m.gid, m.uname, m.gname) for m in members} == {(0, 0, 0, "", "")}
+    assert {m.mode for m in members} <= {0o644, 0o755}
