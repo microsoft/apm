@@ -740,9 +740,9 @@ MARKETPLACE_INVALID_SUBDIR = _entry(
 MARKETPLACE_SHARED_SOURCE = _entry(
     "marketplace-shared-source",
     "apm install",
-    "record the one you keep in apm.lock.yaml",
-    before="keep one of them in apm.yml",
-    then="run 'apm update'",
+    "record the one you keep in {lock}",
+    before="keep one of them in {manifest}",
+    then="run '{update}'",
 )
 # #5763: 'apm pack' found a catalog commit apm.lock.yaml does not record.
 PACK_LOCK_COMMIT_RELOCK = _entry(
