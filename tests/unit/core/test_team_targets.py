@@ -119,8 +119,9 @@ def test_a_bare_add_names_the_fix_and_writes_nothing(tmp_path: Path, monkeypatch
     result = CliRunner().invoke(targets, ["add"])
 
     assert result.exit_code == 2, result.output
-    assert "No harnesses named" in result.output
-    assert "apm targets add <harness>..." in result.output
+    assert "No harnesses named: name at least one to add, for example cursor" in " ".join(
+        result.output.split()
+    ), result.output
     assert (root / "apm.yml").read_bytes() == original
 
 

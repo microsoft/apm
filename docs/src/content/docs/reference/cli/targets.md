@@ -68,8 +68,11 @@ apm targets remove copilot       # remove from apm.yml targets:
 it and `apm.lock.yaml` records only it. In a git checkout, a `--target`
 naming a harness outside that set deploys it for you only, as a personal
 harness (below): its files stay out of git and out of `apm.lock.yaml`.
-Only `apm install --mcp` with a `--target` outside the team set is still
-refused before any write (exit 2) with `Run 'apm targets add <name>' ...`.
+Outside a git checkout there are no personal harnesses, and `--target`
+behaves as it did before team targets. CI and `--frozen` installs deploy
+the team set only and refuse an outside `--target` before any write, and so
+does `apm install --mcp` with an outside `--target`; the refusal names
+`apm targets add <name>`.
 
 ### Personal harnesses (`--local`)
 

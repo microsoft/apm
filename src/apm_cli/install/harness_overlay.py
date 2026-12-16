@@ -516,6 +516,19 @@ def remove_personal_target(
     return updated, unchanged, retired
 
 
+def _with_readers(produced: dict, personal: set[str]) -> dict:
+    """*produced* with every personal harness that reads a file's root recorded as
+    one of its users (e.g. .agents/skills), whichever harness the record names."""
+    readers = {name: team_read_roots([name]) for name in sorted(personal)}
+    out = {}
+    for path, entry in produced.items():
+        for name, roots in readers.items():
+            if any(_under(path, folder) for folder in roots):
+                entry = _with_consumer(entry, name, entry.sha256, entry.owner)
+        out[path] = entry
+    return out
+
+
 def _with_consumer(entry, harness: str, digest: str, owner: str):
     """*entry* (or a new one) with *harness* recorded as one more user of the file."""
     if entry is None:
@@ -631,6 +644,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     from apm_cli.install.service import InstallService
 
     if is_ci() or InstallService.frozen_disposition(ctx).replay:
+        _refuse_outside_team_replay(ctx, split)
         return ()
     # Outside git the overlay is off: no personal state and no APM_HOME write (I5).
     if _checkout(ctx.project_root) is None:
@@ -659,6 +673,22 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     ctx.personal_targets = personal.harnesses
     ctx.personal_source = personal.source
     return personal.harnesses
+
+
+def _refuse_outside_team_replay(ctx, split: TargetSplit) -> None:
+    """CI and --frozen deploy the team set only: an out-of-team --target is refused
+    before any harness write, never deployed without personal bookkeeping."""
+    outside = [name for name in split.outside if name not in {*split.team, *(split.declared or ())}]
+    if not outside:
+        return
+    message = (
+        f"--target {', '.join(outside)} is not a team target of this project, and CI and "
+        f"--frozen installs deploy the team's harnesses only; nothing was deployed. "
+        f"{share_remedy(outside[0])}"
+    )
+    if ctx.logger:
+        ctx.logger.error(message)
+    raise SystemExit(2)
 
 
 def _preview_personal(ctx, split: TargetSplit) -> tuple[str, ...]:
@@ -785,14 +815,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
             produced[record.locator.value] = _with_consumer(
                 produced.get(record.locator.value), target, digest, record.active_owner
             )
-    # A file under a root several personal harnesses read (e.g. .agents/skills)
-    # is used by each of them, whichever one the record names.
-    readers = {name: team_read_roots([name]) for name in sorted(personal)}
-    for path, entry in list(produced.items()):
-        for name, roots in readers.items():
-            if any(_under(path, folder) for folder in roots):
-                entry = _with_consumer(entry, name, entry.sha256, entry.owner)
-        produced[path] = entry
+    produced = _with_readers(produced, personal)
     root = ctx.project_root
     local = set(getattr(ctx, "local_deployed_files", ()) or ())
     _note_exclude(ctx, produced)
@@ -808,7 +831,9 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
             path
             for path, entry in previous.items()
             if not entry.consumers <= personal
-            or (entry.owner not in reconciled and (not entry.owner or entry.owner in alive))
+            # The project's own .apm/ outputs are reconciled every run (kept via
+            # `local` while produced), so a removed local source is retired.
+            or (entry.owner not in reconciled | {"."} and (not entry.owner or entry.owner in alive))
         }
         # Local .apm/ outputs of this run are routed next (route_personal_local).
         retired = retire_personal(root, keep | local | set(produced))
@@ -865,18 +890,23 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
         target = canonical_target_token(record.locator.target)
         owners.setdefault(record.locator.value, set()).add(target)
     team_roots = _team_root_owners(ctx)
+    # A path the lock already held stays the team's record (a narrowed team keeps
+    # what it locked); only a new personal output leaves the lock (#6608).
+    locked = {r.locator.value for r in prior_ledger.records.values()} if prior_ledger else set()
     mine = {
         path
         for path, targets in owners.items()
-        if targets <= personal and _team_owner(path, team_roots) is None
+        if targets <= personal and _team_owner(path, team_roots) is None and path not in locked
     }
     if not mine:
         return files, hashes, ledger
     produced = {
-        path: ReceiptEntry(next(iter(owners[path])), digest, ".")
+        path: ReceiptEntry(sorted(owners[path])[0], digest, ".", tuple(sorted(owners[path])[1:]))
         for path in sorted(mine)
         if (digest := file_digest(ctx.project_root / path)) is not None
     }
+    # Every personal harness that reads a shared local output is one of its users.
+    produced = _with_readers(produced, personal)
     root = ctx.project_root
     _note_exclude(ctx, produced)
 

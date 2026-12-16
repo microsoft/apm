@@ -77,13 +77,28 @@ def test_a_personal_harness_deploys_only_under_its_registered_roots(tmp_path: Pa
 
 
 @pytest.mark.req("req-tg-003")
-def test_a_personal_harness_with_skills_gets_the_converged_skill_root(tmp_path: Path) -> None:
-    """The personal Cursor supports skills, so the skill lands at
-    .agents/skills/<name>/SKILL.md (cross-tool convergence), personal or not."""
-    assert "skills" in KNOWN_TARGETS[_PERSONAL].primitives
-    bob, _before, written = _install_with_personal_cursor(tmp_path)
+def test_a_team_harness_with_skills_gets_the_converged_skill_root(tmp_path: Path) -> None:
+    """A declared team harness that supports skills (cursor) receives the skill at
+    .agents/skills/<name>/SKILL.md in a git clone, as v0.1 requires; no personal
+    harness is involved (the overlay's own behaviour is the 0.1.94 amendment)."""
+    team = "cursor"
+    assert "skills" in KNOWN_TARGETS[team].primitives
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness=team)
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\ntargets: [{team}]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("team declares cursor")
+    bob = world.dev("bob", harness=team)
 
-    converged = ".agents/skills/review/SKILL.md"
+    result = bob.apm("install")
 
-    assert converged in written, sorted(written)
-    assert (bob.project / converged).read_text(encoding="utf-8") == _SKILL
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "yours" not in result.stdout, result.stdout
+    converged = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    assert converged.read_text(encoding="utf-8") == _SKILL
+    assert ".agents/skills/review/SKILL.md" in (world.lock_bytes(bob) or b"").decode("utf-8")
