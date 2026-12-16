@@ -9,7 +9,7 @@
   "properties": [
     "hooks.written_event_is_documented"
   ],
-  "why_missed": "the Gemini event map was pinned only by tests asserting its current output; no oracle compared written events with the harness's documented list or its upstream mapping, event names were checked, never the lifecycle point, and alias normalization was not covered.",
+  "why_missed": "the Gemini event map was pinned only by tests asserting its current output; no oracle compared written events with the harness's documented list or its upstream mapping, event names were checked, never the lifecycle point, alias normalization was not covered, and the rule (e) sweep skipped tests/integration/test_gemini_integration.py, and Integration never ran before #6688 landed.",
   "negative_control": "tests/unit/integration/test_hook_event_contract.py::test_the_mapping_follows_the_harness_upstream_mapping[gemini]",
   "regression_tests": [
     "tests/unit/integration/test_hook_integrator.py::TestGeminiHookIntegration::test_every_documented_stop_alias_runs_as_after_agent",
