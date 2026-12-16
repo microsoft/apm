@@ -976,3 +976,29 @@ def test_a_marker_line_with_a_doubled_separator_is_never_read_or_set_aside(
     replay_abandoned_manifest(source, MagicMock(), source / "apm.yml")
 
     assert torn.read_bytes() == b"{"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")
+def test_a_record_store_swapped_for_a_link_is_never_renamed_into(tmp_path: Path, monkeypatch):
+    """#6649 (QL on f10abfd7): the set-aside renames by name in the store folder opened
+    without following a link, so a store swapped for a link to an outside folder is
+    refused with the reader's [x] and the outside entry stays where it is."""
+    from unittest.mock import MagicMock
+
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest
+
+    source, _deploy, killed = _killed_root_add(tmp_path, monkeypatch)
+    killed.path.write_bytes(b"{")
+    store = killed.path.parent
+    outside = tmp_path / "outside-store"
+    store.rename(outside)
+    store.symlink_to(outside)
+    logger = MagicMock()
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        replay_abandoned_manifest(source, logger, source / "apm.yml")
+
+    assert (outside / killed.path.name).read_bytes() == b"{"
+    assert not list(outside.glob("*.unreadable*"))
+    assert logger.error.call_count == 1 and str(killed.path) in logger.error.call_args[0][0]
