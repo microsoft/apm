@@ -346,6 +346,19 @@ def _slot_token(value: str, before: str) -> str:
     return shlex.quote(value)
 
 
+def _slot_problems(advice: str, action: Mapping) -> list[str]:
+    """A ``values`` key whose <slot> the printed advice does not contain (#6745).
+
+    Filling may only replace placeholders the CLI printed, so the command run
+    differs from the printed one at those slots alone.
+    """
+    return [
+        f"advice '{advice}' prints no slot {name!r} to fill"
+        for name in (action.get("values") or {})
+        if not re.fullmatch(r"<[a-z0-9_-]+>", str(name)) or str(name) not in advice
+    ]
+
+
 def _hint_filled(advice: str, hint: Mapping) -> str:
     for name, value in (hint.get("values") or {}).items():
         advice = advice.replace(str(name), str(value))
@@ -1468,6 +1481,13 @@ class JourneyRun:
                 advice = _sub(action["advice"])
                 if f"'{advice}'" not in text:
                     found.append(f"advice '{advice}' is not printed")
+                # A printed <slot> runs filled, as hint advice does (#6745); a value for
+                # a slot the advice never printed is refused, never run (QL rule (e)).
+                refused = _slot_problems(advice, action)
+                if refused:
+                    found += refused
+                    continue
+                advice = _hint_filled(advice, action)
                 result = self._execute(advice, world).result
                 if result.returncode != 0:
                     tail = "\n".join((result.stdout + result.stderr).strip().splitlines()[-6:])

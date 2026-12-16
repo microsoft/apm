@@ -8,11 +8,13 @@ and ``apm audit --ci``. The default changes nothing, self-defined servers are
 not judged, and a child policy cannot turn the key off.
 
 The installed CLI runs against a local MCP Registry v0.1 endpoint and an org
-policy seeded into the policy cache from a local file; no network is used.
+policy served at its repository's remote meaning by a scripted HTTPS proxy;
+no network is used.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -28,6 +30,7 @@ from apm_cli.utils.yaml_io import dump_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_mcp_registry import LocalMcpRegistry, LocalMcpRegistryFactory
+from tests.utils.remote_policy_leaf import remote_policy_leaf
 
 pytestmark = [
     pytest.mark.integration,
@@ -76,6 +79,18 @@ def _entry(name: str, version: str | None) -> dict[str, str]:
     return {"name": name} if version is None else {"name": name, "version": version}
 
 
+_REMOTE_SEEDS: list[contextlib.ExitStack] = []
+
+
+@pytest.fixture(autouse=True)
+def _remote_policy_lifetime():
+    """Keep each project's remote policy served until its test ends."""
+    with contextlib.ExitStack() as stack:
+        _REMOTE_SEEDS.append(stack)
+        yield
+        _REMOTE_SEEDS.pop()
+
+
 class _Project:
     """One governed consumer project driven by the installed CLI."""
 
@@ -100,17 +115,20 @@ class _Project:
                 argv, cwd=self.root, env=self.env, capture_output=True, check=True, timeout=30
             )
         (self.root / "org").mkdir()
+        # The leaf is R's remote, never a local file at R (#6475).
+        self.leaf = self.isolated.work_root / "remote-policy-leaf.yml"
         self.set_policy(_policy())
+        self.env, self.proxy = _REMOTE_SEEDS[-1].enter_context(
+            remote_policy_leaf(_POLICY_SOURCE, self.leaf, root / "remote-tls", self.env)
+        )
 
     def set_policy(self, parent: dict[str, object], leaf_mcp: dict | None = None) -> None:
         """Write the org policy and the leaf that extends it (the leaf may set ``mcp``)."""
         dump_yaml(parent, self.root / "org" / "apm-policy.yml")
-        leaf = self.root.joinpath(*_POLICY_SOURCE.split("/"))
-        leaf.parent.mkdir(parents=True, exist_ok=True)
         body: dict[str, object] = {"name": "pinned-leaf", "extends": "org/apm-policy.yml"}
         if leaf_mcp is not None:
             body["mcp"] = leaf_mcp
-        dump_yaml(body, leaf)
+        dump_yaml(body, self.leaf)
 
     def write_manifest(
         self, mcp: list[dict[str, object]] | None = None, dev_mcp: list | None = None
