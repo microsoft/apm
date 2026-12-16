@@ -92,8 +92,8 @@ PARTIAL_CONFORMANCE = {
         "the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and "
         "remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clauses "
         "(e)(2) and (e)(4), the clause (e) diagnostic and exit, and the clause (h) disclosure "
-        "(#2818); no passing cell yet evidences marketplace classification through marketplace "
-        "resolution (clause (e)(3)) or frozen anchor recompute (clause (h))"
+        "(#6781; (e)(2) #6818); no passing cell yet evidences marketplace classification "
+        "through marketplace resolution (clause (e)(3)) or frozen anchor recompute (clause (h))"
     ),
     "req-pl-009": (
         "unknown keys warn and never fail parsing, except in a policy that sets "
