@@ -257,6 +257,40 @@ def test_personal_writes_are_named_in_the_tree_and_the_summary(tmp_path: Path) -
     assert "No changes" in again.stdout, args
 
 
+def test_a_restored_personal_file_is_named_never_reported_unchanged(tmp_path: Path) -> None:
+    # #6608 C3d 2(b) (Seat J, red at 2d478699): a deleted personal skill came back on the
+    # next install, yet its receipt bytes matched, so the run said "(files unchanged)"
+    # and "No changes". A restore is a personal write: named and counted.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with committed outputs")
+    bob = world.dev("bob", harness="claude")
+    skill = bob.project / ".claude" / "skills" / "review" / "SKILL.md"
+    assert bob.apm("install").returncode == 0 and skill.is_file()
+    skill.unlink()
+
+    restored = bob.apm("install")
+    again = bob.apm("install")
+
+    args = (_args(bob, restored), _args(bob, again))
+    assert restored.returncode == 0 and again.returncode == 0, args
+    assert skill.is_file(), args
+    assert _tree_personal(restored.stdout) == [".claude/skills/review/SKILL.md"], args
+    assert "(files unchanged)" not in restored.stdout, args
+    assert "No changes" not in restored.stdout, args
+    assert _summary_personal(restored.stdout) == 1, args
+    # Control: the converged rerun is still unchanged.
+    assert _tree_personal(again.stdout) == [] and "No changes" in again.stdout, args
+
+
 def _receipt_digests(dev: Dev) -> dict[str, str]:
     state = dev.project / ".git" / "apm" / "harness-overlay.json"
     if not state.is_file():
