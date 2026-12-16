@@ -1,0 +1,30 @@
+{
+  "issue": 6704,
+  "pr": 6704,
+  "fixed_in": "Unreleased",
+  "summary": "A converged apm install with a local path dependency deleted apm_modules/_local/<name> and copied the unchanged source back every run (new inodes, same bytes) while reporting no changes. The image is now kept when its source hashes to it, so a no-op install writes nothing under the project. Prompts, instructions, agents, commands, workflows, hooks and canvases now read a sealed image's verified bytes too, so a member edited after the keep is refused instead of deployed.",
+  "failure_modes": [
+    "idempotency",
+    "outcome"
+  ],
+  "properties": [
+    "idempotency.byte_stable",
+    "integrity.deployed_bytes_verified"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_converged_install_writes_nothing.py::test_a_converged_install_keeps_a_local_package_image",
+    "tests/unit/integration/test_integrators_read_sealed_members.py::test_a_member_edited_after_the_seal_is_refused_and_nothing_deploys",
+    "tests/unit/integration/test_integrators_read_sealed_members.py::test_command_and_workflow_front_matter_is_read_from_the_seal",
+    "tests/unit/integration/test_integrators_read_sealed_members.py::test_a_hook_file_edited_after_the_seal_is_refused",
+    "tests/unit/integration/test_integrators_read_sealed_members.py::test_a_canvas_copied_from_an_edited_member_is_refused",
+    "tests/unit/install/test_keeps_unchanged_local_image.py::test_a_kept_skill_removed_before_deploy_is_refused",
+    "tests/unit/integration/test_integrators_read_sealed_members.py::test_a_sealed_prompt_edited_to_match_a_local_target_is_refused_not_adopted",
+    "tests/unit/install/test_keeps_unchanged_local_image.py::test_any_kept_member_removed_before_deploy_is_refused",
+    "tests/unit/install/test_keeps_unchanged_local_image.py::test_a_kept_folder_swapped_for_a_link_before_deploy_is_refused",
+    "tests/unit/install/test_keeps_unchanged_local_image.py::test_a_kept_image_root_replaced_before_integrate_is_not_kept",
+    "tests/lifecycle/scenarios/test_converged_install_writes_nothing.py::test_a_kept_member_edited_before_integrate_is_refused_and_nothing_deploys",
+    "tests/unit/integration/test_integrators_read_sealed_members.py::test_a_sealed_agent_turned_invalid_utf8_is_refused_not_skipped"
+  ],
+  "why_missed": "the converged-install oracle compares deployed content, never write events under apm_modules/_local or the plugin marketplace, so same-bytes rewrites and a false 'Installed' summary passed; and no cell made the keep proof face what the copier really writes (pycache, the root pin, folder modes), a file swapped for a link mid-walk, or an image edited between the keep and its deploy, so a kept image could differ from its recorded digest; and no cell swapped a folder of the image for a link between the walk's listing and its descent, which a path-based walk follows; and the seal was enforced for skills and the content scanner only: prompts, instructions and agents read raw (red-first at ae31adf1), and so did load_frontmatter, the hook parser and write_seam.copyfile (red-first at 015f047e; also shipped for sealed legacy plugin images, #5838); and a kept skill removed after the seal was skipped by the deploy plan (only plugins checked seal membership), while adoption compared raw source bytes and a prompt's front-matter peek swallowed the refusal (red-first at 5cc57de4); and no closed-world rule tied deploy-path readers to the seal owner, so each review found another reader that bypassed verification: skill discovery (skills config, SKILL.md front matter, folder dedupe), the plugin-file hash gate and drift replay still read kept members raw (red-first at 600495cd and 0f6ef39f)",
+  "negative_control": "tests/lifecycle/scenarios/test_converged_install_writes_nothing.py::test_a_local_source_edit_still_recopies_its_image; tests/unit/integration/test_integrators_read_sealed_members.py::test_an_unchanged_sealed_member_deploys_its_verified_text; mutation at head 567e13101fe3: src/apm_cli/utils/sealed_probe.py verified_bytes 'return None if registry is None else registry.read_sealed(path)' -> 'return None' (bytes pass through unverified) -> tests/lifecycle/scenarios/test_converged_install_writes_nothing.py::test_a_kept_member_edited_before_integrate_is_refused_and_nothing_deploys fails at 'assert result.returncode == 1' (assert 0 == 1) and the edited 'Injected.' bytes reach .agents/skills/alpha/SKILL.md; secondary: on main 0f3d99fc (always recopies) the same cell exits 0"
+}

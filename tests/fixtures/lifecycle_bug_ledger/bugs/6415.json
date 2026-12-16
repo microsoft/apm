@@ -1,0 +1,23 @@
+{
+  "issue": 6415,
+  "pr": 6748,
+  "fixed_in": "Unreleased",
+  "summary": "The install fast-path diagnostic (APM_INSTALL_FAST_PATH=decide) reported a no-op while the .gitattributes block was stale, and the damaged-file refusal line had no [x] error symbol.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "marking.claims_mark_exact_files"
+  ],
+  "why_missed": "the decide seam traced its no-op from the deploy diff alone and never asked the block owner, and no cell read a stale block under decide; the refusal cells matched the message text, not its leading symbol",
+  "note": "Refs #3207 (#6355 follow-up from Quality's review)",
+  "regression_tests": [
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_the_decide_diagnostic_never_calls_a_stale_block_a_no_op",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_a_damaged_file_refusal_line_carries_the_error_symbol",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_a_path_a_surviving_package_still_needs_keeps_its_line",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_after_a_failed_install_the_block_matches_what_is_deployed",
+    "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_gitattributes_is_never_recorded_in_the_lock"
+  ],
+  "negative_control": "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_the_decide_diagnostic_never_calls_a_stale_block_a_no_op: a current block still reads no-op under decide"
+}

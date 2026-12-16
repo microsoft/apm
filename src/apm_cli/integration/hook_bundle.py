@@ -117,11 +117,17 @@ def _target_root_for_hook_source(
 
 
 def governing_package_json(package_path: Path, hook_source_root: Path) -> Path | None:
-    """The ``package.json`` whose ``type`` governs *hook_source_root*, nearest first."""
+    """The ``package.json`` whose ``type`` governs *hook_source_root*, nearest first.
+
+    A sealed ``package.json`` deleted or left dangling after its seal is refused,
+    never skipped: skipping it would silently make the hooks commonjs.
+    """
+    from apm_cli.utils.sealed_probe import sealed_member_present
+
     current = hook_source_root
     while True:
         package_json = current / "package.json"
-        if package_json.exists():
+        if package_json.exists() or sealed_member_present(package_json):
             return package_json
         if current in (package_path, current.parent):
             return None
@@ -139,8 +145,14 @@ def _hook_module_type(package_path: Path, hook_source_root: Path) -> str:
     if package_json is None:
         return node_module_type(None)
     try:
-        resolved = ensure_path_within(package_json, package_path)
-        data = json.loads(read_regular_file(resolved).decode("utf-8"))
+        from apm_cli.utils.sealed_probe import verified_bytes
+
+        # The seal is asked for the path itself (#6704), before resolving it: a
+        # sealed package.json swapped for a link is refused, never read through it.
+        raw = verified_bytes(package_json)
+        if raw is None:
+            raw = read_regular_file(ensure_path_within(package_json, package_path))
+        data = json.loads(raw.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError, OSError, PathTraversalError):
         return node_module_type(None)
     package_type = data.get("type") if isinstance(data, dict) else None
