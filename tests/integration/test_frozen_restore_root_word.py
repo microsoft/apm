@@ -102,3 +102,35 @@ def test_a_root_word_round_trips_literally_and_never_nests(tmp_path: Path, root:
     interactive = _echo(["bash", "--norc", "--noprofile", "-i"], word, tmp_path, stdin=True)
     assert interactive.startswith(root), interactive
     assert [p.name for p in tmp_path.iterdir() if p.name != ".bash_history"] == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs the printed command through a POSIX shell")
+@pytest.mark.parametrize(
+    ("command", "outer"),
+    [("apm install --root '/tmp/out dir'", '"'), ("apm install --no-frozen", "'")],
+    ids=["quoted-word", "plain-control"],
+)
+def test_a_clause_delimits_its_command_through_the_one_owner(
+    tmp_path: Path, command: str, outer: str
+):
+    """Remediation.clause renders the command through option's delimiter: a command
+    holding a quoted --root word gets double quotes, a plain one single (control), and
+    the printed command runs as printed, its word literal (#6713)."""
+    import shlex
+    import subprocess
+
+    from apm_cli.core import remediation
+
+    clause = remediation.RESTORE_EDITED.with_command(command).bind(subject="x").clause()
+    assert f"run {outer}{command}{outer} to " in clause, clause
+    printed = clause.split(f"run {outer}", 1)[1].rsplit(f"{outer} to ", 1)[0]
+    argv = subprocess.run(
+        ["bash", "-c", f"printf '%s\\n' {printed}"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+
+    assert argv == shlex.split(command)
+    assert list(tmp_path.iterdir()) == []

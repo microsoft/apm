@@ -80,7 +80,8 @@ class Remediation:
         return f"{delimiter(self.command)}{self.command}{delimiter(self.command)} to {self.fixes_promise}"
 
     def clause(self) -> str:
-        """Render the lowercase clause, e.g. ``run 'apm install' to ...``."""
+        """Render the lowercase clause, e.g. ``run 'apm install' to ...`` (the command in
+        :func:`delimiter`'s quotes, through :meth:`option`)."""
         text = f"run {self.option()}"
         if self.before:
             text = f"{self.before}, then {text}"
