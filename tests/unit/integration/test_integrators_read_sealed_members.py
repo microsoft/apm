@@ -579,10 +579,18 @@ def test_a_racy_folder_stamp_is_listed_again(
 ) -> None:
     """A folder written inside its racy window is never vouched for by an earlier
     listing: each build lists it again."""
+    import os
+    import time
+
     from apm_cli.install.deployable_source_plan import _require_sealed_members_present
+    from apm_cli.utils.stat_token import stamp_of, written_at
 
     image = _sealed_tree(tmp_path, _PRESENCE_TREE)
     root = image.resolve()  # resolving lstats the root: before the spy
+    # Freeze the clock at the folders' newest write: every listing is then taken
+    # inside its racy window, however long the scheduler pauses.
+    newest = max(written_at(stamp_of(os.lstat(root / f if f else root))) for f in _FOLDERS)
+    monkeypatch.setattr(time, "time_ns", lambda: newest)
     seen = _count_folder_io(monkeypatch, image)
     for _build in range(2):
         _require_sealed_members_present(root, [], image)
