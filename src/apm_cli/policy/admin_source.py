@@ -215,6 +215,15 @@ def read_trusted(path: Path, *, system: bool) -> bytes:
     changed by anyone but an administrator.
     """
     path = Path(os.path.abspath(path))
+    try:
+        # Fast path: an absent file costs one lstat and no open (lstat, so a dangling
+        # link is never absent). A file created after it is the same as one read a
+        # moment earlier; the walk checks it.
+        os.lstat(path)
+    except FileNotFoundError as exc:
+        raise AdminFileAbsent(str(path)) from exc
+    except OSError:
+        pass  # EACCES, ENOTDIR, ELOOP and the rest: the walk names the refusal
     if os.name == "nt":
         try:
             descriptor = os.open(path, _FILE_FLAGS)
