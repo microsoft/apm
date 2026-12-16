@@ -33,26 +33,17 @@ def close_install_contexts(
             created_root.discard()
 
 
-def owes_elapsed_line(summary_rendered: bool, logger: Any, *, argv_checked: bool = True) -> bool:
+def owes_elapsed_line(summary_rendered: bool, logger: Any) -> bool:
     """Whether an install exit path still owes the elapsed-time line.
 
     An install whose every ``--target`` is a disabled experimental target
-    prints only its enable hints (#6328). A ``click.UsageError`` raised while
-    the arguments are still being checked (*argv_checked* false) rejects the
-    command before it does any work, so there is no run to time: Click's usage
-    error is the whole output. A usage error raised after that point keeps the
-    line, since the install had started (F5, #1116).
+    prints only its enable hints (#6328).
     """
-    import click
-
     from .errors import NoEnabledTargetRequested
 
     if summary_rendered or logger is None:
         return False
-    raised = sys.exc_info()[1]
-    if isinstance(raised, click.UsageError) and not argv_checked:
-        return False
-    return not isinstance(raised, NoEnabledTargetRequested)
+    return not isinstance(sys.exc_info()[1], NoEnabledTargetRequested)
 
 
 def restore_apm_verbose(previous: str | None) -> None:

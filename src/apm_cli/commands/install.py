@@ -187,12 +187,8 @@ from ..install.mcp.command import (
 from ..install.mcp.command import (
     run_mcp_policy_preflight as _run_mcp_policy_preflight,
 )
-from ..install.mcp.conflicts import (
-    validate_mcp_conflicts as _validate_mcp_conflicts,
-)
 from ..install.mcp.registry import resolve_registry_url as _resolve_registry_url
 from ..install.mcp.registry import validate_mcp_dry_run_entry as _validate_mcp_dry_run_entry
-from ..install.mcp.registry import validate_registry_url as _validate_registry_url
 from ..marketplace.reconcile import reconcile_user_marketplaces_or_exit
 from ..utils.console import (  # noqa: F401 -- _rich_success re-exported; tests patch commands.install._rich_success
     _rich_echo,
@@ -204,6 +200,7 @@ from ._helpers import (
     explicit_policy_option,
     trust_transitive_mcp_option,
 )
+from .install_argv import check_install_argv
 
 # CRITICAL: Shadow Python builtins that share names with Click commands
 set = builtins.set
@@ -1192,7 +1189,6 @@ def install(  # noqa: PLR0913
     # even if logger init itself raised.
     install_started_at = time.perf_counter()
     summary_rendered = False
-    argv_checked = False  # a usage error before this point owes no elapsed line
     logger = dry_run_manifest_tmp = None
     command_result: InstallResult | None = None
     transaction: InstallTransaction | None = None
@@ -1234,6 +1230,26 @@ def install(  # noqa: PLR0913
     # Refuse a --target apm.yml cannot record before any write (#3878).
     manifest_targets = preflight_bootstrap_targets(
         packages, target, mcp_name=mcp_name, global_=global_
+    )
+    # Pure argv checks, before the first write (#6736). The post-`--` argv is
+    # computed BEFORE Click's silent handling: see _split_argv_at_double_dash().
+    _, command_argv = _split_argv_at_double_dash(_get_invocation_argv())
+    validated_registry_url = check_install_argv(
+        packages=packages,
+        command_argv=command_argv,
+        mcp_name=mcp_name,
+        skill_names=skill_names,
+        registry_url=registry_url,
+        mcp_flags={
+            "transport": transport,
+            "url": url,
+            "env": env_pairs,
+            "headers": header_pairs,
+            "mcp_version": mcp_version,
+        },
+        only=only,
+        update=update,
+        any_transport_flag=use_ssh or use_https or allow_protocol_fallback,
     )
     _source_root = Path.cwd()
     _root_redirect = install_root_redirect(root, dry_run=dry_run)
@@ -1393,45 +1409,11 @@ def install(  # noqa: PLR0913
         if verbose:
             os.environ["APM_VERBOSE"] = "1"
 
-        # --mcp branch (W3): when --mcp is set, route to the dedicated
-        # MCP-add path.  We compute the post-`--` argv here BEFORE Click's
-        # silent handling: see _split_argv_at_double_dash().
-        _, command_argv = _split_argv_at_double_dash(_get_invocation_argv())
-        # `packages` from Click already includes the post-`--` items; the
-        # pre-`--` portion is what the user typed as positional packages.
-        if command_argv:
-            split_idx = len(packages) - len(command_argv)
-            split_idx = max(split_idx, 0)
-            pre_dash_packages = builtins.tuple(packages[:split_idx])
-        else:
-            pre_dash_packages = builtins.tuple(packages)
-
-        # Validate --registry (raises UsageError on a bad URL).
-        validated_registry_url = _validate_registry_url(registry_url)
         from ..core.scope import InstallScope
 
         scope = InstallScope.USER if global_ else InstallScope.PROJECT
-
-        _validate_mcp_conflicts(
-            mcp_name=mcp_name,
-            packages=packages,
-            pre_dash_packages=pre_dash_packages,
-            transport=transport,
-            url=url,
-            env=env_pairs,
-            headers=header_pairs,
-            mcp_version=mcp_version,
-            command_argv=command_argv,
-            only=only,
-            update=update,
-            any_transport_flag=use_ssh or use_https or allow_protocol_fallback,
-            registry_url=validated_registry_url,
-        )
-        # Normalize --skill: '*' means all (same as absent). Reject with --mcp.
-        if skill_names and mcp_name is not None:
-            raise click.UsageError("--skill cannot be combined with --mcp.")
+        # Normalize --skill: '*' means all (same as absent).
         _skill_subset = cli_skill_subset(skill_names)
-        argv_checked = True
 
         if mcp_name is not None:
             _handle_mcp_install(
@@ -1739,7 +1721,7 @@ def install(  # noqa: PLR0913
             dry_run_manifest_tmp.cleanup()
         # F5 (#1116): an exit path without the full summary renders the elapsed
         # time. Best-effort: a render failure never masks the original exit.
-        if owes_elapsed_line(summary_rendered, logger, argv_checked=argv_checked):
+        if owes_elapsed_line(summary_rendered, logger):
             with contextlib.suppress(Exception):
                 elapsed = time.perf_counter() - install_started_at
                 if (

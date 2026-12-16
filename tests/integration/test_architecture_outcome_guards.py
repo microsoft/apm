@@ -536,6 +536,42 @@ def test_handled_install_error_uses_failure_completion(
     assert "Install interrupted" not in result.output
 
 
+def _invoke_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *args: str):
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    (tmp_path / "apm.yml").write_text("name: demo\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("apm_cli.cli._check_and_notify_updates", lambda: None)
+    return CliRunner().invoke(cli, ["install", *args])
+
+
+def test_a_usage_error_before_any_work_prints_no_interruption_banner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rejected argv is not an interrupted install: Click's usage error is the whole output."""
+    result = _invoke_install(
+        tmp_path, monkeypatch, "--mcp", "x", "--url", "http://a", "--transport", "stdio"
+    )
+
+    assert result.exit_code == 2
+    assert "stdio transport doesn't accept --url" in result.output
+    assert "Install interrupted" not in result.output
+    assert (tmp_path / "apm.yml").read_text(encoding="utf-8") == "name: demo\n"
+
+
+def test_a_usage_error_after_the_install_wrote_keeps_the_elapsed_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Negative control: --root creates its folder first, so F5 (#1116) still times the run."""
+    result = _invoke_install(tmp_path, monkeypatch, "--root", "new-root", "--as", "x", "owner/repo")
+
+    assert result.exit_code == 2
+    assert "--as requires a local bundle path" in result.output
+    assert "Install interrupted after" in result.output
+
+
 def test_failed_install_does_not_fire_post_install_hook(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

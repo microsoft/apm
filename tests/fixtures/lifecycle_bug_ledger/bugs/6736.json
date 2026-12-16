@@ -2,7 +2,7 @@
   "issue": 6736,
   "pr": 6736,
   "fixed_in": "Unreleased",
-  "summary": "An apm install rejected by a usage error before it did any work (for example --mcp x --url http://a --transport stdio) no longer prints \"[!] Install interrupted after 0.0s.\" above Click's usage error; a usage error after the install started keeps the F5 elapsed line.",
+  "summary": "An apm install rejected by its pure argument checks (for example --mcp x --url http://a --transport stdio) now fails before any write and prints only Click's usage error, without \"[!] Install interrupted after 0.0s.\"; a usage error after the install wrote keeps the F5 elapsed line.",
   "failure_modes": [
     "outcome"
   ],
@@ -10,9 +10,9 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
-    "tests/unit/install/test_command_logger_elapsed.py::test_a_usage_error_before_any_work_prints_no_interruption_banner",
-    "tests/unit/install/test_command_logger_elapsed.py::test_a_usage_error_after_the_install_started_keeps_the_elapsed_line"
+    "tests/integration/test_architecture_outcome_guards.py::test_a_usage_error_before_any_work_prints_no_interruption_banner",
+    "tests/integration/test_architecture_outcome_guards.py::test_a_usage_error_after_the_install_wrote_keeps_the_elapsed_line"
   ],
   "why_missed": "no oracle asserted a usage error prints no interruption banner",
-  "negative_control": "On main 1bd69551 the first cell is red: the output holds \"[!] Install interrupted after 0.0s.\". The second cell keeps the line for a usage error raised once argv is checked (J26 step 16's golden is unchanged)."
+  "negative_control": "On main 1bd69551 the first cell is red: the output holds \"[!] Install interrupted after 0.0s.\". The second cell keeps the line for a usage error raised after the install wrote (--root creates its folder, then --as is refused), on main and here."
 }
