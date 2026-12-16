@@ -709,6 +709,8 @@ install-deployment-skill-adoption-baseline
 install-deployment-skill-adoption-trusted-receipt
 install-deployment-selection-merge
 install-deployment-server-name-rule
+install-deployment-same-name-claim-seed
+install-deployment-same-name-precedence
 install-deployment-locked-skill-subset-reconstruction
 install-deployment-lsp-capability-gate
 install-deployment-lsp-lifecycle
@@ -875,6 +877,7 @@ registry_delegation.harness_user_root_resolution
 registry_delegation.host_backend_dispatch
 registry_delegation.install_layering
 registry_delegation.install_target_selection
+registry_delegation.intentional_stdout
 registry_delegation.json_error_source_free
 registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate
