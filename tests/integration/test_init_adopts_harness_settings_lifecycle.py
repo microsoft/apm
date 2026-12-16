@@ -135,7 +135,12 @@ def _world(
         encoding="ascii",
     )
     mcp.parent.mkdir(parents=True, exist_ok=True)
-    mcp.write_text(json.dumps({"mcpServers": {_SERVER: _SERVER_ENTRY}}, indent=2) + "\n")
+    entry = _SERVER_ENTRY
+    if cell == ("copilot", "user"):
+        # The shape `copilot mcp add` writes to ~/.copilot/mcp-config.json:
+        # https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers
+        entry = {"type": "local", **_SERVER_ENTRY, "env": {}, "tools": ["*"]}
+    mcp.write_text(json.dumps({"mcpServers": {_SERVER: entry}}, indent=2) + "\n")
     return _World(
         isolated,
         project,

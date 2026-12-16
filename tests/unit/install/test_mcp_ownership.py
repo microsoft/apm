@@ -918,3 +918,33 @@ def test_only_an_unowned_entry_may_omit_claude_s_stdio_type(
     result = _compare_managed_claude(client, _ADOPTED, native, _ADOPTED, managed=managed)
 
     assert result is expected
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({}, NativeMcpConnectionState.MATCHING_FOREIGN),
+        ({"id": "registry-uuid"}, NativeMcpConnectionState.CONFLICT),
+        ({"env": {"KEEP": "value"}}, NativeMcpConnectionState.CONFLICT),
+        ({"env": None}, NativeMcpConnectionState.CONFLICT),
+    ],
+    ids=["absent-id-empty-env", "present-id", "non-empty-env", "null-env"],
+)
+def test_a_copilot_user_entry_omits_only_apm_s_id_and_an_empty_env(
+    tmp_path: Path, monkeypatch, extra: dict, expected: NativeMcpConnectionState
+) -> None:
+    """The entry ``copilot mcp add`` writes (``env: {}``, no APM ``id``) is the unowned
+    connection APM renders at user scope (#5478); a present id or a set or null env
+    compares as written."""
+    from apm_cli.adapters.client.copilot import CopilotClientAdapter
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    client = CopilotClientAdapter(project_root=tmp_path, user_scope=True)
+    Path(client.get_config_path()).parent.mkdir(parents=True, exist_ok=True)
+    native = {"type": "local", "command": "npx", "args": ["-y", "pkg", "."], "tools": ["*"]}
+    native.update({"env": {}, **extra})
+
+    result = _compare_managed_claude(client, _ADOPTED, native, _ADOPTED, managed=False)
+
+    assert result is expected
