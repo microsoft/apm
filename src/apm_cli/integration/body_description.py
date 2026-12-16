@@ -15,26 +15,31 @@ _SENTENCE_END = re.compile(r"\.(?:\s|$)")
 # CommonMark: a fence is 3+ backticks or 3+ tildes indented at most three
 # spaces (a backtick fence's info string holds no backtick); it closes on a line
 # of the same character, at least as long, with nothing after it.
-_FENCE_OPEN = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+_FENCE_OPEN = re.compile(r"(`{3,}|~{3,})(.*)")
+
+
+def _indent(line: str) -> int:
+    """Columns of leading whitespace, a tab advancing to the next 4-column stop."""
+    text = line.lstrip(" \t")
+    return len(line[: len(line) - len(text)].expandtabs(4))
 
 
 def _opens(line: str) -> str:
     """The fence *line* opens, or "" when it opens none."""
-    match = _FENCE_OPEN.match(line)
+    match = _FENCE_OPEN.match(line.lstrip(" \t")) if _indent(line) <= 3 else None
     if match is None or (match.group(1)[0] == "`" and "`" in match.group(2)):
         return ""
     return match.group(1)
 
 
 def _closes(line: str, fence: str) -> bool:
-    indent = len(line) - len(line.lstrip(" "))
     text = line.strip()
-    return indent <= 3 and text.startswith(fence) and not text.strip(fence[0])
+    return _indent(line) <= 3 and text.startswith(fence) and not text.strip(fence[0])
 
 
 def _indented_code(line: str) -> bool:
-    """Four leading spaces (or a tab) before any text: an indented code line."""
-    return line[:1] == "\t" or (line[:4] == "    " and bool(line.strip()))
+    """Four columns of indent before any text: an indented code line."""
+    return bool(line.strip()) and _indent(line) >= 4
 
 
 def body_description(body: str, *, headings_only: bool = False) -> str:

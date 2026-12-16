@@ -90,6 +90,15 @@ def test_fences_follow_commonmark_open_and_close_rules(body, headings_only):
             "Real Heading",
         ),
         ("    ```\n# Real Heading\n", "Real Heading", "Real Heading"),
+        # A tab advances to the next 4-column stop.
+        (
+            "```\ncode\n\t```\nInner example.\n```\n# Real Heading\n",
+            "Real Heading",
+            "Real Heading",
+        ),
+        (" \t# hidden\n# Real Heading\n", "Real Heading", "Real Heading"),
+        ("\t```\n# Real Heading\n", "Real Heading", "Real Heading"),
+        (" \t```\n# Real Heading\n", "Real Heading", "Real Heading"),
         # Up to three leading spaces still open and close a fence.
         ("   ```\n# hidden\n   ```\n# Real Heading\n", "Real Heading", "Real Heading"),
     ],
@@ -99,6 +108,10 @@ def test_fences_follow_commonmark_open_and_close_rules(body, headings_only):
         "tilde-info-may-hold-backtick",
         "indented-close-does-not-close",
         "indented-opener-is-code",
+        "tab-indented-close-does-not-close",
+        "space-tab-indent-is-code",
+        "tab-indented-fence-is-not-an-opener",
+        "space-tab-fence-is-not-an-opener",
         "three-space-fence",
     ],
 )
