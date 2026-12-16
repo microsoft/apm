@@ -749,3 +749,48 @@ def test_a_real_move_keeps_the_receipt_under_the_full_identity(tmp_path: Path, h
     result = overlay.retire_personal(moved, keep=[])
 
     assert result.deleted == (".cursor/a.mdc",) and not (moved / ".cursor/a.mdc").exists()
+
+
+def test_two_monorepo_projects_that_swap_folders_each_keep_rows_identity_and_exclusion(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 record (#6608 review follow-up): P (a/) and Q (b/) each receipt the same
+    relative path, then swap folders. Q's first save at a/ must not overwrite P's row or
+    root, and P's file (now at b/) stays recorded and git-excluded until P saves; after
+    both save, each loads its own row and both paths are excluded."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name = ".cursor/x.mdc"
+    p_entry = _written(p_dir, name)
+    (q_dir / ".cursor").mkdir()
+    (q_dir / name).write_text("theirs\n", encoding="utf-8")
+    q_entry = overlay.ReceiptEntry("cursor", overlay.file_digest(q_dir / name))
+    overlay.save_receipt(p_dir, {name: p_entry})
+    overlay.save_receipt(q_dir, {name: q_entry})
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    p_now, q_now = repo / "b", repo / "a"
+
+    def stageable() -> str:
+        return subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    overlay.save_receipt(q_now, {name: q_entry})  # Q installs first, at a/
+
+    assert overlay.load_receipt(q_now) == {name: q_entry}
+    assert {k: v.sha256 for k, v in overlay.load_receipt(p_now).items()} == {name: p_entry.sha256}
+    assert "b/.cursor/x.mdc" not in stageable() and "a/.cursor/x.mdc" not in stageable()
+
+    overlay.save_receipt(p_now, {name: p_entry})  # then P, at b/
+
+    assert {k: v.sha256 for k, v in overlay.load_receipt(p_now).items()} == {name: p_entry.sha256}
+    assert {k: v.sha256 for k, v in overlay.load_receipt(q_now).items()} == {name: q_entry.sha256}
+    status = stageable()
+    assert "b/.cursor/x.mdc" not in status and "a/.cursor/x.mdc" not in status, status
