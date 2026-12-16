@@ -249,7 +249,13 @@ def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
 
 
 def exclude_pattern(relative: str) -> str:
-    """An exact, anchored gitignore pattern for one repository-relative file."""
+    """An exact, anchored gitignore pattern for one repository-relative file.
+
+    A name holding CR or LF has no single-line pattern: it is refused, never split
+    (#6608 FK1qS), so publication fails closed and no receipt is written.
+    """
+    if "\n" in relative or "\r" in relative:
+        raise ValueError(f"cannot exclude a file whose name holds a line break: {relative!r}")
     escaped = "".join(f"\\{char}" if char in _PATTERN_SPECIALS else char for char in relative)
     if escaped.endswith(" "):
         escaped = escaped[:-1] + "\\ "

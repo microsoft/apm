@@ -389,6 +389,13 @@ class BaseIntegrator:
                 f"Refusing deployment through a symlinked destination: {rel_path}. "
                 "Replace the symlink with a regular file or remove it, then retry."
             )
+        from apm_cli.core.deployment_personal import line_break_personal_refusal
+
+        if (unexcludable := line_break_personal_refusal(rel_path)) is not None:
+            diagnostics.warn(unexcludable) if diagnostics is not None else _rich_warning(
+                unexcludable
+            )
+            return True
         if managed_files is None:
             managed_files = set()
         if not target_path.exists():
