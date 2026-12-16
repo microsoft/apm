@@ -24,9 +24,12 @@ from pathlib import Path
 _LOCK = threading.Lock()
 _FILES: dict[str, bytes] = {}
 _MEMBERS: dict[str, str] = {}
-# Member -> the (st_ino, st_size, st_mtime_ns) its seal was taken on: a read whose
-# open descriptor still shows it serves the bytes without hashing them again.
-_STAMPS: dict[str, tuple[int, int, int]] = {}
+# Member -> the (st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns) its seal was
+# taken on: a read whose open descriptor still shows it serves the bytes without
+# hashing them again. ctime cannot be set from user space, so a same-size rewrite
+# with its mtime put back is seen. Residual: on a coarse-timestamp filesystem a
+# same-size write inside one tick is unseen; the racy guard below hashes those.
+_STAMPS: dict[str, tuple[int, ...]] = {}
 # A stamp is trusted only for a file last written at least this long before its
 # seal: inside one coarse mtime tick (FAT, SMB) a same-size edit keeps the stamp
 # (racy git). Such a member is hashed once at its first read, then trusted.
@@ -97,12 +100,13 @@ def seal_image(
     *,
     owner: str = "",
     key: str = "",
-    stamps: dict[str, tuple[int, int, int]] | None = None,
+    stamps: dict[str, tuple[int, ...]] | None = None,
 ) -> object:
     """Serve *files* (relative path -> bytes) and bind *members* (relative path -> sha256).
 
     *owner* names the plugin in a refusal. *stamps* (relative path ->
-    ``(st_ino, st_size, st_mtime_ns)`` of the file the digest was taken from) lets
+    ``(st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns)`` of the file the digest
+    was taken from) lets
     :func:`read_sealed` serve an unchanged member without hashing it again.
     Returns this seal's token: :func:`seal_of` answers it for (*root*, *key*)
     until the image is unsealed or sealed again.
@@ -122,7 +126,7 @@ def seal_image(
             for relative, stamp in (stamps or {}).items():
                 member = _key(os.path.join(base, relative))
                 _STAMPS[member] = stamp
-                if stamp[2] <= sealed_at - _RACY_NS:
+                if stamp[3] <= sealed_at - _RACY_NS:
                     _TRUSTED.add(member)
                 else:
                     _TRUSTED.discard(member)
@@ -259,7 +263,14 @@ def read_sealed(path: str | Path) -> bytes | None:
         trusted = member in _TRUSTED
     # The open descriptor still shows the very file the digest was taken from, and
     # that file was not written inside the seal's mtime tick.
-    matches = stamp is not None and (status.st_ino, status.st_size, status.st_mtime_ns) == stamp
+    observed = (
+        status.st_dev,
+        status.st_ino,
+        status.st_size,
+        status.st_mtime_ns,
+        status.st_ctime_ns,
+    )
+    matches = stamp is not None and observed == stamp
     if matches and trusted:
         return data
     if hashlib.sha256(data).hexdigest() != digest:

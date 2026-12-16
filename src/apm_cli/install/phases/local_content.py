@@ -747,18 +747,18 @@ def _shape(listing: dict[str, tuple[str, int, str]], *, copied: bool = False) ->
     }
 
 
-def _paired_files(written, image) -> dict[str, tuple[str, tuple[int, int, int]]] | None:
+def _paired_files(written, image) -> dict[str, tuple[str, tuple[int, ...]]] | None:
     """``{rel: (sha256, stamp)}`` of image files equal to their source files, else None.
 
     Both files are opened without following a link (the path-security owner,
     ``S_ISREG`` on the descriptor), and mode and link count come from those
     descriptors: a file swapped for a link mid-walk is refused, never read through.
     The two are compared chunk by chunk and only the image is hashed, once; its
-    digest and its descriptor's ``(st_ino, st_size, st_mtime_ns)`` seal it.
+    digest and its descriptor's stamp (:func:`_stamp`) seal it.
     """
     from apm_cli.utils.path_security import open_regular_file
 
-    proven: dict[str, tuple[str, tuple[int, int, int]]] = {}
+    proven: dict[str, tuple[str, tuple[int, ...]]] = {}
     owner_rw = stat.S_IRUSR | stat.S_IWUSR
     for rel, (kind, _mode, image_path) in image.items():
         if kind != "file":
@@ -782,8 +782,18 @@ def _paired_files(written, image) -> dict[str, tuple[str, tuple[int, int, int]]]
                 digest = _hash_if_equal(source_file, image_file)
         if digest is None:
             return None
-        proven[rel] = (digest, (status.st_ino, status.st_size, status.st_mtime_ns))
+        proven[rel] = (digest, _stamp(status))
     return proven
+
+
+def _stamp(status: os.stat_result) -> tuple[int, int, int, int, int]:
+    """The seal stamp of an image file: (st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns).
+
+    ctime cannot be set from user space, so a same-size rewrite whose mtime is put
+    back still changes the stamp. Residual: on a coarse-timestamp filesystem a
+    same-size write inside one tick is unseen (the racy guard hashes such files).
+    """
+    return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
 
 
 def _hash_if_equal(source_file, image_file) -> str | None:
