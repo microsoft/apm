@@ -314,3 +314,140 @@ def test_a_base_that_advanced_past_pr_commits_names_the_rerun_remedy(pr_repo) ->
     assert "git counts 1 commits in this PR but the pull request reports 2" in message
     assert "not a known-cell finding" in message
     assert "rerun the job after syncing the PR with its base" in message
+
+
+# -- the merged tree (#6750): judge the tree that lands, not the PR head --------
+
+
+def _pull_request(closing=(), body="", messages=(), total=None, repo="microsoft/apm") -> dict:
+    nodes = [{"commit": {"message": m}} for m in messages]
+    return {
+        "data": {
+            "repository": {
+                "pullRequest": {
+                    "body": body,
+                    "closingIssuesReferences": {
+                        "nodes": [
+                            {"number": n, "repository": {"nameWithOwner": repo}} for n in closing
+                        ]
+                    },
+                    "commits": {
+                        "totalCount": len(nodes) if total is None else total,
+                        "nodes": nodes,
+                    },
+                }
+            }
+        }
+    }
+
+
+def test_a_pr_whose_merged_tree_still_cites_its_closed_issue_fails(capsys) -> None:
+    """#6750: its head cited nothing, the main it landed on did; the landed tree is judged."""
+    queries: list[str] = []
+
+    def transport(query: str) -> dict:
+        queries.append(query)
+        return _pull_request(closing=[4742], body="Refs #1")
+
+    verdict = known_cell_closing.judge_prs([6750], lambda: dict(_CELLS), transport)
+
+    out = capsys.readouterr().out
+    assert verdict == 1
+    assert (
+        "[x] This PR closes #4742, but known cells still cite it: "
+        "source:tests/unit/test_x.py:12. Flip them in this PR." in out
+    )
+    assert "pullRequest(number: 6750)" in queries[0]
+    assert len(queries) == 1
+
+
+def test_a_pr_without_closing_issues_passes_on_its_one_query(capsys) -> None:
+    queries: list[str] = []
+
+    def transport(query: str) -> dict:
+        queries.append(query)
+        return _pull_request(body="Refs #4742", messages=["chore: tidy"])
+
+    assert known_cell_closing.judge_prs([6758], lambda: dict(_CELLS), transport) == 0
+    assert capsys.readouterr().out.startswith("[+] H4")
+    assert len(queries) == 1
+
+
+def test_closing_references_union_the_keywords_of_the_body_and_commits(capsys) -> None:
+    """GitHub's links (UI-linked issues too) and every closing keyword count; other repos do not."""
+    reply = _pull_request(closing=[99], body="Fixes #4703", messages=["fix: x\n\nCloses #4742"])
+    reply["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"].append(
+        {"number": 4742, "repository": {"nameWithOwner": "other/repo"}}
+    )
+
+    closing, texts = known_cell_closing.pull_request_closings(1, lambda _q: reply)
+
+    assert closing == {99}
+    assert set().union(*map(closed_issues, texts)) == {4703, 4742}
+    assert known_cell_closing.report(texts, closing, lambda: dict(_CELLS)) == 1
+    assert "#4703, but known cells still cite it: machine:install.fresh" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"errors": [{"message": "Bad credentials"}]},
+        {"data": {"repository": {"pullRequest": None}}},
+        _pull_request(messages=["a"], total=251),
+    ],
+    ids=["graphql-error", "no-pull-request", "truncated-commits"],
+)
+def test_an_unreadable_pull_request_fails_closed(reply: dict) -> None:
+    with pytest.raises(SystemExit, match=r"(?i)failing closed"):
+        known_cell_closing.pull_request_closings(6750, lambda _q: reply)
+
+
+def test_a_merge_queue_ref_names_its_pr() -> None:
+    assert (
+        known_cell_closing.pr_from_queue_ref("gh-readonly-queue/main/pr-6750-3f5d2814b78f") == 6750
+    )
+    assert (
+        known_cell_closing.pr_from_queue_ref("refs/heads/gh-readonly-queue/main/pr-7-abcdef0") == 7
+    )
+    with pytest.raises(SystemExit, match=r"not a merge-queue ref"):
+        known_cell_closing.pr_from_queue_ref("queue/t0001/p1-full")
+
+
+def test_a_range_names_the_prs_a_train_or_push_lands(monkeypatch) -> None:
+    log = "\0".join(
+        [
+            "Merge #6750: fix(mcp): runnable remedy\n",
+            "test: x\n\nApm-Train: t0007 k=2 pr=#6753 head=abc base=def\nQueue-Base: def\n",
+            "docs: unrelated\n\nRefs #12\n",
+            "",
+        ]
+    )
+    calls: list[tuple] = []
+    monkeypatch.setattr(known_cell_closing, "_git", lambda *a, **_k: calls.append(a) or log)
+
+    assert known_cell_closing.prs_in_range("b", "h") == [6750, 6753]
+    assert calls == [("log", "--first-parent", "-z", "--format=%B", "b..h")]
+
+
+def test_the_cli_judges_a_given_tree_for_a_queued_pr(monkeypatch, capsys) -> None:
+    seen: dict[str, object] = {}
+
+    def judge(prs, cells, transport=None):
+        seen["prs"], seen["cells"] = list(prs), cells()
+        return 1
+
+    monkeypatch.setattr(known_cell_closing, "judge_prs", judge)
+    monkeypatch.setattr(known_cell_closing, "tree_cells", lambda tree: {"tree": tree})
+
+    assert (
+        known_cell_closing.main(
+            ["--queue-ref", "gh-readonly-queue/main/pr-6750-3f5d2814", "--tree", "f3434b28"]
+        )
+        == 1
+    )
+    assert seen == {"prs": [6750], "cells": {"tree": "f3434b28"}}
+    with pytest.raises(SystemExit):
+        known_cell_closing.main(["--tree", "f3434b28"])
+    with pytest.raises(SystemExit):
+        known_cell_closing.main(["--pr", "1", "--range", "a..b"])
+    capsys.readouterr()
