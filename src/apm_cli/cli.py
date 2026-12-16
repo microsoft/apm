@@ -686,7 +686,9 @@ def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
     Cost: per probed project folder, one lstat of its apm.yml (a realpath more only for
     a link) and one lstat with no ``apm_modules``, two with one: 2-3 for a project
     command, which never probes APM home, 1-2 more with the user workspace, one realpath
-    more per ``--root``. ``lock`` and ``update --dry-run`` take the full check instead."""
+    more per ``--root``; bounded by the folders the command names (the cwd and each
+    explicit ``--root``), never per package. ``lock`` and ``update --dry-run`` take the
+    full check instead."""
     if verb in ("lock", "update"):
         return True
     import os
