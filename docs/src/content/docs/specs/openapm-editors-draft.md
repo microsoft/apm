@@ -797,7 +797,11 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    chain. A root-declared entry records no `resolved_by` and records as
 >    `constraint` the range of its first root manifest edge in queue order
 >    (its own declared range), even when a deeper range forces the
->    selected release. In both cases `depth` (Section 5.2) is the
+>    selected release. A row selected under a literal requirement keeps
+>    the git-literal lock shape of Section 5.6 (its ref, with no
+>    `constraint` and no `resolved_by`), whatever ranges also admit the
+>    release; the recording rules above apply only to a range-selected
+>    row. In both cases `depth` (Section 5.2) is the
 >    identity's shallowest reach in the final resolution, not the forcing
 >    chain's depth. Note (informative):
 >    a discarded range can hold a release below what the attributable
@@ -836,7 +840,11 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    chain has that parent, is rewritten to the shallowest, then first,
 >    attributable chain; a root-declared row drops `resolved_by` and takes
 >    the range of its first root manifest edge in queue order; `depth`
->    becomes the shallowest reach. N-based attribution applies when the
+>    becomes the shallowest reach. These repair rules apply only to a
+>    range-selected row; a literal-selected row keeps the git-literal lock
+>    shape of Section 5.6. A frozen replay checks every considered range
+>    against the locked release, a literal-selected row included, and a
+>    mismatch fails closed under clause 2. N-based attribution applies when the
 >    identity is resolved, not when it is replayed. A row that is not
 >    replayed is resolved and recorded as this clause states.
 >
