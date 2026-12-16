@@ -54,6 +54,25 @@ def is_admin_sid(sid: str | None) -> bool:
     )
 
 
+_OWNER_RIGHTS = "S-1-3-4"
+_CREATOR_PLACEHOLDERS = frozenset({"S-1-3-0", "S-1-3-1"})  # CREATOR OWNER, CREATOR GROUP
+
+
+def ace_principal(sid: str, owner: str | None) -> str | None:
+    """The account an allow entry for *sid* grants on the object itself, or ``None``.
+
+    OWNER RIGHTS (``S-1-3-4``) is no principal: it grants whoever owns the object, so
+    it is judged as *owner*. CREATOR OWNER and CREATOR GROUP are placeholders that only
+    apply, replaced by the real owner, to what is created beneath; on the object itself
+    they grant nothing (``None``). Every other SID is itself (#6724 QL ruling).
+    """
+    if sid == _OWNER_RIGHTS:
+        return owner
+    if sid in _CREATOR_PLACEHOLDERS:
+        return None
+    return sid
+
+
 #: A file or folder whose owner is not an administrator: one it controls (#6724 Q1).
 NOT_ADMIN_OWNED = "is not owned by an administrator"
 
@@ -110,7 +129,10 @@ def trust_problem(
             continue
         if ace.kind != "allow" or ace.sid is None:
             return "has an access entry that cannot be checked"
-        if ace.mask & rights and not trusted(ace.sid):
+        principal = ace_principal(ace.sid, owner)
+        if principal is None:
+            continue
+        if ace.mask & rights and not trusted(principal):
             return f"is writable by {ace.sid}; an administrator must remove that access"
     return None
 
@@ -230,7 +252,7 @@ def users_may_create_in(folder: Path) -> bool | None:
     access list cannot be read counts as admin-only. Cost: one folder security read,
     only on a denied open."""
     try:
-        _owner, aces = security_of_path(folder)
+        owner, aces = security_of_path(folder)
     except (AttributeError, OSError, ValueError):
         return False
     if aces is None:
@@ -241,4 +263,10 @@ def users_may_create_in(folder: Path) -> bool | None:
         # A deny (or an entry this check cannot read) makes a grant uncertain: unresolved,
         # so a denied open refuses, never reads absent (#6724 P2).
         return None
-    return any(not is_admin_sid(ace.sid) for ace in applied)
+    for ace in applied:
+        if ace.sid is None:
+            return True
+        principal = ace_principal(ace.sid, owner)
+        if principal is not None and not is_admin_sid(principal):
+            return True
+    return False
