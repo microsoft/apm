@@ -312,6 +312,9 @@ def _windows_folders(path: Path, *, system: bool) -> tuple[Path, str] | None:
     if failure is not None and failure[1] == admin_windows.LINK_PROBLEM:
         _name_untrusted_folder(*failure)
         raise AdminFileAbsent(str(path))
+    if failure is not None and admin_windows.scan_incomplete(failure[1]):
+        # A link below this folder was never ruled out: refuse before the leaf opens.
+        raise AdminPolicyRefused(f"{path}: folder {failure[0]} {failure[1]}")
     return failure
 
 

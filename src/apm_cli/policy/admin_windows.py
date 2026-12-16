@@ -120,6 +120,14 @@ def is_link(info) -> bool:
 
 #: A folder on the way down does not exist: the layer is absent (#6724 N2).
 MISSING_PROBLEM = "does not exist"
+#: The lstat-only scan could not finish: nothing below that folder was checked for a
+#: link, so the leaf is never opened (#6724 P1).
+UNINSPECTED = "cannot be inspected"
+
+
+def scan_incomplete(problem: str) -> bool:
+    """Whether *problem* stopped the no-link scan before it reached the file's folder."""
+    return problem.startswith(UNINSPECTED)
 
 
 def _chain(path: Path) -> list[Path]:
@@ -152,7 +160,7 @@ def directory_chain_problem(path: Path) -> tuple[Path, str] | None:
         except FileNotFoundError:
             return directory, MISSING_PROBLEM
         except OSError as exc:
-            return directory, f"cannot be inspected ({exc.strerror or exc})"
+            return directory, f"{UNINSPECTED} ({exc.strerror or exc})"
         if is_link(info):
             return directory, LINK_PROBLEM
     for directory in chain:
@@ -182,10 +190,9 @@ def users_may_create_in(folder: Path) -> bool:
     if aces is None:
         return True
     # An inherit-only entry applies to the folder's children, never to the folder.
-    return any(
-        ace.kind == "allow"
-        and not ace.inherit_only
-        and ace.mask & _CREATE_RIGHTS
-        and ace.sid not in _ADMIN_SIDS
-        for ace in aces
-    )
+    applied = [ace for ace in aces if not ace.inherit_only and ace.mask & _CREATE_RIGHTS]
+    if any(ace.kind != "allow" for ace in applied):
+        # A deny (or an entry this check cannot read) makes a grant uncertain: count the
+        # folder as admin-only, so a denied open refuses, never reads absent (#6724 P2).
+        return False
+    return any(ace.sid not in _ADMIN_SIDS for ace in applied)
