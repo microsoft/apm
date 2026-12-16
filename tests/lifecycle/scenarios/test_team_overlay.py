@@ -10,6 +10,7 @@ known reason and turns green when the overlay lands.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -17,9 +18,11 @@ from pathlib import Path
 
 import pytest
 
+from tests.lifecycle import driver
 from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
+from tests.utils.lifecycle_evidence import expect_output_violation
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
 
@@ -1868,8 +1871,17 @@ def test_a_crash_before_the_publish_leaves_every_personal_file_excluded(
         bob.env["PYTHONPATH"] = os.pathsep.join(
             p for p in (str(hook), plain.get("PYTHONPATH", "")) if p
         )
-
-    first = bob.apm("install")
+    # The injected os._exit(3) after the writes is the crash itself, so that one run
+    # bypasses the global output hook, as _kit._drive does for a known output cell.
+    hooks = list(driver.OUTPUT_HOOKS)
+    if crash:
+        driver.OUTPUT_HOOKS.clear()
+    why = "an injected os._exit(3) after the writes, before the post-commit publish"
+    try:
+        with expect_output_violation("I8", reason=why) if crash else contextlib.nullcontext():
+            first = bob.apm("install")
+    finally:
+        driver.OUTPUT_HOOKS[:] = hooks
 
     args = _args(bob, first)
     exposed = [line for line in bob.status() if line.startswith("??")]
@@ -3233,7 +3245,9 @@ def test_a_linked_overlay_receipt_never_aborts_apm_list(tmp_path: Path, linked: 
     assert result.returncode == 0, args
     said = [ln for ln in (result.stdout + result.stderr).splitlines() if "[!]" in ln]
     assert [ln for ln in said if "personal overlay receipt" in ln], (said, args)
-    assert ".claude/skills/review" in result.stdout, args
+    team = result.stdout.split("./.claude/skills (1 copy)", 1)
+    assert len(team) == 2, args
+    assert "review skill project locked" in " ".join(team[1].split("\n\n", 1)[0].split()), args
 
 
 def _replay_refusal(dev: Dev, *, policy_constrains: bool) -> str | None:
