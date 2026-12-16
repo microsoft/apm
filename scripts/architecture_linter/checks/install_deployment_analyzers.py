@@ -242,6 +242,12 @@ from scripts.architecture_linter.checks.install_request_and_source import (
     check_request_defaults,
     check_source_plan,
 )
+from scripts.architecture_linter.checks.install_same_name_precedence import (
+    GUARD_SAME_NAME_CLAIM_SEED,
+    GUARD_SAME_NAME_PRECEDENCE,
+    check_same_name_claim_seed,
+    check_same_name_precedence,
+)
 from scripts.architecture_linter.checks.install_sealed_registry_probe import (
     GUARD_SEALED_REGISTRY_PROBE,
     check_sealed_registry_probe,
@@ -855,6 +861,16 @@ RULES: tuple[Rule, ...] = (
         GUARD_SKILL_LAYOUT,
         "Skill layout routes through resolve_skill_layout; rebuilds recover the recorded layout.",
         check_skill_layout,
+    ),
+    _rule(
+        GUARD_SAME_NAME_PRECEDENCE,
+        "Same-name precedence has one authority, install/skill_winners.py PrecedenceIndex.rank.",
+        check_same_name_precedence,
+    ),
+    _rule(
+        GUARD_SAME_NAME_CLAIM_SEED,
+        "The same-name claims map has one writer that seeds it first-reporter-wins.",
+        check_same_name_claim_seed,
     ),
     *EXTRA_RULES,
     *PORTABLE_TRUST_RULES,

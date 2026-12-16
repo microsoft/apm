@@ -869,9 +869,19 @@ def test_nested_file_anchors_and_redirected_root(
     lock = load_yaml(redirected / "apm.lock.yaml")
     children = [row for row in lock["dependencies"] if row.get("local_path") == f"./{source.name}"]
     assert len(children) == 1
-    assert children[0]["deployed_file_hashes"] == {
-        f".github/{directory}/{source.name}": f"sha256:{sha256(_content()).hexdigest()}"
-    }
+    assert (children[0]["declaring_parent"], children[0]["anchored_local_path"]) == (
+        "../parent",
+        f"../parent/{source.name}",
+    )
+    hashes = {f".github/{directory}/{source.name}": f"sha256:{sha256(_content()).hexdigest()}"}
+    if kind == "instructions":
+        assert children[0]["deployed_file_hashes"] == hashes
+    else:
+        # The parent ships the same agent or prompt bytes at the same path and is
+        # shallower: it records the file (the precedence winner, #6693), the child none.
+        parents = [row for row in lock["dependencies"] if row.get("local_path") == "../parent"]
+        assert parents[0]["deployed_file_hashes"] == hashes
+        assert not children[0].get("deployed_files")
     assert source.read_bytes() == _content()
 
 
@@ -935,18 +945,32 @@ def test_declaration_rename_and_same_name_conflict_preserve_identity(
             {"path": "./second/renamed.instructions.md", "alias": "second-file"},
         ),
     )
-    scenario.run("install", *_INSTALL)
+    aliased = scenario.run("install", *_INSTALL)
     for alias, original in (("first-file", renamed), ("second-file", second)):
         package = scenario.project.root / "apm_modules" / alias
         assert (package / ".apm/instructions" / original.name).read_bytes() == original.read_bytes()
-    assert (
-        scenario.project.root / ".github/instructions/renamed.instructions.md"
-    ).read_bytes() == second.read_bytes()
+    # #6610: the first declared same-name instruction wins; the other is skipped, named once.
+    deployed = scenario.project.root / ".github/instructions/renamed.instructions.md"
+    assert deployed.read_bytes() == renamed.read_bytes()
+    out = aliased.stdout + aliased.stderr
+    lost = [line for line in out.splitlines() if "both ship this file" in line]
+    assert len(lost) == 1, out
+    assert "./ai/renamed.instructions.md" in lost[0], lost
+    assert "skipped ./second/renamed.instructions.md" in lost[0], lost
+    github = scenario.project.root / ".github"
+    assert not [
+        path
+        for path in github.rglob("*")
+        if path.is_file() and path.read_bytes() == second.read_bytes()
+    ], "no deployed file carries the skipped package's bytes"
     lock = load_yaml(scenario.project.root / "apm.lock.yaml")
     assert {row["local_path"]: row["alias"] for row in lock["dependencies"]} == {
         "./ai/renamed.instructions.md": "first-file",
         "./second/renamed.instructions.md": "second-file",
     }
+    owners = {row["alias"]: set(row.get("deployed_files") or ()) for row in lock["dependencies"]}
+    assert ".github/instructions/renamed.instructions.md" in owners["first-file"]
+    assert ".github/instructions/renamed.instructions.md" not in owners["second-file"]
     for row in lock["dependencies"]:
         materialized = scenario.project.root / "apm_modules" / row["alias"]
         assert row["content_hash"] == _framed_package_digest(
