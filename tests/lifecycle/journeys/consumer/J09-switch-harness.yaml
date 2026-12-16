@@ -90,26 +90,17 @@ steps:
     key_lines:
       - "Disabled APM's hooks in .claude/settings.json: no team harness uses them now"
       - "Team targets in apm.yml: none (the team commits no harness files)"
-known_cells:
-  # Silent writes the empty-team steps meet (#6756): the Claude hook
-  # ownership sidecar and Cursor's MCP config land without a line naming them.
-  - id: claude-hook-sidecar-unannounced
-    law: O6
-    tracking: "#6756"
-    step: 6
-    match: "apm-hooks.json changed but no output line announces it"
-  - id: cursor-mcp-config-unannounced
-    law: O6
-    tracking: "#6756"
-    step: 6
-    match: ".cursor/mcp.json changed but no output line announces it"
 harness_variants:
   targets: [pi]
   replace:
     "  - cursor\n": "  - {harness}\n"
     "copilot, cursor": "copilot, {harness}"
     "copilot cursor": "copilot {harness}"
+    ".cursor/mcp.json": ".{harness}/mcp.json"
   steps:
     # The skill already sits in the shared skills dir copilot deployed; nothing new lands, not even a lock row.
     2:
       files: []
+    # So the migration retires no pi-only rule: the cursor rule never existed here.
+    8:
+      files: [apm.yml, apm.lock.yaml, .agents/skills/live/SKILL.md, .claude/apm-hooks.json, .claude/rules/live.md, .claude/settings.json, .claude/skills/live/SKILL.md, .github/instructions/live.instructions.md]
