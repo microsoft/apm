@@ -19,12 +19,14 @@ last tag" in ``docs/src/content/docs/contributing/release-proof-design.md``.
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.lifecycle.known import KnownFailure, signature_mismatch
 from tests.lifecycle.upgrade import producers
 from tests.lifecycle.upgrade.lane import (
@@ -381,3 +383,41 @@ def test_a_crlf_skill_the_candidate_installed_is_accepted_on_a_recreated_root(
     assert again.returncode == 0, again.output
     assert "Invalid local materialization evidence" not in again.output, again.output
     assert deployed.read_bytes() == written
+
+
+def test_n_1_windsurf_hooks_are_retired_on_upgrade_and_the_users_entry_stays(
+    tmp_path: Path,
+) -> None:
+    """#6694: Windsurf never read the .windsurf/hooks.json N-1 wrote. The candidate's
+    first install removes APM's entries, keeps the user's, and says so in one [!].
+
+    Pinned to 0.40.3, a release that wrote Windsurf hooks; N_1 stops writing them
+    once it includes #6694."""
+    producer, candidate = producer_engine("0.40.3"), candidate_engine()
+    sel = SkillSelectionWorld.create(tmp_path / "w", producer.command)
+    world = BUILDERS["primitives"](sel)
+    manifest = load_yaml(world.cwd / "apm.yml")
+    (prims,) = manifest["dependencies"]["apm"]
+    manifest.update(targets=["windsurf"], executables={"allow": {prims: {"hooks": True}}})
+    manifest["dependencies"].pop("mcp", None)
+    dump_yaml(manifest, world.cwd / "apm.yml")
+    config = world.cwd / ".windsurf" / "hooks.json"
+    with serve(world) as env:
+        produced = run_command(world, producer, ("install",), env)
+        assert produced.returncode == 0, produced.output
+        written = json.loads(config.read_text(encoding="utf-8"))["hooks"]
+        assert written, f"N-1 must write the Windsurf hooks this cell retires: {written}"
+        (event,) = written
+        mine = {"hooks": [{"type": "command", "command": "echo mine"}]}
+        written[event].append(mine)
+        config.write_text(json.dumps({"hooks": written}), encoding="utf-8")
+        upgraded = run_command(world, candidate, ("install",), env)
+    assert upgraded.returncode == 0, upgraded.output
+    assert json.loads(config.read_text(encoding="utf-8"))["hooks"] == {event: [mine]}
+    assert not (world.cwd / ".windsurf" / "apm-hooks.json").exists()
+    notices = [
+        line
+        for line in upgraded.output.splitlines()
+        if "windsurf target never reads the hooks file APM wrote" in line
+    ]
+    assert len(notices) == 1 and prims in notices[0], upgraded.output

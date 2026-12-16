@@ -42,7 +42,6 @@ from apm_cli.adapters.client.base import (
     _has_env_placeholder,
     _stringify_env_literal,
     _translate_env_placeholder,
-    registry_field_is_required,
 )
 
 # ---------------------------------------------------------------------------
@@ -102,6 +101,11 @@ from apm_cli.marketplace.yml_schema import (
     MarketplaceVersioning,
     PackageEntry,
 )
+
+# ---------------------------------------------------------------------------
+# mcp_required_marker
+# ---------------------------------------------------------------------------
+from apm_cli.mcp_required_marker import registry_field_is_required
 
 # ---------------------------------------------------------------------------
 # models/dependency/lsp
