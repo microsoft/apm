@@ -418,3 +418,17 @@ def test_a_baseline_entry_added_beside_its_unmodelled_row_fails_the_shrink_only_
     ]
     assert growth({6999}, {6999, 7000}) == []
     assert growth({6999, 7000}, {6999, 7000}) == []
+
+
+def test_a_base_with_the_gate_but_no_baseline_fails_closed() -> None:
+    from scripts.check_ledger_modelling_baseline import bootstrap_problem
+
+    gate = (_REPOSITORY_ROOT / "tests" / "quality" / "test_lifecycle_bug_ledger.py").read_text(
+        encoding="utf-8"
+    )
+    assert bootstrap_problem(gate) == (
+        "the base revision runs the modelling gate but has no "
+        "tests/quality/ledger_modelling_baseline.json; restore the baseline instead of deleting it"
+    )
+    assert bootstrap_problem(None) is None  # the rule's first landing
+    assert bootstrap_problem("def test_lifecycle_bug_ledger_regression_nodeids_exist():") is None
