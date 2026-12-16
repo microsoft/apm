@@ -6,6 +6,7 @@ import posixpath
 import re
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath, PurePosixPath
@@ -467,6 +468,67 @@ class BaseIntegrator:
             return False
         diagnostics.warn(tracked) if diagnostics is not None else _rich_warning(tracked)
         return True
+
+    @contextmanager
+    def writing_unless_kept(
+        self,
+        writers: Iterable[str],
+        target_path: Path,
+        rel_key: str,
+        owned: set[str],
+        *,
+        existed: bool,
+        force: bool,
+        diagnostics=None,
+    ) -> Iterator[bool]:
+        """Write as *writers* (every harness sharing the root), yielding whether a tracked
+        personal file keeps *target_path* (#6608 F-E, 805): the caller's copy runs inside,
+        so its per-member checks see the personal writer. The veto applies when nothing
+        exists (a deleted tracked file stays deleted); an existing one is the caller's
+        check_collision, the guarded writer-keyed keep."""
+        from apm_cli.core.deployment_personal import writing_for
+
+        with writing_for(*writers):
+            yield not existed and self.keeps_tracked(
+                target_path, rel_key, rel_key in owned, force, diagnostics
+            )
+
+    def _distinct_skill_roots(
+        self, package_info, project_root, targets, root_of, *, source_plan, skill_pairing, logger
+    ) -> Iterator[tuple[Path, bool, tuple[str, ...]]]:
+        """Yield ``(root, is_primary, target_names)`` once per distinct skills root.
+
+        Links in each root name the copies this install deploys there (#5733).
+        """
+        from apm_cli.core.deployment_personal import personal_writer
+        from apm_cli.integration import write_seam
+        from apm_cli.integration.skill_support import skill_root_target_names
+
+        root_targets = skill_root_target_names(targets, root_of)
+        seen: set[Path] = set()
+        primary: set[Path] = set()
+        for target in targets:
+            if not target.supports("skills"):
+                continue
+            root = root_of(target)
+            resolved = root.resolve()
+            if resolved in seen:
+                if logger:
+                    logger.progress(
+                        f"{root} -- already deployed, skipping for {target.name}", symbol="info"
+                    )
+                continue
+            # The first TEAM root owns the count; a personal-only root is named apart (R5).
+            is_primary = not primary and not personal_writer(*root_targets[resolved])
+            seen.add(resolved)
+            if is_primary:
+                primary.add(resolved)
+                self._skill_primary_root = resolved
+            self.init_target_link_resolver(
+                package_info, project_root, target, source_plan, skill_pairing, targets
+            )
+            write_seam.mkdir(root, parents=True, exist_ok=True)
+            yield root, is_primary, root_targets[resolved]
 
     @staticmethod
     def normalize_managed_files(managed_files: set[str] | None) -> set[str] | None:

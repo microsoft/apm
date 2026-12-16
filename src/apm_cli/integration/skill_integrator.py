@@ -1099,39 +1099,6 @@ class SkillIntegrator(BaseIntegrator):
 
     _skill_root_target_names = staticmethod(skill_root_target_names)  # moved to skill_support
 
-    def _distinct_skill_roots(
-        self, package_info, project_root, targets, root_of, *, source_plan, skill_pairing, logger
-    ) -> Iterator[tuple[Path, bool, tuple[str, ...]]]:
-        """Yield ``(root, is_primary, target_names)`` once per distinct skills root.
-
-        Links in each root name the copies this install deploys there (#5733).
-        """
-        root_targets = skill_root_target_names(targets, root_of)
-        seen: set[Path] = set()
-        primary: set[Path] = set()
-        for target in targets:
-            if not target.supports("skills"):
-                continue
-            root = root_of(target)
-            resolved = root.resolve()
-            if resolved in seen:
-                if logger:
-                    logger.progress(
-                        f"{root} -- already deployed, skipping for {target.name}", symbol="info"
-                    )
-                continue
-            # The first TEAM root owns the count; a personal-only root is named apart (R5).
-            is_primary = not primary and not personal_writer(*root_targets[resolved])
-            seen.add(resolved)
-            if is_primary:
-                primary.add(resolved)
-                self._skill_primary_root = resolved
-            self.init_target_link_resolver(
-                package_info, project_root, target, source_plan, skill_pairing, targets
-            )
-            write_seam.mkdir(root, parents=True, exist_ok=True)
-            yield root, is_primary, root_targets[resolved]
-
     @staticmethod
     def _paired_name_filter(
         name_filter: "Set[str] | None",
@@ -1330,6 +1297,7 @@ class SkillIntegrator(BaseIntegrator):
 
             # The first successful TEAM target owns result/diagnostics; a personal copy is
             # named on its package's personal line only (#6608 R5).
+            root = self._target_skills_root(target, project_root).resolve()
             is_primary = primary_skill_md is None and not personal_writer(target.name)
             target_skill_dir = self._target_skill_dir(target, project_root, skill_name)
 
@@ -1377,13 +1345,22 @@ class SkillIntegrator(BaseIntegrator):
             unchanged = may_adopt and tree_equals_install_output(
                 self, package_path, target_skill_dir, native_ignore
             )
-            collides = target_existed and not unchanged
-            with writing_for(*sharers[self._target_skills_root(target, project_root).resolve()]):
-                kept = collides and self.check_collision(
-                    target_skill_dir, rel_path, owned, force, diagnostics=diagnostics
+            with self.writing_unless_kept(
+                sharers[root],
+                target_skill_dir,
+                rel_path,
+                owned,
+                existed=target_existed,
+                force=force,
+                diagnostics=diagnostics,
+            ) as kept:
+                kept = kept or (
+                    target_existed
+                    and not unchanged
+                    and self.check_collision(
+                        target_skill_dir, rel_path, owned, force, diagnostics=diagnostics
+                    )
                 )
-                if not (target_existed or kept):  # a deleted tracked skill stays deleted (F-E)
-                    kept = self.keeps_tracked(target_skill_dir, rel_path, mine, force, diagnostics)
                 if kept:
                     self._skill_can_complete = False
                     continue
