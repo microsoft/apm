@@ -234,6 +234,77 @@ def test_update_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
     _survives(scenario, tree, "update")
 
 
+def _personal_receipt(world) -> set[str]:
+    """Paths the clone's personal receipt owns (.git/apm/harness-overlay.json)."""
+    path = world.project / ".git/apm/harness-overlay.json"
+    if not path.is_file():
+        return set()
+    state = json.loads(path.read_text(encoding="utf-8"))
+    return set((state.get("receipt") or {}).get("files") or {})
+
+
+def _served_o_multi(world):
+    """lifecycle/o-multi v1.0.0 with skills o-multi and o-gone; returns (repos, repository)."""
+    repos = LocalGitRepositoryFactory(world.root / "repos", env=world.env)
+    factory = LocalPackageFactory(world.root / "owned")
+    multi = factory.create("o-multi", version="1.0.0")
+    for name in ("o-multi", "o-gone"):
+        body = f"---\nname: {name}\ndescription: Scenario skill {name}.\n---\n\nUse {name}.\n"
+        factory.add_skill(multi, name, body)
+    repository = repos.create("o-multi", source_tree=multi.root)
+    repos.tag(repository, "v1.0.0", repos.commit(repository, message="o-multi v1.0.0"))
+    serve_repository(world, "lifecycle/o-multi", repository.origin)
+    return repos, repository
+
+
+@pytest.mark.parametrize("op", ["uninstall", "update", "target-narrow"])
+def test_an_untracked_claude_keeps_the_users_skill(lifecycle_world, op) -> None:
+    """QL ruling A, the realistic clone: the user's own .claude is untracked.
+
+    uninstall/update: that folder makes claude a personal harness (#6608 T13);
+    APM's personal copy is receipt-owned and the same command retires it.
+    target-narrow: claude was the team's, so it leaves through left_team and
+    never turns personal. Every way, the user's own skill keeps its bytes.
+    """
+    world = lifecycle_world
+    use_policy(world, "allow")
+    tree = _unmanaged(world.project)
+    if op == "update":
+        repos, repository = _served_o_multi(world)
+        specs = {"o-multi": "lifecycle/o-multi#^1.0.0"}
+        scenario = Scenario(world, specs, policy="allow", kinds={"o-multi": ("skill",)})
+        scenario.run("install o-multi")
+        mine = ".claude/skills/o-gone/SKILL.md"
+    else:
+        targets = ("copilot", "claude") if op == "target-narrow" else ("copilot",)
+        scenario = Scenario(world, ("p-skill",), policy="allow", targets=targets)
+        scenario.run("install p-skill")
+        mine = ".claude/skills/p-skill/SKILL.md"
+    copy = world.project / mine
+    assert copy.is_file(), f"{op}: APM's claude copy was not deployed"
+    if op != "target-narrow":
+        assert mine in _personal_receipt(world), f"{op}: the personal copy has no receipt"
+
+    if op == "uninstall":
+        step = scenario.run("uninstall p-skill")
+    elif op == "update":
+        shutil.rmtree(repository.worktree / "skills" / "o-gone")
+        repos.tag(repository, "v1.1.0", repos.commit(repository, message="o-multi v1.1.0"))
+        scenario.source_moved()
+        step = scenario.run("update --yes")
+    else:
+        scenario.set_targets("copilot")
+        step = scenario.run("install")
+
+    assert step.result.returncode == 0, step.output
+    assert not copy.exists(), step.output
+    assert mine not in _personal_receipt(world), step.output
+    user_own = world.project / ".claude/skills/user-own/SKILL.md"
+    assert user_own.read_text(encoding="utf-8") == _USER_SKILL
+    tree.assert_intact(op)
+    scenario.finish()
+
+
 def test_target_narrow_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
     scenario, tree = _start(lifecycle_world, ("p-skill", "p-child"), targets=("copilot", "claude"))
     scenario.run("install p-skill p-child")
