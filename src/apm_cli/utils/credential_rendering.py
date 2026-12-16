@@ -164,6 +164,27 @@ def mask_resolved_values(text: Any) -> Any:
     return mask_registered(text, REDACTED)
 
 
+def mask_diagnostic_userinfo(text: str) -> str:
+    """Git diagnostics' free-text masking: resolved credential values, then scp userinfo."""
+    return mask_scp_userinfo(mask_resolved_values(text))
+
+
+class RegistersResolvedCredential:
+    """Base for a resolved-credential record with ``token`` and ``username`` fields.
+
+    Constructing one registers its value with ``utils/secret_registry.py`` (#6768),
+    so ``AuthContext`` registers every value the resolver hands out. The registry
+    is imported only when there is a value.
+    """
+
+    def __post_init__(self) -> None:
+        token = getattr(self, "token", None)
+        if token:
+            from .secret_registry import register_secret
+
+            register_secret(token, username=getattr(self, "username", None))
+
+
 def redact_secrets(text: str) -> str:
     """Replace every resolved credential value, and every credential-shaped substring,
     in *text* with ``[REDACTED]``."""

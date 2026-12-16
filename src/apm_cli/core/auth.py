@@ -77,6 +77,7 @@ from apm_cli.models.dependency.host_virtual import (
     dependency_repository_owner,
     repository_owner_from_reference_text,
 )
+from apm_cli.utils.credential_rendering import RegistersResolvedCredential
 from apm_cli.utils.credential_rendering import redact_secrets as _redact_secrets  # noqa: F401
 from apm_cli.utils.git_env_support import drop_git_helper_fence_intent, fence_git_credential_helpers
 from apm_cli.utils.github_host import (
@@ -203,7 +204,7 @@ class HostInfo:
 
 
 @dataclass
-class AuthContext:
+class AuthContext(RegistersResolvedCredential):
     """Resolved authentication for a single (host, org) pair.
 
     Treat as immutable after construction -- fields are never mutated.
@@ -220,12 +221,6 @@ class AuthContext:
     )
     # Helper-returned username; ADO Basic headers use ``username:password``.
     username: str | None = field(default=None, repr=False)
-
-    def __post_init__(self) -> None:  # every resolved value is registered (#6768)
-        if self.token:
-            from apm_cli.utils.secret_registry import register_secret
-
-            register_secret(self.token, username=self.username)
 
 
 # ---------------------------------------------------------------------------

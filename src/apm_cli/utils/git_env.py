@@ -33,9 +33,8 @@ from apm_cli.utils import git_config_once as _config_once
 from apm_cli.utils.credential_rendering import (
     FREE_TEXT_USERINFO,
     gitlab_token_pattern,
-    mask_scp_userinfo,
+    mask_diagnostic_userinfo,
 )
-from apm_cli.utils.credential_rendering import mask_resolved_values as _mask_resolved_values
 from apm_cli.utils.git_credential_origin import git_remote_refs as git_remote_refs
 from apm_cli.utils.path_security import filesystem_containment
 from apm_cli.utils.subprocess_env import external_process_env
@@ -560,9 +559,10 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
     }
     env["GIT_TRACE_REDACT"] = "1"
     if "GIT_ASKPASS" in env or "SSH_ASKPASS" in env:
-        # Never an answering askpass ("echo", or one inherited): R177c. With no terminal prompt too:
-        # git falls back to /dev/tty if the askpass cannot run. APM's own askpass is left as it is,
-        # so an env that dropped GIT_ASKPASS on purpose (native helpers) does not get it back.
+        # Never an answering askpass ("echo", or one inherited): R177c. With no
+        # terminal prompt too: git falls back to /dev/tty if the askpass cannot run.
+        # APM's own askpass is left as it is, so an env that dropped GIT_ASKPASS on
+        # purpose (native helpers) does not get it back.
         ours = non_answering_askpass()
         if any(env.get(name, ours) != ours for name in ("GIT_ASKPASS", "SSH_ASKPASS")):
             set_non_answering_prompts(env)
@@ -572,7 +572,7 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
 def redact_git_diagnostic(text: str) -> str:
     """Redact credentials and private key paths from Git diagnostics."""
     without_url_secrets = _DIAGNOSTIC_GIT_URL_RE.sub(_redact_git_diagnostic_url, text)
-    without_userinfo = mask_scp_userinfo(_mask_resolved_values(without_url_secrets))
+    without_userinfo = mask_diagnostic_userinfo(without_url_secrets)
     query_redacted = _URL_SECRET_QUERY_RE.sub(r"\1***", without_userinfo)
     without_headers = _AUTH_HEADER_RE.sub(r"\1******", query_redacted)
     without_env = _SECRET_ENV_ASSIGNMENT_RE.sub(r"\1=***", without_headers)

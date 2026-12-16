@@ -54,6 +54,7 @@ INHERITED_STDIO_RULE_ID = "transport-platform-inherited-stdio-children"
 _OWNER = "src/apm_cli/utils/credential_rendering.py"
 _REGISTRY = "src/apm_cli/utils/secret_registry.py"
 _CONSOLE = "src/apm_cli/utils/console.py"
+_AUTH = "src/apm_cli/core/auth.py"
 BASELINE_PATH = ".apm/architecture/direct-output-baseline.json"
 
 # (path, function qualname, the call it must make).
@@ -64,7 +65,8 @@ _SINKS = (
     (_CONSOLE, "_rich_echo", "_mask_resolved"),
     (_CONSOLE, "_rich_panel", "_mask_resolved"),
     ("src/apm_cli/core/json_envelope.py", "emit", "mask_resolved_values"),
-    ("src/apm_cli/utils/git_env.py", "redact_git_diagnostic", "_mask_resolved_values"),
+    ("src/apm_cli/utils/git_env.py", "redact_git_diagnostic", "mask_diagnostic_userinfo"),
+    (_OWNER, "mask_diagnostic_userinfo", "mask_resolved_values"),
     (_OWNER, "redact_secrets", "mask_resolved_values"),
     (_OWNER, "_MaskingStream._mask", "mask_resolved_values"),
     (_OWNER, "mask_resolved_values", "mask_registered"),
@@ -86,7 +88,7 @@ _REGISTRATIONS = (
     ("src/apm_cli/core/token_manager.py", "GitHubTokenManager._get_available_tokens"),
     ("src/apm_cli/core/token_manager.py", "GitHubTokenManager.resolve_git_helper_credential"),
     ("src/apm_cli/core/token_manager.py", "GitHubTokenManager.resolve_credential_from_gh_cli"),
-    ("src/apm_cli/core/auth.py", "AuthContext.__post_init__"),
+    (_OWNER, "RegistersResolvedCredential.__post_init__"),
     ("src/apm_cli/core/azure_cli.py", "AzureCliBearerProvider.get_bearer_token"),
     ("src/apm_cli/core/catalog_credentials.py", "resolve_catalog_credential"),
     ("src/apm_cli/deps/registry_proxy.py", "RegistryConfig.from_env"),
@@ -178,7 +180,23 @@ def _check_sinks(provider: FactsProvider) -> tuple[Violation, ...]:
 
 
 def _check_registration(provider: FactsProvider) -> tuple[Violation, ...]:
-    return tuple(
+    findings: list[Violation] = []
+    auth = _parsed(provider, _AUTH, REGISTRATION_RULE_ID, findings)
+    if auth is not None and not any(
+        isinstance(node, ast.ClassDef)
+        and node.name == "AuthContext"
+        and any(getattr(base, "id", None) == "RegistersResolvedCredential" for base in node.bases)
+        for node in ast.walk(auth)
+    ):
+        findings.append(
+            violation(
+                REGISTRATION_RULE_ID,
+                _AUTH,
+                "AuthContext must derive from credential_rendering.RegistersResolvedCredential, "
+                "so every resolved context registers its value",
+            )
+        )
+    return tuple(findings) + tuple(
         _require_calls(
             provider,
             REGISTRATION_RULE_ID,
