@@ -76,13 +76,23 @@ def listed_paths(recorded) -> list[str]:
     lists exactly like a team one, and every other path (an instruction, a
     command) stays the file it is.
     """
+    # A target may name its skills folder otherwise (grok-bot: agent-data/workflows).
+    skill_roots = {
+        profile.skills_rel_root + "/"
+        for profile in KNOWN_TARGETS.values()
+        if "skills" in profile.primitives
+    }
     paths = set()
     for rel in recorded:
         parts = rel.rstrip("/").split("/")
-        for index, part in enumerate(parts[:-1]):
-            if part in _FOLDER_PRIMITIVES:
-                parts = parts[: index + 2]
-                break
+        root = next((root for root in skill_roots if rel.startswith(root)), None)
+        if root is not None and len(parts) > root.count("/") + 1:
+            parts = parts[: root.count("/") + 1]
+        else:
+            for index, part in enumerate(parts[:-1]):
+                if part in _FOLDER_PRIMITIVES:
+                    parts = parts[: index + 2]
+                    break
         paths.add("/".join(parts))
     return sorted(rel for rel in paths if not any(rel.startswith(f"{other}/") for other in paths))
 
