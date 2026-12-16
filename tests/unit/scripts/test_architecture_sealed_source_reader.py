@@ -1,0 +1,48 @@
+"""Architecture rule install-deployment-sealed-source-reader: the exempt marker (#6704)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from scripts.architecture_linter.runner import run_selected_rules
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-LAW-integrity.deployed_bytes_verified"),
+]
+
+_ROOT = Path(__file__).resolve().parents[3]
+_RULE_ID = "install-deployment-sealed-source-reader"
+_PATH = "src/apm_cli/integration/prompt_integrator.py"
+_OLD = "        content = read_package_text(source)\n"
+
+
+def _messages(new: str) -> list[str]:
+    source = (_ROOT / _PATH).read_text(encoding="utf-8")
+    assert source.count(_OLD) == 1
+    report = run_selected_rules(
+        _ROOT, {_RULE_ID}, source_overrides={_PATH: source.replace(_OLD, new, 1)}
+    )
+    assert report.failures == ()
+    return [v.message for v in report.violations if v.rule_id == _RULE_ID and v.path == _PATH]
+
+
+def test_an_unmarked_new_raw_read_fails_and_names_both_remedies() -> None:
+    messages = _messages('        content = source.read_text(encoding="utf-8")\n')
+    assert len(messages) == 1
+    assert "utils/sealed_probe" in messages[0]
+    assert "# sealed-source-exempt: <reason>" in messages[0]
+
+
+def test_a_marked_raw_read_with_a_reason_is_not_counted() -> None:
+    marked = (
+        '        content = source.read_text(encoding="utf-8")  # sealed-source-exempt: a test\n'
+    )
+    assert _messages(marked) == []
+
+
+def test_a_marker_without_a_reason_fails() -> None:
+    marked = '        content = source.read_text(encoding="utf-8")  # sealed-source-exempt:\n'
+    assert _messages(marked) == ["sealed-source-exempt needs a reason after the colon"]

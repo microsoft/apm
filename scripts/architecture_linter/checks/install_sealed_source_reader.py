@@ -14,7 +14,10 @@ parts:
   ``.apm/architecture/sealed-source-reader-baseline.json``. Most of them read
   lockfiles, targets and state, never a package source; a new one fails, so a
   new deploy-path reader cannot skip the probe unnoticed. A file under its count
-  fails until the baseline is lowered (shrink-only).
+  fails until the baseline is lowered (shrink-only). A new read of a file that
+  is never a package source (a lockfile, a config) carries
+  ``# sealed-source-exempt: <reason>`` on a line of its call and is not counted;
+  a marker with no reason fails.
 
 Static only: no runtime cost. Regenerate the baseline with
 ``python -m scripts.architecture_linter.checks.install_sealed_source_reader --write-baseline``.
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -36,6 +40,7 @@ SEALED_READER_BASELINE = ".apm/architecture/sealed-source-reader-baseline.json"
 _SEAL_OWNERS = frozenset({"src/apm_cli/utils/sealed_probe.py", "src/apm_cli/utils/sealed_files.py"})
 _PINNED_ROOTS = ("src/apm_cli/integration/", "src/apm_cli/install/")
 _READ_METHODS = frozenset({"read_text", "read_bytes"})
+_EXEMPT = re.compile(r"#\s*sealed-source-exempt:(?P<reason>[^#]*)")
 _MODULE_READS = {
     "os": frozenset({"open", "read"}),
     "io": frozenset({"open"}),
@@ -43,20 +48,35 @@ _MODULE_READS = {
 }
 
 
-def raw_read_lines(tree: ast.AST) -> list[int]:
-    """Line of every raw file read call in *tree*."""
-    found: list[int] = []
+def raw_read_calls(tree: ast.AST) -> list[ast.Call]:
+    """Every raw file read call in *tree*."""
+    found: list[ast.Call] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
         if isinstance(func, ast.Name) and func.id == "open":
-            found.append(node.lineno)
+            found.append(node)
         elif isinstance(func, ast.Attribute):
             owner = func.value.id if isinstance(func.value, ast.Name) else None
             if func.attr in _READ_METHODS or func.attr in _MODULE_READS.get(owner, ()):
-                found.append(node.lineno)
+                found.append(node)
     return found
+
+
+def counted_reads(source: str, tree: ast.AST) -> tuple[list[int], list[int]]:
+    """``(lines of unmarked raw reads, lines of a marker with no reason)``."""
+    lines = source.splitlines()
+    counted: list[int] = []
+    unreasoned: list[int] = []
+    for call in raw_read_calls(tree):
+        span = lines[call.lineno - 1 : (call.end_lineno or call.lineno)]
+        marks = [m for m in map(_EXEMPT.search, span) if m is not None]
+        if not marks:
+            counted.append(call.lineno)
+        elif not any(m.group("reason").strip() for m in marks):
+            unreasoned.append(call.lineno)
+    return counted, unreasoned
 
 
 def _read_sealed_lines(tree: ast.AST) -> list[int]:
@@ -99,7 +119,8 @@ def check_sealed_source_reader(provider: FactsProvider) -> tuple[Violation, ...]
         findings.extend(failures)
         if failures:
             continue
-        tree = ast.parse(source_text(facts), filename=path)
+        text = source_text(facts)
+        tree = ast.parse(text, filename=path)
         findings.extend(
             violation(
                 rule,
@@ -113,15 +134,20 @@ def check_sealed_source_reader(provider: FactsProvider) -> tuple[Violation, ...]
         if not _pinned(path):
             continue
         counted.add(path)
-        reads, allowed = raw_read_lines(tree), pins.get(path, 0)
+        (reads, unreasoned), allowed = counted_reads(text, tree), pins.get(path, 0)
+        findings.extend(
+            violation(rule, path, "sealed-source-exempt needs a reason after the colon", line=line)
+            for line in unreasoned
+        )
         if len(reads) > allowed:
             findings.extend(
                 violation(
                     rule,
                     path,
                     f"raw file read on the deploy path ({len(reads)} here, {allowed} pinned): "
-                    "read a package source through utils/sealed_probe, or pin a read of a "
-                    "non-package file in the baseline",
+                    "read a package source through utils/sealed_probe, or mark a read of a "
+                    "file that is never a package source with "
+                    "'# sealed-source-exempt: <reason>'",
                     line=line,
                 )
                 for line in reads
@@ -147,7 +173,8 @@ def _count(root: Path) -> dict[str, int]:
     for file in sorted(root.glob("src/apm_cli/**/*.py")):
         path = file.relative_to(root).as_posix()
         if _pinned(path):
-            reads = raw_read_lines(ast.parse(file.read_text(encoding="utf-8"), filename=path))
+            text = file.read_text(encoding="utf-8")
+            reads = counted_reads(text, ast.parse(text, filename=path))[0]
             if reads:
                 counts[path] = len(reads)
     return counts
