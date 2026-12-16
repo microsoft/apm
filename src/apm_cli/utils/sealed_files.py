@@ -141,6 +141,13 @@ def seal_image(
                 _key(os.path.join(base, relative)): digest for relative, digest in members.items()
             }
             _MEMBERS.update(bound)
+            # Trust belongs to the seal that judged it: every member this root bound,
+            # before or now, starts untrusted, and only this seal's stamps may
+            # trust it again.
+            for member in {*_ROOT_MEMBERS.get(base, {}), *bound}:
+                _STAMPS.pop(member, None)
+                _TRUSTED.discard(member)
+                _HOST_CLOCK.pop(member, None)
             for relative, stamp in (stamps or {}).items():
                 member = _key(os.path.join(base, relative))
                 _STAMPS[member] = stamp
