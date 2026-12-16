@@ -75,10 +75,13 @@ def test_a_team_only_replay_probe_hashes_nothing_and_spawns_nothing(
     """Every harness folder present is one the team lock records: zero receipt
     hashing, zero git spawns (old: the receipted skill files were hashed)."""
     ana = _team_clone(tmp_path)
+    before = ana.snapshot()
 
     hashes, spawned = _probe_cost(ana, monkeypatch)
 
     assert (hashes, spawned) == (0, []), (hashes, spawned)
+    assert ana.snapshot() == before  # a probe writes nothing
+    assert (ana.project / ".claude" / "skills" / "review" / "SKILL.md").is_file()
 
 
 def test_an_untracked_harness_folder_is_still_probed(
@@ -87,7 +90,9 @@ def test_an_untracked_harness_folder_is_still_probed(
     """Control: a folder the lock does not record (an untracked .cursor/) is asked about."""
     ana = _team_clone(tmp_path)
     (ana.project / ".cursor").mkdir()
+    before = ana.snapshot()
 
     _hashes, spawned = _probe_cost(ana, monkeypatch)
 
     assert any("ls-files" in call for call in spawned), spawned
+    assert ana.snapshot() == before and (ana.project / ".cursor").is_dir()
