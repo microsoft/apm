@@ -10,6 +10,7 @@ line and no file. Team files and ``apm.lock.yaml`` never change.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -407,6 +408,48 @@ def test_the_personal_phase_waits_for_the_lifecycle_lock_and_writes_nothing(
     done = _run_personal_phase(bob, timeout=120)
     assert done.returncode == 0, (done.stdout[-2000:], done.stderr[-2000:])
     assert _RULE in (bob.project / _LOCAL).read_text(encoding="utf-8")
+
+
+def test_a_target_made_personal_while_compile_waits_never_reaches_the_team_file(
+    tmp_path: Path,
+) -> None:
+    # The team compiles for claude. While `apm compile --target claude` waits for the
+    # lifecycle lock, the holder (a concurrent `apm targets remove claude`) drops
+    # claude from apm.yml. The split must be taken under the same lock as the writes,
+    # so the run deploys claude for you only: the shared CLAUDE.md never changes.
+    from filelock import FileLock
+
+    world = TeamWorld(tmp_path)
+    _team(world, targets="claude")
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("compile")
+    assert first.returncode == 0, _args(bob, first)
+    new_rule = "Name every lock a compile takes."
+    bob.write(".apm/instructions/lock.instructions.md", _INSTRUCTION.replace(_RULE, new_rule))
+    claude = bob.project / "CLAUDE.md"
+    before = claude.read_bytes()
+    lock = FileLock(str(Path(bob.env["APM_HOME"]) / ".apm-lifecycle.lock"))
+
+    with lock.acquire(timeout=5):
+        run = subprocess.Popen(
+            [*apm_command(env=bob.env), "compile", "--target", "claude"],
+            cwd=bob.project,
+            env=dict(bob.env),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            run.wait(timeout=_BLOCKED_FOR_SECONDS)
+        assert run.poll() is None, run.communicate()
+        bob.write("apm.yml", "name: team\nversion: 1.0.0\ntargets: [cursor]\n")
+    stdout, stderr = run.communicate(timeout=120)
+
+    args = (run.returncode, stdout[-3000:], stderr[-3000:])
+    assert run.returncode == 0, args
+    assert claude.read_bytes() == before, args
+    assert new_rule not in claude.read_text(encoding="utf-8"), args
+    assert new_rule in (bob.project / _LOCAL).read_text(encoding="utf-8"), args
 
 
 def test_two_projects_in_one_worktree_keep_their_own_personal_files(tmp_path: Path) -> None:
