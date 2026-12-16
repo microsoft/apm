@@ -168,3 +168,56 @@ def test_a_folder_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
 
     assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
     assert ctx.kept_local_images == {}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX links")
+def test_a_file_swapped_for_a_link_during_the_walk_is_not_read_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TOCTOU: the walk stats an image file, then it becomes a link to same-byte content
+    outside the image. Reading through the link would prove a linked image; the open
+    refuses the link, so the image is recopied."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    outside = tmp_path / "outside.md"
+    outside.write_text(_FILES["skills/a/SKILL.md"], encoding="utf-8")
+    swapped = image / "skills" / "a" / "SKILL.md"
+    real_scandir = os.scandir
+
+    class _Listing:
+        def __init__(self, directory):
+            self._inner = real_scandir(directory)
+            self._entries = list(self._inner)
+            for entry in self._entries:
+                entry.stat(follow_symlinks=False)  # the walk's stat, taken now
+            if Path(directory) == swapped.parent:
+                swapped.unlink()
+                swapped.symlink_to(outside)
+
+        def __enter__(self):
+            return iter(self._entries)
+
+        def __exit__(self, *exc):
+            self._inner.close()
+
+    monkeypatch.setattr(os, "scandir", _Listing)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
+def test_an_image_edited_after_the_keep_is_not_handed_to_integrate(tmp_path: Path) -> None:
+    """The kept digests describe the image as resolve saw it; an edit before integrate
+    reads them makes integrate recopy instead of recording stale digests."""
+    from apm_cli.install.phases.local_content import kept_local_image
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    assert kept_local_image(ctx, _KEY, image) is not None
+    edited = image / "skills" / "a" / "SKILL.md"
+    edited.write_text("edited after resolve\n", encoding="utf-8")
+
+    assert kept_local_image(ctx, _KEY, image) is None
