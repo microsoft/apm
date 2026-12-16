@@ -128,8 +128,10 @@ def run(ctx: InstallContext) -> None:
         else:
             remove_lockfile(lock_path)
         raise
+    from apm_cli.install.overlay_withhold import name_native_withheld
     from apm_cli.install.service import InstallService
 
+    name_native_withheld(ctx)
     if ctx.dry_run:
         return
     _note_native_route(ctx)

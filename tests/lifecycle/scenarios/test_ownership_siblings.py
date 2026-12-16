@@ -468,8 +468,14 @@ def test_a_users_enable_in_an_undeclared_harness_is_kept(lifecycle_world, clone)
     settings = scenario.deploy_root / _NATIVE_SETTINGS["claude"]
     settings_before = settings.read_bytes()
     step = scenario.run("install")
+    withheld = f"Not deploying {_NATIVE} to your claude: it is a native plugin"
+    text = " ".join(step.output.split())
     if clone == "tracked":
         assert_changes(step.changed, (), label="install beside the user's enable")
+        assert withheld not in text, step.output
+    else:
+        # A personal claude gets no native-plugin enable (QL P2); the run says so once.
+        assert text.count(withheld) == 1, step.output
     lock_after = lock_path.read_bytes()
     assert lock_after == lock_before, "".join(
         difflib.unified_diff(
