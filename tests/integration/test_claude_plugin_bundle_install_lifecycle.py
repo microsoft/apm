@@ -15,10 +15,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -53,8 +56,20 @@ class _World:
             check=False,
         )
 
-    def pack(self, *, hooked: bool = True) -> Path:
-        """A claude-plugin bundle with a skill and an MCP server run from the plugin root."""
+    def pack(
+        self,
+        *,
+        hooked: bool = True,
+        script_hook: bool = False,
+        root_mcp: bool = False,
+        archive: bool = False,
+    ) -> Path:
+        """A claude-plugin bundle with a skill and an MCP server run from the plugin root.
+
+        *script_hook* runs a shipped ``scripts/start.sh`` from the plugin root, and
+        *root_mcp* declares the server only in the source's root ``.mcp.json``
+        (J's repro on #6823); *archive* packs a ``.zip``.
+        """
         source = self.work / "source"
         (source / ".apm" / "skills" / "s").mkdir(parents=True)
         (source / ".apm" / "skills" / "s" / "SKILL.md").write_text(
@@ -64,12 +79,18 @@ class _World:
         if hooked:
             # The real-harness packed cell's shape: a SessionStart hook makes the
             # exporter write .claude-plugin/plugin.json beside the root plugin.json.
+            command = "true"
+            if script_hook:
+                (source / "scripts").mkdir()
+                (source / "scripts" / "start.sh").write_text("#!/bin/sh\necho hi\n", "utf-8")
+                (source / "scripts" / "start.sh").chmod(0o755)
+                command = f"{_VARIABLE}/scripts/start.sh"
             (source / ".apm" / "hooks").mkdir(parents=True)
             (source / ".apm" / "hooks" / "start.json").write_text(
                 json.dumps(
                     {
                         "hooks": {
-                            "SessionStart": [{"hooks": [{"type": "command", "command": "true"}]}]
+                            "SessionStart": [{"hooks": [{"type": "command", "command": command}]}]
                         }
                     }
                 ),
@@ -82,15 +103,20 @@ class _World:
             "command": "node",
             "args": [f"{_VARIABLE}/skills/s/server.js"],
         }
+        mcp = "  mcp:\n    - " + json.dumps(server) + "\n"
+        if root_mcp:
+            mcp = ""
+            entry = {"command": server["command"], "args": server["args"]}
+            (source / ".mcp.json").write_text(
+                json.dumps({"mcpServers": {"pack-mcp": entry}}), encoding="utf-8"
+            )
         (source / "apm.yml").write_text(
             f"name: {_PLUGIN}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
-            f"targets: [claude]\ndependencies:\n  apm: []\n  mcp:\n    - {json.dumps(server)}\n",
+            f"targets: [claude]\ndependencies:\n  apm: []\n{mcp}",
             encoding="utf-8",
         )
-        for args in (
-            ("install", "--no-policy"),
-            ("pack", "--format", "claude-plugin", "-o", "dist"),
-        ):
+        pack = ("pack", "--format", "claude-plugin", "-o", "dist")
+        for args in (("install", "--no-policy"), (*pack, "--archive") if archive else pack):
             result = self.apm(source, *args)
             assert result.returncode == 0, _evidence(result)
         (bundle,) = sorted((source / "dist").glob(f"{_PLUGIN}-*"))
@@ -155,11 +181,39 @@ def _install(world: _World, project: Path | None, bundle: Path, *, declared: boo
     if declared:
         manifest.write_text(
             "name: consumer\nversion: 1.0.0\ntargets: [claude]\n"
-            f"dependencies:\n  apm:\n    - {bundle}\n",
+            f"dependencies:\n  apm:\n    - {_spec(bundle, project)}\n",
             encoding="utf-8",
         )
         return world.apm(cwd, "install", *scope, "--no-policy")
     return world.apm(cwd, "install", *scope, "--no-policy", "--target", "claude", str(bundle))
+
+
+def _spec(bundle: Path, project: Path | None) -> str:
+    """The path a user declares: relative to the project, absolute at user scope."""
+    if project is None:
+        return str(bundle)
+    relative = Path(os.path.relpath(bundle, project)).as_posix()
+    return relative if relative.startswith("../") else f"./{relative}"
+
+
+def _bookkeeping(world: _World, project: Path | None) -> dict[str, object]:
+    """The bundle's apm.yml entry and lock row, minus the path-derived marketplace hash."""
+    apm_dir = world.home / ".apm" if project is None else project
+    manifest = yaml.safe_load((apm_dir / "apm.yml").read_text(encoding="utf-8"))
+    lock = yaml.safe_load((apm_dir / "apm.lock.yaml").read_text(encoding="utf-8"))
+
+    def portable(text: str) -> str:
+        for root, label in ((world.work, "<work>"), (world.home, "<home>")):
+            text = text.replace(str(root.resolve()), label).replace(str(root), label)
+        return text
+
+    rows = portable(json.dumps(lock.get("dependencies") or [], sort_keys=True))
+    return {
+        "entries": [
+            portable(str(entry)) for entry in (manifest.get("dependencies") or {}).get("apm") or []
+        ],
+        "rows": json.loads(re.sub(r"(apm-[pu])-[0-9a-f]{8}", r"\1-*", rows)),
+    }
 
 
 def _deployed(root: Path) -> list[str]:
@@ -188,6 +242,10 @@ def _outcome(world: _World, project: Path | None, result) -> dict[str, object]:
         "plugins": _plugins(root / ".claude" / "settings.json"),
         "verdicts": sorted(name for name, marker in _VERDICTS.items() if marker in said),
         "unresolved": _unresolved(root),
+        # Each world packs its own bundle, so only its digests differ.
+        **json.loads(
+            re.sub(r"sha256:[0-9a-f]{64}", "sha256:*", json.dumps(_bookkeeping(world, project)))
+        ),
     }
 
 
@@ -255,6 +313,139 @@ def test_a_target_that_registers_no_plugin_refuses_the_plugin_root_server(
     assert result.returncode == 0, _evidence(result)
     said = result.stdout + result.stderr
     assert "Skipped MCP server 'pack-mcp'" in said, _evidence(result)
-    assert "only a registered Claude plugin sets" in said, _evidence(result)
+    assert f"it runs from {_VARIABLE}, which only a registered Claude plugin sets" in said, (
+        _evidence(result)
+    )
     assert _unresolved(project) == [], _evidence(result)
     assert (project / ".agents" / "skills" / "s" / "SKILL.md").is_file(), _evidence(result)
+
+
+def test_a_bundle_inside_the_project_records_the_declared_entry_and_lock_row(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The manifest entry and lock row equal the declared route's; uninstall removes both."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    packed = world.pack(hooked=True)
+    recorded = {}
+    for route in ("declared", "imperative"):
+        project = world.project(route)
+        shutil.copytree(packed, project / "dist" / packed.name)
+        bundle = project / "dist" / packed.name
+        result = _install(world, project, bundle, declared=route == "declared")
+        assert result.returncode == 0, _evidence(result)
+        recorded[route] = _bookkeeping(world, project)
+
+    assert recorded["imperative"] == recorded["declared"], json.dumps(recorded, indent=2)
+    assert recorded["imperative"]["entries"] == [f"./dist/{packed.name}"]
+
+    project = world.work / "imperative"
+    removed = world.apm(project, "uninstall", f"./dist/{packed.name}")
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert _bookkeeping(world, project) == {"entries": [], "rows": []}, _evidence(removed)
+    assert _enabled(project / ".claude" / "settings.json") == [], _evidence(removed)
+
+
+def test_a_bundle_outside_the_project_records_a_relative_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A committed apm.yml never carries an absolute home path for the bundle."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    bundle = world.pack(hooked=True)
+    project = world.project("consumer")
+
+    result = world.apm(project, "install", "--no-policy", "--target", "claude", str(bundle))
+
+    assert result.returncode == 0, _evidence(result)
+    manifest = (project / "apm.yml").read_text(encoding="utf-8")
+    assert f"- ../source/dist/{bundle.name}\n" in manifest, manifest
+    assert str(world.work) not in manifest and str(world.home) not in manifest, manifest
+    assert f"as ../source/dist/{bundle.name} in apm.yml" in result.stdout, _evidence(result)
+
+
+def test_an_install_with_root_registers_the_plugin_in_that_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """--root deploys into the root; apm.yml stays in the source root, relative to it."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    bundle = world.pack(hooked=True)
+    project = world.project("consumer")
+    deploy = world.work / "deploy"
+
+    result = world.apm(
+        project, "install", "--root", str(deploy), "--no-policy", "--target", "claude", str(bundle)
+    )
+
+    assert result.returncode == 0, _evidence(result)
+    assert _enabled(deploy / ".claude" / "settings.json"), _evidence(result)
+    assert (deploy / ".agents" / "plugins" / _PLUGIN).is_dir(), _evidence(result)
+    manifest = (project / "apm.yml").read_text(encoding="utf-8")
+    assert f"- ../source/dist/{bundle.name}\n" in manifest, manifest
+
+
+_SKIPPED = re.compile(r"Skipped packed bundle path '([^']+)'")
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_an_archive_bundle_writes_nothing_broken_and_names_the_folder_route(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """J's zip repro: the plugin-root server is skipped with the fix, the hook works."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    archive = world.pack(hooked=True, script_hook=True, archive=True)
+    project = None if scope == "user" else world.project("consumer")
+    root = _scope_root(world, project)
+    flags = ["-g"] if project is None else []
+    cwd = world.work if project is None else project
+
+    result = world.apm(cwd, "install", *flags, "--no-policy", "--target", "claude", str(archive))
+
+    assert result.returncode == 0, _evidence(result)
+    said = result.stdout + result.stderr
+    assert "Skipped MCP server 'pack-mcp'" in said, _evidence(result)
+    assert f"apm unpack {archive}" in said, _evidence(result)
+    assert "not currently set" not in said, _evidence(result)
+    assert _unresolved(root) == [], _evidence(result)
+    configs = [
+        path.read_text(encoding="utf-8")
+        for path in sorted(root.rglob("*.json"))
+        if "apm_modules" not in path.as_posix()
+    ]
+    assert not any("apm-local-bundle-" in text for text in configs), _evidence(result)
+    settings = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    commands = [
+        hook["command"]
+        for entries in settings["hooks"].values()
+        for entry in entries
+        for hook in entry["hooks"]
+    ]
+    assert commands, _evidence(result)
+    for command in commands:
+        script = command.strip('"').replace("${CLAUDE_PROJECT_DIR}", str(root))
+        script = script.replace("$HOME", str(world.home)).replace("~", str(world.home), 1)
+        assert Path(script).is_file(), f"{command} -> {script}\n{_evidence(result)}"
+        assert Path(script).resolve().is_relative_to(root.resolve()), command
+    for skipped in _SKIPPED.findall(said):
+        landed = [
+            path.relative_to(root).as_posix()
+            for path in root.rglob(Path(skipped).name)
+            if path.as_posix().endswith(f"/{skipped}") and "apm_modules" not in path.as_posix()
+        ]
+        assert landed == [], f"'{skipped}' reported skipped but deployed: {landed}"
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_server_only_in_the_root_mcp_json_matches_the_declared_install(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """E1: the bundle's server declared only in the source's root .mcp.json."""
+    outcomes = {}
+    for route in ("declared", "imperative"):
+        world = _World(tmp_path / route, apm_binary_path)
+        bundle = world.pack(hooked=True, root_mcp=True)
+        project = None if scope == "user" else world.project("consumer")
+        result = _install(world, project, bundle, declared=route == "declared")
+        assert result.returncode == 0, _evidence(result)
+        outcomes[route] = _outcome(world, project, result)
+
+    assert outcomes["imperative"] == outcomes["declared"], json.dumps(outcomes, indent=2)

@@ -355,6 +355,28 @@ class TestClearCache:
         assert pkg1.name == "test-pkg"
         assert pkg2.name == "changed-pkg"
 
+    def test_a_rewritten_manifest_is_reparsed_without_a_clear(self, tmp_path):
+        """A read, then a write that adds a dependency: the next read sees it (#6823)."""
+        yml = _write_apm_yml(tmp_path, {"name": "consumer", "version": "1.0.0"})
+        probed = APMPackage.from_apm_yml(yml)
+        assert APMPackage.from_apm_yml(yml) is probed  # an unchanged file stays cached
+
+        yml.write_text(
+            yaml.dump(
+                {
+                    "name": "consumer",
+                    "version": "1.0.0",
+                    "dependencies": {"apm": ["./bundle"]},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        assert probed.get_apm_dependencies() == []
+        assert [d.local_path for d in APMPackage.from_apm_yml(yml).get_apm_dependencies()] == [
+            "./bundle"
+        ]
+
 
 class TestIncludesField:
     """Tests for the 'includes' field on APMPackage (auto-publish opt-in)."""
