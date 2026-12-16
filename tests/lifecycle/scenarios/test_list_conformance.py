@@ -47,6 +47,8 @@ from tests.lifecycle.scenarios._list_kit import (
     _real,
     as_git_checkout,
     drop_declared_targets,
+    listed_paths,
+    receipt_files,
 )
 from tests.lifecycle.world import World, use_policy
 
@@ -83,6 +85,24 @@ def test_hc_list_01(lifecycle_world: World, target, scope) -> None:
         before,
         result,
         Evidence(json_equal={"@apm_paths": scene.expected_paths(), "schema_version": 1}),
+    )
+
+
+@pytest.mark.home_harnesses  # QL (#6608): home detection stays covered beside the default
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-LIST-01", scope=harness_contract.PROJECT))
+def test_hc_list_01_with_home_harnesses(lifecycle_world: World, target, scope) -> None:
+    """The same cell with the developer's harness homes present: the home harnesses are
+    personal, so list also shows their files, read from the overlay receipt."""
+    as_git_checkout(lifecycle_world, target, scope)
+    scene = _installed(lifecycle_world, target, scope)
+    personal = listed_paths(receipt_files(lifecycle_world))
+    expected = {**scene.expected_paths(), **{_real(scene.deploy_root / r): "ok" for r in personal}}
+    before, result = scene.list_json()
+    scene.check_witness(
+        "HC-LIST-01",
+        before,
+        result,
+        Evidence(json_equal={"@apm_paths": expected, "schema_version": 1}),
     )
 
 

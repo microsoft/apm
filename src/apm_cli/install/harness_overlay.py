@@ -26,6 +26,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from apm_cli.install.overlay_services import (  # noqa: F401  (the overlay's public surface)
+    is_personal_target,
+    policy_decision,
+    team_service_decision,
+)
 from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public surface)
     BLOCK_END,
     BLOCK_START,
@@ -68,6 +73,8 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     local_remedy,
     merged_config_files,
     name_kept_personal,
+    name_stated_override,
+    note_personal_changes,
     note_withheld_hooks,
     retire_unstated,
     share_remedy,
@@ -638,7 +645,12 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     if is_previewing():
         return _preview_personal(ctx, split)
     # A promoted harness's files stay for this install to adopt as the team's (R6).
-    ctx.promoted_claims = personal_claims(ctx.project_root, split.team)
+    from apm_cli.install.overlay_state import promoted_claims
+
+    ctx.promoted_claims = {
+        **promoted_claims(ctx.project_root, split.team),
+        **personal_claims(ctx.project_root, split.team),
+    }
     promote_personal(ctx.project_root, split.team)
     _remember_left_team(ctx.project_root, split.team)
     saved = read_saved_choice(ctx.project_root)
@@ -657,6 +669,8 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     if not harnesses:
         return ()
     _withhold_imported_hooks(ctx, split.team, harnesses)
+    if personal.source == SOURCE_FLAG:
+        name_stated_override(ctx, harnesses)
     personal = PersonalChoice(harnesses, personal.source)
     ctx.personal_targets = personal.harnesses
     ctx.personal_source = personal.source
@@ -677,12 +691,7 @@ def _stated_override(ctx, split: TargetSplit) -> tuple[str, ...]:
         harnesses = _withhold_tracked_merges(ctx, harnesses)
         if harnesses:
             _withhold_imported_hooks(ctx, split.team, harnesses)
-    if harnesses and ctx.logger:
-        _record_hint(
-            ctx,
-            f"--target {', '.join(harnesses)} is outside this project's team "
-            "targets: deployed for you only; apm.yml and apm.lock.yaml are unchanged.",
-        )
+    name_stated_override(ctx, harnesses)
     ctx.personal_targets = harnesses
     ctx.personal_source = SOURCE_FLAG if harnesses else ""
     return harnesses
@@ -700,13 +709,15 @@ def _preview_personal(ctx, split: TargetSplit) -> tuple[str, ...]:
     return personal.harnesses
 
 
-def promote_personal(project_root: Path, names: Iterable[str]) -> list[str]:
+def promote_personal(project_root: Path, names: Iterable[str], *, stash: bool = False) -> list[str]:
     """Hand personal harnesses *names* to the team (R6): retire only their personal state.
 
     Their files stay where they are for the team's install to adopt: the saved
     choice drops them, their receipt entries go, and so do their exclude
     lines, so the team can stage the promoted files. Returns the harnesses
-    promoted (those that were personal).
+    promoted (those that were personal). With *stash* (``apm targets add``, which
+    promotes before any install runs) their claims are kept for the next install,
+    so it still tells an edited file from APM's copy (#6608 F4).
     """
     promoted = set(names)
     saved = read_saved_choice(project_root)
@@ -715,6 +726,18 @@ def promote_personal(project_root: Path, names: Iterable[str]) -> list[str]:
     moved = sorted(promoted & ({*(saved or ())} | held))
     if not moved:
         return []
+    if stash:
+        from apm_cli.install.overlay_state import personal_claims, stash_promoted
+
+        harness_of = {
+            path: sorted(entry.consumers & promoted)[0]
+            for path, entry in receipt.items()
+            if entry.consumers & promoted
+        }
+        claims = personal_claims(project_root, moved)
+        stash_promoted(
+            project_root, {p: c for p, c in claims.items() if p in harness_of}, harness_of
+        )
     if saved is not None:
         save_choice(project_root, [name for name in saved if name not in promoted])
     save_receipt(
@@ -756,6 +779,38 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
                 f"exists and APM did not write it, so it is kept. {share_remedy(name)}"
             )
     return True
+
+
+def keep_edited_promoted(ctx, conflicts) -> list:
+    """Keep, and name once, a promoted harness's personal file the developer edited (#6608 F4).
+
+    A harness the team takes over hands its personal files to the team's install to
+    adopt; one whose bytes no longer match its receipt is the developer's edit. That
+    conflict never refuses the install: the file keeps its bytes, the skill is not
+    written over it, and the deploy names the path once. Under ``unmanaged_files:
+    deny`` the conflict stands and the install refuses, never writing over the edit.
+    """
+    promoted = getattr(ctx, "promoted_claims", None) or {}
+    policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
+    denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
+    if not promoted or denied:
+        return list(conflicts)
+    remaining, kept = [], []
+    for conflict in conflicts:
+        claim = promoted.get(conflict.path)
+        current = file_digest(ctx.project_root / conflict.path) if claim else None
+        if (
+            conflict.untrusted
+            or claim is None
+            or current is None
+            or claim[1] == f"sha256:{current}"
+        ):
+            remaining.append(conflict)
+        elif conflict.path not in kept:
+            kept.append(conflict.path)
+    # The deploy keeps each one with its own single "Kept ... edited" line.
+    ctx.promoted_kept = (*getattr(ctx, "promoted_kept", ()), *kept)
+    return remaining
 
 
 def _team_root_owners(ctx) -> dict[str, str]:
@@ -843,6 +898,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
         current = load_receipt(root)
         current.update(personal_entries(root, produced))
         save_receipt(root, current)
+        note_personal_changes(ctx, previous, current, retired.deleted)
 
     _after_commit(ctx, publish)
     return team
@@ -918,8 +974,10 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
 
     def publish() -> None:
         receipt = load_receipt(root)
+        previous = dict(receipt)
         receipt.update(personal_entries(root, produced))
         save_receipt(root, receipt)
+        note_personal_changes(ctx, previous, receipt, ())
 
     _after_commit(ctx, publish)
     records = {k: r for k, r in ledger.records.items() if r.locator.value not in mine}
@@ -929,64 +987,3 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
         {k: v for k, v in hashes.items() if k not in mine},
         replace(ledger, records=records),
     )
-
-
-def team_service_decision(ctx, decision, package):
-    """The MCP/LSP target decision without harnesses outside the team set.
-
-    A personal harness never gets a server in a shared MCP or LSP file, so a
-    tracked one is never edited for one developer; its own per-user MCP scope
-    comes with native local files (X5). A decision naming only harnesses
-    outside the team falls back to the team set. Read from the manifest, as
-    the service run may not carry the targets phase's context.
-    """
-    root = getattr(ctx, "project_root", None) or Path.cwd()
-    # Outside git there is no overlay: the services keep legacy semantics.
-    if decision is None or package is None or not in_git_checkout(root):
-        return decision
-    from apm_cli.core.scope import InstallScope
-    from apm_cli.core.target_detection import EffectiveTargetDecision, split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
-
-    value = decision.value
-    names = [] if value is None else ([value] if isinstance(value, str) else list(value))
-    if "all" in names:
-        # Compare expanded harness names, not the sentinel (--target all).
-        names = [*(decision.canonical_targets or ()), *(n for n in names if n != "all")]
-    split = split_declared_targets(
-        package_target_selection(package),
-        names or None,
-        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
-    )
-    outside = {*split.outside, *(getattr(ctx, "personal_targets", ()) or ())}
-    if split.mode == "legacy" or not outside & set(names):
-        return decision
-    kept = [name for name in names if name not in outside]
-    if kept:
-        return EffectiveTargetDecision(kept, decision.source)
-    from apm_cli.core.target_detection import resolve_package_target_decision
-
-    return resolve_package_target_decision(
-        root,
-        package=package,
-        explicit_target=None,
-        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
-    )
-
-
-def policy_decision(ctx, decision):
-    """The target decision policy judges: the team's plus this run's personal harnesses."""
-    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
-    if not personal:
-        return decision
-    from apm_cli.core.target_detection import EffectiveTargetDecision
-
-    value = decision.value if decision is not None else None
-    team = [] if value is None else ([value] if isinstance(value, str) else list(value))
-    names = [*team, *(name for name in personal if name not in team)]
-    return EffectiveTargetDecision(names, decision.source if decision else "personal")
-
-
-def is_personal_target(ctx, name: str) -> bool:
-    """Whether *name* is a personal (non-team) target of this install run."""
-    return name in (getattr(ctx, "personal_targets", ()) or ())

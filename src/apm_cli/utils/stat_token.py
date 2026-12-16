@@ -31,7 +31,13 @@ def written_at(stamp: tuple[int, ...]) -> int:
     return max(stamp[3], stamp[4])
 
 
+# On Windows st_ctime is the creation time, not the change time, so an in-place edit
+# with its mtime restored keeps the whole token: a token is never trusted there.
+CTIME_IS_CHANGE_TIME = os.name != "nt"
+
+
 def trusted(stamp: tuple[int, ...], verified_at: int) -> bool:
     """Whether bytes verified at *verified_at* (``time.time_ns()`` taken before they
-    were read) still describe a file showing *stamp*: written a full window earlier."""
-    return len(stamp) == 5 and written_at(stamp) <= verified_at - RACY_NS
+    were read) still describe a file showing *stamp*: written a full window earlier,
+    on a platform whose ctime moves on every change (otherwise the caller hashes)."""
+    return CTIME_IS_CHANGE_TIME and len(stamp) == 5 and written_at(stamp) <= verified_at - RACY_NS

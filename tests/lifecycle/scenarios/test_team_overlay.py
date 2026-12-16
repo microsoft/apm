@@ -131,6 +131,52 @@ def test_a_target_flag_outside_the_team_set_deploys_personally(tmp_path: Path) -
     oracles.no_personal_files(bob, ["cursor"], args=args)
 
 
+def test_the_first_target_run_names_the_personal_deploy_once(tmp_path: Path) -> None:
+    # #6608 QL F3 (T6): outside CI, the first `--target team,X` run with X personal
+    # names X once as deployed for this developer only, the lock unchanged.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install", "--target", "claude,cursor")
+
+    args = _args(bob, result)
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, args
+    line = "--target cursor is outside this project's team targets: deployed for you only"
+    assert text.count(line) == 1, args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    # Negative control: a team-only --target names no personal deploy.
+    team = bob.apm("install", "--target", "claude")
+    assert team.returncode == 0 and "is outside this project's team" not in team.stdout, _args(
+        bob, team
+    )
+
+
+def test_an_install_that_only_writes_personal_files_says_so(tmp_path: Path) -> None:
+    # #6608 QL F2: a run whose only writes are personal files never reports
+    # "No changes"; the summary counts them.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("install").returncode == 0
+    added = bob.apm("targets", "add", "cursor", "--local")
+    assert added.returncode == 0, _args(bob, added)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, args
+    assert any(p.is_file() for p in _receipted(bob, "cursor")), args
+    assert "No changes -- install state already up to date" not in text, args
+    assert "personal file" in text, args
+    # Negative control: the converged rerun writes nothing and says so.
+    again = bob.apm("install")
+    assert "No changes -- install state already up to date" in again.stdout, _args(bob, again)
+
+
 def test_personal_outputs_are_kept_out_of_git_by_one_managed_block(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)
@@ -524,6 +570,76 @@ def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(tmp_pat
     assert not files, (files, args)
 
 
+@pytest.mark.parametrize("promote", ["targets-add", "manifest-edit"])
+def test_widening_the_team_skips_an_edited_personal_file_and_names_it_once(
+    tmp_path: Path, promote: str
+) -> None:
+    # #6608 F4 (QL): the developer promotes a harness whose personal copy they edited
+    # (apm targets add). The install keeps the edit, skips that file, names it once
+    # and exits 0. (A teammate's committed outputs would replace an excluded file at
+    # git pull, before APM runs, so the edit must be on disk at promotion.)
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    personal = sorted(json.loads(state.read_text("utf-8"))["receipt"]["files"])
+    edited_rel = next(p for p in personal if p.endswith("SKILL.md"))
+    edited = bob.project / edited_rel
+    edited.write_text(edited.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    mine = edited.read_bytes()
+    if promote == "targets-add":
+        widen = bob.apm("targets", "add", "cursor")
+    else:
+        manifest = bob.project / "apm.yml"
+        text = manifest.read_text(encoding="utf-8")
+        manifest.write_text(text.replace("targets: [claude]", "targets: [claude, cursor]"), "utf-8")
+        widen = bob.apm("targets")
+    assert widen.returncode == 0, _args(bob, widen)
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, widen), _args(bob, result))
+    assert result.returncode == 0, args
+    assert edited.read_bytes() == mine, args
+    output = result.stdout + result.stderr
+    named = [line for line in output.splitlines() if edited_rel in line]
+    assert len(named) == 1 and "[!]" in named[0], (named, args)
+    assert all(ord(c) < 128 for c in output), args
+
+
+def test_widening_the_team_under_unmanaged_deny_refuses_an_edited_personal_file(
+    tmp_path: Path,
+) -> None:
+    # #6608 F4 (QL): with unmanaged_files: deny the kept edit is a file APM did not
+    # write, so the install refuses (rc 1) and still never writes over the edit.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    policy = tmp_path / "deny-policy.yml"
+    policy.write_text(
+        'name: deny\nversion: "1.0"\nenforcement: block\nunmanaged_files:\n  action: deny\n',
+        encoding="utf-8",
+    )
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    personal = sorted(json.loads(state.read_text("utf-8"))["receipt"]["files"])
+    edited = bob.project / next(p for p in personal if p.endswith("SKILL.md"))
+    edited.write_text(edited.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    mine = edited.read_bytes()
+    widen = bob.apm("targets", "add", "cursor")
+    assert widen.returncode == 0, _args(bob, widen)
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = bob.apm("install")
+
+    args = (_args(bob, widen), _args(bob, result))
+    assert result.returncode == 1, args
+    assert edited.read_bytes() == mine, args
+
+
 @pytest.mark.parametrize("drop", ["codex", "cursor"])
 def test_removing_one_personal_harness_keeps_a_file_another_still_uses(
     tmp_path: Path, drop: str
@@ -773,6 +889,58 @@ def test_ci_and_frozen_honour_a_stated_out_of_team_target(tmp_path: Path, mode: 
     plain = bob.apm("install", *frozen)
     assert plain.returncode == 0, _args(bob, plain)
     assert not any(p.exists() for p in cursor), _args(bob, plain)
+
+
+def _receipted(dev: Dev, harness: str) -> list[Path]:
+    state = json.loads((dev.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    files = state["receipt"]["files"]
+    return [dev.project / p for p, e in files.items() if harness in e.get("consumers", [harness])]
+
+
+def test_a_detected_harness_named_by_target_is_kept_by_a_plain_install(tmp_path: Path) -> None:
+    # #6608 :634 (QL ruling): a harness also detected at home is this run's personal
+    # target, so a plain install after `--target` keeps its files: no retire, no rewrite.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness=("claude", "cursor"))
+    first = bob.apm("install", "--target", "cursor")
+    assert first.returncode == 0, _args(bob, first)
+    files = _receipted(bob, "cursor")
+    assert files and all(p.is_file() for p in files), _args(bob, first)
+    stamps = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in files}
+
+    plain = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, plain))
+    assert plain.returncode == 0, args
+    assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in files} == stamps, args
+    assert "personal file(s) of" not in plain.stdout + plain.stderr, args
+
+
+def test_an_undetected_target_override_is_retired_once_then_replays_fast(tmp_path: Path) -> None:
+    # #6608 :634 (QL ruling): a harness only --target named, not detected or saved, is
+    # retired by the next plain install with one notice; the replay declines only then.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    bob.env["APM_INSTALL_FAST_PATH"] = "trace"
+    assert bob.apm("install").returncode == 0
+    first = bob.apm("install", "--target", "cursor")
+    assert first.returncode == 0, _args(bob, first)
+    files = _receipted(bob, "cursor")
+    assert files and all(p.is_file() for p in files), _args(bob, first)
+
+    plain = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, plain))
+    text = " ".join((plain.stdout + plain.stderr).split())
+    assert plain.returncode == 0, args
+    assert not any(p.exists() for p in files), args
+    assert text.count("personal file(s) of cursor") == 1, args
+    assert "full run (personal harness set changed)" in plain.stderr, args
+    again = bob.apm("install")
+    assert again.returncode == 0, _args(bob, again)
+    assert "full run (personal harness set changed)" not in again.stderr, _args(bob, again)
 
 
 def test_narrowing_the_team_keeps_the_former_team_harness_local_lock_records(

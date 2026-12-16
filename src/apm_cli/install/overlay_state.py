@@ -353,10 +353,58 @@ def stamped_digest(path: Path) -> tuple[str | None, tuple[int, ...], int]:
     return digest, (stamp if digest is not None else ()), verified_at
 
 
-def personal_outputs(project_root: Path, extra: Iterable[str] = ()) -> set[str]:
-    """This clone's personal files APM wrote (its overlay receipt), plus *extra* ones
-    this run wrote and will receipt when it commits: APM's, never unmanaged (#6608)."""
-    return {*load_receipt(project_root), *extra}
+def excluded_personal_files(project_root: Path) -> frozenset[str]:
+    """This clone's receipted personal files that APM's managed ``.git/info/exclude``
+    block keeps out of git and that still hold their receipted bytes (#5955 (c)).
+
+    An audit may classify these as personal, never as unmanaged or unrecorded, and a
+    receipt never makes a file count as locked. A file whose exclude line was removed
+    (committable), whose bytes changed, or that the lock records does not qualify.
+    """
+    receipt = load_receipt(project_root)
+    located = exclude_target(project_root) if receipt else None
+    if located is None:
+        return frozenset()
+    exclude, worktree = located
+    try:
+        listed = _block_patterns(exclude.read_bytes().decode("utf-8"), worktree)
+        offset = project_root.resolve().relative_to(worktree).as_posix()
+    except (OSError, UnicodeDecodeError, ValueError):
+        return frozenset()
+    locked = lock_claims(project_root)  # a lock claim always wins: never personal
+    return frozenset(
+        name
+        for name, entry in receipt.items()
+        if name not in locked
+        and exclude_pattern(name if offset == "." else f"{offset}/{name}") in listed
+        and contained_file(project_root, name)
+        and _bytes_held(project_root / name, entry)
+    )
+
+
+def _block_patterns(existing: str, worktree: Path) -> frozenset[str]:
+    """The patterns of this worktree's managed block; none for an unterminated one."""
+    key = _block_key(worktree)
+    lines = [line.rstrip("\r\n") for line in existing.splitlines()]
+    if BLOCK_START + key not in lines:
+        return frozenset()
+    rest = lines[lines.index(BLOCK_START + key) + 1 :]
+    if BLOCK_END + key not in rest:
+        return frozenset()
+    return frozenset(rest[: rest.index(BLOCK_END + key)])
+
+
+def _bytes_held(path: Path, entry: ReceiptEntry) -> bool:
+    """Whether *path* still holds *entry*'s bytes: an aged, unchanged stat token, else a hash."""
+    from apm_cli.utils.stat_token import stamp_of, trusted
+
+    try:
+        status = os.lstat(path)
+    except OSError:
+        return False
+    if trusted(entry.stamp, entry.verified_at) and stamp_of(status) == tuple(entry.stamp):
+        return True
+    return file_digest(path) == entry.sha256
 
 
 def personal_claims(project_root: Path, personal: Iterable[str]) -> dict[str, tuple]:
@@ -375,6 +423,37 @@ def personal_claims(project_root: Path, personal: Iterable[str]) -> dict[str, tu
         for name, entry in load_receipt(project_root).items()
         if entry.owner and entry.consumers & current
     }
+
+
+def stash_promoted(project_root: Path, claims: Mapping[str, tuple], harness_of: Mapping) -> None:
+    """Keep the claims of harnesses ``apm targets add`` promoted, for the next install (#6608 F4).
+
+    The promotion drops their receipt entries at once (R6); the install that then
+    deploys the harness for the team still needs each file's recorded digest to tell
+    the developer's edit from APM's copy. Stored in this clone's overlay state only.
+    """
+    kept = dict((_read_state(project_root).get("promoted") or {}).get("files") or {})
+    for path, (owner, digest, _stamp, _verified) in claims.items():
+        kept[path] = {"harness": harness_of[path], "owner": owner, "digest": digest}
+    if kept:
+        _write_state(project_root, "promoted", {"files": kept})
+
+
+def promoted_claims(project_root: Path, team: Iterable[str]) -> dict[str, tuple]:
+    """The stashed claims of the team harnesses *team*; prune those it no longer holds."""
+    current = set(team)
+    section = _read_state(project_root).get("promoted") or {}
+    stashed = section.get("files") if isinstance(section, dict) else None
+    if not isinstance(stashed, dict) or not stashed:
+        return {}
+    held = {
+        path: entry
+        for path, entry in stashed.items()
+        if isinstance(entry, dict) and entry.get("harness") in current
+    }
+    if held != stashed:
+        _write_state(project_root, "promoted", {"files": held})
+    return {path: (e.get("owner"), e.get("digest"), (), 0) for path, e in held.items()}
 
 
 def contained_file(project_root: Path, relative: str) -> bool:

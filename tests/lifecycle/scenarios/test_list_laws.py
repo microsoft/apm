@@ -20,6 +20,7 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.lifecycle import harness_contract, list_oracle
 from tests.lifecycle.scenarios._list_kit import Scene, _installed, _tree
@@ -66,6 +67,16 @@ def _target() -> str:
 
 @pytest.fixture
 def scene(lifecycle_world: World) -> Scene:
+    return _installed(lifecycle_world, _target(), harness_contract.PROJECT)
+
+
+@pytest.fixture
+def team_scene(lifecycle_world: World) -> Scene:
+    """The scene with its target declared by the team (#6608): its copy is locked."""
+    manifest = lifecycle_world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data["targets"] = [*(data.get("targets") or ()), _target()]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     return _installed(lifecycle_world, _target(), harness_contract.PROJECT)
 
 
@@ -216,31 +227,31 @@ def _audit_findings(stdout: str) -> set[tuple[str, str]]:
     return found
 
 
-def test_a_crlf_only_apm_copy_is_locked_and_audit_agrees(scene: Scene) -> None:
+def test_a_crlf_only_apm_copy_is_locked_and_audit_agrees(team_scene: Scene) -> None:
     """QL agreement cell (i): STATUS judges like install and audit (line endings normalized).
 
     Baseline-differential: the scene's audit already reports unrelated drift
     (hc-list.instructions.md, hc-list-review.prompt.md); the CRLF edit must add
     nothing to it, and list must still say locked.
     """
-    baseline = scene.apm("audit", "--ci", expect=None)
-    file = _skill_file(scene)
+    baseline = team_scene.apm("audit", "--ci", expect=None)
+    file = _skill_file(team_scene)
     text = file.read_bytes()
     if b"\r\n" in text or b"\n" not in text:
         pytest.skip("the installed file has no LF line endings to convert")
     file.write_bytes(text.replace(b"\n", b"\r\n"))
-    folder = _folder(scene)
+    folder = _folder(team_scene)
     location = os.path.realpath(folder if folder is not None else file)
-    audited = scene.apm("audit", "--ci", expect=None)
+    audited = team_scene.apm("audit", "--ci", expect=None)
     # (a) the same verdict; (b) the same set of findings (path + kind).
     assert audited.returncode == baseline.returncode, audited.stdout[-3000:]
     assert _audit_findings(audited.stdout) == _audit_findings(baseline.stdout)
     # (c) the CRLF-edited file appears nowhere in the audit output.
-    edited = file.relative_to(scene.deploy_root).as_posix()
+    edited = file.relative_to(team_scene.deploy_root).as_posix()
     assert edited not in baseline.stdout, "the probe file is already a baseline finding"
     assert edited not in audited.stdout
     # (d) list says locked for that copy.
-    listed = scene.apm("list", "-f", "json")
+    listed = team_scene.apm("list", "-f", "json")
     assert list_oracle.json_view(listed, "@apm_paths")[location] == "ok"
     statuses = {
         os.path.realpath(location_["path"]): location_["status"]
@@ -248,6 +259,37 @@ def test_a_crlf_only_apm_copy_is_locked_and_audit_agrees(scene: Scene) -> None:
         for location_ in item["locations"]
     }
     assert statuses[location] == "locked"
+
+
+def test_a_shared_root_personal_copy_is_personal_to_audit(scene: Scene) -> None:
+    """#5955 (c): a personal write into a team-used root is receipted, never locked, kept
+    out of git by APM's exclude block, and audit --ci classifies it as personal.
+    Negative controls: the same copy edited, or with its exclude line removed (git
+    could commit it), is a finding again."""
+    from apm_cli.install.overlay_state import exclude_pattern
+
+    assert scene.personal
+    file = _skill_file(scene)
+    rel = file.relative_to(scene.deploy_root).as_posix()
+    lock = (scene.world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert rel not in lock
+    exclude = scene.world.project / ".git" / "info" / "exclude"
+    line = exclude_pattern(rel)
+    assert line in exclude.read_text(encoding="utf-8").splitlines()
+
+    clean = scene.apm("audit", "--ci", expect=None)
+    assert not {path for _, path in _audit_findings(clean.stdout)} & {rel}
+
+    original = file.read_bytes()
+    file.write_bytes(original + b"\nmy own edit\n")
+    edited = scene.apm("audit", "--ci", expect=None)
+    assert rel in {path for _, path in _audit_findings(edited.stdout)}
+    file.write_bytes(original)
+
+    kept = [entry for entry in exclude.read_text(encoding="utf-8").splitlines() if entry != line]
+    exclude.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    exposed = scene.apm("audit", "--ci", expect=None)
+    assert rel in {path for _, path in _audit_findings(exposed.stdout)}
 
 
 # -- Step 9: every printed [>] hint is a literal command that works ---------------

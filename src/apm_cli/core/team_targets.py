@@ -87,7 +87,7 @@ def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str]
     result = _write(project_root, update)
     from apm_cli.install.harness_overlay import promote_personal
 
-    promote_personal(project_root, added)  # R6: a promoted harness leaves the overlay
+    promote_personal(project_root, added, stash=True)  # R6: a promoted harness leaves the overlay
     return result
 
 
