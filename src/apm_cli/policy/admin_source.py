@@ -891,12 +891,21 @@ def _merge_admin(parent: PolicyFetchResult, child: PolicyFetchResult) -> PolicyF
     from .inheritance import merge_policies
 
     merged = merge_policies(parent.policy, child.policy)
+    # Both layers' sources, in merge order; the child's attribution evidence does not
+    # cover the admin rules, so it is cleared, as explicit composition does (#6724 M3).
+    chain = [
+        *(parent.chain_sources or [parent.source]),
+        *(child.chain_sources or ([child.source] if child.source else [])),
+    ]
     return replace(
         child,
         policy=merged,
         warnings=[*parent.warnings, *child.warnings],
         source=f"{parent.source} + {child.source}",
         outcome=merged_outcome(merged, (parent.outcome, child.outcome)),
+        chain_sources=chain,
+        rule_origins=None,
+        unavailable_sources=[*parent.unavailable_sources, *child.unavailable_sources],
     )
 
 
@@ -912,5 +921,19 @@ def compose_admin_layer(
         # A blocking lower layer still blocks; a missing one leaves the admin layer.
         if classify_project_policy(project_root, fetch_result=result).blocks:
             return result
-        return admin
+        from dataclasses import replace
+
+        from .explicit_source import _as_unavailable
+        from .outcome_routing import POLICY_NOT_PUBLISHED_OUTCOMES
+
+        if result.outcome in POLICY_NOT_PUBLISHED_OUTCOMES or not (result.outcome or result.error):
+            return admin
+        # A lower source that failed without blocking is kept, so the command still
+        # warns that its restrictions were not loaded (#6724 M2), as explicit does.
+        failed = _as_unavailable(result, "org policy discovery")
+        return replace(
+            admin,
+            warnings=[*admin.warnings, *result.warnings],
+            unavailable_sources=[*admin.unavailable_sources, *result.unavailable_sources, failed],
+        )
     return _merge_admin(admin, result)

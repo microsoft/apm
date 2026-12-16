@@ -496,14 +496,15 @@ def governs_outside_target_roots(directories) -> bool:
     """Whether an ``unmanaged_files.directories`` list reaches past the keyed target
     roots (#6724 T2, N1). The scanner resolves an entry, so ``.github/../custom`` is
     ``custom/``: any entry that is not already canonical (``..``, ``.``, empty
-    segments, absolute, a drive or backslashes) counts as outside, never recorded."""
+    segments) or absolute in any flavour (a leading ``/`` or ``\\``, a drive, UNC,
+    ``~``: M1) counts as outside, never recorded."""
     for entry in directories:
         text = str(entry)
         parts = text.strip("/").split("/")
         if (
             "\\" in text
             or ":" in text
-            or text.startswith("//")
+            or text.startswith(("/", "~"))
             or any(part in ("", ".", "..") for part in parts)
             or parts[0] not in _GOVERNED_DIRS
         ):
