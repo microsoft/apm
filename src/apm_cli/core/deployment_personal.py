@@ -209,7 +209,13 @@ def protect_tracked_personal(
 
     memo = invocation_memo(_TRACKED_PERSONAL)
     if memo is not None:
-        memo.setdefault("paths", set()).update(paths)
+        marked = {path.replace("\\", "/") for path in paths}
+        memo.setdefault("paths", set()).update(marked)
+        # Each folder that holds a marked file, built once: a write's check is a lookup.
+        folders = memo.setdefault("folders", set())
+        for path in marked:
+            parts = path.split("/")
+            folders.update("/".join(parts[:end]) for end in range(1, len(parts)))
         memo.setdefault("writers", set()).update(harnesses)
         if unknown is not None:
             memo["unknown"] = unknown
@@ -240,7 +246,7 @@ def tracked_personal_refusal(
             f"Not writing {key}: git could not report which files it tracks ({reason}), "
             "so a personal harness leaves existing files alone."
         )
-    elif not _marked(memo["paths"], key):
+    elif not _marked(memo, key):
         return None
     return (
         f"Not writing {key} for you: git tracks it, and a personal harness never "
@@ -248,10 +254,13 @@ def tracked_personal_refusal(
     )
 
 
-def _marked(paths: set[str], key: str) -> bool:
-    """*key* is a marked file, or a folder holding one (a skill's directory)."""
-    folder = key.rstrip("/") + "/"
-    return key in paths or any(path.startswith(folder) for path in paths)
+def _marked(memo: dict, key: str) -> bool:
+    """*key* is a marked file, or a folder holding one (a skill's directory).
+
+    Two set lookups against the marks :func:`protect_tracked_personal` indexed once;
+    never a scan of every marked path per write (#6608 item 7).
+    """
+    return key in memo.get("paths", ()) or key.rstrip("/") in memo.get("folders", ())
 
 
 def _git_tracks(path: Path) -> bool:
