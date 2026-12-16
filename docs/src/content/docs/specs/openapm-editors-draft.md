@@ -713,7 +713,11 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    **excluding edge**. An edge is **seen** in a pass when its queue
 >    position is at or before the pass's excluding edge, or, in a pass
 >    with no excluding edge, when the pass dequeues it; an edge after the
->    excluding edge is not seen in that pass.
+>    excluding edge is not seen in that pass. Note (informative):
+>    exclusions are checked after each pass, so an unavailable dependency
+>    of a release that a later re-selection would drop fails the install
+>    closed; checking exclusions as edges are dequeued is a possible
+>    additive loosening after 1.0.
 >
 >    **Literal requirements.** An edge that names a tag or a commit
 >    instead of a range is a literal requirement on the identity; once
