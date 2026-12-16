@@ -759,11 +759,17 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    succeeds, MUST NOT depend on fetch order or on the spelling of
 >    equivalent ranges; this covers selection under this clause, while
 >    replay equality (below) compares ranges character by character, as
->    req-rs-004 does. Note (informative): declaration order can change
->    which edges are seen, through re-selection, and so can change the
->    outcome. For example, with root ranges `>=1.0.0` on A and B, where
->    A@2 requires B `<2.0.0` and B@2 requires A `<2.0.0`, declaring A
->    first selects A@2 and B@1, and declaring B first selects A@1 and B@2.
+>    req-rs-004 does. Note (informative): restarting from the roots
+>    differs from continuing one queue. With root ranges `>=1.0.0` on A
+>    and then B, where A@2 requires A `<2.0.0`, A@1 requires B `<2.0.0`
+>    and B@2 requires A `>=2.0.0`, the first pass re-selects A to A@1, the
+>    second pass re-selects B to B@1 (its excluding edge, A@1's B
+>    `<2.0.0`, comes before B@2's A `>=2.0.0`, which is not seen), and the
+>    third pass ends the install with A@1 and B@1. Declaration order can
+>    change which edges are seen, and so the outcome: with root ranges
+>    `>=1.0.0` on A and B, where A@2 requires B `<2.0.0` and B@2 requires
+>    A `<2.0.0`, declaring A first selects A@2 and B@1, and declaring B
+>    first selects A@1 and B@2.
 >
 >    **Final resolution.** The **final resolution** is the set of
 >    identities the final pass reaches, each at its selected release. A
