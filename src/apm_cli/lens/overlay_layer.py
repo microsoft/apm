@@ -57,13 +57,12 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
     is one unreadable source, named once, and the listing goes on with the team's.
     """
     from ..install.overlay_state import load_receipt, state_path
-    from ..personal.store import ProfileError
 
     ctx = scope_context("project", cwd=cwd)
     root = Path(ctx.deploy_root)
     try:
         path = state_path(root)
-    except ProfileError as error:
+    except Exception as error:  # the store refuses a linked state path; list goes on
         return _unreadable(str(error))
     if path is not None and path.is_symlink():
         return _unreadable("the overlay receipt is a symbolic link, which is not followed")
