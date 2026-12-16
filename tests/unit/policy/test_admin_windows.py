@@ -310,10 +310,15 @@ _POSIX_LINK = pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands
 
 
 @_POSIX_LINK
-def test_a_link_in_the_folder_chain_is_refused(monkeypatch, tmp_path) -> None:
-    """L1 #6724 B: a link (or junction) above the file is refused by the real security
-    read, never followed."""
-    from apm_cli.policy import _win_security
+def test_a_folder_link_is_never_followed_and_nothing_below_it_is_opened(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    """#6724 S2: a ProgramData\\apm link (to a share, or here a local folder holding a
+    policy.yml) is found before the leaf opens, so nothing below it is ever opened: no
+    outbound connection. No admin policy can live behind a link a user may have planted,
+    so the layer is absent and the link named once (no cross-user denial of service).
+    Cost: one lstat per folder and no security read below the link; no leaf open."""
+    from apm_cli.policy import _win_security, admin_windows
 
     policy = _admin_root(monkeypatch, tmp_path, _win_security.security_of_path)
     elsewhere = tmp_path / "elsewhere"
@@ -322,9 +327,17 @@ def test_a_link_in_the_folder_chain_is_refused(monkeypatch, tmp_path) -> None:
     policy.parent.symlink_to(elsewhere, target_is_directory=True)
     _admin_file_security(monkeypatch)
     _as_windows(monkeypatch)
+    opened = []
+    monkeypatch.setattr(
+        admin_windows, "open_no_reparse", lambda path: opened.append(path) or os.open(path, 0)
+    )
 
-    with pytest.raises(admin_source.AdminPolicyRefused, match="a link or junction"):
+    with pytest.raises(admin_source.AdminFileAbsent):
         admin_source.read_trusted(policy, system=True)
+
+    assert opened == []
+    said = capsys.readouterr().out
+    assert said.count("is not admin-controlled") == 1 and "a link or junction" in said, said
 
 
 @_POSIX_LINK
@@ -470,6 +483,55 @@ def test_a_reparse_point_leaf_is_refused(monkeypatch, tmp_path) -> None:
 
     monkeypatch.setattr(admin_windows, "open_no_reparse", reparse)
     with pytest.raises(admin_source.AdminPolicyRefused, match="is a link"):
+        admin_source.read_trusted(policy, system=True)
+
+
+@pytest.mark.parametrize("owner", ["user", "admin"])
+def test_a_directory_at_the_policy_path_is_judged_by_its_owner_first(
+    monkeypatch, tmp_path, capsys, owner
+) -> None:
+    """#6724 S4: where users may create folders under ProgramData\\apm, a user-made
+    policy.yml directory is a user-owned entry: ignored and named, never a refusal that
+    fails every other user closed. An administrator-owned directory is still refused.
+    Cost: unchanged, one open and one security read on the handle."""
+    policy = _programdata(monkeypatch, tmp_path, "admin-owned")
+    policy.mkdir()
+    (_user_file_security if owner == "user" else _admin_file_security)(monkeypatch)
+    _as_windows(monkeypatch)
+
+    if owner == "user":
+        with pytest.raises(admin_source.AdminFileAbsent):
+            admin_source.read_trusted(policy, system=True)
+        said = capsys.readouterr().out
+        assert "Ignored admin policy" in said and f"owned by {ALICE}" in said, said
+    else:
+        with pytest.raises(admin_source.AdminPolicyRefused, match="is not a regular file"):
+            admin_source.read_trusted(policy, system=True)
+
+
+def test_a_folder_that_cannot_be_inspected_is_refused_never_skipped(monkeypatch, tmp_path) -> None:
+    """#6724 S5: lstat failing on a folder above the file for any reason but absence
+    (access denied, I/O) is a trust problem, never the end of the walk; the file under
+    it is refused. Cost: the same one lstat per folder as before (lexists was one)."""
+    from apm_cli.policy.admin_windows import directory_chain_problem
+
+    policy = _programdata(monkeypatch, tmp_path, "admin-owned")
+    policy.write_bytes(b"dependencies: {}\n")
+    _admin_file_security(monkeypatch)
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if Path(path) == policy.parent:
+            raise PermissionError(13, "Access is denied", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    failure = directory_chain_problem(policy)
+    _as_windows(monkeypatch)
+
+    assert failure is not None and failure[0] == policy.parent, failure
+    assert "cannot be inspected" in failure[1], failure
+    with pytest.raises(admin_source.AdminPolicyRefused, match="cannot be inspected"):
         admin_source.read_trusted(policy, system=True)
 
 

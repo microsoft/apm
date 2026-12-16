@@ -336,6 +336,31 @@ def test_a_required_admin_file_refuses_no_policy_beside_an_explicit_policy(
     assert admin.name in said and "--no-policy is refused" in said, said
 
 
+@pytest.mark.parametrize("override", ["missing", "malformed"])
+def test_an_explicit_policy_that_cannot_load_fails_the_audit_under_an_admin_file(
+    lifecycle_world: World, override: str
+) -> None:
+    """#6724 S3: under a loaded admin file (not required, fetch_failure_default warn),
+    ``audit --ci --policy X`` with X missing or malformed used to pass: the admin layer
+    stood in for the source the caller named. The override stays a blocking component,
+    so the audit fails closed exactly as it does without an admin file. Control: the
+    same audit without --policy passes. Cost: no extra read (the failed result is kept)."""
+    world = lifecycle_world
+    assert _install(world, "project").returncode == 0
+    _admin_file(world, {"name": "admin", "version": "1.0", "dependencies": {"deny": ["no/*"]}})
+    target = world.root / f"{override}.yml"
+    if override == "malformed":
+        target.write_text("dependencies: [\n", encoding="utf-8")
+
+    result = driver.run(world, ["audit", "--ci", "--policy", str(target)], scope="project")
+    control = driver.run(world, ["audit", "--ci"], scope="project")
+
+    said = _output(result)
+    assert result.returncode != 0, said
+    assert "could not be loaded" in said and "fails closed" in said, said
+    assert control.returncode == 0, _output(control)
+
+
 #: Every command that honours APM_POLICY_DISABLE=1 (#6724 review): the deprecated
 #: ``deps update`` route reaches the install policy gate without the command helper.
 _ENV_BYPASS_COMMANDS = {
