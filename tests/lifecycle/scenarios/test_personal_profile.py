@@ -1556,7 +1556,9 @@ def test_reset_names_every_file_it_removes(lifecycle_world: World) -> None:
     assert f"removed {len(removed)} file(s), kept 0." in reset.stdout
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only file names (newline, ESC)")
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows forbids control characters in file names"
+)
 @pytest.mark.parametrize("edited", [False, True], ids=["removed", "kept"])
 def test_reset_prints_each_removed_path_on_one_printable_line(
     lifecycle_world: World, edited: bool
@@ -1584,7 +1586,9 @@ def test_reset_prints_each_removed_path_on_one_printable_line(
     assert sum("red.md" in line for line in lines) == 1
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only file names (newline, ESC)")
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows forbids control characters in file names"
+)
 def test_reapply_prints_a_kept_hostile_name_on_one_printable_line(lifecycle_world: World) -> None:
     """apply's kept notes escape package-controlled names: an edited copy whose name holds a
     newline or an ANSI escape, kept in a retired target, prints on one printable line."""
@@ -1614,3 +1618,18 @@ def test_reapply_prints_a_kept_hostile_name_on_one_printable_line(lifecycle_worl
     assert not any(line.lstrip().startswith("[x] forged") for line in lines)
     assert "\x1b[31m" not in again.stdout + again.stderr
     assert sum("forged" in line for line in lines) == 1
+
+
+def test_reset_prints_a_non_ascii_removed_name_as_printable_ascii(lifecycle_world: World) -> None:
+    """On every OS (Windows allows it): a non-ASCII package file name prints as printable
+    ASCII on its one line, never raw."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    (pkg / ".apm" / "skills" / "my-a" / "caf\u00e9-\u00fc.md").write_bytes(b"x\n")
+    _run(a, "profile", "save", "mine", str(pkg))
+    _run(a, "profile", "apply", "mine")
+    reset = _run(_offline(a), "profile", "reset", "mine")
+    lines = [line.strip() for line in reset.stdout.splitlines()]
+    assert ".claude/skills/my-a/caf?-?.md" in lines
+    assert ".claude/skills/my-a/SKILL.md" in lines  # control: plain path verbatim
+    assert reset.stdout.isascii()
