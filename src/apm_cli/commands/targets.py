@@ -21,6 +21,7 @@ from pathlib import Path
 import click
 
 from apm_cli.core.scope import manifest_file
+from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from apm_cli.install.locking import serialized_lifecycle
 
 
@@ -326,6 +327,7 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
         LastTeamTargetError,
         add_team_target,
         remove_team_target,
+        team_manifest_bytes,
     )
     from apm_cli.utils.console import _rich_error, _rich_success
 
@@ -333,6 +335,7 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
         _rich_error(f"No harnesses named: name at least one to {action}, for example cursor")
         raise SystemExit(2)
     edit = add_team_target if action == "add" else remove_team_target
+    original = team_manifest_bytes(Path.cwd())
     try:
         team, unchanged = edit(Path.cwd(), names)
     except LastTeamTargetError as exc:
@@ -360,32 +363,39 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     for name in unchanged:
         _rich_info(f"{name} is {state}; apm.yml unchanged for it")
     if action == "remove" and not team:
-        _retire_team_outputs(names)
+        _retire_team_outputs(names, original)
     shown = ", ".join(team) if team else "none (the team commits no harness files)"
     _rich_success(f"Team targets in apm.yml: {shown}")
 
 
-def _retire_team_outputs(names: Iterable[str]) -> None:
+@lockfile_writer(LockfileWriter.TARGETS)
+def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
     """The empty team's migration (req-mf-030 (d)): retire what the lockfile recorded.
 
-    On a refusal apm.yml already declares the empty team, so ``apm install`` would
-    keep the recorded files (req-mf-030 (c)); rerunning this removal migrates them.
+    A refusal puts apm.yml back (*original*), so the team set stays declared and
+    rerunning this removal migrates it; ``apm install`` would not (req-mf-030 (c)).
     """
     from apm_cli.core.command_logger import CommandLogger
-    from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write_scope
     from apm_cli.install.empty_team import HookRetirementError, retire_team_outputs
     from apm_cli.utils.console import _rich_error, _rich_info, _rich_warning
     from apm_cli.utils.diagnostics import DiagnosticCollector, printable_ascii_text
 
     diagnostics = DiagnosticCollector()
     try:
-        with lockfile_write_scope(LockfileWriter.TARGETS):
-            deleted, kept = retire_team_outputs(
-                Path.cwd(), diagnostics, CommandLogger("targets remove")
-            )
+        deleted, kept = retire_team_outputs(
+            Path.cwd(), diagnostics, CommandLogger("targets remove")
+        )
     except HookRetirementError as exc:
+        from apm_cli.core.team_targets import restore_team_manifest
+
+        if original is not None:
+            restore_team_manifest(Path.cwd(), original)
         again = " ".join(printable_ascii_text(name) for name in names)
-        _rich_error(f"{exc}. Fix the hook settings above, then run: apm targets remove {again}")
+        _rich_error(
+            f"{exc}, and apm.yml keeps its team targets. "
+            f"Fix the hook settings above, then run: apm targets remove {again}",
+            symbol="error",
+        )
         raise SystemExit(1) from exc
     for path in deleted:
         _rich_info(f"Removed {path}: no team harness uses it now")

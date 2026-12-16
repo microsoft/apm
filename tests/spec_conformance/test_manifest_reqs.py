@@ -169,13 +169,6 @@ def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
     )
 
 
-_AHEAD_OF_0_1_89 = (
-    "deviation ahead of proposed amendment 0.1.89 (INT R-6613): APM accepts an empty "
-    "targets: list that OpenAPM v0.1 req-tg-008 rejects; remove this mark in the cut that "
-    "adopts 0.1.89 (req-tg-008 revised in the editor's draft)"
-)
-
-
 def _write_manifest(root: Path, body: str) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     manifest = root / "apm.yml"
@@ -184,7 +177,14 @@ def _write_manifest(root: Path, body: str) -> Path:
 
 
 @pytest.mark.req("req-tg-008")
-@pytest.mark.xfail(strict=True, reason=_AHEAD_OF_0_1_89)
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#6615: deviation ahead of proposed amendment 0.1.89 (INT R-6613): APM accepts an empty "
+        "targets: list that OpenAPM v0.1 req-tg-008 rejects; remove this mark in the cut that "
+        "adopts 0.1.89 (req-tg-008 revised in the editor's draft)"
+    ),
+)
 def test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests(
     tmp_path: Path,
 ) -> None:

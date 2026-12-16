@@ -385,6 +385,7 @@ def test_a_refused_hook_retirement_names_the_removal_that_finishes_it(tmp_path: 
     team_file = ana.project / ".claude" / "skills" / "review" / "SKILL.md"
     assert team_file.is_file()
     settings.write_text("{ not json", encoding="utf-8")
+    manifest = (ana.project / "apm.yml").read_bytes()
 
     refused = ana.apm("targets", "remove", "claude")
 
@@ -394,6 +395,7 @@ def test_a_refused_hook_retirement_names_the_removal_that_finishes_it(tmp_path: 
     assert "Fix the hook settings above, then run: apm targets remove claude" in output, args
     assert "then run: apm install" not in output, args
     assert team_file.is_file(), args
+    assert (ana.project / "apm.yml").read_bytes() == manifest, args
     settings.write_bytes(good)
 
     again = ana.apm("targets", "remove", "claude")

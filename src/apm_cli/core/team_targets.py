@@ -100,3 +100,22 @@ def remove_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[s
         return [n for n in current if n not in removed], [n for n in removed if n not in current]
 
     return _write(project_root, update)
+
+
+def team_manifest_bytes(project_root: Path) -> bytes | None:
+    """apm.yml's bytes before a team-set edit, so a refused migration can put them back."""
+    path = manifest_file(project_root)
+    return path.read_bytes() if path.is_file() else None
+
+
+def restore_team_manifest(project_root: Path, original: bytes) -> None:
+    """Put apm.yml back byte for byte after a removal whose migration was refused.
+
+    A failed command keeps the project as it was (req-mf-030 (d)): the team set
+    stays declared, so rerunning the same removal migrates it.
+    """
+    from apm_cli.utils.atomic_io import atomic_write_text
+
+    atomic_write_text(
+        manifest_file(project_root), original.decode("utf-8"), normalize_line_endings=False
+    )
