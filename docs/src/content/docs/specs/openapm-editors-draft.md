@@ -866,10 +866,12 @@ Seed totals:
 
 ### 0.1.89 adoption path (ruling R-6613)
 
-Ruling R-6613 (INT, 2026-12-16; to be linked on #6299 when posted): no
-APM tag ships the `targets: []` behavior of PR #6613 unless the cut that
-adopts 0.1.89 is on main, or the tag's release notes state the deviation
-below. This entry records what adoption still needs, the registry row the
+Release blocker (INT ruling R-6613, 15 Dec): no tag ships #6613's
+`targets: []` acceptance unless the cut adopting 0.1.89 is on main or the
+release notes state the deviation; until adoption, CONFORMANCE marks
+req-tg-008 PARTIAL with an amendment-ahead note and a conformance cell
+pins project-scope `[]` accepted, all other contexts rejected. The
+deviation is stated below. This entry records what adoption still needs, the registry row the
 editor applies at adoption, and the v0.1 text that 0.1.89 must reconcile
 beyond what its own entry revises.
 
