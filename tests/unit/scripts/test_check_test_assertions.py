@@ -207,6 +207,108 @@ def test_aq003_component_test_without_observable_assertion_fails(tmp_path: Path)
     assert "tests/test_sample.py:14" not in result.stderr
 
 
+_WORLD = "from tests.integration._dependency_graph_world import World\n"
+_SNAPSHOT = "from tests.integration._policy_scope_kit import tree_snapshot\n"
+
+
+def test_aq003_credits_a_listed_read_helper_called_on_its_own_world(tmp_path: Path) -> None:
+    """A listed READ helper observes: World.locked() on an instance the test binds from
+    World, and an unrenamed imported kit reader, both count as asserted durable state."""
+    root = tmp_path / "repo"
+    _write_test(
+        root,
+        _COMPONENT + _WORLD + _SNAPSHOT + "\n"
+        "def test_world_method(tmp_path, apm_binary_path):\n"
+        "    world = World.create(tmp_path, apm_binary_path)\n"
+        "    assert world.locked() == {}\n"
+        "\n"
+        "def test_world_parameter(world: World):\n"
+        "    assert world.lock_bytes() == b''\n"
+        "\n"
+        "def test_kit_reader(tmp_path):\n"
+        "    assert tree_snapshot(tmp_path) == {}\n",
+    )
+    baseline = root / "baseline.json"
+    _write_baseline(baseline, {})
+
+    result = _run(root, baseline)
+
+    assert result.returncode == 0, result.stderr
+    assert RULE_AQ003 not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(
+            "from unittest.mock import MagicMock\n" + _WORLD + "\ndef test_x():\n"
+            "    world = MagicMock()\n    assert world.locked() == {}\n",
+            id="mocked-world",
+        ),
+        pytest.param(
+            "\ndef _locked():\n    return {}\n\ndef test_x():\n    assert _locked() == {}\n",
+            id="module-local-helper",
+        ),
+        pytest.param(
+            "from tests.integration._policy_scope_kit import tree_snapshot as snap\n"
+            "\ndef test_x(tmp_path):\n    assert snap(tmp_path) == {}\n",
+            id="renamed-import",
+        ),
+        pytest.param(
+            _WORLD + "\ndef test_x(tmp_path, apm_binary_path):\n"
+            "    world = World.create(tmp_path, apm_binary_path)\n"
+            "    assert world.apm('install') is not None\n",
+            id="a-command-call-is-not-a-read",
+        ),
+    ],
+)
+def test_aq003_never_credits_an_unlisted_or_unbound_read(tmp_path: Path, body: str) -> None:
+    """Controls: a mocked World, a module-local helper, a renamed import and a command
+    call (not a listed READ helper) observe nothing, so AQ003 still fails the test."""
+    root = tmp_path / "repo"
+    _write_test(root, _COMPONENT + body)
+    baseline = root / "baseline.json"
+    _write_baseline(baseline, {})
+
+    result = _run(root, baseline)
+
+    assert result.returncode == 1
+    assert f"{RULE_AQ003}: component/e2e test asserts no" in result.stderr, result.stderr
+
+
+def test_every_listed_read_helper_reads_on_disk_state() -> None:
+    """The closed list is validated: each listed definition exists and observes."""
+    from scripts.test_static_facts import READ_HELPERS, read_helper_problems
+
+    assert all((REPO_ROOT / path).is_file() for path, _qualname in READ_HELPERS)
+    assert read_helper_problems(REPO_ROOT) == []
+
+
+def test_a_listed_helper_that_returns_a_constant_is_refused(tmp_path: Path) -> None:
+    """Mutation control: an entry whose definition reads nothing, or does not exist, is
+    reported, so the list can never credit a constant."""
+    from scripts.test_static_facts import read_helper_problems
+
+    kit = tmp_path / "tests" / "kit.py"
+    kit.parent.mkdir(parents=True)
+    kit.write_text(
+        "class World:\n    def locked(self):\n        return {}\n\n"
+        "def reads(path):\n    return path.read_text()\n",
+        encoding="utf-8",
+    )
+    helpers = frozenset(
+        {("tests/kit.py", "World.locked"), ("tests/kit.py", "reads"), ("tests/kit.py", "gone")}
+    )
+
+    problems = read_helper_problems(tmp_path, helpers)
+
+    assert kit.is_file()
+    assert problems == [
+        "tests/kit.py::World.locked: reads no on-disk state or output",
+        "tests/kit.py::gone: no such definition",
+    ]
+
+
 def test_aq004_patching_a_symbol_defined_in_the_imported_owner_fails(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     owner = root / "src" / "apm_cli" / "owner.py"
