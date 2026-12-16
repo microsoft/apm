@@ -176,7 +176,7 @@ def test_an_empty_tools_restriction_is_not_silently_widened(tmp_path: Path) -> N
 
 def test_a_mixed_reference_url_with_a_literal_signature_is_recorded_by_name(tmp_path: Path) -> None:
     signed = "https://service.example/api?sig=adopt-sentinel-f73a&region=${REGION}"
-    kept = "https://service.example/api?region=${REGION}"
+    kept = "https://service.example/${REGION}"
     found = _servers(
         tmp_path, {"svc": {"command": "srv", "env": {"SERVICE_URL": signed, "PLAIN_URL": kept}}}
     )
@@ -202,3 +202,26 @@ def test_a_marketplace_selecting_a_catalog_path_is_not_adopted(tmp_path: Path) -
     assert plugin["status"] == "unsupported" and "team-a" in plugin["reason"], plugin
     assert harness_additions(findings, {})["marketplaces"] == []
     assert "team-a" in (tmp_path / ".claude/settings.json").read_text(encoding="utf-8")
+
+
+def test_reference_grammar_matches_what_the_mcp_layer_resolves(tmp_path: Path) -> None:
+    env = {
+        "API_KEY": "${input:api_key}",
+        "TOKEN": "${env:TOKEN}",
+        "PLAIN": "${PLAIN}",
+        "AUTH": "Bearer ${TOKEN}",
+        "DEFAULTED": "${env:TOKEN:-adopt-lit-91}",
+        "PREFIXED": "adopt-sentinel-f73a-${REGION}",
+    }
+    found = _servers(tmp_path, {"vs": {"command": "srv", "env": env}})
+
+    recorded = found["vs"]["dependency"]["env"]
+    assert recorded == {
+        "API_KEY": "${input:api_key}",
+        "TOKEN": "${env:TOKEN}",
+        "PLAIN": "${PLAIN}",
+        "AUTH": "Bearer ${TOKEN}",
+        "DEFAULTED": "${DEFAULTED}",
+        "PREFIXED": "${PREFIXED}",
+    }, recorded
+    assert "adopt-lit-91" in (tmp_path / ".mcp.json").read_text(encoding="utf-8")
