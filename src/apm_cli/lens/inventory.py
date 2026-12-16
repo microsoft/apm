@@ -219,22 +219,36 @@ def join(
         if not kept:
             continue
         item = replace(native, locations=tuple(kept), state="found")
-        if native.scope in unreadable:
-            item = _not_checked(item)
-        elif (claim := plugins.get(_plugin_key(native))) is not None:
-            item = _claimed_plugin(item, claim)
-        items.append(item)
+        items.append(_judged(item, native, plugins, unreadable))
     return items
 
 
-def _plugin_key(native: Item) -> tuple:
-    """Match a claim on the scope that activated the plugin, its harness and its id.
+def _judged(item: Item, native: Item, plugins: dict, unreadable: set[str]) -> Item:
+    """The native *item* as the APM locks of its claim scopes judge it (#6764).
 
-    A project settings entry folded into a user install record keeps its project
-    scope (``declared_scope``), so the project lock's claim still names it.
+    Each scope is tried in :func:`_claim_scopes` order: an unreadable lock there
+    leaves ownership not checked, a claim names the package, and a readable lock
+    without one hands over to the next scope.
     """
     source = native.source
-    return (source.declared_scope or native.scope, source.record_kind, source.plugin_id)
+    for scope in _claim_scopes(native):
+        if scope in unreadable:
+            return _not_checked(item)
+        claim = plugins.get((scope, source.record_kind, source.plugin_id))
+        if claim is not None:
+            return _claimed_plugin(item, claim)
+    return item
+
+
+def _claim_scopes(native: Item) -> tuple[str, ...]:
+    """The scope that activated the plugin, then the scope that installed it.
+
+    A project settings entry folded into a user install record keeps its project
+    scope (``declared_scope``): the project lock's claim names it first, and the
+    user lock's claim still names a user-installed plugin the project overrides.
+    """
+    declared = native.source.declared_scope or native.scope
+    return (declared,) if declared == native.scope else (declared, native.scope)
 
 
 def _claude_plugin_kind() -> str:
