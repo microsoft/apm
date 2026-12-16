@@ -1587,6 +1587,30 @@ def test_local_source_compare_cannot_bypass_the_normalizing_owner(
             "def merge_edge_pairings(edges):\n    return edges\n\n\ndef _pairing_summary(",
             id="second-pairing-owner",
         ),
+        pytest.param(
+            "src/apm_cli/personal/plan.py",
+            "                seen[key].edges.append(edge)\n",
+            "                pass\n",
+            id="personal-drops-a-deduplicated-edge",
+        ),
+        pytest.param(
+            "src/apm_cli/personal/plan.py",
+            "    pairing = merge_edge_selections(pkg.edges).pairing\n",
+            "    pairing = None\n",
+            id="personal-skips-the-selection-merge",
+        ),
+        pytest.param(
+            "src/apm_cli/personal/plan.py",
+            "            names = paired_name_filter(None, pairing, sharing[rel])\n",
+            "            names = None\n",
+            id="personal-skips-the-paired-filter",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/skill_integrator.py",
+            "        return paired_name_filter(name_filter, skill_pairing, target_names)\n",
+            "        return name_filter\n",
+            id="team-skips-the-paired-filter",
+        ),
     ],
 )
 def test_skill_pairing_cannot_bypass_selection_owner(path: str, old: str, new: str) -> None:
@@ -3277,6 +3301,16 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Bundle install re-derives staged instructions from deployed claim paths.",
     ),
     MutationCase(
+        guard_id="install-deployment-bundle-markdown-recheck-once",
+        rule_id="install-deployment-bundle-markdown-recheck-once",
+        path="src/apm_cli/install/services.py",
+        old="    pack_files = _deployable_pack_files(bundle_info)\n",
+        new="    pack_files = _deployable_pack_files(bundle_info)\n"
+        "    retire_unadmitted_bundle_markdown(project_root, targets, allow_executables)\n",
+        intent="A bundle deploy runs a second Markdown hook retirement, so each "
+        "diagnostic prints twice (#6469).",
+    ),
+    MutationCase(
         guard_id="install-deployment-bundle-native-layout",
         rule_id="install-deployment-bundle-native-layout",
         path="src/apm_cli/install/local_bundle_paths.py",
@@ -3499,6 +3533,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="@transactional_pipeline\ndef run_install_pipeline(",
         new="def run_install_pipeline(",
         intent="The install pipeline loses its rollback wrapper (#5645).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-lifecycle-lock-holder-marker",
+        rule_id="install-deployment-lifecycle-lock-holder-marker",
+        path="src/apm_cli/core/script_executors.py",
+        old="    env.update(lifecycle_script_environment())\n",
+        new="",
+        intent="A lifecycle script no longer learns its runner holds the lock, so a "
+        "nested trust change waits for the timeout (#6460).",
     ),
     MutationCase(
         guard_id="install-deployment-lifecycle-serialization",
@@ -3777,6 +3820,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="        if not isinstance(value, str) or value not in valid:\n",
         new="        if value not in valid:\n",
         intent="A list-valued enum field reaches the membership test and crashes the parser.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-policy-mcp-pin-roots",
+        rule_id="install-deployment-policy-mcp-pin-roots",
+        path="src/apm_cli/install/bundle_admission.py",
+        old="mcp_deps=bundle_mcp_policy_subjects(mcp_deps),",
+        new="mcp_deps=McpPolicySubjects(list(mcp_deps), []),",
+        intent="The bundle gate constructs its own subjects with no roots, outside the owner.",
     ),
     MutationCase(
         guard_id="install-deployment-policy-mcp-transport-projection",
@@ -4910,6 +4961,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="apm pack starts reading the private per-checkout personal skill record.",
     ),
     MutationCase(
+        guard_id="registry-delegation-personal-state-readers-audit",
+        rule_id="registry_delegation.personal_state_readers",
+        path="src/apm_cli/commands/audit.py",
+        old="import click\n",
+        new="import click\n\nfrom apm_cli.personal.store import read_record  # noqa: F401\n",
+        intent="apm audit reads the personal record directly instead of through the scanner's exclusion.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-policy-target-projection",
         rule_id="registry_delegation.policy_target_projection",
         path="src/apm_cli/policy/policy_checks.py",
@@ -4938,6 +4997,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
             '@click.option("--version", help="Specific version to install")'
         ),
         intent="Runtime command hard-codes runtime names instead of the registry vocabulary.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-runtime-setup-runnable",
+        rule_id="registry_delegation.runtime_setup_runnable",
+        path="scripts/runtime/setup-llm.sh",
+        old='    require_runnable "$llm_wrapper" "LLM runtime"',
+        new='    log_success "$llm_wrapper" "LLM runtime"',
+        intent="LLM setup reports success without asking the shared runnable probe.",
     ),
     MutationCase(
         guard_id="registry-delegation-scope-manifest-path",
@@ -9391,8 +9458,8 @@ def test_each_prompting_adapter_function_asks_the_prompt_owner(path: str, old: s
     [
         pytest.param(
             "src/apm_cli/install/mcp/command.py",
-            "            enforce_mcp_policy(\n                [dependency],\n",
-            "            run_policy_preflight(\n                mcp_deps=[dependency],\n",
+            "            enforce_mcp_policy(\n",
+            "            run_policy_preflight(\n",
             id="mcp-entry-preflight-outside-commit-gate",
         ),
         pytest.param(

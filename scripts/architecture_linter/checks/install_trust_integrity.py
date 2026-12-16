@@ -43,6 +43,7 @@ GUARD_UPDATE_REGISTRY_INTEGRITY = "install-deployment-update-registry-integrity"
 GUARD_UNPACK_EXECUTABLES = "install-deployment-unpack-executable-refusal"
 GUARD_BUNDLE_USER_SCOPE_ROOT = "install-deployment-bundle-user-scope-root"
 GUARD_LOCAL_BUNDLE_HOOK_TRUST = "install-deployment-local-bundle-hook-trust"
+GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE = "install-deployment-bundle-markdown-recheck-once"
 GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT = "install-deployment-local-bundle-hook-retirement"
 GUARD_BUNDLE_ADMISSION = "install-deployment-bundle-admission-owner"
 
@@ -434,6 +435,12 @@ _MARKER_TOKENS = (
     '"local-bundle-markdown-hooks"',
     '"apm-bundle-markdown-hooks.json"',
 )
+# The bundle Markdown hook preflight and retirement run once per command, from
+# the scope re-check only: a second caller prints every diagnostic twice (#6469).
+_MARKDOWN_RECHECK_CALLS = (
+    "preflight_bundle_markdown_records(",
+    "retire_unadmitted_bundle_markdown(",
+)
 
 
 def check_local_bundle_hook_trust(provider: FactsProvider) -> tuple[Violation, ...]:
@@ -471,6 +478,41 @@ def check_local_bundle_hook_trust(provider: FactsProvider) -> tuple[Violation, .
             if any(token in line for token in _MARKER_TOKENS)
         )
     return tuple(findings)
+
+
+def check_bundle_markdown_recheck_once(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Closed world: only the scope re-check runs the Markdown preflight and retirement."""
+    findings: list[Violation] = []
+    for path in _python_paths(provider, "src/apm_cli/"):
+        facts, failures = _facts_for(provider, path, GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE)
+        if not failures:
+            findings.extend(_markdown_recheck_callers(path, facts))
+    return tuple(findings)
+
+
+def _markdown_recheck_callers(path: str, facts: object) -> list[Violation]:
+    """Closed world: only the scope re-check calls the Markdown preflight and retirement."""
+    found = [
+        (number, line)
+        for number, line in enumerate(_lines(facts), start=1)
+        if any(call in line for call in _MARKDOWN_RECHECK_CALLS)
+        and not line.lstrip().startswith("def ")
+    ]
+    calls = [line for _, line in found]
+    if path == _BUNDLE_HOOK_TRUST and all(
+        sum(call in line for line in calls) == 1 for call in _MARKDOWN_RECHECK_CALLS
+    ):
+        return []
+    return [
+        violation(
+            GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
+            path,
+            "Run the bundle Markdown hook preflight and retirement once, from "
+            "reconcile_scope_bundle_hooks only (#6469)",
+            line=number,
+        )
+        for number, _ in found
+    ]
 
 
 _ADMISSION = "src/apm_cli/install/bundle_admission.py"
