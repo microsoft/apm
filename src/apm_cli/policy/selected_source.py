@@ -80,7 +80,7 @@ def selected_file_fingerprint(ref: str) -> bytes | None:
         data = _expand_policy_path(ref).read_bytes()
     except OSError:
         return b"\x00absent"
-    from .discovery import local_ancestor_identity
+    from ._chain_refs import local_ancestor_identity
 
     parts = [b"\x01" + hashlib.sha256(data).hexdigest().encode()]
     parts.extend(local_ancestor_identity(ref, data))
