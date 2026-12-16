@@ -132,3 +132,76 @@ def test_an_empty_target_list_deploys_for_the_team_nothing_and_says_so(tmp_path:
     output = result.stdout + result.stderr
     assert "none from apm.yml targets: []" in output, f"empty team set not named: {args}"
     assert ".claude/" not in (ana.project / "apm.lock.yaml").read_text(encoding="utf-8"), args
+
+
+def _personal_cursor_file(world: TeamWorld, bob: Dev) -> str:
+    """The one skill file a personal cursor install writes for bob."""
+    before = bob.snapshot()
+    result = bob.apm("install", "--target", "cursor")
+    assert result.returncode == 0, _evidence("bob", result)
+    written = [
+        path for path in oracles.changed(before, bob.snapshot()) if path.endswith("SKILL.md")
+    ]
+    assert len(written) == 1, written
+    return written[0]
+
+
+def test_force_never_overwrites_a_tracked_personal_destination(tmp_path: Path) -> None:
+    """#6608 8eXZ through #6613: with team [claude], ``install --force --target cursor``
+    keeps a personal destination git tracks byte for byte (the pre-write veto)."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+    path = _personal_cursor_file(world, bob)
+    bob.write(path, "# bob's committed copy\n")
+    bob.git("add", "-f", path)
+    bob.git("commit", "--quiet", "-m", "bob commits his copy")
+    committed = (bob.project / path).read_bytes()
+
+    result = bob.apm("install", "--force", "--target", "cursor")
+
+    args = _evidence("bob", result)
+    assert (bob.project / path).read_bytes() == committed, args
+    assert "git tracks" in result.stdout + result.stderr, args
+
+
+_LS_FILES_FAILS = """
+import subprocess as _subprocess
+
+_real_run = _subprocess.run
+
+
+def _run(args, *rest, **kwargs):
+    if isinstance(args, (list, tuple)) and "ls-files" in [str(arg) for arg in args]:
+        return _subprocess.CompletedProcess(args, 128, b"", b"fatal: index file corrupt\\n")
+    return _real_run(args, *rest, **kwargs)
+
+
+_subprocess.run = _run
+"""
+
+
+def test_unknown_tracking_never_deletes_a_since_committed_personal_file(tmp_path: Path) -> None:
+    """#6608 C3a through #6613: when ``git ls-files`` fails, ``targets remove --local``
+    deletes nothing, so a receipted personal file committed since survives."""
+    from tests.lifecycle import driver
+
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+    added = bob.apm("targets", "add", "--local", "cursor")
+    assert added.returncode == 0, _evidence("bob", added)
+    path = _personal_cursor_file(world, bob)
+    bob.git("add", "-f", path)
+    bob.git("commit", "--quiet", "-m", "bob commits the personal file")
+    committed = (bob.project / path).read_bytes()
+
+    result = driver.run(bob, ("targets", "remove", "--local", "cursor"), preload=_LS_FILES_FAILS)
+
+    args = _evidence("bob", result)
+    assert (bob.project / path).read_bytes() == committed, args
+    assert "git could not say whether it is tracked" in result.stdout + result.stderr, args
