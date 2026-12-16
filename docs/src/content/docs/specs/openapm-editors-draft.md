@@ -618,49 +618,65 @@ nested `x-` pattern properties, or states why they stay.
 ### 0.1.101 (proposed): req-rs-001 intersection pick (#6797)
 
 Scope record:
-https://github.com/microsoft/apm/issues/6797#issuecomment-7776390883.
+https://github.com/microsoft/apm/issues/6797#issuecomment-7777371321.
 Revises req-rs-001 (Section 7.2, consumer MUST) clauses 1 and 2 in place,
 with a consequential edit to req-rs-010; clause 3 (nest mode) is
 unchanged. Class: substantive under Section 9.2, because it restates
-which chain `resolved_by` names and pins the fail-closed diagnostic. The
-statement count is unchanged. The scope record asks for its Section 9.3
-panel before OpenAPM 1.0.0 final, so the rc.2 cut carries it as held.
+which release is selected when ranges meet, which chain `resolved_by`
+names, and the fail-closed diagnostic. The statement count is unchanged.
+The scope record asks for its Section 9.3 panel before OpenAPM 1.0.0
+final, so the rc.2 cut carries it as held.
 
 Clauses 1 and 2 of req-rs-001 to read:
 
 > 1. **Intersection-pick (default).** The constraints considered for an
->    identity are the version ranges on every edge that reaches it at a
->    depth no greater than its shallowest reach; each such edge is
->    declared by the root manifest or by the manifest of a release
->    already selected. A release is a candidate tag (Section 7.3). A
+>    identity are the version ranges on every edge to it that the install
+>    has seen: edges declared by the root manifest or by the manifest of
+>    any release the install has selected, including a release later
+>    re-selected away. A range, once seen, stays considered for the rest
+>    of the install. A release is a candidate tag (Section 7.3). A
 >    pre-release candidate satisfies a constraint only when that
 >    constraint's own edge opts in under the Section 7.3.1 pre-release
 >    rule; one edge's opt-in does not extend to another edge.
 >    When at least one release satisfies every considered constraint, the
 >    consumer MUST select the highest such release (Section 7.3.1
 >    precedence, with ties broken per
->    [req-rs-014](/apm/specs/openapm-v01/#req-rs-014)). For a given set
->    of considered constraints and candidate tags, the selected release
->    MUST NOT depend on declaration order, fetch order or the spelling of
->    equivalent ranges. Chain order is the order in which the
+>    [req-rs-014](/apm/specs/openapm-v01/#req-rs-014)).
+>
+>    **Re-selection.** When an edge seen after an identity was selected
+>    carries a range that excludes the selected release, the consumer
+>    MUST re-select that identity alone: it selects the highest release
+>    satisfying every considered constraint, discards the edges the
+>    previous release's manifest declared without discarding their
+>    ranges, and re-expands the new release's manifest. Because the
+>    considered constraints only grow and the previous release is now
+>    excluded, each re-selection selects a strictly lower release, so the
+>    install terminates and never loops. Re-selection does not search
+>    another identity's releases; another identity is re-selected only
+>    when, by this same rule, a range on an edge seen later excludes its
+>    selected release. For a given set of considered constraints and
+>    candidate tags, the selected release MUST NOT depend on declaration
+>    order, fetch order or the spelling of equivalent ranges.
+>
+>    **Forcing chain.** Chain order is the order in which the
 >    breadth-first traversal above reaches each chain's final edge, and
 >    "shallowest, then first" names the earliest chain in that order.
 >    Let N be the lowest-precedence release above the selected release
->    that satisfies at least one considered constraint. The **forcing chain**
->    is the shallowest, then first, chain whose final-edge range excludes
->    N; when no such N exists, it is the shallowest, then first, of all
->    considered chains. Only the forcing chain, never the selected
->    release, depends on chain order. For a transitive entry the consumer
->    MUST record the forcing chain's parent `repo_url` as `resolved_by`
->    (Section 5.2) and the forcing chain's final-edge range, verbatim, as
->    `constraint`, so that the two name the same chain. A root-declared
->    entry records no `resolved_by` and keeps its own declared range as
->    `constraint`; a deeper range that excludes its selected release is
->    reached after the selection and is handled by clause 2. In both
->    cases `depth` (Section 5.2) is the identity's shallowest reach, not
->    the forcing chain's depth.
+>    that satisfies at least one considered constraint. The **forcing
+>    chain** is the shallowest, then first, chain whose final-edge range
+>    excludes N; when no such N exists, or no considered range excludes
+>    it, it is the shallowest, then first, of all considered chains. Only
+>    the forcing chain, never the selected release, depends on chain
+>    order. For a transitive entry the consumer MUST record the forcing
+>    chain's parent `repo_url` as `resolved_by` (Section 5.2) and the
+>    forcing chain's final-edge range, verbatim, as `constraint`, so that
+>    the two name the same chain. A root-declared entry records no
+>    `resolved_by` and keeps its own declared range as `constraint`, even
+>    when a deeper range forces the selected release. In both cases
+>    `depth` (Section 5.2) is the identity's shallowest reach in the
+>    final resolution, not the forcing chain's depth.
 >
->    Replay ([req-lk-009](/apm/specs/openapm-v01/#req-lk-009),
+>    **Replay** ([req-lk-009](/apm/specs/openapm-v01/#req-lk-009),
 >    [req-rs-004](/apm/specs/openapm-v01/#req-rs-004)): for an identity
 >    reached by more than one chain, the locked `constraint` equals the
 >    current constraint when it is character-equal to the final-edge
@@ -668,50 +684,56 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    satisfies every considered constraint. A consumer MUST NOT
 >    re-resolve against the remote, and a frozen install
 >    ([req-lk-006](/apm/specs/openapm-v01/#req-lk-006))
->    MUST NOT fail, solely because a locked row's `resolved_by`, `constraint` or `depth`
->    differs from what this clause records. A non-frozen install that
->    writes the lockfile MUST record them as this clause states and MUST
->    keep `resolved_tag`, `resolved_commit` and `resolved_at` unchanged,
->    with one exception: when a locked row's `resolved_by` and
->    `constraint` already name the same considered chain and its
->    `resolved_tag` is unchanged, the install MUST keep that pair, even if
->    another chain would also qualify as the forcing chain.
+>    MUST NOT fail, solely because a locked row's `resolved_by`,
+>    `constraint` or `depth` differs from what this clause records. When
+>    such a row is replayed (req-lk-009 otherwise holds for it), a
+>    non-frozen install that writes the lockfile MUST keep its
+>    `resolved_tag`, `resolved_commit` and `resolved_at` unchanged and
+>    MUST repair its other fields from the lockfile and manifests alone,
+>    without the candidate tag list: a pair that already names one
+>    considered chain is kept, even if another chain would also qualify
+>    as the forcing chain; a transitive pair naming two different chains
+>    takes `constraint` from the considered chain whose parent is the
+>    locked `resolved_by`, or, when no considered chain has that parent,
+>    is rewritten to the shallowest, then first, considered chain; a
+>    root-declared row drops `resolved_by` and takes the root's declared
+>    range; `depth` becomes the shallowest reach. N-based attribution
+>    applies when the identity is resolved, not when it is replayed. A
+>    row that is not replayed is resolved and recorded as this clause
+>    states.
 >
 >    Note (informative): the highest release the shallowest, then first,
 >    chain admits on its own is the selected release whenever it
 >    satisfies every considered constraint; that chain then excludes N,
 >    so it is also the forcing chain. A diamond that this chain already
 >    satisfies therefore resolves to the same release as breadth-first
->    traversal alone.
+>    traversal alone, with no re-selection.
 > 2. **Empty-intersection fail-closed.** If no release satisfies every
->    considered constraint, the install MUST fail with a diagnostic
->    stating that no release satisfies every range and naming every
->    considered range with its root-to-conflict chain, in chain order
->    ([req-rs-010](/apm/specs/openapm-v01/#req-rs-010)). If a range on an
->    edge reached after the selection excludes the selected release, the
->    install MUST fail closed with a diagnostic naming the selected
->    release and that range with its root-to-conflict chain, formatted
->    per req-rs-010; the consumer MUST NOT re-select the identity. This
->    is the boundary of the no-backtracking rule. The quoted phrase fixes
->    the diagnostic's meaning, not its literal text. Silent first-wins
->    resolution MUST NOT be substituted.
+>    considered constraint, at the first selection or at a re-selection,
+>    the install MUST fail with a diagnostic stating that no release
+>    satisfies every range and naming every considered range with its
+>    root-to-conflict chain, in chain order
+>    ([req-rs-010](/apm/specs/openapm-v01/#req-rs-010)). The quoted
+>    phrase fixes the diagnostic's meaning, not its literal text. Silent
+>    first-wins resolution MUST NOT be substituted.
 
 At the cut, the Section 7.4 lockfile fragment and its lead-in are
 replaced, because under clause 1 the current fragment (a root-declared
 `acme/foo` recording `~1.7.0`, a chain string as `resolved_by`, and depth
 3) does not conform. The lead-in reads: "Lockfile fragment for a
 transitive two-chain case (per req-rs-001 clause (1), `resolved_by` and
-`constraint` name the forcing chain):". Both chains reach `acme/foo` at
-depth 2, so both ranges are considered. The fragment reads:
+`constraint` name the forcing chain):". The fragment reads:
 
 ```yaml
 # Two chains reach acme/foo; the root does not declare it:
-#   root -> acme/bar#^2.0.0 -> acme/foo#^1.5.0    (depth 2)
-#   root -> acme/qux#^1.0.0 -> acme/foo#~1.7.0    (depth 2)
-# Tags: v1.7.4, v1.8.0. Intersection: [>=1.7.0, <1.8.0); select v1.7.4.
+#   root -> acme/bar#^2.0.0 -> acme/foo#^1.5.0                    (depth 2)
+#   root -> acme/baz#^3.0.0 -> acme/qux#^1.0.0 -> acme/foo#~1.7.0  (depth 3)
+# Tags: v1.7.4, v1.8.0. acme/foo is first selected at v1.8.0 under
+# ^1.5.0; the depth-3 range ~1.7.0 excludes it, so acme/foo is
+# re-selected. Intersection: [>=1.7.0, <1.8.0); select v1.7.4.
 # The next higher release, v1.8.0, satisfies ^1.5.0 but not ~1.7.0,
 # so the forcing chain is the one through acme/qux.
-# depth is the shallowest reach (2).
+# depth is the shallowest reach (2), not the forcing chain's depth.
 dependencies:
   - repo_url: github.com/acme/foo
     resolved_tag: v1.7.4
@@ -721,40 +743,36 @@ dependencies:
 ```
 
 In the narrative example above it, `[>=1.5.0, <2.0.0]` is corrected to
-`[>=1.5.0, <2.0.0)`, and its pick comment reads: "acme/foo is
-root-declared, so its considered constraint is ^1.2.0 and the highest tag
-in ^1.2.0 is selected; acme/bar's ^1.5.0 is reached after the selection,
-and if it excludes that tag, install fails closed per req-rs-001 clause
-(2)." Its text is otherwise unchanged.
+`[>=1.5.0, <2.0.0)`; its text is otherwise unchanged.
 
 Compatibility note (informative), restated from the scope record:
 installs that succeed today resolve the same releases, commits and
 deployments. Their lockfiles are byte-identical, except that a row whose
 `resolved_by` and `constraint` name two different chains, a root-declared
 row that records a deeper range or a `resolved_by`, or a row whose
-`depth` is not the identity's shallowest reach is rewritten by the next
+`depth` is not the identity's shallowest reach is repaired by the next
 non-frozen install that writes the lockfile; a pair that already names
-one considered chain is kept. Clause 1 fixes replay and frozen behavior
-for such a row normatively. Installs that fail today may now succeed when
-a release satisfies every considered range; an install in which a range
-reached after the selection excludes the selected release still fails
-closed. Out of scope: re-picking releases for diamonds that resolve
-today, a general constraint solver or backtracking across packages, and
-ranges for dependencies without version tags.
+one considered chain is kept. Clause 1 fixes replay, repair and frozen
+behavior for such a row normatively. Installs that fail today may now
+succeed when a release satisfies every range seen in the install,
+including after a re-selection. Out of scope: re-picking releases for
+diamonds that resolve today, a general constraint solver or backtracking
+across packages, and ranges for dependencies without version tags.
 
 Requirements-manifest note for req-rs-001, carried at the cut: clause 1
-considers the ranges that reach an identity no deeper than its shallowest
-reach and selects the highest release satisfying all of them (per-edge
-pre-release opt-in; req-rs-014 ties), independent of declaration order,
-fetch order and range spelling; for a transitive entry it records the
-forcing chain (the shallowest, then first, chain excluding the next
-higher release any range admits) as `resolved_by` and `constraint`, and
-for a root-declared entry no `resolved_by` and its own range, with
-`depth` as the shallowest reach; a locked pair naming one considered
-chain is kept, and any other locked pair is replayed and rewritten, never
-re-resolved or failed on. Clause 2 fails closed when no release satisfies
-every range, naming every range and its chain, and when a range reached
-after the selection excludes the selected release.
+considers every range the install has seen for an identity (a range,
+once seen, stays considered) and selects the highest release satisfying
+all of them (per-edge pre-release opt-in; req-rs-014 ties), independent
+of declaration order, fetch order and range spelling; a range seen later
+that excludes the selected release re-selects that identity alone, to a
+strictly lower release, and re-expands it, so the install terminates;
+for a transitive entry it records the forcing chain (the shallowest,
+then first, chain excluding the next higher release any range admits) as
+`resolved_by` and `constraint`, and for a root-declared entry no
+`resolved_by` and its own range, with `depth` as the shallowest reach; a
+replayed row keeps its release and is repaired from local data, never
+re-resolved or failed on. Clause 2 fails closed when no release
+satisfies every range, naming every range and its chain.
 Requirements-manifest note for req-rs-010: every range clause 2 names is
 listed, in chain order. The statement count is unchanged.
 
