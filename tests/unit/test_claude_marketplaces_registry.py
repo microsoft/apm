@@ -914,8 +914,9 @@ def _opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def test_the_report_reads_the_registry_once_and_fingerprints_nothing_for_its_own_entry(
     env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#6431 done-when, the read cost: one JSON read per install; this checkout's own
-    entry costs no fingerprint of any other copy."""
+    """Unit pin on the report helper alone: its own entry costs one registry read and
+    no fingerprint of any other copy. The per-install read count (#6431 done-when) is
+    test_an_install_opens_the_registry_file_once, which counts the file at install."""
     from apm_cli.native_plugins.claude_marketplaces import shared_marketplace_report
 
     entry = {"source": {"source": "directory", "path": str(env.absolute())}}
