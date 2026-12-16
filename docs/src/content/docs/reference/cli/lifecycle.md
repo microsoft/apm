@@ -140,6 +140,11 @@ running on the next install, update, uninstall, or compile.
 apm lifecycle untrust
 ```
 
+Both `trust` and `untrust` wait for another running APM command to finish.
+Run from a lifecycle script, they fail at once with exit code `1` and change
+nothing: the command running that script holds the lock until the script ends.
+Run them again after it finishes.
+
 ## Environment variables
 
 | Variable | Effect |
@@ -152,7 +157,7 @@ apm lifecycle untrust
 | Code | Meaning |
 |---|---|
 | `0` | Success. |
-| `1` | Error (validation failures, unreadable script file, could not record trust). |
+| `1` | Error (validation failures, unreadable script file, could not record trust, `trust` or `untrust` run from a running lifecycle script). |
 
 ## Security notes
 

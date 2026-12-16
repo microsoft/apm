@@ -408,25 +408,24 @@ def reconcile_dropped_merge_hook_targets(
     set as rebuild (#2250/#2252) and never clean a dropped target's residue
     by design.
 
-    Mirrors :func:`reconcile_deployed_state`'s own
-    ``allowed = active_targets union declared_targets`` semantics exactly,
-    including the ``declared_targets is None`` legacy preserve-all no-op
-    (issue #2059 symmetry: with no declared universe there is no dropped-
-    target detection to perform). A known target name outside that allowed
-    set is a candidate drop; this function only computes WHICH names
-    dropped -- exactly as :func:`reconcile_deployed_state` already does for
-    file-based state -- and delegates ALL merge-hook JSON/sidecar mutation
-    to ``HookIntegrator.reconcile_dropped_targets``, its sole owner, which
-    skips names that are not merge-hook targets (e.g. ``copilot``).
+    Mirrors :func:`reconcile_deployed_state`'s ``allowed = active_targets
+    union declared_targets`` semantics, including the ``declared_targets is
+    None`` legacy preserve-all (#2059: no declared universe, no dropped-target
+    detection). An active target whose registry profile retired hooks
+    (Windsurf, #6694) is retired either way. A known name outside the allowed
+    set is a candidate drop; this function only computes WHICH names dropped
+    and delegates ALL merge-hook JSON/sidecar mutation to
+    ``HookIntegrator.reconcile_dropped_targets``, its sole owner, which skips
+    names that are not merge-hook targets (e.g. ``copilot``).
     """
-    if declared_targets is None:
-        return {"files_removed": 0, "errors": 0}
-
     from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.hook_native_formats import retired_hook_target
     from apm_cli.integration.targets import KNOWN_TARGETS
 
-    allowed_names = {t.name for t in active_targets} | {t.name for t in declared_targets}
-    dropped_names = [name for name in KNOWN_TARGETS if name not in allowed_names]
+    dropped_names = [t.name for t in active_targets if retired_hook_target(t.name)]
+    if declared_targets is not None:
+        allowed_names = {t.name for t in active_targets} | {t.name for t in declared_targets}
+        dropped_names += [name for name in KNOWN_TARGETS if name not in allowed_names]
     if not dropped_names:
         return {"files_removed": 0, "errors": 0}
     return HookIntegrator().reconcile_dropped_targets(

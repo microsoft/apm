@@ -103,6 +103,15 @@ class ResolutionStagingSession:
                 resolved.replace(backup)
             self._backups[resolved] = backup
 
+    def prior_copy(self, path: Path) -> Path | None:
+        """Where the copy *path* held before resolution is kept until commit or rollback."""
+        try:
+            resolved = ensure_path_within(path, self._modules_dir)
+        except Exception:
+            return None
+        with self._lock:
+            return self._backups.get(resolved)
+
     def owns_path(self, path: Path) -> bool:
         """Return whether this session already replaced, or is replacing, *path*.
 

@@ -1,0 +1,18 @@
+{
+  "issue": 6540,
+  "pr": 6540,
+  "fixed_in": "Unreleased",
+  "summary": "`apm runtime setup` on Windows ran Save-File (scripts/runtime/setup-common.ps1, shipped in the binary) with one Invoke-WebRequest, so a single connection reset or 5xx failed the setup, while the POSIX setup-common.sh retried with curl --retry. Windows runtime setup now survives a transient download failure at parity with POSIX: no response, 408, 429 and 5xx are retried up to 3 attempts, a 404 fails at once, no partial file survives an attempt, and a failed download is named in one error line.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "why_missed": "the Windows setup script had no transient-failure cell, and POSIX/Windows retry parity was never asserted",
+  "negative_control": "restore main's scripts/runtime/setup-common.ps1 (one Invoke-WebRequest) -> all 4 test_save_file_against_a_stub_server_matches_curl_retry cells fail (503-503-200 makes 1 request, not 3)",
+  "regression_tests": [
+    "tests/integration/test_setup_common_ps1_download_retry.py::test_save_file_against_a_stub_server_matches_curl_retry",
+    "tests/integration/test_setup_common_ps1_download_retry.py::test_save_file_retries_only_transient_download_failures"
+  ]
+}

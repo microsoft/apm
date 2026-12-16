@@ -720,6 +720,7 @@ install-deployment-sealed-registry-probe
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
+install-deployment-lifecycle-lock-holder-marker
 install-deployment-mcp-admission
 install-deployment-mcp-native-comparison
 install-deployment-user-config-parse-routing
@@ -733,6 +734,7 @@ install-deployment-plugin-bin-eligibility
 install-deployment-policy-cache-pin
 install-deployment-policy-disable-switch-owner
 install-deployment-policy-field-types
+install-deployment-policy-mcp-pin-roots
 install-deployment-policy-mcp-transport-projection
 install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
@@ -770,6 +772,7 @@ install-deployment-target-file-contraction
 install-deployment-trust-fingerprint
 install-deployment-trust-policy-outcome
 install-deployment-local-bundle-hook-trust
+install-deployment-bundle-markdown-recheck-once
 install-deployment-unfinished-gate-liveness
 install-deployment-uninstall-absence-proof
 install-deployment-uninstall-preflight
@@ -838,6 +841,7 @@ mutation_writes.mcp_package_launcher
 mutation_writes.mcp_passthrough_denylist
 mutation_writes.mcp_remote_shape_table
 mutation_writes.mcp_remote_transport_normalization
+mutation_writes.mcp_required_marker
 mutation_writes.mcp_server_table_shape
 mutation_writes.mcp_target_selection
 mutation_writes.neutral_hook_contract
@@ -880,6 +884,7 @@ registry_delegation.mcp_json_value_encoding
 registry_delegation.module_ownership
 registry_delegation.native_locator_target_names
 registry_delegation.native_settings_writer
+registry_delegation.openapm_schema_id_grammar
 registry_delegation.output_diagnostics
 registry_delegation.personal_state_readers
 registry_delegation.policy_ref_redaction
@@ -887,6 +892,7 @@ registry_delegation.policy_target_projection
 registry_delegation.process_interrupt_signals
 registry_delegation.root_cli_output_mode
 registry_delegation.runtime_descriptors
+registry_delegation.runtime_setup_runnable
 registry_delegation.scope_manifest_path
 registry_delegation.sigterm_termination_request
 registry_delegation.target_vocabulary
