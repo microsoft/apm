@@ -558,3 +558,31 @@ def test_a_member_is_judged_racy_at_its_own_hash_not_at_the_seal(
 
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
         read_sealed(member)
+
+
+@_KEEPS
+def test_on_windows_a_kept_member_is_always_hashed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows: st_ctime is the creation time, so a same-size in-place edit with its
+    mtime restored keeps the whole stat token. A token is never trusted there: the read
+    hashes and refuses the changed bytes (the POSIX control is the 0-hash cell above)."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    _age(monkeypatch)
+    # The platform probe (os.name itself cannot be faked: pathlib reads it too).
+    monkeypatch.setattr("apm_cli.utils.stat_token.ctime_is_change_time", lambda: False)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    member = image / "skills" / "a" / "SKILL.md"
+    coarse = os.stat(member)
+    original = member.read_bytes()
+    with open(member, "r+b") as handle:  # same inode, same size; Windows ctime stays
+        handle.write(b"x" * len(original))
+    real_fstat = os.fstat
+    monkeypatch.setattr(os, "fstat", lambda fd: coarse if fd >= 0 else real_fstat(fd))
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_sealed(member)
