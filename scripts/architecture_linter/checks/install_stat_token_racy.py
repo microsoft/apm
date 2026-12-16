@@ -26,7 +26,7 @@ _ORDERING = (ast.Lt, ast.LtE, ast.Gt, ast.GtE)
 _RACY_TOKENS = frozenset({"ctime", "racy"})
 # (path, enclosing function) -> reason. Both predate the owner; each routes through
 # stat_token.trusted() in the follow-up right after #6608 (QL), which deletes this map.
-_FOLLOW_UP = "routes through stat_token after #6608; Windows ctime is creation time"
+_FOLLOW_UP = "Windows ctime hole closed by #6739; routes through stat_token after #6608"
 _LEGACY: dict[tuple[str, str], str] = {
     ("src/apm_cli/install/read_set.py", "_racy"): (
         f"read-set replay grain (RACY_GRAIN_NS); {_FOLLOW_UP}"
