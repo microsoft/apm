@@ -4794,6 +4794,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Discovery allows package admission to mutate the source it is inventorying.",
     ),
     MutationCase(
+        guard_id="onboarding-metadata-only",
+        rule_id="onboarding-metadata-only",
+        path="src/apm_cli/adopt/lock_pin.py",
+        old="return pin_local_skills(path, references, manifest)",
+        new="return LockFile().write(path, pending_manifest=manifest)",
+        intent="Onboarding writes the lockfile itself instead of handing pins to its owner.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-apm-home-resolution",
         rule_id="registry_delegation.apm_home_resolution",
         path="src/apm_cli/core/scope.py",

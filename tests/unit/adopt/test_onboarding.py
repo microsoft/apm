@@ -87,6 +87,26 @@ def test_discovery_is_read_only_and_apply_changes_only_consumer(workspace: Path)
     assert snapshot(workspace) == applied
 
 
+def test_apply_under_ci_leaves_an_existing_lockfile_and_manifest_unchanged(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CI never writes a frozen lock (HOLD zero-step upgrades): the apply refuses
+    before any write and names the reason once."""
+    from apm_cli.deps.lockfile import LockFile
+
+    skill(workspace)
+    LockFile().write(workspace / "apm.lock.yaml")
+    before = snapshot(workspace)
+    monkeypatch.setenv("CI", "true")
+
+    result = invoke("--apply", "--yes")
+
+    assert result.exit_code == 1, result.output
+    assert result.output.count("CI is set and apm.lock.yaml exists") == 1, result.output
+    assert "No onboarding changes were applied." in result.output
+    assert snapshot(workspace) == before
+
+
 def test_apply_without_consent_has_no_writes(workspace: Path) -> None:
     skill(workspace)
     before = snapshot(workspace.parent)

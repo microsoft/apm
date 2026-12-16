@@ -13,8 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from apm_cli.core.scope import manifest_file
-from apm_cli.deps.lockfile import LockedDependency, LockFile, get_lockfile_path
-from apm_cli.deps.lockfile_write_authority import flush_lockfile_writes
+from apm_cli.deps.lockfile import get_lockfile_path
+from apm_cli.deps.lockfile_pins import pin_local_skills
 from apm_cli.models.dependency import DependencyReference
 
 from .manifest_edit import local_directory
@@ -29,34 +29,21 @@ def _skill_folder(directory: Path) -> bool:
 def pin_in_place(
     consumer: Path, root: Path, additions: list[dict[str, Any]], manifest: Any
 ) -> bool:
-    """Commit one lock row per added skill folder; return whether the lockfile changed.
+    """Pin each added skill folder in the lockfile; return whether the lockfile changed.
 
-    The caller pins before it writes apm.yml, and the commit is flushed here: a kill
+    The caller pins before it writes apm.yml, and pin_local_skills flushes the commit: a kill
     between the two leaves an orphan pin that a rerun re-offers and converges, and
     that a plain install drops with nothing to delete. The lock records the targets
     *manifest* (the apm.yml written next) declares, so the pair agrees.
     """
     path = get_lockfile_path(consumer)
     checked_path(path, root)
-    lock = None
     if path.exists():
         checked_file(path, root)
-        lock = LockFile.read(path)
-    lock = lock or LockFile()
-    changed = False
-    for entry in additions:
-        reference = DependencyReference.parse_from_dict(entry)
-        if not reference.is_local or not _skill_folder(local_directory(reference, consumer)):
-            continue
-        if lock.has_dependency(reference.get_unique_key()):
-            continue
-        lock.add_dependency(
-            LockedDependency.from_dependency_ref(
-                reference, resolved_commit=None, depth=1, resolved_by=None
-            )
-        )
-        changed = True
-    if not changed or not lock.write(path, pending_manifest=manifest):
-        return False
-    flush_lockfile_writes()
-    return True
+    references = [
+        reference
+        for reference in map(DependencyReference.parse_from_dict, additions)
+        if reference.is_local and _skill_folder(local_directory(reference, consumer))
+    ]
+    # Onboarding decides which folders to pin; the lockfile owner writes them.
+    return pin_local_skills(path, references, manifest)
