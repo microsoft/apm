@@ -434,3 +434,40 @@ def test_an_ascii_worktree_keeps_its_block_key(tmp_path: Path) -> None:
     first = render_exclude("", Path("/w/plain"), [".cursor/a.mdc"])
     again = render_exclude(first, Path("/w/plain"), [".cursor/b.mdc"])
     assert again.count("/.cursor/") == 1 and "/.cursor/b.mdc" in again
+
+
+def test_a_declared_empty_team_never_locks_a_new_root_local_output(tmp_path) -> None:
+    """#6608 FRj1u (QL A): ``targets: []`` names no team harness (req-mf-030). With no
+    personal overlay (a source archive), a NEW root-local output must not enter the
+    lock; a record the lock already held stays. Owner-level: #6608 alone refuses an
+    empty list at parse, so only the #6613 composition reaches this lifecycle."""
+    from dataclasses import dataclass
+    from types import SimpleNamespace
+
+    from apm_cli.install.harness_overlay import route_personal_local
+
+    @dataclass(frozen=True)
+    class Ledger:
+        records: dict
+
+    def record(path: str):
+        return SimpleNamespace(locator=SimpleNamespace(value=path, target="claude"))
+
+    ctx = SimpleNamespace(
+        apm_package=SimpleNamespace(targets=[]),
+        target_override=["claude"],
+        personal_targets=(),
+        scope=None,
+        project_root=tmp_path,
+    )
+    old, new = ".claude/skills/old/SKILL.md", ".claude/skills/new/SKILL.md"
+    ledger = Ledger({"a": record(old), "b": record(new)})
+    prior = Ledger({"a": record(old)})
+
+    files, hashes, kept = route_personal_local(
+        ctx, [old, new], {old: "h1", new: "h2"}, ledger, prior
+    )
+
+    assert files == [old]
+    assert hashes == {old: "h1"}
+    assert sorted(r.locator.value for r in kept.records.values()) == [old]
