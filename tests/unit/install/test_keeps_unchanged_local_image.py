@@ -35,11 +35,19 @@ _KEEPS = pytest.mark.skipif(
 )
 
 
+@pytest.fixture
+def outside_invocation() -> None:
+    """A cell that runs with no invocation scope open (it opens its own, if any)."""
+
+
 @pytest.fixture(autouse=True)
-def _one_command():
+def _one_command(request: pytest.FixtureRequest):
     """The keep seals the image for one command, as an install runs inside one."""
     from apm_cli.core.invocation_memo import invocation_scope
 
+    if "outside_invocation" in request.fixturenames:
+        yield
+        return
     with invocation_scope():
         yield
 
@@ -867,3 +875,55 @@ def test_a_member_tampered_after_a_stampless_reseal_is_refused(
 
     with pytest.raises(SealedImageChangedError):
         read_sealed(member, ctime_is_change_time=True)
+
+
+def test_outside_an_invocation_a_seal_trusts_no_stamp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside_invocation: None
+) -> None:
+    """Stamp trust lives on the invocation scope: a seal made outside one (a direct
+    API caller) trusts nothing, so every read hashes (fail safe)."""
+    import hashlib
+
+    from apm_cli.utils.sealed_files import read_sealed
+
+    _, members = _trusted_image(tmp_path, ("a",))
+    member = members["skills/a/SKILL.md"]
+    hashes: list[int] = []
+    real_sha256 = hashlib.sha256
+    monkeypatch.setattr(hashlib, "sha256", lambda *x: hashes.append(1) or real_sha256(*x))
+
+    assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
+    assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
+    assert hashes == [1, 1]
+
+
+def test_two_invocations_in_one_process_share_no_seal_trust(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside_invocation: None
+) -> None:
+    """Each command's invocation scope starts with no seal and no trust: a second
+    invocation in the same process (CliRunner, repeated invoke()) hashes again."""
+    import hashlib
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils.sealed_files import member_digest, read_sealed, seal_image
+
+    hashes: list[int] = []
+    real_sha256 = hashlib.sha256
+    monkeypatch.setattr(hashlib, "sha256", lambda *x: hashes.append(1) or real_sha256(*x))
+    with invocation_scope():
+        image, members = _trusted_image(tmp_path, ("a",))
+        member = members["skills/a/SKILL.md"]
+        hashes.clear()
+        assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
+        assert hashes == []
+    with invocation_scope():
+        assert member_digest(member) is None
+        seal_image(
+            image,
+            {},
+            {"skills/a/SKILL.md": real_sha256(member.read_bytes()).hexdigest()},
+            owner="probe",
+        )
+        hashes.clear()
+        assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
+        assert hashes == [1]
