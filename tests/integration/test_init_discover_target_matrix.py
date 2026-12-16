@@ -141,6 +141,38 @@ def test_an_unresolvable_user_root_hides_no_other_target(
     assert found.get(".claude/skills/demo") == "supported", sorted(found)
 
 
+def test_copilot_app_database_root_blocks_no_project_discovery(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6784 review: Copilot App's root (~/.copilot, a database, no skills primitive)
+    holds nothing to adopt. With the target opted in and data.db present, project
+    discovery reports no unsafe finding for it and --apply records the project skill."""
+    env = _env(tmp_path)
+    cwd = env.work_root / "project"
+    cwd.mkdir()
+    _skill(cwd, ".claude/skills")
+    (env.home / ".copilot").mkdir()
+    (env.home / ".copilot" / "data.db").write_bytes(b"")
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    enabled = runner.run(
+        ("experimental", "enable", "copilot-app"), cwd=cwd, env=env.subprocess_env()
+    )
+    assert enabled.returncode == 0, enabled.stdout + enabled.stderr
+
+    result = _discover(env, apm_binary_path, cwd)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert [f for f in report["findings"] if f["status"] == "unsafe"] == [], report["findings"]
+    found = {f["path"]: f["status"] for f in report["findings"]}
+    assert found.get(".claude/skills/demo") == "supported", sorted(found)
+    applied = runner.run(
+        ("init", "--discover", "--apply", "--yes"), cwd=cwd, env=env.subprocess_env()
+    )
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert "./.claude/skills/demo" in (cwd / "apm.yml").read_text("utf-8")
+
+
 def test_discover_global_keeps_install_s_experimental_gate_for_openclaw(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
