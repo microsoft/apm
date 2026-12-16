@@ -263,18 +263,22 @@ def _author(twin: Twin, tree: Path) -> None:
         shutil.copytree(_REPO_ROOT / twin.copy_from, tree / twin.copy_to)
 
 
+def publish_twin(factory: LocalGitRepositoryFactory, twin: Twin, root: Path) -> Path:
+    """Author *twin* under *root*, commit it at its ref through *factory*; the bare origin."""
+    name = twin.slug.replace("/", "__")
+    tree = root / "trees" / name
+    _author(twin, tree)
+    repository = factory.create(name, source_tree=tree)
+    commit = factory.commit(repository, message=f"{twin.slug} {twin.ref}")
+    if twin.ref != "main":
+        factory.tag(repository, twin.ref, commit)
+    return repository.origin
+
+
 def publish_twins(services, root: Path, env: Mapping[str, str]) -> dict[str, Path]:
     """Publish every twin under *root* and register it with *services* (once per session)."""
     factory = LocalGitRepositoryFactory(root / "repositories", env=env)
-    published: dict[str, Path] = {}
-    for slug, twin in TWINS.items():
-        tree = root / "trees" / slug.replace("/", "__")
-        _author(twin, tree)
-        repository = factory.create(slug.replace("/", "__"), source_tree=tree)
-        commit = factory.commit(repository, message=f"{slug} {twin.ref}")
-        if twin.ref != "main":
-            factory.tag(repository, twin.ref, commit)
-        published[slug] = repository.origin
+    published = {slug: publish_twin(factory, twin, root) for slug, twin in TWINS.items()}
     # Core gap: WorldServices has no public publish(); see the T-8a report.
     services._repositories.update(published)
     return published
