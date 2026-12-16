@@ -90,7 +90,11 @@ _TRACKING_ARG = {"KnownFailure": 0, "Known": 0, "known_defect": 0, "KnownCell": 
 
 
 def _constants(tree: ast.Module) -> dict[str, str]:
-    """Module-level ``NAME = "text"`` constants, so ``Known(_ISSUE, ...)`` resolves."""
+    """Module-level ``NAME = "text"`` constants, so ``Known(_ISSUE, ...)`` resolves.
+
+    Only a name the module binds exactly once: a rebound constant has no one value
+    (a cell built before the rebinding cites the first), so it stays unresolved.
+    """
     found: dict[str, str] = {}
     for statement in tree.body:
         value = getattr(statement, "value", None)
@@ -100,7 +104,11 @@ def _constants(tree: ast.Module) -> dict[str, str]:
         for target in targets:
             if isinstance(target, ast.Name) and _literal(value) is not None:
                 found[target.id] = _literal(value)
-    return found
+    bound: dict[str, int] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
+            bound[node.id] = bound.get(node.id, 0) + 1
+    return {name: text for name, text in found.items() if bound.get(name) == 1}
 
 
 def _tracking(call: ast.Call, index: int, constants: dict[str, str]) -> str | None:
@@ -235,7 +243,8 @@ _TABLE_OWNERS = {
     "RULE_CELL_KNOWN": "tests/lifecycle/generator/rules.py",
 }
 _READ_METHODS = frozenset({"get", "items", "keys", "values"})
-_DYNAMIC = frozenset({"globals", "vars", "exec", "eval", "setattr", "delattr", "__import__"})
+# Code an owner module could build a table with; writes by name are caught as names.
+_DYNAMIC = frozenset({"exec", "eval", "compile", "__import__"})
 
 
 def _owns(where: str, name: str) -> bool:
@@ -321,11 +330,16 @@ def _reference_problems(tree: ast.Module, where: str) -> list[str]:
         if owned and isinstance(node, ast.Call) and getattr(node.func, "id", "") in _DYNAMIC:
             found.append(f"{line}: {node.func.id}() in a cell-table module")
             continue
+        if owned and isinstance(node, ast.keyword) and node.arg in _TABLES:
+            found.append(f"{line}: {node.arg} is passed by name")
+            continue
         if isinstance(node, ast.Constant) and node.value in _TABLES:
             parent = parents.get(node)
             call = parent if isinstance(parent, ast.Call) else None
             dynamic = call is not None and getattr(call.func, "id", "") in {"setattr", "delattr"}
-            if dynamic or isinstance(parent, ast.Subscript):
+            # A dict key writes only in an owner (``globals().update({...})``).
+            keyed = owned and isinstance(parent, ast.Dict)
+            if dynamic or keyed or isinstance(parent, ast.Subscript):
                 found.append(f"{line}: {node.value} is written by name")
             continue
         name = node.id if isinstance(node, ast.Name) else getattr(node, "attr", None)
@@ -353,8 +367,10 @@ def _closed_world(base: Path) -> None:
     problems: list[str] = []
     for path in sorted((base / "tests").rglob("*.py")):
         text = path.read_text(encoding="utf-8")
-        if any(name in text for name in _TABLES):
-            problems += _reference_problems(ast.parse(text), path.relative_to(base).as_posix())
+        where = path.relative_to(base).as_posix()
+        # An owner module is always read: a star import alone names no table.
+        if any(_owns(where, name) for name in _TABLES) or any(name in text for name in _TABLES):
+            problems += _reference_problems(ast.parse(text), where)
     if problems:
         raise ValueError("; ".join(problems[:5]))
 
@@ -435,6 +451,9 @@ def tree_known_cells(base: Path) -> dict[str, str]:
         raise ValueError(f"known output cells repeat an id: {duplicates}")
     cells.update({f"output:{cell_id}": issue for cell_id, issue in output})
     cells.update(harness_cells(load_ratchet(tests / "quality" / "harness_conformance.json")))
+    unresolved = sorted(label for label, tracking in cells.items() if not tracking)
+    if unresolved:
+        raise ValueError(f"known cells whose tracking is no literal: {unresolved[:5]}")
     return dict(sorted(cells.items()))
 
 

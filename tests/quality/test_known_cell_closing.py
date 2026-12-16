@@ -675,6 +675,11 @@ _MUTATIONS = {
     "import-from-elsewhere": (_EVIDENCE, "from tests.utils.extra import KNOWN_OUTPUT_CELLS"),
     "relative-import-elsewhere": (_RULES, "from .extra import RULE_CELL_KNOWN"),
     "plain-import-as": (_RULES, "import tests.lifecycle.generator.extra as RULE_CELL_KNOWN"),
+    "rebound-constant": ("tests/lifecycle/machines/test_m_x.py", "_ISSUE = '#99'"),
+    "owner-star-import-only": ("tests/lifecycle/machines/test_m_star.py", "from cells import *"),
+    "globals-update-keyword": (_RULES, f"globals().update(RULE_CELL_KNOWN={_RULE})"),
+    "globals-update-dict": (_EVIDENCE, "globals().update({'KNOWN_OUTPUT_CELLS': ()})"),
+    "exec-in-owner": (_RULES, "exec('RULE_CELL_KNOWN = {}')"),
     "machine-append": (
         "tests/lifecycle/machines/test_m_x.py",
         "KNOWN_CELLS.append(KnownCell('y', 'I1', '#4703', 'm', None))",
