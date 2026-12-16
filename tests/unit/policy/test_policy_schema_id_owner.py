@@ -1,0 +1,126 @@
+"""The policy ``$schema`` reader uses the shared OpenAPM schema-id grammar (#6299).
+
+``policy/parser.py`` decides what a policy contract means; the grammar of a
+published ``$id`` (``[v]MAJOR.MINOR[.PATCH][-rc.N]``) belongs to
+``models/openapm_schema_id.py``, the owner the manifest reader uses. These
+cells pin that the policy reader keeps reading policy 0.1 (every 0.1.x revision,
+such as policy-v0.1.92), refuses a major it has no published policy schema for
+(major 1 until #6299 publishes one, rc ids included), and refuses an unknown or
+newer-required id.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from apm_cli.policy.parser import UnsupportedPolicySchemaError, load_policy, policy_schema_pin
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-DOC-policy-schema-pin")]
+
+_SCHEMAS = "https://microsoft.github.io/apm/specs/schemas/"
+_BODY = {"name": "p", "dependencies": {"deny": ["evil/*"]}}
+
+
+def _load(schema: str, **extra):
+    return load_policy(json.dumps({"$schema": schema, **extra, **_BODY}))
+
+
+def _plain():
+    return load_policy(json.dumps(_BODY))
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        f"{_SCHEMAS}policy-v0.1.schema.json",
+        f"{_SCHEMAS}policy-0.1.0.schema.json",
+        f"{_SCHEMAS}policy-v0.1.92.schema.json",
+    ],
+)
+def test_a_published_policy_id_this_apm_reads_loads_like_the_unpinned_policy(schema: str) -> None:
+    policy, warnings = _load(schema)
+    base, base_warnings = _plain()
+    assert policy == base
+    assert warnings == base_warnings
+    assert policy_schema_pin(policy) == schema
+
+
+@pytest.mark.parametrize(
+    ("schema", "newer"),
+    [
+        (f"{_SCHEMAS}policy-v0.9.schema.json", "0.9"),
+        (f"{_SCHEMAS}policy-0.2.0.schema.json", "0.2"),
+    ],
+)
+def test_a_later_version_of_a_known_major_loads_with_one_notice(schema: str, newer: str) -> None:
+    policy, warnings = _load(schema)
+    assert policy == _plain()[0]
+    assert len(warnings) == 1 and newer in warnings[0], warnings
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [f"{_SCHEMAS}policy-v0.9.schema.json", f"{_SCHEMAS}policy-0.2.0.schema.json"],
+)
+def test_a_required_newer_version_refuses_naming_it(schema: str) -> None:
+    with pytest.raises(UnsupportedPolicySchemaError) as caught:
+        _load(schema, schema_required=True)
+    assert "requires OpenAPM policy schema" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("schema", "major"),
+    [
+        (f"{_SCHEMAS}policy-1.0.0-rc.2.schema.json", "1"),
+        (f"{_SCHEMAS}policy-1.0.0-rc.1.schema.json", "1"),
+        (f"{_SCHEMAS}policy-1.0.schema.json", "1"),
+        (f"{_SCHEMAS}policy-1.0-rc.3.schema.json", "1"),
+        (f"{_SCHEMAS}policy-2.0.0.schema.json", "2"),
+        (f"{_SCHEMAS}policy-3.1.0-rc.1.schema.json", "3"),
+    ],
+)
+def test_an_unknown_major_refuses_naming_the_supported_majors(schema: str, major: str) -> None:
+    with pytest.raises(UnsupportedPolicySchemaError) as caught:
+        _load(schema)
+    message = str(caught.value)
+    assert f"major {major}" in message and "supports policy major 0." in message, message
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        f"{_SCHEMAS}policy-v01.1.schema.json",
+        f"{_SCHEMAS}policy-1.0.0-rc.0.schema.json",
+        f"{_SCHEMAS}policy-1.0.0-beta.schema.json",
+        f"{_SCHEMAS}manifest-1.0.0-rc.2.schema.json",
+    ],
+)
+def test_an_id_outside_the_shared_grammar_refuses(schema: str) -> None:
+    with pytest.raises(UnsupportedPolicySchemaError):
+        _load(schema)
+
+
+def _notice(version: str) -> str:
+    return (
+        f"policy uses schema {version}, newer than this APM supports (x); "
+        "unknown fields are ignored. Upgrade APM."
+    )
+
+
+def test_a_full_version_notice_is_recognised_and_ordered() -> None:
+    """Notices carrying MAJOR.MINOR.PATCH[-rc.N] are found and the newest wins."""
+    from apm_cli.policy.parser import normalize_schema_notices, schema_notice
+
+    other = "Unknown policy key: 'mcp.transpot' (ignored)"
+    warnings = [_notice("1.0.0-rc.3"), other, _notice("1.0.0"), _notice("0.3")]
+    assert schema_notice(warnings) == _notice("1.0.0")
+    assert normalize_schema_notices(warnings) == [_notice("1.0.0"), other]
+
+
+def test_a_minor_only_notice_keeps_its_order() -> None:
+    """Control: 0.x notices order by minor, as before."""
+    from apm_cli.policy.parser import schema_notice
+
+    assert schema_notice([_notice("0.2"), _notice("0.9")]) == _notice("0.9")
