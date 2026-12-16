@@ -218,11 +218,17 @@ def negated_personal_refusal(rel_path: str, target_path: Path) -> str | None:
     parts = Path(key).parts
     if not parts or Path(key).is_absolute() or target_path.parts[-len(parts) :] != parts:
         return None
-    from apm_cli.install.overlay_ignore import negating_rule
+    from apm_cli.install.overlay_ignore import CANNOT_SAY, negating_rule
 
     rule = negating_rule(target_path.parents[len(parts) - 1], key)
     if rule is None:
         return None
+    if rule == CANNOT_SAY:
+        return (
+            f"Not writing {key} for you: git could not say whether an ignore rule "
+            "re-includes it, so git might stage a personal copy. Run the install again "
+            "once git check-ignore works."
+        )
     return (
         f"Not writing {key} for you: {rule[0]}:{rule[1]}:{rule[2]} re-includes it, so git "
         "would stage a personal copy. Drop that negation to get the file."
