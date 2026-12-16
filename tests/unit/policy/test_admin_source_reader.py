@@ -472,3 +472,44 @@ def test_a_macos_extended_acl_that_grants_access_is_refused(
     # Every checked descriptor is asked: each folder from / down, then the file.
     assert policy.stat().st_ino in libc.asked or refused is not None
     assert tmp_path.stat().st_ino in libc.asked, libc.asked
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX leaf opens")
+def test_the_record_inputs_open_each_admin_chain_file_once(tmp_path, monkeypatch) -> None:
+    """#6724 thread FLikj: ``admin_record_inputs`` serves ``_identity_of`` and
+    ``_governed_of`` from one snapshot, but ``setdefault`` built its default chain even
+    on a hit, so every file of a present admin chain was walked and opened twice per
+    replay or settlement. Each chain file is opened once per call; a second call (no
+    shared cache across calls) opens each again. Cost: one open per chain file."""
+    admin = tmp_path / "admin"
+    admin.mkdir()
+    (admin / "parent.yml").write_text(
+        "name: parent\nversion: '1.0'\nunmanaged_files:\n  directories: [shared]\n",
+        encoding="utf-8",
+    )
+    (admin / "policy.yml").write_text(
+        "name: admin\nversion: '1.0'\nextends: ./parent.yml\n", encoding="utf-8"
+    )
+    for path in admin.iterdir():
+        path.chmod(0o644)
+    monkeypatch.setattr(admin_source, "system_admin_policy_path", lambda: tmp_path / "none.yml")
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(admin / "policy.yml"))
+    names = {"policy.yml", "parent.yml"}
+    opened: list[str] = []
+    real_open = os.open
+
+    def counting_open(path, *args, **kwargs):
+        if os.path.basename(os.fsdecode(path)) in names:
+            opened.append(os.path.basename(os.fsdecode(path)))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", counting_open)
+
+    identity, governed = admin_source.admin_record_inputs()
+    first = sorted(opened)
+    opened.clear()
+    admin_source.admin_record_inputs()
+
+    assert len(identity) == 2 and governed == ("shared",), (identity, governed)
+    assert first == ["parent.yml", "policy.yml"], first
+    assert sorted(opened) == ["parent.yml", "policy.yml"], opened
