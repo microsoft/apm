@@ -522,14 +522,14 @@ def restore_overwrites_user(path: Any) -> bool:
     return _write_token(current) not in _WRITTEN  # equal bytes prove nothing (#6649)
 
 
-# The apm.yml paths a journal of this process covers, and the write token (inode,
-# mtime, size) of every apm.yml this command published: a restore puts back only those.
+# The apm.yml paths a journal of this process covers, and the write token (device, inode,
+# mtime, ctime, size) of every apm.yml this command published: a restore puts back those.
 _JOURNALED: set[Path] = set()
-_WRITTEN: set[tuple[int, int, int]] = set()
+_WRITTEN: set[tuple[int, ...]] = set()
 
 
-def _write_token(status: os.stat_result) -> tuple[int, int, int]:
-    return (status.st_ino, status.st_mtime_ns, status.st_size)
+def _write_token(status: os.stat_result) -> tuple[int, ...]:
+    return (status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns, status.st_size)
 
 
 def forget_invocation_state() -> None:

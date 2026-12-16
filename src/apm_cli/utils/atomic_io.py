@@ -319,6 +319,25 @@ def _validate_temp_name_fragment(fragment: str, parameter: str) -> None:
         raise ValueError(f"{parameter} must be a portable filename fragment")
 
 
+def _report_written(
+    path: Path, wrote: os.stat_result | None, written: Callable[[os.stat_result], None] | None
+) -> None:
+    """Report the published file to *written* while *path* still holds what was written.
+
+    Read after the rename, which changes the change time on some filesystems; any
+    other difference (an edit since) means the file is no longer this write's.
+    """
+    if written is None or wrote is None:
+        return
+    try:
+        published = os.stat(path)
+    except OSError:
+        return
+    fields = ("st_dev", "st_ino", "st_mtime_ns", "st_size")
+    if all(getattr(published, f) == getattr(wrote, f) for f in fields):
+        written(published)
+
+
 def atomic_write_text(
     path: Path,
     data: str,
@@ -378,6 +397,7 @@ def atomic_write_text(
         dir=str(path.parent),
     )
     fd_wrapped = False
+    wrote: os.stat_result | None = None
     try:
         # file_mode is the published file's mode whether or not it existed.
         mode = file_mode if file_mode is not None else (existing_mode if existed else new_file_mode)
@@ -388,9 +408,9 @@ def atomic_write_text(
         fd_wrapped = True
         with fh:
             fh.write(normalize_crlf_to_lf(data) if normalize_line_endings else data)
-            if written is not None:  # the file as published: the rename keeps its identity
+            if written is not None:
                 fh.flush()
-                written(os.fstat(fh.fileno()))
+                wrote = os.fstat(fh.fileno())
         if before_publish is not None and not before_publish():
             os.unlink(tmp_name)
             return False
@@ -399,7 +419,9 @@ def atomic_write_text(
             os.unlink(tmp_name)
         else:
             _replace_atomic_file(tmp_name, path)
+        _report_written(path, wrote, written)
     except BaseException:  # a cancellation still removes the staged file
+        _report_written(path, wrote, written)  # an interrupt after the rename: still ours
         if not fd_wrapped:
             # fdopen never took ownership of the descriptor; close it so
             # Windows can release its lock and the tmp file can be unlinked.

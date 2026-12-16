@@ -163,6 +163,11 @@
       "case": "an unreadable marker is refusal evidence, never an empty marker",
       "regression_test": "tests/unit/install/test_unfinished_marker.py::test_an_unreadable_marker_is_refusal_evidence_not_an_empty_one",
       "negative_control": "mutation: listed returns [] on any OSError -> this cell fails (S's reader proceeds over the torn D record); a missing marker still lists nothing"
+    },
+    {
+      "case": "an in-place user save of the published apm.yml with its mtime set back is the user's",
+      "regression_test": "tests/unit/install/test_manifest_journal.py::test_an_in_place_save_with_its_mtime_restored_is_the_users",
+      "negative_control": "mutation: the write token drops st_ctime_ns -> this cell fails (the user's save is restored over); the published file is still APM's"
     }
   ],
   "regression_tests": [
@@ -199,7 +204,8 @@
     "tests/unit/install/test_unfinished_marker.py::test_a_hard_linked_marker_is_refused_and_the_other_file_untouched",
     "tests/unit/install/test_manifest_journal.py::test_a_fifo_swapped_in_for_apm_yml_is_refused_at_the_commit_point",
     "tests/unit/install/test_manifest_journal.py::test_a_user_save_equal_to_the_staged_bytes_is_never_restored_over",
-    "tests/unit/install/test_unfinished_marker.py::test_an_unreadable_marker_is_refusal_evidence_not_an_empty_one"
+    "tests/unit/install/test_unfinished_marker.py::test_an_unreadable_marker_is_refusal_evidence_not_an_empty_one",
+    "tests/unit/install/test_manifest_journal.py::test_an_in_place_save_with_its_mtime_restored_is_the_users"
   ],
   "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots"
 }
