@@ -317,6 +317,16 @@ def test_several_onedrive_tenants_name_cowork_and_keep_discovering(
     assert "kept" in (env.config_root / "apm.yml").read_text("utf-8")
     strict = runner.run(("install", "--target", "copilot-cowork", "--global"), cwd=cwd, env=run_env)
     assert strict.returncode != 0 and "Multiple OneDrive" in strict.stdout + strict.stderr
+    # The named remedy converges: with the override set, Cowork's skills are scanned.
+    chosen = env.home / "Library" / "CloudStorage" / "OneDrive-Contoso" / "cowork-skills"
+    _skill(chosen, ".", "shared")
+    fixed_env = {**run_env, "APM_COPILOT_COWORK_SKILLS_DIR": str(chosen)}
+    fixed = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=fixed_env)
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    after = {f["path"]: f["status"] for f in json.loads(fixed.stdout)["findings"]}
+    assert "copilot-cowork" not in after, after
+    shared = "Library/CloudStorage/OneDrive-Contoso/cowork-skills/shared"
+    assert after.get(shared) == "supported", after
 
 
 @pytest.mark.parametrize(
