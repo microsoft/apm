@@ -803,15 +803,17 @@ DRIFT_KIND_REMEDIATION: Mapping[str, Remediation | None] = MappingProxyType(
 # Advice printed by src/apm_cli/commands. Keep W1 additions inside this block.
 
 PROJECT_MANIFEST_MISSING = _entry("project-manifest-missing", "apm init --yes", "create apm.yml")
-# apm profile apply (#5757): personal skills need this checkout's current team install.
+# apm profile apply (#5757): no current team install; skills it no longer selects; no
+# saved profile of that name (save needs its sources); a destination changed after planning.
 PROFILE_TEAM_INSTALL = _entry(
     "profile-team-install", "apm install", "install the team dependencies in this checkout first"
 )
-# apm profile apply (#5757): a profile applied with skills it no longer selects.
 PROFILE_RESET_FIRST = _entry(
     "profile-reset-first", "apm profile reset {name}", "remove the copies it applied before"
 )
-# apm profile apply (#5757): a destination changed after planning checked it.
+PROFILE_SAVE_FIRST = _entry(
+    "profile-save-first", "apm profile save {name} <source>...", "save it first"
+)
 PROFILE_APPLY_AGAIN = _entry(
     "profile-apply-again", "apm profile apply {name}", "apply it once the file is as you want it"
 )

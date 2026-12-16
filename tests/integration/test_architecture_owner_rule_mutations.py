@@ -1587,6 +1587,30 @@ def test_local_source_compare_cannot_bypass_the_normalizing_owner(
             "def merge_edge_pairings(edges):\n    return edges\n\n\ndef _pairing_summary(",
             id="second-pairing-owner",
         ),
+        pytest.param(
+            "src/apm_cli/personal/plan.py",
+            "                seen[key].edges.append(edge)\n",
+            "                pass\n",
+            id="personal-drops-a-deduplicated-edge",
+        ),
+        pytest.param(
+            "src/apm_cli/personal/plan.py",
+            "    pairing = merge_edge_selections(pkg.edges).pairing\n",
+            "    pairing = None\n",
+            id="personal-skips-the-selection-merge",
+        ),
+        pytest.param(
+            "src/apm_cli/personal/plan.py",
+            "            names = paired_name_filter(None, pairing, sharing[rel])\n",
+            "            names = None\n",
+            id="personal-skips-the-paired-filter",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/skill_integrator.py",
+            "        return paired_name_filter(name_filter, skill_pairing, target_names)\n",
+            "        return name_filter\n",
+            id="team-skips-the-paired-filter",
+        ),
     ],
 )
 def test_skill_pairing_cannot_bypass_selection_owner(path: str, old: str, new: str) -> None:
@@ -4927,6 +4951,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="import click\n",
         new="import click\n\nfrom apm_cli.personal.store import read_record  # noqa: F401\n",
         intent="apm pack starts reading the private per-checkout personal skill record.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-personal-state-readers-audit",
+        rule_id="registry_delegation.personal_state_readers",
+        path="src/apm_cli/commands/audit.py",
+        old="import click\n",
+        new="import click\n\nfrom apm_cli.personal.store import read_record  # noqa: F401\n",
+        intent="apm audit reads the personal record directly instead of through the scanner's exclusion.",
     ),
     MutationCase(
         guard_id="registry-delegation-policy-target-projection",
