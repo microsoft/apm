@@ -228,7 +228,7 @@ Rules over MCP server references, including transitive ones declared by deep dep
 | `trust_transitive` | boolean               | `false` | When `false`, transitive MCP servers must be explicitly allow-listed.                |
 | `require_pinned_version` | boolean         | `false` | When `true`, every registry MCP server declared under `dependencies.mcp` or `devDependencies.mcp` in the root `apm.yml` must name an exact semver version (`1.2.3` or `v1.2.3`; pre-release and build parts such as `2.0.0-rc.1` are allowed). A missing or empty version, `latest`, a partial version such as `1.2`, a range (`^`, `~`, `>=`, `\|\|`) or a wildcard (`x`, `*`) is reported as `mcp-pinned-version` and routed through `policy.enforcement` by install, update and `apm audit --ci`. Self-defined servers and servers a dependency brings in are not judged. The key judges the declared version string only and is not a fetch pin: install still fetches the server from the registry by name. Enabling it on existing projects will likely surface violations; roll out with `enforcement: warn` first. |
 
-An unknown key under `mcp:`, such as a misspelled `require_pinned_version`, is reported as a warning that names the closest known key, for example `Unknown key under mcp: 'require_pined_version' (ignored; did you mean 'mcp.require_pinned_version'?)`. `x-` extension keys are ignored without a warning.
+An unknown key under `mcp:`, such as a misspelled `require_pinned_version`, is reported as a warning that names the closest known key, for example `Unknown policy key: 'mcp.require_pined_version' (ignored; did you mean 'mcp.require_pinned_version'?)`. `x-` extension keys are ignored without a warning.
 
 ## compilation
 

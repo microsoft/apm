@@ -53,7 +53,7 @@ the supported major. `apm policy status` shows the pin as `Schema pin`
 minor: an older APM refuses the policy (`unsupported_schema`, always blocks,
 offline) and names the APM release to install, and any unknown top-level or
 nested key refuses the policy. Without it, unknown keys at any level warn
-(`Unknown policy key: 'mcp.transpot'`); `x-` keys stay silent.
+(`Unknown policy key: 'mcp.transpot' (ignored; did you mean 'mcp.transport'?)`); `x-` keys stay silent.
 
 ```yaml
 $schema: https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json

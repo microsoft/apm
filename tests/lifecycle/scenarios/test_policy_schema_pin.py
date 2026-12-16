@@ -358,7 +358,7 @@ def test_a_nested_unknown_key_warns_once_and_still_enforces(lifecycle_world) -> 
     assert result.returncode == 1, _text(result)
     assert _state(world) == before, "a refused install changed apm.yml or the lock"
     report = _status_json(world)
-    assert report["warnings"] == ["Unknown policy key: 'mcp.zz_unknown'"], report
+    assert report["warnings"] == ["Unknown policy key: 'mcp.zz_unknown' (ignored)"], report
 
 
 def test_a_nested_vendor_key_stays_silent(lifecycle_world) -> None:
@@ -432,6 +432,26 @@ def test_audit_ci_names_the_key_of_a_policy_emptied_by_a_typo(lifecycle_world, m
     assert result.returncode == 0, _text(result)
     json.loads(result.stdout)
     named = [line for line in result.stderr.splitlines() if "mcp.transpot" in line]
-    assert named == (["[!] Unknown policy key: 'mcp.transpot'"] if misspelled else []), (
-        result.stderr
+    assert named == (
+        ["[!] Unknown policy key: 'mcp.transpot' (ignored; did you mean 'mcp.transport'?)"]
+        if misspelled
+        else []
+    ), result.stderr
+
+
+@pytest.mark.parametrize("typo", [True, False])
+def test_one_mcp_typo_is_named_exactly_once_at_install(lifecycle_world, typo) -> None:
+    """One owner: install names an mcp typo on exactly one line; a valid block on none."""
+    world = lifecycle_world
+    spec = _package(world)
+    mcp = {"require_pinned_versions" if typo else "require_pinned_version": True}
+    result, _ = _install(
+        world, f"policy-pin-mcp-typo-{int(typo)}", {**_PERMISSIVE, "mcp": mcp}, spec
     )
+    assert result.returncode == 0, _text(result)
+    named = [line for line in _lines(result, "x") if "require_pinned_versions" in line]
+    expected = (
+        "[!] Unknown policy key: 'mcp.require_pinned_versions' "
+        "(ignored; did you mean 'mcp.require_pinned_version'?)"
+    )
+    assert named == ([expected] if typo else []), _text(result)

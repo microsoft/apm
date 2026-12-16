@@ -301,7 +301,7 @@ def test_an_unknown_nested_key_warns_once(block: str) -> None:
     document = _merge(_PLAIN, _nest(block, {"zz_unknown": 1}))
     _policy, warnings = load_policy(_yaml(document))
     named = [w for w in warnings if f"{block}.zz_unknown" in w]
-    assert named == [f"Unknown policy key: '{block}.zz_unknown'"], warnings
+    assert named == [f"Unknown policy key: '{block}.zz_unknown' (ignored)"], warnings
 
 
 @pytest.mark.parametrize("block", ["mcp", "security.audit", "security.audit.scanners.trivy"])
@@ -416,7 +416,7 @@ def test_a_required_policy_refuses_a_non_string_key(extra: str) -> None:
 
 def test_an_unrequired_nested_non_string_key_warns() -> None:
     _policy, warnings = load_policy("name: plain\nmcp:\n  7:\n    deny: [bad]\n")
-    assert "Unknown policy key: 'mcp.7'" in warnings, warnings
+    assert "Unknown policy key: 'mcp.7' (ignored)" in warnings, warnings
 
 
 def _required_cache_document(schema: str) -> str:
@@ -603,7 +603,9 @@ def test_install_routing_names_a_nested_unknown_key_once(
         route_discovery_outcome(result, logger=logger, fetch_failure_default="warn")
     out = capsys.readouterr()
     lines = [line for line in (out.out + out.err).splitlines() if "mcp.transpot" in line]
-    assert lines == ["[!] Unknown policy key: 'mcp.transpot'"], out
+    assert lines == [
+        "[!] Unknown policy key: 'mcp.transpot' (ignored; did you mean 'mcp.transport'?)"
+    ], out
 
 
 # -- third review round (T-A #6716) -----------------------------------------------
@@ -622,7 +624,7 @@ def test_an_unknown_key_is_rendered_escaped(key: str) -> None:
 def test_a_plain_unknown_key_is_rendered_verbatim() -> None:
     """Control: an ordinary key keeps its exact name."""
     _policy, warnings = load_policy(json.dumps({"name": "p", "mcp": {"transpot": 1}}))
-    assert "Unknown policy key: 'mcp.transpot'" in warnings
+    assert "Unknown policy key: 'mcp.transpot' (ignored; did you mean 'mcp.transport'?)" in warnings
 
 
 def test_a_policy_whose_only_rule_is_misspelled_still_names_the_key(
@@ -636,7 +638,9 @@ def test_a_policy_whose_only_rule_is_misspelled_still_names_the_key(
     route_discovery_outcome(result, logger=InstallLogger(), fetch_failure_default="warn")
     out = capsys.readouterr()
     lines = [line for line in (out.out + out.err).splitlines() if "mcp.transpot" in line]
-    assert lines == ["[!] Unknown policy key: 'mcp.transpot'"], out
+    assert lines == [
+        "[!] Unknown policy key: 'mcp.transpot' (ignored; did you mean 'mcp.transport'?)"
+    ], out
 
 
 def test_an_empty_policy_without_unknown_keys_names_nothing(
@@ -655,7 +659,7 @@ def test_audit_prints_each_load_warning_once(capsys: pytest.CaptureFixture[str])
     """(4) A parent and leaf naming the same key print it once."""
     from apm_cli.commands.audit import _announce_policy_load_notices
 
-    warning = "Unknown policy key: 'mcp.transpot'"
+    warning = "Unknown policy key: 'mcp.transpot' (ignored; did you mean 'mcp.transport'?)"
     fetch = discovery.PolicyFetchResult(
         policy=load_policy(_yaml(_PLAIN))[0], outcome="found", warnings=[warning, warning]
     )
@@ -663,3 +667,22 @@ def test_audit_prints_each_load_warning_once(capsys: pytest.CaptureFixture[str])
     out = capsys.readouterr()
     assert out.err.splitlines() == [f"[!] {warning}"], out
     assert out.out == ""
+
+
+def test_one_mcp_typo_gives_exactly_one_warning_on_parse() -> None:
+    """One owner: an mcp typo is named once, with its hint (#6627 + #6636)."""
+    _policy, warnings = load_policy("name: p\nmcp:\n  require_pinned_versions: true\n")
+    named = [w for w in warnings if "require_pinned_versions" in w]
+    assert named == [
+        "Unknown policy key: 'mcp.require_pinned_versions' "
+        "(ignored; did you mean 'mcp.require_pinned_version'?)"
+    ], warnings
+
+
+def test_a_valid_mcp_block_warns_nothing() -> None:
+    """Control: every key the mcp block reads stays silent."""
+    _policy, warnings = load_policy(
+        "name: p\nmcp:\n  require_pinned_version: true\n  self_defined: deny\n"
+        "  transport:\n    allow: [stdio]\n"
+    )
+    assert warnings == [], warnings

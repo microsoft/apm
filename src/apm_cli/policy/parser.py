@@ -353,7 +353,7 @@ _KNOWN_NESTED_KEYS: dict[tuple[str, ...], frozenset[str]] = {
     ("dependencies",): frozenset(
         {"allow", "deny", "require", "require_resolution", "max_depth", "require_pinned_constraint"}
     ),
-    ("mcp",): frozenset({"allow", "deny", "transport", "self_defined", "trust_transitive"}),
+    ("mcp",): _KNOWN_MCP_KEYS,
     ("mcp", "transport"): frozenset({"allow"}),
     ("compilation",): frozenset({"target", "strategy", "source_attribution"}),
     ("compilation", "target"): frozenset({"allow", "enforce"}),
@@ -518,7 +518,7 @@ def validate_policy(data: dict) -> tuple[list[str], list[str]]:
     for key in sorted(printable_ascii_text(str(key)) for key in unknown):
         warnings.append(f"Unknown top-level policy key: '{key}'")
     for path in _unknown_nested_keys(data):
-        warnings.append(f"Unknown policy key: '{path}'")
+        warnings.append(f"Unknown policy key: '{path}' ({_ignored_hint(path)})")
 
     if "schema_required" in data and data.get("$schema") is None:
         errors.append("schema_required needs $schema naming the policy schema it requires")
@@ -531,7 +531,6 @@ def validate_policy(data: dict) -> tuple[list[str], list[str]]:
 
     mcp = data.get("mcp")
     if isinstance(mcp, dict):
-        _warn_unknown_mcp_keys(mcp, warnings)
         _warn_unknown_mcp_transports(mcp.get("transport"), warnings)
     audit = _field(data, ("security", "audit"))
     if isinstance(audit, dict):
@@ -860,25 +859,15 @@ def _parse_transport_allow(val: Any) -> tuple[str, ...] | None:
     return canonical_transport_names(str(item) for item in allow)
 
 
-def _warn_unknown_mcp_keys(mcp: dict, warnings: list[str]) -> None:
-    """Warn on keys under ``mcp`` that no policy field reads, naming the closest known key.
-
-    Such a key is ignored, so a typo like ``require_pinned_versions`` would
-    otherwise leave the intended rule silently off. Vendor-extension keys
-    (``x-...``) stay silent, as they do at the top level (req-pl-009).
-    """
-    unknown = sorted(
-        str(key) for key in mcp if key not in _KNOWN_MCP_KEYS and not is_extension_key(key)
-    )
-    if not unknown:
-        return
+def _ignored_hint(path: str) -> str:
+    """``ignored``, plus the closest key the block reads (a typo like
+    ``mcp.require_pinned_versions`` would otherwise leave its rule silently off, #5542)."""
     from difflib import get_close_matches
 
-    known = sorted(_KNOWN_MCP_KEYS)
-    for key in unknown:
-        close = get_close_matches(key, known, n=1, cutoff=0.6)
-        hint = f"; did you mean 'mcp.{close[0]}'?" if close else ""
-        warnings.append(f"Unknown key under mcp: '{key}' (ignored{hint})")
+    parent, _, key = path.rpartition(".")
+    known = _KNOWN_NESTED_KEYS.get(tuple(parent.split(".")), frozenset())
+    close = get_close_matches(key, sorted(known), n=1, cutoff=0.6)
+    return f"ignored; did you mean '{parent}.{close[0]}'?" if close else "ignored"
 
 
 def _warn_unknown_mcp_transports(transport: Any, warnings: list[str]) -> None:
