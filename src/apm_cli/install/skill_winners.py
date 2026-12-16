@@ -698,8 +698,12 @@ def keeps_skipped_member(integrator, path) -> bool:
         return False
     if not getattr(integrator, "_skill_targets", None):
         return False
-    posix = Path(path).as_posix()
+    session = integrator._materialization_session
     withheld = getattr(integrator, "skill_tie_withheld", ())
+    # The same locator codec as the withheld entries (cowork://skills/... for external roots).
+    if integrator._skill_path_entry(Path(path), session.root) in withheld:
+        return False
+    posix = Path(path).as_posix()
     return not any(posix == entry or posix.endswith(f"/{entry}") for entry in withheld)
 
 
