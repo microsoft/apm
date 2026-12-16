@@ -574,14 +574,14 @@ class TestUnknownMcpKeyWarning(unittest.TestCase):
         self.assertEqual(
             warnings,
             [
-                "Unknown key under mcp: 'require_pinned_versions' "
+                "Unknown policy key: 'mcp.require_pinned_versions' "
                 "(ignored; did you mean 'mcp.require_pinned_version'?)"
             ],
         )
 
     def test_unrelated_unknown_mcp_key_warns_without_hint(self):
         _, warnings = validate_policy({"mcp": {"zzz": 1}})
-        self.assertEqual(warnings, ["Unknown key under mcp: 'zzz' (ignored)"])
+        self.assertEqual(warnings, ["Unknown policy key: 'mcp.zzz' (ignored)"])
 
     def test_known_and_extension_mcp_keys_do_not_warn(self):
         errors, warnings = validate_policy(

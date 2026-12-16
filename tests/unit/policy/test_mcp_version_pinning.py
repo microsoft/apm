@@ -78,7 +78,7 @@ def test_a_misspelled_key_under_mcp_warns() -> None:
     )
 
     assert warnings == [
-        "Unknown key under mcp: 'require_pined_version' "
+        "Unknown policy key: 'mcp.require_pined_version' "
         "(ignored; did you mean 'mcp.require_pinned_version'?)"
     ]
 

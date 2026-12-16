@@ -51,7 +51,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | Producer | 9 | 0 | 0 | 0 | 3 | 0 |
 | Consumer | 110 | 3 | 2 | 0 | 3 | 0 |
 | Registry | 0 | 0 | 0 | 0 | 1 | 0 |
-| Governance | 22 | 0 | 0 | 0 | 0 | 0 |
+| Governance | 21 | 1 | 0 | 0 | 0 | 0 |
 
 ## Per-requirement coverage
 
@@ -131,7 +131,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | [req-pl-006](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-006) | MUST | 6.4 | governance | active | 7 / 8 | - |
 | [req-pl-007](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-007) | MUST | 6.3.1 | governance | active | 1 / 1 | - |
 | [req-pl-008](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-008) | MUST | 6.3.1 | governance | active | 1 / 1 | - |
-| [req-pl-009](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-009) | MUST | 6.6 | governance | active | 2 / 3 | - |
+| [req-pl-009](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-009) | MUST | 6.6 | governance | partial | 2 / 3 | - |
 | [req-pl-010](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-010) | MUST | 6.2 | governance | active | 3 / 4 | - |
 | [req-pl-011](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-011) | MUST | 6.1.1 | governance | active | 1 / 2 | - |
 | [req-pl-012](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-012) | MUST | 6.1.1 | governance | active | 7 / 8 | - |
@@ -215,6 +215,9 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 
 ### req-lk-018
 - default frozen in CI when a lockfile exists; without a lockfile, resolve normally
+
+### req-pl-009
+- unknown keys warn and never fail parsing, except in a policy that sets schema_required: true, which fails closed on any unknown top-level or nested key (amendment ahead: proposed 0.1.92 in the editor's draft; pinned by tests/unit/policy/test_policy_schema_pin.py::test_a_required_policy_refuses_an_unknown_key)
 
 ### req-rs-001
 - breadth-first traversal in declaration order and fail-closed conflicts are implemented; a package reached through several constraints takes the release of its shallowest, then lexically first, declaration, and the install fails closed when that release misses any declared range, even when another release would satisfy them all (no intersection-pick, clause 1); resolved_by is not recorded

@@ -508,6 +508,24 @@ def test_engine_command_cannot_gain_a_second_test_owner() -> None:
     assert {item.path for item in report.violations} == {path}
 
 
+def test_policy_schema_cannot_gain_a_second_reader() -> None:
+    """policy/parser.py is the one policy ``$schema`` reader (#6626): a second fails."""
+    rule_id = "registry_delegation.manifest_schema_negotiation"
+    path = "src/apm_cli/policy/discovery.py"
+    original = _source(path)
+    target = 'raw_bytes_hash = meta.get("raw_bytes_hash", "") or ""'
+    assert original.count(target) == 1
+    mutation = original.replace(target, 'raw_bytes_hash = meta.get("$schema") or ""')
+    clean = run_selected_rules(ROOT, (rule_id,))
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutation})
+    assert not report.failures
+    assert {item.path for item in clean.violations} == set()
+    assert {item.rule_id for item in report.violations} == {rule_id}
+    assert {item.path for item in report.violations} == {path}
+    # The mutant lives only in the override: the owner's file on disk is untouched.
+    assert (ROOT / path).read_text(encoding="utf-8") == original
+
+
 @pytest.mark.parametrize("case", MUTATIONS, ids=CASE_IDS)
 def test_case_targets_a_registered_rule_that_owns_no_guard(case: MutationCase) -> None:
     """Each case must name a registered rule that declares no owner guard.
