@@ -115,3 +115,24 @@ def test_a_cache_written_before_local_file_tracking_is_a_miss(monkeypatch, tmp_p
     meta_file.write_text(json.dumps(meta), encoding="utf-8")
 
     assert discovery._read_cache_entry(ref, project) is None
+
+
+def test_a_file_leaf_keys_its_ancestors_but_not_itself(monkeypatch, tmp_path) -> None:
+    """A file leaf is re-read from disk every run, so its cache entry, read only when
+    the same ref resolves remotely, is keyed by its local ancestors alone."""
+    from apm_cli.policy import discovery
+
+    project = _isolated_cache(monkeypatch, tmp_path)
+    monkeypatch.chdir(project)
+    parent = project / "policies" / "strict.yml"
+    parent.parent.mkdir()
+    parent.write_text(_ALLOW.format(name="strict"), encoding="utf-8")
+    leaf_ref = "policies/leaf.yml"
+    leaf = project / leaf_ref
+    leaf.write_text("name: leaf\nextends: policies/strict.yml\n", encoding="utf-8")
+    discovery.discover_policy_with_chain(project, policy_override=leaf_ref, no_cache=True)
+    leaf.unlink()
+
+    assert discovery._read_cache_entry(leaf_ref, project) is not None
+    parent.write_text(_ALLOW.format(name="edited"), encoding="utf-8")
+    assert discovery._read_cache_entry(leaf_ref, project) is None

@@ -104,3 +104,16 @@ def chain_files_unchanged(recorded: object) -> bool:
         note_opened(path)
         unchanged = unchanged and content_identity(path) == identity
     return unchanged
+
+
+def without_file_leaf(files: dict[str, str], leaf_source: str) -> dict[str, str]:
+    """*files* minus a file leaf's own file, for the leaf's composed cache entry.
+
+    A file leaf is re-read from disk every run, never from that entry; the entry
+    is read only when the same ref resolves remotely, which that file takes no
+    part in. Its local ancestors alone key it.
+    """
+    if not leaf_source.startswith("file:"):
+        return files
+    leaf = str(Path(leaf_source[len("file:") :]).absolute())
+    return {path: identity for path, identity in files.items() if path != leaf}
