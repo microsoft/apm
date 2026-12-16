@@ -13,16 +13,22 @@ validated by ``tests/integration/policy/test_audit_ci_output_schema_e2e.py``.
 
 from __future__ import annotations
 
+import ast
 import json
 from collections.abc import Callable
 from copy import deepcopy
-from typing import Any
+from typing import Any, get_args, get_type_hints
 
 import pytest
 from jsonschema import Draft202012Validator
 
+from apm_cli.core.remediation import DRIFT_KIND_REMEDIATION
+from apm_cli.policy.parser import _VALID_ENFORCEMENT
+from apm_cli.security.audit_report import _SEVERITY_MAP
+from apm_cli.security.file_scanner import CoverageEntry
 from tests.utils.audit_ci_schema import (
     EXAMPLE_PATH,
+    REPO_ROOT,
     SCHEMA_ID,
     SCHEMA_PATH,
     audit_ci_schema,
@@ -317,3 +323,138 @@ def test_unknown_additions_at_any_level_are_accepted(mutation: Callable[[Doc], N
     mutation(document)
 
     assert audit_ci_schema_errors(document) == []
+
+
+def test_a_passing_lockfile_certification_check_keeps_an_ordinary_report_valid() -> None:
+    """Only a FAILED lockfile-fields-certifiable check selects the refusal branch."""
+    document = _example()
+    document["checks"].append(
+        {
+            "name": "lockfile-fields-certifiable",
+            "passed": True,
+            "message": "Every recorded lockfile field is certifiable",
+            "details": [],
+        }
+    )
+    document["summary"]["total"] += 1
+    document["summary"]["passed"] += 1
+
+    assert audit_ci_schema_errors(document) == []
+    del document["policy"]
+    assert ("$", "required") in audit_ci_schema_failures(document)
+
+
+# -- Closed enums stay in step with their emitters (#5999) ----------------------
+# A value the CLI can emit but the schema lacks would make every v1 validator
+# reject real output; a value the schema lists but no emitter produces is a
+# stale promise. Either way the cell fails: ship a new schema resource.
+
+_SRC = REPO_ROOT / "src" / "apm_cli"
+
+
+def _module(relative: str) -> ast.Module:
+    return ast.parse((_SRC / relative).read_text(encoding="utf-8"))
+
+
+def _function(relative: str, name: str) -> ast.AST:
+    return next(
+        node
+        for node in ast.walk(_module(relative))
+        if isinstance(node, ast.FunctionDef) and node.name == name
+    )
+
+
+def _call_name(node: ast.Call) -> str | None:
+    return node.func.id if isinstance(node.func, ast.Name) else None
+
+
+def _attribution_bases() -> set[str]:
+    """The basis literal of every ``_row(hit, basis, ...)`` call in the attribution owner."""
+    return {
+        node.args[1].value
+        for node in ast.walk(_module("policy/attribution.py"))
+        if isinstance(node, ast.Call) and _call_name(node) == "_row" and len(node.args) > 1
+        if isinstance(node.args[1], ast.Constant)
+    }
+
+
+def _refusal_check_names() -> set[str]:
+    return {
+        keyword.value.value
+        for node in ast.walk(_function("commands/audit.py", "_refuse_uncertifiable_fields"))
+        if isinstance(node, ast.Call) and _call_name(node) == "CheckResult"
+        for keyword in node.keywords
+        if keyword.arg == "name" and isinstance(keyword.value, ast.Constant)
+    }
+
+
+def _coordinate_spaces() -> set[str]:
+    return {
+        value.value
+        for node in ast.walk(_function("security/audit_report.py", "finding_to_json"))
+        if isinstance(node, ast.Dict)
+        for key, value in zip(node.keys, node.values, strict=True)
+        if isinstance(key, ast.Constant) and key.value == "coordinate_space"
+        if isinstance(value, ast.Constant)
+    }
+
+
+def _defs(name: str) -> dict[str, Any]:
+    return audit_ci_schema()["$defs"][name]
+
+
+PARITY: dict[str, tuple[Callable[[], set[Any]], Callable[[], set[Any]]]] = {
+    "drift-kind": (
+        lambda: set(DRIFT_KIND_REMEDIATION),
+        lambda: set(_defs("drift")["properties"]["drift"]["items"]["properties"]["kind"]["enum"]),
+    ),
+    "policy-enforcement": (
+        lambda: {*_VALID_ENFORCEMENT, None},
+        lambda: set(_defs("policy")["properties"]["enforcement"]["enum"]),
+    ),
+    "finding-severity": (
+        lambda: set(_SEVERITY_MAP),
+        lambda: set(_defs("content_finding")["properties"]["severity"]["enum"]),
+    ),
+    "coordinate-space": (
+        _coordinate_spaces,
+        lambda: {_defs("content_finding")["properties"]["coordinate_space"]["const"]},
+    ),
+    "coverage-status": (
+        lambda: set(get_args(get_type_hints(CoverageEntry)["status"])),
+        lambda: set(_defs("primitive")["properties"]["status"]["enum"]),
+    ),
+    "attribution-basis": (
+        _attribution_bases,
+        lambda: set(_defs("attribution")["properties"]["basis"]["enum"]),
+    ),
+    "refusal-check-name": (
+        _refusal_check_names,
+        lambda: {_defs("refusal")["properties"]["checks"]["items"]["properties"]["name"]["const"]},
+    ),
+}
+
+
+def _gaps(emitted: set[Any], published: set[Any]) -> dict[str, set[Any]]:
+    gaps = {"emitted, not in the schema": emitted - published}
+    gaps["in the schema, never emitted"] = published - emitted
+    return {label: values for label, values in gaps.items() if values}
+
+
+@pytest.mark.parametrize("enum", PARITY, ids=PARITY.keys())
+def test_each_closed_enum_matches_its_emitter(enum: str) -> None:
+    emitted, published = (read() for read in PARITY[enum])
+
+    assert emitted, f"{enum}: no emitter values found; the src reader is stale"
+    assert _gaps(emitted, published) == {}
+
+
+@pytest.mark.parametrize("enum", PARITY, ids=PARITY.keys())
+def test_an_enum_drift_in_either_direction_is_caught(enum: str) -> None:
+    """Negative control: a new emitted value, or a dropped schema value, fails the cell."""
+    emitted, published = (read() for read in PARITY[enum])
+    dropped = next(iter(sorted(published, key=str)))
+
+    assert set(_gaps({*emitted, "seeded-new-value"}, published)) == {"emitted, not in the schema"}
+    assert set(_gaps(emitted - {dropped}, published)) == {"in the schema, never emitted"}
+    assert set(_gaps(emitted, published - {dropped})) == {"emitted, not in the schema"}
