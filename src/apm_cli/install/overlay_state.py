@@ -244,7 +244,8 @@ def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
         if not _owned_by(entry, identity, offset)
     ]
     # The personal instruction file compile writes (#6672) stays excluded beside them.
-    rows = _read_state(project_root).get(PERSONAL_INSTRUCTIONS_KEY)
+    section = _read_state(project_root).get(PERSONAL_INSTRUCTIONS_KEY)
+    rows = section.get("files") if isinstance(section, dict) else None
     files = [*files, *(rows if isinstance(rows, dict) else ())]
     rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
     try:  # no newline translation: foreign lines and sibling blocks keep every byte

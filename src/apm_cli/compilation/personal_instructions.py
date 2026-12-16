@@ -40,8 +40,7 @@ _SILENCES_AGENTS_MD = "CLAUDE.local.md"
 
 def instruction_paths(project_root: Path) -> list[str]:
     """Every personal instruction file this clone's overlay state records."""
-    rows = _read_state(project_root).get(_STATE_KEY)
-    return sorted(rows) if isinstance(rows, dict) else []
+    return sorted(_rows(project_root))
 
 
 def compile_personal_instructions(
@@ -87,7 +86,7 @@ def compile_personal_instructions(
 
 def retire_personal_instructions(project_root: Path, harnesses: Iterable[str]) -> RetireResult:
     """Take out APM's section for *harnesses*; an edited section is kept and named."""
-    rows = dict(_read_state(project_root).get(_STATE_KEY) or {})
+    rows = _rows(project_root)
     removed, kept = [], []
     for name, row in sorted(rows.items()):
         if not isinstance(row, dict) or row.get("harness") not in set(harnesses):
@@ -150,7 +149,7 @@ def _withheld(project_root: Path, name: str) -> str | None:
 
 def _write(project_root: Path, harness: str, name: str, section: str, warn) -> bool:
     path = project_root / name
-    rows = dict(_read_state(project_root).get(_STATE_KEY) or {})
+    rows = _rows(project_root)
     existing = _read(path)
     block = f"{MARK_START}\n{section}{MARK_END}\n"
     if existing is None:
@@ -209,8 +208,16 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _rows(project_root: Path) -> dict:
+    """This clone's recorded personal instruction files: path -> its section row."""
+    section = _read_state(project_root).get(_STATE_KEY)
+    files = section.get("files") if isinstance(section, dict) else None
+    return dict(files) if isinstance(files, dict) else {}
+
+
 def _save(project_root: Path, rows: dict) -> None:
     from apm_cli.install.overlay_state import load_receipt
 
-    _write_state(project_root, _STATE_KEY, rows)
+    # Under "files": overlay state never stores a section that holds no files.
+    _write_state(project_root, _STATE_KEY, {"files": rows})
     sync_exclude(project_root, list(load_receipt(project_root)))
