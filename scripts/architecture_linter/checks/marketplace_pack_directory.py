@@ -21,6 +21,8 @@ def _check(provider: FactsProvider) -> tuple[Violation, ...]:
                 ("sub", "result = export_claude_plugin_bundle(", 1, "eq"),
                 ("re", r"^\s+_publish\(", 1, "eq"),
                 ("sub", "atomic_copy_if_unchanged(source, destination, identity)", 1, "eq"),
+                ("sub", "is_link_stat(parent.lstat())", 1, "eq"),
+                ("sub", "source_read_only=True", 1, "eq"),
             ),
         ),
         ("src/apm_cli/bundle/packer.py", (("sub", "export_directory_bundle(", 1, "eq"),)),

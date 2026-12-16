@@ -143,3 +143,55 @@ def test_directory_pack_collision_leaves_project_unchanged(lifecycle_world, forc
     result = driver.run(lifecycle_world, [*args, *(["--force"] if force else [])])
     assert result.returncode == 1, result.stdout + result.stderr
     assert ArtifactSnapshot.capture(project) == before
+
+
+@pytest.mark.parametrize("hooks", [False, True], ids=["plain", "hooks"])
+def test_directory_claude_target_has_one_manifest_publisher(lifecycle_world, hooks: bool) -> None:
+    import hashlib
+    import json
+
+    from apm_cli.utils.yaml_io import load_yaml
+
+    project = lifecycle_world.project
+    _package(project)
+    manifest = project / "apm.yml"
+    manifest.write_text(manifest.read_text() + "targets: [claude]\n", encoding="utf-8")
+    if hooks:
+        hook = project / ".apm/hooks/hooks.json"
+        hook.parent.mkdir(parents=True)
+        hook.write_text(json.dumps({"preCommit": ["echo local"]}), encoding="utf-8")
+    else:
+        authored = project / ".claude-plugin/plugin.json"
+        authored.parent.mkdir()
+        authored.write_text('{"name": "authored"}\n', encoding="utf-8")
+    result = driver.run(
+        lifecycle_world, ["apm", "pack", "--format", "directory", "--output", ".", "--force"]
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    if not hooks:
+        assert authored.read_text() == '{"name": "authored"}\n'
+    recorded = load_yaml(project / "apm.lock.yaml")["pack"]["bundle_files"]
+    for relative, digest in recorded.items():
+        assert hashlib.sha256((project / relative).read_bytes()).hexdigest() == digest
+
+
+def test_directory_pack_keeps_installed_local_state(lifecycle_world) -> None:
+    from apm_cli.utils.yaml_io import load_yaml
+
+    project = lifecycle_world.project
+    _package(project)
+    manifest = project / "apm.yml"
+    manifest.write_text(manifest.read_text() + "targets: [claude]\n", encoding="utf-8")
+    installed = driver.run(lifecycle_world, ["apm", "install"])
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    lock = project / "apm.lock.yaml"
+    before = load_yaml(lock)
+    assert before.get("deployments") or before.get("local_deployed_files")
+    packed = driver.run(lifecycle_world, ["apm", "pack", "--format", "directory", "--output", "."])
+    assert packed.returncode == 0, packed.stdout + packed.stderr
+    after = load_yaml(lock)
+    assert after.pop("pack")["bundle_files"]
+    assert after == before
+    reinstalled = driver.run(lifecycle_world, ["apm", "install"])
+    assert reinstalled.returncode == 0, reinstalled.stdout + reinstalled.stderr
+    assert any(project.glob(".claude/skills/*/SKILL.md"))

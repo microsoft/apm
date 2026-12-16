@@ -170,3 +170,80 @@ def test_directory_publication_architecture_guard(remove_preflight: bool) -> Non
     )
     assert report.failures == ()
     assert bool(report.violations) is remove_preflight
+
+
+def test_directory_dry_run_preserves_legacy_lockfile(tmp_path: Path) -> None:
+    from apm_cli.deps.lockfile import LockFile
+
+    project = _project(tmp_path)
+    (project / "apm.lock").write_text(LockFile().to_yaml(), encoding="utf-8")
+    before = _files(project)
+    pack_bundle(project, project, fmt="directory", dry_run=True)
+    assert _files(project) == before
+
+
+def test_directory_repack_refreshes_generated_metadata(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    pack_bundle(project, project, fmt="directory")
+    manifest = project / "apm.yml"
+    manifest.write_text(
+        manifest.read_text()
+        .replace("review-tools", "updated-tools")
+        .replace("Review tools.", "Updated."),
+        encoding="utf-8",
+    )
+    pack_bundle(project, project, fmt="directory")
+    generated = json.loads((project / "plugin.json").read_text())
+    assert generated["name"] == "updated-tools"
+    assert generated["description"] == "Updated."
+
+
+def test_directory_in_place_keeps_install_provenance(tmp_path: Path) -> None:
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.utils.yaml_io import load_yaml
+
+    project = _project(tmp_path)
+    lock = LockFile(
+        mcp_servers=["local"],
+        mcp_configs={"local": {"command": "local-server"}},
+        mcp_target_servers={"claude": ["local"]},
+        lsp_servers=["typescript"],
+        lsp_configs={"typescript": {"command": "typescript-language-server"}},
+        local_deployed_files=[".claude/skills/review/SKILL.md"],
+        local_deployed_file_hashes={".claude/skills/review/SKILL.md": "sha256:" + "a" * 64},
+    )
+    path = project / "apm.lock.yaml"
+    path.write_text(lock.to_yaml(), encoding="utf-8")
+    before = load_yaml(path)
+    pack_bundle(project, project, fmt="directory")
+    after = load_yaml(path)
+    assert after.pop("pack")["bundle_files"]
+    assert after == before
+
+
+def test_directory_inventory_carries_verified_file_identity(tmp_path: Path) -> None:
+    from apm_cli.bundle.directory_exporter import _previous_files
+    from apm_cli.utils.atomic_io import lstat_identity
+
+    project = _project(tmp_path)
+    output = tmp_path / "output"
+    pack_bundle(project, output, fmt="directory")
+    identities = _previous_files(output, set())
+    assert identities["skills/review/SKILL.md"] == lstat_identity(output / "skills/review/SKILL.md")
+
+
+@pytest.mark.parametrize("operator", ["or", "and"])
+def test_directory_source_read_only_keeps_dry_run_guard(operator: str) -> None:
+    from scripts.architecture_linter.runner import run_selected_rules
+
+    root = Path(__file__).resolve().parents[2]
+    path = "src/apm_cli/bundle/plugin_exporter.py"
+    original = (root / path).read_text(encoding="utf-8")
+    changed = original.replace(
+        "dry_run or source_read_only", f"dry_run {operator} source_read_only"
+    )
+    result = run_selected_rules(
+        root, ("contracts-tooling-lockfile-read",), source_overrides={path: changed}
+    )
+    assert result.failures == ()
+    assert bool(result.violations) is (operator == "and")

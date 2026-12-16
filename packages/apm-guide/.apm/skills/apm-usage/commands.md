@@ -1113,3 +1113,6 @@ Use `--dry-run` to check without publishing. `--archive` requires another format
 
 Shared directories with extra files are for native plugin hosts. Use
 `--format plugin` for a standalone bundle accepted by `apm install`.
+
+In-place directory packing preserves the project lockfile's install provenance
+and adds pack metadata. A dry run leaves legacy `apm.lock` files in place.
