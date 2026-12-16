@@ -288,18 +288,29 @@ def test_a_lockfile_refusal_validates_without_policy_or_drift() -> None:
         ),
         (lambda doc: doc.update(drift={"drift": []}), ("$", "not")),
         (lambda doc: doc.update(passed=True), ("$.passed", "const")),
-        (lambda doc: doc["checks"][0].update(passed=True), ("$", "required")),
+        (
+            lambda doc: doc["checks"].append({**doc["checks"][0], "passed": True}),
+            ("$.checks[1].passed", "const"),
+        ),
         (
             lambda doc: doc["checks"].append(deepcopy(_example()["checks"][0])),
             ("$.checks", "maxItems"),
         ),
     ],
-    ids=["with-policy", "with-drift", "passing-verdict", "passing-check", "second-check"],
+    ids=[
+        "with-policy",
+        "with-drift",
+        "passing-verdict",
+        "passing-certification-check",
+        "second-check",
+    ],
 )
 def test_a_lockfile_refusal_is_only_its_failed_check(
     mutation: Callable[[Doc], None], reason: tuple[str, str]
 ) -> None:
     document = deepcopy(REFUSAL)
+    # Control: the refusal is valid in every respect before the one mutation.
+    assert audit_ci_schema_errors(document) == []
     mutation(document)
 
     assert reason in audit_ci_schema_failures(document), audit_ci_schema_errors(document)
