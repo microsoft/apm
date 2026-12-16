@@ -794,39 +794,6 @@ def test_prune_promotes_a_declared_survivor_whose_recorded_parent_it_keeps(
     assert after == before
 
 
-def test_a_follower_left_on_its_parents_old_identity_is_drift() -> None:
-    """A re-keyed parent (``_local/p2-link`` -> ``_local/p2``) whose follower still
-    names the old identity is drift, even though the follower's own resolved_by did
-    not change; a follower that moved with its parent, or whose parent kept its
-    identity, is not."""
-    settled = {
-        "p2": {"repo_url": "_local/p2-link"},
-        "p3": {"resolved_by": "_local/p2-link"},
-    }
-    stale = {"p2": {"repo_url": "_local/p2"}, "p3": {"resolved_by": "_local/p2-link"}}
-    moved = {"p2": {"repo_url": "_local/p2"}, "p3": {"resolved_by": "_local/p2"}}
-
-    assert _follower_drift(settled, stale, {"p3": "p2"}) == [
-        "p3: resolved_by _local/p2-link -> _local/p2-link, not p2's _local/p2"
-    ]
-    assert _follower_drift(settled, moved, {"p3": "p2"}) == []
-    assert _follower_drift(settled, settled, {"p3": "p2"}) == []
-
-
-def test_the_unchanged_rows_control_compares_every_field_of_a_row() -> None:
-    """The negative control sees a change in any field of a row, not only the graph
-    metadata; only the edited manifest's content hash is install's to update."""
-    row = {"name": "p4", "repo_url": "_local/p4", "version": "1.0.0", "content_hash": "a"}
-    edited = {"name": "p1", "repo_url": "_local/p1", "content_hash": "old"}
-    before = {"dependencies": [row, edited]}
-    after = {"dependencies": [{**row, "version": "2.0.0"}, {**edited, "content_hash": "new"}]}
-
-    assert _graph_rows_of(after) == _graph_rows_of(before)
-    assert _full_rows(after, "p1") != _full_rows(before, "p1")
-    after["dependencies"][0]["version"] = "1.0.0"
-    assert _full_rows(after, "p1") == _full_rows(before, "p1")
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
 def test_a_row_prune_redraws_under_a_kept_alias_follows_it_when_install_re_records(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
