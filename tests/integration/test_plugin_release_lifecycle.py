@@ -13,8 +13,10 @@ SRC=git-marketplace-monorepo NET=none (git rewritten to local repositories)
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -55,7 +57,14 @@ def _produce(tmp_path: Path, engine: tuple[str, ...]):
     (plugin / ".apm" / "skills" / "review").mkdir(parents=True)
     (plugin / ".apm" / "skills" / "review" / "SKILL.md").write_text(_SKILL, encoding="ascii")
     dump_yaml(
-        {"name": "review", "version": "1.0.0", "description": "Review skills", "license": "MIT"},
+        {
+            "name": "review",
+            "version": "1.0.0",
+            "description": "Review skills",
+            "license": "MIT",
+            "targets": ["claude"],
+            "dependencies": {},  # a bundle of the package's own content (apm pack --archive)
+        },
         plugin / "apm.yml",
     )
 
@@ -104,6 +113,19 @@ def test_a_released_plugin_installs_at_its_tag_with_its_exact_bytes(
     next_skill.write_text(_SKILL + "Unreleased edit.\n", encoding="ascii")
     head = repositories.commit(repository, message="next")
     assert head.sha != commit.sha
+
+    # The release job: archive the tagged package and publish its checksum next to it.
+    plugin = market / "plugins" / "review"
+    _ok(runner.run(("pack", "--archive"), cwd=plugin, env=env, scenario_id="pack --archive"))
+    archive = plugin / "build" / "review-1.0.0.zip"
+    with zipfile.ZipFile(archive) as bundle:
+        assert bundle.read("review-1.0.0/skills/review/SKILL.md").decode("ascii") == _SKILL
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    checksum = archive.with_name(archive.name + ".sha256")
+    checksum.write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    recorded, name = checksum.read_text(encoding="ascii").split()
+    assert name == archive.name
+    assert hashlib.sha256((checksum.parent / name).read_bytes()).hexdigest() == recorded
     consumer_env = local_catalog_env(
         repositories.url_rewrite_subprocess_env(repository, _REMOTE), tmp_path / "catalog"
     )
