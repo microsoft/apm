@@ -2335,6 +2335,7 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_resolution_reqs.py::test_a_diamond_selects_the_highest_release_satisfying_every_range",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[False-False]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[False-True]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[True-False]",
@@ -2350,11 +2351,11 @@
       "conformance_class": "consumer",
       "id": "req-rs-001",
       "keyword": "MUST",
-      "partial": "breadth-first traversal in declaration order and fail-closed conflicts are implemented; a package reached through several constraints takes the release of its shallowest, then lexically first, declaration, and the install fails closed when that release misses any declared range, even when another release would satisfy them all (no intersection-pick, clause 1); resolved_by is not recorded",
       "section": "7.2",
-      "status": "partial",
-      "test_count": 12,
+      "status": "active",
+      "test_count": 13,
       "tests": [
+        "tests/spec_conformance/test_resolution_reqs.py::test_a_diamond_selects_the_highest_release_satisfying_every_range",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[False-False]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[False-True]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[True-False]",
@@ -3614,8 +3615,8 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 108,
-      "partial": 5,
+      "active": 109,
+      "partial": 4,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,

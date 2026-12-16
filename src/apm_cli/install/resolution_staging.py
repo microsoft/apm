@@ -130,13 +130,11 @@ class ResolutionStagingSession:
         with self._lock:
             return resolved in self._backups or resolved in self._replacement_by_destination
 
-    def prepare_replacement(self, path: Path, *, reselect: bool = False) -> Path:
+    def prepare_replacement(self, path: Path) -> Path:
         """Return an isolated download path without disturbing *path*.
 
-        *reselect* lets a re-selection pass replace this run's earlier copy (#6797).
+        A path :meth:`reselect` marked may replace this run's earlier copy (#6797).
         """
-        if reselect:
-            self.reselect(path)
         resolved = ensure_path_within(path, self._modules_dir)
         replacement = self._isolated_staging_path("replacements", resolved)
         replacement = ensure_path_within(replacement, self._staging_root)

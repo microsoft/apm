@@ -906,3 +906,55 @@ def test_frozen_install_refuses_a_lock_that_misses_a_declared_range(
     scenario.run("install")
     scenario.assert_deployed()
     scenario.finish()
+
+
+def _chained_tags(lifecycle_world) -> None:
+    """g-a, g-b and g-c at v1.4.0 and v1.9.0; g-a@1.9 requires g-b ``<1.5`` and
+    g-b@1.4 requires g-c ``<1.5`` (Copilot 4950472311's A/B/C chain)."""
+    factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
+    needs = {("g-a", "v1.9.0"): "lifecycle/g-b#<1.5", ("g-b", "v1.4.0"): "lifecycle/g-c#<1.5"}
+    for name in ("g-a", "g-b", "g-c"):
+        plain = LocalPackageFactory(lifecycle_world.root / f"{name}-src")
+        repository = factory.create(name, source_tree=skill_package(plain, name))
+        for tag in ("v1.4.0", "v1.9.0"):
+            deps = (needs[(name, tag)],) if (name, tag) in needs else ()
+            tree = skill_package(
+                LocalPackageFactory(lifecycle_world.root / f"{name}-{tag}"), name, dependencies=deps
+            )
+            (repository.worktree / "apm.yml").write_bytes((tree / "apm.yml").read_bytes())
+            (repository.worktree / "skills" / name / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: {name} {tag}.\n---\n\nUse {name} {tag}.\n",
+                encoding="ascii",
+            )
+            factory.tag(repository, tag, factory.commit(repository, message=f"{name} {tag}"))
+        serve_repository(lifecycle_world, f"lifecycle/{name}", repository.origin)
+
+
+def test_a_reused_release_keeps_its_tag_so_a_new_range_still_checks_it(lifecycle_world) -> None:
+    """#6797 round 3 (Copilot 4950472311): g-a@1.9 re-selects g-b to v1.4.0, whose
+    ``<1.5`` on g-c arrives only in the re-selection pass. g-c did not move, so that
+    pass reuses this run's v1.9.0 copy; the reuse keeps its concrete tag, so the new
+    range excludes it and g-c is selected again: v1.4.0."""
+    _chained_tags(lifecycle_world)
+    scenario = _scenario(
+        lifecycle_world,
+        {name: f"lifecycle/{name}#^1.0.0" for name in ("g-a", "g-b", "g-c")},
+        kinds={name: ("skill",) for name in ("g-a", "g-b", "g-c")},
+    )
+
+    step = scenario.run("install g-a g-b g-c")
+
+    picked = {
+        row.repo_url: row.resolved_ref
+        for row in scenario.lock().get_package_dependencies()
+        if row.repo_url.startswith("lifecycle/g-")
+    }
+    assert picked == {
+        "lifecycle/g-a": "v1.9.0",
+        "lifecycle/g-b": "v1.4.0",
+        "lifecycle/g-c": "v1.4.0",
+    }, step.output
+    scenario.assert_deployed()
+    again = scenario.run("install")
+    assert_changes(again.changed, (), label="the chained re-selection repeats")
+    scenario.finish()

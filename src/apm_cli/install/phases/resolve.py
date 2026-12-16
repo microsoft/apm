@@ -504,9 +504,7 @@ def _resolve_dependencies(
                     update_keys=update_keys,
                 ) or keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
                     return install_path
-            replacement_path = staging_session.prepare_replacement(
-                install_path, reselect=reselected(ctx, dep_ref)
-            )
+            replacement_path = staging_session.prepare_replacement(install_path)
             # Emit progress only after the cache fast path decides to fetch.
             if logger:
                 with callback_lock:

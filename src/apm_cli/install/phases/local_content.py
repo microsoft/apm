@@ -605,9 +605,18 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
         # A re-selection pass reuses this run's copy of a release it did not move (#6797).
         from apm_cli.install.helpers.ref_reuse import reselected
 
-        return bool(getattr(ctx, "git_semver_resolutions", None)) and (
-            staging_session.owns_path(install_path) and not reselected(ctx, dep_ref)
-        )
+        if reselected(ctx, dep_ref):
+            staging_session.reselect(install_path)  # its fetch replaces this run's copy
+            return False
+        resolutions = getattr(ctx, "git_semver_resolutions", None)
+        if not resolutions or not staging_session.owns_path(install_path):
+            return False
+        cached = resolutions.get(dep_ref.get_unique_key())
+        if cached is not None and dep_ref.ref_kind == "semver":
+            # The tag this run fetched, as a download rewrites it: the next level's ranges
+            # check that release (the declared range stays in the resolution record).
+            dep_ref.reference = cached.resolved_tag
+        return True
     if staging_session.owns_path(install_path):
         return True
     source_dir = local_dependency_source_dir(

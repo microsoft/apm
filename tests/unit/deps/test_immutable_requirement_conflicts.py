@@ -616,3 +616,79 @@ def test_a_root_entry_with_several_root_edges_records_the_first_root_range(
     assert node.dependency_ref.range_parent is None
     shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
     assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == f"shared-{prefix}1.4.0"
+
+
+def _three_parent_project(path: Path, other: str) -> None:
+    modules = path / "apm_modules" / "org"
+    _manifest(modules / "parent", "parent", ["org/shared#<1.5"])
+    _manifest(modules / "other", "other", [f"org/shared#{other}"])
+    _manifest(path, "consumer", ["org/shared#^1.2.0", "org/parent", "org/other"])
+
+
+def _tag_resolver(tags: tuple[tuple[str, str], ...]) -> Mock:
+    refs = Mock()
+    refs.list_remote_refs = lambda dep: [
+        RemoteRef(name=tag, ref_type=GitReferenceType.TAG, commit_sha=sha * 40) for tag, sha in tags
+    ]
+    refs.resolve_git_reference = lambda dep: Mock(resolved_commit=dict(tags)[dep.reference] * 40)
+    return refs
+
+
+def _tag_download(first: str, tags: tuple[tuple[str, str], ...]):
+    def download(dep_ref, modules_dir, parent_chain=""):
+        if dep_ref.ref_kind == "semver":
+            pick = getattr(dep_ref, "range_pick", None)
+            dep_ref.reference = next((t for t, _ in tags if t.lstrip("v") == pick), first)
+            _manifest(dep_ref.get_install_path(modules_dir), f"shared-{dep_ref.reference}", [])
+        return dep_ref.get_install_path(modules_dir)
+
+    return download
+
+
+@pytest.mark.parametrize("literal", ["v1.9.0", "d" * 40], ids=["tag", "commit"])
+def test_a_reselection_never_moves_off_a_literal_tag(tmp_path: Path, literal: str) -> None:
+    """#6797 round 3 (Copilot 4950472169): the root needs org/shared ``^1.2.0``,
+    org/parent ``<1.5`` and org/other the literal tag ``v1.9.0`` or its commit.
+    Re-selection against the ranges alone would take v1.4.2 and violate the
+    immutable pin; no release satisfies every requirement, so it fails closed
+    naming the ranges and the literal (clause 2)."""
+    _three_parent_project(tmp_path, literal)
+    tags = (("v1.4.2", "c"), ("v1.9.0", "d"))
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=_tag_download("v1.9.0", tags),
+        reference_resolver=_tag_resolver(tags),
+    ).resolve_dependencies(tmp_path)
+
+    assert not graph.is_valid()
+    diagnostic = "\n".join(graph.resolution_errors)
+    assert "conflicting version ranges" in diagnostic, diagnostic
+    assert "consumer -> org/parent@HEAD -> org/shared@<1.5" in diagnostic, diagnostic
+    if literal == "v1.9.0":  # the download's tag is the literal's node: it is the selection
+        assert "Selected v1.9.0, which does not satisfy <1.5" in diagnostic, diagnostic
+    else:  # a commit keeps its own node: it is named as a requirement, never as discarded
+        assert f"consumer -> org/other@HEAD -> org/shared@{literal}\n" in diagnostic, diagnostic
+
+
+def test_bare_tags_serve_a_diamond_no_prefixed_tag_satisfies(tmp_path: Path) -> None:
+    """#6797 round 3 (Copilot 4950472388): tags ``v1.9.0`` and bare ``1.4.2`` under
+    ``^1.2.0`` and ``<1.5``. As in GitSemverResolver.resolve, the bare-version
+    fallback applies when no primary-pattern tag satisfies the ranges: 1.4.2 wins."""
+    _manifest(tmp_path / "apm_modules" / "org" / "parent", "parent", ["org/shared#<1.5"])
+    _manifest(tmp_path, "consumer", ["org/shared#^1.2.0", "org/parent"])
+    listings: list[str] = []
+    tags = (("v1.9.0", "d"), ("1.4.2", "c"))
+    refs = _tag_resolver(tags)
+    listed = refs.list_remote_refs
+    refs.list_remote_refs = lambda dep: (listings.append(dep.get_unique_key()), listed(dep))[1]
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=_tag_download("v1.9.0", tags),
+        reference_resolver=refs,
+    ).resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    assert graph.dependency_tree.get_node("org/shared").dependency_ref.reference == "1.4.2"
+    assert listings == ["org/shared"]

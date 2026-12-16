@@ -45,7 +45,6 @@ from .local_identity import (
     with_declaring_edge,
 )
 from .local_identity import root_local_dirs as collect_root_local_dirs
-from .range_selection import apply_range_picks, ranges_hold, reselection_state
 from .same_repo_pin import inherit_remote_parent_fields, same_repo_child_reference
 
 if TYPE_CHECKING:
@@ -865,6 +864,8 @@ class APMDependencyResolver:
         self.replacement_index = build_replacement_index(root_package.replace_rules or [])
         consumer_root = root_package.source_path or root_apm_yml.parent
         modules_dir = self._apm_modules_dir or root_apm_yml.parent / "apm_modules"
+        from .range_selection import apply_range_picks, ranges_hold, reselection_state  # lazy
+
         requirements = ImmutableRequirements(
             root_package.name,
             self._reference_resolver,

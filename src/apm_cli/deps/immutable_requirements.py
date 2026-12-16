@@ -40,6 +40,16 @@ class ImmutableRequirementError(ValueError):
     """An immutable requirement cannot be satisfied or verified."""
 
 
+def _ranges_conflict(key: str, chains: str, detail: str, *, from_lock: bool = False):
+    """The one conflicting-version-ranges refusal (req-rs-001 clause 2) and its remedy."""
+    advice = VERSION_RANGES_CONFLICT_FROZEN if from_lock else VERSION_RANGES_CONFLICT
+    return ImmutableRequirementError(
+        f"Cannot resolve {key}: conflicting version ranges.{chains}\n"
+        f"{detail} APM does not substitute one requirement for another.\n"
+        f"{advice.sentence()}"
+    )
+
+
 class RangeRepick(ImmutableRequirementError):
     """A range found after selection excludes *key*'s release: select it again (F1')."""
 
@@ -132,7 +142,8 @@ class ImmutableRequirements:
         # Range edges in admission order: the BFS queue order a conflict is found in.
         self._order: list[tuple[str, _Requirement]] = []
         # One tag listing per package per install, shared by every pass (#6797).
-        self._releases: dict[str, list[tuple[SemVer, str]]] = {} if releases is None else releases
+        # Per package: (version, tag, sha, primary pattern?), listed once per install.
+        self._releases: dict[str, list[tuple]] = {} if releases is None else releases
         # Pinned packages: the refs that record the pick, and whether the row is root.
         self._pinned: dict[str, tuple[tuple, bool]] = {}
         self._resolver = resolver
@@ -299,12 +310,18 @@ class ImmutableRequirements:
         locked = self._locked_choice(key, ranges)
         if locked is not None or self._frozen:
             return locked
-        releases = self._release_list(key, ranges[0].dependency)
-        admitted = [(v, tag) for v, tag in releases if all(_admits(r, v) for r in ranges)]
+        self._release_list(key, ranges[0].dependency)
+        releases = self._tier(key, ranges)
+        literal = self._first.get(key)
+        admitted = [
+            (v, tag)
+            for v, tag, sha in releases
+            if all(_admits(r, v) for r in ranges) and self._literal_admits(literal, v, sha)
+        ]
         if not admitted:
-            self._no_release(key, ranges)
+            self._no_release(key, [*ranges, literal] if literal is not None else ranges)
         version, tag = max(admitted, key=lambda item: item[0])
-        higher = [v for v, _ in releases if v > version and any(_admits(r, v) for r in ranges)]
+        higher = [v for v, *_ in releases if v > version and any(_admits(r, v) for r in ranges)]
         bounding = [r for r in ranges if higher and not _admits(r, min(higher))]
         forcing = (bounding or ranges)[0]
         from apm_cli.deps.git_semver_resolver import GitSemverResolver
@@ -322,16 +339,15 @@ class ImmutableRequirements:
         current = self._ranges.get(key, [])
         chains = "".join(
             f"\n  {r.chain}"
-            + ("" if r in current else " (declared by a release no longer selected)")
+            + (
+                ""
+                if r in current or r.dependency.ref_kind != "semver"
+                else " (declared by a release no longer selected)"
+            )
             for r in ranges
         )
         spelled = ", ".join(dict.fromkeys(r.dependency.reference for r in ranges))
-        raise ImmutableRequirementError(
-            f"Cannot resolve {key}: conflicting version ranges.{chains}\n"
-            f"No release satisfies every range ({spelled}). "
-            "APM does not substitute one requirement for another.\n"
-            f"{VERSION_RANGES_CONFLICT.sentence()}"
-        )
+        raise _ranges_conflict(key, chains, f"No release satisfies every range ({spelled}).")
 
     def seen_ranges(self) -> dict[str, list]:
         """Every range seen per package, carried into a re-selection pass."""
@@ -405,12 +421,35 @@ class ImmutableRequirements:
             return next((r for r in final if _names_parent(r.parent, named)), final[0])
         version = parse_semver(pick.version)
         seen = self._seen(key)
-        releases = self._releases.get(key, [])
-        higher = [v for v, _ in releases if v > version and any(_admits(r, v) for r in seen)]
+        releases = self._tier(key, seen)
+        higher = [v for v, *_ in releases if v > version and any(_admits(r, v) for r in seen)]
         bounding = [r for r in final if higher and not _admits(r, min(higher))]
         return (bounding or final)[0]
 
-    def _release_list(self, key: str, dep: DependencyReference) -> list[tuple[SemVer, str]]:
+    def _tier(self, key: str, ranges: list[_Requirement]) -> list[tuple[SemVer, str, str]]:
+        """The resolver's tag policy (GitSemverResolver.resolve): primary-pattern tags
+        when one satisfies every range, else the bare-version fallback when one does."""
+        listed = self._releases.get(key, [])
+        tiers = [
+            [(v, t, sha) for v, t, sha, primary in listed if primary is p] for p in (True, False)
+        ]
+        for tier in tiers:
+            if any(all(_admits(r, v) for r in ranges) for v, *_ in tier):
+                return tier
+        return tiers[0]
+
+    def _literal_admits(self, literal: _Requirement | None, version: SemVer, sha: str) -> bool:
+        """A literal tag or commit on the same package admits only its own release: a
+        re-selection never moves off an immutable requirement (#6797 round 3)."""
+        if literal is None:
+            return True
+        release = _tag_release(literal.dependency.reference, literal.dependency)
+        if release is not None:
+            return release[0] == version
+        commit = self._commit(literal)
+        return commit is None or (bool(sha) and (sha.startswith(commit) or commit.startswith(sha)))
+
+    def _release_list(self, key: str, dep: DependencyReference) -> list[tuple]:
         """Every semver release tag of *key*'s repository, listed once per run."""
         if key not in self._releases:
             from apm_cli.deps.git_semver_resolver import (
@@ -430,11 +469,16 @@ class ImmutableRequirements:
                 if remote.ref_type == GitReferenceType.TAG
             ]
             name = git_semver_package_name(dep)
-            # The resolver's own policy: bare version tags only when no pattern matches.
-            found = iter_semver_tags(refs, package_name=name, patterns=DEFAULT_TAG_PATTERNS) or (
-                iter_semver_tags(refs, package_name=name, patterns=(FALLBACK_BARE_PATTERN,))
-            )
-            self._releases[key] = sorted({(v, tag) for v, tag, _sha, _p in found})
+            # Both tiers; _tier applies the resolver's constraint-aware fallback.
+            found = {
+                (v, tag, sha, primary)
+                for primary, patterns in (
+                    (True, DEFAULT_TAG_PATTERNS),
+                    (False, (FALLBACK_BARE_PATTERN,)),
+                )
+                for v, tag, sha, _p in iter_semver_tags(refs, package_name=name, patterns=patterns)
+            }
+            self._releases[key] = sorted(found, key=lambda item: (item[0], item[1]))
         return self._releases[key]
 
     def _materialized_release(self, key: str) -> tuple[SemVer, str] | None:
@@ -483,15 +527,10 @@ class ImmutableRequirements:
         if not unmet:
             return
         source = "apm.lock.yaml selects" if from_lock else "Selected"
-        advice = VERSION_RANGES_CONFLICT_FROZEN if from_lock else VERSION_RANGES_CONFLICT
         chains = "".join(f"\n  {r.chain}" for r in ranges)
         missed = ", ".join(dict.fromkeys(r.dependency.reference for r in unmet))
-        raise ImmutableRequirementError(
-            f"Cannot resolve {key}: conflicting version ranges.{chains}\n"
-            f"{source} {tag}, which does not satisfy {missed}. "
-            "APM does not substitute one requirement for another.\n"
-            f"{advice.sentence()}"
-        )
+        detail = f"{source} {tag}, which does not satisfy {missed}."
+        raise _ranges_conflict(key, chains, detail, from_lock=from_lock)
 
     def _require_equal(
         self, first_chain: str, first_commit: str, chain: str, commit: str, key: str
