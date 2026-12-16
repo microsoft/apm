@@ -1,0 +1,95 @@
+"""Every policy bypass meets one owner under a required admin policy file (#3703 slice 2,
+#6724 review thread 1, QL ruling 4).
+
+PROMISE: under an admin policy file that sets ``required: true`` neither
+``--no-policy`` nor ``APM_POLICY_DISABLE=1`` skips policy on any command. The
+switch has one reader (policy/discovery.py::policy_disabled_by_env, an arch
+rule); the refusal has one owner, refuse_disabled_under_required_admin, and no
+other module asks the admin layer for it. The flag cells are generated from the
+CLI's command tree, so a new command with ``--no-policy`` that skips the owner
+fails here.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import click
+import pytest
+from click.testing import CliRunner
+
+from apm_cli.policy import admin_source
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-OWN-trust-policy-outcome", "P-OWN-policy-outcome-routing"),
+]
+
+_SRC = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
+_OWNER = ("policy/discovery.py", "refuse_disabled_under_required_admin")
+
+
+def _callers_of(name: str) -> set[tuple[str, str]]:
+    found = set()
+    for path in sorted(_SRC.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for function in ast.walk(tree):
+            if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            for call in ast.walk(function):
+                if isinstance(call, ast.Call):
+                    callee = call.func
+                    called = (
+                        callee.attr
+                        if isinstance(callee, ast.Attribute)
+                        else getattr(callee, "id", None)
+                    )
+                    if called == name:
+                        found.add((path.relative_to(_SRC).as_posix(), function.name))
+    return found
+
+
+def test_only_the_owner_asks_the_admin_layer_for_a_bypass_refusal() -> None:
+    assert _callers_of("bypass_refusal") == {_OWNER}
+
+
+def _commands(group: click.Group, path: tuple[str, ...] = ()):
+    ctx = click.Context(group)
+    for name in group.list_commands(ctx):
+        command = group.get_command(ctx, name)
+        if isinstance(command, click.Group):
+            yield from _commands(command, (*path, name))
+        elif command is not None:
+            yield (*path, name), command
+
+
+def _no_policy_commands() -> list[tuple[str, ...]]:
+    from apm_cli.cli import cli
+
+    return [
+        path
+        for path, command in _commands(cli)
+        if any(param.name == "no_policy" for param in command.params)
+    ]
+
+
+def test_the_flag_cells_cover_every_command_with_no_policy() -> None:
+    assert _no_policy_commands(), "the command tree lost every --no-policy option"
+
+
+@pytest.mark.parametrize("path", _no_policy_commands(), ids=" ".join)
+def test_every_no_policy_command_refuses_under_a_required_admin_file(
+    path, monkeypatch, tmp_path
+) -> None:
+    from apm_cli.cli import cli
+
+    layer = admin_source.AdminPolicyFile(tmp_path / "policy.yml", "admin policy x", True)
+    monkeypatch.setattr(admin_source, "required_admin_file", lambda: layer)
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, [*path, "--no-policy"])
+
+    assert result.exit_code == 1, result.output
+    assert "--no-policy is refused: admin policy x sets required: true" in result.output
