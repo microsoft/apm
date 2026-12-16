@@ -20,6 +20,7 @@ from apm_cli.integration.hook_native_formats import (
     CURSOR_NATIVE_EVENTS,
     GEMINI_HOOK_EVENTS,
     representable_hooks,
+    retired_hook_target,
 )
 from apm_cli.integration.targets import KNOWN_TARGETS
 
@@ -294,3 +295,38 @@ def test_a_no_hooks_harness_retires_the_hooks_an_older_apm_wrote(tmp_path) -> No
 
     assert json.loads(config.read_text())["hooks"] == {"PreToolUse": [mine]}
     assert not sidecar.exists()
+
+
+def test_only_retirement_reads_the_retired_hook_table() -> None:
+    """#6694 (QL): a retired hook target is never a hook target; only the retirement
+    owners read its table, so no deploy, merge or audit path can reach it."""
+    from pathlib import Path
+
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, _RETIRED_HOOK_TARGETS
+
+    src = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
+    readers = {
+        path.relative_to(src).as_posix()
+        for path in src.rglob("*.py")
+        if "_RETIRED_HOOK_TARGETS" in path.read_text(encoding="utf-8")
+    }
+    assert readers == {
+        "integration/hook_integrator.py",  # the definition
+        "integration/_hook_dropped_targets.py",  # retirement_hook_config
+        "integration/hook_native_formats.py",  # retired_hook_target
+    }
+    assert not set(_RETIRED_HOOK_TARGETS) & set(_MERGE_HOOK_TARGETS)
+    assert all(retired_hook_target(name) for name in _RETIRED_HOOK_TARGETS)
+
+
+def test_the_skip_notice_uses_the_right_article(capsys) -> None:
+    """QL: 'an Antigravity hook event'; the Gemini wording stays 'a Gemini CLI'."""
+    from pathlib import Path
+
+    hook = [{"hooks": [{"type": "command", "command": "x"}]}]
+    for harness in ("antigravity", "gemini"):
+        representable_hooks({"hooks": {"Bogus": hook}}, harness, {}, ("pkg", Path("h.json")))
+    out = " ".join(capsys.readouterr().out.split())
+    assert out.count("event 'Bogus' is not an Antigravity hook event") == 1, out
+    assert out.count("event 'Bogus' is not a Gemini CLI hook event") == 1, out
+    assert "a Antigravity" not in out, out

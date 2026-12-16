@@ -43,8 +43,14 @@ from pathlib import Path
 from apm_cli.core.remediation import HOOK_CONFIG_UNREADABLE, HOOK_SIDECAR_UNREADABLE
 from apm_cli.integration import write_seam
 from apm_cli.utils.console import _rich_warning
+from apm_cli.utils.path_security import PathTraversalError
 
 from . import hook_integrator as _hi
+
+
+def retirement_hook_config(name: str):
+    """The merged config a retirement edits: an active merge target's, or a retired one's."""
+    return _hi._MERGE_HOOK_TARGETS.get(name) or _hi._RETIRED_HOOK_TARGETS.get(name)
 
 
 def reconcile_dropped_targets(
@@ -61,7 +67,7 @@ def reconcile_dropped_targets(
 
     stats: dict[str, int] = {"files_removed": 0, "errors": 0}
     for name in dropped_target_names:
-        config = _hi._MERGE_HOOK_TARGETS.get(name)
+        config = retirement_hook_config(name)
         if config is None:
             continue
         profile = KNOWN_TARGETS.get(name)
@@ -78,20 +84,29 @@ def reconcile_dropped_targets(
             if sidecar_path.exists():
                 _reconcile_sidecar_only_orphan(sidecar_path, stats)
             continue
-        if retired_hook_target(name):
-            _retire_claimed_bundles(project_root, scoped, sidecar_path, stats)
-
         errors_before, refused_before = stats["errors"], len(stats.get("refusals", []))
-        _hi.HookIntegrator._clean_apm_entries_from_json(
-            json_path,
-            stats,
-            container=config.event_container_key,
-            sidecar_path=sidecar_path,
-            defaults=config.top_level_defaults,
-            root=project_root,
-            user_scope=target_user_scope(scoped),
-            shared=other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
-        )
+        try:
+            if retired_hook_target(name):
+                _retire_claimed_bundles(project_root, scoped, sidecar_path, stats)
+            _hi.HookIntegrator._clean_apm_entries_from_json(
+                json_path,
+                stats,
+                container=config.event_container_key,
+                sidecar_path=sidecar_path,
+                defaults=config.top_level_defaults,
+                root=project_root,
+                user_scope=target_user_scope(scoped),
+                shared=other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
+            )
+        except PathTraversalError as exc:
+            if not retired_hook_target(name):
+                raise
+            # A retired target's config behind a link the user does not own is never
+            # written through; when APM's own entries sit there it is named once (I7).
+            if sidecar_path.exists():
+                stats["errors"] += 1
+                stats.setdefault("refusals", []).append(str(exc))
+            continue
         # A parse refusal is reported once, as an install error (#5596).
         refused = len(stats.get("refusals", [])) > refused_before
         if stats["errors"] > errors_before:

@@ -390,10 +390,12 @@ _MERGE_HOOK_TARGETS: dict[str, _MergeHookConfig] = {
         event_container_key="apm",
         named_containers=True,
     ),
+}
+# Targets APM once merged hooks into but no harness reads (Windsurf, #6694). Only the
+# retirement paths read this table (test_only_retirement_reads_the_retired_hook_table).
+_RETIRED_HOOK_TARGETS: dict[str, _MergeHookConfig] = {
     "windsurf": _MergeHookConfig(
-        config_filename="hooks.json",
-        target_key="windsurf",
-        require_dir=True,
+        config_filename="hooks.json", target_key="windsurf", require_dir=True
     ),
 }
 

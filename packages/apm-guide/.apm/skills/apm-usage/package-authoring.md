@@ -334,9 +334,9 @@ for compaction, `SessionStart`, `SessionEnd`); any other event is skipped with o
 Copilot, Codex, Kiro and Antigravity likewise write only the events their docs
 list (see the targets matrix); Windsurf gets no hooks, because it never read the
 file APM wrote.
-For Copilot, names absent from the table are
-preserved; an unmapped name whose casing conflicts with the target convention
-emits an install warning. Equivalent spellings of one binding are written
+For Copilot, a documented name absent from the table is
+kept as written and an undocumented one is skipped with one warning; an unmapped
+name whose casing conflicts with the target convention emits an install warning. Equivalent spellings of one binding are written
 once; bindings with different matchers (for example `Bash` and `*`) stay
 separate.
 

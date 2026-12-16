@@ -856,11 +856,13 @@ def retired_hook_target(name: str) -> bool:
     Judged on the unscoped profile: a scope that merely lacks hooks (Antigravity
     at user scope) is an ordinary unsupported primitive, not a retired target.
     """
-    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_integrator import _RETIRED_HOOK_TARGETS
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     profile = KNOWN_TARGETS.get(name)
-    return name in _MERGE_HOOK_TARGETS and profile is not None and "hooks" not in profile.primitives
+    return (
+        name in _RETIRED_HOOK_TARGETS and profile is not None and "hooks" not in profile.primitives
+    )
 
 
 def _first_notice(target: str, event: str) -> bool:
@@ -957,10 +959,11 @@ def representable_hooks(
             dropped = "events"
             if warn_for is not None and _first_notice(target, event):
                 name = _OBJECT_ENTRY_TARGETS[target]
+                article = "an" if name[0] in "AEIOU" else "a"
                 _warn_unrepresentable(
                     target,
                     warn_for,
-                    f"event '{safe_event}' is not a {name} hook event (see {documented[1]})",
+                    f"event '{safe_event}' is not {article} {name} hook event (see {documented[1]})",
                 )
             continue
         if not isinstance(entries, list):
