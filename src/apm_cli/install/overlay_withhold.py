@@ -17,6 +17,27 @@ def share_remedy(name: str, lead: str = "To share {name} with the team") -> str:
     return f"{lead.format(name=name)}, run: apm targets add {name}"
 
 
+def name_conflict_withholds(logger, kept: dict, collided: dict) -> None:
+    """Name each personal harness withheld for a preflight conflict, once.
+
+    *kept* maps a harness to files APM did not write; *collided* to team-owned
+    files its personal copy would replace. Both are warnings: the team install
+    still succeeds.
+    """
+    if not logger:
+        return
+    for name, paths in sorted(kept.items()):
+        logger.warning(
+            f"Not deploying your {name}: {', '.join(sorted(set(paths)))} already "
+            f"exists and APM did not write it, so it is kept. {share_remedy(name)}"
+        )
+    for name, paths in sorted(collided.items()):
+        logger.warning(
+            f"Not deploying your {name}: a team file owns {', '.join(sorted(set(paths)))}, "
+            f"so your personal copy was not deployed. {share_remedy(name)}"
+        )
+
+
 def local_remedy(name: str) -> str:
     """The one way to add a harness for yourself (this clone only)."""
     return f"to deploy to it too, run: apm targets add {name} --local"
