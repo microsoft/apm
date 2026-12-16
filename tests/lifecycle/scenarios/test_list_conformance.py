@@ -434,6 +434,8 @@ def test_dropping_grok_build_never_remembers_its_same_root_sibling(lifecycle_wor
     scene = _narrowed(lifecycle_world, "grok-build")
     assert scene.left == {"grok-build"}, scene.left
     assert scene.product_left_team() == {"grok-build"}, scene.product_left_team()
+    state = lifecycle_world.project / ".git" / "apm" / "harness-overlay.json"
+    assert json.loads(state.read_text(encoding="utf-8"))["left_team"] == ["grok-build"]
 
 
 def test_dropping_grok_cloud_keeps_grok_build_a_personal_candidate(lifecycle_world: World) -> None:

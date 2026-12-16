@@ -210,11 +210,19 @@ def test_an_accepted_frozen_install_runs_the_personal_retire_once(tmp_path: Path
     from apm_cli.install.harness_overlay import publish_personal
 
     retired: list[str] = []
+    frozen_copy, unfrozen_copy = tmp_path / "frozen.md", tmp_path / "unfrozen.md"
+    for copy in (frozen_copy, unfrozen_copy):
+        copy.write_text("personal\n", encoding="utf-8")
+
+    def retire(name: str, copy: Path):
+        return lambda: (retired.append(name), copy.unlink())
+
     with frozen_capture(tmp_path / "apm.lock.yaml") as withheld:
-        publish_personal(SimpleNamespace(personal_publish=[lambda: retired.append("frozen")]))
-    assert retired == []
+        publish_personal(SimpleNamespace(personal_publish=[retire("frozen", frozen_copy)]))
+    assert retired == [] and frozen_copy.is_file()
     withheld.accept()
     withheld.accept()
-    publish_personal(SimpleNamespace(personal_publish=[lambda: retired.append("unfrozen")]))
+    publish_personal(SimpleNamespace(personal_publish=[retire("unfrozen", unfrozen_copy)]))
 
     assert retired == ["frozen", "unfrozen"]
+    assert not frozen_copy.exists() and not unfrozen_copy.exists()
