@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sys
 import tempfile
 from collections.abc import Callable
@@ -175,10 +176,13 @@ def preflight_bootstrap_targets(
         return None
     if len(packages) == 1 and (probe := Path(packages[0])).exists():
         try:
-            if detect_local_bundle(probe) is not None:
-                return None
+            info = detect_local_bundle(probe)
         except (AgentPluginError, OSError, ValueError):
             return None  # The local-bundle path reports it.
+        if info is not None:
+            if info.temp_dir is not None:  # a probe only: the bundle path extracts its own copy
+                shutil.rmtree(info.temp_dir, ignore_errors=True)
+            return None
     manifest_display = str(manifest_path) if global_ else APM_YML_FILENAME
     return bootstrap_manifest_targets(target, manifest_display)
 

@@ -587,6 +587,59 @@ def test_a_rejected_argv_has_no_side_effects(
     assert (tmp_path / "apm.yml").read_text(encoding="utf-8") == "name: demo\n"
 
 
+def _archive_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """A plugin-format .tar.gz in a project without apm.yml, and an empty temp root to watch."""
+    import json
+    import tarfile
+    import tempfile
+
+    bundle = tmp_path / "src" / "bundle"
+    (bundle / "skills" / "coding").mkdir(parents=True)
+    (bundle / "plugin.json").write_text(json.dumps({"name": "b", "id": "b"}), encoding="utf-8")
+    (bundle / "skills" / "coding" / "SKILL.md").write_text("# Coding\n", encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    archive = project / "bundle.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(bundle, arcname="bundle")
+    temp_root = tmp_path / "tmp"
+    temp_root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
+    monkeypatch.chdir(project)
+    return archive, temp_root
+
+
+def test_an_archive_with_an_mcp_only_flag_is_refused_before_any_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    archive, temp_root = _archive_bundle(tmp_path, monkeypatch)
+    monkeypatch.setattr("apm_cli.cli._check_and_notify_updates", lambda: None)
+
+    result = CliRunner().invoke(cli, ["install", archive.name, "--url", "http://a"])
+
+    assert result.exit_code == 2, result.output
+    assert "--url requires --mcp" in result.output
+    assert list(temp_root.iterdir()) == []
+
+
+def test_the_bootstrap_target_preflight_leaves_no_bundle_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its probe only asks whether the path is a bundle; the bundle path extracts its own copy."""
+    from apm_cli.install.manifest_helpers import preflight_bootstrap_targets
+
+    archive, temp_root = _archive_bundle(tmp_path, monkeypatch)
+
+    targets = preflight_bootstrap_targets((archive.name,), None, mcp_name=None, global_=False)
+
+    assert targets is None
+    assert list(temp_root.iterdir()) == []
+
+
 def test_a_usage_error_after_the_install_wrote_keeps_the_elapsed_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

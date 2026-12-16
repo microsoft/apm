@@ -1226,10 +1226,6 @@ def install(  # noqa: PLR0913
         InstallService.reject_missing_frozen_root(frozen, root)
     except FrozenInstallError as exc:
         raise click.ClickException(str(exc)) from exc
-    # Refuse a --target apm.yml cannot record before any write (#3878).
-    manifest_targets = preflight_bootstrap_targets(
-        packages, target, mcp_name=mcp_name, global_=global_
-    )
     # Pure argv checks, before the first write (#6736). The post-`--` argv is
     # computed BEFORE Click's silent handling: see _split_argv_at_double_dash().
     from .install_argv import check_install_argv
@@ -1251,6 +1247,10 @@ def install(  # noqa: PLR0913
         only=only,
         update=update,
         any_transport_flag=use_ssh or use_https or allow_protocol_fallback,
+    )
+    # Refuse a --target apm.yml cannot record before any write (#3878).
+    manifest_targets = preflight_bootstrap_targets(
+        packages, target, mcp_name=mcp_name, global_=global_
     )
     _source_root = Path.cwd()
     _root_redirect = install_root_redirect(root, dry_run=dry_run)
