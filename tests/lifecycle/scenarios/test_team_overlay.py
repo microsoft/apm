@@ -750,6 +750,64 @@ def test_a_personal_target_never_overwrites_a_tracked_team_rule(
     assert rule_rel not in bob.git("status", "--porcelain").stdout, args
 
 
+def _shared_skill_team(world: TeamWorld, team: str) -> Dev:
+    """Ana's team *team* declares ./packages/review but never installs it, and commits a
+    hand-written .agents/skills/review/SKILL.md: tracked, unmanaged, on the shared root."""
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n.claude/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\ntargets: [{team}]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.write(".agents/skills/review/SKILL.md", "# The team's own review notes.\n")
+    ana.commit_push("team setup")
+    return ana
+
+
+def test_a_team_force_install_still_overwrites_a_tracked_file_on_a_shared_root(
+    tmp_path: Path,
+) -> None:
+    # #6608 QL F-E ruling (L1's question): the keep is the WRITER's. A team target
+    # (copilot) writing .agents/skills under --force overwrites a tracked unmanaged file
+    # as on main, even while a personal harness (cursor) shares that root.
+    world = TeamWorld(tmp_path)
+    _shared_skill_team(world, "copilot")
+    bob = world.dev("bob", harness="cursor")
+    skill = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+
+    result = bob.apm("install", "--force", "--target", "copilot,cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert skill.read_text(encoding="utf-8") == _SKILL, args
+    assert "Not writing" not in result.stdout + result.stderr, args
+
+
+def test_a_personal_force_install_keeps_a_tracked_file_on_a_shared_root(tmp_path: Path) -> None:
+    # #6608 QL F-E ruling: a personal harness's write (cursor, team claude) to the shared
+    # .agents/skills root keeps a tracked file there under --force and names it once.
+    world = TeamWorld(tmp_path)
+    _shared_skill_team(world, "claude")
+    bob = world.dev("bob", harness="cursor")
+    skill = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    team_bytes = skill.read_bytes()
+
+    result = bob.apm("install", "--force", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert skill.read_bytes() == team_bytes, args
+    named = [
+        line
+        for line in (result.stdout + result.stderr).splitlines()
+        if ".agents/skills/review" in line and "[!]" in line
+    ]
+    assert len(named) == 1, (named, args)
+    assert ".agents/skills/review" not in bob.git("status", "--porcelain").stdout, args
+
+
 def test_force_still_refreshes_an_untracked_personal_rule_apm_wrote(tmp_path: Path) -> None:
     # #6608 QL F-E (c), negative control: --force still rewrites a personal rule APM
     # deployed (receipt-proven, untracked) when the package's rule changes.

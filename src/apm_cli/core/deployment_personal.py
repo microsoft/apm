@@ -14,7 +14,9 @@ replay claims nothing.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -146,25 +148,38 @@ def personal_edit_refusal(session: Any, claim: str) -> str | None:
 
 
 _TRACKED_PERSONAL = "personal-tracked-outputs"
+_WRITER: ContextVar[str | None] = ContextVar("apm_personal_writer", default=None)
 
 
-def protect_tracked_personal(paths: Iterable[str]) -> None:
-    """Mark the files git tracks where this install's personal harnesses deploy
-    (#6608 F-E): no personal deploy writes over one, --force or not."""
+@contextmanager
+def writing_for(target: str) -> Iterator[None]:
+    """Name the harness whose files the enclosed deploy writes (#6608 F-E): the
+    tracked-file keep is the writer's, never the path's."""
+    token = _WRITER.set(target)
+    try:
+        yield
+    finally:
+        _WRITER.reset(token)
+
+
+def protect_tracked_personal(paths: Iterable[str], harnesses: Iterable[str]) -> None:
+    """Mark the files git tracks where this install's personal *harnesses* deploy
+    (#6608 F-E): no write for one of them goes over such a file, --force or not."""
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo(_TRACKED_PERSONAL)
     if memo is not None:
-        memo.update(dict.fromkeys(paths, True))
+        memo.setdefault("paths", set()).update(paths)
+        memo.setdefault("writers", set()).update(harnesses)
 
 
 def tracked_personal_refusal(
     rel_path: str, target_path: Path | None = None, *, force: bool = False
 ) -> str | None:
-    """The one line for a tracked file a personal deploy keeps, else ``None``.
+    """The one line for a tracked file a personal harness's write keeps, else ``None``.
 
-    With no invocation scope the marks cannot exist, so the guard fails closed (QL):
-    under --force it asks git directly and keeps any tracked file.
+    A team write keeps its own --force semantics. With no invocation scope the marks
+    cannot exist, so the guard fails closed (QL): under --force it asks git directly.
     """
     from apm_cli.core.invocation_memo import invocation_memo
 
@@ -173,12 +188,18 @@ def tracked_personal_refusal(
     if memo is None:
         if not force or target_path is None or not _git_tracks(target_path):
             return None
-    elif key not in memo:
+    elif _WRITER.get() not in memo.get("writers", ()) or not _marked(memo["paths"], key):
         return None
     return (
         f"Not writing {key} for you: git tracks it, and a personal harness never "
         "writes over a tracked file, even with --force."
     )
+
+
+def _marked(paths: set[str], key: str) -> bool:
+    """*key* is a marked file, or a folder holding one (a skill's directory)."""
+    folder = key.rstrip("/") + "/"
+    return key in paths or any(path.startswith(folder) for path in paths)
 
 
 def _git_tracks(path: Path) -> bool:

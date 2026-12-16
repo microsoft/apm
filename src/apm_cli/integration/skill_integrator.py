@@ -1365,9 +1365,13 @@ class SkillIntegrator(BaseIntegrator):
                 self, package_path, target_skill_dir, native_ignore
             )
             collides = target_existed and not unchanged
-            if collides and self.check_collision(
-                target_skill_dir, rel_path, owned, force, diagnostics=diagnostics
-            ):
+            from apm_cli.core.deployment_personal import writing_for
+
+            with writing_for(target.name):  # the tracked-file keep is the writer's (F-E)
+                kept = collides and self.check_collision(
+                    target_skill_dir, rel_path, owned, force, diagnostics=diagnostics
+                )
+            if kept:
                 self._skill_can_complete = False
                 continue
 

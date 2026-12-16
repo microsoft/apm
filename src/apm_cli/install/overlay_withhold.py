@@ -121,7 +121,7 @@ def protect_tracked_outputs(ctx, harnesses) -> None:
             root = getattr(mapping, "deploy_root", None) or target.root_dir
             if not posixpath.isabs(root) and not root.startswith("~"):
                 roots.add(posixpath.join(root, mapping.subdir) if mapping.subdir else root)
-    protect_tracked_personal(tracked_under(ctx.project_root, roots))
+    protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
 
 
 def _record_withheld(ctx, name: str, path: str, kind: str) -> None:
