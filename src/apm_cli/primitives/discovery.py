@@ -403,7 +403,11 @@ def get_dependency_declaration_order(
     ensure_path_within(lockfile_path, installed_root)
     lock = LockFile.read(lockfile_path)
     if lock is not None:
-        dependency_names.extend(lock.get_installed_paths(modules_root, skip_refused=skip_refused))
+        dependency_names.extend(
+            lock.get_installed_paths(modules_root, skip_refused=True)
+            if skip_refused
+            else lock.get_installed_paths(modules_root)
+        )
         # Local bundles stage primitives without adding a manifest dependency.
         # Only lockfile-proven staging roots count, never arbitrary directories.
         for slug in lock.local_staging_slugs():
