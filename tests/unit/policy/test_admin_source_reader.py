@@ -420,7 +420,11 @@ class _FakeAclLibc:
 
 _ALLOW, _DENY = 1, 2
 _UID, _GID = 0, 1
-_USER_ALLOW, _DENY_EVERYONE = (_ALLOW, _UID, 501), (_DENY, _GID, 12)
+# An account that is neither root nor the seam owner (the euid): a fixed uid such as 501
+# is the seam owner on a default macOS install, whose ALLOW rightly grants nothing new.
+_EUID = os.geteuid() if hasattr(os, "geteuid") else 501  # the cells skip on nt
+_OTHER_UID = next(uid for uid in (_EUID + 1000, 1) if uid not in (0, _EUID))
+_USER_ALLOW, _DENY_EVERYONE = (_ALLOW, _UID, _OTHER_UID), (_DENY, _GID, 12)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
@@ -435,6 +439,7 @@ _USER_ALLOW, _DENY_EVERYONE = (_ALLOW, _UID, 501), (_DENY, _GID, 12)
         # QL: an ALLOW naming a principal the walk trusts grants nothing new.
         pytest.param("file", [(_ALLOW, _GID, 80)], None, id="admin-group-allow"),
         pytest.param("file", [(_ALLOW, _UID, 0)], None, id="root-allow"),
+        pytest.param("file", [(_ALLOW, _UID, _EUID)], None, id="seam-owner-allow"),
         pytest.param("file", [(_ALLOW, _GID, 20)], "non-administrator", id="staff-allow"),
         pytest.param("file", [(_ALLOW, _GID, 12)], "non-administrator", id="everyone-allow"),
         pytest.param("file", errno.ENOENT, None, id="no-acl"),
