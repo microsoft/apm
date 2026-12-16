@@ -77,13 +77,25 @@ def state_path(project_root: Path, *, create: bool = False) -> Path | None:
 
 
 def _checkout(project_root: Path):
-    """This project's checkout, read without running git; ``None`` outside git or on a link."""
+    """This project's checkout, read without running git; ``None`` outside git or on a link.
+
+    One ``.git`` walk per project per command: the state file, the receipt and its
+    identity all ask for the same checkout.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.personal.store import ProfileError, find_checkout
 
+    memo = invocation_memo("overlay-checkout")
+    key = os.fspath(project_root)
+    if memo is not None and key in memo:
+        return memo[key]
     try:
-        return find_checkout(project_root)
+        checkout = find_checkout(project_root)
     except ProfileError:
-        return None
+        checkout = None
+    if memo is not None:
+        memo[key] = checkout
+    return checkout
 
 
 def in_git_checkout(project_root: Path) -> bool:
@@ -343,6 +355,8 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
     clone's old path) is ignored, so it can never delete that project's files.
     """
     data = _read_state(project_root).get("receipt")
+    if not isinstance(data, dict):
+        return {}  # no receipt: no identity to prove, so no second checkout walk
     try:
         # By identity, not path: a moved clone keeps its receipt, while a new project
         # at a moved one's old path never inherits it, and two projects that swap
