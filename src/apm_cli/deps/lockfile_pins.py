@@ -19,6 +19,17 @@ from apm_cli.deps.lockfile_write_authority import flush_lockfile_writes
 from apm_cli.models.dependency import DependencyReference
 
 
+def is_pinnable_skill_folder(directory: Path) -> bool:
+    """A folder holding SKILL.md and no package manifest: the only kind init pins (#6550).
+
+    A lock row pointing anywhere else was written by an install, in this release
+    or an earlier one, never by a pin.
+    """
+    from apm_cli.core.scope import manifest_file
+
+    return (directory / "SKILL.md").is_file() and not manifest_file(directory).exists()
+
+
 class FrozenLockfileRefusal(RuntimeError):
     """CI selects frozen and apm.lock.yaml exists, so a pin would change it."""
 

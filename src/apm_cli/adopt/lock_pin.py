@@ -12,18 +12,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile import get_lockfile_path
-from apm_cli.deps.lockfile_pins import pin_local_skills
+from apm_cli.deps.lockfile_pins import is_pinnable_skill_folder, pin_local_skills
 from apm_cli.models.dependency import DependencyReference
 
 from .manifest_edit import local_directory
 from .safety import checked_file, checked_path
-
-
-def _skill_folder(directory: Path) -> bool:
-    """A folder holding SKILL.md and no package manifest: the only kind slice 1 pins."""
-    return (directory / "SKILL.md").is_file() and not manifest_file(directory).exists()
 
 
 def pin_in_place(
@@ -43,7 +37,7 @@ def pin_in_place(
     references = [
         reference
         for reference in map(DependencyReference.parse_from_dict, additions)
-        if reference.is_local and _skill_folder(local_directory(reference, consumer))
+        if reference.is_local and is_pinnable_skill_folder(local_directory(reference, consumer))
     ]
     # Onboarding decides which folders to pin; the lockfile owner writes them.
     return pin_local_skills(path, references, manifest)

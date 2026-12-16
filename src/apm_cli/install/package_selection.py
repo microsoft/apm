@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.models.dependency.reference import DependencyReference
@@ -97,6 +98,7 @@ def complete_partial_selection(
     complete: Sequence[DependencyReference],
     tree: DependencyTree,
     lockfile: LockFile | None,
+    source_root: Path | None = None,
 ) -> tuple[list[DependencyReference], frozenset[str]]:
     """Add declared local deps no lock row claims to a partial selection, in graph order.
 
@@ -107,10 +109,10 @@ def complete_partial_selection(
     names exactly what a real partial install locks.
     """
     locked = lockfile.dependencies if lockfile is not None else {}
-    # A row that claims no deployed file is not yet integrated: an init --discover
-    # --apply pin (#6550) records the source in place, and only an install claims it.
-    # A local whose integration yields no file re-integrates to the same row, a no-op.
-    claimed = {key for key, row in locked.items() if row.deployed_files}
+    # An init --discover --apply pin (#6550) records a skill folder in place and claims
+    # no file; only an install claims it. Any other row an install wrote, in any
+    # release, even one that deployed nothing, so it stays claimed (QL).
+    claimed = {key for key, row in locked.items() if not _pinned_in_place(row, source_root)}
     keep = {dep.get_identity() for dep in selected}
     implicit = [
         dep
@@ -122,12 +124,26 @@ def complete_partial_selection(
     return completed, frozenset(dep.get_unique_key() for dep in implicit)
 
 
+def _pinned_in_place(row: object, source_root: Path | None) -> bool:
+    """Whether *row* is a pin init wrote: a skill folder with no deployed file yet."""
+    from apm_cli.deps.lockfile_pins import is_pinnable_skill_folder
+
+    local_path = getattr(row, "local_path", None)
+    if source_root is None or not local_path or getattr(row, "deployed_files", None):
+        return False
+    return is_pinnable_skill_folder(Path(source_root) / local_path)
+
+
 def with_unlocked_local_dependencies(
     ctx: InstallContext, complete: Sequence[DependencyReference]
 ) -> list[DependencyReference]:
     """Complete the pipeline's partial selection and record the implicit locals (#4198)."""
     completed, implicit_keys = complete_partial_selection(
-        ctx.deps_to_install, complete, ctx.dependency_graph.dependency_tree, ctx.existing_lockfile
+        ctx.deps_to_install,
+        complete,
+        ctx.dependency_graph.dependency_tree,
+        ctx.existing_lockfile,
+        ctx.source_root,
     )
     # The CLI --skill overlay targets the named packages, never these (#4198).
     ctx.implicit_local_keys = implicit_keys

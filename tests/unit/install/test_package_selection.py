@@ -1,5 +1,6 @@
 """Pure selected-package identity normalization and raw-selector fallback."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -77,15 +78,23 @@ def test_unlocked_local_dependencies_complete_a_partial_install(
 
 
 @pytest.mark.parametrize(
-    ("deployed", "implicit"),
-    [([], {"./local"}), ([".claude/skills/local", ".claude/skills/local/SKILL.md"], set())],
-    ids=["pinned-claims-nothing", "claims-its-files"],
+    ("source", "deployed", "implicit"),
+    [
+        ("SKILL.md", [], {"./local"}),
+        ("apm.yml", [], set()),
+        ("SKILL.md", [".claude/skills/local", ".claude/skills/local/SKILL.md"], set()),
+    ],
+    ids=["skill-pin-claims-nothing", "installed-package-deployed-nothing", "claims-its-files"],
 )
-def test_a_partial_install_integrates_a_locked_local_that_claims_nothing(
-    deployed: list[str], implicit: set[str]
+def test_a_partial_install_integrates_only_a_pin_init_wrote(
+    tmp_path: Path, source: str, deployed: list[str], implicit: set[str]
 ) -> None:
-    """A lock row with no deployed_files (an init --discover --apply pin, #6550) is not
-    yet integrated: a partial install completes it like an unlocked local (#4198)."""
+    """A lock row is an init --discover --apply pin (#6550) only when its source is a
+    skill folder (SKILL.md, no package manifest) and it claims no file: a partial install
+    completes it like an unlocked local (#4198). An installed package that deployed
+    nothing, from this or any earlier release, writes the same fields, so it stays out."""
+    (tmp_path / "local").mkdir()
+    (tmp_path / "local" / source).write_text("name: local\nversion: 1.0.0\n", "utf-8")
     root = DependencyReference.parse("owner/root")
     local = DependencyReference.parse_from_dict({"path": "./local"})
     nodes = [
@@ -100,7 +109,7 @@ def test_a_partial_install_integrates_a_locked_local_that_claims_nothing(
     lock = _lock(row)
     assert set(lock.dependencies) == {"./local"}
 
-    completed, added = complete_partial_selection([root], [root, local], tree, lock)
+    completed, added = complete_partial_selection([root], [root, local], tree, lock, tmp_path)
 
     assert added == implicit
     assert [dep.get_unique_key() for dep in completed] == ["owner/root", *sorted(implicit)]
