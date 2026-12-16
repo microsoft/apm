@@ -201,16 +201,22 @@ def test_a_file_swapped_for_a_link_during_the_walk_is_not_read_through(
     outside.write_text(_FILES["skills/a/SKILL.md"], encoding="utf-8")
     swapped = image / "skills" / "a" / "SKILL.md"
     real_scandir = os.scandir
+    holders = []
 
     class _Listing:
+        """The source is listed first, then the image: swap once the image's
+        folder holding SKILL.md (the second such listing) has been listed."""
+
         def __init__(self, directory):
             self._inner = real_scandir(directory)
             self._entries = list(self._inner)
             for entry in self._entries:
                 entry.stat(follow_symlinks=False)  # the walk's stat, taken now
-            if Path(directory) == swapped.parent:
-                swapped.unlink()
-                swapped.symlink_to(outside)
+            if any(entry.name == "SKILL.md" for entry in self._entries):
+                holders.append(directory)
+                if len(holders) == 2:
+                    swapped.unlink()
+                    swapped.symlink_to(outside)
 
         def __enter__(self):
             return iter(self._entries)
