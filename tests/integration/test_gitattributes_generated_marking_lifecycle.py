@@ -1176,11 +1176,10 @@ def _deployed_claims(lock: bytes) -> set[str]:
     import yaml
 
     data = yaml.safe_load(lock.decode("utf-8")) or {}
-    rows = [*(data.get("dependencies") or []), data.get("local_deployed_files") or {}]
-    claims: set[str] = set()
-    for row in rows:
-        if isinstance(row, dict):
-            claims.update(row.get("deployed_files") or [])
+    # Local claims are a flat path list; dependency rows carry deployed_files.
+    claims = set(data.get("local_deployed_files") or [])
+    for row in data.get("dependencies") or []:
+        claims.update(row.get("deployed_files") or [])
     return claims
 
 
