@@ -22,7 +22,12 @@
     "tests/lifecycle/scenarios/test_personal_instructions.py::test_promoting_claude_to_the_team_takes_out_the_personal_section",
     "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_target_flag_writes_only_its_personal_file",
     "tests/lifecycle/scenarios/test_personal_instructions.py::test_the_personal_phase_waits_for_the_lifecycle_lock_and_writes_nothing",
-    "tests/lifecycle/scenarios/test_personal_instructions.py::test_two_projects_in_one_worktree_keep_their_own_personal_files"
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_two_projects_in_one_worktree_keep_their_own_personal_files",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_an_unreadable_personal_file_stays_excluded_and_named_on_removal",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_the_personal_file_is_never_written_before_git_excludes_it",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_watch_mode_refuses_a_personal_target",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_only_target_runs_the_pre_compile_scripts",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_context_link_in_the_personal_file_resolves_from_the_project"
   ],
   "why_missed": "no cell compiled for a personal harness at all, and the first owner cut kept its section rows in a bare overlay-state map that the state writer drops as empty (it stores only sections holding files): a cloud run at f743b80b was red on exactly these three cells (no exclude line, removal found nothing to retire) while the write itself looked right",
   "negative_control": "tests/lifecycle/scenarios/test_personal_instructions.py::test_your_own_claude_local_md_without_apms_markers_is_never_overwritten; control pin, green before the fold: tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_target_flag_writes_only_its_personal_file[tracked] (root_context_protection already refused a hand-authored tracked CLAUDE.md; the red-first param is [absent], where compile created CLAUDE.md)"
