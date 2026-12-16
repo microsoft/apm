@@ -1,0 +1,18 @@
+{
+  "issue": 6795,
+  "pr": 6795,
+  "fixed_in": "Unreleased",
+  "summary": "Under CI, `apm init --discover --global` printed the home folder and absolute dependency paths raw in text, json and yaml; the discovery report now labels every local path through local_path_field, and --apply still writes the real path",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "output.ci_local_path_nondisclosure"
+  ],
+  "why_missed": "the #6518 CI path labels covered outdated, install and update; no cell ran discovery at user scope under CI, where every root and addition is an absolute home path",
+  "note": "PR-keyed",
+  "regression_tests": [
+    "tests/integration/test_discover_ci_path_nondisclosure_lifecycle.py::test_global_discovery_never_names_home_or_its_parents_in_ci"
+  ],
+  "negative_control": "the local-control cells (CI unset) keep raw paths: root == HOME and additions == [{path: <absolute>}]; mutation: src/apm_cli/adopt/render.py DiscoveryLogger.report drops `report = _shown(report)` -> the ci cells fail on '<HOME> not in output'"
+}

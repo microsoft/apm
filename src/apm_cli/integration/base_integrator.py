@@ -262,14 +262,18 @@ def _kept_reason(proven_edit: bool) -> str:
     )
 
 
-def _sha256_or_none(path: Path) -> str | None:
-    """The sha256 of the regular file at *path*, or None when it is not one."""
-    import hashlib
+def _matches_sealed(target: Path, source: Path) -> bool:
+    """Whether *target* holds the verified bytes of sealed member *source* (#5838).
+
+    The seal serves those bytes (hashing only a member whose file changed since it
+    was sealed), so an unchanged member is compared without hashing either file.
+    """
+    from apm_cli.utils.sealed_probe import verified_bytes
 
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        return target.is_file() and target.read_bytes() == verified_bytes(source)
     except OSError:
-        return None
+        return False
 
 
 class _AnchoredKeys:
@@ -619,7 +623,7 @@ class BaseIntegrator:
                     and (
                         self.is_content_identical_to_source(target_file, source_file)
                         if sealed_digest is None
-                        else _sha256_or_none(target_file) == sealed_digest
+                        else _matches_sealed(target_file, source_file)
                     )
                     and not (requires_write is not None and requires_write(target_file))
                 ):
@@ -776,7 +780,13 @@ class BaseIntegrator:
                 return False
             try:
                 target_bytes = _read_bytes_no_follow(target_path)
-                source_bytes = _read_bytes_no_follow(source_path)
+                # A sealed member compares as its verified bytes (#5838); a member
+                # changed after its seal raises the refusal, never adopted.
+                from apm_cli.utils.sealed_probe import verified_bytes
+
+                source_bytes = verified_bytes(source_path)
+                if source_bytes is None:
+                    source_bytes = _read_bytes_no_follow(source_path)
             except _SymlinkRaceError:
                 # The path turned into a symlink between the pre-check
                 # and the open() -- treat as non-identical so the caller
@@ -884,6 +894,39 @@ class BaseIntegrator:
         write_seam.record_after_write(path)
         return True
 
+    def _lost_same_name_claim(
+        self, target_path: Path, rel_path: str, diagnostics, *, contested: bool
+    ) -> bool:
+        """Whether a package integrated earlier in this run claimed *target_path* (#6610).
+
+        The first package to claim a path keeps it (``same_name_winners``); the
+        project's own files are never claimed or skipped here. A package whose bytes
+        already match the file (not *contested*) loses it silently: it never reports a
+        path the winner holds, so a named install never moves the recorded owner (#6693).
+        """
+        from apm_cli.integration.same_name_winners import claim, claim_scope, lost_claim_message
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        gate = getattr(self, "_overwrite_gate", None)
+        scope = claim_scope(getattr(gate, "session", None))
+        if gate is None or scope is None or gate.owner == ".":
+            return False
+        winner = claim(scope, target_path, gate.owner)
+        if winner == gate.owner:
+            return False
+        if not contested:
+            return True
+        message = lost_claim_message(
+            printable_ascii_text(rel_path),
+            printable_ascii_text(winner),
+            printable_ascii_text(gate.owner),
+        )
+        if diagnostics is not None:
+            diagnostics.warn(message)
+        else:
+            _rich_warning(message)
+        return True
+
     def _check_adopt_or_skip(
         self,
         target_path: Path,
@@ -949,6 +992,8 @@ class BaseIntegrator:
         )
         plan = self._overwrite_plan
         if identical:
+            if self._lost_same_name_claim(target_path, rel_path, diagnostics, contested=False):
+                return True, False
             target_paths.append(target_path)
             if plan is not None:
                 # Planning records only files it would keep, and an identical
@@ -964,6 +1009,9 @@ class BaseIntegrator:
             if plan is None and managed_files and rel_path.replace("\\", "/") in managed_files:
                 self.note_rendered_write(target_path)
             return True, True
+        # Only differing bytes contest a path; identical ones stay shared (#6610, #5048).
+        if self._lost_same_name_claim(target_path, rel_path, diagnostics, contested=True):
+            return True, False
         if self.check_collision(
             target_path, rel_path, managed_files, force, diagnostics=diagnostics
         ):
