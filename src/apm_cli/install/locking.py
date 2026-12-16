@@ -332,9 +332,15 @@ def lifecycle_operation(*, nested_command: str | None = None) -> Iterator[None]:
 
 
 def lifecycle_script_environment() -> dict[str, str]:
-    """Return the lock-holder marker for a lifecycle script this process runs (#6460)."""
+    """Return the lock-holder marker for a lifecycle script this process runs (#6460).
+
+    A process that holds no lock (``apm lifecycle test --execute`` run from a
+    holder's script) passes on the marker it inherited, so its own scripts are
+    still known to run under the holder.
+    """
     if not deployment_root_lock().is_locked:
-        return {}
+        inherited = os.environ.get(LIFECYCLE_LOCK_HOLDER_ENV, "").strip()
+        return {LIFECYCLE_LOCK_HOLDER_ENV: inherited} if inherited else {}
     return {LIFECYCLE_LOCK_HOLDER_ENV: str(os.getpid())}
 
 
