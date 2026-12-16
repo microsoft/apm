@@ -32,8 +32,6 @@ from typing import Any, TypeVar
 
 import click
 
-from .gitattributes_claims import _expand_claims
-
 GITATTRIBUTES_FILENAME = ".gitattributes"
 OPT_OUT_LINE = "# apm: generated-marking off"
 OPT_IN_LINE = "# apm: generated-marking on"
@@ -234,6 +232,8 @@ def _marked_paths(
             for value in DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile)
             if (claim := _claim_path(value, warn=False)) is not None
         }
+        from .gitattributes_claims import _expand_claims  # keeps the install import budget
+
         leaves, unlisted = _expand_claims(project_root, paths, hashed, kept, directories)
     from ...utils.paths import SpellingAliasIndex
 
