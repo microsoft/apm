@@ -721,9 +721,9 @@ adopted in 1.0.0".
     as a declared empty team, and in a dependency package's manifest, as
     no package-side restriction, which OpenAPM 1.0.0 rejects (amendment
     0.1.89, not adopted in 1.0.0)."
-  - Closing sentence: "APM rejects every other token outside the
-    canonical set and the `x-<vendor>-<name>` form, except an
-    experimental target, which it accepts only while that target's
+  - Closing sentence: "APM rejects every other token outside the canonical
+    set, its recognised aliases and the `x-<vendor>-<name>` form, except
+    an experimental target, which it accepts only while that target's
     experimental feature flag is enabled; it also rejects a null or
     empty-string `targets:`, an empty singular `target:` and an empty
     `targets:` list in a user-scope manifest."
@@ -743,11 +743,15 @@ adopted in 1.0.0".
     reads, and fails closed on `schema_required` set without `$schema`
     (amendment 0.1.92, not adopted in 1.0.0)."
   - 0.1.100: "APM fails closed on a malformed, foreign-kind, unknown-major
-    or null `$schema`, and on a major-1 identity that is not published and
-    orders at or below the newest version APM reads (req-sid-002), whether
-    or not the policy sets `schema_required`. It accepts any other
+    or null `$schema`; on a major-1 identity with a `v` prefix or without
+    PATCH, whatever its order (req-sid-002 (a)); and on a major-1 identity
+    in the published form that is not published and orders at or below the
+    newest version APM reads (req-sid-002 (b)); in each case whether or
+    not the policy sets `schema_required`. It accepts any other
     well-formed pin, including a major-0 identity and a later major-1
-    identity (amendment 0.1.100, not adopted in 1.0.0)."
+    identity in the published form, except that under `schema_required` it
+    refuses a pin newer than it reads, as the 0.1.92 clause states
+    (amendment 0.1.100, not adopted in 1.0.0)."
   - Closing sentence: "Otherwise, unknown keys warn and never fail
     parsing."
 - [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (0.1.93, held for panel
