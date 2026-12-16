@@ -54,10 +54,12 @@ def _tracked(dev: Dev) -> dict[str, str]:
 def _exclude_block(dev: Dev) -> list[str]:
     exclude = dev.project / ".git" / "info" / "exclude"
     lines = exclude.read_text(encoding="utf-8").splitlines() if exclude.is_file() else []
-    if _BLOCK_START not in lines:
+    # Each worktree's block is keyed: "<start marker>: <worktree path>".
+    starts = [i for i, line in enumerate(lines) if line.startswith(_BLOCK_START)]
+    if not starts:
         return []
-    start = lines.index(_BLOCK_START)
-    return lines[start + 1 : lines.index(_BLOCK_END, start)]
+    end = next(i for i in range(starts[0], len(lines)) if lines[i].startswith(_BLOCK_END))
+    return lines[starts[0] + 1 : end]
 
 
 def _args(dev: Dev, result) -> tuple:
