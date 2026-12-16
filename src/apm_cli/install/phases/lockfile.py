@@ -314,6 +314,7 @@ class LockfileBuilder:
         every target's files in the committed lockfile, covered by the audit
         gates (#1716). See :mod:`apm_cli.install.manifest_reconcile`.
         """
+        from apm_cli.install import empty_team
         from apm_cli.install.manifest_reconcile import reconcile_deployed_block
         from apm_cli.install.phases.cleanup import deployment_evidence, kept_prior_values
         from apm_cli.install.phases.targets import declared_target_profiles
@@ -420,7 +421,8 @@ class LockfileBuilder:
                 current_run_trusted=diagnostics.count_for_package(dep_key, "error") == 0,
                 owner=dep_key,
                 include_ledger=True,
-                apply_disk_deletion=not lockfile_only,
+                # A declared empty team preserves prior team records (req-mf-030 (c)).
+                apply_disk_deletion=not lockfile_only and not empty_team.declared(self.ctx),
                 script_dir=hook_script_dir(lockfile.dependencies[dep_key]),
                 user_scope=is_user_scope(getattr(self.ctx, "scope", None)),
                 completed_reintegration=completed,

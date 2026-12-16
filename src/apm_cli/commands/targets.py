@@ -377,6 +377,7 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
     """
     from apm_cli.core.command_logger import CommandLogger
     from apm_cli.install.empty_team import HookRetirementError, retire_team_outputs
+    from apm_cli.install.transaction import ApplyRestoreIncomplete
     from apm_cli.utils.console import _rich_error, _rich_info, _rich_warning
     from apm_cli.utils.diagnostics import DiagnosticCollector, printable_ascii_text
 
@@ -392,7 +393,12 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
         if original is not None:
             restore_team_manifest(Path.cwd(), original)
         again = " ".join(printable_ascii_text(name) for name in names)
-        if isinstance(exc, HookRetirementError):
+        if isinstance(exc, ApplyRestoreIncomplete):
+            # Only a complete restore may claim nothing changed: name what stayed changed.
+            left = ", ".join(printable_ascii_text(str(path)) for path, _why in exc.issues)
+            fix = "Put those files back (for example from git)"
+            reason = f"The migration failed and these files could not be put back: {left}"
+        elif isinstance(exc, HookRetirementError):
             fix = "Fix the hook settings above"
             reason = str(exc)
         else:

@@ -98,8 +98,13 @@ def _defer_to_lockfile_commit(journal: DeployJournal) -> bool:
     )
 
     def put_back() -> None:
-        journal.restore()
+        issues = journal.restore()
         journal.discard()
+        if issues:  # never let a failed commit read as "nothing changed"
+            from apm_cli.utils.console import _rich_error
+
+            for path, why in issues:
+                _rich_error(f"Could not put {path} back after the failed command: {why}")
 
     if not unless_lockfile_commits(put_back):
         return False
