@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from dataclasses import dataclass, field, replace  # noqa: F401
 from pathlib import Path
 from typing import Any, Dict, List, Optional  # noqa: F401, UP035
@@ -197,21 +198,31 @@ def _config_default_project(tmp_path: Path) -> Path:
 
 
 def test_ci_replays_only_the_manifest_target_over_a_config_default(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inject_config
 ) -> None:
     """In CI the config default is no personal harness: only the team target deploys."""
     from apm_cli.install.phases.targets import run
     from apm_cli.models.apm_package import APMPackage
 
     _clear_ci(monkeypatch)
-    monkeypatch.setenv("CI", "true")
+    inject_config({"install_target": "claude"})
     project = _config_default_project(tmp_path)
-    ctx = _make_ctx(tmp_path)
-    ctx.project_root = project
-    ctx.apm_package = APMPackage.from_apm_yml(project / "apm.yml")
 
-    with patch("apm_cli.config.get_install_target", return_value="claude"):
-        run(ctx)
+    def ctx_for(root: Path):
+        ctx = _make_ctx(root)
+        ctx.project_root = project
+        ctx.apm_package = APMPackage.from_apm_yml(project / "apm.yml")
+        return ctx
+
+    # Control: outside CI the same config default is the developer's personal harness.
+    local = ctx_for(tmp_path / "local")
+    run(local)
+    assert local.personal_targets == ("claude",)
+
+    monkeypatch.setenv("CI", "true")
+    shutil.rmtree(project / ".claude", ignore_errors=True)
+    ctx = ctx_for(tmp_path / "ci")
+    run(ctx)
 
     assert not ctx.personal_targets
     assert [target.name for target in ctx.targets] == ["copilot"]

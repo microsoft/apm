@@ -32,6 +32,7 @@ config, where an edit is user content (#4626).
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import shutil
@@ -173,6 +174,28 @@ def test_prune_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
     _survives(scenario, tree, "prune", "p-exec-mcp")
 
 
+def test_prune_retires_a_dropped_packages_personal_copy(lifecycle_world) -> None:
+    """#5955 S4: the user's own untracked .claude makes claude a personal harness;
+    prune retires a dropped package's personal copy as uninstall does, and the
+    user's own skill beside it keeps its bytes."""
+    use_policy(lifecycle_world, "allow")
+    tree = _unmanaged(lifecycle_world.project)
+    scenario = Scenario(lifecycle_world, ("p-skill",), policy="allow")
+    scenario.run("install p-skill")
+    personal = lifecycle_world.project / ".claude/skills/p-skill/SKILL.md"
+    assert personal.is_file(), "the personal claude copy was not deployed"
+    scenario.drop_from_manifest("p-skill")
+
+    step = scenario.run("prune")
+
+    assert step.result.returncode == 0, step.output
+    assert not personal.exists(), step.output
+    user_own = lifecycle_world.project / ".claude/skills/user-own/SKILL.md"
+    assert user_own.read_text(encoding="utf-8") == _USER_SKILL
+    tree.assert_intact("prune")
+    scenario.finish()
+
+
 def test_update_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
     """``lifecycle/o-multi`` v1.1.0 drops skill o-gone; update retires only it."""
     repos = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
@@ -224,10 +247,26 @@ def test_target_narrow_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
             "project:apm.lock.yaml",
             "project:.claude/skills/p-skill*",
             "project:.claude/skills/p-child*",
+            _OVERLAY_STATE,
         ),
         label="narrow to copilot",
     )
+    _assert_left_team(scenario, "claude")
     _survives(scenario, tree, "target narrow")
+
+
+# Clone-local overlay state: the narrow records the harness the team dropped, so
+# APM's own leftovers never read as a personal harness (#5955 T13).
+_OVERLAY_STATE = "project:.git/apm/harness-overlay.json"
+
+
+def _assert_left_team(scenario: Scenario, *dropped: str) -> None:
+    """left_team names exactly *dropped*, and a following install rewrites nothing (T1)."""
+    path = scenario.world.project / ".git/apm/harness-overlay.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    assert state.get("left_team") == sorted(dropped), state
+    again = scenario.run("install")
+    assert_changes(again.changed, (), label="install after the narrow")
 
 
 _PLUGIN_ROOT = ".agents/plugins/p-native-claude-bin"
@@ -404,9 +443,15 @@ def _deployed_native(world, targets: tuple[str, ...]) -> Scenario:
     return scenario
 
 
-def test_a_users_enable_in_an_undeclared_harness_is_kept(lifecycle_world) -> None:
+@pytest.mark.parametrize("clone", ["tracked", "untracked"])
+def test_a_users_enable_in_an_undeclared_harness_is_kept(lifecycle_world, clone) -> None:
     """#4874 control: the user enables APM's plugin in Claude, which APM never declared
-    it to; an install keeps that entry and its marketplace byte for byte."""
+    it to; an install keeps that entry and its marketplace byte for byte.
+
+    untracked: the user's own .claude then makes claude a personal harness (#6608
+    T13), which never reaches the team's state: apm.lock.yaml keeps its bytes and
+    native_declared stays the team's [copilot] (T1, P1).
+    """
     scenario = _deployed_native(lifecycle_world, ("copilot",))
     copilot = _settings(scenario, "copilot")
     (key,) = [key for key in copilot["enabledPlugins"] if key.startswith(f"{_NATIVE}@")]
@@ -416,8 +461,22 @@ def test_a_users_enable_in_an_undeclared_harness_is_kept(lifecycle_world) -> Non
         "extraKnownMarketplaces": {market: copilot["extraKnownMarketplaces"][market]},
     }
     scenario.user_write(_NATIVE_SETTINGS["claude"], json.dumps(mine, indent=2) + "\n")
+    if clone == "tracked":
+        _track(lifecycle_world, _NATIVE_SETTINGS["claude"])
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    lock_before = lock_path.read_bytes()
+    settings = scenario.deploy_root / _NATIVE_SETTINGS["claude"]
+    settings_before = settings.read_bytes()
     step = scenario.run("install")
-    assert_changes(step.changed, (), label="install beside the user's enable")
+    if clone == "tracked":
+        assert_changes(step.changed, (), label="install beside the user's enable")
+    lock_after = lock_path.read_bytes()
+    assert lock_after == lock_before, "".join(
+        difflib.unified_diff(
+            lock_before.decode().splitlines(True), lock_after.decode().splitlines(True)
+        )
+    )
+    assert settings.read_bytes() == settings_before, step.output
     lock = scenario.lock()
     (row,) = [dep for dep in lock.dependencies.values() if dep.native_plugin is not None]
     assert row.native_declared == ["copilot"], row.native_declared
@@ -1174,12 +1233,12 @@ _TARGET_CHANGED: dict[tuple[str, str], tuple[str, ...]] = {
     ("edited", "single-narrowed"): (*_CLAUDE, _COPILOT_CHILD, _LOCK),
     ("edited", "multi-unchanged"): (),
     ("edited", "multi-widened"): ("project:.cursor",),
-    ("edited", "multi-narrowed"): (*_CLAUDE, _LOCK),
+    ("edited", "multi-narrowed"): (*_CLAUDE, _LOCK, _OVERLAY_STATE),
     ("unowned", "single-widened"): (_CLAUDE[0], _LOCK),
     ("unowned", "single-narrowed"): (_CLAUDE[0], _COPILOT_CHILD, _LOCK),
     ("unowned", "multi-unchanged"): (),
     ("unowned", "multi-widened"): ("project:.cursor",),
-    ("unowned", "multi-narrowed"): (_CLAUDE[0], _LOCK),
+    ("unowned", "multi-narrowed"): (_CLAUDE[0], _LOCK, _OVERLAY_STATE),
     ("present-provenance-unknown", "single-widened"): (*_CLAUDE, _LOCK),
     ("present-provenance-unknown", "single-narrowed"): (*_CLAUDE, _LOCK),
     ("present-provenance-unknown", "multi-unchanged"): (_LOCK,),
@@ -1196,6 +1255,8 @@ def test_a_target_change_keeps_the_users_skill(lifecycle_world, deployed, change
     scenario.source_moved()
     step = scenario.run("install", credit=[_pair(deployed, TGT=change)], keep=_KEEP)
     assert_changes(step.changed, _TARGET_CHANGED[deployed, change], label=change)
+    if _OVERLAY_STATE in _TARGET_CHANGED[deployed, change]:
+        _assert_left_team(scenario, "claude")
     scenario.finish()
 
 
