@@ -50,12 +50,19 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
     profiles = profiles + resolve_skill_layout(profiles, legacy_skill_paths=True)
     directories: dict[Path, str] = {}
     shallow: set[Path] = set()
+    outside: dict[Path, str] = {}
     for profile in profiles:
+        skills = profile.skills_deploy_path(root) if "skills" in profile.primitives else None
+        if skills is not None and not _within(skills, root):
+            # An env-configured root outside the scan root (HERMES_HOME=/mnt/hermes) is
+            # named, never scanned or refused: it must not block the rest (#6784).
+            outside.setdefault(skills, profile.name)
+            continue
         if profile.resolved_deploy_root is not None:
             # A dynamic root is read only where install places skills (Cowork); one with
             # no skills primitive (Copilot App's database) holds nothing to adopt.
-            if "skills" in profile.primitives:
-                directories[profile.skills_deploy_path(root)] = "skills"
+            if skills is not None:
+                directories[skills] = "skills"
             continue
         base = root / profile.root_dir
         shallow.add(base)
@@ -111,7 +118,13 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
                 pending.append((child, kind, depth + 1))
             elif not child.is_dir() or kind != "native":
                 found[child] = "unsafe"
+    found.update((path, f"outside:{name}") for path, name in outside.items())
     return sorted(found.items(), key=lambda item: item[0].as_posix())
+
+
+def _within(path: Path, root: Path) -> bool:
+    """Whether *path* lies under the scan *root* (both resolved, links followed)."""
+    return path.resolve(strict=False).is_relative_to(root.resolve(strict=False))
 
 
 def _managed_paths(consumer: Path, root: Path) -> set[Path]:
@@ -172,6 +185,18 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
     supported: list[tuple[dict[str, Any], Path, Path]] = []
     root_contexts = {root / name for name in catalog_root_context_markers()}
     for path, kind in _inventory(root, user_scope=user_scope):
+        if kind.startswith("outside:"):
+            where = "the home folder" if user_scope else "the project"
+            findings.append(
+                {
+                    "path": str(path),
+                    "kind": "native",
+                    "status": "unsupported",
+                    "reason": f"{kind[8:]} skills at {path} are outside {where} and were not scanned",
+                    "dependency": None,
+                }
+            )
+            continue
         finding = {
             "path": path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path),
             "kind": kind,
