@@ -776,7 +776,7 @@ def keep_edited_promoted(ctx, conflicts) -> list:
     denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
     if not promoted:
         return list(conflicts)
-    remaining, kept = [], []
+    remaining, kept, named = [], [], []
     for conflict in conflicts:
         claim = promoted.get(conflict.path)
         current = file_digest(ctx.project_root / conflict.path) if claim else None
@@ -789,11 +789,17 @@ def keep_edited_promoted(ctx, conflicts) -> list:
             remaining.append(conflict)
         elif conflict.path not in kept:
             kept.append(conflict.path)
-    # The deploy keeps each one with its own single "Kept ... edited" line, so the
-    # generic skipped-files count never names it again and the summary counts it (R8b).
+            named.append((conflict.path, conflict.package))
+    # Each keeps its one "Kept ... edited" line here, as the lock records the team's
+    # render for it (F-C) and cleanup no longer sees it; the generic skipped-files
+    # count never names it again and the summary counts it (R8b).
     ctx.promoted_kept = (*getattr(ctx, "promoted_kept", ()), *kept)
     if kept and ctx.diagnostics is not None:
+        from apm_cli.integration.cleanup_verdict import kept_file_line
+
         ctx.diagnostics.retract_skips(kept)
+        for path, package in named:
+            ctx.diagnostics.warn(kept_file_line(path, "edited"), package=package)
     if kept and ctx.logger is not None and hasattr(ctx.logger, "record_kept_edited"):
         ctx.logger.record_kept_edited(kept)
     return remaining

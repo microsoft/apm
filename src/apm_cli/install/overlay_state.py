@@ -830,3 +830,16 @@ def _receipt_roots(project_root: Path) -> frozenset[str]:
         except (ValueError, OSError):
             continue
     return frozenset(roots)
+
+
+def promoted_harness(project_root: Path, path: str, team: Iterable[str]) -> str | None:
+    """The team harness a promoted personal *path* belonged to: its receipt's consumer
+    (kept until the install commits), else the ``apm targets add`` stash."""
+    current = set(team)
+    entry = load_receipt(project_root).get(path)
+    if entry is not None and entry.consumers & current:
+        return sorted(entry.consumers & current)[0]
+    section = _read_state(project_root).get("promoted") or {}
+    stashed = (section.get("files") or {}).get(path) if isinstance(section, dict) else None
+    harness = stashed.get("harness") if isinstance(stashed, dict) else None
+    return harness if harness in current else None

@@ -838,6 +838,46 @@ def test_widening_the_team_skips_an_edited_personal_file_and_names_it_once(
     assert all(ord(c) < 128 for c in output), args
 
 
+def test_a_promotion_with_a_kept_edit_still_locks_the_teams_render(tmp_path: Path) -> None:
+    # #6608 QL F-C (Seat J R8b-iA, I3): Bob promotes cursor while his personal copy
+    # is edited and kept. The team lock still records what the TEAM's install deploys
+    # for cursor, so a teammate's fresh clone replays it under CI/--frozen (rc 0, the
+    # render on disk) and `audit --ci` agrees (rc 0) on the same committed state.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    assert bob.apm("install").returncode == 0
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    personal = sorted(json.loads(state.read_text("utf-8"))["receipt"]["files"])
+    edited_rel = next(p for p in personal if p.endswith("SKILL.md"))
+    render = (bob.project / edited_rel).read_bytes()
+    (bob.project / edited_rel).write_bytes(render + b"my edit\n")
+    assert bob.apm("targets", "add", "cursor").returncode == 0
+    promoted = bob.apm("install")
+    assert promoted.returncode == 0, _args(bob, promoted)
+    lock = (bob.project / "apm.lock.yaml").read_bytes()
+    again = bob.apm("install")
+    # I2: the converged install keeps the lock's bytes, the render row included.
+    assert again.returncode == 0, _args(bob, again)
+    assert (bob.project / "apm.lock.yaml").read_bytes() == lock, _args(bob, again)
+    assert edited_rel.encode() in lock, _args(bob, promoted)
+    bob.git("add", "apm.yml", "apm.lock.yaml")
+    bob.git("commit", "--quiet", "-m", "team adopts cursor")
+    bob.git("push", "--quiet", "origin", "HEAD:main")
+    carol = world.dev("carol", harness="claude")
+    carol.env["CI"] = "true"
+
+    frozen = carol.apm("install", "--frozen")
+    audit = carol.apm("audit", "--ci")
+
+    args = (_args(bob, promoted), _args(carol, frozen), _args(carol, audit))
+    assert frozen.returncode == 0, args
+    assert (carol.project / edited_rel).read_bytes() == render, args
+    assert audit.returncode == 0, args
+    # Bob's kept edit is his own drift, never the team's render.
+    assert (bob.project / edited_rel).read_bytes() == render + b"my edit\n", args
+
+
 def test_widening_the_team_under_unmanaged_deny_refuses_an_edited_personal_file(
     tmp_path: Path,
 ) -> None:
