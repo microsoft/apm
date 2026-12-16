@@ -25,7 +25,7 @@ from apm_cli.install.manifest_journal import (
 from apm_cli.install.resolution_staging import ResolutionStagingSession
 from apm_cli.marketplace.version_pins import open_ref_pin_stage
 from apm_cli.models.results import InstallDisposition, InstallResult
-from apm_cli.utils.path_security import present, read_regular_or_none, rename_in
+from apm_cli.utils.path_security import entries_named, present, read_regular_or_none, rename_in
 
 if TYPE_CHECKING:
     from apm_cli.cache.deploy_store import StagedEvidence
@@ -185,7 +185,7 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
     try:
         apm_dir = Path(os.path.abspath(apm_modules_dir)).parent
         store_parent = get_apm_home() / "install-snapshots"
-        stores = list(store_parent.glob("deploy-*"))
+        stores = entries_named(store_parent, "deploy-")  # unlistable: raise, never empty
         # apm.yml first: the command reads it next (#5454). After a rollback a kill cut
         # short, the lockfile goes back first: the manifest record is bound to it (#6398).
         aborted = any(present(store / PRIOR_LOCK) for store in stores)

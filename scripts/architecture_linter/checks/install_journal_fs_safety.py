@@ -5,12 +5,15 @@
 ``utils/path_security``: reads through ``read_regular_file`` (non-blocking, a
 regular file judged on its descriptor) or ``read_regular_or_none``; probes through
 ``status_or_none`` / ``present``, where only a missing path is absent and any
-other failure is evidence; removals and renames through ``folder_without_links``
+other failure is evidence; listings through ``entries_named``, where only a missing
+folder is empty and one that cannot be listed raises (``glob`` reads it as empty);
+removals and renames through ``folder_without_links``
 with ``unlink_in`` / ``rename_in``, by name in a folder opened without following a
 link. Closed world over those modules: no builtin ``open(...)``, ``os.lstat``,
 ``os.path.exists`` / ``lexists``, ``os.rename`` / ``replace`` / ``unlink`` /
-``remove``, and no ``.exists()`` / ``.read_bytes()`` / ``.read_text()`` /
-``.unlink()`` / ``.rename()`` call.
+``remove`` / ``listdir`` / ``scandir`` / ``walk``, and no ``.exists()`` /
+``.read_bytes()`` / ``.read_text()`` / ``.unlink()`` / ``.rename()`` / ``.glob()`` /
+``.rglob()`` / ``.iterdir()`` call.
 """
 
 from __future__ import annotations
@@ -28,9 +31,13 @@ _MODULES = (
     "src/apm_cli/install/transaction.py",
     "src/apm_cli/install/deploy_replay_state.py",
 )
-_OS_CALLS = frozenset({"lstat", "rename", "replace", "unlink", "remove"})
+_OS_CALLS = frozenset(
+    {"lstat", "rename", "replace", "unlink", "remove", "listdir", "scandir", "walk"}
+)
 _OS_PATH_CALLS = frozenset({"exists", "lexists"})
-_METHODS = frozenset({"exists", "read_bytes", "read_text", "unlink", "rename"})
+_METHODS = frozenset(
+    {"exists", "read_bytes", "read_text", "unlink", "rename", "glob", "rglob", "iterdir"}
+)
 
 
 def _is_name(node: ast.expr, name: str) -> bool:
@@ -53,7 +60,7 @@ def _raw_call(call: ast.Call) -> str | None:
 
 
 def check_journal_fs_safety(provider: FactsProvider) -> tuple[Violation, ...]:
-    """No raw read, probe, removal or rename in the journal, marker and store modules."""
+    """No raw read, probe, listing, removal or rename in the journal, marker and store modules."""
     rule = GUARD_JOURNAL_FS_SAFETY
     findings: list[Violation] = []
     for path in _MODULES:
@@ -72,7 +79,7 @@ def check_journal_fs_safety(provider: FactsProvider) -> tuple[Violation, ...]:
                     path,
                     f"line {node.lineno}: raw {raw}; read, probe, remove and rename through "
                     "utils/path_security (read_regular_file, status_or_none/present, "
-                    "folder_without_links with unlink_in/rename_in) (#6649)",
+                    "entries_named, folder_without_links with unlink_in/rename_in) (#6649)",
                 )
             )
     return tuple(findings)

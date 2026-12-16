@@ -58,7 +58,13 @@ def unfinished_install_advice(
             return refused_record(listed, exc)
     # This workspace's own record, then any record keyed elsewhere (--root) that names
     # the apm.yml this workspace reads.
-    named = workspaces_naming(manifest_file(workspace))
+    try:  # an unlistable record store may hide a --root record naming this apm.yml (#6649)
+        named = workspaces_naming(manifest_file(workspace))
+    except OSError as exc:
+        return (
+            f"An interrupted install's records cannot be listed ({exc}){stopped}. "
+            f"{continue_remedy(user).sentence()}"
+        )
     for owner in dict.fromkeys([workspace, *named]):
         manifest = unfinished_manifest_advice(owner, stops=stops, user_scope=user)
         # Only a record whose own install is dead counts: a running one owns it (#6383).

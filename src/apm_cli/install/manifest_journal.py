@@ -50,6 +50,7 @@ from apm_cli.utils.path_security import (
 _FORMAT = "apm-manifest-journal"
 _VERSION = 1
 _PREFIX = "manifest-"
+_HEX = "0123456789abcdef"  # a record key: _record_path's lowercase sha256 prefix
 _NAMES = ("apm.yml", "apm.yaml")
 
 
@@ -69,21 +70,20 @@ def manifest_record_path(workspace: Path) -> Path:
     return _record_path(workspace)
 
 
-def workspaces_naming(manifest: Path) -> list[Path]:
-    """The workspaces of install records that name *manifest* as the apm.yml they wrote.
-
-    A bootstrap ``apm install --root D <package>`` from S keys its record by D but
-    writes S/apm.yml, so a reader of S finds that record only by the manifest it
-    names (#6383). One listing of the snapshots directory, one read per record.
-    """
-    from apm_cli.utils.path_security import read_regular_file
+def workspaces_naming(manifest: Path, unlistable: list[Path] | None = None) -> list[Path]:
+    """The workspaces of records naming *manifest* as the apm.yml they wrote (#6383): a
+    ``--root D`` install from S keys its record by D but writes S/apm.yml. A store that
+    cannot be listed raises, or returns *unlistable* when given (#6649)."""
+    from apm_cli.utils.path_security import entries_named, read_regular_file
 
     target = os.path.realpath(manifest)
     found: list[Path] = []
     try:
-        records = list(_record_path(Path(".")).parent.glob(f"{_PREFIX}*.json"))
+        records = entries_named(_record_path(Path(".")).parent, _PREFIX, ".json")
     except OSError:
-        return found
+        if unlistable is None:
+            raise
+        return unlistable
     for path in records:
         try:
             record = json.loads(read_regular_file(path).decode("utf-8"))  # no FIFO, no link
@@ -103,7 +103,7 @@ def is_record_path(path: Path | str) -> bool:
     path, key = Path(os.path.abspath(raw)), Path(raw).name[len(_PREFIX) : -len(".json")]
     store = Path(os.path.abspath(_record_path(Path(".")).parent))
     named = path.name == f"{_PREFIX}{key}.json" and len(key) == 32  # _record_path's shape
-    return raw == str(path) and path.parent == store and named and not key.strip("0123456789abcdef")
+    return raw == str(path) and path.parent == store and named and set(key) <= set(_HEX)
 
 
 def _write(path: Path, record: dict[str, Any], *, own: bool = False) -> None:
@@ -402,7 +402,7 @@ def settle_marker(workspace: Path, manifest: Path, referent: str | None = None) 
         # (a --root install from it), or its own deploy stores.
         return (
             present(_record_path(marked))
-            or bool(workspaces_naming(marked / manifest.name))
+            or bool(workspaces_naming(marked / manifest.name, unlistable=[marked]))
             or workspace_stores_left(snapshots, marked)
             or bool(listed_records(marked))  # every record its marker lists, until gone
         )

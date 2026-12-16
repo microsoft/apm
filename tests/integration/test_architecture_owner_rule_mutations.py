@@ -3503,10 +3503,10 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-journal-fs-safety",
         rule_id="install-deployment-journal-fs-safety",
-        path="src/apm_cli/install/unfinished_marker.py",
-        old="        return status_or_none(marker_path(workspace)) is not None\n",
-        new="        return os.path.lexists(marker_path(workspace))\n",
-        intent="The marker probe reads an unsearchable apm_modules as no marker.",
+        path="src/apm_cli/install/deploy_replay_state.py",
+        old="        stores = entries_named(store_parent, journal._STORE_PREFIX)\n",
+        new='        stores = sorted(store_parent.glob(f"{journal._STORE_PREFIX}*"))\n',
+        intent="The deploy-journal listing reads an unlistable snapshots folder as empty.",
     ),
     MutationCase(
         guard_id="install-deployment-lifecycle-serialization",

@@ -1124,3 +1124,25 @@ def test_a_marker_link_is_refused_where_no_folder_handle_exists(tmp_path: Path, 
 
     assert victim.read_bytes() == b"mine\n"
     assert _marker(source).is_symlink()
+
+
+@_AS_USER
+def test_an_unlistable_record_store_never_reads_as_naming_no_workspace(tmp_path: Path, monkeypatch):
+    """#6649 class sweep of deploy_replay_state.py:581: the record store listing that finds
+    --root records naming an apm.yml glob-read an unlistable store as empty. It now raises
+    for the reader gate, and settling a marker counts it as evidence the marker keeps."""
+    from apm_cli.install.manifest_journal import workspaces_naming
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    store = manifest_record_path(tmp_path / "S").parent
+    store.mkdir(parents=True)
+    store.chmod(0o300)
+    try:
+        with pytest.raises(PermissionError):
+            workspaces_naming(tmp_path / "S" / "apm.yml")
+        kept = workspaces_naming(tmp_path / "S" / "apm.yml", unlistable=[tmp_path / "S"])
+    finally:
+        store.chmod(0o700)
+
+    assert kept == [tmp_path / "S"]
+    assert workspaces_naming(tmp_path / "S" / "apm.yml") == []

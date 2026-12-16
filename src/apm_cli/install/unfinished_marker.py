@@ -74,6 +74,8 @@ def mark(workspace: Path, record: Path | None = None) -> None:
     flags |= getattr(os, "O_NONBLOCK", 0)
     # apm_modules held open without following a link, through the write and its flush.
     with folder_without_links(path.parent.parent, path.parent) as held:  # a link: ELOOP
+        if held is None:  # no folder handle (Windows): the marker itself is never a link
+            _refuse_linked_marker(path)
         fd = os.open(path if held is None else MARKER, flags, 0o644, dir_fd=held)
         try:
             opened = os.fstat(fd)
@@ -81,6 +83,8 @@ def mark(workspace: Path, record: Path | None = None) -> None:
                 raise OSError(errno.EINVAL, "an install marker must be a regular file", str(path))
             if opened.st_nlink > 1:  # a hard link: a write would land in the other file too
                 raise OSError(errno.EMLINK, "an install marker is never hard-linked", str(path))
+            if held is None:  # the entry is still the file opened, not one swapped in since
+                _refuse_linked_marker(path, opened)
             if record is not None:
                 os.write(fd, f"{os.path.abspath(record)}\n".encode())
             os.fsync(fd)
@@ -90,6 +94,20 @@ def mark(workspace: Path, record: Path | None = None) -> None:
             _fsync_dir(path.parent)
         else:
             _fsync_fd(held)
+
+
+def _refuse_linked_marker(path: Path, opened: os.stat_result | None = None) -> None:
+    """The path fallback's own no-follow (#6649): refuse a marker that is a link or a
+    junction, and after the open, one that is no longer the file *opened*."""
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
+
+    checked = status_or_none(path)
+    if checked is not None and is_link_stat(checked):
+        raise OSError(errno.ELOOP, "an install marker is never a link", str(path))
+    if opened is not None and (
+        checked is None or (checked.st_dev, checked.st_ino) != (opened.st_dev, opened.st_ino)
+    ):
+        raise OSError(errno.ELOOP, "the install marker changed while it was opened", str(path))
 
 
 def listed(workspace: Path) -> list[Path]:

@@ -573,12 +573,12 @@ def unfinished_deploy(
     caller asks whether each one's owner still runs.
     """
     from apm_cli.install import deploy_snapshot as journal
-    from apm_cli.utils.path_security import status_or_none
+    from apm_cli.utils.path_security import entries_named, status_or_none
 
-    try:
-        stores = sorted(store_parent.glob(f"{journal._STORE_PREFIX}*"))
+    try:  # only a missing folder holds no journal: an unlistable one is evidence (#6649)
+        stores = entries_named(store_parent, journal._STORE_PREFIX)
     except OSError:
-        return []
+        return [store_parent]
     left: list[Path] = []
     for store in stores:
         # Replay's own filter (#6383): the stores replay would act on for this root.

@@ -1642,6 +1642,21 @@ def present(path: Path, *, follow_links: bool = False) -> bool:
         return True
 
 
+def entries_named(folder: Path, prefix: str, suffix: str = "") -> list[Path]:
+    """*folder*'s entries named ``<prefix>...<suffix>``, sorted; ``[]`` only when it is missing.
+
+    ``Path.glob`` yields nothing for a folder it can search but not list, so it
+    reads an unlistable folder as empty. Here any failure but a missing folder
+    (``EACCES``, I/O) raises, so a caller never takes it for one with no entries (#6649).
+    """
+    try:
+        with os.scandir(folder) as found:
+            names = [e.name for e in found if e.name.startswith(prefix) and e.name.endswith(suffix)]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    return [folder / name for name in sorted(names)]
+
+
 def read_regular_or_none(path: Path, *, follow_links: bool = False) -> bytes | None:
     """The bytes :func:`read_regular_file` reads, or ``None`` when *path* is missing."""
     try:

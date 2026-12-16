@@ -11,7 +11,7 @@
     "transaction.failed_command_preserves_state",
     "outcome.printed_remedy_converges"
   ],
-  "why_missed": "The engine had no oracle observing reader I/O against APM home under CI: #6383's gate cells observed only exit codes and project state, and list.ci_isolation's oracle arrived later with #6342; and no marker or replay cell tore, emptied or deeply nested a record keyed by another folder, linked apm.yml across folders, or swapped a journal between its store checks and its read; and marker I/O was not run through the link-safety owners; and the bootstrap removal ran before the ownership check; and record discovery and replay of listed records were not read through the regular-file owner; and ownership of a restored apm.yml was proven by equal bytes, not by the write this command made; and the journal, marker and store modules had no static guard against raw reads, probes, removals and renames; and the apm.yml write token counted as proof of APM's bytes on Windows, where ctime is the creation time.",
+  "why_missed": "The engine had no oracle observing reader I/O against APM home under CI: #6383's gate cells observed only exit codes and project state, and list.ci_isolation's oracle arrived later with #6342; and no marker or replay cell tore, emptied or deeply nested a record keyed by another folder, linked apm.yml across folders, or swapped a journal between its store checks and its read; and marker I/O was not run through the link-safety owners; and the bootstrap removal ran before the ownership check; and record discovery and replay of listed records were not read through the regular-file owner; and ownership of a restored apm.yml was proven by equal bytes, not by the write this command made; and the journal, marker and store modules had no static guard against raw reads, probes, removals and renames; and the apm.yml write token counted as proof of APM's bytes on Windows, where ctime is the creation time; and directory listings used Path.glob, which reads a folder it cannot list as empty, and the marker's Windows path fallback had no no-follow of its own.",
   "cases": [
     {
       "case": "reader reads APM home only where an install marked the workspace",
@@ -218,6 +218,21 @@
       "case": "where ctime is the creation time (Windows), a same-size in-place apm.yml save with its mtime set back is still the user's",
       "regression_test": "tests/unit/install/test_manifest_journal.py::test_where_ctime_is_the_creation_time_only_the_written_bytes_are_apms",
       "negative_control": "mutation: restore_overwrites_user trusts a matching write token without reading the bytes APM wrote -> this cell fails (the restore writes over the user's save)"
+    },
+    {
+      "case": "a deploy-snapshots folder that can be searched but not listed is unfinished evidence, never an empty store",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_an_unlistable_snapshots_folder_is_unfinished_evidence",
+      "negative_control": "mutation: unfinished_deploy lists the snapshots folder with Path.glob -> this cell fails (the unlistable folder reads as empty); install-deployment-journal-fs-safety now bans raw glob, rglob, iterdir, listdir, scandir and walk"
+    },
+    {
+      "case": "where no folder handle exists (Windows), a marker that is a link is refused before it is opened",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_marker_link_is_refused_where_no_folder_handle_exists",
+      "negative_control": "mutation: mark() opens the marker by path without the fallback link and identity check -> this cell fails (the record is appended to the linked file)"
+    },
+    {
+      "case": "an unlistable record store never reads as naming no workspace",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_an_unlistable_record_store_never_reads_as_naming_no_workspace",
+      "negative_control": "mutation: workspaces_naming returns [] when the record store cannot be listed -> this cell fails"
     }
   ],
   "regression_tests": [
@@ -266,7 +281,10 @@
     "tests/unit/install/test_unfinished_marker.py::test_an_unsearchable_record_store_is_evidence_and_keeps_the_marker",
     "tests/unit/install/test_unfinished_marker.py::test_an_apm_modules_swapped_for_a_link_while_marking_is_never_written_through",
     "tests/unit/install/test_unfinished_marker.py::test_an_unsearchable_deploy_store_stays_unfinished_evidence",
-    "tests/unit/install/test_manifest_journal.py::test_where_ctime_is_the_creation_time_only_the_written_bytes_are_apms"
+    "tests/unit/install/test_manifest_journal.py::test_where_ctime_is_the_creation_time_only_the_written_bytes_are_apms",
+    "tests/unit/install/test_unfinished_marker.py::test_an_unlistable_snapshots_folder_is_unfinished_evidence",
+    "tests/unit/install/test_unfinished_marker.py::test_a_marker_link_is_refused_where_no_folder_handle_exists",
+    "tests/unit/install/test_unfinished_marker.py::test_an_unlistable_record_store_never_reads_as_naming_no_workspace"
   ],
   "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots"
 }
