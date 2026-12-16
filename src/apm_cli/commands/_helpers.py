@@ -739,7 +739,7 @@ def explicit_policy_option(command):
 
 def exit_if_policy_bypass_refused(no_policy: bool) -> None:
     """Exit 1 with the one refusal line when a required admin policy file refuses a bypass."""
-    from ..policy.discovery import refuse_disabled_under_required_admin
+    from ..policy.admin_source import refuse_disabled_under_required_admin
     from ..utils.console import _rich_error
 
     refusal = refuse_disabled_under_required_admin(no_policy=no_policy)

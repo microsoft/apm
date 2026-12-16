@@ -240,21 +240,6 @@ def policy_disabled_by_env(*, requested: bool = False) -> bool:
     return required_admin_file() is None
 
 
-def refuse_disabled_under_required_admin(*, no_policy: bool) -> str | None:
-    """The one refusal line when ``--no-policy`` or ``APM_POLICY_DISABLE=1`` meets an
-    admin policy file that sets ``required: true`` (#3703 slice 2), or ``None``.
-
-    The only caller of the admin layer's refusal: every command and the install
-    policy gate ask here, so no bypass route skips it (#6724 review, QL ruling 4).
-    """
-    requested = policy_disabled_by_env(requested=True)
-    if not (no_policy or requested):
-        return None
-    from .admin_source import bypass_refusal
-
-    return bypass_refusal(no_policy=no_policy, disabled_by_env=requested)
-
-
 @memoized_per_invocation("policy-chain", keep=keep_policy_answer)
 def discover_policy_with_chain(
     project_root: Path,
@@ -291,10 +276,8 @@ def discover_policy_with_chain(
 
     Notes
     -----
-    The escape hatch (``--no-policy``, ``APM_POLICY_DISABLE=1``) is enforced by
-    the **callers** (the pipeline gate and ``install_preflight``) **before** this
-    function is invoked, so neither needs a ``no_policy`` parameter here. The
-    env-var check below stays as defence-in-depth for third-party callers.
+    Callers enforce ``--no-policy`` first; ``APM_POLICY_DISABLE=1`` is honoured here
+    too, and refused (an always-blocking result) under a required admin file.
 
     Returns
     -------
@@ -302,26 +285,12 @@ def discover_policy_with_chain(
         With merged effective policy and real chain_refs when inheritance
         is present.  Outcome is one of ``POLICY_DISCOVERY_OUTCOMES``.
     """
-    # -- Escape hatch (defence-in-depth) -------------------------------
-    # The CLI's --no-policy flag is handled by callers; this env-var
-    # check stays so third-party use of the API still respects the
-    # global disable switch.
+    # Escape hatch, defence-in-depth for API callers (the CLI refuses or honours it first).
     if policy_disabled_by_env():
         return PolicyFetchResult(outcome="disabled")
-    refusal = refuse_disabled_under_required_admin(no_policy=False)
-    if refusal is not None:
-        # A refused switch never resolves silently: the result always blocks, naming it.
-        from .admin_source import ADMIN_FILE_LABEL
-        from .selected_source import selected_source_failure
+    from .admin_source import admin_layer_for, compose_admin_layer
 
-        refused = PolicyFetchResult(error=refusal, outcome="cache_miss_fetch_fail")
-        return selected_source_failure(refused, "", label=ADMIN_FILE_LABEL)
-
-    from .admin_source import compose_admin_layer, discover_admin_layer
-
-    admin, admin_failure = discover_admin_layer(
-        project_root, no_cache=no_cache, cache_only=cache_only
-    )
+    admin, admin_failure = admin_layer_for(project_root, no_cache=no_cache, cache_only=cache_only)
     if admin_failure is not None:
         return admin_failure
     result = _discover_policy_below_admin(

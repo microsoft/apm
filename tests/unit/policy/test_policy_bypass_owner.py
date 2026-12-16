@@ -27,7 +27,7 @@ pytestmark = [
 ]
 
 _SRC = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
-_OWNER = ("policy/discovery.py", "refuse_disabled_under_required_admin")
+_OWNER = ("policy/admin_source.py", "refuse_disabled_under_required_admin")
 
 
 def _required_seam(monkeypatch, tmp_path) -> str:
@@ -131,7 +131,7 @@ _SWITCH_READERS = {
     ("install/phases/policy_gate.py", "_is_policy_disabled"): "refuses",
     ("personal/plan.py", "_project_policy"): "refuses",
     ("policy/install_preflight.py", "enforced_entry_policy"): "refuses",
-    ("policy/discovery.py", "refuse_disabled_under_required_admin"): "the owner",
+    ("policy/admin_source.py", "refuse_disabled_under_required_admin"): "the owner",
     ("policy/discovery.py", "discover_policy_with_chain"): "refuses",
     ("commands/audit.py", "_resolve_fail_on_drift"): "audit refuses at entry",
     ("install/noop_diff.py", "_policy_admits"): "install and update refuse at entry",

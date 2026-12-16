@@ -523,7 +523,7 @@ def resolve_trust_policy(
     is a discovery the caller already holds, from :func:`discover_trust_policy`.
     A bypass a required admin policy file refuses raises, naming the file.
     """
-    from .discovery import refuse_disabled_under_required_admin
+    from .admin_source import refuse_disabled_under_required_admin
 
     refusal = refuse_disabled_under_required_admin(no_policy=no_policy)
     if refusal is not None:

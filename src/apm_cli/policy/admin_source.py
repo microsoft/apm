@@ -222,15 +222,6 @@ def read_trusted(path: Path, *, system: bool) -> bytes:
     changed by anyone but an administrator.
     """
     path = Path(os.path.abspath(path))
-    try:
-        # Fast path: an absent file costs one lstat and no open (lstat, so a dangling
-        # link is never absent). A file created after it is the same as one read a
-        # moment earlier; the walk checks it.
-        os.lstat(path)
-    except FileNotFoundError as exc:
-        raise AdminFileAbsent(str(path)) from exc
-    except OSError:
-        pass  # EACCES, ENOTDIR, ELOOP and the rest: the walk names the refusal
     if os.name == "nt":
         try:
             descriptor = os.open(path, _FILE_FLAGS)
@@ -245,6 +236,15 @@ def read_trusted(path: Path, *, system: bool) -> bytes:
                 return handle.read()
         finally:
             os.close(descriptor)
+    try:
+        # POSIX fast path (Windows checks squattable folders first): an absent file
+        # costs one lstat and no open (lstat, so a dangling link is never absent). A
+        # file created after it is the same as one read a moment earlier.
+        os.lstat(path)
+    except FileNotFoundError as exc:
+        raise AdminFileAbsent(str(path)) from exc
+    except OSError:
+        pass  # EACCES, ENOTDIR, ELOOP and the rest: the walk names the refusal
     owners = _owners(system)
     directory, parent = _open_trusted_parent(path.parent, owners)
     shown = parent / path.name
@@ -376,6 +376,35 @@ def bypass_refusal(*, no_policy: bool, disabled_by_env: bool) -> str | None:
         f"{bypass} is refused: {layer.label} sets required: true. "
         "Only an administrator can change or remove that file."
     )
+
+
+def refuse_disabled_under_required_admin(*, no_policy: bool) -> str | None:
+    """The one refusal line when ``--no-policy`` or ``APM_POLICY_DISABLE=1`` meets an
+    admin policy file that sets ``required: true`` (#3703 slice 2), or ``None``.
+
+    The only caller of the admin layer's refusal: every command and the install
+    policy gate ask here, so no bypass route skips it (#6724 review, QL ruling 4).
+    """
+    from .discovery import policy_disabled_by_env
+
+    requested = policy_disabled_by_env(requested=True)
+    if not (no_policy or requested):
+        return None
+    return bypass_refusal(no_policy=no_policy, disabled_by_env=requested)
+
+
+def admin_layer_for(
+    project_root: Path, *, no_cache: bool, cache_only: bool
+) -> tuple[PolicyFetchResult | None, PolicyFetchResult | None]:
+    """The admin layer for discovery, or the always-blocking failure that names a
+    refused ``APM_POLICY_DISABLE=1`` (a refused switch never resolves silently)."""
+    refusal = refuse_disabled_under_required_admin(no_policy=False)
+    if refusal is not None:
+        from .selected_source import selected_source_failure
+
+        refused = PolicyFetchResult(error=refusal, outcome="cache_miss_fetch_fail")
+        return None, selected_source_failure(refused, "", label=ADMIN_FILE_LABEL)
+    return discover_admin_layer(project_root, no_cache=no_cache, cache_only=cache_only)
 
 
 def discover_admin_layer(
