@@ -673,6 +673,13 @@ def test_hc_all_01(lifecycle_world: World, target, scope) -> None:
     scene.witness("HC-ALL-01", before, result, Evidence(exit=0, present={scene.root_id: [skill]}))
 
 
+@pytest.mark.home_harnesses  # QL (#6608): home detection stays covered beside the default
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01", scope=harness_contract.PROJECT))
+def test_hc_all_01_with_home_harnesses(lifecycle_world: World, target, scope) -> None:
+    """The same cell with the developer's harness homes present (personal targets)."""
+    test_hc_all_01(lifecycle_world, target, scope)
+
+
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01", scope=harness_contract.PROJECT))
 def test_hc_all_01_with_no_declared_targets(lifecycle_world: World, target, scope) -> None:
     """Negative control (#6608, rule (e)): no ``targets:`` key, the old row verbatim."""

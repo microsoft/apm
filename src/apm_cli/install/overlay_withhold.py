@@ -208,7 +208,14 @@ def retire_unstated(ctx, gone: set[str]) -> None:
     root = ctx.project_root
     keep = {path for path, entry in load_receipt(root).items() if not entry.consumers <= gone}
     local = set(getattr(ctx, "local_deployed_files", ()) or ())
-    name_kept_personal(ctx, retire_personal(root, keep | local).kept_edited)
+    retired = retire_personal(root, keep | local)
+    if retired.deleted and getattr(ctx, "logger", None):
+        _record_hint(
+            ctx,
+            f"Removed {len(retired.deleted)} personal file(s) of {', '.join(sorted(gone))}: "
+            "no --target names it now and it is not saved for this clone.",
+        )
+    name_kept_personal(ctx, retired.kept_edited)
 
 
 def unstated_receipt(project_root: Path, manifest) -> set[str]:

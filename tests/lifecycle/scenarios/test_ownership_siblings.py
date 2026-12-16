@@ -174,6 +174,34 @@ def test_prune_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
     _survives(scenario, tree, "prune", "p-exec-mcp")
 
 
+@pytest.mark.home_harnesses  # QL (#6608): home detection stays covered beside the default
+def test_prune_keeps_unmanaged_and_sibling_with_home_harnesses(lifecycle_world) -> None:
+    """The same cell with the developer's harness homes present: claude is personal, so
+    prune also retires the dropped package's personal claude copy (its receipt and
+    exclude line go with it); every unmanaged and sibling file still survives."""
+    scenario, tree = _start(lifecycle_world, ("p-skill", "p-exec"))
+    scenario.run("install p-skill p-exec")
+    scenario.run("approve p-exec")
+    scenario.run("install")
+    _note(scenario, tree, "p-skill")
+    scenario.drop_from_manifest("p-skill")
+
+    step = scenario.run("prune")
+    assert_changes(
+        step.changed,
+        (
+            "project:apm.lock.yaml",
+            "project:apm_modules/_local/p-skill*",
+            "project:.agents/skills/p-skill/SKILL.md",
+            "project:.claude/skills/p-skill/SKILL.md",
+            _OVERLAY_STATE,
+            "project:.git/info/exclude",
+        ),
+        label="prune",
+    )
+    _survives(scenario, tree, "prune", "p-exec-mcp")
+
+
 def test_prune_retires_a_dropped_packages_personal_copy(lifecycle_world) -> None:
     """#5955 S4: the user's own untracked .claude makes claude a personal harness;
     prune retires a dropped package's personal copy as uninstall does, and the

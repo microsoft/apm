@@ -775,6 +775,58 @@ def test_ci_and_frozen_honour_a_stated_out_of_team_target(tmp_path: Path, mode: 
     assert not any(p.exists() for p in cursor), _args(bob, plain)
 
 
+def _receipted(dev: Dev, harness: str) -> list[Path]:
+    state = json.loads((dev.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    files = state["receipt"]["files"]
+    return [dev.project / p for p, e in files.items() if harness in e.get("consumers", [harness])]
+
+
+def test_a_detected_harness_named_by_target_is_kept_by_a_plain_install(tmp_path: Path) -> None:
+    # #6608 :634 (QL ruling): a harness also detected at home is this run's personal
+    # target, so a plain install after `--target` keeps its files: no retire, no rewrite.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness=("claude", "cursor"))
+    first = bob.apm("install", "--target", "cursor")
+    assert first.returncode == 0, _args(bob, first)
+    files = _receipted(bob, "cursor")
+    assert files and all(p.is_file() for p in files), _args(bob, first)
+    stamps = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in files}
+
+    plain = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, plain))
+    assert plain.returncode == 0, args
+    assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in files} == stamps, args
+    assert "personal file(s) of" not in plain.stdout + plain.stderr, args
+
+
+def test_an_undetected_target_override_is_retired_once_then_replays_fast(tmp_path: Path) -> None:
+    # #6608 :634 (QL ruling): a harness only --target named, not detected or saved, is
+    # retired by the next plain install with one notice; the replay declines only then.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    bob.env["APM_INSTALL_FAST_PATH"] = "trace"
+    assert bob.apm("install").returncode == 0
+    first = bob.apm("install", "--target", "cursor")
+    assert first.returncode == 0, _args(bob, first)
+    files = _receipted(bob, "cursor")
+    assert files and all(p.is_file() for p in files), _args(bob, first)
+
+    plain = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, plain))
+    text = " ".join((plain.stdout + plain.stderr).split())
+    assert plain.returncode == 0, args
+    assert not any(p.exists() for p in files), args
+    assert text.count("personal file(s) of cursor") == 1, args
+    assert "full run (personal harness set changed)" in plain.stderr, args
+    again = bob.apm("install")
+    assert again.returncode == 0, _args(bob, again)
+    assert "full run (personal harness set changed)" not in again.stderr, _args(bob, again)
+
+
 def test_narrowing_the_team_keeps_the_former_team_harness_local_lock_records(
     tmp_path: Path,
 ) -> None:
