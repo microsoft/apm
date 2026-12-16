@@ -2524,6 +2524,54 @@ def test_a_target_policy_judges_where_the_team_lsp_write_lands(tmp_path: Path) -
     assert "copilot" in result.stdout + result.stderr, args
 
 
+def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
+    tmp_path: Path,
+) -> None:
+    # #6608 QL FPpH4 (fail closed): a server only a dependency's manifest declares is
+    # unknown to the policy check on a first install, so the service stage writes it
+    # to no target policy did not judge: one [!] names it, the rest of the run proceeds.
+    from tests.lifecycle.world.packages import INERT_COMMAND
+
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "packages/lspdep/apm.yml",
+        "name: lspdep\nversion: 1.0.0\ndependencies:\n"
+        f"  lsp:\n    - name: dep-lsp\n      command: {INERT_COMMAND}\n"
+        "      args: [--stdio]\n      extensionToLanguage:\n        .fixture: fixture\n",
+    )
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n    - path: ./packages/lspdep\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup with a dependency LSP server")
+    bob = world.dev("bob", harness="claude")
+    lsp = bob.project / ".github" / "lsp.json"
+    lsp.unlink(missing_ok=True)  # the service write would create it for this run
+    (bob.project / "apm.lock.yaml").unlink(missing_ok=True)  # a first install
+    policy = tmp_path / "claude-only.yml"
+    policy.write_text(
+        'name: claude-only\nversion: "1.0"\nenforcement: block\n'
+        "compilation:\n  target:\n    allow:\n      - claude\n",
+        encoding="utf-8",
+    )
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = bob.apm("install", "--target", "claude")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert not lsp.exists(), args
+    warned = [line for line in result.stdout.splitlines() if "[!]" in line and "dep-lsp" in line]
+    assert len(warned) == 1, args
+    assert (bob.project / ".claude" / "skills" / "review").is_dir(), args
+
+
 def test_outside_git_an_undeclared_target_gets_its_mcp_servers_as_before(tmp_path: Path) -> None:
     # #6608 review :857: no overlay outside git, so MCP/LSP keep legacy semantics.
     world = TeamWorld(tmp_path)
