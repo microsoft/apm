@@ -173,13 +173,18 @@ def test_copilot_app_database_root_blocks_no_project_discovery(
     assert "./.claude/skills/demo" in (cwd / "apm.yml").read_text("utf-8")
 
 
-@pytest.mark.parametrize("outside", [True, False], ids=["outside-home", "inside-home"])
+@pytest.mark.parametrize(
+    ("outside", "ci"),
+    [(True, True), (True, False), (False, False)],
+    ids=["outside-home-ci", "outside-home", "inside-home"],
+)
 def test_a_hermes_home_outside_the_home_folder_is_named_not_blocking(
-    tmp_path: Path, apm_binary_path: Path, outside: bool
+    tmp_path: Path, apm_binary_path: Path, outside: bool, ci: bool
 ) -> None:
     """#6784 review (QL split ruling): an env-configured target root outside the scan root
-    is not scanned; it is named once with [i] and never blocks --apply. Inside HOME the
-    same HERMES_HOME is discovered (control)."""
+    is not scanned; it is named once with [i] and never blocks --apply. In CI it is named
+    by its local-path label, never its parents (#6357). Inside HOME the same HERMES_HOME
+    is discovered (control)."""
     env = _env(tmp_path)
     hermes = (env.work_root / "external-hermes") if outside else (env.home / "alt-hermes")
     _skill(hermes, "skills")
@@ -187,13 +192,15 @@ def test_a_hermes_home_outside_the_home_folder_is_named_not_blocking(
     cwd = env.work_root / "cwd"
     cwd.mkdir()
     run_env = {**env.subprocess_env(), "HERMES_HOME": str(hermes)}
+    if ci:
+        run_env["CI"] = "true"
     runner = ApmLifecycleRunner((str(apm_binary_path),))
 
     result = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=run_env)
 
     assert result.returncode == 0, result.stdout + result.stderr
     report = json.loads(result.stdout)
-    hermes_findings = [f for f in report["findings"] if "hermes" in f["path"]]
+    named = [f for f in report["findings"] if "outside the home folder" in f["reason"]]
     applied = runner.run(
         ("init", "--discover", "--apply", "--yes", "--global"), cwd=cwd, env=run_env
     )
@@ -202,17 +209,23 @@ def test_a_hermes_home_outside_the_home_folder_is_named_not_blocking(
     declared = (env.config_root / "apm.yml").read_text("utf-8")
     assert "kept" in declared, declared
     if outside:
-        (finding,) = hermes_findings
+        (finding,) = named
+        label = finding["path"]
         assert finding["status"] == "unsupported", finding
+        if ci:
+            assert label.startswith("[local-path] skills #"), finding
+            assert "external-hermes" not in result.stdout + said, said
+        else:
+            assert label == str(hermes / "skills"), finding
         assert finding["reason"] == (
-            f"hermes skills at {hermes / 'skills'} are outside the home folder and were not scanned"
+            f"hermes skills at {label} are outside the home folder and were not scanned"
         ), finding
-        assert [line for line in said.splitlines() if "outside the home folder" in line] == [
-            line for line in said.splitlines() if line.startswith("[i]") and "hermes" in line
-        ] and said.count("outside the home folder") == 1, said
+        lines = [line for line in said.splitlines() if "outside the home folder" in line]
+        assert lines == [f"[i] unsupported: {label} -- {finding['reason']}"], said
         assert "external-hermes" not in declared, declared
     else:
-        found = {f["path"]: f["status"] for f in hermes_findings}
+        assert named == [], named
+        found = {f["path"]: f["status"] for f in report["findings"] if "alt-hermes" in f["path"]}
         assert found == {"alt-hermes/skills/demo": "supported"}, found
 
 

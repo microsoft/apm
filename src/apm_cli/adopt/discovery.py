@@ -191,13 +191,16 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
     root_contexts = {root / name for name in catalog_root_context_markers()}
     for path, kind in _inventory(root, user_scope=user_scope):
         if kind.startswith("outside:"):
+            from apm_cli.core.json_envelope import local_path_field
+
             where = "the home folder" if user_scope else "the project"
+            label = local_path_field(path, mode="text")  # CI logs never name its parents
             findings.append(
                 {
-                    "path": str(path),
+                    "path": label,
                     "kind": "native",
                     "status": "unsupported",
-                    "reason": f"{kind[8:]} skills at {path} are outside {where} and were not scanned",
+                    "reason": f"{kind[8:]} skills at {label} are outside {where} and were not scanned",
                     "dependency": None,
                 }
             )
