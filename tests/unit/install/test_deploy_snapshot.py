@@ -3461,20 +3461,30 @@ def test_a_link_free_journal_never_rescans_its_units(tmp_path: Path, apm_home: P
     assert asked[-1] == (1, "link"), asked  # the target is keyed by its one journaled link
 
 
-@pytest.mark.parametrize(
-    "bytes_", [b"{not json\n", b"\xff\xfe{\n", b""], ids=["json", "undecodable", "empty"]
-)
-def test_a_journal_torn_past_parsing_is_set_aside_and_replay_goes_on(
-    tmp_path: Path, apm_home: Path, bytes_: bytes
+def _cut(journal: bytes, shape: str) -> bytes:
+    """*journal* as a kill (torn) or corruption leaves it (QL #6649 split)."""
+    header, rest = journal.split(b"\n", 1)
+    return {
+        "empty": b"",
+        "tail": journal.rstrip(b"\n")[:-5],  # the last line cut short, the rest intact
+        "header-prefix": header[:18],  # a kill inside the header's first write
+        "first-line": b"{not json\n" + rest,
+        "middle-line": header + b"\nnot json\n" + rest,
+        "undecodable": b"\xff\xfe{\n" + rest,
+    }[shape]
+
+
+@pytest.mark.parametrize("shape", ["empty", "tail", "header-prefix"])
+def test_a_journal_torn_by_a_kill_is_set_aside_and_replay_goes_on(
+    tmp_path: Path, apm_home: Path, shape: str
 ) -> None:
-    """#6649 (b): a header that does not decode or parse is a torn write. Replay keeps the
-    store, byte for byte, names it once and lets the install go on, so the remedy a
-    reader prints (``apm install``) resolves it."""
+    """#6649 (b), QL: a kill can only cut the last line short (the journal is write-ahead),
+    so only that is a torn write. Replay keeps the store, byte for byte, names it once and
+    lets the install go on, so the remedy a reader prints (``apm install``) resolves it."""
     project = tmp_path / "project"
     store = _killed_journal(apm_home, project, project / "a.md")
     journal = store / "journal.jsonl"
-    # A kill before the header leaves the journal empty (#6649 review, :451).
-    torn = bytes_ + journal.read_bytes().split(b"\n", 1)[1] if bytes_ else b""
+    torn = _cut(journal.read_bytes(), shape)
     journal.write_bytes(torn)
 
     outcome = _replay(apm_home, project)
@@ -3484,6 +3494,24 @@ def test_a_journal_torn_past_parsing_is_set_aside_and_replay_goes_on(
     assert [path for path, _ in outcome.kept] == [str(kept)]
     assert (project / "a.md").read_bytes() == b"killed\n"
     assert _replay(apm_home, project).retained == (), "a set-aside store replays again"
+
+
+@pytest.mark.parametrize("shape", ["first-line", "middle-line", "undecodable"])
+def test_a_corrupt_journal_is_kept_and_refused(tmp_path: Path, apm_home: Path, shape: str) -> None:
+    """#6649, QL: a complete line that does not parse is no kill signature. The store is
+    kept and the install refused, never continued over an unrolled-back deploy."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    project = tmp_path / "project"
+    store = _killed_journal(apm_home, project, project / "a.md")
+    journal = store / "journal.jsonl"
+    journal.write_bytes(_cut(journal.read_bytes(), shape))
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+
+    assert "corrupt" in " ".join(reason for _path, reason in kept.value.issues)
+    assert (project / "a.md").read_bytes() == b"killed\n"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX owner and mode bits")

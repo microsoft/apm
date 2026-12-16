@@ -23,7 +23,7 @@
       "regression_tests": [
         "tests/integration/test_pair_reader_durability_matrix.py::test_running_the_remedy_a_reader_prints_resolves_the_record",
         "tests/unit/install/test_manifest_journal.py::test_a_record_torn_past_parsing_is_set_aside_and_the_install_goes_on",
-        "tests/unit/install/test_deploy_snapshot.py::test_a_journal_torn_past_parsing_is_set_aside_and_replay_goes_on",
+        "tests/unit/install/test_deploy_snapshot.py::test_a_journal_torn_by_a_kill_is_set_aside_and_replay_goes_on",
         "tests/unit/test_cli_unfinished_install_gate.py::test_the_remedy_for_an_unreadable_record_runs_in_its_scope"
       ],
       "why_missed": "remedy cells never ran the printed command against the installer's own refusal",
@@ -36,7 +36,7 @@
     },
     {
       "case": "an empty journal is a torn write",
-      "regression_test": "tests/unit/install/test_deploy_snapshot.py::test_a_journal_torn_past_parsing_is_set_aside_and_replay_goes_on",
+      "regression_test": "tests/unit/install/test_deploy_snapshot.py::test_a_journal_torn_by_a_kill_is_set_aside_and_replay_goes_on",
       "negative_control": "mutation: _read_manifest raises ValueError('journal manifest has no header') for no lines -> [empty] fails with JournalReplayError"
     },
     {
@@ -242,7 +242,6 @@
     "tests/unit/install/test_unfinished_marker.py::test_a_settled_install_leaves_apm_modules_as_it_found_it",
     "tests/integration/test_pair_reader_durability_matrix.py::test_running_the_remedy_a_reader_prints_resolves_the_record",
     "tests/unit/install/test_manifest_journal.py::test_a_record_torn_past_parsing_is_set_aside_and_the_install_goes_on",
-    "tests/unit/install/test_deploy_snapshot.py::test_a_journal_torn_past_parsing_is_set_aside_and_replay_goes_on",
     "tests/unit/test_cli_unfinished_install_gate.py::test_the_remedy_for_an_unreadable_record_runs_in_its_scope",
     "tests/unit/install/test_deploy_snapshot.py::test_a_journal_found_not_private_as_it_is_read_stays_a_refusal",
     "tests/unit/install/test_manifest_journal.py::test_a_record_nested_too_deeply_is_refused_cleanly_and_skipped_by_discovery",
@@ -285,7 +284,10 @@
     "tests/unit/install/test_unfinished_marker.py::test_an_unlistable_snapshots_folder_is_unfinished_evidence",
     "tests/unit/install/test_unfinished_marker.py::test_a_marker_link_is_refused_where_no_folder_handle_exists",
     "tests/unit/install/test_unfinished_marker.py::test_an_unlistable_record_store_never_reads_as_naming_no_workspace",
-    "tests/unit/install/test_read_set_gates.py::test_a_no_op_that_marks_and_clears_its_workspace_still_records"
+    "tests/unit/install/test_read_set_gates.py::test_a_no_op_that_marks_and_clears_its_workspace_still_records",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_journal_torn_by_a_kill_is_set_aside_and_replay_goes_on",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_corrupt_journal_is_kept_and_refused",
+    "tests/integration/test_abandoned_deploy_journal_replay_lifecycle.py::test_a_malformed_journal_is_kept_and_reported_not_applied"
   ],
-  "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots; mutation: src/apm_cli/install/read_set.py ReadSet.at returns None -> tests/unit/install/test_read_set_gates.py::test_a_no_op_that_marks_and_clears_its_workspace_still_records fails on 'assert clean == []' (the marker's held-folder open and removal are doubted, so no re-pass records)"
+  "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots; mutation: src/apm_cli/install/read_set.py ReadSet.at returns None -> tests/unit/install/test_read_set_gates.py::test_a_no_op_that_marks_and_clears_its_workspace_still_records fails on 'assert clean == []' (the marker's held-folder open and removal are doubted, so no re-pass records); mutation: src/apm_cli/install/journal_modes.py journal_lines raises JournalUnparsable for a complete line that does not parse -> tests/unit/install/test_deploy_snapshot.py::test_a_corrupt_journal_is_kept_and_refused fails (DID NOT RAISE JournalReplayError: a corrupt journal set aside and the install continued over its unrolled-back deploy)"
 }

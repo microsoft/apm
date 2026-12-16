@@ -438,17 +438,14 @@ def _read_manifest(
     """Parse ``journal.jsonl``; raise ``ValueError`` when it is not a journal."""
     # The store is this user's alone (#5134).
     _modes.require_private_store(store, allow_group_home=allow_group_home)
-    try:
-        text = _modes.read_private_journal(store / _MANIFEST)
-        lines = [json.loads(line) for line in text.splitlines() if line.strip()]
+    try:  # a kill-torn tail is set aside; any other unparsable line is corrupt (#6649)
+        lines = _modes.journal_lines(_modes.read_private_journal(store / _MANIFEST))
     except OSError as exc:
         raise ValueError(f"journal manifest unreadable: {exc}") from exc
     except RecursionError:
         raise ValueError("journal manifest is nested too deeply") from None
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:  # torn write; NOT_PRIVATE refuses
-        raise _modes.JournalUnparsable(f"its journal cannot be parsed ({exc})") from None
-    if not lines:  # a kill before the header: a torn write too (#6649)
-        raise _modes.JournalUnparsable("its journal is empty")
+    except UnicodeDecodeError as exc:  # the journal is ASCII JSON: never a kill's tail
+        raise ValueError(f"journal manifest is corrupt ({exc})") from None
     if not isinstance(lines[0], dict):
         raise ValueError("journal manifest has no header")
     header = lines[0]

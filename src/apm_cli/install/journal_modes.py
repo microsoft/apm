@@ -482,6 +482,43 @@ def _close_quietly(fd: int) -> None:
         os.close(fd)
 
 
+# Every deploy journal starts with its header, written with sorted keys (deploy_snapshot).
+_HEADER_START = '{"format": "apm-deploy-journal"'
+
+
+def journal_lines(text: str) -> list[Any]:
+    """A deploy journal's JSON lines, telling a kill-torn tail from corruption (#6649).
+
+    The journal is write-ahead and append-only: each line is flushed before the write
+    it names starts, so a kill can only cut the LAST line short. TORN
+    (:class:`JournalUnparsable`: set aside, the install goes on): an empty file; a
+    partial last line after complete lines that all parse; a lone partial line that is
+    a prefix of a journal header. CORRUPT (``ValueError``: kept and reported): any
+    complete line that does not parse, or a lone line that cannot start a header.
+    """
+    import json
+
+    if not text.strip():
+        raise JournalUnparsable("its journal is empty")
+    *complete, tail = text.split("\n")  # a final newline leaves an empty tail
+    lines = []
+    for line in filter(str.strip, complete):
+        try:
+            lines.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"journal manifest is corrupt ({exc})") from None
+    if tail.strip():
+        try:
+            lines.append(json.loads(tail))
+        except json.JSONDecodeError as exc:
+            lone = not any(line.strip() for line in complete)
+            prefix = _HEADER_START.startswith(tail) or tail.startswith(_HEADER_START)
+            if lone and not prefix:
+                raise ValueError(f"journal manifest is corrupt ({exc})") from None
+            raise JournalUnparsable(f"its journal cannot be parsed ({exc})") from None
+    return lines
+
+
 class JournalUnparsable(ValueError):
     """A journal whose bytes do not decode or parse: a torn write, never a trust failure.
 
