@@ -267,6 +267,33 @@ def test_a_kept_folder_swapped_for_a_link_before_deploy_is_refused(tmp_path: Pat
         )
 
 
+@_KEEPS
+@pytest.mark.parametrize("swap", ["link", "folder"])
+def test_a_kept_image_root_replaced_before_integrate_is_not_kept(tmp_path: Path, swap: str) -> None:
+    """Integrate keeps only the very folder the keep proved: a root swapped for a link
+    (to a copy missing a member) or for another folder at the same path is recopied,
+    never kept under the old seal and digests."""
+    import shutil
+
+    from apm_cli.install.phases.local_content import kept_local_image
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    assert kept_local_image(ctx, _KEY, image) is not None
+    other = tmp_path / "other"
+    shutil.copytree(image, other)
+    (other / "skills" / "a" / "SKILL.md").unlink()
+    shutil.rmtree(image)
+    if swap == "link":
+        image.symlink_to(other, target_is_directory=True)
+    else:
+        other.rename(image)
+
+    assert kept_local_image(ctx, _KEY, image) is None
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 def test_a_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
     """chmod +x on a source file changes what the copier writes, so the image is recopied."""
