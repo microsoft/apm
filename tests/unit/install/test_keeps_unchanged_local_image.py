@@ -326,3 +326,49 @@ def test_an_in_place_rewrite_with_its_mtime_restored_is_refused(tmp_path: Path) 
 
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
         read_sealed(member)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX links")
+def test_a_folder_swapped_for_a_link_during_the_walk_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TOCTOU on a folder: listed as a folder, then swapped for a link to a same-content
+    folder outside the image before the walk descends. Following it would prove files
+    outside the image; the walk refuses, so the image is recopied."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    target = image / "skills" / "a"
+    outside = tmp_path / "outside-a"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text(_FILES["skills/a/SKILL.md"], encoding="utf-8")
+    real_scandir = os.scandir
+    swapped = []
+    parents_of_a = []
+
+    class _Listing:
+        """The source is listed first, then the image: swap when the image's
+        ``skills`` folder (the second one holding ``a``) has been listed."""
+
+        def __init__(self, directory):
+            self._inner = real_scandir(directory)
+            self._entries = list(self._inner)
+            if any(entry.name == "a" for entry in self._entries):
+                parents_of_a.append(directory)
+            if not swapped and len(parents_of_a) == 2 and not target.is_symlink():
+                held = tmp_path / "held-a"
+                target.rename(held)
+                target.symlink_to(outside, target_is_directory=True)
+                swapped.append(held)
+
+        def __enter__(self):
+            return iter(self._entries)
+
+        def __exit__(self, *exc):
+            self._inner.close()
+
+    monkeypatch.setattr(os, "scandir", _Listing)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert swapped, "the folder was never swapped"
+    assert ctx.kept_local_images == {}
