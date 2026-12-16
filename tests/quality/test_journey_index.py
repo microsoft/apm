@@ -265,7 +265,7 @@ def test_a_rejected_slot_value_never_runs_the_advice(tmp_path: Path) -> None:
     """A step whose values name an unprinted slot fails before anything runs (#6745)."""
     from types import SimpleNamespace
 
-    from tests.lifecycle.journeys.test_journeys import _JourneyModel
+    from tests.lifecycle.journeys.test_journeys import JourneyRun
 
     ran: list[str] = []
 
@@ -279,7 +279,7 @@ def test_a_rejected_slot_value_never_runs_the_advice(tmp_path: Path) -> None:
     action = {"advice": advice, "values": {"<url>": "https://mirror.test", "<token>": "x"}}
     world = SimpleNamespace(project=tmp_path)
 
-    found = _JourneyModel._remediate(_Model(), world, [action], f"Run '{advice}' to fix it.")
+    found = JourneyRun._remediate(_Model(), world, [action], f"Run '{advice}' to fix it.")
 
     assert found == [f"advice '{advice}' prints no slot '<token>' to fill"]
     assert ran == []
