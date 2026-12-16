@@ -699,6 +699,18 @@ def test_lock_commit_backstop_catches_a_lockfile_build_without_the_backstop() ->
             "pinned_by_parent=reference != parent_dep.reference,",
             id="nested-child-drops-inherited-marker",
         ),
+        pytest.param(
+            "kind = pin_policy.declarer_kind(parent_dep, declared_by_package=parent_pkg is not None)\n"
+            "        return not pin_policy.names_consumer_paths(kind)",
+            "src = str(parent_pkg.source)\n"
+            '        return "/" in src and not src.startswith("_local/")',
+            id="remote-parent-gate-restores-source-heuristic",
+        ),
+        pytest.param(
+            "kind = pin_policy.declarer_kind(parent_dep, declared_by_package=True)",
+            "kind = pin_policy.DeclarerKind.GIT",
+            id="expansion-gate-skips-declarer-kind",
+        ),
     ],
 )
 def test_same_repo_child_commit_cannot_bypass_the_pin_owner(

@@ -139,7 +139,7 @@ class ImmutableRequirements:
 
         Proposed OpenAPM 0.1.93 req-mf-016 clause (e)(2) (#2818): a same-repository
         child comes from its declarer's snapshot, so a lock row recording another
-        commit for it is refused, naming both commits.
+        commit for it is the immutable-requirement conflict, naming both commits.
         """
         if not is_full_revision_pin(dep.reference) or self._lockfile is None:
             return
@@ -147,12 +147,15 @@ class ImmutableRequirements:
         recorded = getattr(locked, "resolved_commit", None)
         if not is_full_revision_pin(recorded):
             return
-        inherited, recorded = dep.reference.strip().lower(), recorded.strip().lower()
-        if inherited != recorded:
-            raise ImmutableRequirementError(
-                f"--frozen: {self._chain(node)} is fetched at its parent's commit {inherited}, "
-                f"but apm.lock.yaml records it at {recorded}. {FROZEN_LOCKFILE_STALE.sentence()}"
-            )
+        key = dep.get_unique_key()
+        locked_chain = f"apm.lock.yaml -> {key}@{display_ref(locked.resolved_ref) or 'HEAD'}"
+        self._require_equal(
+            locked_chain,
+            recorded.strip().lower(),
+            self._chain(node),
+            dep.reference.strip().lower(),
+            key,
+        )
 
     def _chain(self, node: DependencyNode) -> str:
         parts = []
