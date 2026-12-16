@@ -217,3 +217,46 @@ def test_a_project_override_keeps_the_user_lock_package(
     assert plugin["source"]["package"] == "acme/commit-commands", plugin
     assert location["package"] == "commit-commands@aaaaaaa", plugin
     assert location["status"] != "untracked", plugin
+
+
+def test_a_same_id_entry_of_another_harness_never_folds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Claude project declaration never folds into a Codex user cache entry with the same
+    id: each keeps its own row and scope, so the project lock never judges the Codex entry
+    (#6764 review)."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    (home / ".codex" / "plugins" / "cache" / "shared-market" / "kit").mkdir(parents=True)
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude, codex]\n", "utf-8"
+    )
+    (project / "apm.lock.yaml").write_text("lockfile_version: [\n", "utf-8")
+    (project / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"kit@shared-market": True}}), "utf-8"
+    )
+    monkeypatch.chdir(project)
+
+    listed = _list("-f", "json")
+
+    assert listed.exit_code == 0, listed.output
+    rows = [
+        item
+        for item in json.loads(listed.stdout)["items"]
+        if item["kind"] == "plugin" and item["name"] == "kit"
+    ]
+    codex = [row for row in rows if ".codex" in row["source"]["where"]]
+    claude = [row for row in rows if ".claude" in row["source"]["where"]]
+    assert len(codex) == 1 and len(claude) == 1, rows
+    assert codex[0]["scope"] == "user", codex
+    assert codex[0]["source"]["layer"] != "not-checked", codex
+    (location,) = codex[0]["locations"]
+    assert location["status"] == "untracked", codex
+    assert claude[0]["scope"] == "project", claude
