@@ -189,8 +189,9 @@ class SemverRange:
     """A parsed range: OR-ed alternatives, each an AND of comparators."""
 
     alternatives: tuple[tuple[_Comparator, ...], ...]
-    # [major, minor, patch] tuples the range names with a pre-release (section 7.3.1).
-    prerelease_tuples: frozenset[tuple[int, int, int]]
+    # Per alternative, the [major, minor, patch] tuples it names with a
+    # pre-release (section 7.3.1); node-semver scopes the opt-in to that set.
+    prerelease_tuples: tuple[frozenset[tuple[int, int, int]], ...]
 
 
 def _bound(major: int, minor: int, patch: int, prerelease: str = "") -> SemVer:
@@ -332,9 +333,10 @@ def _parse_alternative(text: str) -> tuple[_Comparator, ...] | None:
     return tuple(comparators)
 
 
-# A value written as a range: an operator prefix, ``||``, a spaced hyphen or a wildcard part.
+# A value written as a range: an operator prefix, ``||``, a spaced hyphen or a
+# wildcard part that ends its token (``1.x``, not the literal ``1.xml``).
 _RANGE_SHAPE_RE = re.compile(
-    r"^(?:>=|<=|>|<|\^|~|=)|\||(?:^|\s)-(?:\s|$)|^\d+\.(?:\d+\.)?[xX*]|^[xX*]$"
+    r"^(?:>=|<=|>|<|\^|~|=)|\||(?:^|\s)-(?:\s|$)|^\d+\.(?:\d+\.)?[xX*](?:\.[\dxX*]+)?(?:[\s,]|$)|^[xX*]$"
 )
 
 
@@ -382,17 +384,23 @@ def parse_range(range_spec: str) -> SemverRange | None:
     if not spec:
         return None
     alternatives = []
+    named: list[frozenset[tuple[int, int, int]]] = []
     for text in spec.split("||"):
         parsed = _parse_alternative(text)
         if parsed is None:
             return None
         alternatives.append(parsed)
-    named: set[tuple[int, int, int]] = set()
-    for token in re.split(r"[\s,|]+", spec):
+        named.append(_prerelease_tuples_named(text))
+    return SemverRange(tuple(alternatives), tuple(named))
+
+
+def _prerelease_tuples_named(text: str) -> frozenset[tuple[int, int, int]]:
+    named = set()
+    for token in re.split(r"[\s,]+", text.strip()):
         operand = parse_semver(token.lstrip("<>=^~"))
         if operand is not None and operand.is_prerelease:
             named.add((operand.major, operand.minor, operand.patch))
-    return SemverRange(tuple(alternatives), frozenset(named))
+    return frozenset(named)
 
 
 _CMP = {
@@ -425,18 +433,23 @@ def satisfies_range(version: SemVer, range_spec: str) -> bool:
 def prerelease_allowed(version: SemVer, range_spec: str) -> bool:
     """Whether *version* may be selected for *range_spec* (OpenAPM v0.1 section 7.3.1).
 
-    A release is always eligible. A pre-release is eligible only when the
-    range names a pre-release on the same ``[major, minor, patch]`` tuple, so
-    an exact pre-release pin selects that tag while ``>=1.0.0`` never selects
-    ``2.0.0-beta``. The one owner for registry, git-tag and marketplace
-    ``version:`` selection (#3466, #5982).
+    A release is always eligible. A pre-release is eligible only through a
+    ``||`` alternative that names a pre-release on the same ``[major, minor,
+    patch]`` tuple and that the version satisfies, so an exact pre-release pin
+    selects that tag, ``>=1.0.0`` never selects ``2.0.0-beta`` and
+    ``* || =1.2.3-beta.1`` never selects ``1.2.3-beta.2``. The one owner for
+    registry, git-tag and marketplace ``version:`` selection (#3466, #5982).
     """
     if not version.is_prerelease:
         return True
     parsed = parse_range(range_spec)
     if parsed is None:
         return False
-    return (version.major, version.minor, version.patch) in parsed.prerelease_tuples
+    version_tuple = (version.major, version.minor, version.patch)
+    return any(
+        version_tuple in named and all(_CMP[op](version, bound) for op, bound in alternative)
+        for alternative, named in zip(parsed.alternatives, parsed.prerelease_tuples, strict=True)
+    )
 
 
 def compared_with_pin(version: SemVer, pin: SemVer | None) -> bool:
