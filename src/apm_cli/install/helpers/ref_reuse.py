@@ -566,13 +566,17 @@ def _locked_commit(existing_lockfile: Any, dep_ref: DependencyReference) -> str 
 def reselected(ctx: Any, dep_ref: Any) -> bool:
     """A re-selection pass moved this package off the release already fetched (#6797):
     this run's resolution, else the lock's release (a replayed copy)."""
-    pick = _range_pin(dep_ref, "range_pick")
+    pick, sha = _range_pin(dep_ref, "range_pick"), _range_pin(dep_ref, "range_sha")
     if pick is None:
         return False
     key = dep_ref.get_unique_key()
+    # The reuse key is (identity, version, commit): an equal version at another commit
+    # is a move, so its content is fetched afresh at exactly that commit (Copilot :578).
     prior = ctx.git_semver_resolutions.get(key)
     if prior is not None:
-        return prior.resolved_version != pick
+        return prior.resolved_version != pick or (sha is not None and prior.resolved_sha != sha)
     lockfile = getattr(ctx, "existing_lockfile", None)
     locked = lockfile.get_dependency(key) if lockfile is not None else None
-    return locked is not None and bool(locked.version) and locked.version != pick
+    if locked is None or not locked.version:
+        return False
+    return locked.version != pick or (sha is not None and locked.resolved_commit != sha)

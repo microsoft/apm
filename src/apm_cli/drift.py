@@ -467,13 +467,19 @@ def _routes_to_locked_proxy(dep_ref: DependencyReference, locked_dep: Any) -> bo
     return ArtifactoryRouter.routes_to_locked_proxy(dep_ref, locked_dep)
 
 
+def _moved_pick(dep_ref, locked_dep) -> bool:
+    """A diamond pick at another commit than the lock's is a move, even at an equal
+    version and tag name: fetch that commit, never the locked one (#6797)."""
+    sha = getattr(dep_ref, "range_sha", None)
+    return isinstance(sha, str) and bool(sha) and sha != locked_dep.resolved_commit
+
+
 def _replays_lock(dep_ref, locked_dep) -> bool:
+    """A diamond pick of the locked release AT the locked commit: a row with no commit,
+    or a pick with no established commit, is never a replay (it re-resolves)."""
     pick, sha = getattr(dep_ref, "range_pick", None), getattr(dep_ref, "range_sha", None)
-    return (
-        isinstance(pick, str)
-        and pick == locked_dep.version
-        and sha in (None, locked_dep.resolved_commit)
-    )
+    commit = locked_dep.resolved_commit
+    return isinstance(pick, str) and pick == locked_dep.version and bool(commit) and sha == commit
 
 
 def detect_ref_change(
@@ -515,7 +521,7 @@ def detect_ref_change(
         return False  # new package — not drift, just a first install
     if getattr(dep_ref, "is_marketplace", False) is True:
         return marketplace_ref_mismatch(dep_ref, locked_dep) is not None
-    if not locked_dep.matches_replacement(dep_ref):
+    if not locked_dep.matches_replacement(dep_ref) or _moved_pick(dep_ref, locked_dep):
         return True
     selected_locked = (
         locked_dep.to_dependency_ref() if locked_dep.replacement is not None else locked_dep
@@ -911,6 +917,13 @@ def build_download_ref(
             raise ValueError("remote source has no immutable locked commit")
 
     fetch_commit = getattr(dep_ref, "fetch_commit", None)
+    locked_row = (
+        existing_lockfile.get_dependency(dep_ref.get_unique_key()) if existing_lockfile else None
+    )
+    if locked_row is not None and _moved_pick(dep_ref, locked_row):
+        # A diamond pick that moved off the locked commit (an equal tag name included) is
+        # fetched by its own commit, so no cache keyed by the tag serves the old tree.
+        fetch_commit = dep_ref.range_sha
     if isinstance(fetch_commit, str) and is_full_revision_pin(fetch_commit):
         # Resolution (update or --refresh) pinned this package's same-repository
         # children to this commit (#5525); the package comes from it too.

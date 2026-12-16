@@ -43,7 +43,10 @@
     "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_root_declared_range_follows_req_rs_004",
     "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_ghost_range_never_moves_the_forcing_chain",
     "tests/lifecycle/scenarios/test_graph_zero_step.py::test_restart_reselection_changes_nothing_main_installs",
-    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_mains_old_diamond_lock_replays_frozen_without_re_resolution"
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_mains_old_diamond_lock_replays_frozen_without_re_resolution",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_build_metadata_tie_picks_the_ascii_highest_full_tag",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_carried_literal_still_binds_a_literal_only_identity",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_lock_row_without_its_commit_is_never_a_replay"
   ],
   "negative_control": "tests/lifecycle/scenarios/test_graph_version.py::test_compatible_version_ranges_still_resolve: a diamond whose selected release already satisfies every range keeps its versions and a byte-identical lockfile"
 }

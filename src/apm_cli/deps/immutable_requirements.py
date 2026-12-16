@@ -40,6 +40,11 @@ class ImmutableRequirementError(ValueError):
     """An immutable requirement cannot be satisfied or verified."""
 
 
+def _frozen_stale(detail: str) -> ImmutableRequirementError:
+    """The one --frozen stale-lock refusal of this owner, with its remedy."""
+    return ImmutableRequirementError(f"--frozen: {detail} {FROZEN_LOCKFILE_STALE.sentence()}")
+
+
 def _ranges_conflict(key: str, chains: str, detail: str, *, from_lock: bool = False):
     """The one conflicting-version-ranges refusal (req-rs-001 clause 2) and its remedy."""
     advice = VERSION_RANGES_CONFLICT_FROZEN if from_lock else VERSION_RANGES_CONFLICT
@@ -264,6 +269,21 @@ class ImmutableRequirements:
                 if self._frozen or id(node) not in self._range_nodes:
                     self._require_satisfied(key, *selected, from_lock=False)
                 self._reselect(key, selected[0], len(self._seq))
+        self._require_carried_literals()
+
+    def _require_carried_literals(self) -> None:
+        """A literal seen in an earlier pass stays considered (0.1.101): this pass's
+        literal on the same identity must name the same commit, or the install fails
+        closed naming both pins (Copilot :194)."""
+        for key, carried in self._carried.items():
+            current = self._first.get(key)
+            if current is None:
+                continue
+            commit = self._commit(current)
+            for literal in (r for r in carried if r.dependency.ref_kind != "semver"):
+                other = self._commit(literal, current.chain)
+                if commit is not None and other is not None:
+                    self._require_equal(literal.chain, other, current.chain, commit, key)
 
     def _edge_admits(self, key: str, requirement: _Requirement, selected: tuple) -> bool:
         if requirement.dependency.ref_kind == "semver":
@@ -368,7 +388,9 @@ class ImmutableRequirements:
         ]
         if not admitted:
             self._no_release(key, [*ranges, *literals])
-        version, tag, sha = max(admitted, key=lambda item: item[0])
+        # req-rs-014: an equal-precedence (build-metadata) tie goes to the tag whose full
+        # name compares highest bytewise, whatever the listing order.
+        version, tag, sha = max(admitted, key=lambda item: (item[0], item[1].encode("ascii")))
         higher = [v for v, *_ in releases if v > version and any(_admits(r, v) for r in ranges)]
         bounding = [r for r in ranges if higher and not _admits(r, min(higher))]
         forcing = (bounding or ranges)[0]
@@ -411,6 +433,8 @@ class ImmutableRequirements:
         locked = self._lockfile.get_dependency(key) if self._lockfile else None
         if locked is None or (self._update_refs and not self._frozen) or not locked.version:
             return None
+        if not locked.resolved_commit:
+            return None  # a row without its commit is never a replay: it re-resolves
         release = _locked_release(locked)
         if release is None or not all(_admits(r, release[0]) for r in ranges):
             return None
@@ -585,6 +609,9 @@ class ImmutableRequirements:
 
     def _check_locked_range(self, key: str) -> None:
         locked = self._lockfile.get_dependency(key) if self._lockfile else None
+        if locked is not None:
+            # A row without its commit is never a replay: --frozen refuses it, named.
+            self._require_locked_commit(self._ranges[key][-1], locked)
         selected = None if locked is None else _locked_release(locked)
         if selected is not None:
             self._require_satisfied(key, *selected, from_lock=True)
@@ -616,27 +643,29 @@ class ImmutableRequirements:
                 f"{advice.sentence()}"
             )
 
+    @staticmethod
+    def _require_locked_commit(requirement: _Requirement, locked) -> bool:
+        """``True`` when the row records a full commit; ``False`` for a replayable proxy
+        archive row; otherwise refuse (--frozen never re-resolves a row)."""
+        if is_full_revision_pin(locked.resolved_commit):
+            return True
+        if _replays_locked_proxy_archive(requirement.dependency, locked):
+            return False
+        raise _frozen_stale(f"apm.lock.yaml has no verifiable commit for {requirement.chain}.")
+
     def _check_locked(self, requirement: _Requirement) -> None:
         dep = requirement.dependency
         locked = self._lockfile.get_dependency(dep.get_unique_key()) if self._lockfile else None
         if locked is None:
-            raise ImmutableRequirementError(
-                f"--frozen: {requirement.chain} is missing from apm.lock.yaml. "
-                f"{FROZEN_LOCKFILE_STALE.sentence()}"
-            )
+            raise _frozen_stale(f"{requirement.chain} is missing from apm.lock.yaml.")
         if not locked.matches_replacement(dep):
-            raise ImmutableRequirementError(
-                f"--frozen: selected replacement source for {dep.get_unique_key()} "
-                f"does not match apm.lock.yaml. {FROZEN_LOCKFILE_STALE.sentence()}"
+            raise _frozen_stale(
+                f"selected replacement source for {dep.get_unique_key()} "
+                "does not match apm.lock.yaml."
             )
         locked_commit = locked.resolved_commit
-        if not is_full_revision_pin(locked_commit):
-            if _replays_locked_proxy_archive(dep, locked):
-                return
-            raise ImmutableRequirementError(
-                f"--frozen: apm.lock.yaml has no verifiable commit for {requirement.chain}. "
-                f"{FROZEN_LOCKFILE_STALE.sentence()}"
-            )
+        if not self._require_locked_commit(requirement, locked):
+            return
         ref_type, ref = parse_git_reference(dep.reference)
         shown_ref = display_ref(locked.resolved_ref) or "HEAD"
         locked_chain = f"apm.lock.yaml -> {dep.get_unique_key()}@{shown_ref}"

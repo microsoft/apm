@@ -231,3 +231,79 @@ def test_mains_old_diamond_lock_replays_frozen_without_re_resolution(lifecycle_w
     listed = [e for e in lifecycle_world.services.egress_log() if "g-tags" in e["path"]]
     assert listed == [], f"--frozen re-resolved g-tags: {listed}"
     assert lock.read_text(encoding="utf-8") == old, "--frozen rewrote main's lock"
+
+
+def test_a_lock_row_without_its_commit_is_never_a_replay(lifecycle_world) -> None:
+    """#6797 step 3 (L1/QL): a diamond row whose ``resolved_commit`` is missing is not a
+    replay. ``--frozen`` refuses it, naming the row; a plain install re-resolves it
+    and records the commit again."""
+    labels: dict[str, str] = {}
+    use_policy(lifecycle_world, "allow")
+    (install,) = _remote_diamond(lifecycle_world, labels)
+    assert driver.run(lifecycle_world, install).returncode == 0
+    lock = lifecycle_world.project / "apm.lock.yaml"
+    commit = next(sha for sha, label in labels.items() if label == "g-tags:v1.9.0")
+    text = lock.read_text(encoding="utf-8")
+    assert text.count(f"resolved_commit: {commit}\n") == 1
+    stripped = text.replace(f"  resolved_commit: {commit}\n", "")
+    lock.write_text(stripped, encoding="utf-8")
+
+    frozen = driver.run(lifecycle_world, ("install", "--frozen"))
+
+    output = frozen.stdout + frozen.stderr
+    assert frozen.returncode == 1, output
+    assert "--frozen: apm.lock.yaml has no verifiable commit for" in output, output
+    assert "lifecycle/g-tags" in output, output
+    assert lock.read_text(encoding="utf-8") == stripped, "--frozen rewrote the lock"
+    healed = driver.run(lifecycle_world, ("install",))
+    assert healed.returncode == 0, healed.stdout + healed.stderr
+    assert f"resolved_commit: {commit}\n" in lock.read_text(encoding="utf-8")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#6803 step 4 (QL 23:55): a shipped gap (main ae70dd5a too) - the install replays "
+    "the locked commit C past the resolver's pick of D; fixed with the end-of-run commit "
+    "invariant at 01:25",
+)
+def test_a_same_version_pin_at_another_commit_fetches_that_commit(lifecycle_world) -> None:
+    """#6797 step 3 (Copilot ref_reuse:578, integrity): the diamond locks g-tags v1.4.2 at
+    commit C; upstream moves v1.4.2 to D and a new parent pins D. The reuse key is
+    (identity, version, commit), so the replayed copy of C is a cache miss: the install
+    deploys exactly D's tree and the lock records D."""
+    factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
+    tags = factory.create(
+        "g-tags",
+        source_tree=skill_package(LocalPackageFactory(lifecycle_world.root / "t"), "g-tags"),
+    )
+    skill = tags.worktree / "skills" / "g-tags" / "SKILL.md"
+    skill.write_text("---\nname: g-tags\ndescription: C.\n---\n\nUse C.\n", encoding="ascii")
+    c = factory.commit(tags, message="C")
+    factory.tag(tags, "v1.4.2", c)
+    serve_repository(lifecycle_world, "lifecycle/g-tags", tags.origin)
+    labels: dict[str, str] = {}
+    _repo(lifecycle_world, "g-p1", {"v1.0.0": ("lifecycle/g-tags#^1.2.0",)}, labels)
+    _repo(lifecycle_world, "g-p2", {"v1.0.0": ("lifecycle/g-tags#>=1.2.0 <2.0.0",)}, labels)
+    use_policy(lifecycle_world, "allow")
+    first = driver.run(
+        lifecycle_world, ("install", "lifecycle/g-p1#v1.0.0", "lifecycle/g-p2#v1.0.0")
+    )
+    assert first.returncode == 0, first.stdout + first.stderr
+    lock = lifecycle_world.project / "apm.lock.yaml"
+    assert f"resolved_commit: {c.sha}" in lock.read_text(encoding="utf-8")
+    skill.write_text("---\nname: g-tags\ndescription: D.\n---\n\nUse D.\n", encoding="ascii")
+    d = factory.commit(tags, message="D")
+    factory.advance_tag(tags, "v1.4.2", d)
+    # The pin arrives a level after the diamond, so the replayed pick of C is selected
+    # first and the late literal re-selects v1.4.2 at D (a same-version move).
+    _repo(lifecycle_world, "g-mid", {"v1.0.0": (f"lifecycle/g-tags#{d.sha}",)}, labels)
+    _repo(lifecycle_world, "g-p3", {"v1.0.0": ("lifecycle/g-mid#v1.0.0",)}, labels)
+
+    pinned = driver.run(lifecycle_world, ("install", "lifecycle/g-p3#v1.0.0"))
+
+    output = pinned.stdout + pinned.stderr
+    assert pinned.returncode == 0, output
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-tags" / "SKILL.md"
+    assert deployed.read_text(encoding="ascii").endswith("Use D.\n"), output
+    text = lock.read_text(encoding="utf-8")
+    assert f"resolved_commit: {d.sha}" in text and c.sha not in text, output

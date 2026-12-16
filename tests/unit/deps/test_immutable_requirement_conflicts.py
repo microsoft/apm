@@ -881,7 +881,9 @@ def _release_graph(tmp_path: Path, roots: list[str], deps: dict) -> tuple:
         invalidate_apm_yml_cache_entry(path / "apm.yml")
         return path
 
+    # Serial downloads: the sentinel, declared first, opens each pass deterministically.
     graph = APMDependencyResolver(
+        max_parallel=1,
         apm_modules_dir=tmp_path / "apm_modules",
         download_callback=download,
         reference_resolver=refs,
@@ -1115,3 +1117,52 @@ def test_a_root_declared_range_follows_req_rs_004(tmp_path: Path, root: str, kep
     shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
     name = yaml.safe_load(shared.read_text(encoding="utf-8"))["name"]
     assert name == ("shared-v1.4.0" if kept else "shared-v1.6.0"), name
+
+
+@pytest.mark.parametrize("listing", ["a-first", "z-first"])
+def test_a_build_metadata_tie_picks_the_ascii_highest_full_tag(
+    tmp_path: Path, listing: str
+) -> None:
+    """req-rs-014: "When two candidate tags have equal precedence under semver 2.0.0
+    Section 11 (i.e. they differ only in build-metadata identifier), a conforming
+    consumer MUST select the tag whose name compares highest under bytewise ASCII
+    ordering of the full tag string." A ``^1.0.0``/``<2.0.0`` diamond over v1.4.2+a and
+    v1.4.2+z picks v1.4.2+z (its own commit) in either listing order (Copilot :371)."""
+    _project(tmp_path, "^1.0.0", "<2.0.0", transitive=True)
+    tags = (("v1.4.2+a", "c"), ("v1.4.2+z", "d"))
+    ordered = tags if listing == "a-first" else tags[::-1]
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=_tag_download("v1.4.2+a", tags),
+        reference_resolver=_tag_resolver(ordered),
+    ).resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    node = graph.dependency_tree.get_node("org/shared")
+    assert (node.dependency_ref.range_tag, node.dependency_ref.range_sha) == ("v1.4.2+z", "d" * 40)
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.2+z"
+
+
+def test_a_carried_literal_still_binds_a_literal_only_identity(tmp_path) -> None:
+    """#6797 step 3 (Copilot :194): a@2 pins org/shared at commit c before its own
+    ``a<2`` edge re-selects a to v1; a@1 pins shared at commit d. The c pin was seen, so
+    it stays considered (0.1.101 literal requirements): the final pass compares it with
+    d and fails closed, naming both pins."""
+    c, d = "c" * 40, "d" * 40
+    deps = {
+        ("org/a", "v2.0.0"): [f"org/shared#{c}", "org/a#<2.0.0"],
+        ("org/a", "v1.0.0"): [f"org/shared#{d}"],
+        ("org/shared", c): [],
+        ("org/shared", d): [],
+    }
+
+    graph, _passes, _final = _release_graph(tmp_path, ["org/a#>=1.0.0"], deps)
+
+    assert not graph.is_valid()
+    diagnostic = "\n".join(graph.resolution_errors)
+    assert "incompatible immutable requirements" in diagnostic, diagnostic
+    assert f"org/a@v2.0.0 -> org/shared@{c}" in diagnostic, diagnostic
+    assert f"org/a@v1.0.0 -> org/shared@{d}" in diagnostic, diagnostic
+    assert not (tmp_path / "apm.lock.yaml").exists()

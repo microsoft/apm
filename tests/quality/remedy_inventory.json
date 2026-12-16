@@ -3284,20 +3284,20 @@
       ]
     },
     {
-      "id": "src/apm_cli/deps/immutable_requirements.py::ImmutableRequirements._check_locked | apm install --no-frozen",
-      "command": "apm install --no-frozen",
-      "placeholders": [],
-      "catalog": [
-        "frozen-lockfile-stale"
-      ]
-    },
-    {
       "id": "src/apm_cli/deps/immutable_requirements.py::ImmutableRequirements._require_equal | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [
         "immutable-requirements-conflict",
         "immutable-requirements-conflict-frozen"
+      ]
+    },
+    {
+      "id": "src/apm_cli/deps/immutable_requirements.py::_frozen_stale | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "frozen-lockfile-stale"
       ]
     },
     {
