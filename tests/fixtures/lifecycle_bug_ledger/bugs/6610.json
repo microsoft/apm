@@ -3,7 +3,7 @@
   "pr": 6693,
   "fixed_in": "Unreleased",
   "summary": "When two dependencies shipped an agent, prompt or instruction with the same name, the first install kept one package and reported APM's own same-run files as unmanaged, and the second install switched to the other; the shallower, then first declared, package now wins on every install, the other copy is skipped with one warning, and audit replay agrees.",
-  "why_missed": "collision cells ran one install, never a repeat install, a reversed declaration order, a named install of the losing package, or an uninstall that rebuilds tied survivors; and the rank rebuild's fallback granted ownership where the refusal owner required a declared rule (a byte-identical second provider was skipped instead of sharing the file); the fast path printed packages in lock order after the full run moved to the same-name integration order, and each claim resolved its file path (one realpath per deployed file)",
+  "why_missed": "collision cells ran one install, never a repeat install, a reversed declaration order, a named install of the losing package, or an uninstall that rebuilds tied survivors; and the rank rebuild's fallback granted ownership where the refusal owner required a declared rule (a byte-identical second provider was skipped instead of sharing the file); the fast path printed packages in lock order after the full run moved to the same-name integration order, each claim resolved its file path (one realpath per deployed file) and every retained lock path was resolved up front; and a same-name cell still pinned the last declared copy",
   "failure_modes": [
     "outcome",
     "idempotency",
@@ -19,7 +19,10 @@
     "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_an_uninstall_rebuild_keeps_the_declared_winner",
     "tests/lifecycle/scenarios/test_engine_parity.py::test_reinstall_of_a_converged_project_is_a_noop",
     "tests/unit/install/test_skill_winners.py::test_a_run_resolves_each_claimed_directory_once",
-    "tests/unit/install/test_skill_winners.py::test_each_run_resolves_a_claimed_folder_afresh"
+    "tests/unit/install/test_skill_winners.py::test_each_run_resolves_a_claimed_folder_afresh",
+    "tests/unit/install/test_skill_winners.py::test_a_retained_lock_claim_costs_a_realpath_only_where_a_claim_lands",
+    "tests/unit/install/test_skill_winners.py::test_a_symlinked_folder_below_the_root_is_refused_or_claimed_as_its_target",
+    "tests/integration/test_local_single_file_matrix.py::test_declaration_rename_and_same_name_conflict_preserve_identity"
   ],
   "negative_control": "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_distinct_names_from_two_packages_deploy_both_without_a_warning"
 }

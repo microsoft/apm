@@ -921,3 +921,68 @@ def test_each_run_resolves_a_claimed_folder_afresh(tmp_path) -> None:
 
     assert _claim_key(one, link / "a.md") == before, "one run resolves a folder once"
     assert _claim_key(two, link / "a.md") == (second.resolve() / "a.md").as_posix()
+
+
+def test_a_symlinked_folder_below_the_root_is_refused_or_claimed_as_its_target(tmp_path) -> None:
+    """#6610 cost proof: deploy refuses a link below the project root, and a claim made
+    through a linked folder keys by its target, so one file is never claimed twice."""
+    from apm_cli.integration.base_integrator import BaseIntegrator
+    from apm_cli.integration.same_name_winners import _CLAIMS, claim
+
+    project = tmp_path / "project"
+    real = project / "real-instructions"
+    real.mkdir(parents=True)
+    (project / ".github").mkdir()
+    (project / ".github" / "instructions").symlink_to(real, target_is_directory=True)
+
+    refused = BaseIntegrator.validate_deploy_path(
+        ".github/instructions/style.instructions.md", project
+    )
+
+    class _Run:
+        pass
+
+    run = _Run()
+    via_link = claim(run, project / ".github" / "instructions" / "style.instructions.md", "acme/a")
+    via_target = claim(run, real / "style.instructions.md", "acme/b")
+
+    assert refused is False, "deploy never writes through a link below the root"
+    assert (via_link, via_target) == ("acme/a", "acme/a"), "one owner, keyed by the target"
+    assert list(_CLAIMS[run]) == [(real.resolve() / "style.instructions.md").as_posix()]
+
+
+def test_a_retained_lock_claim_costs_a_realpath_only_where_a_claim_lands(
+    tmp_path, monkeypatch
+) -> None:
+    """#6610 cost: retained lock paths wait by folder; a folder no claim touches is never
+    resolved, and a claimed folder still honours the retained, higher-ranked owner."""
+    import os
+
+    from apm_cli.integration.same_name_winners import _RANKS, _seed_retained, claim
+
+    for folder in ("agents", *(f"skills/s{i}" for i in range(10))):
+        (tmp_path / ".github" / folder).mkdir(parents=True)
+    row = SimpleNamespace(
+        deployed_files=[".github/agents/a.agent.md"]
+        + [f".github/skills/s{i}/SKILL.md" for i in range(10)]
+    )
+    lock = SimpleNamespace(dependencies={"acme/kept": row})
+
+    class _Run:
+        pass
+
+    run = _Run()
+    _RANKS[run] = {"acme/kept": (1, 0), "acme/new": (1, 1)}
+    calls: list[str] = []
+    original = os.path.realpath
+
+    def counting(path, *args, **kwargs):
+        calls.append(str(path))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", counting)
+    _seed_retained(run, _RANKS[run], set(), lock, tmp_path)
+    winner = claim(run, tmp_path / ".github" / "agents" / "a.agent.md", "acme/new")
+
+    assert winner == "acme/kept", "the retained owner ranks first and keeps its path"
+    assert len(calls) == 1, calls

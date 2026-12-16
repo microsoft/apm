@@ -14,6 +14,7 @@ the same rank.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator, Sequence
 from contextvars import ContextVar
 from pathlib import Path
@@ -29,15 +30,24 @@ _CLAIMS: WeakKeyDictionary[Any, dict[str, tuple[str, Rank | None, bool]]] = Weak
 _RANKS: WeakKeyDictionary[Any, dict[str, Rank]] = WeakKeyDictionary()
 # Folder -> its resolved path, per run: a claim costs one realpath per folder.
 _FOLDERS: WeakKeyDictionary[Any, dict[Path, Path]] = WeakKeyDictionary()
+# Written folder -> the retained lock claims in it, merged when a claim first resolves it.
+_PENDING: WeakKeyDictionary[Any, dict[Path, list[tuple[str, str, Rank]]]] = WeakKeyDictionary()
 
 
 def _claim_key(scope: Any, path: Path) -> str:
-    """*path* under its resolved folder, so a symlinked folder claims as its target."""
-    path = Path(path)
+    """*path* under its resolved folder, so a symlinked folder claims as its target.
+
+    A folder resolves once per run, on its first claim; the retained lock claims seeded
+    in it join the run's claims then, so a folder no claim touches costs no realpath.
+    """
+    path = Path(os.path.normpath(path))
     folders = _FOLDERS.setdefault(scope, {})
     folder = folders.get(path.parent)
     if folder is None:
         folder = folders[path.parent] = path.parent.resolve()
+        claims = _CLAIMS.setdefault(scope, {})
+        for name, key, rank in _PENDING.get(scope, {}).pop(path.parent, ()):
+            claims.setdefault((folder / name).as_posix(), (key, rank, True))
     return (folder / path.name).as_posix()
 
 
@@ -110,13 +120,20 @@ def _seed_retained(session, ranks, integrated, lockfile, project_root) -> None:
     """Claim, for each graph package this run does not integrate, its locked paths."""
     if lockfile is None or project_root is None:
         return
+    pending = _PENDING.setdefault(session, {})
+    folders = _FOLDERS.setdefault(session, {})
     claims = _CLAIMS.setdefault(session, {})
     root = Path(project_root)
     for key, row in lockfile.dependencies.items():
         if key in integrated or key not in ranks:
             continue
         for path in row.deployed_files or ():
-            claims.setdefault(_claim_key(session, root / path), (key, ranks[key], True))
+            written = Path(os.path.normpath(root / path))
+            folder = folders.get(written.parent)
+            if folder is not None:
+                claims.setdefault((folder / written.name).as_posix(), (key, ranks[key], True))
+            else:
+                pending.setdefault(written.parent, []).append((written.name, key, ranks[key]))
 
 
 def rebuild_rank(lockfile: Any, declared: dict[str, int]):
