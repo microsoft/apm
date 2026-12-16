@@ -199,8 +199,10 @@ def _spec(bundle: Path, project: Path | None) -> str:
 def _bookkeeping(world: _World, project: Path | None) -> dict[str, object]:
     """The bundle's apm.yml entry and lock row, minus the path-derived marketplace hash."""
     apm_dir = world.home / ".apm" if project is None else project
-    manifest = yaml.safe_load((apm_dir / "apm.yml").read_text(encoding="utf-8"))
-    lock = yaml.safe_load((apm_dir / "apm.lock.yaml").read_text(encoding="utf-8"))
+    manifest, lock = (
+        yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        for path in (apm_dir / "apm.yml", apm_dir / "apm.lock.yaml")
+    )
 
     def portable(text: str) -> str:
         for root, label in ((world.work, "<work>"), (world.home, "<home>")):
@@ -449,3 +451,30 @@ def test_a_server_only_in_the_root_mcp_json_matches_the_declared_install(
         outcomes[route] = _outcome(world, project, result)
 
     assert outcomes["imperative"] == outcomes["declared"], json.dumps(outcomes, indent=2)
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("hooked", [True, False], ids=["hooked", "hookless"])
+def test_the_declared_route_writes_or_names_a_root_mcp_json_server(
+    tmp_path: Path, apm_binary_path: Path, scope: str, hooked: bool
+) -> None:
+    """Control for E1: parity alone could hide both routes dropping the server silently."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    bundle = world.pack(hooked=hooked, root_mcp=True)
+    project = None if scope == "user" else world.project("consumer")
+    root = _scope_root(world, project)
+
+    result = _install(world, project, bundle, declared=True)
+
+    assert result.returncode == 0, _evidence(result)
+    said = result.stdout + result.stderr
+    if hooked:  # native: Claude reads the server from the plugin root
+        plugin_mcp = root / ".agents" / "plugins" / _PLUGIN / ".mcp.json"
+        assert "pack-mcp" in json.loads(plugin_mcp.read_text(encoding="utf-8"))["mcpServers"]
+    elif project is not None:  # loose: written to the project config, variable rewritten
+        servers = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+        assert "pack-mcp" in servers, _evidence(result)
+        assert _VARIABLE not in json.dumps(servers["pack-mcp"]), servers
+    else:  # parked: one named line says why nothing was written
+        assert f"Parked native plugin {bundle}" in said, _evidence(result)
+        assert "has no .claude-plugin/plugin.json" in said, _evidence(result)
