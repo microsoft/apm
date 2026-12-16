@@ -53,7 +53,7 @@ def _edit_in_place(declared: list, targets: list[str]) -> None:
 def _write(project_root: Path, update) -> tuple[list[str], list[str]]:
     """Apply *update* to the declared list; return ``(team set, names left unchanged)``."""
     from apm_cli.models.manifest_io import load_manifest_roundtrip
-    from apm_cli.utils.yaml_io import write_yaml_text_atomic, yaml_roundtrip_to_str
+    from apm_cli.utils.yaml_io import write_yaml_text_atomic, yaml_roundtrip_for
 
     path = manifest_file(project_root)
     data = load_manifest_roundtrip(path)
@@ -73,7 +73,7 @@ def _write(project_root: Path, update) -> tuple[list[str], list[str]]:
             data["targets"] = targets  # architecture-authority-exempt: team-set-writer
         # Keep the file's own line endings: a CRLF apm.yml stays CRLF (#6608 C2).
         newline = "\r\n" if b"\r\n" in path.read_bytes() else "\n"
-        write_yaml_text_atomic(path, yaml_roundtrip_to_str(data), newline=newline)
+        write_yaml_text_atomic(path, yaml_roundtrip_for(path, data), newline=newline)
     return targets, unchanged
 
 
