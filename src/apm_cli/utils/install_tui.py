@@ -137,6 +137,7 @@ class InstallTui:
         # Serialises whole start / suspend / stop transitions so a question's
         # suspend() can never land inside a half-started region (#6802). Only
         # those transitions take it; render callbacks take _lock alone.
+        # Render callbacks never take _lifecycle: live.stop() joins the refresh thread while holding it.
         self._lifecycle = threading.Lock()
         self._live: Any | None = None
         self._timer: threading.Timer | None = None
