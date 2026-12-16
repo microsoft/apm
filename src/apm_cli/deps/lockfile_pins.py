@@ -49,6 +49,26 @@ def is_init_pin(row: object, lock: object) -> bool:
     )
 
 
+def holds_only_pins(lock: object) -> bool:
+    """A lock with init pins and nothing an install recorded: no installed row, MCP, LSP,
+    local deployment or deployment record (#6550). Such a lock has had no install."""
+    rows = list(getattr(lock, "dependencies", {}).values())
+    installed = (
+        getattr(lock, name, None)
+        for name in (
+            "mcp_servers", "mcp_configs", "mcp_target_servers", "lsp_servers", "lsp_configs",
+            "lsp_target_servers", "local_deployed_files",
+        )
+    )  # fmt: skip
+    records = getattr(getattr(lock, "deployment_ledger", None), "records", None)
+    return (
+        bool(rows)
+        and all(is_init_pin(row, lock) for row in rows)
+        and not any(installed)
+        and not records
+    )
+
+
 class LegacyLockfileRefusal(RuntimeError):
     """apm.lock.yaml records legacy-stream hashes; a pin is written only in format 4."""
 

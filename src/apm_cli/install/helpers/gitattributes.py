@@ -974,12 +974,11 @@ def _held_only_pins(project_root: Path) -> bool:
     the command's first lockfile read (lockfile_read_memo): no filesystem call.
     """
     from ...deps.lockfile import get_lockfile_path
-    from ...deps.lockfile_pins import is_init_pin
+    from ...deps.lockfile_pins import holds_only_pins
     from ...deps.lockfile_read_memo import run_start_read
 
     lock = run_start_read(get_lockfile_path(project_root))
-    rows = list(lock.dependencies.values()) if lock is not None else []
-    return bool(rows) and all(is_init_pin(row, lock) for row in rows)
+    return lock is not None and holds_only_pins(lock)
 
 
 def _sync_after(target: _Target, *, strict: bool, create: bool, lock_changed: bool) -> None:
