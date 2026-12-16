@@ -515,6 +515,7 @@ class TestDisplayVersions:
         out = capsys.readouterr().out
         assert "Available versions: org/repo" in out
         assert "v1.0.0" in out
+        assert "tag" in out
         assert "abc12345" in out
         assert "abc123456" not in out  # commit is cut to 8 characters
 
@@ -595,7 +596,6 @@ class TestViewCommand:
     def test_global_flag_uses_user_scope(self, tmp_path):
 
         from apm_cli.cli import cli
-        from apm_cli.core.scope import InstallScope
 
         with (
             patch("apm_cli.marketplace.resolver.parse_marketplace_ref", return_value=None),
@@ -603,7 +603,8 @@ class TestViewCommand:
         ):
             result = self.runner.invoke(cli, ["view", "--global", "org/repo"])
 
-        get_apm_dir.assert_called_once_with(InstallScope.USER)
+        get_apm_dir.assert_called_once()
+        assert get_apm_dir.call_args.args[0].value == "user"  # InstallScope.USER
         # tmp_path (the user scope) has no apm_modules/, so the command stops there
         assert result.exit_code == 1
         assert "No apm_modules/ directory found" in result.output
