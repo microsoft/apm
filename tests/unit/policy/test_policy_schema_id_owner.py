@@ -181,7 +181,8 @@ def test_a_not_published_refusal_names_the_published_pins() -> None:
     with pytest.raises(UnsupportedPolicySchemaError) as caught:
         _load(f"{_SCHEMAS}policy-1.0.0-rc.1.schema.json")
     message = str(caught.value)
-    remedy, other_major = message.split("A pin of another major", 1)
+    caution = "A pin of another major is safe only if the policy uses nothing beyond that version:"
+    remedy, other_major = message.split(caution, 1)
 
     def pins(text: str) -> list[tuple[str | None, str]]:
         parsed = [urlparse(word.strip("',.:")) for word in text.split()]
