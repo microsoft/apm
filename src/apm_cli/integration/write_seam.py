@@ -431,8 +431,9 @@ def copy2(source: Path, destination: Path) -> Path:
     return copied
 
 
-def _copy2_bytes(source: Path, destination: Path, data: bytes) -> Path:
-    """``copy2`` that writes *data* (*source*'s verified content) with *source*'s metadata."""
+def _copy2_bytes(source: Path, destination: Path, data: bytes, *, metadata: bool = True) -> Path:
+    """``copy2`` that writes *data* (*source*'s verified content), with *source*'s
+    metadata unless *metadata* is False (``copyfile``)."""
     from apm_cli.utils.content_hash import exact_hash_of_bytes
 
     record_before_write(
@@ -442,15 +443,23 @@ def _copy2_bytes(source: Path, destination: Path, data: bytes) -> Path:
         size=len(data),
         walked_at_publish=True,
     )
-    copied = atomic_io.atomic_copy(source, destination, metadata=True, data=data)
+    copied = atomic_io.atomic_copy(source, destination, metadata=metadata, data=data)
     record_after_write(destination, follow=True)
     return copied
 
 
 def copyfile(source: Path, destination: Path) -> Path:
-    """``shutil.copyfile`` through the seam, replacing the destination atomically (#4691)."""
+    """``shutil.copyfile`` through the seam, replacing the destination atomically (#4691).
+
+    A member of a sealed image (#5838) is copied only from its verified bytes.
+    """
     if _previewing:
         return destination
+    from apm_cli.utils.sealed_files import read_sealed
+
+    verified = read_sealed(source)
+    if verified is not None:
+        return _copy2_bytes(source, destination, verified, metadata=False)
     record_before_write(
         destination,
         follow=True,

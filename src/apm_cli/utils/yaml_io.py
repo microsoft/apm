@@ -945,7 +945,14 @@ def load_frontmatter(fd: Any, encoding: str = "utf-8-sig") -> Any:
     """
     text = ""
     if isinstance(fd, (str, Path)):
-        text = Path(fd).read_text(encoding=encoding)
+        from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+        registry = loaded_sealed_files()
+        verified = None if registry is None else registry.read_sealed(fd)
+        if verified is None:
+            text = Path(fd).read_text(encoding=encoding)
+        else:  # a sealed member's verified bytes (#5838), newlines as read_text reads them
+            text = verified.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
     elif hasattr(fd, "read"):
         text = fd.read()
         if isinstance(text, bytes):
