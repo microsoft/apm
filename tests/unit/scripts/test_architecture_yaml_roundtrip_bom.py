@@ -14,7 +14,7 @@ import pytest
 from scripts.architecture_linter.checks.contracts_yaml_roundtrip_bom import BOM_RULE
 from scripts.architecture_linter.runner import run_selected_rules
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-frontmatter-bom-bounded-yaml")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-frontmatter-bom-bounded-yaml")]
 
 ROOT = Path(__file__).resolve().parents[3]
 _YAML_IO = "src/apm_cli/utils/yaml_io.py"
