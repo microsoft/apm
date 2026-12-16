@@ -1276,6 +1276,38 @@ def test_a_personal_target_never_overwrites_a_tracked_team_rule(
     assert rule_rel not in bob.git("status", "--porcelain").stdout, args
 
 
+@pytest.mark.parametrize("kind", ["rule", "skill"])
+def test_a_personal_target_never_recreates_a_tracked_file_deleted_from_the_tree(
+    tmp_path: Path, kind: str
+) -> None:
+    # #6608 C3d (Copilot on base_integrator.py:403): a tracked team file removed from the
+    # working tree (a pending deletion, still in the index) is still git's: a personal
+    # Cursor deploy never recreates it, a rule or a whole skill folder. One [!] names it.
+    if kind == "rule":
+        rel = _personal_rule_path(tmp_path)
+        world = TeamWorld(tmp_path / "team")
+        _rule_team(world, tracked_rule=rel)
+    else:
+        rel = ".agents/skills/review/SKILL.md"
+        world = TeamWorld(tmp_path / "team")
+        _shared_skill_team(world, "claude")
+    bob = world.dev("bob", harness="cursor")
+    deleted = bob.project / rel
+    if kind == "rule":
+        deleted.unlink()
+    else:
+        shutil.rmtree(deleted.parent)
+    named_path = rel if kind == "rule" else ".agents/skills/review"
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert not deleted.exists(), args
+    named = [line for line in (result.stdout + result.stderr).splitlines() if named_path in line]
+    assert len(named) == 1 and "[!]" in named[0], (named, args)
+    assert f" D {rel}" in bob.git("status", "--porcelain").stdout, args
+
+
 def _shared_skill_team(world: TeamWorld, team: str) -> Dev:
     """Ana's team *team* declares ./packages/review but never installs it, and commits a
     hand-written .agents/skills/review/SKILL.md: tracked, unmanaged, on the shared root."""
