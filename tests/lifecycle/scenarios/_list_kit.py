@@ -191,12 +191,6 @@ class Scene:
         """The product's own left_team, checked against :attr:`left`, never used as it."""
         return set(_overlay_state(self.world).get("left_team") or ())
 
-    def same_root_siblings(self, names: set[str]) -> set[str]:
-        """Registry harnesses sharing a root folder with *names*: APM's outputs there are
-        no personal signal for them either (harness_overlay._remember_left_team)."""
-        roots = {KNOWN_TARGETS[name].root_dir for name in names}
-        return {name for name, profile in KNOWN_TARGETS.items() if profile.root_dir in roots}
-
     def recorded(self, personal: bool | None = None) -> list[str]:
         """The deploy-root-relative paths the install recorded for the package: the lock
         row's, or for a personal harness the clone's overlay receipt (never the lock).
