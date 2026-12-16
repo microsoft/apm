@@ -450,7 +450,8 @@ def test_resolver_honours_prerelease_inclusion_rules():
 
 # Oracle cases the registry gate read only once #6702 widened the shared
 # range grammar: a partial version under `~` and the `||` union are
-# node-semver forms; the comma AND is an APM extension node-semver lacks.
+# node-semver forms. The comma AND is an APM extension node-semver lacks,
+# so its cell lives in tests/unit/registry/test_semver.py, outside this suite.
 _PARTIAL_AND_UNION_CASES = frozenset({"tilde-0_x", "or-union"})
 _COMMA_AND_EXTENSION_CASES = frozenset({"comma-and"})
 
@@ -480,14 +481,6 @@ def test_registry_picker_reads_partial_and_union_ranges_as_node_semver(case):
     """A partial version under `~` and a `||` union pick the oracle's tag (#6702)."""
     assert is_semver_range(case["range"]), "the registry gate admits the node-semver form"
     assert pick_best(case["range"], case["tags"]) == case["expected"]
-
-
-@pytest.mark.parametrize("case", _registry_oracle_cases(only=_COMMA_AND_EXTENSION_CASES))
-def test_registry_picker_reads_a_comma_as_and(case):
-    """The comma AND is an APM extension, not node-semver, so it cites no requirement."""
-    space_and = " ".join(case["range"].replace(",", " ").split())
-    assert pick_best(case["range"], case["tags"]) == case["expected"]
-    assert pick_best(space_and, case["tags"]) == case["expected"], "a comma reads as the space AND"
 
 
 @pytest.mark.req("req-rs-015")
