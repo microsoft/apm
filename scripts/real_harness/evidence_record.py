@@ -168,7 +168,9 @@ def build_records(
     """Every record of a probe output directory, a ``missing`` one per absent expected cell."""
     cells = [
         json.loads(path.read_text(encoding="utf-8"))
-        for path in sorted([*out.glob("*/cell.json"), *out.glob("*/*/cell.json")])
+        for path in sorted(
+            [*out.glob("*/cell.json"), *out.glob("*/*/cell.json")], key=lambda p: p.as_posix()
+        )
     ]
     records = [
         build_record(cell, artifact=artifact, run=run, pin=pin, session=session, now=now)
@@ -339,7 +341,11 @@ def bundle_tar(bundle: Path, out: Path) -> str:
     import io
     import tarfile
 
-    files = sorted(p for p in bundle.rglob("*") if p.is_file())
+    # Bytewise POSIX order on every OS: Path comparison is case-insensitive on Windows.
+    files = sorted(
+        (p for p in bundle.rglob("*") if p.is_file()),
+        key=lambda p: p.relative_to(bundle).as_posix(),
+    )
     with tarfile.open(out, "w", format=tarfile.USTAR_FORMAT) as tar:
         for path in files:
             data = path.read_bytes()
@@ -377,7 +383,9 @@ def write_bundle(
     }
     cells = [
         json.loads(path.read_text(encoding="utf-8"))
-        for path in sorted([*out.glob("*/cell.json"), *out.glob("*/*/cell.json")])
+        for path in sorted(
+            [*out.glob("*/cell.json"), *out.glob("*/*/cell.json")], key=lambda p: p.as_posix()
+        )
     ]
     name = os.environ.get("RH_PACKED_ARTIFACT") or "rh-probe"
     # Every packed cell that wrote a result keeps its verdict: a failed pack is an
@@ -430,7 +438,7 @@ def merge_bundles(sources: list[Path], dest: Path) -> int:
     Returns the number of subjects (packed artifact digests) to attest.
     """
     records: list[dict] = []
-    for source in sorted(sources):
+    for source in sorted(sources, key=lambda p: p.as_posix()):
         data = json.loads((source / "records.json").read_text(encoding="utf-8"))
         if data.get("schema") != SCHEMA or not isinstance(data.get("records"), list):
             raise EvidenceError(f"{source.name}: not a schema {SCHEMA} records file")
