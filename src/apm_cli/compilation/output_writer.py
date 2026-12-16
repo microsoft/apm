@@ -40,6 +40,7 @@ from pathlib import Path
 from ..security.gate import BLOCK_POLICY, ScanVerdict, SecurityGate
 from ..utils.atomic_io import atomic_write_text, umask_file_mode
 from ..utils.path_security import (
+    first_symlink_component,
     has_symlink_component,
     refuse_foreign_user_link,
     symlinked_deploy_refusal,
@@ -135,9 +136,14 @@ def _reject_linked_parent(base_dir: Path, path: Path) -> None:
     target = path.absolute()
     root = _output_root(base_dir, target)
     if root is not None and has_symlink_component(root, target.parent):
+        try:
+            link = first_symlink_component(root, target.parent)
+        except (OSError, ValueError):
+            link = None
         # Lexical relative path: resolving would follow the link being reported.
-        shown = target.relative_to(root).as_posix()
-        raise CompiledOutputLinkError(symlinked_deploy_refusal(shown))
+        # Name the link itself, as every symlinked-deploy refusal does (#5657).
+        shown = (link or target).relative_to(root).as_posix()
+        raise CompiledOutputLinkError(symlinked_deploy_refusal(shown, root))
 
 
 class CompiledOutputWriter:
