@@ -26,10 +26,33 @@ class OverlayStateUnreadable(Exception):
         self.reason = reason
 
 
+def _aside_name(path: Path) -> str:
+    """A name beside *path* that nothing holds yet: ``<path>.bak-<local time>``, then
+    ``-2``, ``-3`` and so on, so the move never replaces an earlier copy."""
+    from datetime import datetime
+
+    stem = f"{os.fspath(path)}.bak-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    name, count = stem, 1
+    while _taken(name):
+        count += 1
+        name = f"{stem}-{count}"
+    return name
+
+
+def _taken(name: str) -> bool:
+    try:
+        os.lstat(name)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # cannot be examined: never offered as the target
+    return True
+
+
 def unreadable_remedy(error: OverlayStateUnreadable) -> str:
     """The fix for *error*: move the record aside, so the next run starts a new one."""
     shown = shlex.quote(os.fspath(error.path))
-    return f"move it aside with `mv {shown} {shown}.bak`, then rerun"
+    return f"move it aside with `mv {shown} {shlex.quote(_aside_name(error.path))}`, then rerun"
 
 
 def unreadable_line(error: OverlayStateUnreadable) -> str:

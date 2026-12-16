@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -3362,17 +3363,20 @@ def test_the_printed_fix_for_an_unreadable_overlay_record_restores_the_personal_
     tmp_path: Path,
 ) -> None:
     # #6608 QL: the [!] line's own command is the fix. Run as printed, the next install
-    # detects and saves cursor as yours, deploys it, and names nothing.
+    # detects and saves cursor as yours, deploys it, and names nothing. The move goes to
+    # a fresh timestamped name, so an earlier <record>.bak keeps its bytes.
     world = TeamWorld(tmp_path)
     _team_project(world)
     bob = world.dev("bob", harness="cursor")
     state = _corrupt_record(bob, _CORRUPT["invalid-json"])
+    earlier = state.with_name(state.name + ".bak")
+    earlier.write_bytes(b"an earlier copy\n")
     first = bob.apm("install")
     warned = _warned(first)
     assert first.returncode == 0 and len(warned) == 1, _args(bob, first)
     command = shlex.split(warned[0].split("`")[1])
     assert command[0] == "mv" and Path(command[1]).name == state.name, command
-    assert command[2] == command[1] + ".bak", command
+    assert re.fullmatch(re.escape(command[1]) + r"\.bak-\d{14}(-\d+)?", command[2]), command
 
     if shutil.which("mv"):
         subprocess.run(command, check=True)
@@ -3385,6 +3389,7 @@ def test_the_printed_fix_for_an_unreadable_overlay_record_restores_the_personal_
     assert (bob.project / ".agents" / "skills" / "review" / "SKILL.md").is_file(), args
     assert _receipt_digests(bob), args
     assert Path(command[2]).read_bytes() == _CORRUPT["invalid-json"], args
+    assert earlier.read_bytes() == b"an earlier copy\n", args
 
 
 def _replay_refusal(dev: Dev, *, policy_constrains: bool) -> str | None:
