@@ -1807,6 +1807,7 @@ def _policy_to_dict(policy: ApmPolicy) -> dict:
             },
             "self_defined": policy.mcp.self_defined,
             "trust_transitive": policy.mcp.trust_transitive,
+            "require_pinned_version": policy.mcp.require_pinned_version,
         },
         "compilation": {
             "target": {

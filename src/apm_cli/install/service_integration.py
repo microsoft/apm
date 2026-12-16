@@ -221,6 +221,7 @@ def run_service_integrations(  # noqa: PLR0913
         )
     from apm_cli.install.mcp.ownership import frozen_unrecorded_mcp_pairs
     from apm_cli.install.mcp.write_receipts import journal_mcp_writes
+    from apm_cli.install.phases.policy_gate import direct_mcp_policy_brought
 
     lock_before_mcp = _staged_lockfile_state(lock_path)
     with (
@@ -264,6 +265,8 @@ def run_service_integrations(  # noqa: PLR0913
             resolved_targets=resolved_mcp_targets,
             # apm install <pkg> integrates only what the named packages add (#5555).
             targeted=named_install(ctx),
+            # The pin rule judges the root servers the one owner selects (#6590).
+            root_mcp_brought=direct_mcp_policy_brought(ctx),
         )
     lsp_count = run_lsp_integration(
         apm_package=apm_package,
