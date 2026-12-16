@@ -16,9 +16,9 @@ PRIM=plugin|mcp SCOPE=project|user TGT=claude|copilot. Owner: adopt/discovery.py
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
-import pty
 import select
 import subprocess
 import time
@@ -27,10 +27,13 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.deps.lockfile import LockFile
 from apm_cli.utils.yaml_io import load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot, ArtifactSnapshotSet
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.local_git_repository import LocalGitRepositoryFactory
+from tests.utils.local_marketplace import local_catalog_env
 
 pytestmark = [
     pytest.mark.integration,
@@ -43,6 +46,8 @@ pytestmark = [
 
 _MARKET = "acme"
 _PLUGIN = "tools"
+_MARKET_REF = "v1"  # the ref the settings' marketplace source names
+_TAG = "v1.0.0"
 _SERVER = "fs"
 _SERVER_ENTRY = {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]}
 
@@ -66,6 +71,7 @@ class _World:
     mcp: Path
     runner: ApmLifecycleRunner
     user: bool
+    env: dict | None = None
 
     def run(self, *args: str, phase: str, ok: bool = True) -> CommandResult:
         argv = (*args, "--global") if self.user and args[0] in ("init", "install") else args
@@ -73,7 +79,7 @@ class _World:
             argv,
             scenario_id=f"adopt-{phase}",
             cwd=self.project,
-            env=self.isolated.subprocess_env(),
+            env=self.env or self.isolated.subprocess_env(),
         )
         if ok:
             assert result.returncode == 0, f"{phase}\n{result.stdout}\n{result.stderr}"
@@ -112,7 +118,13 @@ def _world(
             {
                 "enabledPlugins": plugins,
                 "extraKnownMarketplaces": {
-                    _MARKET: {"source": {"source": "github", "repo": "acme/marketplace"}}
+                    _MARKET: {
+                        "source": {
+                            "source": "github",
+                            "repo": "acme/marketplace",
+                            "ref": _MARKET_REF,
+                        }
+                    }
                 },
             },
             indent=2,
@@ -157,12 +169,16 @@ def test_discover_reports_declared_plugins_and_mcp_servers_with_their_source(
     before = world.artifacts()
 
     result = world.run("init", "--discover", "--format", "json", phase="discover")
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["applied"] is False, report
 
     plugin = _findings(result, "plugin").get(_PLUGIN)
     assert plugin is not None, result.stdout
     assert plugin["status"] == "supported", plugin
     assert plugin["source"] == f"{_MARKET} (acme/marketplace)", plugin
     assert plugin["harness"] == cell[0], plugin
+    assert plugin["ref"] == _MARKET_REF, plugin
     server = _findings(result, "mcp").get(_SERVER)
     assert server is not None, result.stdout
     assert server["status"] == "supported", server
@@ -203,6 +219,8 @@ def test_an_unresolvable_plugin_is_reported_with_its_reason_and_not_recorded(
     )
 
     report = world.run("init", "--discover", "--format", "json", phase="discover")
+    assert report.returncode == 0, report.stderr  # QL (b): an unresolvable item never fails the run
+    assert json.loads(report.stdout)["applied"] is False
     orphan = _findings(report, "plugin").get("orphan")
     assert orphan is not None, report.stdout
     assert orphan["status"] == "unresolvable", orphan
@@ -217,6 +235,7 @@ def test_an_unresolvable_plugin_is_reported_with_its_reason_and_not_recorded(
 def test_declining_the_adoption_prompt_writes_nothing(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
+    pty = pytest.importorskip("pty")
     world = _world(
         tmp_path, apm_binary_path, ("claude", "project"), plugins={f"{_PLUGIN}@{_MARKET}": True}
     )
@@ -267,3 +286,70 @@ def test_list_shows_adopted_mcp_servers_as_managed_without_an_init_hint(
     assert all(str(i["source"]["layer"]).startswith("apm-") for i in items), items
     text = world.run("list", phase="list-text")
     assert "apm init --discover" not in text.stdout + text.stderr
+
+
+def _serve_marketplace(world: _World, tmp_path: Path) -> dict:
+    """A hermetic GitHub-shaped marketplace: acme/marketplace lists acme/tools at its tag."""
+    repositories = LocalGitRepositoryFactory(
+        world.isolated.repository_root, env=world.isolated.subprocess_env()
+    )
+    plugin = tmp_path / "trees" / "tools"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": _PLUGIN, "version": "1.0.0", "description": "Tools."}) + "\n"
+    )
+    skill = plugin / "skills" / "tools-skill" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: tools-skill\ndescription: Tools.\n---\n\nUse tools.\n")
+    tools = repositories.create("acme__tools", source_tree=plugin)
+    repositories.tag(tools, _TAG, repositories.commit(tools, message="tools"))
+    catalog = tmp_path / "trees" / "marketplace"
+    (catalog / ".claude-plugin").mkdir(parents=True)
+    (catalog / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps(
+            {
+                "name": _MARKET,
+                "owner": {"name": "Acme"},
+                "plugins": [
+                    {
+                        "name": _PLUGIN,
+                        "source": {"source": "github", "repo": "acme/tools", "ref": _TAG},
+                    }
+                ],
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    market = repositories.create("acme__marketplace", source_tree=catalog)
+    repositories.tag(market, _MARKET_REF, repositories.commit(market, message="catalog"))
+    env = repositories.url_rewrite_subprocess_env_many(
+        (
+            (tools, "https://github.com/acme/tools"),
+            (market, "https://github.com/acme/marketplace"),
+        )
+    )
+    return local_catalog_env(env, tmp_path / "preload")
+
+
+@pytest.mark.parametrize("cell", _CELLS, ids=[f"{h}-{s}" for h, s in _CELLS])
+def test_install_after_apply_locks_them_and_leaves_native_settings_untouched(
+    tmp_path: Path, apm_binary_path: Path, cell: tuple[str, str]
+) -> None:
+    """Done-when: a following apm install succeeds and the lockfile records them."""
+    world = _world(tmp_path, apm_binary_path, cell, plugins={f"{_PLUGIN}@{_MARKET}": True})
+    world = dataclasses.replace(world, env=_serve_marketplace(world, tmp_path))
+    native = (ArtifactSnapshot.capture(world.settings), ArtifactSnapshot.capture(world.mcp))
+
+    world.run("init", "--discover", "--apply", "--yes", phase="apply")
+    installed = world.run("install", "--no-policy", phase="install")
+    assert installed.returncode == 0, installed.stderr
+
+    lock_path = world.manifest().parent / "apm.lock.yaml"
+    assert lock_path.is_file(), installed.stdout
+    lock = LockFile.read(lock_path)
+    assert any(_PLUGIN in key for key in lock.dependencies), sorted(lock.dependencies)
+    assert _SERVER in lock.mcp_servers, lock.mcp_servers
+    for snapshot, path in zip(native, (world.settings, world.mcp), strict=True):
+        delta = snapshot.diff(ArtifactSnapshot.capture(path))
+        assert not (delta.added or delta.removed or delta.changed), f"{path} bytes changed"
