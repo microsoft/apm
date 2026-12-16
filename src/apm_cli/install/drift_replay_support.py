@@ -366,3 +366,12 @@ def replay_skill_winners(
             )
         )
     return select_skill_winners(claims)
+
+
+def without_personal(project_root: Path, files: dict) -> dict:
+    """*files* without this clone's personal ones (#5955 (c)): receipt-proven and kept out
+    of git by APM's exclude block, so personal, never unrecorded or a conflict."""
+    from apm_cli.install.overlay_state import excluded_personal_files
+
+    personal = excluded_personal_files(project_root) if files else frozenset()
+    return {rel: path for rel, path in files.items() if rel not in personal} if personal else files
