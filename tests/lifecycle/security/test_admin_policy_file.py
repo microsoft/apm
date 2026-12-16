@@ -21,6 +21,7 @@ under required, and without it.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -640,3 +641,23 @@ def test_a_one_token_admin_file_is_never_read_as_a_path(lifecycle_world: World) 
     named = [line for line in said.splitlines() if "[x]" in line and admin.name in line]
     assert len(named) == 1 and "evil" not in named[0].split(admin.name)[0], said
     assert not _deployed(world, "project")
+
+
+_EXEC_WITHHELD = re.compile(r"hooks skipped \(denied\)")
+
+
+def test_a_required_admin_layer_is_enforced_by_the_trust_reader_without_a_bypass(
+    lifecycle_world: World,
+) -> None:
+    """The internal trust-reader skip never stands in for policy: with no --no-policy, a
+    required admin executables.deny_all still withholds the package's executables
+    (#6724 H1, the consult_policy owner rule's enforcement cell)."""
+    world = lifecycle_world
+    deny_all = {**policy_documents()["exec-deny-all"], "required": True}
+    _admin_file(world, deny_all)
+
+    result = _install(world, "project")
+
+    said = _output(result)
+    assert "is refused" not in said and "Traceback" not in said, said
+    assert _EXEC_WITHHELD.search(said), said
