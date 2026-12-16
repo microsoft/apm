@@ -5,8 +5,8 @@ instructions where that harness reads personal, uncommitted, project-local
 instructions: the file its catalog entry names
 (``TargetProfile.personal_instruction_file``; for 1.0 only Claude Code's
 ``CLAUDE.local.md``). APM owns only the section between its markers; every
-other line is yours. The exact path joins APM's ``.git/info/exclude`` block and
-this clone's overlay state records the section, so removing the harness takes
+other line is yours. The exact path joins APM's per-clone git exclude block
+(install/overlay_state.py) and this clone's overlay state records the section, so removing the harness takes
 out only that section. A harness with no such file gets one ``[i]`` line. CI,
 a dry run, user scope and a project outside git write nothing.
 """
@@ -18,7 +18,6 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from apm_cli.install.overlay_state import (
-    EXCLUDE_DISPLAY,
     PERSONAL_INSTRUCTIONS_KEY,
     RetireResult,
     _read_state,
@@ -82,7 +81,7 @@ def compile_personal_instructions(
             continue
         if _write(project_root, harness, name, section, warn):
             written.append(name)
-            info(f"Wrote the team's instructions for your {harness} to {name} ({EXCLUDE_DISPLAY})")
+            info(f"Wrote the team's instructions for your {harness} to {name} (kept out of git)")
     return written
 
 
@@ -159,10 +158,16 @@ def _write(project_root: Path, harness: str, name: str, section: str, warn) -> b
     else:
         parts = _split(existing)
         if parts is None:
+            from apm_cli.core.remediation import kept_note
+
             warn(
-                f"Kept your {name}: it has no single APM section, so the team's "
-                f"instructions were not written there. Remove it, or add the lines "
-                f"'{MARK_START}' and '{MARK_END}' where APM may write."
+                kept_note(
+                    f"your {name}",
+                    "it has no single APM section, so the team's instructions were not "
+                    "written there",
+                    f"Remove it, or add the lines '{MARK_START}' and '{MARK_END}' where "
+                    "APM may write.",
+                )
             )
             return False
         content = parts[0] + block + parts[2]

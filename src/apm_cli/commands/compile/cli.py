@@ -1038,8 +1038,6 @@ def _report_target_without_compile_output(
     return True
 
 
-@serialized_lifecycle_unless("dry_run")
-@lockfile_writer(LockfileWriter.COMPILE)
 def _compile_personal_instructions(target, dry_run: bool, source_root: Path | None) -> None:
     """The team's instructions for your personal harnesses, after the team compile (#6672)."""
     from ...compilation.personal_instructions import compile_personal_instructions
@@ -1059,6 +1057,8 @@ def _compile_personal_instructions(target, dry_run: bool, source_root: Path | No
     )
 
 
+@serialized_lifecycle_unless("dry_run")
+@lockfile_writer(LockfileWriter.COMPILE)
 def _run_compilation(  # noqa: PLR0912 -- one flow per compile mode
     logger: CommandLogger,
     target: str | list[str] | None,
