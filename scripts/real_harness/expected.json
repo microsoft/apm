@@ -69,7 +69,7 @@
     "claude-upgrade-v1-project": {"verdict": "LOADS", "note": "#5749 J29: after apm install a fresh session's SessionStart hook writes RH_UP_V1 only"},
     "claude-upgrade-v2-project": {"verdict": "LOADS", "note": "#5749 J29: after apm update --yes the session writes RH_UP_V2 only"},
     "claude-upgrade-clone-project": {"verdict": "LOADS", "note": "#5749 J29: a teammate's clone at another absolute path (same origin, fresh HOME): its first session loads v2"},
-    "claude-upgrade-fork-project": {"verdict": "PARTIAL", "note": "#5749 J29: a clone whose origin names another repository (fork or mirror), first session: init lists rh-up 1.1.0 but neither its skill nor its SessionStart hook loads; apm does not list the committed marketplace name for Claude because the origin derives another (2.1.323, 2.1.326); placed by QL"},
+    "claude-upgrade-fork-project": {"verdict": "LOADS", "note": "#5749 J29: a clone whose origin names another repository (fork or mirror), first session: the committed marketplace name is registered at this checkout (#6642), so init lists rh-up 1.1.0 and the session loads its skill and SessionStart hook (2.1.323, 2.1.326; T-D #6732 run 49715155238)"},
     "claude-upgrade-fork-warm-project": {"verdict": "LOADS", "note": "#5749 J29: a later session in the fork clone loads v2"},
     "claude-upgrade-edit-project": {"verdict": "LOADS", "note": "#5749 J29: a local edit of the deployed skill description: skill names unchanged, edited content loaded"},
     "claude-upgrade-rollback-frozen-project": {"verdict": "REFUSED", "note": "#5749 J29: the previous apm.yml and apm.lock.yaml restored; apm install (frozen under CI) exits 1 and writes nothing"},

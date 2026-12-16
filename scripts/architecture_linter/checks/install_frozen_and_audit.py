@@ -58,6 +58,7 @@ _AUDIT_REPLAY_SELECTION = re.compile(
 _INSTALL_SERVICES = "src/apm_cli/install/services.py"
 _PROJECT_PACKAGE_OWNER = "src/apm_cli/install/project_package.py"
 _GUARD_LIFECYCLE_SERIALIZATION = "install-deployment-lifecycle-serialization"
+GUARD_LIFECYCLE_LOCK_HOLDER_MARKER = "install-deployment-lifecycle-lock-holder-marker"
 
 
 def _first_line(facts: object, needle: str) -> int | None:
@@ -1259,3 +1260,22 @@ def check_lifecycle_serialization(provider: FactsProvider) -> tuple[Violation, .
                     )
                 )
     return tuple(findings)
+
+
+def check_lifecycle_lock_holder_marker(provider: FactsProvider) -> tuple[Violation, ...]:
+    """A lifecycle script learns that its runner holds the lifecycle lock (#6460)."""
+    rule_id = GUARD_LIFECYCLE_LOCK_HOLDER_MARKER
+    scripts_path = "src/apm_cli/core/script_executors.py"
+    scripts, failures = _facts_for(provider, scripts_path, rule_id)
+    if failures:
+        return tuple(failures)
+    if "lifecycle_script_environment" in _name_calls_in(scripts, "_build_script_env"):
+        return ()
+    return (
+        _summary(
+            rule_id,
+            scripts_path,
+            "_build_script_env must mark the lifecycle lock holder through "
+            "lifecycle_script_environment (#6460)",
+        ),
+    )

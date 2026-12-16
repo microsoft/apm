@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 889,
+  "unmapped_ceiling": 888,
   "ceiling_history": [
     {
       "from": 848,
@@ -1378,6 +1378,20 @@
       "id": "src/apm_cli/commands/lifecycle.py::lifecycle_trust | apm lifecycle init",
       "command": "apm lifecycle init",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/commands/lifecycle.py::lifecycle_trust | apm lifecycle trust",
+      "command": "apm lifecycle trust",
+      "placeholders": [],
+      "step": "P04:7",
+      "outcome": "apm lifecycle trust run after the script ends records apm.yml in $APM_HOME/scripts-trust.json"
+    },
+    {
+      "id": "src/apm_cli/commands/lifecycle.py::lifecycle_untrust | apm lifecycle untrust",
+      "command": "apm lifecycle untrust",
+      "placeholders": [],
+      "step": "P04:8",
+      "outcome": "apm lifecycle untrust run after the script ends removes apm.yml from $APM_HOME/scripts-trust.json"
     },
     {
       "id": "src/apm_cli/commands/lifecycle.py::lifecycle_validate | apm lifecycle init",
@@ -3112,6 +3126,13 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/core/remediation.py::<module> | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "step": "J10:11",
+      "outcome": "with the user released-source record unreadable (its roots list kept) and no deployment receipts, 'apm uninstall -g' refuses and keeps the skill; 'apm install -g' as printed rewrites the record readable (no longer '{not json') and ~/.claude/skills/p-skill/SKILL.md is kept"
+    },
+    {
       "id": "src/apm_cli/core/remediation.py::dependency_not_allowed_advice | apm uninstall {packages}",
       "command": "apm uninstall {packages}",
       "placeholders": [
@@ -4397,7 +4418,7 @@
       "id": "src/apm_cli/install/retired_renders.py::_refresh | apm install -g",
       "command": "apm install -g",
       "placeholders": [],
-      "step": "J10:14",
+      "step": "J10:16",
       "outcome": "the user-scope Copilot hook an older apm rendered is re-rendered in the current shape (~/.copilot/hooks/hook-pkg-events.json byte for byte), and the next audit is clean"
     },
     {
@@ -5732,14 +5753,24 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/mcp_env_reference.py::argument_variable_notice | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
+      "id": "src/apm_cli/mcp_env_reference.py::user_scope_remedy | apm install -g --target {target}",
+      "command": "apm install -g --target {target}",
+      "placeholders": [
+        "{target}"
+      ],
+      "catalog": [
+        "mcp-user-scope-declared"
+      ]
     },
     {
-      "id": "src/apm_cli/mcp_env_reference.py::no_reference_notice | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
+      "id": "src/apm_cli/mcp_env_reference.py::user_scope_remedy | apm install -g {flags}",
+      "command": "apm install -g {flags}",
+      "placeholders": [
+        "{flags}"
+      ],
+      "catalog": [
+        "mcp-user-scope-install"
+      ]
     },
     {
       "id": "src/apm_cli/models/apm_package.py::_parse_registries_block | apm config set registry.{name}.token <value>",
@@ -5925,11 +5956,17 @@
       ]
     },
     {
-      "id": "src/apm_cli/personal/store.py::load_profile | apm profile save {name}",
-      "command": "apm profile save {name}",
+      "id": "src/apm_cli/personal/store.py::load_profile | apm profile save {name} <source>...",
+      "command": "apm profile save {name} <source>...",
       "placeholders": [
+        "<source>",
         "{name}"
-      ]
+      ],
+      "catalog": [
+        "profile-save-first"
+      ],
+      "step": "J12:8",
+      "outcome": "the profile is saved under $APM_HOME/profiles/mine.yml and the refused apply then previews it"
     },
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_config_consistency | apm approve --pending{policy_note}",
