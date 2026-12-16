@@ -566,23 +566,10 @@ def test_no_personal_file_is_written_when_git_cannot_name_its_exclude_file(
 ) -> None:
     # git rev-parse --git-common-dir fails: APM cannot keep the file out of git, so
     # it writes nothing and says why, rather than a stageable "kept out of git" file.
-    import shutil
-
     world = TeamWorld(tmp_path)
     _team(world)
     bob = world.dev("bob", harness="claude")
-    shim = tmp_path / "git-shim"
-    shim.mkdir()
-    real = shutil.which("git", path=bob.env.get("PATH"))
-    assert real is not None
-    (shim / "git").write_text(
-        "#!/bin/sh\n"
-        'for arg in "$@"; do [ "$arg" = --git-common-dir ] && exit 128; done\n'
-        f'exec "{real}" "$@"\n',
-        encoding="utf-8",
-    )
-    (shim / "git").chmod(0o755)
-    bob.env["PATH"] = f"{shim}{os.pathsep}{bob.env.get('PATH', '')}"
+    _fail_git(bob, tmp_path, "--git-common-dir")
     tracked = _tracked(bob)
 
     result = bob.apm("compile")
@@ -656,3 +643,79 @@ def test_a_compile_with_no_instructions_left_takes_out_the_stale_section(
     args = _args(bob, result)
     assert result.returncode == 0, args
     assert not (bob.project / _LOCAL).exists(), args
+
+
+def _fail_git(dev: Dev, tmp_path: Path, word: str) -> None:
+    """Put a git first on *dev*'s PATH that exits 128 for any call naming *word*."""
+    import shutil
+
+    shim = tmp_path / "git-shim"
+    shim.mkdir()
+    real = shutil.which("git", path=dev.env.get("PATH"))
+    assert real is not None
+    (shim / "git").write_text(
+        "#!/bin/sh\n"
+        f'for arg in "$@"; do [ "$arg" = {word} ] && exit 128; done\n'
+        f'exec "{real}" "$@"\n',
+        encoding="utf-8",
+    )
+    (shim / "git").chmod(0o755)
+    dev.env["PATH"] = f"{shim}{os.pathsep}{dev.env.get('PATH', '')}"
+
+
+def test_a_gitignore_that_un_ignores_the_file_stops_the_write(tmp_path: Path) -> None:
+    # The team's .gitignore says !CLAUDE.local.md, which beats .git/info/exclude: the
+    # file would be stageable, so it is not written and one line says why.
+    world = TeamWorld(tmp_path)
+    ana = _team(world)
+    ana.write(".gitignore", "apm_modules/\n!CLAUDE.local.md\n")
+    ana.commit_push("un-ignore CLAUDE.local.md")
+    bob = world.dev("bob", harness="claude")
+    tracked = _tracked(bob)
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert not (bob.project / _LOCAL).exists(), args
+    assert _tracked(bob) == tracked, args
+    assert _LOCAL in result.stdout + result.stderr, args
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX git shim on PATH")
+def test_no_personal_file_is_written_when_git_cannot_say_what_it_tracks(
+    tmp_path: Path,
+) -> None:
+    # git ls-files fails: APM cannot tell a tracked file from a personal one, so it
+    # writes no personal file and says why (never read as "nothing tracked").
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    _fail_git(bob, tmp_path, "ls-files")
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert not (bob.project / _LOCAL).exists(), args
+    assert "git could not report which files it tracks" in result.stdout + result.stderr, args
+
+
+def test_an_edited_section_kept_when_no_instruction_is_left_is_named(tmp_path: Path) -> None:
+    # The last instruction is gone, but you edited APM's section: it is kept and named.
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("compile")
+    assert first.returncode == 0, _args(bob, first)
+    local = bob.project / _LOCAL
+    edited = local.read_text(encoding="utf-8").replace(_RULE, f"{_RULE} (my tweak)")
+    local.write_text(edited, encoding="utf-8")
+    (bob.project / ".apm" / "instructions" / "team.instructions.md").unlink()
+
+    result = bob.apm("compile", "--clean")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert local.read_text(encoding="utf-8") == edited, args
+    assert _LOCAL in result.stdout + result.stderr, args
