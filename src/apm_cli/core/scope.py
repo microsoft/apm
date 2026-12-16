@@ -461,12 +461,15 @@ def apm_modules_linked(workspace: Path) -> bool:
 def workspace_marked(workspace: Path) -> bool:
     """Whether an install of *workspace* may have left a journal: the one reader check
     (#6383). Its marker is there, or its ``apm_modules`` is linked; only a missing marker
-    says no, a path that cannot be probed says yes. Cost: one or two lstats, no import of
-    the marker or journal owners (#6649)."""
-    from apm_cli.utils.path_security import status_or_none
+    says no, a path that cannot be probed says yes. Cost: one lstat for a workspace with
+    no ``apm_modules``, two with one; no import of the marker or journal owners (#6649)."""
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
 
-    marker = Path(os.path.abspath(workspace)) / "apm_modules" / UNFINISHED_MARKER
+    modules = Path(os.path.abspath(workspace)) / "apm_modules"
     try:
-        return apm_modules_linked(workspace) or status_or_none(marker) is not None
+        status = status_or_none(modules)
+        if status is None:
+            return False  # no apm_modules can hold no marker
+        return is_link_stat(status) or status_or_none(modules / UNFINISHED_MARKER) is not None
     except OSError:
         return True  # it cannot be ruled out: the reader stops on what it can read

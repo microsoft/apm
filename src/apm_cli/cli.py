@@ -681,7 +681,9 @@ def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
     """Whether a workspace this invocation may read is marked, before anything is parsed or
     the marker owners are imported (#6649): the current folder, the user workspace and any
     ``--root``. ``lock`` and ``update`` find their project in an ancestor: the full check.
-    Cost: two lstats per command (three with ``--root``), no module import."""
+    Cost: one lstat per folder with no ``apm_modules`` (usually APM home), two with one:
+    2-4 per command, one or two more per ``--root``. ``lock`` and ``update --dry-run`` take
+    the full check instead (one APM-home listing)."""
     if verb in ("lock", "update"):
         return True
     from pathlib import Path
