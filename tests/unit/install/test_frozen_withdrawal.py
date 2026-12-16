@@ -170,3 +170,32 @@ def test_each_kept_reason_is_named_with_a_next_step(
 def _path_operation_deletes(monkeypatch):
     """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""
     monkeypatch.setattr("os.supports_dir_fd", set())
+
+
+def test_a_refused_frozen_install_leaves_the_personal_copy_it_would_retire(
+    tmp_path: Path,
+) -> None:
+    """#6608 I7: under --frozen nothing is staged, so the personal retire queued for
+    "after the lockfile commits" ran at once, before the frozen refusal, and deleted
+    the clone's proven personal copy. Personal retire and publish wait for the frozen
+    verdict, so a refused run leaves the copy as it was."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.frozen_withdrawal import frozen_capture
+    from apm_cli.install.harness_overlay import publish_personal
+
+    copy = tmp_path / ".agents" / "skills" / "s" / "SKILL.md"
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes(b"the personal copy\n")
+    retired: list[Path] = []
+
+    def retire() -> None:
+        retired.append(copy)
+        copy.unlink()
+
+    ctx = SimpleNamespace(personal_publish=[retire])
+    with frozen_capture(tmp_path / "apm.lock.yaml"):
+        publish_personal(ctx)
+
+    assert retired == []
+    assert copy.read_bytes() == b"the personal copy\n"
