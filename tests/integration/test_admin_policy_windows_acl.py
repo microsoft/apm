@@ -150,3 +150,50 @@ def test_a_required_admin_file_refuses_the_switch_on_windows(monkeypatch) -> Non
         assert policy.is_file() and "required" not in policy.read_text(encoding="utf-8")
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+@pytest.mark.windows_compat
+@_WINDOWS
+def test_a_failing_lower_discovery_never_discards_the_admin_layer_on_windows(
+    tmp_path, monkeypatch
+) -> None:
+    """#6724 review, on nt: a lower-layer discovery error routes instead of escaping,
+    so a trusted admin deny still applies or the command blocks. The POSIX twin is
+    test_admin_source_reader::test_a_failing_lower_discovery_never_discards_the_admin_layer."""
+    from apm_cli.policy import admin_source
+
+    policy = _owned_by_me(tmp_path)
+    policy.write_text(
+        "name: admin\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny: ['acme/x']\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(policy))
+
+    def failing(project_root, **_options):
+        raise OSError(28, "No space left on device")
+
+    result = admin_source.with_admin_layer(failing)(tmp_path, no_cache=False, cache_only=False)
+
+    blocks = result.policy is None and result.outcome == "cache_miss_fetch_fail"
+    denies = result.policy is not None and "acme/x" in result.policy.dependencies.effective_deny
+    assert blocks or denies, result
+    assert policy.is_file()
+
+
+@pytest.mark.windows_compat
+@_WINDOWS
+def test_a_nul_in_an_admin_extends_refuses_the_layer_on_windows(tmp_path, monkeypatch) -> None:
+    """#6724 review, on nt: an extends with an embedded NUL refuses the layer and the
+    identity still computes. The POSIX twin is
+    test_admin_source_reader::test_a_nul_in_an_admin_extends_refuses_the_layer."""
+    from apm_cli.policy import admin_source
+
+    policy = _owned_by_me(tmp_path)
+    policy.write_text('name: admin\nversion: "1.0"\nextends: "./bad\\0.yml"\n', encoding="utf-8")
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(policy))
+
+    _layer, failure = admin_source.discover_admin_layer(tmp_path, no_cache=False, cache_only=False)
+
+    assert failure is not None and failure.policy is None, failure
+    assert any(entry.startswith("unusable ") for entry in admin_source.admin_identity())
+    assert policy.is_file()

@@ -274,7 +274,9 @@ def test_the_admin_merge_keeps_both_layers_warnings() -> None:
 
 
 @pytest.mark.skipif(
-    os.name == "nt", reason="a tmp seam fails the Windows ACL check; the routing is OS-neutral"
+    os.name == "nt",
+    reason="POSIX modes (a tmp seam fails the Windows ACL check); the Windows twin is "
+    "test_admin_policy_windows_acl::test_a_nul_in_an_admin_extends_refuses_the_layer_on_windows",
 )
 def test_a_nul_in_an_admin_extends_refuses_the_layer(tmp_path, monkeypatch) -> None:
     """An extends with an embedded NUL passes the local-path shape but no OS can open
@@ -291,7 +293,10 @@ def test_a_nul_in_an_admin_extends_refuses_the_layer(tmp_path, monkeypatch) -> N
 
 
 @pytest.mark.skipif(
-    os.name == "nt", reason="a tmp seam fails the Windows ACL check; the routing is OS-neutral"
+    os.name == "nt",
+    reason="POSIX modes (a tmp seam fails the Windows ACL check); the Windows twin is "
+    "test_admin_policy_windows_acl::"
+    "test_a_failing_lower_discovery_never_discards_the_admin_layer_on_windows",
 )
 def test_a_failing_lower_discovery_never_discards_the_admin_layer(tmp_path, monkeypatch) -> None:
     """A lower-layer discovery error routes instead of escaping, so the loaded admin
