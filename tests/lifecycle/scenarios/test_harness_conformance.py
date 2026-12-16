@@ -45,6 +45,7 @@ from tests.lifecycle.harness_ratchet import load_ratchet
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.oracles import Evidence, check_obligation
 from tests.lifecycle.world import World, use_policy
+from tests.lifecycle.world.builder import HOME_HARNESSES
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.local_package import LocalPackageFactory
@@ -677,7 +678,7 @@ def test_hc_all_01(lifecycle_world: World, target, scope) -> None:
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01", scope=harness_contract.PROJECT))
 def test_hc_all_01_with_home_harnesses(lifecycle_world: World, target, scope) -> None:
     """The same cell with the developer's harness homes present (personal targets)."""
-    homes = [lifecycle_world.home / name for name in (".claude", ".codex", ".copilot")]
+    homes = [lifecycle_world.home / name for name in HOME_HARNESSES]
     assert all(home.is_dir() for home in homes), "the world keeps its harness homes"
     test_hc_all_01(lifecycle_world, target, scope)
 
