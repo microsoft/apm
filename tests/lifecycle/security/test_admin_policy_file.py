@@ -320,6 +320,8 @@ _ENV_BYPASS_COMMANDS = {
     "install": ["install"],
     "update": ["update", "--yes"],
     "deps-update": ["deps", "update"],
+    "audit": ["audit"],
+    "compile": ["compile"],
 }
 
 

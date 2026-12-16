@@ -2007,6 +2007,11 @@ def audit(  # noqa: PLR0913 -- Click handler
             "(those modes do not run drift detection)"
         )
 
+    from ._helpers import exit_if_policy_bypass_refused
+
+    # A required admin policy file refuses every bypass, in every audit mode.
+    exit_if_policy_bypass_refused(bool(no_policy) and not policy_source)
+
     # -- CI mode: lockfile consistency gate -------------------------
     if ci:
         from ._helpers import refuse_no_policy_with_selected_source

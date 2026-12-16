@@ -1,0 +1,164 @@
+"""Every policy bypass meets one owner under a required admin policy file (#3703 slice 2,
+#6724 review thread 1, QL ruling 4).
+
+PROMISE: under an admin policy file that sets ``required: true`` neither
+``--no-policy`` nor ``APM_POLICY_DISABLE=1`` skips policy on any command. The
+switch has one reader (policy/discovery.py::policy_disabled_by_env, an arch
+rule); the refusal has one owner, refuse_disabled_under_required_admin, and no
+other module asks the admin layer for it. The flag cells are generated from the
+CLI's command tree, so a new command with ``--no-policy`` that skips the owner
+fails here.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import click
+import pytest
+from click.testing import CliRunner
+
+from apm_cli.policy import admin_source
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-OWN-trust-policy-outcome", "P-OWN-policy-outcome-routing"),
+]
+
+_SRC = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
+_OWNER = ("policy/discovery.py", "refuse_disabled_under_required_admin")
+
+
+def _callers_of(name: str) -> set[tuple[str, str]]:
+    found = set()
+    for path in sorted(_SRC.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for function in ast.walk(tree):
+            if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            for call in ast.walk(function):
+                if isinstance(call, ast.Call):
+                    callee = call.func
+                    called = (
+                        callee.attr
+                        if isinstance(callee, ast.Attribute)
+                        else getattr(callee, "id", None)
+                    )
+                    if called == name:
+                        found.add((path.relative_to(_SRC).as_posix(), function.name))
+    return found
+
+
+def test_only_the_owner_asks_the_admin_layer_for_a_bypass_refusal() -> None:
+    assert _callers_of("bypass_refusal") == {_OWNER}
+
+
+def _commands(group: click.Group, path: tuple[str, ...] = ()):
+    ctx = click.Context(group)
+    for name in group.list_commands(ctx):
+        command = group.get_command(ctx, name)
+        if isinstance(command, click.Group):
+            yield from _commands(command, (*path, name))
+        elif command is not None:
+            yield (*path, name), command
+
+
+def _no_policy_commands() -> list[tuple[str, ...]]:
+    from apm_cli.cli import cli
+
+    return [
+        path
+        for path, command in _commands(cli)
+        if any(param.name == "no_policy" for param in command.params)
+    ]
+
+
+def test_the_flag_cells_cover_every_command_with_no_policy() -> None:
+    assert _no_policy_commands(), "the command tree lost every --no-policy option"
+
+
+@pytest.mark.parametrize("path", _no_policy_commands(), ids=" ".join)
+def test_every_no_policy_command_refuses_under_a_required_admin_file(
+    path, monkeypatch, tmp_path
+) -> None:
+    from apm_cli.cli import cli
+
+    layer = admin_source.AdminPolicyFile(tmp_path / "policy.yml", "admin policy x", True)
+    monkeypatch.setattr(admin_source, "required_admin_file", lambda: layer)
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, [*path, "--no-policy"])
+
+    assert result.exit_code == 1, result.output
+    assert "--no-policy is refused: admin policy x sets required: true" in result.output
+
+
+def test_profile_apply_names_the_refused_switch(monkeypatch, tmp_path) -> None:
+    """``apm profile apply`` judges its selection through the trust-policy owner, which
+    names the refused switch instead of applying policy silently."""
+    from apm_cli.personal.plan import _project_policy
+    from apm_cli.personal.store import ProfileError
+
+    layer = admin_source.AdminPolicyFile(tmp_path / "policy.yml", "admin policy x", True)
+    monkeypatch.setattr(admin_source, "required_admin_file", lambda: layer)
+    monkeypatch.setenv("APM_POLICY_DISABLE", "1")
+
+    with pytest.raises(ProfileError, match=r"APM_POLICY_DISABLE=1 is refused: admin policy x"):
+        _project_policy(tmp_path, logger=None)
+
+
+#: Every reader of the switch (policy/discovery.py::policy_disabled_by_env). Each one
+#: names a refused switch itself, or the command it runs in already did; a new reader
+#: fails here until it is classified.
+_SWITCH_READERS = {
+    ("commands/_helpers.py", "refuse_no_policy_with_selected_source"): "refuses",
+    ("install/phases/policy_gate.py", "_is_policy_disabled"): "refuses",
+    ("personal/plan.py", "_project_policy"): "refuses",
+    ("policy/install_preflight.py", "enforced_entry_policy"): "refuses",
+    ("policy/discovery.py", "refuse_disabled_under_required_admin"): "the owner",
+    ("policy/discovery.py", "discover_policy_with_chain"): "refuses",
+    ("commands/audit.py", "_resolve_fail_on_drift"): "audit refuses at entry",
+    ("install/noop_diff.py", "_policy_admits"): "install and update refuse at entry",
+    ("policy/install_preflight.py", "run_policy_preflight"): "install refuses at entry",
+    ("policy/selected_source.py", "bind_selected_policy_source"): "bound after the refusal",
+}
+_REFUSERS = {
+    "refuse_disabled_under_required_admin",
+    "exit_if_policy_bypass_refused",
+    "resolve_trust_policy",
+}
+
+
+def test_every_reader_of_the_switch_names_a_refused_bypass() -> None:
+    assert _callers_of("policy_disabled_by_env") == set(_SWITCH_READERS)
+    for (module, function), how in _SWITCH_READERS.items():
+        if how == "refuses":
+            assert _calls_in(module, function) & _REFUSERS, (module, function)
+
+
+def _calls_in(module: str, function: str) -> set[str]:
+    tree = ast.parse((_SRC / module).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == function:
+            return {
+                call.func.attr
+                if isinstance(call.func, ast.Attribute)
+                else getattr(call.func, "id", "")
+                for call in ast.walk(node)
+                if isinstance(call, ast.Call)
+            }
+    return set()
+
+
+def test_the_resolver_never_resolves_a_refused_switch_silently(monkeypatch, tmp_path) -> None:
+    from apm_cli.policy.discovery import discover_policy_with_chain
+
+    layer = admin_source.AdminPolicyFile(tmp_path / "policy.yml", "admin policy x", True)
+    monkeypatch.setattr(admin_source, "required_admin_file", lambda: layer)
+    monkeypatch.setenv("APM_POLICY_DISABLE", "1")
+
+    result = discover_policy_with_chain(tmp_path, no_cache=True)
+
+    assert result.policy is None and "APM_POLICY_DISABLE=1 is refused" in (result.error or "")
