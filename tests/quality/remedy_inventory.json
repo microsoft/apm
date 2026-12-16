@@ -3370,6 +3370,14 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/deps/same_repo_pin.py::refusal_detail | apm update",
+      "command": "apm update",
+      "placeholders": [],
+      "catalog": [
+        "same-repo-child-unpinned"
+      ]
+    },
+    {
       "id": "src/apm_cli/deps/transport_selection.py::<module> | apm config set allow-protocol-fallback true",
       "command": "apm config set allow-protocol-fallback true",
       "placeholders": [],
@@ -3892,7 +3900,9 @@
     {
       "id": "src/apm_cli/install/local_edits.py::local_edit_hint | apm install",
       "command": "apm install",
-      "placeholders": []
+      "placeholders": [],
+      "step": "J12:1",
+      "outcome": "the next apm install overwrites the edited deployed skill, as the hint says: SKILL.md lacks the local note and has the locked 'Use p-skill.'"
     },
     {
       "id": "src/apm_cli/install/local_edits.py::merged_entry_remediation | apm install",
