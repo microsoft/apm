@@ -36,6 +36,20 @@ def verified_bytes(path: str | os.PathLike[str]) -> bytes | None:
     return None if registry is None else registry.read_sealed(path)
 
 
+def sealed_member_present(path: str | os.PathLike[str]) -> bool:
+    """Whether *path*, absent from disk, is still a member of a sealed image.
+
+    Discovery that treats a missing file as "no such file" must ask the seal
+    first: a bound member deleted, or left as a dangling link, after its seal
+    raises the sealed-image refusal instead of reading as absent. A member the
+    seal synthesized answers ``True``; anything else answers ``False``.
+    """
+    registry = loaded_sealed_files()
+    if registry is None or not registry.member_digest(path):
+        return False
+    return registry.read_sealed(path) is not None
+
+
 def reraise_integrity(exc: BaseException) -> None:
     """Re-raise *exc* when it is the sealed-image refusal: a broad ``except`` that
     tolerates an unreadable file must never swallow an integrity failure."""
