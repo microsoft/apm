@@ -268,12 +268,46 @@ def log_package_tail(ctx, deployed, changed, log_integration, targets=None) -> N
         log_integration("  |-- (files unchanged)")
 
 
-def protect_tracked_outputs(ctx, harnesses) -> None:
+def linked_exclude(exclude: Path) -> str | None:
+    """Why git's exclude file cannot be read or rewritten safely, else ``None`` (#6608
+    FN7M0): a linked ``info`` folder or exclude file would let the read and the atomic
+    replace reach a file outside the common git dir."""
+    from apm_cli.install.overlay_state import EXCLUDE_DISPLAY as shown_file
+    from apm_cli.utils.path_security import is_link_stat
+
+    shown_folder = shown_file.rsplit("/", 1)[0]
+    for path, shown in ((exclude.parent, shown_folder), (exclude, shown_file)):
+        try:
+            if is_link_stat(os.lstat(path)):
+                return (
+                    f"{shown} is a link, and APM never reads or rewrites git's exclude "
+                    "file through one; replace it with a real folder or file, then retry"
+                )
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    return None
+
+
+def exclude_bytes(exclude: Path) -> bytes:
+    """git's exclude file, read only when :func:`linked_exclude` finds no link."""
+    if (linked := linked_exclude(exclude)) is not None:
+        raise ValueError(linked)
+    return exclude.read_bytes()
+
+
+def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
     """A personal harness never writes over a file git tracks where it deploys (#6608
     F-E): every primitive folder of each harness, --force or not. The collision check
-    keeps each such file and names it once."""
+    keeps each such file and names it once. A linked exclude file withholds every
+    personal harness, named once (FN7M0). cost: one git rev-parse pair per personal run."""
     from apm_cli.core.deployment_personal import protect_tracked_personal
-    from apm_cli.install.overlay_state import TrackingUnknownError, tracked_under
+    from apm_cli.install.overlay_state import TrackingUnknownError, exclude_target, tracked_under
+
+    located = exclude_target(ctx.project_root)
+    if located is not None and (linked := linked_exclude(located[0])) is not None:
+        if getattr(ctx, "logger", None):
+            ctx.logger.warning(f"Not writing your personal files: {linked}.")
+        return ()
 
     roots = _primitive_roots(harnesses)
     try:
@@ -281,6 +315,7 @@ def protect_tracked_outputs(ctx, harnesses) -> None:
     except TrackingUnknownError as unknown:  # fail closed: keep every existing file
         protect_tracked_personal((), harnesses, unknown=str(unknown))
     ctx.personal_missing = missing_personal(ctx.project_root)
+    return tuple(harnesses)
 
 
 def missing_personal(project_root: Path) -> frozenset[str]:

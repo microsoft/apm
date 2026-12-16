@@ -558,7 +558,7 @@ def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]
             if ctx.logger:
                 _record_withheld(ctx, name, path, kind)
     ctx.personal_withheld = withheld
-    protect_tracked_outputs(ctx, harnesses)
+    harnesses = protect_tracked_outputs(ctx, harnesses)
     name_personal_mcp(ctx, [name for name in harnesses if "mcp" not in withheld.get(name, ())])
     return harnesses
 

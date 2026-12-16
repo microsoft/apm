@@ -278,18 +278,18 @@ def tracked_personal_refusal(
     present = target_path is None or target_path.exists()
     if managed and (memo is None or memo.get("unknown") is not None):
         return None  # APM's own record: only a path git now tracks is refused (8eXZ)
-    if memo is None:
-        if not force or target_path is None or not present or not _git_tracks(target_path):
+    if memo is None:  # an absent path is probed too: a pending deletion is git's (FN7Lz)
+        if not force or target_path is None or not _git_tracks(target_path):
             return None
     elif not (writer := _WRITER.get()) or not set(writer) <= memo.get("writers", set()):
         return None
     elif (reason := memo.get("unknown")) is not None:
-        if not present:
-            return None
-        # An existing file that is not APM's own record reaches here only (QL).
+        # Not APM's own record; an absent one may be a pending deletion, or a new file git
+        # cannot be asked to ignore: every such destination is withheld (QL, FN7Lz).
+        held = "leaves existing files alone" if present else "writes no file git cannot vouch for"
         return (
             f"Not writing {key}: git could not report which files it tracks ({reason}), "
-            "so a personal harness leaves existing files alone."
+            f"so a personal harness {held}."
         )
     elif not _marked(memo["paths"], key):
         return None
@@ -312,10 +312,13 @@ def _git_tracks(path: Path) -> bool:
     from apm_cli.cache.cached_repo import inert_git_args
     from apm_cli.utils.git_env import get_git_executable, git_subprocess_env
 
+    base = path.parent  # an absent path is asked from its nearest existing folder
+    while not base.is_dir() and base != base.parent:
+        base = base.parent
     try:
-        command = [get_git_executable(), *inert_git_args(), "-C", str(path.parent)]
+        command = [get_git_executable(), *inert_git_args(), "-C", str(base)]
         done = subprocess.run(
-            [*command, "ls-files", "-z", "--", path.name],
+            [*command, "ls-files", "-z", "--", path.relative_to(base).as_posix()],
             capture_output=True,
             check=False,
             timeout=30,

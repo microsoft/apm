@@ -18,6 +18,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from apm_cli.install.overlay_withhold import exclude_bytes
 from apm_cli.utils.pinned_delete import folder_identity, prune_empty_parents, unlink_in
 
 _STATE_NAME = "harness-overlay"
@@ -324,7 +325,7 @@ def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
     ]
     rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
     try:  # no newline translation, no decode loss: foreign bytes keep every byte (FERjR)
-        data = exclude.read_bytes()  # sealed-source-exempt: git's info/exclude
+        data = exclude_bytes(exclude)  # a linked info folder or file is refused (FN7M0)
         existing = data.decode("utf-8", errors="surrogateescape")
     except FileNotFoundError:
         existing = ""
@@ -394,7 +395,7 @@ def _git_identity(project_root: Path) -> list:
         return []
     own = checkout.git_dir
     try:
-        pointer = (own / "commondir").read_text(encoding="utf-8")  # sealed-source-exempt: git
+        pointer = (own / "commondir").read_text(encoding="utf-8")
         pointer = pointer.strip()
         common = (own / pointer).resolve() if pointer else own
     except OSError:
@@ -463,7 +464,7 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
         return frozenset()
     exclude, worktree = located
     try:
-        data = exclude.read_bytes()  # sealed-source-exempt: git's info/exclude
+        data = exclude_bytes(exclude)
         listed = _block_patterns(data.decode("utf-8", "surrogateescape"), worktree)
         offset = project_root.resolve().relative_to(worktree).as_posix()
     except (OSError, UnicodeDecodeError, ValueError):
