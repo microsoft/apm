@@ -26,13 +26,27 @@ class DiscoveryLogger(CommandLogger):
             return
         self.info(f"Discovery ({report['scope']}): {report['root']}")
         for finding in report["findings"]:
-            self.info(f"{finding['status']}: {finding['path']} -- {finding['reason']}")
+            subject = (
+                f"{finding['kind']} {finding['name']} ({finding['path']})"
+                if finding.get("kind") in ("plugin", "mcp")
+                else finding["path"]
+            )
+            self.info(f"{finding['status']}: {subject} -- {finding['reason']}")
         for entry in report["additions"]:
-            self.info(f"apm.yml dependencies.apm: path: {entry['path']}")
+            shown = entry if isinstance(entry, str) else f"path: {entry['path']}"
+            self.info(f"apm.yml dependencies.apm: {shown}")
+        for entry in report.get("mcp_additions") or ():
+            self.info(f"apm.yml dependencies.mcp: {entry['name']}")
+        for entry in report.get("marketplace_additions") or ():
+            self.info(f"apm.yml marketplaces: {entry['name']} ({entry['source']})")
         if report["applied"]:
             install = "apm install --global" if report["scope"] == "global" else "apm install"
             self.success(f"Updated consumer apm.yml. Run '{install}' separately.")
-        elif report["additions"]:
+        elif (
+            report["additions"]
+            or report.get("mcp_additions")
+            or report.get("marketplace_additions")
+        ):
             self.info(
                 "Read-only preview. Use --apply to add these dependencies after confirmation."
             )

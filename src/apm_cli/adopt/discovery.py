@@ -25,6 +25,7 @@ from apm_cli.integration.targets import (
 from apm_cli.models.dependency import DependencyReference
 from apm_cli.models.validation import validate_apm_package
 
+from .harness import harness_additions, harness_findings
 from .manifest_edit import local_directory, package_entry, read_manifest
 from .safety import MAX_DEPTH, MAX_ENTRIES, checked_file, checked_path, checked_tree
 
@@ -126,7 +127,7 @@ def _managed_paths(consumer: Path, root: Path) -> set[Path]:
 
 def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[str, Any]:
     """Build a read-only report using normal package admission and identities."""
-    _, references, _ = read_manifest(manifest, root)
+    data, references, _ = read_manifest(manifest, root)
     consumer = manifest.parent
     declared = {local_directory(ref, consumer) for ref in references if ref.is_local}
     slots: dict[Path, set[Path | str]] = {}
@@ -247,11 +248,17 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
                     status="unsafe",
                     reason="Overlapping package roots cannot be onboarded together.",
                 )
+    packages = [item["dependency"] for item in findings if item["status"] == "supported"]
+    harness = harness_findings(root, data, user_scope=user_scope)
+    findings.extend(harness)
+    declared = harness_additions(harness, data)
     return {
         "scope": "global" if user_scope else "project",
         "root": str(root),
         "manifest": str(manifest),
         "findings": findings,
-        "additions": [item["dependency"] for item in findings if item["status"] == "supported"],
+        "additions": [*packages, *declared["plugins"]],
+        "mcp_additions": declared["mcp"],
+        "marketplace_additions": declared["marketplaces"],
         "applied": False,
     }

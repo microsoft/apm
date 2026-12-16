@@ -58,17 +58,25 @@ def write_manifest(
     path: Path,
     root: Path,
     data: Any,
-    additions: list[dict[str, object]],
+    additions: list[Any],
     original: bytes | None,
+    *,
+    mcp: list[dict[str, object]] = (),
+    marketplaces: list[dict[str, str]] = (),
 ) -> bool:
     """Commit only missing dependency entries, atomically, after revalidation."""
-    if not additions:
+    if not (additions or mcp or marketplaces):
         return False
     checked_path(path, root)
     current = path.read_bytes() if path.exists() else None
     if current != original:
         raise ValueError("apm.yml changed during discovery. Review and retry.")
-    data.setdefault("dependencies", {}).setdefault("apm", []).extend(additions)
+    if marketplaces:
+        data.setdefault("marketplaces", []).extend(marketplaces)
+    if additions:
+        data.setdefault("dependencies", {}).setdefault("apm", []).extend(additions)
+    if mcp:
+        data.setdefault("dependencies", {}).setdefault("mcp", []).extend(mcp)
     content = yaml_roundtrip_to_str(data)
     checked_path(path.parent, root)
     path.parent.mkdir(parents=True, exist_ok=True)

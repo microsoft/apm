@@ -17,7 +17,7 @@ def apply_report(report: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(
             "Unsafe paths or install identity collisions found. Repair them and rediscover."
         )
-    if not report["additions"]:
+    if not (report["additions"] or report["mcp_additions"] or report["marketplace_additions"]):
         return report
     root = Path(report["root"])
     manifest = Path(report["manifest"])
@@ -28,5 +28,13 @@ def apply_report(report: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(
                 "Discovery changed since the preview. Review the new report and retry."
             )
-        current["applied"] = write_manifest(manifest, root, data, current["additions"], original)
+        current["applied"] = write_manifest(
+            manifest,
+            root,
+            data,
+            current["additions"],
+            original,
+            mcp=current["mcp_additions"],
+            marketplaces=current["marketplace_additions"],
+        )
     return current
