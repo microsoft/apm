@@ -242,6 +242,28 @@ def test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones(
     assert "/.cursor/rules/b.mdc" in _exclude(project).read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
+def test_a_personal_file_retirement_cannot_read_is_kept_never_dropped_as_missing(
+    tmp_path: Path, home: Path
+) -> None:
+    """#6608 QL FSN04 (data): a denied read is not "missing". The file, its receipt row
+    and its exclude line stay, and the kept file is named; only ENOENT means missing."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    (project / target).chmod(0)
+    try:
+        result = overlay.retire_personal(project, keep=[])
+    finally:
+        (project / target).chmod(0o644)
+
+    assert (project / target).is_file()
+    assert target not in result.deleted
+    assert target in overlay.load_receipt(project)
+    assert f"/{target}" in _exclude(project).read_text(encoding="utf-8")
+    assert target in (*result.kept_edited, *result.kept_moved)
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX")
 def test_a_fifo_at_a_receipted_path_never_blocks_retirement(tmp_path: Path, home: Path) -> None:
     """#6608 C3f (L1): the held-folder hash opened the file before checking its type, so
