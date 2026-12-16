@@ -633,12 +633,88 @@ def test_a_tree_cannot_hide_a_known_cell_with_export_ignore(tmp_path) -> None:
     assert cells["source:tests/unit/test_x.py:4"] == "#4703"
 
 
-def test_a_known_cell_added_by_augmented_assignment_fails_closed(tmp_path) -> None:
-    """``KNOWN_OUTPUT_CELLS += (...)`` adds a cell only code would see; the data reader
-    refuses it instead of reading the empty initializer."""
-    added = "KNOWN_OUTPUT_CELLS += (KnownOutputCell(id='p', law='I9', issue='#4703'),)\n"
-    evidence = _TREE_FILES["tests/utils/lifecycle_evidence.py"] + added
-    tree = _tree(tmp_path / "repo", {**_TREE_FILES, "tests/utils/lifecycle_evidence.py": evidence})
+_EVIDENCE = "tests/utils/lifecycle_evidence.py"
+_RULES = "tests/lifecycle/generator/rules.py"
+_OTHER = "tests/unit/test_y.py"
+_CELL = "KnownOutputCell(id='p', law='I9', issue='#4703')"
+_RULE = "{'rule|U2|y': ('#4703', 'r')}"
+# Closed world: each shape below could change a cell table at run time, so the data
+# reader refuses it. A new shape is one line here.
+_MUTATIONS = {
+    "augmented": (_EVIDENCE, f"KNOWN_OUTPUT_CELLS += ({_CELL},)"),
+    "rebound": (_EVIDENCE, f"KNOWN_OUTPUT_CELLS = (*KNOWN_OUTPUT_CELLS, {_CELL})"),
+    "global-in-function": (
+        _EVIDENCE,
+        f"def _more():\n    global KNOWN_OUTPUT_CELLS\n    KNOWN_OUTPUT_CELLS = ({_CELL},)",
+    ),
+    "subscript-store": (_RULES, "RULE_CELL_KNOWN['rule|U2|y'] = ('#4703', 'r')"),
+    "update": (_RULES, f"RULE_CELL_KNOWN.update({_RULE})"),
+    "setdefault": (_RULES, "RULE_CELL_KNOWN.setdefault('rule|U2|y', ('#4703', 'r'))"),
+    "del": (_RULES, "del RULE_CELL_KNOWN['rule|U1|x']"),
+    "in-place-or": (_RULES, f"RULE_CELL_KNOWN |= {_RULE}"),
+    "globals": (_RULES, f"globals()['RULE_CELL_KNOWN'] = {_RULE}"),
+    "star-import": (_RULES, "from tests.lifecycle.generator.extra import *"),
+    "nested-binding": (_RULES, f"if True:\n    RULE_CELL_KNOWN = {_RULE}"),
+    "passed-to-a-call": (_RULES, "_register(RULE_CELL_KNOWN)"),
+    "renamed-import": (
+        _OTHER,
+        "from tests.lifecycle.generator.rules import RULE_CELL_KNOWN as R\n"
+        "R['rule|U2|y'] = ('#4703', 'r')",
+    ),
+    "module-attribute": (
+        _OTHER,
+        "from tests.lifecycle.generator import rules\n"
+        "rules.RULE_CELL_KNOWN['rule|U2|y'] = ('#4703', 'r')",
+    ),
+    "setattr-by-name": (_OTHER, f"import rules\nsetattr(rules, 'RULE_CELL_KNOWN', {_RULE})"),
+    "machine-append": (
+        "tests/lifecycle/machines/test_m_x.py",
+        "KNOWN_CELLS.append(KnownCell('y', 'I1', '#4703', 'm', None))",
+    ),
+}
 
-    with pytest.raises(SystemExit, match=r"KNOWN_OUTPUT_CELLS is bound more than once"):
+
+@pytest.mark.parametrize("shape", sorted(_MUTATIONS))
+def test_a_cell_table_changed_outside_its_literal_binding_fails_closed(
+    tmp_path, shape: str
+) -> None:
+    """Closed world: any reference to a cell table other than its one literal binding and
+    the read-only uses is refused, so the reader never reads an initializer code changes."""
+    path, line = _MUTATIONS[shape]
+    files = {**_TREE_FILES, path: _TREE_FILES.get(path, "") + "\n" + line + "\n"}
+    tree = _tree(tmp_path / "repo", files)
+
+    with pytest.raises(SystemExit, match=r"could not read the known cells of .*failing closed"):
         known_cell_closing.tree_cells(tree, cwd=tmp_path / "repo")
+
+
+def test_the_read_only_uses_of_a_cell_table_are_accepted(tmp_path) -> None:
+    """Control: the shapes main uses (an import, a loop, a comprehension, .get, a tuple
+    bound whole) leave the tree readable."""
+    reads = (
+        "from tests.utils.lifecycle_evidence import KNOWN_OUTPUT_CELLS\n"
+        "from tests.lifecycle.generator.rules import RULE_CELL_KNOWN\n"
+        "ids = [cell.id for cell in KNOWN_OUTPUT_CELLS]\n"
+        "for cell in KNOWN_OUTPUT_CELLS if ids else ():\n    pass\n"
+        "known = KNOWN_OUTPUT_CELLS\n"
+        "rule = RULE_CELL_KNOWN.get('rule|U1|x')\n"
+    )
+    tree = _tree(tmp_path / "repo", {**_TREE_FILES, _OTHER: reads})
+
+    cells = known_cell_closing.tree_cells(tree, cwd=tmp_path / "repo")
+
+    assert cells["output:o"] == "#4742"
+    assert cells["rule:rule|U1|x"] == "#4742"
+
+
+def test_a_tree_entry_that_is_not_a_regular_file_fails_closed(tmp_path) -> None:
+    """Closed world: a symbolic link under tests/ is neither followed nor skipped."""
+    repo = tmp_path / "repo"
+    _tree(repo, _TREE_FILES)
+    (repo / "tests/unit/test_link.py").symlink_to("test_x.py")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "link")
+    tree = _git(repo, "rev-parse", "HEAD")
+
+    with pytest.raises(SystemExit, match=r"holds tests/unit/test_link.py as blob 120000"):
+        known_cell_closing.tree_cells(tree, cwd=repo)

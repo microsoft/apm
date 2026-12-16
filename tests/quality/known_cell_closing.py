@@ -328,8 +328,14 @@ def _write_tree_files(tree: str, scratch: Path, cwd: Path | None) -> None:
     for record in filter(None, listing.split(b"\0")):
         meta, _, path = record.partition(b"\t")
         mode, kind, sha = meta.split()
-        if kind == b"blob" and mode in _REGULAR_FILE_MODES:
-            entries.append((path.decode("utf-8"), sha))
+        name = path.decode("utf-8", "replace")
+        # Closed world: a link, gitlink or other mode is never followed or skipped.
+        if kind != b"blob" or mode not in _REGULAR_FILE_MODES:
+            raise SystemExit(
+                f"[x] H4: tree {tree} holds {name} as {kind.decode()} {mode.decode()}, "
+                "not a regular file; failing closed"
+            )
+        entries.append((path.decode("utf-8"), sha))
     request = b"".join(sha + b"\n" for _, sha in entries)
     output = _git_bytes("cat-file", "--batch", cwd=cwd, stdin=request) if entries else b""
     root = scratch.resolve()

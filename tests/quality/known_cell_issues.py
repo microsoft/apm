@@ -209,10 +209,9 @@ def harness_cells(harness: Ratchet) -> dict[str, str]:
 
 
 def _module_value(path: Path, name: str) -> tuple[ast.AST | None, dict[str, str]]:
-    """The value a module assigns to *name* at top level, and its string constants.
+    """The literal a module binds *name* to at top level, and its string constants.
 
-    Only one plain top-level binding is data: a second binding, an augmented one
-    (``+=``) or one inside a block would change the value at run time, so it fails.
+    :func:`_closed_world` has already refused any other reference shape.
     """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     value = None
@@ -222,13 +221,117 @@ def _module_value(path: Path, name: str) -> tuple[ast.AST | None, dict[str, str]
             targets = [statement.target]
         if any(isinstance(t, ast.Name) and t.id == name for t in targets):
             value = statement.value
-    bindings = sum(
-        isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store)
-        for node in ast.walk(tree)
-    )
-    if bindings > 1 or (bindings and value is None):
-        raise ValueError(f"{path.name}: {name} is bound more than once or outside the top level")
     return value, _constants(tree)
+
+
+# The cell tables known_cells() imports, and the literal each one is bound to.
+_TABLES: dict[str, type[ast.AST]] = {
+    "KNOWN_CELLS": ast.Tuple,
+    "KNOWN_OUTPUT_CELLS": ast.Tuple,
+    "RULE_CELL_KNOWN": ast.Dict,
+}
+_TABLE_OWNERS = {
+    "KNOWN_OUTPUT_CELLS": "tests/utils/lifecycle_evidence.py",
+    "RULE_CELL_KNOWN": "tests/lifecycle/generator/rules.py",
+}
+_READ_METHODS = frozenset({"get", "items", "keys", "values"})
+_DYNAMIC = frozenset({"globals", "vars", "exec", "eval", "setattr", "delattr", "__import__"})
+
+
+def _owns(where: str, name: str) -> bool:
+    if name == "KNOWN_CELLS":
+        folder, _, file = where.rpartition("/")
+        return folder == "tests/lifecycle/machines" and file.startswith(("test_", "_"))
+    return where == _TABLE_OWNERS[name]
+
+
+def _binding_targets(tree: ast.Module, owned: set[str]) -> set[ast.AST]:
+    """The one plain top-level literal binding of each table *tree* owns."""
+    accepted: dict[str, ast.AST] = {}
+    for statement in tree.body:
+        targets = statement.targets if isinstance(statement, ast.Assign) else []
+        if isinstance(statement, ast.AnnAssign):
+            targets = [statement.target]
+        if len(targets) != 1 or not isinstance(targets[0], ast.Name):
+            continue
+        name = targets[0].id
+        if name in owned and name not in accepted:
+            if isinstance(statement.value, _TABLES[name]):
+                accepted[name] = targets[0]
+    return set(accepted.values())
+
+
+def _read_only(node: ast.AST, name: str, parents: Mapping[ast.AST, ast.AST]) -> bool:
+    """Whether a load of table *name* sits in an accepted read-only position."""
+    expr, parent = node, parents.get(node)
+    while isinstance(parent, ast.IfExp) and parent.test is not expr:
+        expr, parent = parent, parents.get(parent)
+    if isinstance(parent, ast.For | ast.comprehension) and parent.iter is expr:
+        return True
+    if isinstance(parent, ast.Attribute) and parent.value is expr:
+        call = parents.get(parent)
+        return parent.attr in _READ_METHODS and isinstance(call, ast.Call) and call.func is parent
+    # A tuple table is immutable: binding it whole to a plain name copies nothing mutable.
+    return (
+        _TABLES[name] is ast.Tuple
+        and isinstance(parent, ast.Assign)
+        and parent.value is expr
+        and all(isinstance(target, ast.Name) for target in parent.targets)
+    )
+
+
+def _reference_problems(tree: ast.Module, where: str) -> list[str]:
+    owned = {name for name in _TABLES if _owns(where, name)}
+    accepted = _binding_targets(tree, owned)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    found = []
+    for node in ast.walk(tree):
+        line = f"{where}:{getattr(node, 'lineno', 0)}"
+        if isinstance(node, ast.alias):
+            if node.name == "*" and owned:
+                found.append(f"{line}: a star import into a cell-table module")
+            elif node.name in _TABLES and node.asname not in (None, node.name):
+                found.append(f"{line}: {node.name} is imported under another name")
+            continue
+        if owned and isinstance(node, ast.Call) and getattr(node.func, "id", "") in _DYNAMIC:
+            found.append(f"{line}: {node.func.id}() in a cell-table module")
+            continue
+        if isinstance(node, ast.Constant) and node.value in _TABLES:
+            parent = parents.get(node)
+            call = parent if isinstance(parent, ast.Call) else None
+            dynamic = call is not None and getattr(call.func, "id", "") in {"setattr", "delattr"}
+            if dynamic or isinstance(parent, ast.Subscript):
+                found.append(f"{line}: {node.value} is written by name")
+            continue
+        name = node.id if isinstance(node, ast.Name) else getattr(node, "attr", None)
+        if not isinstance(node, ast.Name | ast.Attribute) or name not in _TABLES:
+            continue
+        if node in accepted:
+            continue
+        if not isinstance(node.ctx, ast.Load) or not _read_only(node, name, parents):
+            found.append(
+                f"{line}: {name} is used outside its one literal binding and read-only uses"
+            )
+    return found
+
+
+def _closed_world(base: Path) -> None:
+    """Refuse a tree whose cell tables only running code could read (fails H4 closed).
+
+    The data reader allowlists shapes: in the owning module, one plain top-level
+    literal binding; anywhere under ``tests/``, an unrenamed import and read-only loads
+    (a loop or comprehension iterable, ``get``/``items``/``keys``/``values``, a tuple
+    bound whole to a name). Any other reference (a subscript store, ``+=``, ``update``,
+    ``del``, a rebinding, ``globals()``, a star import) could change the table at run
+    time, so it is refused rather than guessed.
+    """
+    problems: list[str] = []
+    for path in sorted((base / "tests").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if any(name in text for name in _TABLES):
+            problems += _reference_problems(ast.parse(text), path.relative_to(base).as_posix())
+    if problems:
+        raise ValueError("; ".join(problems[:5]))
 
 
 def _argument(call: ast.Call, index: int, name: str, constants: dict[str, str]) -> str:
@@ -246,7 +349,7 @@ def _constructed(path: Path, name: str, kind: str, fields: tuple) -> list[tuple[
     value, constants = _module_value(path, name)
     if value is None:
         return []
-    if not isinstance(value, ast.Tuple | ast.List):
+    if not isinstance(value, ast.Tuple):
         raise ValueError(f"{path.name}: {name} is not a literal tuple")
     found = []
     for item in value.elts:
@@ -271,6 +374,7 @@ def tree_known_cells(base: Path) -> dict[str, str]:
     from tests.lifecycle.journeys.test_journeys import PERSONAS
 
     tests = base / "tests"
+    _closed_world(base)
     generated = json.loads((tests / "quality" / GENERATED_PATH.name).read_text(encoding="ascii"))[
         "known_failing"
     ]
@@ -287,6 +391,8 @@ def tree_known_cells(base: Path) -> dict[str, str]:
             ):
                 cells[f"machine:{cell_id}"] = tracking
     value, _ = _module_value(tests / "lifecycle" / "generator" / "rules.py", "RULE_CELL_KNOWN")
+    if value is not None and not isinstance(value, ast.Dict):
+        raise ValueError("rules.py: RULE_CELL_KNOWN is not a literal dict")
     rules = ast.literal_eval(value) if value is not None else {}
     cells.update({f"rule:{key}": tracking for key, (tracking, _) in rules.items()})
     cells.update(static_cells(base=base))
