@@ -162,6 +162,7 @@ def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
         "lockfile requires nothing because of it, and the consumer removes the",
         "otherwise skips its deployment with the req-tg-011 diagnostic. (g)",
         "apply the root-digest drift check of this requirement to the plugin",
+        "team target only under clause (d) of [req-mf-030](#req-mf-030) or",
         "project manifest that declares an empty `targets:` list, term (a) is the",
         "consumer MUST reject an empty `targets:` list before any write, with a",
         "records are preserved and migrated under clauses (c) and (d) of",
