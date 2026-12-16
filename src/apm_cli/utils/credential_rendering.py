@@ -897,19 +897,38 @@ def note_declared_value(value: str | None) -> None:
         _declare([("", value)])
 
 
-# The one classifier for adopted values: a plain ``${NAME}`` is a reference;
-# ``${NAME:-fallback}`` and ``${NAME-fallback}`` carry a literal and are not.
-_PLAIN_REFERENCE_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
-
-
-def holds_plain_reference(text: str) -> bool:
-    """Whether *text* contains at least one plain ``${NAME}`` reference."""
-    return bool(_PLAIN_REFERENCE_RE.search(text or ""))
+# Non-secret structure that may surround references in an adopted value (closed list).
+_STRUCTURAL_TOKENS = frozenset({"Bearer ", "Basic ", "token "})
+_SCHEME_HOST_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/?#\s@]+/?$")
 
 
 def literal_remainder(text: str) -> str:
-    """*text* without its plain ``${NAME}`` references; a defaulted expansion stays literal."""
-    return _PLAIN_REFERENCE_RE.sub("", text or "")
+    """*text* without the references the MCP layer resolves (its grammar, not a new list).
+
+    ``${NAME}``, ``${env:NAME}`` and ``${input:id}`` are references; a defaulted
+    ``${NAME:-x}`` or ``${NAME-x}`` carries a literal and stays.
+    """
+    from apm_cli.mcp_env_reference import strip_mcp_references
+
+    return strip_mcp_references(text or "")
+
+
+def holds_plain_reference(text: str) -> bool:
+    """Whether *text* holds at least one reference the MCP layer resolves."""
+    return literal_remainder(text) != (text or "")
+
+
+def reference_only(text: str) -> bool:
+    """Whether *text* is references plus only known non-secret structure.
+
+    What remains after removing references must be empty, a structural token
+    (``Bearer ``, ``Basic ``, ``token ``) or a bare ``scheme://host``; anything else
+    is literal-bearing and must be recorded by name only.
+    """
+    if not holds_plain_reference(text):
+        return False
+    rest = literal_remainder(text)
+    return not rest or rest in _STRUCTURAL_TOKENS or bool(_SCHEME_HOST_RE.match(rest))
 
 
 def url_holds_literal_credential(url: str) -> bool:

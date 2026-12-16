@@ -1106,6 +1106,19 @@ def mask_resolved_values(adapter: Any, managed: Mapping[str, Any]) -> dict:
 _INPUT_RE = re.compile(r"\$\{input:([^}]+)\}")
 
 
+def strip_mcp_references(text: str) -> str:
+    """*text* without the references the MCP layer resolves, as written.
+
+    ``${NAME}``, ``${env:NAME}``, the legacy ``<NAME>`` and VS Code's ``${input:id}``
+    go; a defaulted ``${NAME:-x}`` or ``${input:id:-x}`` stays, since it carries a
+    literal fallback.
+    """
+    without_names = _SAME_NAME_RE.sub("", text or "")
+    return _INPUT_RE.sub(
+        lambda match: match.group(0) if ":-" in match.group(1) else "", without_names
+    )
+
+
 def _argument_and_env_values(server_info: Mapping[str, Any]) -> Iterator[tuple[str, Any]]:
     """``(field, value)`` for each declared launcher argument, env and header value."""
     for key, value in _declared_values(server_info):

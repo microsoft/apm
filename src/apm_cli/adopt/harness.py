@@ -26,6 +26,7 @@ from apm_cli.utils.credential_rendering import (
     note_declared_value,
     redact_secrets,
     redact_url_userinfo,
+    reference_only,
     url_holds_literal_credential,
 )
 
@@ -165,8 +166,9 @@ def _plugin_finding(
 def _names_only(value: Any) -> dict[str, str]:
     """Secret-bearing maps by name only: a literal value becomes a ``${NAME}`` reference.
 
-    A value that already holds a ``${VAR}`` reference (``Bearer ${TOKEN}``) is kept
-    as written; a literal is recorded with the mask-by-value owner and never copied.
+    A value that is only references plus known structure (``Bearer ${TOKEN}``,
+    ``${input:api_key}``) is kept as written (``reference_only``); any other value is
+    recorded with the mask-by-value owner and never copied.
     """
     if not isinstance(value, Mapping):
         return {}
@@ -174,16 +176,9 @@ def _names_only(value: Any) -> dict[str, str]:
     for key, item in value.items():
         if not isinstance(key, str) or not key:
             continue
-        if isinstance(item, str) and holds_plain_reference(item):
-            literal = literal_remainder(item)
-            embedded = [word for word in item.split() if "://" in word]
-            if (
-                "${" not in literal
-                and redact_secrets(literal) == literal
-                and not any(url_holds_literal_credential(word) for word in embedded)
-            ):
-                named[key] = item
-                continue
+        if isinstance(item, str) and reference_only(item):
+            named[key] = item
+            continue
         if isinstance(item, str):
             note_declared_value(item)
         named[key] = f"${{{key}}}"
