@@ -14,7 +14,7 @@ replay claims nothing.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -143,3 +143,30 @@ def personal_edit_refusal(session: Any, claim: str) -> str | None:
     refused |= set(invocation_memo(_DENY_REFUSED) or ())
     claim = claim.replace("\\", "/")
     return deny_edit_refusal(claim) if claim in refused else None
+
+
+_TRACKED_PERSONAL = "personal-tracked-outputs"
+
+
+def protect_tracked_personal(paths: Iterable[str]) -> None:
+    """Mark the files git tracks where this install's personal harnesses deploy
+    (#6608 F-E): no personal deploy writes over one, --force or not."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_TRACKED_PERSONAL)
+    if memo is not None:
+        memo.update(dict.fromkeys(paths, True))
+
+
+def tracked_personal_refusal(rel_path: str) -> str | None:
+    """The one line for a tracked file a personal deploy keeps, else ``None``."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_TRACKED_PERSONAL)
+    key = rel_path.replace("\\", "/")
+    if not memo or key not in memo:
+        return None
+    return (
+        f"Not writing {key} for you: git tracks it, and a personal harness never "
+        "writes over a tracked file, even with --force."
+    )

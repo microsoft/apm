@@ -102,6 +102,28 @@ def _withhold_imported_hooks(ctx, team: Iterable[str], harnesses: tuple[str, ...
         }
 
 
+def protect_tracked_outputs(ctx, harnesses) -> None:
+    """A personal harness never writes over a file git tracks where it deploys (#6608
+    F-E): every primitive folder of each harness, --force or not. The collision check
+    keeps each such file and names it once."""
+    import posixpath
+
+    from apm_cli.core.deployment_personal import protect_tracked_personal
+    from apm_cli.install.overlay_state import tracked_under
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    roots: set[str] = set()
+    for name in harnesses:
+        target = KNOWN_TARGETS.get(name)
+        if target is None or not target.root_dir:
+            continue
+        for mapping in target.primitives.values():
+            root = getattr(mapping, "deploy_root", None) or target.root_dir
+            if not posixpath.isabs(root) and not root.startswith("~"):
+                roots.add(posixpath.join(root, mapping.subdir) if mapping.subdir else root)
+    protect_tracked_personal(tracked_under(ctx.project_root, roots))
+
+
 def _record_withheld(ctx, name: str, path: str, kind: str) -> None:
     """Hand a withheld merge to the install transcript as a fact (its renderer
     words it); a logger without that API prints the one [!] line itself."""

@@ -63,6 +63,17 @@ def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     )
 
 
+def tracked_under(project_root: Path, roots: Iterable[str]) -> frozenset[str]:
+    """Every file git tracks under the project-relative *roots* (one batched call)."""
+    wanted = sorted({root.rstrip("/") for root in roots if root})
+    if not wanted:
+        return frozenset()
+    done = git_run(project_root, "ls-files", "-z", "--", *wanted)
+    if done is None or done.returncode != 0:
+        return frozenset()
+    return frozenset(path for path in done.stdout.decode("utf-8").split("\0") if path)
+
+
 def state_path(project_root: Path, *, create: bool = False) -> Path | None:
     """This clone's one overlay state file, in its own git dir (it moves with the clone).
 

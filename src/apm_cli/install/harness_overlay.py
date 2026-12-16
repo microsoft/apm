@@ -80,6 +80,7 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     new_harness_hints,
     note_personal_changes,
     note_withheld_hooks,
+    protect_tracked_outputs,
     retire_unstated,
     share_remedy,
     unstated_personal,
@@ -552,6 +553,7 @@ def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]
             if ctx.logger:
                 _record_withheld(ctx, name, path, kind)
     ctx.personal_withheld = withheld
+    protect_tracked_outputs(ctx, harnesses)
     return harnesses
 
 

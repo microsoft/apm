@@ -397,6 +397,15 @@ class BaseIntegrator:
         rel_key = rel_path.replace("\\", "/")
         if rel_key in managed_files:
             return False
+        from apm_cli.core.deployment_personal import tracked_personal_refusal
+
+        # A personal deploy never writes over a file git tracks, even with --force (F-E).
+        if (tracked := tracked_personal_refusal(rel_key)) is not None:
+            if diagnostics is not None:
+                diagnostics.warn(tracked)
+            else:
+                _rich_warning(tracked)
+            return True
         if force:
             return False
         rel_parts = PurePosixPath(rel_key).parts

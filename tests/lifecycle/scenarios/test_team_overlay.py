@@ -690,6 +690,94 @@ def test_uninstall_retires_the_packages_personal_files_and_keeps_an_edited_one(
     assert len(kept) == 1 and notes_rel in kept[0], (kept, args)
 
 
+_RULE = '---\napplyTo: "**"\ndescription: p\n---\n\nUse p.\n'
+
+
+def _rule_team(world: TeamWorld, *, tracked_rule: str | None) -> Dev:
+    """Ana's team [claude] with an instruction package; *tracked_rule* commits a hand-written
+    team file at that .cursor/rules path, so git tracks it."""
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n.agents/\n.claude/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write("packages/p/.apm/instructions/p.instructions.md", _RULE)
+    ana.write("packages/p/apm.yml", "name: p\nversion: 1.0.0\n")
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/p\n",
+    )
+    assert ana.apm("install").returncode == 0
+    if tracked_rule is not None:
+        ana.write(tracked_rule, "# The team's own Cursor rule.\n")
+    ana.commit_push("team setup")
+    return ana
+
+
+def _personal_rule_path(tmp_path: Path) -> str:
+    """Where a personal Cursor deploy writes package p's rule (probed, never hardcoded)."""
+    world = TeamWorld(tmp_path / "probe")
+    _rule_team(world, tracked_rule=None)
+    probe = world.dev("probe", harness="cursor")
+    assert probe.apm("install").returncode == 0
+    state = probe.project / ".git" / "apm" / "harness-overlay.json"
+    files = json.loads(state.read_text("utf-8"))["receipt"]["files"]
+    return next(p for p in files if p.startswith(".cursor/rules/"))
+
+
+@pytest.mark.parametrize("force", [True, False], ids=["force", "plain"])
+def test_a_personal_target_never_overwrites_a_tracked_team_rule(
+    tmp_path: Path, force: bool
+) -> None:
+    # #6608 QL F-E (Copilot on #6761): a personal Cursor deploy of a rule whose path
+    # git tracks (the team's own file) keeps the tracked bytes, with or without
+    # --force: --force overrides only APM-owned or untracked paths, never a tracked
+    # file through a personal target. One [!] names it; the lock keeps its bytes.
+    rule_rel = _personal_rule_path(tmp_path)
+    world = TeamWorld(tmp_path / "team")
+    _rule_team(world, tracked_rule=rule_rel)
+    bob = world.dev("bob", harness="cursor")
+    rule = bob.project / rule_rel
+    team_bytes = rule.read_bytes()
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install", *(["--force"] if force else []), "--target", "cursor")
+
+    args = _args(bob, result)
+    assert rule.read_bytes() == team_bytes, args
+    assert world.lock_bytes(bob) == lock_before, args
+    named = [line for line in (result.stdout + result.stderr).splitlines() if rule_rel in line]
+    assert len(named) == 1 and "[!]" in named[0], (named, args)
+    assert rule_rel not in bob.git("status", "--porcelain").stdout, args
+
+
+def test_force_still_refreshes_an_untracked_personal_rule_apm_wrote(tmp_path: Path) -> None:
+    # #6608 QL F-E (c), negative control: --force still rewrites a personal rule APM
+    # deployed (receipt-proven, untracked) when the package's rule changes.
+    world = TeamWorld(tmp_path)
+    ana = _rule_team(world, tracked_rule=None)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    rule_rel = next(
+        p
+        for p in json.loads(state.read_text("utf-8"))["receipt"]["files"]
+        if p.startswith(".cursor/rules/")
+    )
+    rule = bob.project / rule_rel
+    old = rule.read_bytes()
+    ana.write("packages/p/.apm/instructions/p.instructions.md", _RULE + "Also q.\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("rule grows")
+    bob.pull()
+
+    result = bob.apm("install", "--force", "--target", "cursor")
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    assert rule.read_bytes() != old and b"Also q." in rule.read_bytes(), args
+
+
 def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(tmp_path: Path) -> None:
     # #6608 R17c (J, QL F-B): a personal Cursor rule (an instruction, not a skill) the
     # developer edited before a teammate's pull adds Cursor to the team. Under
