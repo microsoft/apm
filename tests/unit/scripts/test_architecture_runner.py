@@ -648,6 +648,7 @@ contracts-tooling-source-replacements
 contracts-tooling-strip-charset
 contracts-tooling-update-plan-recorded-ref
 contracts-tooling-vcs-metadata-membership
+contracts-tooling-yaml-roundtrip-bom
 install-deployment-approval-outcome-routing
 install-deployment-approval-store-identity
 install-deployment-approve-command
@@ -708,6 +709,8 @@ install-deployment-skill-adoption-baseline
 install-deployment-skill-adoption-trusted-receipt
 install-deployment-selection-merge
 install-deployment-server-name-rule
+install-deployment-same-name-claim-seed
+install-deployment-same-name-precedence
 install-deployment-locked-skill-subset-reconstruction
 install-deployment-lsp-capability-gate
 install-deployment-lsp-lifecycle
@@ -736,6 +739,7 @@ install-deployment-policy-disable-switch-owner
 install-deployment-policy-field-types
 install-deployment-policy-mcp-pin-roots
 install-deployment-policy-mcp-transport-projection
+install-deployment-policy-opened-files
 install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
 install-deployment-policy-violation-attribution
@@ -923,6 +927,7 @@ transport-platform-github-credential-class
 transport-platform-github-host-env-owner
 transport-platform-github-throttle
 transport-platform-gitlab-sparse-plan
+transport-platform-gitlab-token-mask-owner
 transport-platform-held-directory-release
 transport-platform-held-root-registration
 transport-platform-hidden-forbidden-routing

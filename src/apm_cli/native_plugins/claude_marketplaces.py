@@ -398,8 +398,9 @@ def shared_marketplace_report(
     """Report Claude's registry entry for *name* when it names another checkout (#6431).
 
     Claude Code rewrites the entry to the checkout that last started a session.
-    Sessions started inside a checkout load its own plugins; consumers that
-    resolve the marketplace by name load the registered checkout's copy. Same
+    Sessions started inside a checkout load its own plugin files and skills but run
+    plugin hooks from the registered checkout, and consumers that resolve the
+    marketplace by name load the registered checkout's copy (#6431 amendment 2). Same
     plugin bytes there give an ``info`` report; different bytes give a
     ``warning`` with the remedy. ``None`` when the entry is this checkout's,
     absent, or the registry cannot be read. Read only: one JSON read, and a
@@ -425,10 +426,10 @@ def shared_marketplace_report(
     return SharedMarketplace(
         "warning",
         f"{where}, another checkout of this project with different plugins. Sessions "
-        f"started in this checkout load its own plugins. Sessions that resolve "
-        f"'{_text(name)}' by name (a user-scope enable, a session outside the checkout, "
-        f"or 'claude plugin marketplace update') load {other}, the last "
-        f"checkout a Claude Code session ran in. {sentence}",
+        "started in this checkout load its own plugin files and skills but run plugin "
+        f"hooks from {other}, the last checkout a Claude Code session ran in. Sessions "
+        f"that resolve '{_text(name)}' by name (a user-scope enable, a session outside "
+        f"the checkout, or 'claude plugin marketplace update') load {other} too. {sentence}",
         remedy,
     )
 
