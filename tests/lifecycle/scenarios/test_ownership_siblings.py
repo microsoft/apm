@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import subprocess
 from pathlib import PurePosixPath
 
 import pytest
@@ -94,7 +95,21 @@ def _mcp_servers(project) -> set[str]:
 def _start(world, packages, **kwargs) -> tuple[Scenario, Tree]:
     use_policy(world, "allow")
     tree = _unmanaged(world.project)
+    _track(world, ".claude/skills/user-own/SKILL.md")
     return Scenario(world, packages, policy="allow", **kwargs), tree
+
+
+def _track(world, *paths: str) -> None:
+    """Commit the user's own files: a tracked harness folder is the team's, never a
+    developer's personal harness (harness_overlay.detected_choice)."""
+    for args in (("add", "--", *paths), ("commit", "-q", "-m", "the user's own files")):
+        subprocess.run(
+            ("git", "-c", "user.name=user", "-c", "user.email=user@example.invalid", *args),
+            cwd=world.project,
+            env=world.env,
+            capture_output=True,
+            check=True,
+        )
 
 
 def _note(scenario: Scenario, tree: Tree, package: str) -> None:
