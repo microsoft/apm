@@ -22,6 +22,22 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
+# What a double-quoted shell string still interprets: a command holding any of these is
+# never wrapped in double quotes, so pasting it with its delimiters runs nothing.
+_DOUBLE_QUOTE_ACTIVE = frozenset('$`\\"!')
+
+
+def delimiter(command: str) -> str:
+    """The quote a printed *command* is wrapped in (#6713).
+
+    Single quotes, as always; double quotes only for a command that holds a single quote
+    (a quoted path word) and nothing a double-quoted string would expand, so the
+    delimiter never nests and never turns pasted text into a substitution.
+    """
+    if "'" in command and _DOUBLE_QUOTE_ACTIVE.isdisjoint(command):
+        return '"'
+    return "'"
+
 
 @dataclass(frozen=True)
 class Remediation:
@@ -66,12 +82,17 @@ class Remediation:
                 raise ValueError(f"remediation {self.id!r} has unbound placeholders")
 
     def option(self) -> str:
-        """Render ``'command' to promise`` (no verb), for a list of choices."""
+        """Render ``'command' to promise`` (no verb), for a list of choices.
+
+        A command holding a single quote (a quoted path word) is delimited with double
+        quotes instead, so the printed delimiter never nests inside it (#6713).
+        """
         self._require_bound()
-        return f"'{self.command}' to {self.fixes_promise}"
+        return f"{delimiter(self.command)}{self.command}{delimiter(self.command)} to {self.fixes_promise}"
 
     def clause(self) -> str:
-        """Render the lowercase clause, e.g. ``run 'apm install' to ...``."""
+        """Render the lowercase clause, e.g. ``run 'apm install' to ...`` (the command in
+        :func:`delimiter`'s quotes, through :meth:`option`)."""
         text = f"run {self.option()}"
         if self.before:
             text = f"{self.before}, then {text}"

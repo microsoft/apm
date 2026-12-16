@@ -6716,6 +6716,17 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         new="",
         intent="The migration deletion owner stops keeping declared local sources (#6553).",
     ),
+    MutationCase(
+        guard_id="registry-delegation-apm-home-resolution",
+        rule_id="registry_delegation.apm_home_resolution",
+        path="src/apm_cli/install/local_edits.py",
+        old="user_scope = is_user_workspace(lockfile.parent)",
+        new="user_scope = lockfile.parent.resolve() == get_apm_home().resolve()",
+        intent=(
+            "The frozen restore tip decides user scope with its own resolved-path comparison, "
+            "not core/scope.is_user_workspace (#6713)."
+        ),
+    ),
 )
 
 EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
