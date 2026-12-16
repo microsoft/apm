@@ -385,17 +385,8 @@ def _duplicate_table_rows(text: str) -> dict[str, list[int]]:
     return {key: found for key, found in rows.items() if len(found) > 1}
 
 
-def test_guide_lists_each_command_once(docs: Docs) -> None:
-    duplicates = _duplicate_table_rows(docs.guide)
-    assert not duplicates, "\n".join(
-        f"[x] {GUIDE_NAME}: {key} has {len(found)} table rows (lines {found}). "
-        "Fix: merge them into one row."
-        for key, found in sorted(duplicates.items())
-    )
-
-
-def test_duplicate_guide_rows_are_reported() -> None:
-    text = (
+def test_guide_lists_each_command_once() -> None:
+    sample = (
         "| Command | Purpose | Key flags |\n"
         "|---------|---------|-----------|\n"
         "| `apm prune` | Old wording | `--dry-run` |\n"
@@ -406,7 +397,15 @@ def test_duplicate_guide_rows_are_reported() -> None:
         "|---------|---------|\n"
         "| `apm list` | List |\n"
     )
-    assert _duplicate_table_rows(text) == {"`apm prune`": [3, 5]}
+    assert _duplicate_table_rows(sample) == {"`apm prune`": [3, 5]}  # the detector bites
+
+    duplicates = _duplicate_table_rows(GUIDE.read_text(encoding="utf-8"))
+
+    assert not duplicates, "\n".join(
+        f"[x] {GUIDE_NAME}: {key} has {len(found)} table rows (lines {found}). "
+        "Fix: merge them into one row."
+        for key, found in sorted(duplicates.items())
+    )
 
 
 def test_expected_failures_are_well_formed() -> None:
