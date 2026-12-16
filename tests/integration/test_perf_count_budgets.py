@@ -44,6 +44,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
@@ -73,6 +74,7 @@ from tests.fixtures.perf.restore import restore_in_place
 # Rule (e): every count row runs its child in a pinned env (old: the host env, so the
 # verdict key's env inputs made hashed_bytes follow PATH and the checkout path).
 run_counted = functools.partial(_run_counted, pin=True)
+_PINNED_CLOCK = {"APM_PERF_PIN_CLOCK": "1"}  # one timestamp width (spawn_counter docstring)
 
 
 def _measures_the_installed_build() -> bool:
@@ -562,9 +564,17 @@ def _claude_plugin_tree(root: Path, targets: tuple[str, ...]) -> TreeFixture:
 
 
 def _run_plugin_noop_journey(
-    work: Path, apm: list[str], journey: str, targets: tuple[str, ...]
+    work: Path,
+    apm: list[str],
+    journey: str,
+    targets: tuple[str, ...],
+    pin_clock: bool = False,
 ) -> dict[str, tuple]:
-    """Converge the plugin project, then count a repeat install that must replay."""
+    """Converge the plugin project, then count a repeat install that must replay.
+
+    *pin_clock* gives every timestamp a verdict record hashes one width: the clock
+    in whole seconds, and the update check (its expiry) fresh at a whole second.
+    """
     tree = _claude_plugin_tree(work / "plugin", targets)
     with serve_offline(tree, work / "world") as world:
         project = tree.project
@@ -574,6 +584,9 @@ def _run_plugin_noop_journey(
             (world.isolated.home / ".claude.json").write_text(json.dumps(trusted), "utf-8")
         # trace only writes the fast path's one decision line to stderr.
         env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0", "APM_INSTALL_FAST_PATH": "trace"}
+        if pin_clock:
+            env.update(_PINNED_CLOCK)
+            _seed_update_check(world.isolated.home)
         first, _ = run_counted(
             [*apm, "install"], cwd=project, env=env, log=work / "setup.jsonl", fs=False
         )
@@ -608,9 +621,8 @@ def test_the_loose_plugin_row_hashes_the_same_bytes_on_any_host_env(
     """Rule (e): a long host PATH and a long checkout path leave hashed_bytes unchanged.
 
     The verdict key hashes the env the run reads; the row's pinned env keeps those
-    inputs one length on every host. The one accepted jitter is a verdict record's
-    ``repr(time.time())`` width: two bytes per character, for each record's two
-    timestamps (two records per run).
+    inputs one length on every host. The clock is pinned to whole seconds, so a
+    verdict record's timestamps have one ``repr()`` width too: the bytes are equal.
     """
     journey = LOOSE_PLUGIN_JOURNEYS[0]
     hashed = []
@@ -621,13 +633,77 @@ def test_the_loose_plugin_row_hashes_the_same_bytes_on_any_host_env(
                 monkeypatch.setenv(name, f"/{pad}/{name.lower()}")
         work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
         try:
-            runs = _run_plugin_noop_journey(work, list(apm_engine_command), journey, ("opencode",))
+            runs = _run_plugin_noop_journey(
+                work, list(apm_engine_command), journey, ("opencode",), pin_clock=True
+            )
         finally:
             shutil.rmtree(work, ignore_errors=True)
         result, replayed, observed = runs[journey]
         assert result.returncode == 0 and replayed, result.stderr[-3000:]
         hashed.append(observed["fs.hashed_bytes"])
-    assert abs(hashed[1] - hashed[0]) <= 8, hashed
+    assert hashed[1] == hashed[0], hashed
+
+
+def _seed_update_check(home: Path) -> None:
+    """A fresh update check stamped at a whole second: the run neither checks nor
+    touches it, so the record's expiry (its mtime plus a day) has one width."""
+    stamp = home / ".cache" / "apm" / "last_version_check"
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    now = _spawn_counter_module().whole_seconds(time.time)()
+    os.utime(stamp, (now, now))
+
+
+def _spawn_counter_module():
+    """The counter's ``sitecustomize``, loaded by path: no hook, no chained file."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "benchmarks" / "spawn_counter" / "sitecustomize.py"
+    spec = importlib.util.spec_from_file_location("apm_perf_spawn_counter", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _CountingDigest:
+    """Counts the bytes a verdict digest is fed (its MAC and keyed tag see the same)."""
+
+    def __init__(self) -> None:
+        self.fed = 0
+
+    def put(self, tag: str, data: bytes) -> None:
+        self.fed += len(tag.encode()) + len(data)
+
+
+def _body_bytes(issued: float, checked: float) -> int:
+    from apm_cli.install import verdict_inputs, verdict_policy, verdict_record
+
+    expiry = issued + verdict_policy._RECORD_MAX_AGE
+    record = {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0,
+        "issued_at": issued,
+        "expires_at": min(expiry, checked + verdict_inputs._NOTICE_PERIOD),
+        "kind": "local",
+        "provenance": None,
+    }
+    digest = _CountingDigest()
+    verdict_record._body(digest, record)
+    return digest.fed
+
+
+def test_the_pinned_clock_hashes_one_width_for_any_reading() -> None:
+    """Rule (e): clock readings and update-check times of different repr() widths hash
+    equal record bytes once pinned (old: 2 bytes per character apart, a flaky row)."""
+    readings = (1765904178.5, 1765904178.1234567)
+    assert len({len(repr(raw)) for raw in readings}) == 2  # the two widths
+    for issued, checked in ((readings, (readings[0],) * 2), ((readings[0],) * 2, readings)):
+        raw = [_body_bytes(issued[run], checked[run] - 60) for run in (0, 1)]
+        assert raw[0] != raw[1], raw  # unpinned: the widths reach the hashed bytes
+    pin = _spawn_counter_module().whole_seconds
+    pinned = [_body_bytes(pin(lambda r=r: r)(), pin(lambda r=r: r - 60)()) for r in readings]
+    assert pinned[0] == pinned[1], pinned
 
 
 @pytest.mark.parametrize("journey", LIST_JOURNEYS)
