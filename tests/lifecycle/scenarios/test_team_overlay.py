@@ -705,6 +705,8 @@ def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(tmp_path: Pat
     )
     bob.env["APM_POLICY_SOURCE"] = str(source)
     lock_before = world.lock_bytes(bob)
+    exclude = bob.project / ".git" / "info" / "exclude"
+    state_before, exclude_before = state.read_bytes(), exclude.read_bytes()
 
     result = bob.apm("install")
 
@@ -712,6 +714,9 @@ def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(tmp_path: Pat
     assert result.returncode == 1, args
     assert rule.read_bytes() == mine, args
     assert world.lock_bytes(bob) == lock_before, args
+    # QL F-A: a refused install consumes nothing - the receipt and exclude block stay.
+    assert state.read_bytes() == state_before, args
+    assert exclude.read_bytes() == exclude_before, args
     output = result.stdout + result.stderr
     named = [line for line in output.splitlines() if rules[0] in line]
     assert len(named) == 1 and "unmanaged_files: deny" in named[0], (named, args)

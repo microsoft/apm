@@ -121,14 +121,25 @@ def deny_edit_refusal(path: str) -> str:
 
 
 def refuse_personal_edits(session: Any, paths: set[str]) -> None:
-    """Mark this clone's edited personal copies that deny leaves unbound on *session*."""
-    if session is not None and paths:
+    """Mark this clone's edited personal copies that deny leaves unbound: on *session*
+    and for the whole install (an instruction's gate holds another session)."""
+    if not paths:
+        return
+    if session is not None:
         refused = getattr(session, _DENY_REFUSED, frozenset())
         setattr(session, _DENY_REFUSED, refused | frozenset(paths))
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_DENY_REFUSED)
+    if memo is not None:
+        memo.update(dict.fromkeys(paths, True))
 
 
 def personal_edit_refusal(session: Any, claim: str) -> str | None:
-    """The deny refusal for *claim* when *session* marked it, else ``None``."""
-    refused = getattr(session, _DENY_REFUSED, frozenset()) if session is not None else ()
+    """The deny refusal for *claim* when this install marked it, else ``None``."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    refused = set(getattr(session, _DENY_REFUSED, frozenset()) if session is not None else ())
+    refused |= set(invocation_memo(_DENY_REFUSED) or ())
     claim = claim.replace("\\", "/")
     return deny_edit_refusal(claim) if claim in refused else None

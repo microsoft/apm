@@ -749,9 +749,14 @@ def _refuse_unproven_overwrites(ctx: InstallContext, write_plan: Sequence[Planne
         for owner, path, edit in _planned_keeps(ctx, skill, package_info, plan, managed)
     ]
     user_scope = ctx.scope is InstallScope.USER
+    from apm_cli.core.deployment_personal import personal_edit_refusal
+
     for owner, path, edit in kept:
         entry = deployed_path_entry(path, ctx.project_root, ctx.targets)
-        message = kept_edit_message(entry, user_scope=user_scope, proven_edit=edit is not None)
+        # A personal edit deny refused names the policy, on every branch (#6608 F-B).
+        message = personal_edit_refusal(None, entry) or kept_edit_message(
+            entry, user_scope=user_scope, proven_edit=edit is not None
+        )
         ctx.diagnostics.error(message, package=owner)
     ctx.overwrite_preflight_refused = bool(kept)
 
