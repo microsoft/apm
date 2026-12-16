@@ -579,3 +579,132 @@ def test_an_empty_root_record_is_torn_for_its_source(tmp_path: Path, monkeypatch
     assert not killed.path.exists()
     assert logger.warning.call_count == 1
     assert not _marker(source).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX FIFO and symbolic link")
+def test_a_fifo_or_link_named_like_a_record_never_blocks_discovery(tmp_path: Path, monkeypatch):
+    """#6649 review (manifest_journal.py:79): discovery reads each record as a regular file,
+    so a FIFO named like a record never blocks it and a link is never followed; a real
+    record is still found."""
+    import json
+    import threading
+
+    from apm_cli.install.manifest_journal import workspaces_naming
+
+    source, deploy, killed = _killed_root_add(tmp_path, monkeypatch)
+    store = killed.path.parent
+    fifo = store / f"manifest-{'a' * 32}.json"
+    os.mkfifo(fifo)
+    outside = tmp_path / "outside.json"
+    foreign = {**json.loads(killed.path.read_text(encoding="utf-8")), "workspace": "/E"}
+    outside.write_text(json.dumps(foreign), encoding="utf-8")
+    (store / f"manifest-{'b' * 32}.json").symlink_to(outside)
+    found: list[Path] = []
+
+    scan = threading.Thread(
+        target=lambda: found.extend(workspaces_naming(source / "apm.yml")), daemon=True
+    )
+    scan.start()
+    scan.join(timeout=10)
+    blocked = scan.is_alive()
+    if blocked:  # release the reader the FIFO holds, so the run ends either way
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        scan.join(timeout=10)
+
+    assert not blocked
+    assert [os.path.abspath(p) for p in found] == [os.path.abspath(deploy)]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX FIFO")
+def test_a_fifo_at_the_record_path_is_refused_without_blocking(workspace: Path):
+    """#6649 review (manifest_journal.py:79): the workspace's own record is read the same
+    way, so a FIFO there is refused with one error instead of hanging the install."""
+    import threading
+    from unittest.mock import MagicMock
+
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.install.journal_modes import private_dir
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest
+
+    record = manifest_record_path(workspace)
+    private_dir(record.parent)
+    os.mkfifo(record)
+    logger, raised = MagicMock(), []
+
+    def replay() -> None:
+        try:
+            replay_abandoned_manifest(workspace, logger, workspace / "apm.yml")
+        except InstallFailureAlreadyRendered as exc:
+            raised.append(exc)
+
+    run = threading.Thread(target=replay, daemon=True)
+    run.start()
+    run.join(timeout=10)
+    blocked = run.is_alive()
+    if blocked:
+        os.close(os.open(record, os.O_WRONLY | os.O_NONBLOCK))
+        run.join(timeout=10)
+
+    assert not blocked
+    assert len(raised) == 1
+    assert logger.error.call_count == 1 and str(record) in logger.error.call_args[0][0]
+    assert workspace.joinpath("apm.yml").read_bytes() == _PRIOR
+
+
+@pytest.mark.parametrize("failure", ["nested", "unreadable"])
+def test_a_root_record_its_source_cannot_inspect_stops_the_sources_install(
+    tmp_path: Path, monkeypatch, failure: str
+):
+    """#6649 review (manifest_journal.py:742): S's install refuses a listed record it cannot
+    inspect (nested too deep, EACCES) with the reader's verdict, never installing over it;
+    the record and S's marker stay."""
+    import errno
+    from unittest.mock import MagicMock
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    source, _deploy, killed = _killed_root_add(tmp_path, monkeypatch)
+    before = killed.path.read_bytes()
+    if failure == "nested":
+        before = b"[" * 200_000
+        killed.path.write_bytes(before)
+    else:
+        real_open = os.open
+
+        def denied(path, flags, *args, **kwargs):
+            if os.path.abspath(path) == os.path.abspath(killed.path):
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", denied)
+    logger = MagicMock()
+
+    advice = unfinished_install_advice(InstallScope.PROJECT, source, stops=True)
+    with pytest.raises(InstallFailureAlreadyRendered):
+        replay_abandoned_manifest(source, logger, source / "apm.yml")
+
+    assert advice is not None and f"delete {killed.path}" in advice, advice
+    assert logger.error.call_count == 1
+    assert logger.error.call_args[0][0] == advice
+    assert killed.path.read_bytes() == before if failure == "nested" else killed.path.exists()
+    assert _marker(source).is_file()
+
+
+def test_a_root_record_removed_while_it_is_read_is_settled(tmp_path: Path, monkeypatch):
+    """#6649 review (unfinished_marker.py:108): a record its --root install removes between
+    the existence check and the read is settled, never evidence for a refusal."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+    from apm_cli.install.unfinished_marker import listed_records
+
+    source, _deploy, killed = _killed_root_add(tmp_path, monkeypatch)
+    gone = os.path.abspath(killed.path)
+    os.unlink(gone)
+    real_lexists = os.path.lexists
+    monkeypatch.setattr(os.path, "lexists", lambda p: os.path.abspath(p) == gone or real_lexists(p))
+
+    assert listed_records(source) == []
+    assert unfinished_install_advice(InstallScope.PROJECT, source, stops=True) is None

@@ -471,3 +471,51 @@ def test_apm_doctor_stops_on_an_unfinished_install(tmp_path, monkeypatch) -> Non
 
     assert result.exit_code == 1, result.output
     assert "An interrupted" in result.output, result.output
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["find", ".github/prompts/p.prompt.md"],
+        ["profile", "apply", "mine"],
+        ["profile", "apply", "mine", "--dry-run"],
+        ["profile", "reset"],
+    ],
+)
+def test_find_and_profile_checkout_commands_stop_on_an_unfinished_install(
+    tmp_path, monkeypatch, argv
+) -> None:
+    """#6649 review (cli.py:617): `find` and `profile apply`/`reset` read the checkout's
+    lockfile and installed packages, so the gate stops them like every other reader."""
+    from apm_cli.cli import cli
+    from apm_cli.install.unfinished_marker import marker_path
+
+    workspace, _record = _unreadable_record(tmp_path, monkeypatch)
+    marker = marker_path(workspace)
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    (workspace / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(workspace)
+
+    result = CliRunner().invoke(cli, argv)
+
+    assert result.exit_code == 1, result.output
+    assert "An interrupted" in result.output, result.output
+
+
+def test_profile_save_reads_no_checkout_and_is_not_stopped(tmp_path, monkeypatch) -> None:
+    """#6649 review (cli.py:617) control: `profile save` changes no project, so an
+    unfinished install in the checkout never stops it."""
+    from apm_cli.cli import cli
+    from apm_cli.install.unfinished_marker import marker_path
+
+    workspace, _record = _unreadable_record(tmp_path, monkeypatch)
+    marker = marker_path(workspace)
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    (workspace / "skills").mkdir()
+    monkeypatch.chdir(workspace)
+
+    result = CliRunner().invoke(cli, ["profile", "save", "mine", str(workspace / "skills")])
+
+    assert "An interrupted" not in result.output, result.output
