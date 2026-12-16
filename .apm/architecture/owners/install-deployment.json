@@ -255,7 +255,10 @@
         "src/apm_cli/integration/same_name_winners.py",
         "src/apm_cli/integration/skill_selection.py"
       ],
-      "guards": ["install-deployment-effective-selection"]
+      "guards": [
+        "install-deployment-effective-selection",
+        "install-deployment-same-name-precedence"
+      ]
     },
     {
       "id": "unmanaged-skill-preflight",
