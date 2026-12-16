@@ -108,7 +108,7 @@ def _sealed(tmp_path: Path, rel: str, text: str) -> Path:
     image = tmp_path / "apm_modules" / "_local" / "kit"
     member = image / rel
     member.parent.mkdir(parents=True)
-    member.write_text(text, encoding="utf-8")
+    member.write_bytes(text.encode("utf-8"))  # exact bytes: no CRLF translation on Windows
     seal_image(image, {}, {rel: hashlib.sha256(member.read_bytes()).hexdigest()}, owner="kit")
     return member
 
@@ -306,15 +306,15 @@ def test_two_skill_folders_are_compared_in_their_sealed_bytes(tmp_path: Path) ->
 
     image = tmp_path / "apm_modules" / "_local" / "kit"
     first, second = image / "a" / "SKILL.md", image / "b" / "SKILL.md"
-    for path, text in ((first, "one\n"), (second, "two\n")):
+    for path, data in ((first, b"one\n"), (second, b"two\n")):
         path.parent.mkdir(parents=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(data)
     digests = {
         rel: hashlib.sha256((image / rel).read_bytes()).hexdigest()
         for rel in ("a/SKILL.md", "b/SKILL.md")
     }
     seal_image(image, {}, digests, owner="kit")
-    second.write_text("one\n", encoding="utf-8")
+    second.write_bytes(b"one\n")
 
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
         _same_bytes(first, second, 4)

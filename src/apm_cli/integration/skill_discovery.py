@@ -1283,8 +1283,17 @@ class _Walk:
 
 
 def _prefix_bytes(path: Path, limit: int) -> bytes:
-    """At most *limit* + 1 bytes of a regular file, opened without following a final link."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    """At most *limit* + 1 bytes of a regular file, opened without following a final link.
+
+    Binary on every platform (``O_BINARY``), so Windows reads the same bytes a seal
+    verifies: text mode would turn CRLF into LF there and nowhere else.
+    """
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     descriptor = os.open(path, flags)
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
