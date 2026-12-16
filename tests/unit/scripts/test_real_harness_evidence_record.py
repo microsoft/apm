@@ -327,7 +327,7 @@ def test_the_bundle_digest_is_the_sha256_of_its_deterministic_tar(tmp_path: Path
     bundle = tmp_path / "rh-probe-1.0.0"
     (bundle / "skills").mkdir(parents=True)
     (bundle / "skills" / "SKILL.md").write_text("a", "utf-8")
-    first = packed_cells.bundle_digest(bundle)
+    first = packed_cells.bundle_digest(bundle, tmp_path)
     tar = tmp_path / "rh-probe-1.0.0.tar"
     assert first == hashlib.sha256(tar.read_bytes()).hexdigest()
 
@@ -336,10 +336,10 @@ def test_the_bundle_digest_is_the_sha256_of_its_deterministic_tar(tmp_path: Path
     assert rebuilt.read_bytes() == tar.read_bytes()
 
     (bundle / "skills" / "SKILL.md").write_text("b", "utf-8")
-    changed = packed_cells.bundle_digest(bundle)
+    changed = packed_cells.bundle_digest(bundle, tmp_path)
     (bundle / "skills" / "SKILL.md").rename(bundle / "skills" / "OTHER.md")
     (bundle / "skills" / "OTHER.md").write_text("a", "utf-8")
-    renamed = packed_cells.bundle_digest(bundle)
+    renamed = packed_cells.bundle_digest(bundle, tmp_path)
     assert len({first, changed, renamed}) == 3
 
 
@@ -348,7 +348,10 @@ def test_a_bundle_changed_after_packing_is_never_installed(tmp_path: Path) -> No
     bundle = tmp_path / "bundle"
     bundle.mkdir()
     (bundle / "plugin.json").write_text("{}", "utf-8")
-    cell.evidence["artifact"] = {"name": "rh-probe", "sha256": packed_cells.bundle_digest(bundle)}
+    cell.evidence["artifact"] = {
+        "name": "rh-probe",
+        "sha256": packed_cells.bundle_digest(bundle, cell.tars),
+    }
     (bundle / "plugin.json").write_text('{"swapped": true}', "utf-8")
 
     assert cell.apm_install(bundle) is False
@@ -629,3 +632,60 @@ def test_the_bundle_tar_is_byte_identical_across_copies_and_clocks(tmp_path: Pat
     assert [m.name for m in members] == sorted(m.name for m in members)
     assert {(m.mtime, m.uid, m.gid, m.uname, m.gname) for m in members} == {(0, 0, 0, "", "")}
     assert {m.mode for m in members} <= {0o644, 0o755}
+
+
+def test_a_negative_only_run_still_attests_its_records_file(tmp_path: Path) -> None:
+    """Copilot thread on #6822: with no packed digest, the records file is the subject."""
+    import hashlib
+
+    out, dest = tmp_path / "rh", tmp_path / "job"
+    out.mkdir()
+    er.write_bundle(
+        out,
+        dest,
+        harness="claude",
+        pin="2.1.326",
+        session=True,
+        expected=_expected(tmp_path),
+        token=_TOKEN,
+        now=NOW,
+    )
+
+    count = er.merge_bundles([dest], tmp_path / "merged")
+
+    records = tmp_path / "merged" / "records.json"
+    digest = hashlib.sha256(records.read_bytes()).hexdigest()
+    assert count == 1
+    assert (tmp_path / "merged" / "subjects.txt").read_text(encoding="utf-8") == (
+        f"{digest}  records.json\n"
+    )
+    # The documented read-back rebuilds those bytes from the attestation's predicate.
+    rebuilt = tmp_path / "readback" / "records.json"
+    predicate = json.loads(records.read_text(encoding="utf-8"))
+    assert er.records_file(predicate, rebuilt) == digest
+    assert rebuilt.read_bytes() == records.read_bytes()
+    assert {r["status"] for r in predicate["records"]} == {"missing"}
+
+
+def test_a_successful_cells_tar_survives_the_install_cleanup(tmp_path: Path) -> None:
+    """Copilot thread on #6822: execute() deletes plugin.parent after a good install, so the
+    attested tar must live elsewhere, where the workflow stages it."""
+    import fnmatch
+    import hashlib
+    import shutil
+
+    out = tmp_path / "rh"
+    cell = packed_cells.PackedCell(out, "claude", "packed", "project")
+    bundle = cell.root / "dist" / "rh-probe-1.0.0"
+    (bundle / "skills").mkdir(parents=True)
+    (bundle / "skills" / "SKILL.md").write_text("a", "utf-8")
+    digest = packed_cells.bundle_digest(bundle, cell.tars)
+
+    shutil.rmtree(bundle.parent)  # what probe.Cell.execute does after apm_install
+
+    tar = cell.tars / "rh-probe-1.0.0.tar"
+    assert tar.is_file()
+    assert hashlib.sha256(tar.read_bytes()).hexdigest() == digest
+    staged = tar.relative_to(out).as_posix()
+    globs = WORKFLOW.read_text(encoding="utf-8").split("for path in ", 1)[1].split("; do", 1)[0]
+    assert any(fnmatch.fnmatch(staged, g) for g in globs.replace("\\", " ").split()), staged

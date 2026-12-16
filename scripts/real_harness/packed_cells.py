@@ -42,17 +42,27 @@ def selected_artifact(name: str | None) -> str:
     return chosen
 
 
-def bundle_digest(bundle: Path) -> str:
-    """The sha256 of the bundle's deterministic tar, written beside it (evidence_record)."""
+def bundle_digest(bundle: Path, tars: Path) -> str:
+    """The sha256 of the bundle's deterministic tar, written to *tars* (evidence_record).
+
+    *tars* lies outside the bundle's own folder: a cell deletes that folder after a
+    successful install, and the tar is the file the attestation is verified on.
+    """
     try:
         from . import evidence_record
     except ImportError:  # run as scripts/real_harness/probe.py
         import evidence_record  # type: ignore[no-redef]
-    return evidence_record.bundle_tar(bundle, bundle.parent / f"{bundle.name}.tar")
+    tars.mkdir(parents=True, exist_ok=True)
+    return evidence_record.bundle_tar(bundle, tars / f"{bundle.name}.tar")
 
 
 class PackedCell(probe.Cell):
     """The base cell, installing the bundle ``apm pack`` made instead of the source tree."""
+
+    @property
+    def tars(self) -> Path:
+        """Where the attested tar is kept: beside ``dist/``, which ``execute`` deletes."""
+        return self.root / "packed"
 
     def write_fixture(self) -> Path:
         name = selected_artifact(os.environ.get("RH_PACKED_ARTIFACT"))
@@ -113,7 +123,7 @@ class PackedCell(probe.Cell):
         bundle = bundles[0]
         self.evidence["artifact"] = {
             "name": name,
-            "sha256": bundle_digest(bundle),
+            "sha256": bundle_digest(bundle, self.tars),
             "file": f"{bundle.name}.tar",
             "format": self.fixture,
         }
@@ -122,7 +132,7 @@ class PackedCell(probe.Cell):
     def apm_install(self, plugin: Path) -> bool:
         if self.evidence.get("apm_error"):
             return False
-        if bundle_digest(plugin) != self.evidence["artifact"]["sha256"]:
+        if bundle_digest(plugin, self.tars) != self.evidence["artifact"]["sha256"]:
             # Only the bytes this cell packed are ever installed (#5752).
             self.evidence["apm_error"] = "the packed bundle changed before install"
             return False

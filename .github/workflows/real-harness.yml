@@ -252,7 +252,7 @@ jobs:
           for path in */cell.json */*/cell.json */logs */markers */home/.claude */home/.claude.json \
               */home/.copilot/settings.json */pi-agent/skills */pi-agent/prompts */pi-agent/mcp.json \
               */work/*/.pi */work/*/.agents/skills */work/*/.claude */work/*/.github \
-              */work/*/apm.yml */work/*/apm.lock.yaml */dist/*.tar; do
+              */work/*/apm.yml */work/*/apm.lock.yaml */packed/*.tar; do
             cp -r --parents "$path" "$RUNNER_TEMP/evidence/"
           done
           if ! python3 "$GITHUB_WORKSPACE/scripts/real_harness/probe.py" scan "$RUNNER_TEMP/evidence"; then
@@ -352,7 +352,10 @@ jobs:
   # microsoft/apm/.github/workflows/real-harness.yml --source-ref refs/heads/main
   # --predicate-type https://microsoft.github.io/apm/real-harness-evidence/v1` (the
   # ref matters: a branch PR can attest under refs/pull/N/merge with the same path);
-  # evidence_record.accepted_attestation pins the same identity.
+  # evidence_record.accepted_attestation pins the same identity. A run with no packed
+  # digest (every packed cell missing or errored) attests its records file instead:
+  # `evidence_record.py records-file <predicate.json> --out records.json` rebuilds it
+  # from the attestation's predicate, then `gh attestation verify records.json ...`.
   attest:
     if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
     needs: [probe, probe-copilot]

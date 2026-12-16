@@ -452,10 +452,30 @@ def merge_bundles(sources: list[Path], dest: Path) -> int:
     for digest, _cell in subjects:
         if not _SHA256.match(str(digest)):
             raise EvidenceError("a subject digest is not 64 lowercase hex digits")
+    if not subjects:
+        # A negative-only run (every packed cell missing or errored, no digest) still
+        # leaves a durable record: the records file itself is the attested subject.
+        subjects = [(records_file(json.loads(text), dest / RECORDS_SUBJECT), RECORDS_SUBJECT)]
     (dest / "subjects.txt").write_text(
         "".join(f"{digest}  {cell}\n" for digest, cell in subjects), encoding="utf-8"
     )
     return len(subjects)
+
+
+RECORDS_SUBJECT = "records.json"
+
+
+def records_file(predicate: dict, out: Path) -> str:
+    """Write *predicate* as the records file it was attested from; return its sha256.
+
+    The merged records file is ``public_text``'s canonical JSON, so the predicate an
+    attestation carries rebuilds the same bytes for ``gh attestation verify <file>``.
+    """
+    import hashlib
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(predicate, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return hashlib.sha256(out.read_bytes()).hexdigest()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -473,6 +493,11 @@ def main(argv: list[str] | None = None) -> int:
     btr = sub.add_parser("bundle-tar", help="rebuild the attested tar of a packed bundle")
     btr.add_argument("bundle", type=Path)
     btr.add_argument("--out", type=Path, required=True)
+    rfl = sub.add_parser(
+        "records-file", help="rebuild the attested records file from an attestation predicate"
+    )
+    rfl.add_argument("predicate", type=Path)
+    rfl.add_argument("--out", type=Path, required=True)
     mrg = sub.add_parser("merge", help="merge job records into one predicate to attest")
     mrg.add_argument("sources", type=Path, nargs="+")
     mrg.add_argument("--dest", type=Path, required=True)
@@ -480,13 +505,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "bundle-tar":
         print(bundle_tar(args.bundle, args.out))
         return 0
+    if args.command == "records-file":
+        print(records_file(json.loads(args.predicate.read_text(encoding="utf-8")), args.out))
+        return 0
     if args.command == "merge":
         try:
             count = merge_bundles(args.sources, args.dest)
         except EvidenceError as exc:
             print(f"[x] nothing to attest: {exc}")
             return 1
-        print(f"[i] {count} packed artifact digest(s) to attest")
+        print(f"[i] {count} subject(s) to attest")
         return 0
     try:
         records = write_bundle(
