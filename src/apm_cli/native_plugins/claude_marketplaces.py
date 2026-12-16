@@ -91,6 +91,11 @@ def _regular_bytes(path: Path) -> bytes:
         return handle.read()
 
 
+def _read_registry() -> tuple[Path, dict[str, Any]]:
+    registry = known_marketplaces_path()
+    return registry, _read(registry)[1]
+
+
 def _read(path: Path) -> tuple[bytes | None, dict[str, Any]]:
     """``(raw bytes, object)``: ``(None, {})`` when absent; ``_Skip`` when unusable."""
     try:
@@ -273,8 +278,9 @@ def register_project_marketplace(
     _owned()  # an unreadable receipt refuses before anything is written
     target = _registry()
 
-    def report_elsewhere() -> None:
-        report = shared_marketplace_report(name, root, fingerprints or {})
+    def report_elsewhere(known: dict[str, Any] | None = None) -> None:
+        read = None if known is None else (target, known)
+        report = shared_marketplace_report(name, root, fingerprints or {}, read=read)
         if report is None:
             return
         if report.level == "warning":
@@ -282,8 +288,9 @@ def register_project_marketplace(
         elif logger is not None:
             logger.info(report.message)
 
-    if name in _read(target)[1]:
-        report_elsewhere()
+    known_now = _read(target)[1]
+    if name in known_now:
+        report_elsewhere(known_now)  # the registry this install already read (#6431)
         return
     from apm_cli.native_plugins.scopes import project_marketplace_name
 
@@ -393,7 +400,11 @@ class SharedMarketplace:
 
 
 def shared_marketplace_report(
-    name: str, root: Path, fingerprints: Mapping[str, str]
+    name: str,
+    root: Path,
+    fingerprints: Mapping[str, str],
+    *,
+    read: tuple[Path, Mapping[str, Any]] | None = None,
 ) -> SharedMarketplace | None:
     """Report Claude's registry entry for *name* when it names another checkout (#6431).
 
@@ -403,13 +414,14 @@ def shared_marketplace_report(
     marketplace by name load the registered checkout's copy (#6431 amendment 2). Same
     plugin bytes there give an ``info`` report; different bytes give a
     ``warning`` with the remedy. ``None`` when the entry is this checkout's,
-    absent, or the registry cannot be read. Read only: one JSON read, and a
-    fingerprint of the other copy only when the paths differ.
+    absent, or the registry cannot be read. Read only: one JSON read per install
+    (*read* is the ``(path, document)`` a caller already read), and a fingerprint of
+    the other copy only when the paths differ.
     """
     location = str(Path(root).absolute())
     try:
-        registry = known_marketplaces_path()
-        existing = _registered_path(_read(registry)[1].get(name))
+        registry, known = read if read is not None else _read_registry()
+        existing = _registered_path(known.get(name))
     except (_Skip, OSError, ValueError):
         return None
     if not isinstance(existing, str) or existing == location:
