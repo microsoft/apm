@@ -2159,8 +2159,15 @@ def _exits(step: dict) -> list[int]:
     return list(expected) if isinstance(expected, list) else [expected] * len(step["run"])
 
 
+# A project-scope native marketplace name ends in a hash of the project path (#6511).
+_PROJECT_MARKETPLACE_ID = re.compile(r"\bapm-p-[0-9a-f]{8}\b")
+
+
 def _o2_form(line: str) -> str:
-    return re.sub(r"\d+(?:\.\d+)?", "<N>", norm.normalize_text(line, {})).rstrip()
+    """A line as O2 compares it: normalized as goldens are, then the project's marketplace
+    id masked as ``apm-p-<id>`` (how a docs page shows it) and every number as <N>."""
+    text = _PROJECT_MARKETPLACE_ID.sub("apm-p-<id>", norm.normalize_text(line, {}))
+    return re.sub(r"\d+(?:\.\d+)?", "<N>", text).rstrip()
 
 
 def _o2_regex(line: str) -> str:
@@ -2261,20 +2268,6 @@ _NODE = "tests/lifecycle/journeys/test_journeys.py::test_journey[{}]"
 # refuses a row the runner now credits (drop the row when its issue lands) and a
 # row that names no catalogue cell.
 _UNCHECKED: dict[str, str] = {
-    # #6511: O2 on a step whose docs output block is not transcribed.
-    "J|E05|2|O2": "#6511",
-    "J|J01|3|O2": "#6511",
-    "J|J01|4|O2": "#6511",
-    "J|J04|1|O2": "#6511",
-    "J|J05|1|O2": "#6511",
-    "J|J05|3|O2": "#6511",
-    "J|J06|1|O2": "#6511",
-    "J|J09|1|O2": "#6511",
-    "J|J09|2|O2": "#6511",
-    "J|J11|1|O2": "#6511",
-    "J|P01|1|O2": "#6511",
-    "J|P01|6|O2": "#6511",
-    "J|P03|8|O2": "#6511",
     # #6513: O11 on a manual harness-check step. The runner checks the deployed vendor
     # files there, but no apm command names them (apm list shows the plugin's settings
     # entry only), so no CLI result anchors a receipt; the real-harness lane credits it.
@@ -2749,3 +2742,17 @@ def test_twin_fidelity_o10(slug: str, tmp_path: Path) -> None:
     assert twin_layouts.twin_layout_diff(recorded["layout"], real) == [], (
         f"{slug}@{twin.ref} moved: re-record with python -m tests.lifecycle.journeys.twins --record"
     )
+
+
+@pytest.mark.live
+def test_marketplace_twin_catalog_is_the_real_one(tmp_path: Path) -> None:
+    """Nightly, network: the claude-code-plugins catalog at the tag the pages pin lists
+    exactly the plugins the J05 twin records as upstream (the count the pages show)."""
+    from tests.lifecycle.journeys import twins_consumer_a as consumer
+
+    upstream = tmp_path / "upstream"
+    twin_layouts.clone_upstream(consumer.CLAUDE_CODE.slug, consumer.MARKETPLACE_TAG, upstream)
+    catalog = json.loads((upstream / ".claude-plugin/marketplace.json").read_text("utf-8"))
+    real = [plugin["name"] for plugin in catalog["plugins"]]
+
+    assert sorted(real) == sorted(consumer.UPSTREAM_PLUGINS), real

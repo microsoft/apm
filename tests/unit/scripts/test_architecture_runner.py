@@ -648,6 +648,7 @@ contracts-tooling-source-replacements
 contracts-tooling-strip-charset
 contracts-tooling-update-plan-recorded-ref
 contracts-tooling-vcs-metadata-membership
+contracts-tooling-yaml-roundtrip-bom
 install-deployment-approval-outcome-routing
 install-deployment-approval-store-identity
 install-deployment-approve-command
@@ -708,6 +709,8 @@ install-deployment-skill-adoption-baseline
 install-deployment-skill-adoption-trusted-receipt
 install-deployment-selection-merge
 install-deployment-server-name-rule
+install-deployment-same-name-claim-seed
+install-deployment-same-name-precedence
 install-deployment-locked-skill-subset-reconstruction
 install-deployment-lsp-capability-gate
 install-deployment-lsp-lifecycle

@@ -12,12 +12,15 @@ without network. The pure diff cells are
 
 from __future__ import annotations
 
+import ast
 import json
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from tests.lifecycle.journeys import twins
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
@@ -106,3 +109,30 @@ def test_the_runner_o10_reads_the_served_twin_and_turns_red_on_a_fault(
     else:
         assert len(found) == 1 and found[0].startswith(f"{SAMPLE}@v1.0.0: "), found
         assert evidence.observed != evidence.expected
+
+
+def test_the_nightly_selects_every_live_node_of_the_journey_runner() -> None:
+    """A ``live`` fidelity node runs only if lifecycle-journeys.yml's twin-fidelity-live
+    job selects it by name; an unselected one would credit a check that never runs."""
+    root = Path(__file__).parents[2]
+    workflow = yaml.safe_load(
+        (root / ".github/workflows/lifecycle-journeys.yml").read_text(encoding="utf-8")
+    )
+    run = next(
+        str(step["run"])
+        for step in workflow["jobs"]["twin-fidelity-live"]["steps"]
+        if "-m live" in str(step.get("run", ""))
+    )
+    source = ast.parse(
+        (root / "tests/lifecycle/journeys/test_journeys.py").read_text(encoding="utf-8")
+    )
+    live = sorted(
+        node.name
+        for node in source.body
+        if isinstance(node, ast.FunctionDef)
+        and any(ast.unparse(d) == "pytest.mark.live" for d in node.decorator_list)
+    )
+
+    selected = re.search(r'-k (?:"([^"]+)"|(\S+))', run)
+    names = (selected.group(1) or selected.group(2)).split(" or ")
+    assert live == sorted(names), (live, names)

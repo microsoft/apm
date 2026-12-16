@@ -163,6 +163,18 @@ def twin_layout_diff(twin: Mapping[str, list[str]], upstream: Mapping[str, list[
     return found
 
 
+def catalog_drift(
+    served: Iterable[str], upstream: Iterable[str], twin_only: Iterable[str]
+) -> list[str]:
+    """Where a twin marketplace's plugin names differ from its real upstream catalog
+    plus the entries the twin declares as its own, one line per name."""
+    want = {*upstream, *twin_only}
+    names = list(served)
+    found = [f"the twin serves {name!r}; upstream lacks it" for name in names if name not in want]
+    found += [f"upstream has {name!r}; the twin lacks it" for name in sorted(want - {*names})]
+    return found
+
+
 def recorded_layouts() -> dict[str, dict]:
     """``{slug: {"ref", "commit", "scope", "layout"}}``: each authored twin's upstream, recorded."""
     return json.loads(LAYOUTS_FILE.read_text(encoding="utf-8"))["twins"]

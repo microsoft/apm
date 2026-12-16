@@ -888,6 +888,39 @@ class BaseIntegrator:
         write_seam.record_after_write(path)
         return True
 
+    def _lost_same_name_claim(
+        self, target_path: Path, rel_path: str, diagnostics, *, contested: bool
+    ) -> bool:
+        """Whether a package integrated earlier in this run claimed *target_path* (#6610).
+
+        The first package to claim a path keeps it (``same_name_winners``); the
+        project's own files are never claimed or skipped here. A package whose bytes
+        already match the file (not *contested*) loses it silently: it never reports a
+        path the winner holds, so a named install never moves the recorded owner (#6693).
+        """
+        from apm_cli.integration.same_name_winners import claim, claim_scope, lost_claim_message
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        gate = getattr(self, "_overwrite_gate", None)
+        scope = claim_scope(getattr(gate, "session", None))
+        if gate is None or scope is None or gate.owner == ".":
+            return False
+        winner = claim(scope, target_path, gate.owner)
+        if winner == gate.owner:
+            return False
+        if not contested:
+            return True
+        message = lost_claim_message(
+            printable_ascii_text(rel_path),
+            printable_ascii_text(winner),
+            printable_ascii_text(gate.owner),
+        )
+        if diagnostics is not None:
+            diagnostics.warn(message)
+        else:
+            _rich_warning(message)
+        return True
+
     def _check_adopt_or_skip(
         self,
         target_path: Path,
@@ -953,6 +986,8 @@ class BaseIntegrator:
         )
         plan = self._overwrite_plan
         if identical:
+            if self._lost_same_name_claim(target_path, rel_path, diagnostics, contested=False):
+                return True, False
             target_paths.append(target_path)
             if plan is not None:
                 # Planning records only files it would keep, and an identical
@@ -968,6 +1003,9 @@ class BaseIntegrator:
             if plan is None and managed_files and rel_path.replace("\\", "/") in managed_files:
                 self.note_rendered_write(target_path)
             return True, True
+        # Only differing bytes contest a path; identical ones stay shared (#6610, #5048).
+        if self._lost_same_name_claim(target_path, rel_path, diagnostics, contested=True):
+            return True, False
         if self.check_collision(
             target_path, rel_path, managed_files, force, diagnostics=diagnostics
         ):
