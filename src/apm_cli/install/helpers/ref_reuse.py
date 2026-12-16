@@ -177,7 +177,11 @@ def replay_locked_git_semver(dep_ref: DependencyReference, existing_lockfile: An
     if not (
         locked is not None
         and locked.matches_replacement(dep_ref)
-        and locked.constraint == (_range_pin(dep_ref, "range_constraint") or dep_ref.reference)
+        and (
+            locked.constraint == (_range_pin(dep_ref, "range_constraint") or dep_ref.reference)
+            # A diamond pick of the locked release replays it; only the pair is repaired.
+            or _range_pin(dep_ref, "range_pick") == locked.version
+        )
         and (_range_pin(dep_ref, "range_pick") in (None, locked.version))
         and (_range_pin(dep_ref, "range_sha") in (None, locked.resolved_commit))
         and locked.resolved_tag

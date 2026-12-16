@@ -862,11 +862,13 @@ def _release_graph(tmp_path: Path, roots: list[str], deps: dict) -> tuple:
     refs.list_remote_refs = listing
 
     passes = []
+    fetched: dict[str, str] = {}
 
     def download(dep_ref, modules_dir, parent_chain=""):
         key = dep_ref.get_unique_key()
         if key == _SENTINEL:
             passes.append(1)
+            fetched.clear()  # a new pass: only this pass's fetches are the final releases
             path = dep_ref.get_install_path(modules_dir)
             _manifest(path, "sentinel", [])
             return path
@@ -874,6 +876,7 @@ def _release_graph(tmp_path: Path, roots: list[str], deps: dict) -> tuple:
             pick = getattr(dep_ref, "range_pick", None)
             dep_ref.reference = f"v{pick}" if pick else max(t for k, t in deps if k == key)
         path = dep_ref.get_install_path(modules_dir)
+        fetched[key] = dep_ref.reference
         _manifest(path, key.split("/")[1], deps[(key, dep_ref.reference)])
         invalidate_apm_yml_cache_entry(path / "apm.yml")
         return path
@@ -883,11 +886,7 @@ def _release_graph(tmp_path: Path, roots: list[str], deps: dict) -> tuple:
         download_callback=download,
         reference_resolver=refs,
     ).resolve_dependencies(tmp_path)
-    final = {}
-    if graph.is_valid():
-        for key in {k for k, _ in deps}:
-            node = graph.dependency_tree.get_node(key)
-            final[key] = node.dependency_ref.reference if node else None
+    final = dict(fetched) if graph.is_valid() else {}
     assert len(passes) <= len(tags) * len({k for k, _ in deps}), passes
     return graph, len(passes), final
 
@@ -991,3 +990,128 @@ def test_the_cross_required_ab_graph_installs_a_consistent_pair(tmp_path, order:
     assert graph.dependency_tree.get_node("org/c") is None
     _assert_consistent({k: v for k, v in final.items() if v}, deps)
     assert (tmp_path / "apm_modules" / "org" / "b" / "apm.yml").is_file()
+
+
+@pytest.mark.parametrize("frozen", [False, True], ids=["install", "frozen"])
+def test_a_respelled_range_keeps_the_locked_release_and_repairs_only_the_pair(
+    tmp_path: Path, frozen: bool
+) -> None:
+    """#6809:843 (QL): the lock holds org/shared v1.4.0 under ``^1.2.0``; the diamond now
+    spells org/other's range ``>=1.2.0 <2.0.0`` and org/parent adds ``<1.9``, with v1.6.0
+    available. The locked release satisfies every seen range, so a plain install keeps
+    it with no tag listing and repairs only the constraint/resolved_by pair; --frozen
+    replays it too (the pair difference is tolerated)."""
+    modules = tmp_path / "apm_modules" / "org"
+    _manifest(modules / "other", "other", ["org/shared#>=1.2.0 <2.0.0"])
+    _manifest(modules / "parent", "parent", ["org/shared#<1.9"])
+    _manifest(tmp_path, "consumer", ["org/other", "org/parent"])
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="org/shared",
+            resolved_ref="v1.4.0",
+            resolved_commit="c" * 40,
+            version="1.4.0",
+            constraint="^1.2.0",
+            resolved_by="org/other",
+            depth=2,
+        )
+    )
+    tags = (("v1.4.0", "c"), ("v1.6.0", "d"))
+    refs = _tag_resolver(tags)
+    listed = refs.list_remote_refs
+    listings: list[str] = []
+    refs.list_remote_refs = lambda dep: (listings.append(dep.get_unique_key()), listed(dep))[1]
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=_tag_download("v1.6.0", tags),
+        reference_resolver=refs,
+        existing_lockfile=lock,
+        frozen=frozen,
+    ).resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    assert listings == [], "a locked release every range admits replays with no listing"
+    node = graph.dependency_tree.get_node("org/shared")
+    assert node.dependency_ref.range_pick == "1.4.0"
+    assert node.dependency_ref.range_constraint == ">=1.2.0 <2.0.0"
+    assert node.dependency_ref.range_parent.get_unique_key() == "org/other"
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.0"
+
+
+def test_a_ghost_range_never_moves_the_forcing_chain(tmp_path) -> None:
+    """#6809 (QL N ruling): N is the lowest release above the pick that an ATTRIBUTABLE
+    chain admits. org/x needs shared ``<1.4.5 || >=1.5.0`` and org/y ``<1.4.5``; z@2's
+    ``>=1.0.0`` is a ghost (w re-selects z to v1). The pick is v1.4.0. The ghost admits
+    v1.4.5, which no attributable chain admits; N is v1.5.0, which org/y alone excludes,
+    so resolved_by names org/y, never org/x."""
+    deps = {
+        ("org/x", "v1.0.0"): ["org/shared#<1.4.5 || >=1.5.0"],
+        ("org/y", "v1.0.0"): ["org/shared#<1.4.5"],
+        ("org/z", "v2.0.0"): ["org/shared#>=1.0.0"],
+        ("org/z", "v1.0.0"): [],
+        ("org/w", "v1.0.0"): ["org/z#<2.0.0"],
+        ("org/shared", "v1.4.0"): [],
+        ("org/shared", "v1.4.5"): [],
+        ("org/shared", "v1.5.0"): [],
+    }
+    roots = ["org/x#>=1.0.0", "org/y#>=1.0.0", "org/z#>=1.0.0", "org/w#>=1.0.0"]
+
+    graph, _passes, final = _release_graph(tmp_path, roots, deps)
+
+    assert graph.is_valid(), graph.resolution_errors
+    assert (final["org/shared"], final["org/z"]) == ("v1.4.0", "v1.0.0"), final
+    node = graph.dependency_tree.get_node("org/shared")
+    assert node.dependency_ref.range_parent.get_unique_key() == "org/y"
+    assert node.dependency_ref.range_constraint == "<1.4.5"
+    _assert_consistent(final, deps)
+    assert (tmp_path / "apm_modules" / "org" / "shared" / "apm.yml").is_file()
+
+
+@pytest.mark.parametrize(
+    ("root", "kept"),
+    [(">=1.2.0 <2.0.0", False), ("^1.2.0", True)],
+    ids=["root-respelled-drifts", "root-equal-transitive-respelled"],
+)
+def test_a_root_declared_range_follows_req_rs_004(tmp_path: Path, root: str, kept: bool) -> None:
+    """#6809:843 scoped by QL: req-rs-004 governs root manifest entries. With org/shared
+    also root-declared, a root range that is not character-equal to the locked
+    ``^1.2.0`` is drift and re-resolves (v1.6.0); a character-equal root range keeps the
+    locked v1.4.0 even though a transitive range is respelled."""
+    modules = tmp_path / "apm_modules" / "org"
+    _manifest(modules / "other", "other", ["org/shared#>=1.2.0 <2.0.0"])
+    _manifest(modules / "parent", "parent", ["org/shared#<1.9"])
+    _manifest(tmp_path, "consumer", [f"org/shared#{root}", "org/other", "org/parent"])
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="org/shared",
+            resolved_ref="v1.4.0",
+            resolved_commit="c" * 40,
+            version="1.4.0",
+            constraint="^1.2.0",
+            depth=1,
+        )
+    )
+    tags = (("v1.4.0", "c"), ("v1.6.0", "d"))
+
+    def download(dep_ref, modules_dir, parent_chain=""):
+        if dep_ref.ref_kind == "semver":
+            locked = dep_ref.reference == "^1.2.0"  # req-rs-004: only an equal range replays
+            dep_ref.reference = "v1.4.0" if locked else "v1.6.0"
+            _manifest(dep_ref.get_install_path(modules_dir), f"shared-{dep_ref.reference}", [])
+        return dep_ref.get_install_path(modules_dir)
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=download,
+        reference_resolver=_tag_resolver(tags),
+        existing_lockfile=lock,
+    ).resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    name = yaml.safe_load(shared.read_text(encoding="utf-8"))["name"]
+    assert name == ("shared-v1.4.0" if kept else "shared-v1.6.0"), name

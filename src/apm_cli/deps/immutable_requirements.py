@@ -405,9 +405,9 @@ class ImmutableRequirements:
         return {key: [*self._seen(key), *self._live_literals(key)] for key in keys}
 
     def _locked_choice(self, key: str, ranges: list[_Requirement]) -> RangePick | None:
-        """The lock's release when every range admits it and a chain declares its range:
-        an agreeing pair stays, a mismatched resolved_by moves to that chain, and no
-        remote listing runs (req-lk-009; ``--update`` re-resolves)."""
+        """The lock's release when every seen range and literal admits it, however a range
+        is spelled: an agreeing pair stays, a mismatched pair is repaired, and no remote
+        listing runs (req-lk-009, #6809:843; ``--update`` re-resolves)."""
         locked = self._lockfile.get_dependency(key) if self._lockfile else None
         if locked is None or (self._update_refs and not self._frozen) or not locked.version:
             return None
@@ -417,12 +417,12 @@ class ImmutableRequirements:
         literals = self._live_literals(key)
         if not all(self._literal_admits(r, locked.resolved_commit or "") for r in literals):
             return None  # a seen literal excludes the locked release: its replay ends
-        declaring = [r for r in ranges if r.dependency.reference == locked.constraint]
-        if not declaring:
-            return None
-        chain = next(
-            (r for r in declaring if _names_parent(r.parent, locked.resolved_by)), declaring[0]
-        )
+        root = self.root_range(key)
+        if root is not None and root != locked.constraint:
+            return None  # a root manifest entry is drifted when respelled (req-rs-004)
+        # Otherwise a respelled range never re-resolves (#6809:843): the locked release
+        # stays and only the constraint/resolved_by pair is repaired.
+        chain = next((r for r in ranges if _names_parent(r.parent, locked.resolved_by)), ranges[0])
         return RangePick(
             locked.version,
             release[1],
@@ -479,9 +479,10 @@ class ImmutableRequirements:
             named = locked.resolved_by if locked is not None else None
             return next((r for r in final if _names_parent(r.parent, named)), final[0])
         version = parse_semver(pick.version)
-        seen = self._seen(key)
-        releases = self._tier(key, seen)
-        higher = [v for v, *_ in releases if v > version and any(_admits(r, v) for r in seen)]
+        # N: the lowest release above the pick that an ATTRIBUTABLE chain admits; a
+        # discarded or ghost range never moves the forcing chain (#6809, QL N ruling).
+        releases = self._tier(key, self._seen(key))
+        higher = [v for v, *_ in releases if v > version and any(_admits(r, v) for r in final)]
         bounding = [r for r in final if higher and not _admits(r, min(higher))]
         return (bounding or final)[0]
 

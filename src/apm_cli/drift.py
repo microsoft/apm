@@ -467,6 +467,15 @@ def _routes_to_locked_proxy(dep_ref: DependencyReference, locked_dep: Any) -> bo
     return ArtifactoryRouter.routes_to_locked_proxy(dep_ref, locked_dep)
 
 
+def _replays_lock(dep_ref, locked_dep) -> bool:
+    pick, sha = getattr(dep_ref, "range_pick", None), getattr(dep_ref, "range_sha", None)
+    return (
+        isinstance(pick, str)
+        and pick == locked_dep.version
+        and sha in (None, locked_dep.resolved_commit)
+    )
+
+
 def detect_ref_change(
     dep_ref: DependencyReference,
     locked_dep: LockedDependency | None,
@@ -570,6 +579,10 @@ def detect_ref_change(
     # A row locked without a constraint recorded the selector literally (an
     # exact pin under PROXY_REGISTRY_ONLY), so the literal comparison applies.
     if getattr(dep_ref, "ref_kind", None) == "semver" and locked_dep.constraint is not None:
+        # A diamond pick that replays the locked release and commit is no drift: only
+        # its constraint/resolved_by pair is repaired (#6809 0.1.101 Replay, #6797).
+        if _replays_lock(dep_ref, locked_dep):
+            return False
         return dep_ref.reference != locked_dep.constraint
 
     # Git/local deps: direct ref comparison. Handles None→value, value→None,
