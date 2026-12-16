@@ -478,23 +478,29 @@ def _require_sealed_members_present(
     if not members:
         return
     listed = {registry.member_name(path) for path in planned}
+    seen: dict[str, int | None] = {}  # one lstat per distinct path in this check
     for member in sorted(members - listed):
-        if not _present_without_links(source_root, member):
+        if not _present_without_links(source_root, member, seen):
             raise registry.changed_error(source_root / member)
 
 
-def _present_without_links(root: Path, member: str) -> bool:
-    """Whether *member* is still a regular file under *root* with no link on the way
-    (one lstat per component): a folder or file swapped for a link, a FIFO or a
-    directory is not what the seal verified."""
-    path, parts = root, member.split("/")
-    for index, part in enumerate(parts):
-        path = path / part
-        try:
-            mode = os.lstat(path).st_mode
-        except OSError:
+def _present_without_links(root: Path, member: str, seen: dict[str, int | None]) -> bool:
+    """Whether *member* is still a regular file under *root* with no link on the way:
+    a folder or file swapped for a link, a FIFO or a directory is not what the seal
+    verified. Each distinct component is lstat'd once per check (*seen*), so members
+    sharing a folder do not repeat its lstat."""
+    parts = member.split("/")
+    for index in range(len(parts)):
+        relative = "/".join(parts[: index + 1])
+        if relative not in seen:
+            try:
+                seen[relative] = os.lstat(root / relative).st_mode
+            except OSError:
+                seen[relative] = None
+        mode = seen[relative]
+        if mode is None or stat.S_ISLNK(mode):
             return False
-        if stat.S_ISLNK(mode) or (index == len(parts) - 1 and not stat.S_ISREG(mode)):
+        if index == len(parts) - 1 and not stat.S_ISREG(mode):
             return False
     return True
 

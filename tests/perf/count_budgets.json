@@ -1195,10 +1195,10 @@
         "pr": "#5870"
       },
       "fs.lstat_calls": {
-        "budget": 15869,
-        "measured": 15113,
-        "reason": "7877 -> 15113: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
-        "pr": "#6346"
+        "budget": 17073,
+        "measured": 16260,
+        "reason": "15113 -> 16260: a sealed plugin image proves every member its deploy plan does not list is still a regular file with no link on the way (lstat per distinct path component), so a member deleted or swapped after the seal is refused instead of silently left out (#6704 integrity); measured on non-editable Linux PR CI Lifecycle Smoke run 49815378939 at 5b4051d0, before the per-check component dedupe",
+        "pr": "#6704"
       },
       "fs.open_reads": {
         "budget": 2222,
