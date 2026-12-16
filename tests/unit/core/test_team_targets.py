@@ -184,7 +184,14 @@ def test_removing_the_last_team_harness_is_refused_and_writes_nothing(
     assert result.exit_code == 2, result.output
     assert "A team needs at least one harness" in result.output
     assert "apm.yml targets: empty" in result.output
-    assert "apm targets remove" in result.output and "--local" in result.output
+    # #6608 review :347: a team harness can't be turned off for one clone, so the
+    # remedy names the team-set constraint and never a personal opt-out.
+    text = " ".join(result.output.split())
+    assert (
+        "Add the harness the team uses instead before removing this one; a team "
+        "harness deploys for everyone, so it cannot be turned off for one clone."
+    ) in text, result.output
+    assert "--local" not in result.output, result.output
     assert (root / "apm.yml").read_bytes() == original
 
 
