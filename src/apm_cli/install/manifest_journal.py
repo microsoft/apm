@@ -501,13 +501,11 @@ def restore_overwrites_user(path: Any) -> bool:
     except (FileNotFoundError, NotADirectoryError):
         return False
     except OSError as exc:
+        from apm_cli.core.remediation import kept_note
         from apm_cli.utils.console import _rich_warning
 
-        _rich_warning(
-            f"Kept {named} as it is: it cannot be read ({exc.strerror or exc}), so APM "
-            "cannot prove it wrote those bytes. Check it before you retry.",
-            symbol="warning",
-        )
+        reason = f"it cannot be read ({exc.strerror or exc}), so APM cannot prove it wrote it"
+        _rich_warning(kept_note(str(named), reason, "Check it before you retry."), symbol="warning")
         return True
 
 
