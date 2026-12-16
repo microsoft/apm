@@ -719,3 +719,64 @@ def test_an_edited_section_kept_when_no_instruction_is_left_is_named(tmp_path: P
     assert result.returncode == 0, args
     assert local.read_text(encoding="utf-8") == edited, args
     assert _LOCAL in result.stdout + result.stderr, args
+
+
+@pytest.mark.parametrize("constitution", ["with", "without"])
+def test_the_personal_file_carries_the_constitution_as_the_team_compile_does(
+    tmp_path: Path, constitution: str
+) -> None:
+    # The team compile injects .specify/memory/constitution.md by default and not with
+    # --no-constitution; the personal file follows the same switch.
+    world = TeamWorld(tmp_path)
+    ana = _team(world)
+    ana.write(".specify/memory/constitution.md", "# Constitution\nNever skip the review.\n")
+    ana.commit_push("a constitution")
+    bob = world.dev("bob", harness="claude")
+    flag = () if constitution == "with" else ("--no-constitution",)
+
+    result = bob.apm("compile", *flag)
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    text = (bob.project / _LOCAL).read_text(encoding="utf-8")
+    assert _RULE in text, (text, args)
+    assert ("Never skip the review." in text) == (constitution == "with"), (text, args)
+
+
+def test_a_moved_project_keeps_only_its_new_path_out_of_git(tmp_path: Path) -> None:
+    # sub/ compiles a personal CLAUDE.local.md, then the project folder moves to moved/:
+    # the next compile there excludes moved/CLAUDE.local.md and drops the stale sub/ line.
+    from tests.lifecycle.driver import driver_command, driver_env
+
+    world = TeamWorld(tmp_path)
+    ana = _team(world)
+    ana.write("sub/.apm/instructions/sub.instructions.md", _INSTRUCTION.replace(_RULE, "SUB RULE"))
+    ana.write("sub/CLAUDE.md", "# Sub\n")
+    ana.write("sub/apm.yml", "name: sub\nversion: 1.0.0\ntargets: [cursor]\n")
+    ana.commit_push("second project")
+    bob = world.dev("bob", harness="claude")
+
+    def compile_in(folder: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [*driver_command("engine"), "compile"],
+            cwd=bob.project / folder,
+            env=driver_env(bob.env, "engine"),
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+
+    first = compile_in("sub")
+    assert first.returncode == 0, first.stdout[-2000:]
+    assert (bob.project / "sub" / _LOCAL).is_file(), first.stdout[-2000:]
+    (bob.project / "sub").rename(bob.project / "moved")
+
+    again = compile_in("moved")
+
+    args = (again.returncode, again.stdout[-2000:], again.stderr[-2000:])
+    assert again.returncode == 0, args
+    block = _exclude_block(bob)
+    assert exclude_pattern(f"moved/{_LOCAL}") in block, (block, args)
+    assert exclude_pattern(f"sub/{_LOCAL}") not in block, (block, args)
+    assert not [line for line in bob.status() if _LOCAL in line], (bob.status(), args)
