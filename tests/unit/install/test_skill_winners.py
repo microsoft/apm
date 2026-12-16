@@ -1155,3 +1155,50 @@ def test_resolving_tied_members_costs_no_per_member_provider_scan() -> None:
     assert all(writers[f"{key}-{index}.md"] == key for key in "abc" for index in range(4))
     assert decision.writer("SKILL.md", ".agents/skills") is None
     assert _CountingMembers.checks == 0
+
+
+class _CountingRow:
+    """A lock row whose deployed_files counts how often a check reads it."""
+
+    reads = 0
+
+    def __init__(self, files) -> None:
+        self._files = list(files)
+
+    @property
+    def deployed_files(self):
+        type(self).reads += 1
+        return self._files
+
+
+@pytest.mark.parametrize("skills", [1, 8])
+def test_recorded_skill_owners_cost_one_lock_pass_whatever_the_tied_skills(skills: int) -> None:
+    """#6693 review: with K tied skills, honoring the recorded owners reads each lock row
+    once, and announcing winner changes reads each of its two locks once (was K each)."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.skill_winners import (
+        SkillWinners,
+        announce_winner_changes,
+        honor_recorded_winners,
+    )
+
+    names = [f"s{index}" for index in range(skills)]
+    rows = {
+        key: _CountingRow(f".claude/skills/{name}/SKILL.md" for name in names)
+        for key in ("alpha", "beta")
+    }
+    lock = SimpleNamespace(dependencies=rows)
+    winners = SkillWinners(
+        winners={name: "alpha" for name in names}, tied={name: ("alpha", "beta") for name in names}
+    )
+    warned: list[str] = []
+    _CountingRow.reads = 0
+
+    honor_recorded_winners(winners, lock)
+    honored = _CountingRow.reads
+    announce_winner_changes(winners, lock, SimpleNamespace(warn=warned.append), committed=lock)
+
+    assert honored == len(rows)
+    assert _CountingRow.reads - honored == 2 * len(rows)
+    assert warned == []

@@ -241,6 +241,9 @@ def claim(scope: Any, path: Path, owner: str) -> str:
 
 def lost_claim_message(rel_path: str, winner: str, loser: str) -> str:
     """The one warning for a same-name primitive a later package does not deploy."""
+    from apm_cli.install.skill_winners import package_label
+
+    winner, loser = package_label(winner), package_label(loser)
     return (
         f"{rel_path}: {winner} and {loser} both ship this file; kept {winner}'s "
         f"(shallower, or declared first), skipped {loser}'s. Rename one of the files."

@@ -501,30 +501,43 @@ def install_skill_winners(
     return winners
 
 
-def _deploys_skill(value: str, name: str) -> bool:
-    """Whether a lock path is the ``<name>`` folder beneath a ``skills`` root or its SKILL.md.
-
-    A preserved asset inside the folder (``review/beta.md``) is no ownership of the skill.
+def _deployed_skill(value: str, prefixes) -> str | None:
+    """The skill a lock path owns: its ``<name>`` folder beneath a ``skills`` root or its
+    SKILL.md. A preserved asset inside the folder (``review/beta.md``) owns no skill.
     """
     folder = value.rstrip("/")
     if folder.endswith("/SKILL.md"):
         folder = folder[: -len("/SKILL.md")]
     parent, _, last = folder.rpartition("/")
-    if last != name:
-        return False
+    # A registered skill root (e.g. agent-data/workflows) or a legacy .../skills/ parent.
+    if last and (parent in prefixes or parent.rsplit("/", 1)[-1] == "skills"):
+        return last
+    return None
+
+
+def package_label(key: str) -> str:
+    """*key* in the one local-path form APM prints: in CI an absolute local package is
+    never named by its parent folders (``core/json_envelope.local_path_field``)."""
+    from apm_cli.core.json_envelope import local_path_field
+
+    prefix = "local:" if key.startswith("local:") else ""
+    return prefix + (local_path_field(key[len(prefix) :], mode="text") or key[len(prefix) :])
+
+
+def skill_owner_index(lockfile) -> dict[str, list[str]]:
+    """Skill name -> every package whose lock row deploys it, in lock order: one pass over
+    the lock, shared by every tied name (never one scan per skill, #6693 review)."""
     from apm_cli.integration.targets import skills_root_prefixes
 
-    # A registered skill root (e.g. agent-data/workflows) or a legacy .../skills/ parent.
-    return parent in skills_root_prefixes() or parent.rsplit("/", 1)[-1] == "skills"
-
-
-def _prior_owners(lockfile, name: str) -> list[str]:
-    """Every package whose prior lock row deploys the skill *name*, wherever it ranks now."""
-    return [
-        key
-        for key, row in (getattr(lockfile, "dependencies", None) or {}).items()
-        if key != "." and any(_deploys_skill(value, name) for value in row.deployed_files or ())
-    ]
+    prefixes = frozenset(skills_root_prefixes())
+    index: dict[str, list[str]] = {}
+    for key, row in (getattr(lockfile, "dependencies", None) or {}).items():
+        if key == ".":
+            continue
+        names = {_deployed_skill(value, prefixes) for value in row.deployed_files or ()}
+        for name in sorted(names - {None}):
+            index.setdefault(name, []).append(key)
+    return index
 
 
 def honor_recorded_winners(winners: SkillWinners, lockfile) -> SkillWinners:
@@ -538,8 +551,9 @@ def honor_recorded_winners(winners: SkillWinners, lockfile) -> SkillWinners:
         return winners
     won, shadowed, tied = dict(winners.winners), dict(winners.shadowed), dict(winners.tied)
     changed = False
+    recorded = skill_owner_index(lockfile)
     for name, top in winners.tied.items():
-        owners = [key for key in _prior_owners(lockfile, name) if key in top]
+        owners = [key for key in recorded.get(name, ()) if key in top]
         if len(owners) != 1 or owners[0] == top[0]:
             continue
         owner, changed = owners[0], True
@@ -560,20 +574,22 @@ def announce_winner_changes(
     *committed* lock the winner is the owner it records, so a kept user edit or a
     failed write announces nothing.
     """
-    if diagnostics is None or lockfile is None:
+    if diagnostics is None or lockfile is None or not winners.tied:
         return
+    before = skill_owner_index(lockfile)
+    after = skill_owner_index(committed) if committed is not None else None
     for name in sorted(winners.tied):
         winner = winners.winners.get(name)
-        if committed is not None:
-            now = _prior_owners(committed, name)
+        if after is not None:
+            now = after.get(name, [])
             winner = now[0] if len(now) == 1 else None
-        prior = [key for key in _prior_owners(lockfile, name) if key != winner]
+        prior = [key for key in before.get(name, ()) if key != winner]
         if winner is None or len(prior) != 1:
             continue
         verb = "would deploy" if dry_run else "now deploys"
         diagnostics.warn(
-            f"Skill '{name}' {verb} from '{winner}' (declared first at the same depth), "
-            f"replacing '{prior[0]}'"
+            f"Skill '{name}' {verb} from '{package_label(winner)}' (declared first at the "
+            f"same depth), replacing '{package_label(prior[0])}'"
         )
 
 
