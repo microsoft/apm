@@ -129,11 +129,14 @@ TORN = (json.JSONDecodeError, UnicodeDecodeError, InvalidRecord)
 
 
 def record_kind(path: Path) -> str | None:
-    """What a record path holds when it is no regular file, so its refusal says (#6649)."""
+    """What a record path holds when it is no regular file, so its refusal says (#6649).
+    A link target is anyone's text: it is shown as printable ASCII, on one line."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
     try:
         mode = os.lstat(path).st_mode
         if stat.S_ISLNK(mode):
-            return f"it is a link to {os.readlink(path)}"
+            return f"it is a link to {printable_ascii_text(os.readlink(path))}"
     except OSError:
         return None
     if stat.S_ISFIFO(mode):
