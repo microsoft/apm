@@ -460,15 +460,58 @@ def test_a_conflicting_entry_added_mid_merge_is_named(
     assert len(warnings) == 1 and "another checkout of this project with different" in warnings[0]
 
 
-def test_only_the_name_derived_from_this_checkout_is_registered(env: Path, tmp_path: Path) -> None:
-    """A name a committed lock or catalog supplies for another identity writes no entry."""
-    other = "apm-p-" + hashlib.sha256(b"apm.yml:someone-else").hexdigest()[:8]
+# The name a team's committed lock records, derived from the team's own remote.
+_TEAM = "apm-p-" + hashlib.sha256(b"github.com/team/repo").hexdigest()[:8]
 
-    warnings = _sync(env, name=other)
 
-    assert not _registry(tmp_path).exists()
+def _sync_logged(root: Path, name: str = _NAME) -> _Logger:
+    logger = _Logger()
+    sync_project_marketplace(name, root, user_scope=False, claude_declared=True, logger=logger)
+    return logger
+
+
+def test_a_fork_clone_lists_the_committed_name_at_this_checkout(env: Path, tmp_path: Path) -> None:
+    """#6609: a fork's origin derives another name; the team's committed name is listed here."""
+    logger = _sync_logged(env, _TEAM)
+
+    known = json.loads(_registry(tmp_path).read_text("utf-8"))
+    assert list(known) == [_TEAM]
+    assert known[_TEAM]["source"] == {"source": "directory", "path": str(env.absolute())}
+    assert logger.warnings == []
+    assert len(logger.infos) == 1, logger.infos
+    assert f"'{_TEAM}' from apm.lock.yaml" in logger.infos[0]
+    assert f"its own name would be '{_NAME}'" in logger.infos[0]
+    # The receipt makes the entry APM's, so an uninstall removes exactly it.
+    _sync(env, declared=False, name=_TEAM)
+    assert json.loads(_registry(tmp_path).read_text("utf-8")) == {}
+
+
+def test_a_fork_never_overwrites_another_checkouts_entry_under_the_committed_name(
+    env: Path, tmp_path: Path
+) -> None:
+    """#6609 guard: an entry under the team's name that names another root stays byte-identical."""
+    upstream = tmp_path / "upstream" / ".agents" / "plugins"
+    upstream.mkdir(parents=True)
+    entry = {"source": {"source": "directory", "path": str(upstream)}}
+    before = _seed(_registry(tmp_path), json.dumps({_TEAM: entry}, indent=2) + "\n")
+
+    logger = _sync_logged(env, _TEAM)
+
+    assert _registry(tmp_path).read_bytes() == before
     assert not _receipt(tmp_path).exists()
-    assert len(warnings) == 1 and f"own marketplace name is '{_NAME}'" in warnings[0]
+    assert logger.infos == []
+    assert len(logger.warnings) == 1, logger.warnings
+    assert "another checkout of this project with different" in logger.warnings[0]
+
+
+def test_the_checkouts_own_name_lists_without_an_information_line(
+    env: Path, tmp_path: Path
+) -> None:
+    """A clone whose origin derives the committed name behaves as before #6609: no line."""
+    logger = _sync_logged(env)
+
+    assert list(json.loads(_registry(tmp_path).read_text("utf-8"))) == [_NAME]
+    assert logger.infos == [] and logger.warnings == []
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
@@ -601,8 +644,7 @@ def test_another_checkout_with_different_plugins_warns_with_the_remedy(
     assert len(logger.warnings) == 1, logger.warnings
     line = logger.warnings[0]
     assert f"lists marketplace '{_NAME}' at {other}, another checkout of this project with " in line
-    assert "Sessions started in this checkout load its own plugins." in line
-    assert f"load {other}, the last checkout a Claude Code session ran in." in line
+    assert f"run plugin hooks from {other}, the last checkout a Claude Code session ran in." in line
     remedy = (
         f"run 'claude plugin marketplace remove {_NAME}'"
         if claude
@@ -614,6 +656,31 @@ def test_another_checkout_with_different_plugins_warns_with_the_remedy(
     )
     assert line.isascii()
     assert _registry(tmp_path).read_bytes() == before  # never edits another checkout's entry
+
+
+def test_a_checkout_with_different_plugins_names_where_its_hooks_run(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6431 amendment 2 (real Claude Code 2.1.323 and 2.1.326, run 49747476516): a
+    session in this checkout loads its plugin files and skills, but runs the plugin hooks
+    of the checkout the per-home entry names. The one [!] line says so."""
+    _plugin(env, "kit", "v2\n")
+    other = _other_checkout(tmp_path, "v1\n")
+    before = _registry(tmp_path).read_bytes()
+
+    logger = _sync_with(env, monkeypatch, claude=True)
+
+    assert _registry(tmp_path).read_bytes() == before  # the report never edits the entry
+    assert len(logger.warnings) == 1, logger.warnings
+    line = logger.warnings[0]
+    assert (
+        "Sessions started in this checkout load its own plugin files and skills but run "
+        f"plugin hooks from {other}, the last checkout a Claude Code session ran in." in line
+    )
+    assert "(a user-scope enable, a session outside the checkout, or 'claude plugin " in line
+    assert f"marketplace update') load {other} too." in line
+    assert "load its own plugins." not in line
+    assert line.isascii() and "\n" not in line
 
 
 def test_another_checkout_with_the_same_plugins_is_one_info_line(

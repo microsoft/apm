@@ -93,6 +93,23 @@ _SKILL_DECISIONS: dict[tuple[str, str], str] = {
         "select_skill_winners"
     ),
 }
+# (path, function) -> the same-name agent, prompt and instruction decision it routes
+# through (integration/same_name_winners.py, #6610): install ranks and claims, replay
+# and the uninstall rebuild rank, and the shared write path asks for the claim.
+_PRIMITIVE_DECISIONS: dict[tuple[str, str], str] = {
+    ("src/apm_cli/install/phases/integrate.py", "run"): "integration_order",
+    ("src/apm_cli/integration/base_integrator.py", "BaseIntegrator._check_adopt_or_skip"): (
+        "_lost_same_name_claim"
+    ),
+    ("src/apm_cli/integration/base_integrator.py", "BaseIntegrator._lost_same_name_claim"): (
+        "claim"
+    ),
+    ("src/apm_cli/install/drift.py", "run_replay"): "ranked",
+    ("src/apm_cli/install/fast_output.py", "render"): "locked_integration_order",
+    ("src/apm_cli/commands/uninstall/engine.py", "_sync_integrations_after_uninstall"): (
+        "rebuild_rank"
+    ),
+}
 _SKILL_INTEGRATOR = "src/apm_cli/integration/skill_integrator.py"
 _SKILL_ENTRY = "SkillIntegrator.integrate_package_skill"
 _SKILL_CONSUMER = "keep_won_skills"
@@ -283,20 +300,28 @@ def _call_name(node: ast.AST) -> str | None:
 def _skill_decision_failures(provider: FactsProvider) -> list[Violation]:
     """Every lifecycle that deploys skills asks the one same-name selector first."""
     findings: list[Violation] = []
-    for (path, qualname), decision in _SKILL_DECISIONS.items():
-        index = provider.tree_index(path)
-        function = index.function(qualname) if index is not None else None
-        if function is None or not any(
-            _call_name(node) == decision for node in index.own_scope(function)
-        ):
-            findings.append(
-                _summary(
-                    GUARD_EFFECTIVE_SELECTION,
-                    path,
-                    f"{qualname} must call {decision}(...) before any skill write "
-                    "(install/skill_winners.py, #5832)",
+    tables = (
+        (_SKILL_DECISIONS, "before any skill write (install/skill_winners.py, #5832)"),
+        (
+            _PRIMITIVE_DECISIONS,
+            "so same-name agents, prompts and instructions keep one winner "
+            "(integration/same_name_winners.py, #6610)",
+        ),
+    )
+    for table, why in tables:
+        for (path, qualname), decision in table.items():
+            index = provider.tree_index(path)
+            function = index.function(qualname) if index is not None else None
+            if function is None or not any(
+                _call_name(node) == decision for node in index.own_scope(function)
+            ):
+                findings.append(
+                    _summary(
+                        GUARD_EFFECTIVE_SELECTION,
+                        path,
+                        f"{qualname} must call {decision}(...) {why}",
+                    )
                 )
-            )
     return findings
 
 

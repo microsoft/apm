@@ -136,6 +136,19 @@ When LLM mode is active APM prints a `[!]` egress banner before the scan noting 
 Every JSON document, in default and `--ci` mode and for an unexpected error,
 carries a top-level `schema_version` (`1`); the scan report keeps its
 `"version": "1"` field.
+A `--ci` JSON report, on stdout or in an `-o *.json` file, validates against
+the published JSON Schema
+[`audit-ci-output-v1.schema.json`](/apm/specs/schemas/audit-ci-output-v1.schema.json)
+(Draft 2020-12); see the
+[example report](/apm/specs/examples/audit-ci-output-v1.example.json).
+New fields can appear at any level except the reserved top-level keys `ok`,
+`errors`, `findings` and `exit_code`, so ignore keys you do not know. A removed
+or renamed key, a changed type or a new enum value ships as a new schema at a
+new URL with a new `schema_version`. An
+ordinary report always carries `policy`; a lockfile that records fields this
+APM cannot certify yields a report with only the failed
+`lockfile-fields-certifiable` check and no `policy` or `drift`. The schema
+does not cover the default-mode scan report or the error envelope.
 `-f json` in default (non-`--ci`) mode includes a top-level `"passed"`
 boolean (`exit_code == 0`), alongside the existing `summary` and finding
 list. Deployment-owner integrity findings render in every format --
@@ -156,8 +169,9 @@ CI `content_findings` identifies each critical finding's actual file and prompt
 pointer separately from inventory; SARIF uses that file, not the lockfile.
 Under `enforcement: warn`, a violated check stays `"passed": true` in CI JSON
 and also carries `"warned": true`; `summary.warned` counts those checks (0 on
-a clean run). By default SARIF does not report them; `--sarif-include-warnings`
-adds each one as a SARIF result at level `warning`.
+a clean run). SARIF reports each one as a result at level `warning`, with the
+same rule ID and artifact it uses when it fails; the verdict and exit code do
+not change.
 Automatic `--strip` also refuses user-scoped prompt files when auditing from
 `~/.apm`, even though the traversal root is the home directory. The explicit
 single-file `--file` operation is unchanged.
@@ -167,12 +181,11 @@ single-file `--file` operation is unchanged.
 | Flag | Default | Description |
 |---|---|---|
 | `--ci` | off | Run lockfile consistency checks and drift as a CI gate. Run it from the project root: without an `apm.yml` in the current directory it fails `manifest-missing` (exit 1) instead of passing an empty audit. Cannot be combined with `--strip`, `--dry-run`, `--file`, or `PACKAGE`. |
-| `--policy SOURCE` | auto | Policy source for `--ci`. Accepts `org` (auto-discover from the project's git remote), `owner/repo`, an `https://` URL, or a local file path. A path, URL, or `owner/repo` that cannot be loaded (missing, unreachable, malformed) fails the gate with exit 1; `org` keeps the discovery default (warn unless `policy.fetch_failure_default: block`). Without `--ci` it is ignored with a warning. Under `enforcement: warn`, violating checks pass (exit 0) but show `[!]` with the dependencies or servers they name. |
+| `--policy SOURCE` | auto | Policy source for `--ci`. Accepts `org` (auto-discover from the project's git remote), `owner/repo`, an `https://` URL, or a local file path. A local policy file is passed as `./path`; a bare `owner/repo` or `host/path` is a repository reference. A path, URL, or `owner/repo` that cannot be loaded (missing, unreachable, malformed) fails the gate with exit 1; `org` keeps the discovery default (warn unless `policy.fetch_failure_default: block`). Without `--ci` it is ignored with a warning. Under `enforcement: warn`, violating checks pass (exit 0) but show `[!]` with the dependencies or servers they name. |
 | `--policy-add REF` | none | With `--ci`, add a local policy file, `https://` URL or `owner/repo` to the discovered policy or the base selected by `--policy`. Repeat to tighten in order. `org` adds nothing. An unavailable addition fails the gate (exit 1), even when discovery failures only warn. A blank ref, use without `--ci`, or combining with `--no-policy` is a usage error (exit 2). `APM_POLICY_DISABLE=1` disables all layers with a warning. |
 | `--no-policy` | off | Skip policy discovery and enforcement. Overridden when `--policy` is passed explicitly. `APM_POLICY_DISABLE=1` also disables enforcement, but it is not overridden by `--policy`: audit prints a `[!]` warning that the explicit policy was not enforced and reports `policy.enforced: false`. With `APM_POLICY_SOURCE` set and no `--policy`, a usage error (exit 2); `--policy` replaces the selected source for that audit, and the output names both. |
 | `--no-cache` | off | Force a fresh policy fetch (skip the policy cache). Only relevant with policy discovery active. |
 | `--no-fail-fast` | off | Run every check even after the first failure, for a full diagnostic report. |
-| `--sarif-include-warnings` | off | With `--ci` and SARIF output (`--format sarif` or `-o <file>.sarif`), also report each check that passed under `enforcement: warn` as one SARIF result at level `warning`, with the same rule ID and artifact it uses when it fails. Without it, SARIF carries failed and advisory checks only. The verdict and exit code never change. Any other combination is a usage error (exit 2). |
 
 ## Examples
 
@@ -294,7 +307,7 @@ not every file in a skill bundle.
 | Gemini | `.gemini/agents/*.md`, `commands/*.toml`: `prompt`; shared skills | `.gemini/hooks/*.json`, `.gemini/settings.json`; nested command handlers |
 | Codex | `.codex/agents/*.toml`: `developer_instructions`; shared skills | `.codex/hooks.json`; nested command handlers |
 | Antigravity | `.agents/rules/*.md`, skills | `.agents/hooks.json`; named containers, nested tool events and flat other events |
-| Windsurf | `.windsurf/rules/*.md`, `workflows/*.md`; shared skills | `.windsurf/hooks.json`; flat or APM-preserved nested command handlers |
+| Windsurf | `.windsurf/rules/*.md`, `workflows/*.md`; shared skills | none: Windsurf hooks are not supported |
 | OpenCode | `.opencode/agents/*.md`, `commands/*.md`; shared skills | None |
 | Grok Build / Cloud | `.grok/skills/**/SKILL.md`; Build also `rules/*.md`, `agents/*.md`, `commands/*.md` | None |
 | Agent Skills, OpenClaw, Hermes | `.agents/skills/**/SKILL.md` | None |
@@ -366,7 +379,7 @@ never enough, since one commit can edit a file and its lock hash together.
 `apm audit --ci` prints one warning per stale file,
 `<path>: rendered by an older apm; run 'apm install' to render it in the current shape`,
 in a `stale-render` check that passes with `"warned": true`, so a stale file
-alone does not fail the gate (SARIF omits it, even with `--sarif-include-warnings`).
+alone does not fail the gate (SARIF omits it, although it reports other warn-mode checks).
 `apm install --frozen` keeps such a file unchanged in the same way. Run `apm install` to re-render it. Edited bytes,
 a missing lock entry, or a shape no retired renderer produces stay failing
 drift.
@@ -418,8 +431,9 @@ as metadata repair; see [`apm prune`](../prune/#canonical-deployment-ownership).
 ### Generated-file marking
 
 In a git repository, both modes compare the APM block in the repository-root
-`.gitattributes` with the files `apm.lock.yaml` records as deployed. A missing,
-stale or damaged block is reported as one `generated-marking` warning: a `[!]`
+`.gitattributes` with the files `apm.lock.yaml` records as deployed. A stale or
+damaged block, or a missing one in a repository opted in with
+`# apm: generated-marking on`, is reported as one `generated-marking` warning: a `[!]`
 line in text mode, a `"warned": true` check in `--ci` JSON and a
 `warning`-level result in SARIF. It never changes the exit code. Run
 `apm install` to refresh the block; a repository whose `.gitattributes` holds

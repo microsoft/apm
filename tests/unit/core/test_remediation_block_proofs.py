@@ -174,6 +174,11 @@ def _formats_kept_line(node) -> bool:
     )
 
 
+# core/remediation.py is the single owner; its W4 catalog entries sit in a part
+# it imports last and re-exports, so every caller keeps remediation.NAME.
+_OWNER_PARTS = ("core/remediation.py", "core/remediation_install_policy.py")
+
+
 def test_only_the_remediation_owner_formats_kept_lines() -> None:
     import ast
     from pathlib import Path
@@ -182,7 +187,7 @@ def test_only_the_remediation_owner_formats_kept_lines() -> None:
     owners = set()
     for path in sorted(src.rglob("*.py")):
         relative = path.relative_to(src).as_posix()
-        if relative == "core/remediation.py":
+        if relative in _OWNER_PARTS:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         nested = {

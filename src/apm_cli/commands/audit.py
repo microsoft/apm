@@ -31,7 +31,11 @@ from ..deps.lockfile import LockFile, get_lockfile_path
 from ..install import retired_renders as stale_renders
 from ..install.locking import serialized_lifecycle_when
 from ..policy._help_text import POLICY_SOURCE_FORMS_HELP
-from ..policy.explicit_source import is_explicit_policy_source
+from ..policy.explicit_source import (
+    audit_policy_is_required,
+    is_explicit_policy_source,
+    replaced_selection_reason,
+)
 from ..security.content_scanner import ContentScanner, ScanFinding
 from ..security.file_scanner import CoverageEntry, scan_project_result
 from ..utils.console import (
@@ -62,7 +66,6 @@ class _AuditConfig:
     verbose: bool
     output_format: str
     output_path: str | None
-    sarif_include_warnings: bool = False
 
 
 # -- Helpers --------------------------------------------------------
@@ -91,6 +94,8 @@ def _audit_additions(sources: tuple[str, ...], *, ci: bool, no_policy: bool) -> 
 
 def _explicit_policy_load_reason(policy_source: str, fetch_result) -> str:
     """Explain why an explicit ``--policy`` source produced no policy."""
+    if not is_explicit_policy_source(policy_source):
+        return replaced_selection_reason(fetch_result)
     if fetch_result.error or fetch_result.fetch_error:
         return fetch_result.error or fetch_result.fetch_error
     if fetch_result.outcome == "absent" and not policy_source.startswith("https://"):
@@ -621,11 +626,7 @@ def _refuse_uncertifiable_fields(cfg: _AuditConfig) -> None:
             )
         ]
     )
-    payload = (
-        ci_result.to_sarif(include_warned=cfg.sarif_include_warnings)
-        if report_format == "sarif"
-        else ci_result.to_json()
-    )
+    payload = ci_result.to_sarif() if report_format == "sarif" else ci_result.to_json()
     _write_ci_report(cfg, _json.dumps(payload, indent=2))
     _render_ci_failures_to_stderr(ci_result)
     sys.exit(1)
@@ -871,6 +872,9 @@ def _route_ci_policy_outcome(cfg: _AuditConfig, fetch_result, *, auto_discovered
                 "Check the source or set policy.fetch_failure_default=block."
             )
     cause = _policy_outcome_cause(fetch_result)
+    if fetch_result.policy is not None and not route.blocks:
+        # Before an empty policy is discarded: a typo can empty it (#6638).
+        _announce_policy_load_notices(fetch_result)
 
     if route.disabled:
         if auto_discovered:
@@ -897,6 +901,16 @@ def _route_ci_policy_outcome(cfg: _AuditConfig, fetch_result, *, auto_discovered
         if auto_discovered or fetch_result.policy is None:
             fetch_result = None
     return fetch_result
+
+
+def _announce_policy_load_notices(fetch_result) -> None:
+    """The newer-minor notice and unknown nested keys, once, on stderr (#6626, #6638)."""
+    from ..policy.parser import nested_key_warnings, schema_notice
+
+    notice = schema_notice(fetch_result.warnings)
+    lines = ([notice] if notice else []) + nested_key_warnings(fetch_result.warnings)
+    for line in dict.fromkeys(lines):  # a parent and leaf naming one key print it once
+        click.echo(f"{STATUS_SYMBOLS['warning']} {line}", err=True)
 
 
 def _echo_replay_summary(verbose: bool) -> None:
@@ -1077,7 +1091,8 @@ def _audit_ci_gate(
     # enforced, so failing to load it fails closed regardless of
     # policy.fetch_failure_default (#3195). A stale-but-valid cached policy
     # still resolves to a policy object and is enforced as usual.
-    if fetch_result is not None and (is_explicit_policy_source(policy_source) or additive_sources):
+    required = audit_policy_is_required(policy_source, cfg.project_root)
+    if fetch_result is not None and (required or additive_sources):
         from ..policy.discovery import _redact_policy_ref
 
         if fetch_result.outcome == "disabled":
@@ -1090,7 +1105,7 @@ def _audit_ci_gate(
                 err=True,
             )
             fetch_result = None
-        elif policy_source and is_explicit_policy_source(policy_source) and not fetch_result.found:
+        elif required and not fetch_result.found:
             display_source = _redact_policy_ref(policy_source)
             reason = _explicit_policy_load_reason(policy_source, fetch_result)
             click.echo(
@@ -1211,7 +1226,7 @@ def _audit_ci_gate(
 
         policy_report = _policy_enforcement_report(fetch_result)
         if effective_format == "sarif":
-            payload = ci_result.to_sarif(include_warned=cfg.sarif_include_warnings)
+            payload = ci_result.to_sarif()
             if drift_findings:
                 payload["runs"][0]["results"].extend(render_drift_sarif(drift_findings))
             run = payload["runs"][0]
@@ -1823,15 +1838,6 @@ def _warn_generated_marking_drift(project_root: Path) -> None:
     help="Run lockfile consistency checks for CI/CD gates. Exit 0 if clean, 1 if violations found.",
 )
 @click.option(
-    "--sarif-include-warnings",
-    "sarif_include_warnings",
-    is_flag=True,
-    help=(
-        "With --ci and SARIF output: also report checks under 'enforcement: warn' as "
-        "SARIF warnings. The verdict and exit code do not change."
-    ),
-)
-@click.option(
     "--policy",
     "policy_source",
     default=None,
@@ -1928,7 +1934,6 @@ def audit(  # noqa: PLR0913 -- Click handler
     output_format,
     output_path,
     ci,
-    sarif_include_warnings,
     policy_source,
     policy_add,
     no_cache,
@@ -1977,8 +1982,7 @@ def audit(  # noqa: PLR0913 -- Click handler
         apm audit --ci --policy org    # CI gate with org policy checks
         apm audit --ci --policy-add ./release.yml  # Tighten the org policy
         apm audit --ci -f json         # JSON CI report
-        apm audit --ci -f sarif        # SARIF for GitHub Code Scanning
-        apm audit --ci -f sarif --sarif-include-warnings  # Also warn-mode checks
+        apm audit --ci -f sarif        # SARIF for GitHub Code Scanning, warn-mode checks as warnings
         apm audit -o report.sarif      # Write SARIF to file
         apm audit --external skillspector                    # SkillSpector
         apm audit --external sarif --external-sarif r.sarif  # Any SARIF
@@ -2005,12 +2009,7 @@ def audit(  # noqa: PLR0913 -- Click handler
         verbose=verbose,
         output_format=output_format,
         output_path=output_path,
-        sarif_include_warnings=sarif_include_warnings,
     )
-    if sarif_include_warnings and not (ci and _ci_report_format(cfg) == "sarif"):
-        raise click.UsageError(
-            "--sarif-include-warnings requires --ci with --format sarif (or -o <file>.sarif)"
-        )
 
     # --no-drift is a different audit mode from --strip / --file (those
     # are content-scanning operations unrelated to integration drift).

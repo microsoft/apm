@@ -22,6 +22,9 @@ from scripts.architecture_linter.checks.registry_console_streams import (
 from scripts.architecture_linter.checks.registry_harness_literals import (
     RULES as _HARNESS_LITERAL_RULES,
 )
+from scripts.architecture_linter.checks.registry_intentional_stdout import (
+    RULES as _INTENTIONAL_STDOUT_RULES,
+)
 from scripts.architecture_linter.checks.registry_json_error_messages import (
     RULES as _JSON_ERROR_MESSAGE_RULES,
 )
@@ -44,6 +47,9 @@ from scripts.architecture_linter.checks.registry_owner_guards import (
 from scripts.architecture_linter.checks.registry_owner_guards import RULES as _OWNER_RULES
 from scripts.architecture_linter.checks.registry_personal_state import (
     RULES as _PERSONAL_STATE_RULES,
+)
+from scripts.architecture_linter.checks.registry_runtime_setup_runnable import (
+    RULES as _RUNTIME_SETUP_RUNNABLE_RULES,
 )
 from scripts.architecture_linter.checks.registry_scope_manifest import (
     COLLECTORS as _SCOPE_MANIFEST_COLLECTORS,
@@ -69,12 +75,14 @@ RULES = (
     + _MODULE_OWNERSHIP_RULES
     + _CONSOLE_STREAM_RULES
     + _BODY_DESCRIPTION_RULES
+    + _INTENTIONAL_STDOUT_RULES
     + _JSON_ERROR_MESSAGE_RULES
     + _HARNESS_LITERAL_RULES
     + _LENS_OBSERVATION_RULES
     + _MCP_EFFECTIVE_REGISTRIES_RULES
     + _PERSONAL_STATE_RULES
     + _TERMINATION_REQUEST_RULES
+    + _RUNTIME_SETUP_RUNNABLE_RULES
 )
 COLLECTORS = (
     _OWNER_COLLECTORS

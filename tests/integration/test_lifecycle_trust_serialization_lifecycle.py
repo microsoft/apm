@@ -208,3 +208,90 @@ def test_concurrent_lifecycle_untrust_keeps_the_revocation(
         f"lifecycle writer:\n{output}"
     )
     assert _WAITING_MARKER in output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the script runs through a POSIX shell")
+@pytest.mark.parametrize("verb", ["untrust", "trust"])
+def test_lifecycle_trust_change_inside_a_running_script_fails_fast(
+    tmp_path: Path, apm_binary_path: Path, verb: str
+) -> None:
+    """#6460: a trust change run by a lifecycle script of the lock holder fails fast.
+
+    The command that runs the script holds the lifecycle lock until the
+    script ends, so waiting for it can only time out. The command returns at
+    once with a named error, trust is unchanged, and the outer command succeeds.
+    """
+    from tests.integration._fault_injection_kit import build_world, evidence
+
+    world = build_world(tmp_path, apm_binary_path, packages=("alpha",), targets=("copilot",))
+    manifest = world.project / "apm.yml"
+    script = f"{apm_binary_path} lifecycle {verb} > nested.txt 2>&1; echo $? > nested-rc.txt"
+    manifest.write_text(
+        manifest.read_text(encoding="ascii")
+        + "lifecycle:\n  pre-compile:\n    - type: command\n"
+        + f'      bash: "{script}"\n      timeoutSec: 20\n',
+        encoding="ascii",
+    )
+    trust = world.apm("lifecycle", "trust")
+    assert trust.returncode == 0, evidence(trust)
+
+    started = time.monotonic()
+    compiled = world.apm("compile")
+    elapsed = time.monotonic() - started
+
+    assert compiled.returncode == 0, evidence(compiled)
+    rc = world.project / "nested-rc.txt"
+    assert rc.is_file(), f"the nested command never returned:\n{evidence(compiled)}"
+    assert rc.read_text(encoding="ascii").strip() == "1"
+    nested = (world.project / "nested.txt").read_text(encoding="utf-8")
+    assert nested.count("is running this command from one of its lifecycle scripts") == 1, nested
+    assert f"apm lifecycle {verb}" in nested, nested
+    assert _WAITING_MARKER not in nested, nested
+    assert elapsed < 15, elapsed
+    # Trust is unchanged: revoking it now still finds the trusted record.
+    revoked = world.apm("lifecycle", "untrust")
+    assert "Revoked trust for apm.yml lifecycle:" in evidence(revoked), evidence(revoked)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the script runs through a POSIX shell")
+def test_a_trust_change_two_hops_below_the_lock_holder_fails_fast(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6460: an unlocked intermediary passes the lock-holder marker on.
+
+    compile holds the lock and runs pre-compile, which runs ``apm lifecycle
+    test post-install --execute`` (no lock); its post-install script's
+    ``apm lifecycle untrust`` must still fail fast instead of waiting.
+    """
+    from tests.integration._fault_injection_kit import build_world, evidence
+
+    world = build_world(tmp_path, apm_binary_path, packages=("alpha",), targets=("copilot",))
+    manifest = world.project / "apm.yml"
+    hop = f"{apm_binary_path} lifecycle test post-install --execute > hop.txt 2>&1"
+    nested = f"{apm_binary_path} lifecycle untrust > nested.txt 2>&1; echo $? > nested-rc.txt"
+    manifest.write_text(
+        manifest.read_text(encoding="ascii")
+        + "lifecycle:\n  pre-compile:\n    - type: command\n"
+        + f'      bash: "{hop}"\n      timeoutSec: 40\n'
+        + "  post-install:\n    - type: command\n"
+        + f'      bash: "{nested}"\n      timeoutSec: 20\n',
+        encoding="ascii",
+    )
+    trust = world.apm("lifecycle", "trust")
+    assert trust.returncode == 0, evidence(trust)
+
+    started = time.monotonic()
+    compiled = world.apm("compile")
+    elapsed = time.monotonic() - started
+
+    assert compiled.returncode == 0, evidence(compiled)
+    rc = world.project / "nested-rc.txt"
+    hop_log = (world.project / "hop.txt").read_text(encoding="utf-8")
+    assert rc.is_file(), f"the nested command never returned:\n{hop_log}\n{evidence(compiled)}"
+    assert rc.read_text(encoding="ascii").strip() == "1"
+    text = (world.project / "nested.txt").read_text(encoding="utf-8")
+    assert text.count("is running this command from one of its lifecycle scripts") == 1, text
+    assert _WAITING_MARKER not in text, text
+    assert elapsed < 30, elapsed
+    revoked = world.apm("lifecycle", "untrust")
+    assert "Revoked trust for apm.yml lifecycle:" in evidence(revoked), evidence(revoked)

@@ -9,7 +9,7 @@ $ apm update --yes
 
   [~] acme/live-kit
       ref: main (<SHA7> -> <SHA7>)
-      files: .agents/skills/live, .agents/skills/live/SKILL.md, .claude/rules/live.md, +3 more
+      instructions: ~live
 
   1 updated
   [~] updated

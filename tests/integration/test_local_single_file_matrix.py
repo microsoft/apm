@@ -13,11 +13,11 @@ from urllib.parse import urlparse
 
 import pytest
 
-from apm_cli.utils.yaml_io import load_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration.test_govern_core_contract import (
+    _POLICY_SOURCE,
     _initialize_policy_remote,
     _policy_status_args,
-    _write_policy_leaf,
 )
 from tests.integration.test_public_github_anonymous_lifecycle_e2e import _child_environment
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
@@ -28,6 +28,7 @@ from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_http_server import LocalGitHttpServerFactory
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackage, LocalPackageFactory
+from tests.utils.remote_policy_leaf import remote_policy_leaf
 
 pytestmark = [pytest.mark.e2e, pytest.mark.requires_apm_binary]
 
@@ -442,56 +443,63 @@ def test_local_file_policy_denial_preserves_owned_state(
     root = scenario.project.root
     scenario.factory.replace_apm_dependencies(scenario.project, (reference,))
     _initialize_policy_remote(root, env=scenario.env)
+    # The leaf is R's remote, never a local file at R (#6475); every policy
+    # read and install below runs against the served remote.
+    leaf = scenario.isolated.work_root / "remote-policy-leaf.yml"
+    tls = tmp_path / "remote-tls"
+    with remote_policy_leaf(_POLICY_SOURCE, leaf, tls, scenario.env) as (remote_env, _proxy):
+        scenario.env = remote_env
 
-    def prime_policy(*, denied: bool) -> None:
-        policy = scenario.factory.write_policy(
-            scenario.project,
-            {
-                "name": "local-file-policy",
-                "version": "1",
-                "enforcement": "block",
-                "fetch_failure": "block",
-                "dependencies": {
-                    "allow": [reference],
-                    "deny": [reference] if denied else [],
+        def prime_policy(*, denied: bool) -> None:
+            policy = scenario.factory.write_policy(
+                scenario.project,
+                {
+                    "name": "local-file-policy",
+                    "version": "1",
+                    "enforcement": "block",
+                    "fetch_failure": "block",
+                    "dependencies": {
+                        "allow": [reference],
+                        "deny": [reference] if denied else [],
+                    },
                 },
-            },
-        )
-        leaf = _write_policy_leaf(root, policy)
-        for cold in (True, False):
-            if not cold:
-                leaf.unlink()
-            status = json.loads(scenario.run(*_policy_status_args(cold=cold)).stdout)
-            assert status["outcome"] == "found"
-            assert status["enforcement"] == "block"
-            assert status["cached"] is (not cold)
+            )
+            dump_yaml(
+                {"name": "local-file-policy-leaf", "extends": policy.relative_to(root).as_posix()},
+                leaf,
+            )
+            for cold in (True, False):
+                status = json.loads(scenario.run(*_policy_status_args(cold=cold)).stdout)
+                assert status["outcome"] == "found"
+                assert status["enforcement"] == "block"
+                assert status["cached"] is (not cold)
 
-    prime_policy(denied=False)
-    installed = scenario.run("install", "--target", "copilot")
-    assert "Policy:" in installed.stdout
-    assert "cached" in installed.stdout
-    first = _assert_state(root, root / ".github", source, reference, directory, user=False)
-    user_file = root / ".github" / directory / "personal.md"
-    user_file.write_bytes(b"User-owned content.\n")
-    prime_policy(denied=True)
-    source.write_bytes(_content("policy-blocked"))
-    manifest_before = scenario.project.manifest_path.read_bytes()
-    lock_before = (root / "apm.lock.yaml").read_bytes()
-    target_before = ArtifactSnapshot.capture(root / ".github")
+        prime_policy(denied=False)
+        installed = scenario.run("install", "--target", "copilot")
+        assert "Policy:" in installed.stdout
+        assert "cached" in installed.stdout
+        first = _assert_state(root, root / ".github", source, reference, directory, user=False)
+        user_file = root / ".github" / directory / "personal.md"
+        user_file.write_bytes(b"User-owned content.\n")
+        prime_policy(denied=True)
+        source.write_bytes(_content("policy-blocked"))
+        manifest_before = scenario.project.manifest_path.read_bytes()
+        lock_before = (root / "apm.lock.yaml").read_bytes()
+        target_before = ArtifactSnapshot.capture(root / ".github")
 
-    result = scenario.run("install", "--target", "copilot", expected=1)
+        result = scenario.run("install", "--target", "copilot", expected=1)
 
-    output = " ".join((result.stdout + result.stderr).split())
-    assert "Install blocked by org policy" in output
-    assert "denied by pattern" in output
-    assert reference in output
-    assert scenario.project.manifest_path.read_bytes() == manifest_before
-    assert (root / "apm.lock.yaml").read_bytes() == lock_before
-    assert load_yaml(root / "apm.lock.yaml") == first
-    assert_unchanged(target_before, ArtifactSnapshot.capture(root / ".github"))
-    assert (root / ".github" / directory / source.name).read_bytes() == _content()
-    assert user_file.read_bytes() == b"User-owned content.\n"
-    assert source.read_bytes() == _content("policy-blocked")
+        output = " ".join((result.stdout + result.stderr).split())
+        assert "Install blocked by org policy" in output
+        assert "denied by pattern" in output
+        assert reference in output
+        assert scenario.project.manifest_path.read_bytes() == manifest_before
+        assert (root / "apm.lock.yaml").read_bytes() == lock_before
+        assert load_yaml(root / "apm.lock.yaml") == first
+        assert_unchanged(target_before, ArtifactSnapshot.capture(root / ".github"))
+        assert (root / ".github" / directory / source.name).read_bytes() == _content()
+        assert user_file.read_bytes() == b"User-owned content.\n"
+        assert source.read_bytes() == _content("policy-blocked")
 
 
 @pytest.mark.parametrize(("kind", "directory"), _KINDS)
@@ -729,9 +737,19 @@ def test_nested_file_anchors_and_redirected_root(
     lock = load_yaml(redirected / "apm.lock.yaml")
     children = [row for row in lock["dependencies"] if row.get("local_path") == f"./{source.name}"]
     assert len(children) == 1
-    assert children[0]["deployed_file_hashes"] == {
-        f".github/{directory}/{source.name}": f"sha256:{sha256(_content()).hexdigest()}"
-    }
+    assert (children[0]["declaring_parent"], children[0]["anchored_local_path"]) == (
+        "../parent",
+        f"../parent/{source.name}",
+    )
+    hashes = {f".github/{directory}/{source.name}": f"sha256:{sha256(_content()).hexdigest()}"}
+    if kind == "instructions":
+        assert children[0]["deployed_file_hashes"] == hashes
+    else:
+        # The parent ships the same agent or prompt bytes at the same path and is
+        # shallower: it records the file (the precedence winner, #6693), the child none.
+        parents = [row for row in lock["dependencies"] if row.get("local_path") == "../parent"]
+        assert parents[0]["deployed_file_hashes"] == hashes
+        assert not children[0].get("deployed_files")
     assert source.read_bytes() == _content()
 
 
@@ -778,32 +796,15 @@ def test_declaration_rename_and_same_name_conflict_preserve_identity(
     )
     before = ArtifactSnapshot.capture(scenario.project.root / ".github")
     lock_before = (scenario.project.root / "apm.lock.yaml").read_bytes()
-    scenario.run("install", *_INSTALL)
-    assert (
-        scenario.project.root / ".github/instructions/renamed.instructions.md"
-    ).read_bytes() == second.read_bytes()
-    lock = load_yaml(scenario.project.root / "apm.lock.yaml")
-    dependencies = {row["local_path"]: row for row in lock["dependencies"]}
-    assert set(dependencies) == {"./ai/renamed.instructions.md", "./second/renamed.instructions.md"}
-    assert (
-        dependencies["./ai/renamed.instructions.md"]["content_hash"]
-        != dependencies["./second/renamed.instructions.md"]["content_hash"]
-    )
-    assert not dependencies["./ai/renamed.instructions.md"].get("deployed_files")
-    relative = ".github/instructions/renamed.instructions.md"
-    digest = f"sha256:{sha256(second.read_bytes()).hexdigest()}"
-    assert dependencies["./second/renamed.instructions.md"]["deployed_files"] == [relative]
-    assert dependencies["./second/renamed.instructions.md"]["deployed_file_hashes"] == {
-        relative: digest
-    }
-    assert lock["deployments"][0]["owners"] == ["./second/renamed.instructions.md"]
-    assert lock["deployments"][0]["active_owner"] == "./second/renamed.instructions.md"
-    assert lock["deployments"][0]["content_hash"] == digest
-    assert len(lock["deployments"]) == 1
-    assert (scenario.project.root / "apm.lock.yaml").read_bytes() != lock_before
-    assert before.diff(
-        ArtifactSnapshot.capture(scenario.project.root / ".github")
-    ).changed == frozenset({"instructions/renamed.instructions.md"})
+    # Two same-name files share one _local slot: install refuses before any
+    # write instead of letting the second silently replace the first (#6544).
+    refused = scenario.run("install", *_INSTALL, expected=1)
+    out = refused.stdout + refused.stderr
+    assert "./ai/renamed.instructions.md" in out, out
+    assert "./second/renamed.instructions.md" in out, out
+    assert "set 'alias:' on one" in out, out
+    assert (scenario.project.root / "apm.lock.yaml").read_bytes() == lock_before
+    assert_unchanged(before, ArtifactSnapshot.capture(scenario.project.root / ".github"))
     assert renamed.read_bytes() != second.read_bytes()
     scenario.factory.replace_apm_dependencies(
         scenario.project,
@@ -812,18 +813,32 @@ def test_declaration_rename_and_same_name_conflict_preserve_identity(
             {"path": "./second/renamed.instructions.md", "alias": "second-file"},
         ),
     )
-    scenario.run("install", *_INSTALL)
+    aliased = scenario.run("install", *_INSTALL)
     for alias, original in (("first-file", renamed), ("second-file", second)):
         package = scenario.project.root / "apm_modules" / alias
         assert (package / ".apm/instructions" / original.name).read_bytes() == original.read_bytes()
-    assert (
-        scenario.project.root / ".github/instructions/renamed.instructions.md"
-    ).read_bytes() == second.read_bytes()
+    # #6610: the first declared same-name instruction wins; the other is skipped, named once.
+    deployed = scenario.project.root / ".github/instructions/renamed.instructions.md"
+    assert deployed.read_bytes() == renamed.read_bytes()
+    out = aliased.stdout + aliased.stderr
+    lost = [line for line in out.splitlines() if "both ship this file" in line]
+    assert len(lost) == 1, out
+    assert "./ai/renamed.instructions.md" in lost[0], lost
+    assert "skipped ./second/renamed.instructions.md" in lost[0], lost
+    github = scenario.project.root / ".github"
+    assert not [
+        path
+        for path in github.rglob("*")
+        if path.is_file() and path.read_bytes() == second.read_bytes()
+    ], "no deployed file carries the skipped package's bytes"
     lock = load_yaml(scenario.project.root / "apm.lock.yaml")
     assert {row["local_path"]: row["alias"] for row in lock["dependencies"]} == {
         "./ai/renamed.instructions.md": "first-file",
         "./second/renamed.instructions.md": "second-file",
     }
+    owners = {row["alias"]: set(row.get("deployed_files") or ()) for row in lock["dependencies"]}
+    assert ".github/instructions/renamed.instructions.md" in owners["first-file"]
+    assert ".github/instructions/renamed.instructions.md" not in owners["second-file"]
     for row in lock["dependencies"]:
         materialized = scenario.project.root / "apm_modules" / row["alias"]
         assert row["content_hash"] == _framed_package_digest(

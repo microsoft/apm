@@ -356,16 +356,13 @@ def _shared_results() -> list:
     return [unusable, missing]
 
 
-@pytest.mark.parametrize("include_warned", [False, True])
-def test_shared_entry_sarif_keeps_details_and_one_rule_per_id(
-    tmp_path: Path, include_warned: bool
-) -> None:
+def test_shared_entry_sarif_keeps_details_and_one_rule_per_id(tmp_path: Path) -> None:
     """An unreadable shared config and a missing entry are two advisory results of one
     check (#6472): SARIF keeps each result's details (runtime, file, server) and
     declares the rule once, so the document stays valid."""
     from apm_cli.policy.models import CIAuditResult
 
-    sarif = CIAuditResult(checks=_shared_results()).to_sarif(include_warned=include_warned)
+    sarif = CIAuditResult(checks=_shared_results()).to_sarif()
     (run,) = sarif["runs"]
     out = tmp_path / "audit.sarif"
     out.write_text(json.dumps(sarif), encoding="utf-8")

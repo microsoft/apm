@@ -38,7 +38,8 @@ def _cites_issue(source: object) -> bool:
 
 
 # Families a forward law may belong to; another family needs a QL ruling first.
-_FORWARD_FAMILIES = ("list.", "outcome.format_", "consent.")
+# team.*: QL ruling on #6601 (#5955).
+_FORWARD_FAMILIES = ("list.", "outcome.format_", "consent.", "team.")
 
 
 def _forward_problems(rows: list[dict]) -> list[str]:
@@ -124,7 +125,8 @@ def test_lifecycle_bug_ledger_regression_nodeids_exist() -> None:
     for row in ledger["bugs"]:
         for nodeid in row["regression_tests"]:
             path_text, separator, test_name = nodeid.partition("::")
-            leaf_name = test_name.split("::")[-1]
+            # A parametrized node (``test_journey[J05]``) names its defined function.
+            leaf_name = test_name.split("::")[-1].split("[", 1)[0]
             assert separator and leaf_name.startswith("test_"), f"Invalid test nodeid: {nodeid}"
             path = _REPOSITORY_ROOT / path_text
             assert path.is_file(), f"Missing regression test file: {path_text}"
@@ -147,6 +149,7 @@ def test_a_forward_law_must_cite_an_issue() -> None:
 def test_a_forward_law_outside_the_list_family_fails() -> None:
     """Mutation: a forward row on another family, or without an issue, is refused."""
     assert _forward_problems([{"id": "list.read_only", "forward": "#5745"}]) == []
+    assert _forward_problems([{"id": "team.harness_receives", "forward": "#5955"}]) == []
     assert _forward_problems([{"id": "cache.new_law", "forward": "#5745"}]) == [
         f"cache.new_law: a forward law outside {_FORWARD_FAMILIES} needs a ruling"
     ]

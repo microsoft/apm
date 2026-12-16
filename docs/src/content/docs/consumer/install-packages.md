@@ -166,7 +166,10 @@ class.
 
 In a git repository, `apm install`, `apm update`, `apm uninstall` and
 `apm prune` keep one block at the top of the repository-root
-`.gitattributes` that marks every file `apm.lock.yaml` records as deployed:
+`.gitattributes` that marks every file `apm.lock.yaml` records as deployed.
+APM adds the block when it creates the project's first `apm.lock.yaml`. A
+project that already has a lockfile gets no block unless you opt in (see below),
+so upgrading APM never leaves new files in `git status`.
 
 ```text frame="none"
 # BEGIN apm generated files: /
@@ -178,14 +181,25 @@ GitHub then collapses those files in pull request diffs. This is
 presentation only: it is not a trust signal, and committed files do not
 replace `apm install`.
 
-- APM owns the block. Edits inside it are replaced, and a deleted block comes
-  back on the next install. Every line outside the block is left as you wrote
-  it.
+- APM owns the block. Edits inside it are replaced. Every line outside the
+  block is left as you wrote it. Deleting the block in a project with a
+  lockfile turns the marking off until you opt in.
 - The block sits at the top, so your own lines win. For example,
   `/.claude/rules/style.md -linguist-generated` below the block keeps that
   file in review.
 - A path with a space or a non-ASCII character can't be written as an exact
   pattern, so APM skips it with a warning rather than widen the pattern.
+- A lockfile entry that names a directory but none of its files (an older
+  lockfile shape) is marked file by file, because git attributes on a
+  directory do not reach the files inside it. Every regular file under that
+  directory is marked as generated, including files you add there yourself.
+  APM never follows a symlink or a Windows junction to find those files.
+  An entry naming the project root or passing through any `.git` directory is
+  skipped with a warning. `.gitattributes`, `apm.yml`, `apm.lock.yaml` and the
+  config files APM merges entries into (such as `.cursor/hooks.json`) are
+  never marked. If APM cannot list a claimed directory, it keeps that
+  directory's existing lines and `apm audit` reports the marking as not fully
+  evaluated.
 - A project in a subdirectory writes to the repository-root file, with paths
   from the root (`/packages/app/.claude/...`). Each project in a monorepo
   keeps its own block, named after its path; a new project's block is added at
@@ -197,19 +211,27 @@ replace `apm install`.
   empty before the first install) is deleted. A file with any other content,
   even one blank line or one comment, is never deleted.
 - The first install that creates a block prints how to opt out.
-- `apm audit` reports a missing or stale block as one `generated-marking`
-  warning; it never changes the exit code.
+- `apm audit` reports a stale block, or a missing one after opting in, as one
+  `generated-marking` warning; it never changes the exit code.
 - If a block marker is damaged or the file has merge conflict markers, a
   normal install stops and changes nothing. Resolve `apm.lock.yaml`, keep
   either block and run `apm install` to regenerate it.
 
-To opt out, commit this line anywhere outside the block:
+To opt an existing project in, commit this line anywhere outside the block;
+the next install adds the block:
+
+```text frame="none"
+# apm: generated-marking on
+```
+
+To opt out, commit this line instead:
 
 ```text frame="none"
 # apm: generated-marking off
 ```
 
-APM then never writes `.gitattributes`; an existing block stays as it is.
+APM then never writes `.gitattributes`; an existing block stays as it is. Use
+one of the two lines, once.
 
 ## Remove a package
 

@@ -37,6 +37,8 @@ counting ``sitecustomize`` loads; a frozen binary would not load it.
 
 from __future__ import annotations
 
+import ast
+import functools
 import json
 import os
 import shutil
@@ -62,11 +64,15 @@ from tests.fixtures.perf.count_budgets import (
     flatten,
     load_budgets,
 )
-from tests.fixtures.perf.counters import run_counted
+from tests.fixtures.perf.counters import run_counted as _run_counted
 from tests.fixtures.perf.generator import TreeFixture, consumer_manifest, package_spec, write_lf
 from tests.fixtures.perf.plugins import NEW_SKILLS, build_plugin_world
 from tests.fixtures.perf.recipes import TreeRecipe
 from tests.fixtures.perf.restore import restore_in_place
+
+# Rule (e): every count row runs its child in a pinned env (old: the host env, so the
+# verdict key's env inputs made hashed_bytes follow PATH and the checkout path).
+run_counted = functools.partial(_run_counted, pin=True)
 
 
 def _measures_the_installed_build() -> bool:
@@ -596,6 +602,34 @@ def test_loose_plugin_journey_stays_within_its_count_budget(
     _assert_within_budget(journey, *loose_plugin_runs[journey])
 
 
+def test_the_loose_plugin_row_hashes_the_same_bytes_on_any_host_env(
+    apm_engine_command, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rule (e): a long host PATH and a long checkout path leave hashed_bytes unchanged.
+
+    The verdict key hashes the env the run reads; the row's pinned env keeps those
+    inputs one length on every host. The one accepted jitter is a verdict record's
+    ``repr(time.time())`` width: two bytes per character, for each record's two
+    timestamps (two records per run).
+    """
+    journey = LOOSE_PLUGIN_JOURNEYS[0]
+    hashed = []
+    for pad in ("", "x" * 300):
+        if pad:
+            monkeypatch.setenv("PATH", os.pathsep.join((f"/{pad}", os.environ.get("PATH", ""))))
+            for name in ("PWD", "VIRTUAL_ENV", "PYTHONPATH"):
+                monkeypatch.setenv(name, f"/{pad}/{name.lower()}")
+        work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+        try:
+            runs = _run_plugin_noop_journey(work, list(apm_engine_command), journey, ("opencode",))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        result, replayed, observed = runs[journey]
+        assert result.returncode == 0 and replayed, result.stderr[-3000:]
+        hashed.append(observed["fs.hashed_bytes"])
+    assert abs(hashed[1] - hashed[0]) <= 8, hashed
+
+
 @pytest.mark.parametrize("journey", LIST_JOURNEYS)
 def test_list_journey_stays_within_its_count_budget(journey: str, list_runs) -> None:
     """v25: apm list compares 50 copy pairs by content within its read budget (#5916)."""
@@ -618,6 +652,32 @@ def test_plugin_journey_stays_within_its_count_budget(journey: str, plugin_runs)
 def test_skill_journey_stays_within_its_count_budget(journey: str, skill_runs) -> None:
     """QL R198/R-198u: 50 skills cost no more stat/lstat than v0.39.2 plus 5%, to install and uninstall."""
     _assert_within_budget(journey, *skill_runs[journey])
+
+
+def test_every_budget_journey_runs_the_shipped_apm_command(apm_engine_command) -> None:
+    """Budgets measure what users run: the ``apm`` console script, never an interpreter
+    running ``python -m apm_cli.cli``, which skips the entrypoint's verdict and local
+    re-pass records and so hides their cost (#6346)."""
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    fixtures = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name.endswith("_runs")
+    ]
+    launches = [
+        (fixture.name, ast.unparse(call.args[1]))
+        for fixture in fixtures
+        for call in ast.walk(fixture)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id.startswith("_run_")
+        and len(call.args) > 1
+    ]
+
+    assert {name for name, _ in launches} == {fixture.name for fixture in fixtures}
+    assert all(argv == "list(apm_engine_command)" for _, argv in launches), launches
+    assert len(apm_engine_command) == 1, f"budget journeys launch {apm_engine_command}"
+    assert Path(apm_engine_command[0]).name in {"apm", "apm.exe"}, apm_engine_command
 
 
 @pytest.mark.parametrize("journey", TREE_JOURNEYS)

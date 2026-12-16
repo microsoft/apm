@@ -11,6 +11,7 @@ Public API::
     dump_yaml(data, path)           -- write dict -> .yml/.yaml file
     load_yaml_roundtrip(path)       -- read YAML while preserving comments
     dump_yaml_roundtrip(data, path) -- write round-trip YAML data
+    yaml_roundtrip_for(path, data)  -- render it as *path*'s next text (keeps a BOM)
     yaml_to_str(data)               -- serialize dict -> YAML string
 """
 
@@ -389,7 +390,9 @@ def _bounded_load(stream: Any, loader: type = _BoundedSafeLoader) -> Any:
 
     * a huge decimal-int scalar (``bignum: <6000 digits>``) reaches CPython's
       ``int()`` and raises ``ValueError`` past ``sys.int_max_str_digits``;
-    * a deeply-nested document raises ``RecursionError`` during construction.
+    * a deeply-nested document raises ``RecursionError`` during construction;
+    * a ``!!bool`` tag on a non-boolean scalar raises ``KeyError`` in its
+      constructor.
 
     Without this, those escape the integrators' ``except yaml.YAMLError``
     wrappers and abort a whole ``apm audit`` drift replay (one hostile
@@ -399,7 +402,7 @@ def _bounded_load(stream: Any, loader: type = _BoundedSafeLoader) -> Any:
         return yaml.load(stream, Loader=loader)  # noqa: S506 - SafeLoader subclass
     except yaml.YAMLError:
         raise
-    except (ValueError, RecursionError) as exc:
+    except (ValueError, RecursionError, KeyError) as exc:
         raise yaml.YAMLError(f"bounded YAML parse failed: {type(exc).__name__}: {exc}") from exc
 
 
@@ -643,11 +646,34 @@ def dump_yaml_roundtrip(data: Any, path: str | Path) -> None:
 
     from .atomic_io import atomic_write_text, umask_file_mode
 
-    text = yaml_roundtrip_to_str(data)
+    text = yaml_roundtrip_for(path, data)
     target = Path(path)
     if target.is_symlink():
         target = Path(os.path.realpath(target))
     atomic_write_text(target, text, new_file_mode=umask_file_mode(target))
+
+
+_UTF8_BOM = b"\xef\xbb\xbf"
+
+
+def yaml_roundtrip_for(path: str | Path, data: Any) -> str:
+    """Round-trip YAML *data* rendered as the next text of the file at *path*.
+
+    A leading UTF-8 byte order mark is the user's, not part of the document:
+    loading drops it and :func:`yaml_roundtrip_to_str` never writes one. Every
+    rewrite of an existing file therefore re-emits the BOM that file carries
+    now, and a file without one never gains it. A missing, unreadable or
+    non-regular file (a FIFO is never waited on) has no BOM to keep.
+    """
+    from .path_security import open_regular_file
+
+    text = yaml_roundtrip_to_str(data)
+    try:
+        with open_regular_file(Path(path), follow_links=True) as handle:
+            keep = handle.read(len(_UTF8_BOM)) == _UTF8_BOM
+    except OSError:
+        keep = False
+    return "\ufeff" + text if keep and not text.startswith("\ufeff") else text
 
 
 def yaml_roundtrip_to_str(data: Any) -> str:
@@ -692,7 +718,7 @@ class _BoundedYAMLHandler(_FrontmatterYAMLHandler):
             return yaml.load(fm, **kwargs)  # noqa: S506 - SafeLoader subclass
         except yaml.YAMLError:
             raise
-        except (ValueError, RecursionError) as exc:
+        except (ValueError, RecursionError, KeyError) as exc:
             raise yaml.YAMLError(
                 f"bounded frontmatter parse failed: {type(exc).__name__}: {exc}"
             ) from exc
