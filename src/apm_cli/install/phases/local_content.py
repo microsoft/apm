@@ -34,6 +34,8 @@ materialize_local_package
 """
 
 import contextlib
+import hashlib
+import os
 import shutil
 import stat
 import tempfile
@@ -372,6 +374,15 @@ def materialize_local_package_for_replay(
     return materialize_local_package(dep_ref, dep_ref.get_install_path(modules_dir), base_dir)
 
 
+def copier_skips(name: str) -> bool:
+    """Whether the local copier leaves *name* (and everything under it) out of an image.
+
+    The one rule for what the copier writes: the copier and the keep proof
+    (:func:`keeps_unchanged_local_image`) both read it.
+    """
+    return is_vcs_metadata_name(name)
+
+
 def _copy_tree_dereferencing_validated(
     src: Path, dst: Path, pkg_root: Path, *, _visited: set[Path] | None = None
 ) -> None:
@@ -424,7 +435,7 @@ def _copy_tree_dereferencing_validated(
         ) from exc
 
     for entry in entries:
-        if is_vcs_metadata_name(entry.name):
+        if copier_skips(entry.name):
             # Repository state (remotes, hooks, objects), never package content.
             continue
         dst_entry = dst / entry.name
@@ -615,9 +626,116 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
         source_root=ctx.source_root,
         user_scope=ctx.scope is InstallScope.USER,
     )
-    return source_dir is not None and reuse_unchanged_local_plugin(
+    if source_dir is None:
+        return False
+    return reuse_unchanged_local_plugin(
         ctx, dep_ref, source_dir, install_path, ctx.apm_modules_dir, ctx.logger
+    ) or keeps_unchanged_local_image(ctx, dep_ref, source_dir, install_path)
+
+
+def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) -> bool:
+    """Keep the ``apm_modules`` image of an unchanged plain local package; True when kept.
+
+    A converged install writes nothing (#6704): deleting and recopying the same
+    bytes is still a write. The image is kept only when the lock already records
+    the package and the image is exactly what the copier would write from *source*
+    now: every folder and file it writes (``__pycache__`` and ``.apm-pin``
+    included), byte for byte, with the copier's modes, and nothing else (no link,
+    no repository metadata). A plugin image is normalized in place,
+    so it never equals its raw source and stays with
+    :func:`reuse_unchanged_local_plugin`. Integrate reads ``ctx.kept_local_images``
+    (the image's digests) and skips its copy and hash.
+    """
+    lockfile = getattr(ctx, "existing_lockfile", None)
+    dep_key = dep_ref.get_unique_key()
+    locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
+    if locked is None or not locked.content_hash or getattr(ctx, "update_refs", False):
+        return False
+    if install_path.is_symlink() or not install_path.is_dir():
+        return False
+    from apm_cli.deps.lockfile import records_framed_content_hashes
+    from apm_cli.install.source_helpers import package_digests
+    from apm_cli.utils.content_hash import framed_package_digests
+
+    if not source.is_dir():
+        return False  # a single-file package is synthesized, so it is recopied
+    try:
+        written = _copier_view(source, source_side=True)
+        image = _copier_view(install_path, source_side=False)
+    except OSError:
+        return False
+    if written is None or image is None or image != _as_copied(written):
+        return False
+    files = {rel: digest for rel, (kind, _mode, digest) in image.items() if kind == "file"}
+    # The digests integrate records for this image, from the hashes just taken; a
+    # v1-3 lock records the legacy stream, which needs the bytes once more.
+    digests = (
+        framed_package_digests(files)
+        if records_framed_content_hashes(lockfile)
+        else package_digests(ctx, install_path)
     )
+    ctx.kept_local_images[dep_key] = digests
+    return True
+
+
+def kept_local_image(ctx, dep_key: str, install_path: Path):
+    """The digests of the image resolve kept for *dep_key* this run, or None (#6704).
+
+    Integrate then keeps that image (no delete, no copy) and records these digests
+    instead of hashing it a second time.
+    """
+    kept = getattr(ctx, "kept_local_images", None)
+    if not isinstance(kept, dict) or dep_key not in kept or not install_path.is_dir():
+        return None
+    return kept[dep_key]
+
+
+_Entry = tuple[str, int, "str | None"]
+
+
+def _copier_view(root: Path, *, source_side: bool) -> dict[str, _Entry] | None:
+    """``{rel: (kind, mode, sha256)}`` of every folder and file the copier writes.
+
+    One walk, no link followed, each file hashed in fixed-size chunks (constant
+    memory). On the source side the entries :func:`copier_skips` names are left
+    out, as the copier leaves them; in an image one means it is not the copier's
+    output. A link, a special file or an unreadable folder proves nothing (the
+    copier dereferences links), so the view is None and the image is recopied;
+    so is a hard-linked image file.
+    """
+    view: dict[str, _Entry] = {}
+    pending = [(os.fspath(root), "")]
+    while pending:
+        directory, prefix = pending.pop()
+        with os.scandir(directory) as children:
+            for child in children:
+                if copier_skips(child.name):
+                    if source_side:
+                        continue
+                    return None
+                info = child.stat(follow_symlinks=False)
+                rel = prefix + child.name
+                if getattr(info, "st_reparse_tag", 0):
+                    return None
+                if stat.S_ISDIR(info.st_mode):
+                    view[rel] = ("dir", stat.S_IMODE(info.st_mode), None)
+                    pending.append((child.path, rel + "/"))
+                elif stat.S_ISREG(info.st_mode) and (source_side or info.st_nlink <= 1):
+                    view[rel] = ("file", stat.S_IMODE(info.st_mode), _file_sha256(child.path))
+                else:
+                    return None
+    return view
+
+
+def _file_sha256(path: str) -> str:
+    with open(path, "rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _as_copied(view: dict[str, _Entry]) -> dict[str, _Entry]:
+    """*view* as the copier writes it: same bytes, mode plus owner write (#5544)."""
+    owner = {"dir": stat.S_IRWXU, "file": stat.S_IRUSR | stat.S_IWUSR}
+    return {rel: (kind, mode | owner[kind], digest) for rel, (kind, mode, digest) in view.items()}
 
 
 def copy_local_dependency(dep_ref, install_path, *, declaring_dir, source_root, user_scope):

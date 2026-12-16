@@ -1,0 +1,170 @@
+"""The local image keep decision (#6704): keep only an image the copier would produce now.
+
+``keeps_unchanged_local_image`` lets a converged install skip deleting and
+recopying ``apm_modules/_local/<name>``. Keeping is safe only when the image is
+exactly what the copier would write from the current source: the same files and
+bytes under the framed (unambiguous) digest, no repository metadata the copier
+drops, and the same copier-normalised permissions.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from apm_cli.install.phases.local_content import (
+    _copy_tree_dereferencing_validated,
+    keeps_unchanged_local_image,
+)
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-idempotency.byte_stable")]
+
+_KEY = "packages/noop-kit"
+
+
+def _lock(*, framed: bool) -> SimpleNamespace:
+    row = SimpleNamespace(content_hash="sha256:recorded", content_hash_framed=framed)
+    return SimpleNamespace(
+        framed_content_hashes=framed, get_dependency=lambda key: row if key == _KEY else None
+    )
+
+
+def _ctx(*, framed: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(
+        existing_lockfile=_lock(framed=framed), update_refs=False, kept_local_images={}
+    )
+
+
+def _dep() -> SimpleNamespace:
+    return SimpleNamespace(get_unique_key=lambda: _KEY)
+
+
+def _source(root: Path, files: dict[str, str]) -> Path:
+    source = root / "source"
+    for rel, text in files.items():
+        path = source / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return source
+
+
+def _image(root: Path, source: Path) -> Path:
+    image = root / "apm_modules" / "_local" / "noop-kit"
+    _copy_tree_dereferencing_validated(source, image, source)
+    return image
+
+
+_FILES = {"apm.yml": "name: noop-kit\nversion: 1.0.0\n", "skills/a/SKILL.md": "use a\n"}
+
+
+def test_an_image_the_copier_would_write_now_is_kept(tmp_path: Path) -> None:
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    assert _KEY in ctx.kept_local_images
+
+
+def test_an_image_holding_repository_metadata_is_recopied(tmp_path: Path) -> None:
+    """The copier never copies .git; an image holding one (remote URLs, credentials)
+    hashes equal to the source because hashes skip .git, but must be recopied."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    (image / ".git").mkdir()
+    (image / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://user:secret@example.invalid/r.git\n', encoding="utf-8"
+    )
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
+def test_a_legacy_lock_still_compares_the_unambiguous_digest(tmp_path: Path) -> None:
+    """The legacy stream concatenates path and bytes: ``a``="bc" and ``ab``="c" collide.
+    Under a v1-3 lock an image holding a file the source no longer has is recopied."""
+    source = _source(tmp_path, {"apm.yml": _FILES["apm.yml"], "a": "bc"})
+    image = _image(tmp_path, _source(tmp_path / "old", {"apm.yml": _FILES["apm.yml"], "ab": "c"}))
+    ctx = _ctx(framed=False)
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_a_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
+    """chmod +x on a source file changes what the copier writes, so the image is recopied."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    script = source / "skills" / "a" / "SKILL.md"
+    script.chmod(stat.S_IMODE(script.stat().st_mode) | stat.S_IXUSR)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX permission bits")
+def test_an_image_with_an_unreadable_folder_is_recopied(tmp_path: Path) -> None:
+    """A folder the walk cannot read may hide a link; nothing proves the image, so it
+    is recopied."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    hidden = image / "skills" / "a"
+    hidden.chmod(0)
+    ctx = _ctx()
+    try:
+        kept = keeps_unchanged_local_image(ctx, _dep(), source, image)
+    finally:
+        hidden.chmod(0o755)
+
+    assert kept is False
+    assert ctx.kept_local_images == {}
+
+
+@pytest.mark.parametrize(
+    "rel",
+    ["__pycache__/helper.cpython-312.pyc", ".apm-pin"],
+    ids=["pycache", "root-apm-pin"],
+)
+def test_an_image_differing_in_a_file_the_copier_writes_is_recopied(
+    tmp_path: Path, rel: str
+) -> None:
+    """The copier writes __pycache__ and a root .apm-pin too; the payload digest skips
+    them, so the proof must compare everything the copier writes."""
+    source = _source(tmp_path, {**_FILES, rel: "source bytes\n"})
+    image = _image(tmp_path, source)
+    (image / rel).write_text("other bytes\n", encoding="utf-8")
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
+def test_an_image_equal_in_every_file_the_copier_writes_is_kept(tmp_path: Path) -> None:
+    """Negative control: the same __pycache__ and .apm-pin bytes keep the image."""
+    files = {**_FILES, "__pycache__/helper.cpython-312.pyc": "x\n", ".apm-pin": "pin\n"}
+    source = _source(tmp_path, files)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_a_folder_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
+    """chmod 0700 on a source folder changes what the copier writes (copystat)."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    folder = source / "skills" / "a"
+    folder.chmod(0o700)
+    (image / "skills" / "a").chmod(0o755)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
