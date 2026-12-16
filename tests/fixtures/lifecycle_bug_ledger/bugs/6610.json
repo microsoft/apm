@@ -18,7 +18,8 @@
     "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_a_named_install_never_takes_a_path_the_declared_winner_holds",
     "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_an_uninstall_rebuild_keeps_the_declared_winner",
     "tests/lifecycle/scenarios/test_engine_parity.py::test_reinstall_of_a_converged_project_is_a_noop",
-    "tests/unit/install/test_skill_winners.py::test_a_run_resolves_each_claimed_directory_once"
+    "tests/unit/install/test_skill_winners.py::test_a_run_resolves_each_claimed_directory_once",
+    "tests/unit/install/test_skill_winners.py::test_each_run_resolves_a_claimed_folder_afresh"
   ],
   "negative_control": "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_distinct_names_from_two_packages_deploy_both_without_a_warning"
 }

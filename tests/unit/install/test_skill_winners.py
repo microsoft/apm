@@ -898,3 +898,26 @@ def test_a_run_resolves_each_claimed_directory_once(tmp_path, monkeypatch) -> No
     assert owners == ["acme/a"] * 20
     assert via_link == "acme/a", "a symlinked folder claims as its target"
     assert len(calls) == 2, calls
+
+
+def test_each_run_resolves_a_claimed_folder_afresh(tmp_path) -> None:
+    """#6610 cost, QL: the folder cache lives with one run (its session), never the
+    process, so a second command in the same process re-resolves a retargeted link."""
+    from apm_cli.integration.same_name_winners import _claim_key
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(first, target_is_directory=True)
+
+    class _Run:
+        pass
+
+    one, two = _Run(), _Run()
+    before = _claim_key(one, link / "a.md")
+    link.unlink()
+    link.symlink_to(second, target_is_directory=True)
+
+    assert _claim_key(one, link / "a.md") == before, "one run resolves a folder once"
+    assert _claim_key(two, link / "a.md") == (second.resolve() / "a.md").as_posix()
