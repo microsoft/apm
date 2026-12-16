@@ -37,9 +37,9 @@ def codex_platform_name() -> str | None:
     return None
 
 
-def write_fake_archive(archive_path: Path) -> None:
-    codex_payload = b"#!/bin/sh\nprintf 'codex test version\\n'\n"
-
+def write_fake_archive(
+    archive_path: Path, codex_payload: bytes = b"#!/bin/sh\nprintf 'codex test version\\n'\n"
+) -> None:
     with tarfile.open(archive_path, "w:gz") as archive:
         info = tarfile.TarInfo(name="codex")
         info.mode = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR

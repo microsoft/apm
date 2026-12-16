@@ -1,0 +1,21 @@
+{
+  "issue": 6580,
+  "pr": 6580,
+  "fixed_in": "Unreleased",
+  "summary": "`apm runtime setup copilot --version X` ignored X and installed npm latest, so a pinned setup (including CI's) ran whatever latest shipped. The Copilot setup scripts now install @github/copilot@X, refuse a value that is not a version or dist-tag, and CI asserts the running CLI reports the pin.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "runtime.setup_installs_requested_version"
+  ],
+  "why_missed": "setup cells never asserted the installed version equals the requested one; the launcher self-update masked it, and a dash-prefixed positional version (--version=-1) was swallowed by the setup script's flag catch-all, so it installed latest instead of being refused.",
+  "negative_control": "tests/integration/test_copilot_cli_pin.py::test_runtime_setup_installs_the_requested_copilot_version",
+  "regression_tests": [
+    "tests/integration/test_copilot_cli_pin.py::test_runtime_setup_installs_the_requested_copilot_version",
+    "tests/integration/test_copilot_cli_pin.py::test_runtime_setup_refuses_a_version_that_is_not_a_version",
+    "tests/integration/test_copilot_cli_pin.py::test_windows_runtime_setup_refuses_a_version_that_is_not_a_version",
+    "tests/integration/test_copilot_cli_pin.py::test_the_pinned_version_is_accepted",
+    "tests/integration/test_copilot_cli_pin.py::test_any_other_output_is_rejected_with_the_reason"
+  ]
+}
