@@ -389,6 +389,15 @@ def _reset_once_per_process_warnings():
 
 
 @pytest.fixture(autouse=True)
+def _restore_apm_logger_state():
+    """An ``apm_cli`` logger a test disabled or re-levelled is restored after it."""
+    from tests.utils.logger_state import apm_logger_state_restored
+
+    with apm_logger_state_restored():
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _restore_executable_caches():
     """Restore the process-wide git/gh executable caches after each test.
 
