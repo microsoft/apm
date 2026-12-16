@@ -62,6 +62,9 @@ class ClaimVerdict:
     stale: list[tuple[str, str]] = field(default_factory=list)
     unreadable: list[tuple[str, str, str, str]] = field(default_factory=list)
     user_scope: bool = False
+    # The lockfile's pending retirements present in their configs (#4864):
+    # (runtime, name, config, proven), from pending_retirement.pending_mcp_verdicts.
+    pending: list[tuple[str, str, str, bool]] = field(default_factory=list)
 
     @property
     def kept_names(self) -> set[str]:

@@ -4070,7 +4070,7 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/mcp/unowned_writes.py::UnownedMcpWrites.warn_unclaimed | apm install",
+      "id": "src/apm_cli/install/mcp/unowned_writes.py::unclaimed_kept_note | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [
@@ -4078,7 +4078,7 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/mcp/unowned_writes.py::UnownedMcpWrites.warn_unclaimed | apm install -g",
+      "id": "src/apm_cli/install/mcp/unowned_writes.py::unclaimed_kept_note | apm install -g",
       "command": "apm install -g",
       "placeholders": []
     },
@@ -6154,6 +6154,16 @@
       "catalog": [
         "kept-mcp-entries"
       ]
+    },
+    {
+      "id": "src/apm_cli/policy/kept_mcp_audit.py::pending_mcp_retirements.checked | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "mcp-row-unclaimed"
+      ],
+      "step": "J06:6",
+      "outcome": "apm.lock.yaml no longer holds the stray claude row, and the rerun apm audit --ci passes"
     },
     {
       "id": "src/apm_cli/policy/outcome_routing.py::_classify_one | apm policy status",
