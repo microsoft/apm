@@ -72,13 +72,34 @@ def write_manifest(
     if current != original:
         raise ValueError("apm.yml changed during discovery. Review and retry.")
     if marketplaces:
-        data.setdefault("marketplaces", []).extend(marketplaces)
-    if additions:
-        data.setdefault("dependencies", {}).setdefault("apm", []).extend(additions)
-    if mcp:
-        data.setdefault("dependencies", {}).setdefault("mcp", []).extend(mcp)
+        if data.get("marketplaces") is None:
+            data["marketplaces"] = []  # ``marketplaces: null`` is the accepted empty form
+        data["marketplaces"].extend(marketplaces)
+    for key, entries in (("apm", additions), ("mcp", mcp)):
+        if entries:
+            if data.get("dependencies") is None:
+                data["dependencies"] = {}
+            if data["dependencies"].get(key) is None:
+                data["dependencies"][key] = []
+            data["dependencies"][key].extend(entries)
+    _accepted_by_install(data, path)
     content = yaml_roundtrip_for(path, data)
     checked_path(path.parent, root)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_yaml_text_atomic(path, content)
     return True
+
+
+def _accepted_by_install(data: Any, path: Path) -> None:
+    """Refuse to write a merged manifest the next ``apm install`` would reject."""
+    try:
+        APMPackage.from_mapping(
+            data,
+            package_path=path.parent,
+            manifest_path=path,
+            create_config=False,
+            warning_handler=lambda *_: None,
+            warn_deprecated=False,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"The merged apm.yml would not install: {exc}") from exc

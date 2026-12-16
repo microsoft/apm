@@ -10,12 +10,14 @@ and never recorded. MCP environment and header values are recorded by name only.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-from apm_cli.lens.readers.records import READERS
+from apm_cli.lens.readers.records import MCP_KEYS, READERS
 from apm_cli.lens.readers.sources import ScanContext, _lookup, parse_document, resolve
 from apm_cli.lens.readers.walk import read_file
 from apm_cli.native_plugins.settings import ENABLED_KEY, MARKETPLACES_KEY
@@ -191,8 +193,11 @@ def _mcp_dependency(name: str, entry: Any) -> dict[str, Any] | None:
             "command": command,
         }
         args = entry.get("args")
-        if isinstance(args, list) and all(isinstance(arg, str) for arg in args) and args:
+        if isinstance(args, list) and all(isinstance(arg, str) for arg in args):
+            # An explicit empty list is kept: it marks a command path with spaces.
             dependency["args"] = list(args)
+        if isinstance(entry.get("cwd"), str) and entry["cwd"]:
+            dependency["cwd"] = entry["cwd"]
         env = _names_only(entry.get("env", entry.get("environment")))
     elif url:
         declared = entry.get("type") or entry.get("transport")
@@ -206,7 +211,23 @@ def _mcp_dependency(name: str, entry: Any) -> dict[str, Any] | None:
         return None
     if env:
         dependency["env"] = env
+    tools = entry.get("tools")
+    if isinstance(tools, list) and tools and all(isinstance(tool, str) for tool in tools):
+        dependency["tools"] = list(tools)
+    if "enabled" in entry:
+        dependency["enabled"] = entry["enabled"]
     return dependency
+
+
+def _invalid(dependency: dict[str, Any]) -> str | None:
+    """Why the manifest would refuse *dependency*, or None when an install accepts it."""
+    from apm_cli.models.dependency.mcp import MCPDependency
+
+    try:
+        MCPDependency.from_dict(dependency).validate()
+    except (TypeError, ValueError) as exc:
+        return str(exc)
+    return None
 
 
 def _credential_field(entry: Any) -> str | None:
@@ -240,6 +261,19 @@ def _mcp_finding(name: str, entry: Any, harness: str, where: str) -> dict[str, A
             "dependency": None,
         }
     dependency = _mcp_dependency(name, entry)
+    problem = _invalid(dependency) if dependency else None
+    if problem:
+        return {
+            "kind": "mcp",
+            "name": name,
+            "harness": harness,
+            "path": where,
+            "source": where,
+            "ref": None,
+            "status": "unsupported",
+            "reason": f"MCP server '{name}' in {where} is not a valid apm.yml entry: {problem}",
+            "dependency": None,
+        }
     return {
         "kind": "mcp",
         "name": name,
@@ -258,22 +292,40 @@ def _mcp_finding(name: str, entry: Any, harness: str, where: str) -> dict[str, A
     }
 
 
+def _groups(data: Any) -> list[Mapping]:
+    """``dependencies`` and ``devDependencies``: an install reads both."""
+    if not isinstance(data, Mapping):
+        return []
+    return [
+        g for g in (data.get("dependencies"), data.get("devDependencies")) if isinstance(g, Mapping)
+    ]
+
+
 def _declared(data: Any) -> tuple[set[str], set[str], set[str]]:
     """``name@marketplace`` plugin references, MCP names and marketplace names already declared."""
-    dependencies = data.get("dependencies") if isinstance(data, Mapping) else None
-    dependencies = dependencies if isinstance(dependencies, Mapping) else {}
+    groups = _groups(data)
     apm = {
         f"{entry.get('name')}@{entry.get('marketplace')}"
-        for entry in dependencies.get("apm") or ()
+        for group in groups
+        for entry in group.get("apm") or ()
         if isinstance(entry, Mapping) and entry.get("marketplace")
     }
     mcp = {
         str(entry.get("name") if isinstance(entry, Mapping) else entry)
-        for entry in dependencies.get("mcp") or ()
+        for group in groups
+        for entry in group.get("mcp") or ()
     }
+    return apm, mcp, set(_declared_markets(data))
+
+
+def _declared_markets(data: Any) -> dict[str, tuple[Any, Any]]:
+    """``{name: (source, ref)}`` of the manifest's root ``marketplaces:`` entries."""
     markets = data.get("marketplaces") if isinstance(data, Mapping) else None
-    names = {str(entry.get("name")) for entry in markets or () if isinstance(entry, Mapping)}
-    return apm, mcp, names
+    return {
+        str(entry.get("name")): (entry.get("source"), entry.get("ref"))
+        for entry in markets or ()
+        if isinstance(entry, Mapping)
+    }
 
 
 def harness_findings(root: Path, data: Any, *, user_scope: bool) -> list[dict[str, Any]]:
@@ -281,12 +333,11 @@ def harness_findings(root: Path, data: Any, *, user_scope: bool) -> list[dict[st
     apm, mcp, _ = _declared(data)
     findings: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
+    identities: dict[str, list[tuple[dict, str]]] = {}
     for harness, source, path, document in _documents(root, user_scope=user_scope):
         where = _relative(path, root)
-        if source.kind == "settings":
-            enabled = document.get(ENABLED_KEY)
-            if harness not in _PLUGIN_HARNESSES or not isinstance(enabled, Mapping):
-                continue
+        enabled = document.get(ENABLED_KEY) if source.kind == "settings" else None
+        if harness in _PLUGIN_HARNESSES and isinstance(enabled, Mapping):
             for plugin_id, value in enabled.items():
                 if not isinstance(plugin_id, str) or ("plugin", where, plugin_id) in seen:
                     continue
@@ -299,8 +350,9 @@ def harness_findings(root: Path, data: Any, *, user_scope: bool) -> list[dict[st
                         status="already-declared", reason="Already a dependency in apm.yml."
                     )
                 findings.append(finding)
-            continue
-        for key in source.keys:
+        # A settings document may also declare servers (Gemini's mcpServers).
+        keys = source.keys if source.kind == "mcp" else [k for k in source.keys if k in MCP_KEYS]
+        for key in keys:
             table = _lookup(document, key)
             if not isinstance(table, Mapping):
                 continue
@@ -313,8 +365,60 @@ def harness_findings(root: Path, data: Any, *, user_scope: bool) -> list[dict[st
                     finding.update(
                         status="already-declared", reason="Already an MCP dependency in apm.yml."
                     )
+                if finding["status"] == "supported":
+                    identities.setdefault(name, []).append((finding, _identity(entry)))
                 findings.append(finding)
+    _refuse_differing_definitions(identities)
+    _refuse_conflicting_markets(findings, _declared_markets(data))
     return findings
+
+
+def _identity(entry: Any) -> str:
+    """A digest of what a server runs, its secret values included; never shown or stored."""
+    return hashlib.sha256(json.dumps(entry, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _refuse_differing_definitions(identities: dict[str, list[tuple[dict, str]]]) -> None:
+    """A server declared differently in two harness files is reported, not adopted."""
+    for name, group in identities.items():
+        if len({digest for _, digest in group}) < 2:
+            continue
+        where = ", ".join(sorted({finding["path"] for finding, _ in group}))
+        for finding, _ in group:
+            finding.update(
+                status="unresolvable",
+                reason=f"MCP server '{name}' is defined differently in {where}; not recorded.",
+                dependency=None,
+            )
+
+
+def _refuse_conflicting_markets(
+    findings: list[dict[str, Any]], declared: dict[str, tuple[Any, Any]]
+) -> None:
+    """A marketplace alias naming two origins (across files or against apm.yml) adopts nothing."""
+    origins: dict[str, set[tuple[Any, Any]]] = {}
+    for finding in findings:
+        if finding.get("kind") == "plugin" and finding["status"] == "supported":
+            market = finding["marketplace"]
+            origins.setdefault(market["name"], set()).add((market["source"], market.get("ref")))
+    for name, seen in origins.items():
+        if name in declared:
+            seen = {*seen, declared[name]}
+        if len(seen) < 2:
+            continue
+        for finding in findings:
+            if (
+                finding.get("kind") == "plugin"
+                and (finding.get("marketplace") or {}).get("name") == name
+            ):
+                finding.update(
+                    status="unresolvable",
+                    reason=(
+                        f"Marketplace '{name}' names different sources across harness "
+                        "settings or apm.yml; the plugin is not recorded."
+                    ),
+                    dependency=None,
+                )
 
 
 def harness_additions(findings: list[dict[str, Any]], data: Any) -> dict[str, list[Any]]:
