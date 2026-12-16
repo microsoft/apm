@@ -558,6 +558,20 @@ def test_a_personal_output_equal_to_the_teams_file_stays_the_teams(tmp_path: Pat
     )
     assert (copies["modified"], copies["personal"]) == (1, 0), copies
 
+    drift = bob.apm("audit", "--ci", "-f", "json")
+    assert drift.returncode == 1, (drift.stdout[-2000:], drift.stderr[-2000:])
+    integrity = next(
+        c for c in json.loads(drift.stdout)["checks"] if c["name"] == "content-integrity"
+    )
+    rel = ".agents/skills/review/SKILL.md"
+    assert not integrity["passed"], integrity
+    assert [d.split(" (dep=")[1].split(",")[0] for d in integrity["details"] if rel in d] == [
+        "./packages/review"
+    ], integrity
+    assert {c["target"] for c in integrity["primitive_coverage"] if c["file"] == rel} == {
+        "copilot"
+    }, integrity
+
 
 @pytest.mark.parametrize("policy", ["none", "warn", "deny"])
 def test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named(
