@@ -262,9 +262,10 @@ def detected_choice(
     if not probe_untracked:
         return PersonalChoice((), NOT_CHECKED_IN_DRY_RUN if present else SOURCE_UNTRACKED)
     tracked = tracked_paths(project_root, present.values())
-    # A folder APM itself deployed (the lock records it) is no developer's signal:
-    # a harness the team dropped never turns personal through its own outputs.
-    recorded = _lock_roots(project_root)
+    # A folder APM itself deployed (the lock records it, or this installation's
+    # receipts prove its unchanged bytes) is no developer's signal: a harness the team
+    # dropped never turns personal through its own outputs, a lost lock included.
+    recorded = _lock_roots(project_root) | _receipt_roots(project_root)
     left = set(_read_state(project_root).get("left_team") or ())
     untracked = tuple(
         name
@@ -292,6 +293,36 @@ def _remember_left_team(project_root: Path, team: Iterable[str]) -> None:
 def _lock_roots(project_root: Path) -> frozenset[str]:
     """Top-level project folders holding a file apm.lock.yaml records."""
     return frozenset(path.split("/", 1)[0] for path in lock_claims(project_root))
+
+
+def _receipt_roots(project_root: Path) -> frozenset[str]:
+    """Top-level project folders holding a file this installation's deployment receipts
+    prove APM wrote, its bytes unchanged (the proof a lost lock leaves behind)."""
+    from apm_cli.integration.cleanup import DeploymentEvidence
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    try:
+        evidence = DeploymentEvidence.collect(
+            project_root,
+            user_scope=False,
+            lockfile=None,
+            lockfile_root=project_root,
+            diagnostics=None,
+            kept=(),
+        )
+    except Exception:  # unreadable receipts prove nothing
+        return frozenset()
+    base = project_root.resolve()
+    roots: set[str] = set()
+    for physical, digest in evidence.receipted_hashes().items():
+        path = Path(physical)
+        try:
+            relative = path.relative_to(base)
+            if relative.parts and path.is_file() and compute_file_hash(path) == digest:
+                roots.add(relative.parts[0])
+        except (ValueError, OSError):
+            continue
+    return frozenset(roots)
 
 
 def _read_hinted(project_root: Path) -> set[str]:
