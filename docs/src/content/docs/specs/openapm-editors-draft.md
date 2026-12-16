@@ -31,6 +31,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
 | 0.1.99 | #6298 | Deprecation notice (removal scheduled at the next major) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
+| 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place; no count change) | Proposed, not adopted; pending its Section 9.3 panel |
 
 ## Amendment text
 
@@ -614,6 +615,57 @@ next new policy schema resource (rc.3 or 1.0.0, never a published one)
 tightens `$schema` to the policy identity pattern and drops the no-op
 nested `x-` pattern properties, or states why they stay.
 
+### 0.1.101 (proposed): req-rs-001 intersection pick (#6797)
+
+Scope record:
+https://github.com/microsoft/apm/issues/6797#issuecomment-7776173083.
+Revises req-rs-001 (Section 7.2, consumer MUST) clauses 1 and 2 in place;
+clause 3 (nest mode) is unchanged. Class: substantive under Section 9.2,
+because it restates which chain `resolved_by` names and pins the
+fail-closed diagnostic. The statement count is unchanged. The scope
+record asks for its Section 9.3 panel before OpenAPM 1.0.0 final, so the
+rc.2 cut carries it as held.
+
+Clauses 1 and 2 of req-rs-001 to read:
+
+> 1. **Intersection-pick (default).** When every reachable version-range
+>    constraint for the identity has a non-empty intersection, the
+>    consumer MUST select the highest release that satisfies every
+>    constraint. The release the shallowest, then first, declaration
+>    selects for its own range is that release whenever it satisfies
+>    every constraint, so a diamond that this declaration already
+>    satisfies resolves exactly as breadth-first traversal alone would
+>    resolve it. The selection MUST NOT depend on declaration order or on
+>    the spelling of equivalent ranges. The consumer MUST record as
+>    `resolved_by` the chain whose range bounds the selected release from
+>    above (when several chains bound it equally, the shallowest, then
+>    first, of them), and MUST record that chain's range as the entry's
+>    `constraint`, so that the two name the same chain.
+> 2. **Empty-intersection fail-closed.** If no release satisfies every
+>    reachable constraint, the install MUST fail with a diagnostic
+>    stating that no release satisfies every range and naming each
+>    conflicting range with its root-to-conflict chain. Silent
+>    first-wins resolution MUST NOT be substituted.
+
+Compatibility note (informative), restated from the scope record:
+installs that succeed today resolve the same releases, commits and
+deployments, and their lockfiles are byte-identical except that a row
+whose `resolved_by` and `constraint` name different chains has that pair
+corrected by the next writable install. A frozen install
+([req-lk-006](/apm/specs/openapm-v01/#req-lk-006)) does not fail on an
+existing lockfile because of such a pair. Out of scope: re-picking
+releases for diamonds that resolve today, a general constraint solver or
+backtracking across packages, and ranges for dependencies without
+version tags.
+
+Requirements-manifest note for req-rs-001, carried at the cut: clause 1
+selects the highest release satisfying every range (the shallowest-first
+declaration's own release whenever it satisfies them all), independent of
+declaration order and range spelling, and records the forcing chain as
+`resolved_by` with its range as `constraint`; clause 2 fails closed when
+no release satisfies every range, naming each conflicting range and its
+chain. The statement count is unchanged.
+
 ## OpenAPM 1.0.0-rc.2 cut: migration ledger (seed)
 
 The #6299 decision
@@ -665,8 +717,8 @@ recorded on that row.
 - **Withdrawn:** the requirement is retired at the cut; its ID is never
   reassigned.
 - **Held for its Section 9.3 panel:** a row whose scope record demands
-  the Section 9.3 panel and public comment: 0.1.48 (panel #6759) and
-  0.1.93 (panel #4660). Such a row reads "held: pending Section 9.3
+  the Section 9.3 panel and public comment: 0.1.48 (panel #6759),
+  0.1.93 (panel #4660) and 0.1.101 (#6797). Such a row reads "held: pending Section 9.3
   panel (#N); not adopted". The rc.2
   cut carries it marked "pending Section 9.3 panel; not adopted", and
   OpenAPM 1.0.0 is not cut until its panel adopts or withdraws it.
@@ -694,12 +746,12 @@ Seed totals:
 
 | Disposition | Rows |
 |---|---:|
-| carried unchanged | 136 |
+| carried unchanged | 135 |
 | to settle | 0 |
 | revised | 7 |
 | revised; to settle | 0 |
 | carried; verdict note | 3 |
-| held for its Section 9.3 panel | 3 |
+| held for its Section 9.3 panel | 4 |
 | experimental appendix | 4 |
 | new | 4 |
 | Total | 157 |
@@ -785,7 +837,7 @@ Seed totals:
 | [req-pl-020](/apm/specs/openapm-v01/#req-pl-020) | MUST | 6.8.1 | governance | - | 0.1.42 (adopted) | carried unchanged |
 | [req-pl-021](/apm/specs/openapm-v01/#req-pl-021) | MUST | 6.1 | governance | - | 0.1.55 (adopted), 0.1.85 (adopted) | carried unchanged |
 | [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) | MUST | 6.1 | governance | - | 0.1.85 (adopted) | carried unchanged |
-| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | MUST | 7.2 | consumer | - | - | carried unchanged |
+| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | MUST | 7.2 | consumer | 0.1.101: revised (clauses 1 and 2) | - | held for its Section 9.3 panel |
 | [req-rs-002](/apm/specs/openapm-v01/#req-rs-002) | MUST | 7.3 | consumer | - | - | carried unchanged |
 | [req-rs-003](/apm/specs/openapm-v01/#req-rs-003) | MUST | 7.3 | consumer | - | - | carried unchanged |
 | [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) | MUST | 7.5 | consumer | - | 0.1.79 (adopted) | carried unchanged |
