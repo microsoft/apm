@@ -653,22 +653,25 @@ class MemberWriters:
         return self._first.get((member, root))
 
 
-def _recorded_members(lockfile, key: str, name: str):
-    """``(members, roots)`` of skill *name* the lock records for *key* (a package not read now)."""
+def _recorded_members(lockfile, key: str) -> dict[str, tuple[frozenset, frozenset]]:
+    """Skill name -> ``(members, roots)`` the lock records for *key* (a package not read
+    now): one pass over its row, shared by every tied name (#6693 review)."""
     from apm_cli.integration.targets import skills_root_prefixes
 
     row = lockfile.get_dependency(key) if lockfile is not None else None
     if row is None:
-        return None
-    prefixes, members, roots = skills_root_prefixes(), set(), set()
+        return {}
+    prefixes = skills_root_prefixes()
+    found: dict[str, tuple[set, set]] = {}
     for value in row.deployed_files or ():
         parts = value.rstrip("/").split("/")
         for i in range(1, len(parts) - 1):
             root = "/".join(parts[:i])
-            if parts[i] == name and (root in prefixes or parts[i - 1] == "skills"):
+            if root in prefixes or parts[i - 1] == "skills":
+                members, roots = found.setdefault(parts[i], (set(), set()))
                 members.add("/".join(parts[i + 1 :]))
                 roots.add(root)
-    return (frozenset(members), frozenset(roots)) if members else None
+    return {name: (frozenset(m), frozenset(r)) for name, (m, r) in found.items()}
 
 
 def _skill_root_entry(target, name: str) -> str:
@@ -710,6 +713,7 @@ def member_writers(winners: SkillWinners, listings, plans=None, lockfile=None, p
     run does not read keeps its place with the members and roots the lock records.
     """
     decided = {}
+    recorded_by_key: dict[str, dict] = {}
     for name, top in winners.tied.items():
         providers, listed = [], set()
         for key in top:
@@ -721,8 +725,11 @@ def member_writers(winners: SkillWinners, listings, plans=None, lockfile=None, p
                 roots = _plan_roots(plan, name, pairing) if plan is not None else skills_roots()
                 providers.append((key, members, roots))
                 listed.add(key)
-            elif (recorded := _recorded_members(lockfile, key, name)) is not None:
-                providers.append((key, *recorded))
+            else:
+                if key not in recorded_by_key:
+                    recorded_by_key[key] = _recorded_members(lockfile, key)
+                if (recorded := recorded_by_key[key].get(name)) is not None:
+                    providers.append((key, *recorded))
         decided[name] = MemberWriters(tuple(providers), frozenset(listed))
     return decided
 
