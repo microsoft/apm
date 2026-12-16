@@ -198,8 +198,10 @@ def reset_cmd(name: str | None) -> None:
         result = reset_profiles(checkout, record, names)
     except ProfileError as exc:
         _fail(str(exc))
+    from ..utils.diagnostics import printable_ascii_text
+
     for path in sorted(result.removed):  # a mutating command names its writes
-        _rich_echo(f"  {path}")
+        _rich_echo(f"  {printable_ascii_text(path)}")  # package-controlled: never forges a line
     for path, reason in result.kept:
         _rich_warning(kept_note(path, reason), symbol="warning")
     if result.incomplete:
