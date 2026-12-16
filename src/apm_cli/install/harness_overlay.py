@@ -848,6 +848,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
 
 def _note_exclude(ctx, produced: Mapping[str, ReceiptEntry]) -> None:
     """Tell the transcript once when new personal files join this clone's exclude block."""
+    ctx.personal_outputs = frozenset((*(getattr(ctx, "personal_outputs", ()) or ()), *produced))
     new = set(personal_entries(ctx.project_root, produced)) - set(load_receipt(ctx.project_root))
     notice = getattr(ctx.logger, "record_exclude_notice", None) if ctx.logger else None
     if new and notice is not None:
