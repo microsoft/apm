@@ -211,16 +211,35 @@ def find_checkout(project: Path) -> Checkout | None:
     point back at it. A ``.git`` that is a link is refused before anything is
     resolved, so no checkout can reach another checkout's record.
     """
-    project = Path(os.path.realpath(project))
-    for candidate in (project, *project.parents):
+    import stat
+
+    from ..utils.path_security import is_link_stat
+    from ..utils.paths import nearest_git_entry
+    from ..utils.realpath import resolve_path
+
+    # The nearest ``.git`` comes from the walk repository_root shares; it is lstat'd
+    # again here, and a cached entry that is gone takes one fresh walk. The resolved
+    # project has no link on its path, so a ``.git`` folder that is not a link is
+    # its own resolved form.
+    project = resolve_path(Path(project))
+    candidate = nearest_git_entry(project)
+    if candidate is None:
+        return None
+    marker = candidate / ".git"
+    try:
+        info = os.lstat(marker)
+    except FileNotFoundError:
+        nearest_git_entry.cache_clear()
+        candidate = nearest_git_entry(project)
+        if candidate is None:
+            return None
         marker = candidate / ".git"
-        if _linked_marker(marker):
-            raise ProfileError(f"The checkout marker {marker} is a link; it is not followed.")
-        if marker.is_dir():
-            return Checkout(project=project, git_dir=Path(os.path.realpath(marker)))
-        if os.path.lexists(marker):
-            return Checkout(project=project, git_dir=_linked_worktree(candidate, marker))
-    return None
+        info = os.lstat(marker)
+    if is_link_stat(info):
+        raise ProfileError(f"The checkout marker {marker} is a link; it is not followed.")
+    if stat.S_ISDIR(info.st_mode):
+        return Checkout(project=project, git_dir=marker)
+    return Checkout(project=project, git_dir=_linked_worktree(candidate, marker))
 
 
 def claim_key(path: str) -> str:
