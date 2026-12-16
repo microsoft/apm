@@ -8,10 +8,10 @@ too, since copy2 and ``os.utime`` restore an old ``mtime`` while ``ctime`` moves
 The window follows the filesystem's timestamp grain, read from the token's own
 ``ctime`` (user space cannot set it): sub-millisecond digits mean a fine-grained
 filesystem, whose ticks are kernel clock ticks, so a short window holds; a
-coarse one (FAT, HFS+, exFAT) keeps the full window. The short window also needs
-a filesystem this host's clock stamps (:func:`clock_is_host`): a network server
-stamps with its own clock, and a skew past the short window would trust a racy
-token.
+coarse one (FAT, HFS+, exFAT) keeps the full window. Any trust needs a
+filesystem this host's clock stamps (:func:`clock_is_host`): a network server
+stamps with its own clock, and a skew can make a fresh write look old by any
+amount, so on network filesystems every read is hashed.
 This is the one owner of that rule; a caller never compares timestamps itself.
 """
 
