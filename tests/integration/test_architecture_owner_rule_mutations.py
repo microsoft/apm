@@ -3862,6 +3862,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Policy check 9 reads the raw declared transport instead of the effective one.",
     ),
     MutationCase(
+        guard_id="install-deployment-policy-opened-files",
+        rule_id="install-deployment-policy-opened-files",
+        path="src/apm_cli/policy/discovery.py",
+        old="    _opened_files.note_opened(path)  # the replay record keys it (#6475)\n",
+        new="",
+        intent="A local policy file the loader reads no longer keys the replay record.",
+    ),
+    MutationCase(
         guard_id="install-deployment-policy-outcome-routing",
         rule_id="install-deployment-policy-outcome-routing",
         path="src/apm_cli/commands/audit.py",
