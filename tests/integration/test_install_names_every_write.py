@@ -88,6 +88,15 @@ def test_install_names_the_claude_hook_sidecar_it_writes(
     again = _install(project, monkeypatch)
     assert ".claude/apm-hooks.json" not in again, again
 
+    # A sidecar-only rewrite (settings unchanged) is still a write: named once.
+    sidecar = project / ".claude" / "apm-hooks.json"
+    sidecar.write_text(json.dumps(json.loads(sidecar.read_text("utf-8"))), "utf-8")
+    rewrite = _install(project, monkeypatch)
+    assert rewrite.count(".claude/apm-hooks.json") == 1, rewrite
+    assert "hook state updated -> .claude/apm-hooks.json" in rewrite, rewrite
+    assert "hook integrated" not in rewrite, rewrite
+    assert ".claude/apm-hooks.json" not in _install(project, monkeypatch)  # a true no-op
+
 
 def test_install_names_the_cursor_mcp_config_it_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
