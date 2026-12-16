@@ -559,11 +559,16 @@ def test_an_owner_file_a_marker_lists_is_never_taken_for_a_record(tmp_path: Path
     kept.write_bytes(b"{")
     with open(_marker(source), "a", encoding="utf-8") as handle:
         handle.write(f"{owner}\n{kept}\n")
-    owned = owner.read_bytes() if owner.exists() else None
+
+    def identity(path: Path):  # stat, never a read: Windows locks the owner's bytes
+        info = path.stat() if path.exists() else None
+        return None if info is None else (info.st_size, info.st_mtime_ns)
+
+    owned = identity(owner)
 
     replay_abandoned_manifest(source, MagicMock(), source / "apm.yml")
 
-    assert (owner.read_bytes() if owner.exists() else None) == owned
+    assert identity(owner) == owned
     assert kept.read_bytes() == b"{"
     assert not owner.with_name(owner.name + ".unreadable").exists()
 
