@@ -1,6 +1,5 @@
 """Pure selected-package identity normalization and raw-selector fallback."""
 
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -78,23 +77,23 @@ def test_unlocked_local_dependencies_complete_a_partial_install(
 
 
 @pytest.mark.parametrize(
-    ("source", "deployed", "implicit"),
+    ("recorded", "implicit"),
     [
-        ("SKILL.md", [], {"./local"}),
-        ("apm.yml", [], set()),
-        ("SKILL.md", [".claude/skills/local", ".claude/skills/local/SKILL.md"], set()),
+        ({}, {"./local"}),
+        ({"package_type": "claude_skill", "content_hash": "sha256:1"}, set()),
+        ({"package_type": "apm_package"}, set()),
+        ({"deployed_files": [".claude/skills/local", ".claude/skills/local/SKILL.md"]}, set()),
     ],
-    ids=["skill-pin-claims-nothing", "installed-package-deployed-nothing", "claims-its-files"],
+    ids=["init-pin", "install-a-collision-blocked", "older-install-no-hash", "claims-its-files"],
 )
 def test_a_partial_install_integrates_only_a_pin_init_wrote(
-    tmp_path: Path, source: str, deployed: list[str], implicit: set[str]
+    recorded: dict[str, object], implicit: set[str]
 ) -> None:
-    """A lock row is an init --discover --apply pin (#6550) only when its source is a
-    skill folder (SKILL.md, no package manifest) and it claims no file: a partial install
-    completes it like an unlocked local (#4198). An installed package that deployed
-    nothing, from this or any earlier release, writes the same fields, so it stays out."""
-    (tmp_path / "local").mkdir()
-    (tmp_path / "local" / source).write_text("name: local\nversion: 1.0.0\n", "utf-8")
+    """A lock row is an init --discover --apply pin (#6550) only while no install has
+    recorded it: no deployed file, package type or content hash. A partial install
+    completes it like an unlocked local (#4198), whatever the folder holds now. An
+    install stamps its type and hash even when a collision blocked every file, so
+    that row stays out and a partial --force install cannot overwrite the collision."""
     root = DependencyReference.parse("owner/root")
     local = DependencyReference.parse_from_dict({"path": "./local"})
     nodes = [
@@ -105,11 +104,12 @@ def test_a_partial_install_integrates_only_a_pin_init_wrote(
     row = LockedDependency.from_dependency_ref(
         local, resolved_commit=None, depth=1, resolved_by=None
     )
-    row.deployed_files = list(deployed)
+    for name, value in recorded.items():
+        setattr(row, name, value)
     lock = _lock(row)
     assert set(lock.dependencies) == {"./local"}
 
-    completed, added = complete_partial_selection([root], [root, local], tree, lock, tmp_path)
+    completed, added = complete_partial_selection([root], [root, local], tree, lock)
 
     assert added == implicit
     assert [dep.get_unique_key() for dep in completed] == ["owner/root", *sorted(implicit)]

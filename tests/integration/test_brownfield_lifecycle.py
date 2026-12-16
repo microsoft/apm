@@ -496,6 +496,46 @@ def test_a_local_that_deploys_nothing_stays_a_no_op_through_partial_and_full_ins
     assert "[i] No changes -- install state already up to date" in full.stdout, full.stdout
 
 
+def test_a_partial_force_install_keeps_a_skill_its_collision_blocked(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6550 thread: an installed skill folder whose destination collided deploys
+    nothing, but its row still carries the install's package type and hash, so it is
+    not an init pin. An unrelated partial --force install leaves the user's skill alone."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    root = isolated.work_root / "project"
+    (root / "skills" / "a").mkdir(parents=True)
+    (root / "skills" / "a" / "SKILL.md").write_bytes(b"---\nname: a\ndescription: a\n---\nA\n")
+    skill = root / "pkgs" / "b" / ".apm" / "skills" / "b"
+    skill.mkdir(parents=True)
+    (root / "pkgs" / "b" / "apm.yml").write_text("name: b\nversion: 1.0.0\n", encoding="ascii")
+    (skill / "SKILL.md").write_bytes(b"---\nname: b\ndescription: b\n---\nB\n")
+    manifest = "name: consumer\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n"
+    (root / "apm.yml").write_text(manifest + "    - path: ./pkgs/b\n", encoding="ascii")
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    env = isolated.subprocess_env()
+    first = runner.run(("install", "--no-policy"), cwd=root, env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    user_skill = root / ".claude" / "skills" / "a" / "SKILL.md"
+    user_skill.parent.mkdir(parents=True)
+    user_skill.write_bytes(b"---\nname: a\ndescription: mine\n---\nThe user's own skill.\n")
+    (root / "apm.yml").write_text(
+        manifest + "    - path: ./pkgs/b\n    - path: ./skills/a\n", encoding="ascii"
+    )
+    blocked = runner.run(("install", "--no-policy"), cwd=root, env=env)
+    row = LockFile.read(root / "apm.lock.yaml").dependencies["./skills/a"]
+    assert row.deployed_files == [], blocked.stdout + blocked.stderr
+    assert row.package_type or row.content_hash, row
+
+    forced = runner.run(("install", "./pkgs/b", "--force", "--no-policy"), cwd=root, env=env)
+
+    assert forced.returncode == 0, forced.stdout + forced.stderr
+    assert user_skill.read_bytes() == (
+        b"---\nname: a\ndescription: mine\n---\nThe user's own skill.\n"
+    ), forced.stdout
+    assert LockFile.read(root / "apm.lock.yaml").dependencies["./skills/a"].deployed_files == []
+
+
 # SIGKILL right after the pin commits and before apm.yml is written (#6550, QL (A)).
 _KILL_AFTER_PIN = """
 import os
