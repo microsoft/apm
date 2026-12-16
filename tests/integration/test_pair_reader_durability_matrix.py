@@ -317,7 +317,9 @@ def _leave_record(world: FaultWorld, record: str, user_scope: bool) -> None:
         assert stores, "the kill left no deploy journal"
         for store in stores:
             journal = store / "journal.jsonl"
-            journal.write_bytes(b"{not json\n" + journal.read_bytes().split(b"\n", 1)[1])
+            # A kill inside the header's first write: a torn header (QL #6649 split);
+            # a corrupt one is refused instead (test_a_corrupt_journal_is_kept_and_refused).
+            journal.write_bytes(journal.read_bytes()[:18])
     else:
         _install_killed(
             world,
