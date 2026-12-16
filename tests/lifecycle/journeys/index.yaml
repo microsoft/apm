@@ -44,8 +44,8 @@ oracles:
   O8a:
     name: REMEDIATION-TRUTH
     invariant: I3
-    check: 'parse every Run ''apm ...'' remediation advice from a failing step, execute it in the same state, re-run the failing command: it must now pass (or reach the documented next state)'
-    applies: every red step whose advice is remediation
+    check: 'parse every Run ''apm ...'' remediation advice a step prints, execute it as printed in the same state, re-run the command: a failing step must now pass (or reach the documented next state), and a warning step must no longer print the warning'
+    applies: every step that prints remediation advice (a red step, a warning step, or the step that runs the advice as printed)
   O8b:
     name: DIAGNOSTIC-TRUTH
     invariant: I3
@@ -1463,8 +1463,7 @@ journeys:
     - '[+] No drift detected'
     forbidden_lines: []
     files: []
-    oracles:
-    - O8a
+    oracles: []
   - n: 5
     cmd: plant hidden Unicode; apm audit --strip --dry-run; apm audit --strip; apm audit --ci --no-drift
     kind: edit
@@ -2533,13 +2532,12 @@ journeys:
   - n: 2
     cmd: same env; apm install --mcp <registry server>
     kind: shell
-    exit: 1 with announced refusal, or 0 via configured MCP_REGISTRY_URL
+    exit: 0 via configured MCP_REGISTRY_URL
     key_lines: []
     forbidden_lines: []
     files: []
     oracles:
     - O12
-    - O8a
   - n: 3
     cmd: same env; apm marketplace add <catalog>
     kind: shell
@@ -2578,6 +2576,16 @@ journeys:
     files: []
     oracles:
     - O12
+  - n: 7
+    cmd: same env, no MCP registry configured; apm install --mcp <registry server>
+    kind: shell
+    exit: 1 with announced refusal
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O12
+    - O8a
 - id: E04
   persona: enterprise
   title: Private hosts (GHE, ADO, GitLab)
