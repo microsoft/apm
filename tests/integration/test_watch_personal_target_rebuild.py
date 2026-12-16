@@ -16,7 +16,7 @@ import pytest
 from apm_cli.commands.compile.watcher import APMFileHandler
 from apm_cli.lens.ci_scope import CI_ENV_VARS
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I5")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I5")]
 
 _RULE = "Always write the failing test first."
 
