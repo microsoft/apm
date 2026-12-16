@@ -357,3 +357,49 @@ def test_a_hook_script_under_a_non_ascii_folder_is_indexed(tmp_path: Path) -> No
     )
 
     assert ("hook", "guard") in package_primitive_index(package, "pkg")
+
+
+def test_a_dependency_resolve_kept_is_skipped_without_hashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+    from types import SimpleNamespace
+
+    from apm_cli.install.helpers import plan_inputs
+
+    modules = tmp_path / "apm_modules"
+    path = _package(modules / "owner" / "pkg")
+    dependency = SimpleNamespace(
+        get_unique_key=lambda: "owner/pkg", get_install_path=lambda _modules: path
+    )
+    staging = SimpleNamespace(owns_path=lambda _path: False, prior_copy=lambda _path: None)
+    ctx = SimpleNamespace(
+        apm_modules_dir=modules,
+        transaction=SimpleNamespace(resolution=staging),
+        scope=None,
+        deps_to_install=[dependency],
+    )
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    # The lock records this very copy: hashing it would prove resolve kept it.
+    locked = SimpleNamespace(
+        content_hash=compute_package_hash(path, framed=True),
+        content_hash_framed=True,
+        carried_licenses=(),
+        deployed_files=[],
+        skill_subset=None,
+        skill_paths={},
+    )
+    lockfile = SimpleNamespace(dependencies={"owner/pkg": locked})
+    plan = SimpleNamespace(entries=(SimpleNamespace(dep_key="owner/pkg", action="update"),))
+    hashed: list[object] = []
+    real_sha256 = hashlib.sha256
+
+    def counted(*args, **kwargs):
+        hashed.append(args)
+        return real_sha256(*args, **kwargs)
+
+    monkeypatch.setattr(hashlib, "sha256", counted)
+
+    assert plan_inputs._primitive_changes(ctx, lockfile, plan) == {}
+    assert hashed == []

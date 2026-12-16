@@ -136,11 +136,11 @@ def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: Upd
         if key not in moved or locked is None:
             continue
         path = dependency.get_install_path(ctx.apm_modules_dir)
-        prior = staging.prior_copy(path) if staging is not None else None
-        if prior is None and _matches_lock(path, locked):
+        if staging is not None and not _replaced(staging, path):
             # Resolve kept the locked copy (a revision pin's dry run fetches no
             # new revision), so there is no new copy to compare: claim nothing.
             continue
+        prior = staging.prior_copy(path) if staging is not None else None
         if prior is not None and not _matches_lock(prior, locked):
             prior = None
 
@@ -161,6 +161,14 @@ def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: Upd
         new_index = package_primitive_index(path, path.name, new_subset)
         changes[key] = diff_primitives(old_index, new_index, old_names)
     return changes
+
+
+def _replaced(staging, path) -> bool:
+    """Whether resolve staged *path* in this run: O(1), from the staging session itself."""
+    try:
+        return staging.owns_path(path)
+    except Exception:
+        return True  # unknown: compare, never skip a real change
 
 
 def _matches_lock(package_root, locked) -> bool:
