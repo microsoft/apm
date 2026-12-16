@@ -1184,6 +1184,36 @@ def test_a_target_change_keeps_the_users_skill(lifecycle_world, deployed, change
     scenario.finish()
 
 
+_CLAUDE_COPIES = (".claude/skills/p-skill/SKILL.md", ".claude/skills/p-child/SKILL.md")
+
+
+def test_an_unproven_harness_folder_never_becomes_personal(lifecycle_world) -> None:
+    """F (#6608): with the lock lost, the .claude copies APM wrote have unknown provenance
+    to the lock, but this installation's receipts prove them APM's. Narrowing the team to
+    copilot never turns claude personal through them: no per-clone overlay state, no
+    exclude line, no personal receipt, and a following uninstall keeps both copies
+    byte-identical (preserve_unowned)."""
+    before, after = _TARGET_CHANGES["multi-narrowed"]
+    scenario = _targets_in(lifecycle_world, "present-provenance-unknown", before)
+    scenario.set_targets(*after)
+    scenario.source_moved()
+    project = lifecycle_world.project
+    copies = {name: (project / name).read_bytes() for name in _CLAUDE_COPIES}
+
+    scenario.run("install", keep=_KEEP)
+    from tests.lifecycle import driver
+
+    specs = tuple(scenario.specs[name] for name in ("p-skill", "p-child"))
+    uninstall = driver.run(lifecycle_world, ("uninstall", *specs))
+
+    assert uninstall.returncode == 0, uninstall.stdout + uninstall.stderr
+    assert not (project / ".git" / "apm" / "harness-overlay.json").exists(), uninstall.stdout
+    exclude = project / ".git" / "info" / "exclude"
+    excluded = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
+    assert ".claude/skills" not in excluded, excluded
+    assert {name: (project / name).read_bytes() for name in _CLAUDE_COPIES} == copies
+
+
 # -- network -------------------------------------------------------------------------
 
 _CLOSED_PROXY = "http://127.0.0.1:9"

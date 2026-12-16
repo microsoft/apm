@@ -184,6 +184,10 @@ class DeploymentEvidence(DisprovedClaims):
         self._consent_refused: dict[str, None] = {}
         self._reported: set[str] = set()
 
+    def receipted_hashes(self) -> dict[str, str]:
+        """Each receipted physical path (resolved POSIX) and the hash APM wrote there."""
+        return dict(self._receipts)
+
     @classmethod
     def none(cls, deploy_root: Path) -> DeploymentEvidence:
         """Evidence that authorizes nothing: every lockfile-listed file is kept."""
