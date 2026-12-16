@@ -1162,3 +1162,86 @@ def test_a_damaged_file_refusal_line_carries_the_error_symbol(
     assert result.returncode == 1 and len(lines) == 1, _evidence(result)
     assert lines[0].startswith("[x] "), _evidence(result)
     assert world.attributes.read_bytes() == damaged
+
+
+def _deployed_claims(lock: bytes) -> set[str]:
+    """Every deployed file path apm.lock.yaml records, dependency rows and local rows."""
+    import yaml
+
+    data = yaml.safe_load(lock.decode("utf-8")) or {}
+    rows = [*(data.get("dependencies") or []), data.get("local_deployed_files") or {}]
+    claims: set[str] = set()
+    for row in rows:
+        if isinstance(row, dict):
+            claims.update(row.get("deployed_files") or [])
+    return claims
+
+
+def test_a_path_a_surviving_package_still_needs_keeps_its_line(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6415: gamma is shared by alpha and beta; removing beta keeps gamma's line,
+    byte for byte, and the block lists exactly what apm.lock.yaml still records."""
+    world = _World(tmp_path, apm_binary_path)
+    gamma = world._package("gamma")
+    world.packages.add_relative_dependency(world.alpha, gamma)
+    world.packages.add_relative_dependency(world.beta, gamma)
+    world.depend(world.alpha, world.beta)
+    world.ok("install")
+    gamma_line = "/.claude/skills/gamma-skill/SKILL.md linguist-generated"
+    shared = tuple(sorted((*_ALPHA_LINES, *_BETA_LINES, gamma_line)))
+    assert world.attributes.read_bytes() == _block("/", shared).encode()
+
+    world.ok("uninstall", "../beta")
+
+    survivors = tuple(sorted((*_ALPHA_LINES, gamma_line)))
+    assert world.attributes.read_bytes() == _block("/", survivors).encode()
+    lock = (world.root / "apm.lock.yaml").read_bytes()
+    marked = {line.split(" ", 1)[0].lstrip("/") for line in survivors}
+    assert {c for c in _deployed_claims(lock) if not c.endswith("/")} >= marked, lock
+    # Converged: a repeat install changes neither file's bytes.
+    attributes_before, lock_before = world.attributes.read_bytes(), lock
+    world.ok("install")
+    assert world.attributes.read_bytes() == attributes_before
+    assert (world.root / "apm.lock.yaml").read_bytes() == lock_before
+
+
+def test_gitattributes_is_never_recorded_in_the_lock(tmp_path: Path, apm_binary_path: Path) -> None:
+    """#6415: the block APM writes is never an APM-deployed file in apm.lock.yaml,
+    through install, a repeat, uninstall and prune."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha, world.beta)
+    lock_path = world.root / "apm.lock.yaml"
+    for step in (("install",), ("install",), ("uninstall", "../beta"), ("prune",)):
+        world.ok(*step)
+        lock = lock_path.read_bytes()
+        assert b".gitattributes" not in lock, (step, lock)
+        assert not any(c.endswith(".gitattributes") for c in _deployed_claims(lock)), step
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
+
+
+def test_after_a_failed_install_the_block_matches_what_is_deployed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6415: an install that fails part way (beta is refused after alpha resolved)
+    commits nothing, so the block keeps marking exactly what is deployed, never the
+    intended work: .gitattributes and apm.lock.yaml keep their bytes."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    lock_path = world.root / "apm.lock.yaml"
+    attributes_before, lock_before = world.attributes.read_bytes(), lock_path.read_bytes()
+    assert attributes_before == _block("/", _ALPHA_LINES).encode()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not the package's\n", encoding="utf-8")
+    skill = next(world.beta.root.rglob("SKILL.md")).parent
+    (skill / "escape.md").symlink_to(outside)
+    world.depend(world.beta)
+
+    failed = world.apm("install")
+
+    assert failed.returncode == 1, _evidence(failed)
+    assert world.attributes.read_bytes() == attributes_before
+    assert lock_path.read_bytes() == lock_before
+    assert b"beta-skill" not in world.attributes.read_bytes()
+    assert not (world.root / ".claude" / "skills" / "beta-skill").exists()
