@@ -803,6 +803,10 @@ def _paired_files(written, image) -> dict[str, tuple[str, tuple[int, ...]]] | No
                 ):
                     return None
                 digest = _hash_if_equal(source_file, image_file)
+                # The stamp must describe the bytes hashed: an edit landing during
+                # the read moves the descriptor's stamp, so the image is recopied.
+                if _stamp(os.fstat(image_file.fileno())) != _stamp(status):
+                    return None
         if digest is None:
             return None
         proven[rel] = (digest, _stamp(status))
