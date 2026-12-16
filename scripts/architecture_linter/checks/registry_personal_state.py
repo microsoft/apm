@@ -192,6 +192,51 @@ def _check_deny_refusal_owner(provider: FactsProvider) -> tuple[Violation, ...]:
     return tuple(findings)
 
 
+_SKILL_COPY_RULE_ID = "registry_delegation.skill_copy_collision"
+_SKILL_INTEGRATOR = "src/apm_cli/integration/skill_integrator.py"
+# A public helper outside install: no personal writer reaches it.
+_SKILL_COPY_EXEMPT = frozenset({"copy_skill_to_target"})
+
+
+def _calls(node: ast.AST, name: str) -> list[ast.Call]:
+    return [
+        call
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == name
+    ]
+
+
+def _check_skill_copy_collision(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Every skill copy route asks check_collision first (#6608 F-E): the one writer-keyed
+    decision that keeps a tracked file from a personal harness, --force or not."""
+    facts, failures = checked_facts(
+        provider, _SKILL_INTEGRATOR, _SKILL_COPY_RULE_ID, require_python=True
+    )
+    if failures:
+        return tuple(failures)
+    tree = facts.tree_index.root if facts.tree_index is not None else None
+    findings: list[Violation] = []
+    for node in ast.walk(tree) if tree is not None else ():
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if node.name in _SKILL_COPY_EXEMPT or not _calls(node, "_copy_skill_bundle"):
+            continue
+        if not _calls(node, "check_collision"):
+            findings.extend(
+                violation(
+                    _SKILL_COPY_RULE_ID,
+                    _SKILL_INTEGRATOR,
+                    f"{node.name} copies a skill without asking check_collision, the "
+                    "writer-keyed keep for a tracked file (F-E)",
+                    line=call.lineno,
+                )
+                for call in _calls(node, "_copy_skill_bundle")
+            )
+    return tuple(findings)
+
+
 RULES: tuple[Rule, ...] = (
     Rule(
         id=_RULE_ID,
@@ -228,6 +273,16 @@ RULES: tuple[Rule, ...] = (
             "core/deployment_personal.deny_edit_refusal; every refusal branch asks it."
         ),
         check=_check_deny_refusal_owner,
+    ),
+    Rule(
+        id=_SKILL_COPY_RULE_ID,
+        group=GROUP,
+        guard_ids=("registry-delegation-skill-copy-collision",),
+        description=(
+            "Every skill copy route in the skill integrator asks check_collision first, so "
+            "a personal harness never writes over a tracked file, --force or not."
+        ),
+        check=_check_skill_copy_collision,
     ),
 )
 

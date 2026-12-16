@@ -13,6 +13,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation as _remediation
+from apm_cli.core.deployment_personal import writing_for
 from apm_cli.install.deployed_paths import deployed_path_entry
 from apm_cli.install.services import enforce_agent_plugin_deployment_boundary
 from apm_cli.install.skill_winners import SHALLOWEST_WINS, keep_won_skills, source_memo_key
@@ -1007,6 +1008,12 @@ class SkillIntegrator(BaseIntegrator):
                     and not is_self_overwrite
                     and not unchanged
                 ):
+                    # A personal writer never overwrites a tracked file, --force or not (F-E).
+                    if force and BaseIntegrator.check_collision(
+                        target, rel_path, set(), True, diagnostics=diagnostics
+                    ):
+                        rewriter._skill_can_complete = False
+                        continue
                     # User-authored skill: respect force flag
                     if not force:
                         rewriter._skill_can_complete = False
@@ -1202,23 +1209,24 @@ class SkillIntegrator(BaseIntegrator):
             skill_pairing=skill_pairing,
             logger=logger,
         ):
-            n, deployed = self._promote_sub_skills(
-                sub_skills_dir,
-                target_skills_root,
-                parent_name,
-                warn=is_primary,
-                owned_by=owned_by if is_primary else None,
-                diagnostics=diagnostics,
-                managed_files=managed_files,
-                force=force,
-                project_root=project_root,
-                logger=logger if is_primary else None,
-                name_filter=self._paired_name_filter(name_filter, skill_pairing, root_names),
-                link_rewriter=self,
-                skip_bin=skip_bin,
-                source_plan=source_plan,
-                source_paths=source_paths,
-            )
+            with writing_for(*root_names):  # the keep is the writer's (F-E)
+                n, deployed = self._promote_sub_skills(
+                    sub_skills_dir,
+                    target_skills_root,
+                    parent_name,
+                    warn=is_primary,
+                    owned_by=owned_by if is_primary else None,
+                    diagnostics=diagnostics,
+                    managed_files=managed_files,
+                    force=force,
+                    project_root=project_root,
+                    logger=logger if is_primary else None,
+                    name_filter=self._paired_name_filter(name_filter, skill_pairing, root_names),
+                    link_rewriter=self,
+                    skip_bin=skip_bin,
+                    source_plan=source_plan,
+                    source_paths=source_paths,
+                )
             if is_primary:
                 count = n
             all_deployed.extend(deployed)
@@ -1365,8 +1373,6 @@ class SkillIntegrator(BaseIntegrator):
                 self, package_path, target_skill_dir, native_ignore
             )
             collides = target_existed and not unchanged
-            from apm_cli.core.deployment_personal import writing_for
-
             with writing_for(target.name):  # the tracked-file keep is the writer's (F-E)
                 kept = collides and self.check_collision(
                     target_skill_dir, rel_path, owned, force, diagnostics=diagnostics
@@ -1438,22 +1444,23 @@ class SkillIntegrator(BaseIntegrator):
             # durable unique key (current_key), not skill_name -- the folder
             # name collides across owners (see _build_ownership_maps).
             target_skills_root = self._target_skills_root(target, project_root)
-            _, sub_deployed = self._promote_sub_skills(
-                sub_skills_dir,
-                target_skills_root,
-                current_key or skill_name,
-                warn=is_primary,
-                owned_by=owned_by if is_primary else None,
-                diagnostics=diagnostics,
-                managed_files=managed_files,
-                force=force,
-                project_root=project_root,
-                logger=logger if is_primary else None,
-                link_rewriter=self,
-                skip_bin=skip_bin,
-                source_plan=source_plan,
-                source_paths=source_paths,
-            )
+            with writing_for(target.name):
+                _, sub_deployed = self._promote_sub_skills(
+                    sub_skills_dir,
+                    target_skills_root,
+                    current_key or skill_name,
+                    warn=is_primary,
+                    owned_by=owned_by if is_primary else None,
+                    diagnostics=diagnostics,
+                    managed_files=managed_files,
+                    force=force,
+                    project_root=project_root,
+                    logger=logger if is_primary else None,
+                    link_rewriter=self,
+                    skip_bin=skip_bin,
+                    source_plan=source_plan,
+                    source_paths=source_paths,
+                )
             all_target_paths.extend(sub_deployed)
 
         # Count changed unique sub-skills from primary target only
@@ -1540,23 +1547,24 @@ class SkillIntegrator(BaseIntegrator):
             skill_pairing=skill_pairing,
             logger=logger,
         ):
-            n, deployed = self._promote_sub_skills(
-                skills_dir,
-                target_skills_root,
-                parent_name,
-                warn=is_primary,
-                owned_by=owned_by if is_primary else None,
-                diagnostics=diagnostics,
-                managed_files=managed_files,
-                force=force,
-                project_root=project_root,
-                logger=logger if is_primary else None,
-                name_filter=self._paired_name_filter(_name_filter, skill_pairing, root_names),
-                link_rewriter=self,
-                skip_bin=skip_bin,
-                source_plan=source_plan,
-                source_paths=source_paths,
-            )
+            with writing_for(*root_names):  # the keep is the writer's (F-E)
+                n, deployed = self._promote_sub_skills(
+                    skills_dir,
+                    target_skills_root,
+                    parent_name,
+                    warn=is_primary,
+                    owned_by=owned_by if is_primary else None,
+                    diagnostics=diagnostics,
+                    managed_files=managed_files,
+                    force=force,
+                    project_root=project_root,
+                    logger=logger if is_primary else None,
+                    name_filter=self._paired_name_filter(_name_filter, skill_pairing, root_names),
+                    link_rewriter=self,
+                    skip_bin=skip_bin,
+                    source_plan=source_plan,
+                    source_paths=source_paths,
+                )
             if is_primary:
                 total_promoted = n
                 if n > 0:

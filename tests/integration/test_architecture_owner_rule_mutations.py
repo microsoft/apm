@@ -5103,6 +5103,18 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The SIGTERM handler stops recording the request, so a dropped interrupt is lost.",
     ),
     MutationCase(
+        guard_id="registry-delegation-skill-copy-collision",
+        rule_id="registry_delegation.skill_copy_collision",
+        path="src/apm_cli/integration/skill_integrator.py",
+        old=(
+            "                    if force and BaseIntegrator.check_collision(\n"
+            "                        target, rel_path, set(), True, diagnostics=diagnostics\n"
+            "                    ):\n"
+        ),
+        new="                    if False:\n",
+        intent="A sub-skill copy skips the writer-keyed tracked-file keep under --force (F-E).",
+    ),
+    MutationCase(
         guard_id="registry-delegation-target-vocabulary",
         rule_id="registry_delegation.target_vocabulary",
         path="src/apm_cli/commands/uninstall/engine.py",

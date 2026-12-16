@@ -899,6 +899,76 @@ def test_a_recorded_personal_rule_still_refreshes_when_git_cannot_say(tmp_path: 
     assert b"Also q." in (bob.project / rule_rel).read_bytes(), args
 
 
+_SUB = "---\nname: foo-skill\ndescription: Foo\n---\nDo foo.\n"
+
+
+def _sub_skill_team(world: TeamWorld, team: str, route: str) -> Dev:
+    """Ana's team *team* declares ./packages/foo, which ships .apm/skills/foo-skill under a
+    parent skill (*route* "parent") or a plain package ("standalone"), and commits a
+    hand-written .agents/skills/foo-skill/SKILL.md: tracked and unmanaged."""
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n.claude/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write("packages/foo/apm.yml", "name: foo\nversion: 1.0.0\n")
+    if route == "parent":
+        ana.write("packages/foo/SKILL.md", _SKILL.replace("name: review", "name: foo"))
+    ana.write("packages/foo/.apm/skills/foo-skill/SKILL.md", _SUB)
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\ntargets: [{team}]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/foo\n",
+    )
+    ana.write(".agents/skills/foo-skill/SKILL.md", "# The team's own foo notes.\n")
+    ana.commit_push("team setup")
+    return ana
+
+
+@pytest.mark.parametrize("git_state", ["healthy", "no-git", "corrupt-index"])
+@pytest.mark.parametrize("route", ["parent", "standalone"])
+def test_a_personal_force_install_keeps_a_tracked_sub_skill(
+    tmp_path: Path, route: str, git_state: str
+) -> None:
+    # #6608 QL F-E (Seat J v2): a package's .apm/skills sub-skill promoted by a personal
+    # harness never overwrites a tracked file under --force, by either route and with
+    # git healthy or unable to answer; one [!] names it.
+    world = TeamWorld(tmp_path)
+    _sub_skill_team(world, "claude", route)
+    bob = world.dev("bob", harness="cursor")
+    skill = bob.project / ".agents" / "skills" / "foo-skill" / "SKILL.md"
+    team_bytes = skill.read_bytes()
+    argv = ("install", "--force", "--target", "cursor")
+
+    if git_state == "healthy":
+        result = bob.apm(*argv)
+    else:
+        result = _apm_without_git_answers(bob, git_state, tmp_path, *argv)
+
+    args = _args(bob, result)
+    assert skill.read_bytes() == team_bytes, args
+    named = [
+        line
+        for line in (result.stdout + result.stderr).splitlines()
+        if ".agents/skills/foo-skill" in line and "[!]" in line
+    ]
+    assert len(named) == 1, (named, args)
+
+
+def test_a_team_force_install_still_overwrites_a_tracked_sub_skill(tmp_path: Path) -> None:
+    # The control: a team target (copilot) promoting the same sub-skill under --force
+    # overwrites the tracked unmanaged file, as on main.
+    world = TeamWorld(tmp_path)
+    _sub_skill_team(world, "copilot", "standalone")
+    bob = world.dev("bob", harness="cursor")
+    skill = bob.project / ".agents" / "skills" / "foo-skill" / "SKILL.md"
+
+    result = bob.apm("install", "--force", "--target", "copilot,cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert skill.read_text(encoding="utf-8") == _SUB, args
+    assert "Not writing" not in result.stdout + result.stderr, args
+
+
 def test_force_still_refreshes_an_untracked_personal_rule_apm_wrote(tmp_path: Path) -> None:
     # #6608 QL F-E (c), negative control: --force still rewrites a personal rule APM
     # deployed (receipt-proven, untracked) when the package's rule changes.

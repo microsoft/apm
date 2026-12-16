@@ -148,14 +148,15 @@ def personal_edit_refusal(session: Any, claim: str) -> str | None:
 
 
 _TRACKED_PERSONAL = "personal-tracked-outputs"
-_WRITER: ContextVar[str | None] = ContextVar("apm_personal_writer", default=None)
+_WRITER: ContextVar[tuple[str, ...]] = ContextVar("apm_personal_writer", default=())
 
 
 @contextmanager
-def writing_for(target: str) -> Iterator[None]:
-    """Name the harness whose files the enclosed deploy writes (#6608 F-E): the
-    tracked-file keep is the writer's, never the path's."""
-    token = _WRITER.set(target)
+def writing_for(*targets: str) -> Iterator[None]:
+    """Name the harnesses whose files the enclosed deploy writes (#6608 F-E): the
+    tracked-file keep is the writer's, never the path's. A skills root several targets
+    share is a personal write only when every one of them is personal."""
+    token = _WRITER.set(tuple(targets))
     try:
         yield
     finally:
@@ -193,7 +194,7 @@ def tracked_personal_refusal(
     if memo is None:
         if not force or target_path is None or not _git_tracks(target_path):
             return None
-    elif _WRITER.get() not in memo.get("writers", ()):
+    elif not (writer := _WRITER.get()) or not set(writer) <= memo.get("writers", set()):
         return None
     elif (reason := memo.get("unknown")) is not None:
         # An existing file that is not APM's own record reaches here only (QL).
