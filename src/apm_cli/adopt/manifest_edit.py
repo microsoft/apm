@@ -12,7 +12,7 @@ from apm_cli.models.dependency.object_fields import local_path_apm_yml_entry
 from apm_cli.models.manifest_io import load_manifest_roundtrip
 from apm_cli.utils.yaml_io import (
     write_yaml_text_atomic,
-    yaml_roundtrip_to_str,
+    yaml_roundtrip_for,
 )
 
 from .safety import checked_file, checked_path
@@ -77,7 +77,7 @@ def write_manifest(
         data.setdefault("dependencies", {}).setdefault("apm", []).extend(additions)
     if mcp:
         data.setdefault("dependencies", {}).setdefault("mcp", []).extend(mcp)
-    content = yaml_roundtrip_to_str(data)
+    content = yaml_roundtrip_for(path, data)
     checked_path(path.parent, root)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_yaml_text_atomic(path, content)
