@@ -95,8 +95,11 @@ def _read_state(project_root: Path) -> dict:
     path = state_path(project_root)
     if path is None:
         return {}
+    from apm_cli.utils.path_security import read_regular_file
+
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        # Only a regular file: a FIFO or device there never blocks audit or install.
+        data = json.loads(read_regular_file(path).decode("utf-8"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -169,8 +172,16 @@ def exclude_pattern(relative: str) -> str:
 
 
 def _block_key(worktree: Path) -> str:
-    text = worktree.as_posix()
-    return "".join(char if " " <= char <= "~" else "?" for char in text)
+    """*worktree* as printable ASCII, collision-free: other characters and ``\\`` escape.
+
+    An ASCII path keeps its key, so an existing block is still found.
+    """
+    return "".join(
+        char
+        if " " <= char <= "~" and char != "\\"
+        else (f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}")
+        for char in worktree.as_posix()
+    )
 
 
 def render_exclude(existing: str, worktree: Path, files: Iterable[str]) -> str:
@@ -309,23 +320,46 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
     data = _read_state(project_root).get("receipt")
     try:
         # By identity, not path: a moved clone keeps its receipt, while a new project
-        # at a moved one's old path never inherits it.
-        if _root_identity(project_root) not in data["roots"].values():
+        # at a moved one's old path never inherits it, and two projects that swap
+        # folders each keep their own (#6608).
+        identity = _root_identity(project_root)
+        recorded = _recorded_offset(project_root, data["roots"], identity)
+        if recorded is None:
             return {}
-        offset = _offset(project_root)
-        prefix = "" if offset == "." else offset + "/"
         return {
-            path[len(prefix) :]: ReceiptEntry(
+            _entry_name(path, entry): ReceiptEntry(
                 str(entry["harness"]),
                 str(entry["sha256"]),
                 str(entry.get("owner", "")),
                 tuple(str(name) for name in entry.get("shared", ())),
             )
             for path, entry in data["files"].items()
-            if entry.get("project", ".") == offset
+            if _owned_by(entry, identity, recorded)
         }
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
+
+
+def _recorded_offset(project_root: Path, roots: Mapping, identity: list[int]) -> str | None:
+    """The worktree offset this project's identity last saved its receipt at, or None."""
+    for root, ident in roots.items():
+        if ident == identity:
+            return _root_offset(project_root, root)
+    return None
+
+
+def _owned_by(entry: Mapping, identity: list[int], offset: str) -> bool:
+    """Whether a receipt entry is this project's: its identity, else (legacy) its offset."""
+    if "root" in entry:
+        return entry["root"] == identity
+    return entry.get("project", ".") == offset
+
+
+def _entry_name(path: str, entry: Mapping) -> str:
+    """The project-relative name of an entry, under the offset it was saved at."""
+    project = entry.get("project", ".")
+    prefix = "" if project == "." else project + "/"
+    return path[len(prefix) :] if path.startswith(prefix) else path
 
 
 def _root_offset(project_root: Path, root: str) -> str | None:
@@ -362,20 +396,23 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
     prefix = "" if offset == "." else offset + "/"
     data = _read_state(project_root).get("receipt")
     roots = dict(data.get("roots", {})) if isinstance(data, dict) else {}
+    identity = _root_identity(project_root)
+    recorded = _recorded_offset(project_root, roots, identity)
+    # Replace only this project's entries: another project's stay, even at this offset.
     merged = {
         path: entry
         for path, entry in _receipt_files(project_root).items()
-        if entry.get("project", ".") != offset
+        if not _owned_by(entry, identity, offset if recorded is None else recorded)
     }
     for name, entry in files.items():
         merged[prefix + name] = {
             "harness": entry.harness,
             "project": offset,
+            "root": identity,
             "sha256": entry.sha256,
             **({"owner": entry.owner} if entry.owner else {}),
             **({"shared": sorted(entry.shared)} if entry.shared else {}),
         }
-    identity = _root_identity(project_root)
     roots = {root: ident for root, ident in roots.items() if ident != identity}
     roots[project_root.resolve().as_posix()] = identity
     live = {entry.get("project", ".") for entry in merged.values()}

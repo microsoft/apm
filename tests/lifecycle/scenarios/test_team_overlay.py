@@ -761,3 +761,39 @@ def test_ci_and_frozen_refuse_an_out_of_team_target(tmp_path: Path, mode: str) -
     # Negative control: a team harness under the same mode still installs.
     team = bob.apm(*argv[:1], "--target", "claude", *argv[3:])
     assert team.returncode == 0, _args(bob, team)
+
+
+def test_narrowing_the_team_keeps_the_former_team_harness_local_lock_records(
+    tmp_path: Path,
+) -> None:
+    # #6608 (#6613 review, post_deps_local:160): Bob narrows targets: by hand while
+    # claude, a former team harness, is still detected; the lock keeps the local
+    # .apm/ records it already held for claude instead of stripping them as personal.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world, declared=("claude", "cursor"))
+    ana.write(".apm/skills/house-style/SKILL.md", _SKILL.replace("review", "house-style"))
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("local skill")
+    bob = world.dev("bob", harness="claude")
+    before = bob.apm("install")
+    assert before.returncode == 0, _args(bob, before)
+    prior = json.loads(json.dumps(_local_files(world, bob)))
+    claude_prior = [p for p in prior if p.startswith(".claude/")]
+    assert claude_prior, (prior, _args(bob, before))
+    manifest = (bob.project / "apm.yml").read_text(encoding="utf-8")
+    bob.write("apm.yml", manifest.replace("targets: [claude, cursor]", "targets: [cursor]"))
+
+    result = bob.apm("install")
+
+    args = (_args(bob, before), _args(bob, result))
+    assert result.returncode == 0, args
+    after = _local_files(world, bob)
+    assert set(claude_prior) <= set(after), (claude_prior, after, args)
+
+
+def _local_files(world: TeamWorld, dev: Dev) -> list[str]:
+    import yaml
+
+    lock = yaml.safe_load((world.lock_bytes(dev) or b"").decode("utf-8")) or {}
+    return list(lock.get("local_deployed_files") or [])
