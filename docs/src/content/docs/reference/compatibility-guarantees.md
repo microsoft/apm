@@ -106,7 +106,8 @@ Current and planned checks:
   against
   [`audit-ci-output-v1.schema.json`](/apm/specs/schemas/audit-ci-output-v1.schema.json)
   ([example](/apm/specs/examples/audit-ci-output-v1.example.json)).
-  Its bytes never change: a revision ships at a new URL.
+  Its bytes never change: a removed or renamed key, a changed type or a new
+  enum value ships as a new schema at a new URL, with `schema_version` 2.
 - **Enforced by:**
   [`test_json_output_shapes.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_json_output_shapes.py)
   pins the keys, value types and `schema_version` of every JSON output,

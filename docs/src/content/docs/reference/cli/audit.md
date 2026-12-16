@@ -141,7 +141,10 @@ the published JSON Schema
 [`audit-ci-output-v1.schema.json`](/apm/specs/schemas/audit-ci-output-v1.schema.json)
 (Draft 2020-12); see the
 [example report](/apm/specs/examples/audit-ci-output-v1.example.json).
-New fields can appear at any level, so ignore keys you do not know. An
+New fields can appear at any level except the reserved top-level keys `ok`,
+`errors`, `findings` and `exit_code`, so ignore keys you do not know. A removed
+or renamed key, a changed type or a new enum value ships as a new schema at a
+new URL with a new `schema_version`. An
 ordinary report always carries `policy`; a lockfile that records fields this
 APM cannot certify yields a report with only the failed
 `lockfile-fields-certifiable` check and no `policy` or `drift`. The schema

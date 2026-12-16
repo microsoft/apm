@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://microsoft.github.io/apm/specs/schemas/audit-ci-output-v1.schema.json",
   "title": "APM audit --ci JSON report, schema_version 1",
-  "description": "The JSON report `apm audit --ci --format json` prints on stdout, and writes to a file with `--output <path>.json`. An ordinary report names the policy it evaluated. An early lockfile refusal carries only the failed `lockfile-fields-certifiable` check, with no policy or drift. Fields may be added at any level without a new schema_version, so consumers must ignore keys they do not know. A changed meaning, a removed or renamed key, a changed type or a new enum value ships as a new schema resource at a distinct URL; this file's bytes never change. Not covered: non-CI `apm audit --format json` scan reports, the `{\"ok\": false, \"errors\": [...]}` error envelope, SARIF and text output.",
+  "description": "The JSON report `apm audit --ci --format json` prints on stdout, and writes to a file with `--output <path>.json`. An ordinary report names the policy it evaluated. An early lockfile refusal carries only the failed `lockfile-fields-certifiable` check, with no policy or drift. Fields may be added at any level without a new schema_version, except the reserved top-level keys ok, errors, findings and exit_code, so consumers must ignore keys they do not know. A changed meaning, a removed or renamed key, a changed type or a new enum value ships as a new schema resource at a distinct URL with a new schema_version; this file's bytes never change. Not covered: non-CI `apm audit --format json` scan reports, the `{\"ok\": false, \"errors\": [...]}` error envelope, SARIF and text output.",
   "type": "object",
   "required": ["schema_version", "passed", "checks", "summary"],
   "properties": {
@@ -39,8 +39,11 @@
       "checks": {
         "contains": {
           "type": "object",
-          "required": ["name"],
-          "properties": { "name": { "const": "lockfile-fields-certifiable" } }
+          "required": ["name", "passed"],
+          "properties": {
+            "name": { "const": "lockfile-fields-certifiable" },
+            "passed": { "const": false }
+          }
         }
       }
     }
