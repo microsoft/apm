@@ -282,6 +282,7 @@ def test_nothing_beneath_a_folder_another_account_controls_is_ever_opened(
             admin_source.read_trusted(policy, system=True)
         said = capsys.readouterr().out
         assert said.count("is not admin-controlled") == 1 and "not owned" in said, said
+        assert "owned by a non-admin account, so the admin policy layer was skipped" in said
     else:
         with pytest.raises(admin_source.AdminPolicyRefused, match="writable"):
             admin_source.read_trusted(policy, system=True)
@@ -689,9 +690,17 @@ def test_a_denied_open_is_absent_only_where_users_may_create_files(
             admin_source.read_trusted(policy, system=True)
         said = capsys.readouterr().out
         assert "Ignored admin policy" in said and "users may create files" in said, said
+    elif case == "deny-then-allow-create":
+        # QL P2 condition: the refusal names the folder and the unresolved create rights.
+        with pytest.raises(admin_source.AdminPolicyRefused, match="could not be resolved") as no:
+            admin_source.read_trusted(policy, system=True)
+        assert str(policy.parent) in str(no.value), no.value
     else:
         # Refused: unopened under a folder others control (Q1), else the denied open.
-        with pytest.raises(admin_source.AdminPolicyRefused, match="cannot be read|writable by"):
+        with pytest.raises(
+            admin_source.AdminPolicyRefused,
+            match=r"cannot be read|writable by|could not be resolved",
+        ):
             admin_source.read_trusted(policy, system=case != "required")
 
 
