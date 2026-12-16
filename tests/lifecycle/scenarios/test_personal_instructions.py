@@ -771,7 +771,7 @@ def test_a_moved_project_keeps_only_its_new_path_out_of_git(tmp_path: Path) -> N
     first = compile_in("sub")
     assert first.returncode == 0, first.stdout[-2000:]
     assert (bob.project / "sub" / _LOCAL).is_file(), first.stdout[-2000:]
-    (bob.project / "sub").rename(bob.project / "moved")
+    bob.git("mv", "sub", "moved")  # the project's tracked files move with it
 
     again = compile_in("moved")
 
