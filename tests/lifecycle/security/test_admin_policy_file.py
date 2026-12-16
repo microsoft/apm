@@ -432,6 +432,35 @@ def test_policy_org_without_an_org_policy_still_enforces_the_admin_file(
     assert "denied by pattern" in _output(denied), _output(denied)
 
 
+@pytest.mark.parametrize("command", [["install"], ["lock"]], ids=["install", "lock"])
+def test_an_admin_require_is_enforced_on_a_dependency_free_project(
+    lifecycle_world: World, command: list[str]
+) -> None:
+    """#6724 T3: a project with no dependencies skips the package policy gate, and the
+    standalone check ran only for --policy or a selected source, so a machine policy's
+    dependencies.require went unenforced against an empty manifest. An admin layer now
+    counts for the standalone check, in install and lock alike."""
+    world = lifecycle_world
+    world.project.mkdir(parents=True, exist_ok=True)
+    (world.project / "apm.yml").write_text("name: empty\nversion: 1.0.0\n", encoding="utf-8")
+    _admin_file(
+        world,
+        {
+            "name": "admin",
+            "version": "1.0",
+            "enforcement": "block",
+            "dependencies": {"require": ["acme/needed"]},
+        },
+    )
+
+    result = driver.run(world, command, scope="project")
+
+    said = _output(result)
+    assert result.returncode != 0, said
+    assert "acme/needed" in said, said
+    assert not (world.project / "apm.lock.yaml").exists()
+
+
 #: Every command that honours APM_POLICY_DISABLE=1 (#6724 review): the deprecated
 #: ``deps update`` route reaches the install policy gate without the command helper.
 _ENV_BYPASS_COMMANDS = {

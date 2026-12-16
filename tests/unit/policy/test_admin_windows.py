@@ -827,6 +827,50 @@ def test_a_handle_that_opened_but_cannot_be_inspected_refuses_never_reads_absent
     assert closed == [7, 7]  # the handle is closed on each failure, never leaked
 
 
+@pytest.mark.parametrize(
+    ("owner", "outcome"),
+    [
+        pytest.param(ALICE, "absent", id="user-planted-link"),
+        pytest.param(ADMINS, "refused", id="admin-owned-link"),
+        pytest.param(None, "refused", id="owner-unreadable"),
+    ],
+)
+def test_a_link_at_the_policy_path_is_judged_by_its_owner_first(
+    monkeypatch, tmp_path, capsys, owner, outcome
+) -> None:
+    """#6724 T2: Users may create children in an admin ProgramData\\apm, so a standard
+    user can plant policy.yml as a junction; its ELOOP was a mandatory refusal that
+    failed every other user closed. The reparse handle's owner comes first, as for a
+    file (S4): a non-administrator's link is named and absent, an administrator's (or
+    one whose owner cannot be read) still refuses. The link is opened once, never
+    followed (FILE_FLAG_OPEN_REPARSE_POINT)."""
+    import errno
+
+    from apm_cli.policy import admin_windows
+
+    policy = _programdata(monkeypatch, tmp_path, "admin-owned")
+    _as_windows(monkeypatch)
+    opened = []
+
+    def reparse(path):
+        opened.append(path)
+        exc = OSError(errno.ELOOP, "a reparse point", str(path))
+        exc.owner = owner
+        raise exc
+
+    monkeypatch.setattr(admin_windows, "open_no_reparse", reparse)
+
+    if outcome == "absent":
+        with pytest.raises(admin_source.AdminFileAbsent):
+            admin_source.read_trusted(policy, system=True)
+        said = capsys.readouterr().out
+        assert "Ignored admin policy" in said and f"owned by {ALICE}" in said, said
+    else:
+        with pytest.raises(admin_source.AdminPolicyRefused, match="is a link"):
+            admin_source.read_trusted(policy, system=True)
+    assert opened == [policy]
+
+
 # L4: no apm folder under ProgramData costs no security read.
 def test_an_absent_apm_folder_reads_absent_without_a_security_read(monkeypatch, tmp_path) -> None:
     from apm_cli.policy import admin_windows

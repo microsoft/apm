@@ -23,6 +23,10 @@ pytestmark = [
 _WINDOWS = pytest.mark.skipif(os.name != "nt", reason="the Windows security API")
 
 
+#: A real non-administrator principal (BUILTIN\\Users): the runner itself is RID 500.
+_NON_ADMIN = "*S-1-5-32-545"
+
+
 def _icacls(path: Path, *args: str) -> None:
     subprocess.run(["icacls", str(path), *args], check=True, capture_output=True)
 
@@ -59,9 +63,12 @@ def test_a_system_file_a_standard_user_owns_is_not_an_admin_policy(tmp_path) -> 
     from apm_cli.policy.admin_windows import file_verdict
 
     policy = _owned_by_me(tmp_path)
+    # T1: the runner is the built-in Administrator (RID 500), an administrator; the
+    # standard user is BUILTIN\\Users, a real non-admin principal icacls can assign.
+    _icacls(policy, "/setowner", _NON_ADMIN)
     with policy.open("rb") as handle:
         owner, problem = file_verdict(handle.fileno(), system=True)
-    assert owner is not None and owner.startswith("S-1-") and problem is None, (owner, problem)
+    assert (owner, problem) == ("S-1-5-32-545", None), (owner, problem)
     assert policy.is_file()
 
 
@@ -82,7 +89,7 @@ def test_a_file_planted_under_the_inherited_programdata_acl_is_not_an_admin_poli
         policy = folder / "policy.yml"
         assert directory_chain_problem(policy) is None
         policy.write_text("dependencies: {}\n", encoding="utf-8")
-        _icacls(policy, "/setowner", os.environ["USERNAME"])
+        _icacls(policy, "/setowner", _NON_ADMIN)
         with policy.open("rb") as handle:
             owner, problem = file_verdict(handle.fileno(), system=True)
         assert owner is not None and problem is None, (owner, problem)
@@ -99,7 +106,7 @@ def test_a_folder_a_standard_user_owns_is_refused_above_the_system_file(tmp_path
 
     folder = tmp_path / "apm"
     folder.mkdir()
-    _icacls(folder, "/setowner", os.environ["USERNAME"])
+    _icacls(folder, "/setowner", _NON_ADMIN)
     owner, aces = security_of_path(folder)
 
     problem = trust_problem(owner, aces, system=True, user=None, directory=True)
@@ -197,3 +204,27 @@ def test_a_nul_in_an_admin_extends_refuses_the_layer_on_windows(tmp_path, monkey
     assert failure is not None and failure.policy is None, failure
     assert any(entry.startswith("unusable ") for entry in admin_source.admin_identity())
     assert policy.is_file()
+
+
+@pytest.mark.windows_compat
+@_WINDOWS
+def test_a_junction_a_standard_user_owns_reports_its_owner_without_being_followed(
+    tmp_path,
+) -> None:
+    """#6724 T2 on the real OS: open_no_reparse opens a policy.yml junction itself, never
+    its target, and reports the junction's owner so the reader can ignore a user's plant."""
+    import _winapi
+
+    from apm_cli.policy._win_security import ReparseLeaf, open_no_reparse
+
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    junction = tmp_path / "policy.yml"
+    _winapi.CreateJunction(str(target), str(junction))
+    _icacls(junction, "/setowner", _NON_ADMIN, "/L")
+
+    with pytest.raises(ReparseLeaf) as raised:
+        open_no_reparse(junction)
+
+    assert raised.value.owner == "S-1-5-32-545", raised.value.owner
+    assert not any(target.iterdir())
