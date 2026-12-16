@@ -76,14 +76,26 @@ package is resolved relative to THAT package's own directory (npm/pip/cargo
 parity). Sibling layouts that resolve outside the consuming project root
 (e.g. `../sibling-pkg` from a local dep at the project edge) are
 supported -- the consuming developer authored the manifest chain and
-already trusts the layout.
+already trusts the layout. At user scope (`-g`), entries in `~/.apm/apm.yml`
+have no declaring package, so they must be absolute or `~/...`; relative
+ones are rejected. Links inside a local package must stay inside it.
 
 Remote-cloned packages may declare a relative `path:` only when it resolves
-inside the same authenticated remote repo root. APM expands that path to the
-parent's remote host/repo and fetches the sibling from the same origin at the
-commit the parent resolved at; the lockfile pins it to that commit.
-Absolute paths, paths that escape the repo root, and cross-repo local paths
-are rejected.
+inside the same remote repository, at the commit the declaring package
+resolved to. APM expands that path to the parent's remote host/repo and
+fetches the sibling from the same origin at the commit the parent resolved at;
+the lockfile pins it to that commit. When neither the parent's fetch nor its
+lock row records a full commit, the sibling is refused rather than fetched at a
+moving branch (`apm update` resolves the parent's ref and pins both). If that
+resolution fails on authentication, the auth error is reported; if the origin
+is unreachable, the refusal says so. Absolute paths, paths that escape the repo
+root, and cross-repo local paths are rejected, as is every `path:` a registry
+package declares. Whether a package may name local paths is decided by how it
+was fetched (the root project and local packages may; git packages only inside
+their repo), never by its metadata. A refusal names the path, the package and a
+reason code such as `(reason: outside-repository)`, never a location on your
+machine, and the refusal fails the install with exit 1 before anything is
+committed.
 
 Individual-file dependencies, including inherited `git: parent` references,
 can recover from confirmed GitHub API throttling through sparse Git. A separate
@@ -318,7 +330,8 @@ package relative to the project root (`../` for a monorepo sibling in the same
 Git repository, or, outside any repository, for a sibling sharing a parent
 directory other than `/`, a drive root, or your home directory or its parents),
 so clones at different paths write the same lockfile. Anything else records an
-absolute path.
+absolute path, and `apm install` prints one `[i]` line naming each one (a
+`[local-path]` label in CI).
 
 Local strings and `path:` objects can select one `.agent.md`, `.instructions.md`,
 or `.prompt.md` file as well as a directory package. The selected file goes
@@ -404,7 +417,7 @@ do not recommend a minimum released client or use unqualified readers.
 |-------|----------|-------------|
 | `name` | REQUIRED | Plugin identifier within the marketplace (`^[a-zA-Z0-9._-]+$`). |
 | `marketplace` | REQUIRED | Registered marketplace name (`^[a-zA-Z0-9._-]+$`). |
-| `version` | OPTIONAL | Semver range or exact version (e.g. `~2.1.0`, `^2.0`, `>=1.4`, `2.1.0`), literal branch/tag ref (e.g. `main`, `v1.2.3`), or full commit SHA. Semver selections resolve against git tags using the publisher's effective pattern: `packages[].tag_pattern`, then `marketplace.build.tagPattern`. Older metadata without `source.tag_pattern` uses the legacy `{name}--v{version}` fallback. Literal refs and pins bypass semver tag selection. |
+| `version` | OPTIONAL | Semver range or exact version (e.g. `~2.1.0`, `^2.0`, `>=1.4`, `2.1.0`), literal branch/tag ref (e.g. `main`, `v1.2.3`), or full commit SHA. Semver selections resolve against git tags using the publisher's effective pattern: `packages[].tag_pattern`, then `marketplace.build.tagPattern`. Older metadata without `source.tag_pattern` uses the legacy `{name}--v{version}` fallback. Literal refs and pins bypass semver tag selection. A range that does not parse, or a bare partial such as `1.4` (write `=1.4.0`, `~1.4` or `^1.4`), is refused when `apm.yml` is read. |
 
 During resolution, marketplace entries are looked up in the marketplace's
 `marketplace.json` and replaced with concrete git coordinates. When `version`
@@ -1042,7 +1055,9 @@ New named refs may need a Git lookup to establish equivalence.
 | No ref | `owner/repo` | Resolves default branch at install time |
 | Marketplace ref | `plugin@marketplace#ref` | Override marketplace source ref |
 
-Semver ranges accept `^1.2.0`, `~1.4`, `>=2.0 <3`, or `1.5.x`. At
+Semver ranges accept `^1.2.0`, `~1.4`, `>=2.0 <3`, `1.5.x`, `^1 || ^2` or
+`1.2 - 2.3`; partial versions read as the OpenAPM range table (`^2.0` is
+`>=2.0.0 <3.0.0`), and a bare `1.4` stays a literal branch or tag. At
 install time APM runs `git ls-remote` against the dep and picks the
 highest tag matching the range; the resolved tag, commit SHA, version,
 and original constraint are pinned in the lockfile. Subsequent

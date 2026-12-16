@@ -47,6 +47,8 @@ apm runtime setup RUNTIME [--version VERSION] [--vanilla]
 
 Downloads the runtime binary from its official source and writes a default APM configuration that points at GitHub Models (free) where applicable. On Windows, setup scripts run through PowerShell automatically.
 
+After installing, setup runs the runtime's `--version` check. If that check fails, setup exits `1` with a remedy (reinstall, or pin a known-good version with `--version` or `npm install -g <package>@<version>`) and does not report success.
+
 For Codex, APM verifies the GitHub Releases SHA-256 asset digest before extracting the archive and fails if the digest is missing or mismatched.
 
 On Linux and macOS, Codex archive downloads through curl reject HTTP errors and

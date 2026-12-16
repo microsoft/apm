@@ -1,0 +1,22 @@
+{
+  "issue": 6745,
+  "pr": [
+    6750,
+    6772
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "With PROXY_REGISTRY_ONLY set and no configured MCP registry, the refusal of a direct MCP registry lookup quoted 'apm config set mcp-registry-url' without its value, so the printed advice failed when run. It now prints 'apm config set mcp-registry-url <url>' through the remediation catalog (mcp-registry-url-set); the refusal, exit code and egress are unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "why_missed": "the refusal advice was never run as printed, because E03 lacked the refusal step until #6746; the registry-only egress tests asserted only that the lookup was refused and named MCP_REGISTRY_URL (found by the #6510 O8a journey oracle).",
+  "negative_control": "mutation: src/apm_cli/core/remediation.py mcp-registry-url-set command 'apm config set mcp-registry-url' (drop ' <url>') -> tests/unit/test_registry_client.py::TestRegistryOnlyEgress::test_the_refusal_prints_a_runnable_remedy_with_a_value_slot assertIn fails",
+  "regression_tests": [
+    "tests/unit/test_registry_client.py::TestRegistryOnlyEgress::test_the_refusal_prints_a_runnable_remedy_with_a_value_slot",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[E03]"
+  ],
+  "note": "test_journey[E03] runs the refusal's filled remedy (#6772); E03 runs in the nightly journey lane, not on pull requests."
+}

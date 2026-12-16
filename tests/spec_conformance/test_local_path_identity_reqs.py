@@ -26,3 +26,14 @@ def test_consumer_recognises_two_relative_spellings_of_one_local_path(tmp_path):
     )
 
     assert edge.get_unique_key() == root_entry.get_unique_key()
+
+
+@pytest.mark.req("req-mf-016")
+def test_consumer_recognises_absolute_local_paths_at_project_scope():
+    """In the consumer's own apm.yml only, absolute and home-relative entries are
+    recognised as local-path entries, and parsing them at project scope does not
+    refuse them. Nothing here covers a path a declared dependency names."""
+    for entry in ("/abs/pkg", "~/pkg"):
+        assert DependencyReference.is_local_path(entry), entry
+        dependency = DependencyReference.parse(entry)
+        assert dependency.is_local and dependency.local_path == entry

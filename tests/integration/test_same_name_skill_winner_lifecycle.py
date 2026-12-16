@@ -4,8 +4,9 @@ PROMISE: P-OWN-skill-layout, P-INV-I1, P-INV-I2 -- when two packages ship a skil
 the same name at different depths, the one declared shallower is deployed in every
 skill folder, the lockfile never records the other package as deploying those files,
 one warning names both packages and the winner, and a re-install writes nothing; at
-equal depth the documented last-writer behaviour is unchanged (source: issue #5832
-record 7692520500; reference/cli/install.md, shared skill assets).
+equal depth the first declared package wins (#6300, req-pr-003; source: issue #5832
+record 7692520500, issue #6300 record 7713333865; reference/cli/install.md, shared
+skill assets).
 CELL: OP=install,install,uninstall SRC=git PRIM=skills SCOPE=project TGT=claude+copilot|claude|grok-bot
 SELECT=walked-bundle|standalone|targeted-parent|paired|native (issue #5832 record 7698521033)
 DEPTH=declared-vs-transitive|equal-depth|equal-depth+deeper ORDER=declared-first|declared-last
@@ -15,7 +16,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -402,16 +402,17 @@ def _equal_depth_world(tmp_path: Path, apm_binary_path: Path, *, deeper: bool, o
     return world, world.consumer("consumer", targets=_TARGETS, deps=tuple(deps))
 
 
-@pytest.mark.parametrize("order", ["alpha-first", "beta-first"])
-def test_an_equal_depth_collision_keeps_the_last_writer_as_before(
-    tmp_path: Path, apm_binary_path: Path, order: str
+@pytest.mark.parametrize(
+    ("order", "winner", "loser"),
+    [("alpha-first", "alpha", "beta"), ("beta-first", "beta", "alpha")],
+)
+def test_an_equal_depth_collision_goes_to_the_first_declared_package(
+    tmp_path: Path, apm_binary_path: Path, order: str, winner: str, loser: str
 ) -> None:
-    """Equal depth is unchanged from 0.40.2: the package installed last writes the skill.
+    """Equal depth follows req-pr-003 (#6300): the first declared package writes the skill.
 
-    Install integrates equal-depth packages in dependency-id order, so beta is
-    written last and its copy is deployed; the documented summary line names the
-    replacement (reference/cli/install.md, shared skill assets), and one warning
-    says the rule may change in a future release (#6300).
+    No copy is replaced and nothing is announced on a first install; the loser's
+    folder is never written.
     """
     world, consumer = _equal_depth_world(tmp_path, apm_binary_path, deeper=False, order=order)
 
@@ -419,30 +420,24 @@ def test_an_equal_depth_collision_keeps_the_last_writer_as_before(
 
     text = output(installed)
     assert installed.returncode == 0, text
-    assert "1 skill replaced by a different package (last installed wins)" in installed.stdout, text
-    assert "not deployed" not in installed.stdout + installed.stderr, text
-    # Record v4 (#5832): one warning names both packages, today's winner and the open rule.
-    tie = [line for line in installed.stdout.splitlines() if "see #6300" in line]
-    assert len(tie) == 1, text
-    assert "may change in a future release" in text and "0.43.0" not in text, text
-    assert "acme/alpha" in tie[0] and "acme/beta" in tie[0], tie
-    assert re.search(r"'[^']*acme/beta' wins today", tie[0]), tie
+    assert "replaced by a different package" not in installed.stdout, text
+    assert "see #6300" not in text, text
     copies = _review_copies(consumer)
     assert copies, text
-    assert all("from beta" in body for body in copies.values()), (copies, text)
+    assert all(f"from {winner}" in body for body in copies.values()), (copies, text)
     lock = world.lock(consumer)
-    beta_files = set(lock_dep(lock, "acme/beta")["deployed_files"])
-    alpha_files = set(lock_dep(lock, "acme/alpha").get("deployed_files") or ())
+    winner_files = set(lock_dep(lock, f"acme/{winner}")["deployed_files"])
+    loser_files = set(lock_dep(lock, f"acme/{loser}").get("deployed_files") or ())
     for folder in copies:
-        assert folder in beta_files, (folder, beta_files)
-        assert not any(path.startswith(folder) for path in alpha_files), (folder, alpha_files)
+        assert folder in winner_files, (folder, winner_files)
+        assert not any(path.startswith(folder) for path in loser_files), (folder, loser_files)
 
 
 @pytest.mark.parametrize("order", ["deeper-first", "deeper-last"])
 def test_a_deeper_skill_loses_to_an_equal_depth_tie_in_every_order(
     tmp_path: Path, apm_binary_path: Path, order: str
 ) -> None:
-    """A transitive copy never wins, even against a tie; the tie still follows last-writer."""
+    """A transitive copy never wins, even against a tie; the tie goes to the first declared."""
     world, consumer = _equal_depth_world(tmp_path, apm_binary_path, deeper=True, order=order)
 
     installed = world.apm(consumer, "install", "--no-policy")
@@ -450,16 +445,16 @@ def test_a_deeper_skill_loses_to_an_equal_depth_tie_in_every_order(
     text = output(installed)
     copies = _review_copies(consumer)
     assert copies, text
-    assert all("from beta" in body for body in copies.values()), (copies, text)
+    assert all("from alpha" in body for body in copies.values()), (copies, text)
     lock = world.lock(consumer)
     extras_files = set(lock_dep(lock, "acme/extras").get("deployed_files") or ())
-    beta_files = set(lock_dep(lock, "acme/beta")["deployed_files"])
+    alpha_files = set(lock_dep(lock, "acme/alpha")["deployed_files"])
     for folder in copies:
-        assert folder in beta_files, (folder, beta_files)
+        assert folder in alpha_files, (folder, alpha_files)
         assert not any(path.startswith(folder) for path in extras_files), (folder, extras_files)
     shadowed = [line for line in installed.stdout.splitlines() if "not deployed" in line]
     assert len(shadowed) == 1, text
-    assert all(name in shadowed[0] for name in ("acme/extras", "acme/alpha", "acme/beta")), shadowed
+    assert all(name in shadowed[0] for name in ("acme/extras", "acme/alpha")), shadowed
     settled = tree_bytes(consumer)
     again = world.apm(consumer, "install", "--no-policy")
     assert tree_bytes(consumer) == settled, output(again)
