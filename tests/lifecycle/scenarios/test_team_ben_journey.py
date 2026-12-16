@@ -30,8 +30,8 @@ byte-stable, the lock gains cursor's records and the personal ones are retired.
 
 Negative controls: a teammate whose harness is the team's gets no personal
 files and no exclude block (passes today); on a Copilot team, which reads
-``.agents/skills/``, Ben's Cursor adds no personal file there (R1, strict until
-the overlay lands).
+``.agents/skills/``, Ben's Cursor adds no personal file there (R1; the overlay,
+#6608, made it pass).
 """
 
 from __future__ import annotations
@@ -287,16 +287,6 @@ def test_j_ben_control_a_teammate_on_the_team_harness_has_nothing_personal(
     assert carol.git("status", "--short", "--untracked-files=all").stdout == ""
 
 
-# Today nothing is personal: Ben's Cursor gets nothing on a Copilot team.
-_SHARED_ROOT = KnownFailure(
-    "#5955",
-    "a teammate's own harness gets nothing on a team whose harness reads a shared root",
-    r"ben on a copilot team: cursor has no \.cursor/rules/triage\.mdc",
-    kind="deferred-design",
-)
-
-
-@_SHARED_ROOT.mark()
 def test_j_ben_control_r1_a_team_read_root_never_gets_personal_files(tmp_path: Path) -> None:
     """R1: Copilot reads the skill root Cursor deploys to; Ben's Cursor adds nothing there.
 

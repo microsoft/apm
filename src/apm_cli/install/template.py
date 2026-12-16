@@ -613,11 +613,16 @@ def _agent_plugin_target_skip_message(
 ) -> str:
     """Return the diagnostic for one materialized package a real install skips."""
     ctx = source.ctx
+    from apm_cli.install.harness_overlay import is_personal_target
+
+    # The recovery command names the team's targets: a personal one (#6608)
+    # would be written into the run as if the team had chosen it.
+    team = [t for t in getattr(ctx, "targets", None) or () if not is_personal_target(ctx, t.name)]
     return agent_plugin_target_skip_message(
         source.dep_ref,
         materialization.package_info,
         error,
-        targets=getattr(ctx, "targets", None),
+        targets=team,
         skill_subset=getattr(ctx, "skill_subset", None),
     )
 

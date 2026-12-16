@@ -180,7 +180,10 @@ def test_manifest_target_wins_over_config_default_target(tmp_path: Path) -> None
     from apm_cli.models.apm_package import APMPackage
 
     project = tmp_path / "project"
-    project.mkdir()
+    # A git checkout: outside git there is no personal harness at all (I5).
+    for folder in (".git/objects", ".git/refs/heads"):
+        (project / folder).mkdir(parents=True)
+    (project / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (project / "apm.yml").write_text(
         "name: demo\nversion: 0.1.0\ntarget: copilot\n",
         encoding="utf-8",
@@ -192,7 +195,16 @@ def test_manifest_target_wins_over_config_default_target(tmp_path: Path) -> None
     with patch("apm_cli.config.get_install_target", return_value="claude"):
         run(ctx)
 
-    assert [target.name for target in ctx.targets] == ["copilot"]
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.install.harness_overlay import SOURCE_CONFIG
+    from apm_cli.models.apm_package import package_target_selection
+
+    # The manifest still wins the TEAM set (what apm.lock.yaml records); the
+    # config default is the developer's own personal harness (#5955).
+    split = split_declared_targets(package_target_selection(ctx.apm_package), ctx.target_override)
+    assert list(split.team) == ["copilot"]
+    assert ctx.personal_targets == ("claude",) and ctx.personal_source == SOURCE_CONFIG
+    assert [target.name for target in ctx.targets] == ["copilot", "claude"]
     assert (project / ".github").is_dir()
 
 

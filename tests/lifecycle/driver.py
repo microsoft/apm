@@ -114,6 +114,15 @@ def _preload_dir(preload: str) -> Path:
     return _PRELOAD_DIRS[key]
 
 
+def _seed_world_homes(world: DriverWorld) -> None:
+    """A user-scope command runs for a developer who has the world's harnesses."""
+    from tests.lifecycle.world.builder import seed_home_harnesses
+    from tests.lifecycle.world.contract import World
+
+    if isinstance(world, World):
+        seed_home_harnesses(world.home)
+
+
 def run(
     world: DriverWorld,
     argv: str | Sequence[str],
@@ -131,6 +140,8 @@ def run(
     so a prompt blocks until the timeout instead of reading end-of-file.
     """
     args = command_args(argv, scope=scope)
+    if scope == "user":
+        _seed_world_homes(world)
     if preload is not None:
         if entry_point is not None:
             raise ValueError("pass entry_point or preload, not both")
