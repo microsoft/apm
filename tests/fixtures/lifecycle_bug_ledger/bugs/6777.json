@@ -16,7 +16,8 @@
     "tests/quality/test_known_cell_closing.py::test_an_unreadable_pull_request_fails_closed",
     "tests/quality/test_known_cell_closing.py::test_a_merge_queue_ref_names_its_pr",
     "tests/quality/test_known_cell_closing.py::test_a_range_names_the_prs_a_train_or_push_lands",
-    "tests/quality/test_known_cell_closing.py::test_the_cli_judges_a_given_tree_for_a_queued_pr"
+    "tests/quality/test_known_cell_closing.py::test_the_cli_judges_a_given_tree_for_a_queued_pr",
+    "tests/quality/test_known_cell_closing.py::test_the_lander_judges_only_a_clean_merge"
   ],
   "why_missed": "The closing check ran only at PR time against a stale main; admin landings never re-checked the merged tree.",
   "negative_control": "Replayed on #6750's merge commit f3434b28 the gate fails naming its 3 cells, while #6750's head 3f5d2814 alone passes (the blind spot); #6772 merged with main and a PR with no closing issues pass."

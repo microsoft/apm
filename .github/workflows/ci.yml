@@ -91,7 +91,7 @@ jobs:
   # or a train or main-push head) for the PRs it carries, read from GitHub in one
   # GraphQL query per PR (closingIssuesReferences plus the body and commit
   # keywords). A tree without PRs passes with no query. Admin merges call the
-  # same owner first: python -m tests.quality.known_cell_closing --pr N --tree T.
+  # same owner first: python -m tests.quality.known_cell_closing --pr N --merge MAIN HEAD.
   known-cells-closing:
     name: Known Cells Closing (Linux)
     runs-on: ubuntu-24.04

@@ -277,7 +277,8 @@ def tree_cells(tree: str, cwd: Path | None = None) -> dict[str, str]:
     """The strict known cells of *tree* (a tree or commit), read by its own loader.
 
     No checkout: ``git archive`` extracts the tree's ``_TREE_PATHS`` into scratch space, and that tree's ``known_cell_issues`` lists them,
-    so the lander judges ``git merge-tree --write-tree <main> <head>`` as is.
+    so the lander judges the tree that would land (``--merge <main> <head>``
+    computes it and refuses a conflicted merge).
     """
     _git("cat-file", "-e", f"{tree}^{{tree}}", cwd=cwd)
     archive = subprocess.run(
@@ -309,6 +310,30 @@ def tree_cells(tree: str, cwd: Path | None = None) -> dict[str, str]:
     return json.loads(out.stdout)
 
 
+def merged_tree(base: str, head: str, cwd: Path | None = None) -> str:
+    """The tree ``git merge-tree --write-tree <base> <head>`` writes, only for a clean merge.
+
+    merge-tree prints a tree id on a conflict too (exit 1); a conflicted tree is not
+    what would land, so it fails closed instead of being judged.
+    """
+    out = subprocess.run(
+        ["git", "merge-tree", "--write-tree", base, head],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if out.returncode == 1:
+        raise SystemExit(
+            f"[x] H4: {head} does not merge cleanly onto {base}; resolve the conflict "
+            "(merge the base into the PR) first. Failing closed"
+        )
+    if out.returncode != 0 or not out.stdout.strip():
+        detail = (out.stderr.strip().splitlines() or [""])[-1]
+        raise SystemExit(f"[x] H4: git merge-tree failed ({detail}); failing closed")
+    return out.stdout.splitlines()[0].strip()
+
+
 def judge_prs(
     prs: Iterable[int],
     cells: Callable[[], dict[str, str]] | None = None,
@@ -335,7 +360,13 @@ def main(argv: list[str]) -> int:
     merged.add_argument("--pr", type=int, action="append", help="judge the tree for this PR")
     merged.add_argument("--queue-ref", help="a merge-queue ref: judge the PR it carries")
     merged.add_argument("--range", help="BASE..HEAD: judge the PRs a train or push lands")
-    merged.add_argument("--tree", help="judge this tree or commit (no checkout), e.g. merge-tree")
+    merged.add_argument("--tree", help="judge this tree or commit (no checkout)")
+    merged.add_argument(
+        "--merge",
+        nargs=2,
+        metavar=("BASE", "HEAD"),
+        help="judge the clean merge of HEAD onto BASE (git merge-tree; a conflict fails)",
+    )
     args = parser.parse_args(argv)
     modes = [args.pr, args.queue_ref, args.range]
     if any(modes):
@@ -350,10 +381,13 @@ def main(argv: list[str]) -> int:
             prs = prs_in_range(base, head)
         else:
             prs = args.pr or [pr_from_queue_ref(args.queue_ref)]
-        cells = (lambda: tree_cells(args.tree)) if args.tree else None
+        if args.tree and args.merge:
+            parser.error("--tree and --merge are alternatives")
+        tree = merged_tree(*args.merge) if args.merge else args.tree
+        cells = (lambda: tree_cells(tree)) if tree else None
         return judge_prs(prs, cells)
-    if args.tree:
-        parser.error("--tree goes with --pr, --queue-ref or --range")
+    if args.tree or args.merge:
+        parser.error("--tree and --merge go with --pr, --queue-ref or --range")
     if args.commits is not None and args.head_sha is not None:
         parser.error("--commits and --head-sha are alternatives")
     if args.commits is not None and args.commit_count is None:

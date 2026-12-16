@@ -451,3 +451,29 @@ def test_the_cli_judges_a_given_tree_for_a_queued_pr(monkeypatch, capsys) -> Non
     with pytest.raises(SystemExit):
         known_cell_closing.main(["--pr", "1", "--range", "a..b"])
     capsys.readouterr()
+
+
+def test_the_lander_judges_only_a_clean_merge(tmp_path: Path) -> None:
+    """merge-tree prints a tree id on a conflict too (exit 1): that tree never lands."""
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(tmp_path)]
+
+    def commit(branch: str, start: str, name: str, text: str) -> None:
+        subprocess.run([*git, "checkout", "-q", "-B", branch, start], check=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        subprocess.run([*git, "add", name], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", branch], check=True)
+
+    subprocess.run([*git, "init", "-q", "-b", "base"], check=True)
+    (tmp_path / "f.txt").write_text("base\n", encoding="utf-8")
+    subprocess.run([*git, "add", "f.txt"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "base"], check=True)
+    commit("main", "base", "f.txt", "main\n")
+    commit("pr", "base", "f.txt", "pr\n")  # conflicts with main
+    commit("clean", "base", "g.txt", "other\n")
+
+    tree = known_cell_closing.merged_tree("main", "clean", cwd=tmp_path)
+
+    listed = subprocess.run([*git, "ls-tree", tree], capture_output=True, text=True, check=True)
+    assert [line.split()[-1] for line in listed.stdout.splitlines()] == ["f.txt", "g.txt"]
+    with pytest.raises(SystemExit, match=r"does not merge cleanly onto main"):
+        known_cell_closing.merged_tree("main", "pr", cwd=tmp_path)
