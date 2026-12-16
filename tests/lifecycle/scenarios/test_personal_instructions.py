@@ -228,3 +228,119 @@ def test_audit_and_ci_never_depend_on_the_personal_file(tmp_path: Path) -> None:
     assert ci_compile.returncode == 0, args
     assert not (ci.project / _LOCAL).exists(), args
     assert _NO_FILE not in ci_compile.stdout, args
+
+
+def test_an_unreadable_claude_local_md_is_kept_byte_identical_and_named(tmp_path: Path) -> None:
+    # Not UTF-8: APM cannot tell its markers apart, so it never writes over the file.
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    mine = bob.project / _LOCAL
+    mine.write_bytes(b"# notes \xff\xfe not utf-8\n")
+    before = mine.read_bytes()
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert mine.read_bytes() == before, args
+    assert _LOCAL in result.stdout + result.stderr, args
+
+
+def test_compile_with_root_writes_no_personal_file_into_the_checkout(tmp_path: Path) -> None:
+    # --root sends outputs to DIR; the personal file belongs to the clone, so neither
+    # the checkout nor DIR gets one, and one [i] line says so.
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    out = tmp_path / "out"
+    out.mkdir()
+    before = bob.snapshot()
+
+    result = bob.apm("compile", "--root", str(out))
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert not (bob.project / _LOCAL).exists(), args
+    assert not (out / _LOCAL).exists(), args
+    assert _exclude_block(bob) == [], args
+    assert {k: v for k, v in bob.snapshot().items() if k != _LOCAL} == before, args
+    assert [line for line in result.stdout.splitlines() if _LOCAL in line], args
+
+
+def test_a_personal_file_the_team_now_tracks_is_never_edited_on_removal(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("compile")
+    assert first.returncode == 0, _args(bob, first)
+    local = bob.project / _LOCAL
+    assert local.is_file(), _args(bob, first)
+    bob.git("add", "-f", _LOCAL)  # the team takes it over
+    before = local.read_bytes()
+
+    removed = bob.apm("targets", "remove", "claude", "--local")
+
+    args = _args(bob, removed)
+    assert removed.returncode == 0, args
+    assert local.read_bytes() == before, args
+
+
+def test_compile_exclude_patterns_keep_instructions_out_of_the_personal_file(
+    tmp_path: Path,
+) -> None:
+    world = TeamWorld(tmp_path)
+    ana = _team(world)
+    ana.write(
+        ".apm/instructions/secret.instructions.md", _INSTRUCTION.replace(_RULE, "SECRET RULE")
+    )
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "compilation:\n  exclude:\n    - .apm/instructions/secret*\n")
+    ana.commit_push("exclude")
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    text = (bob.project / _LOCAL).read_text(encoding="utf-8")
+    assert _RULE in text and "SECRET RULE" not in text, args
+
+
+def test_promoting_claude_to_the_team_takes_out_the_personal_section(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("compile")
+    assert first.returncode == 0, _args(bob, first)
+    assert (bob.project / _LOCAL).is_file(), _args(bob, first)
+
+    added = bob.apm("targets", "add", "claude")
+
+    args = _args(bob, added)
+    assert added.returncode == 0, args
+    assert not (bob.project / _LOCAL).exists(), args
+    assert exclude_pattern(_LOCAL) not in _exclude_block(bob), args
+
+
+@pytest.mark.parametrize("claude_md", ["tracked", "absent"])
+def test_a_personal_target_flag_writes_only_its_personal_file(
+    tmp_path: Path, claude_md: str
+) -> None:
+    # team [cursor]: `apm compile --target claude` is deployed for you only, so the
+    # team file CLAUDE.md stays as it was and only CLAUDE.local.md is written.
+    world = TeamWorld(tmp_path)
+    _team(world, claude_md=claude_md == "tracked")
+    bob = world.dev("bob", harness="cursor")
+    claude = bob.project / "CLAUDE.md"
+    before = claude.read_bytes() if claude.exists() else None
+    tracked = _tracked(bob)
+
+    result = bob.apm("compile", "--target", "claude")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (claude.read_bytes() if claude.exists() else None) == before, args
+    assert _tracked(bob) == tracked, args
+    if claude_md == "tracked":
+        assert _RULE in (bob.project / _LOCAL).read_text(encoding="utf-8"), args
