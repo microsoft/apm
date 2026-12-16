@@ -315,3 +315,37 @@ def test_a_retained_shared_owner_outranks_a_named_install_whatever_the_lock_orde
     assert _sources(consumer) == sources, said
     assert tree_bytes(consumer) == tree, said
     assert (consumer / "apm.lock.yaml").read_bytes() == lock, said
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["linked-claude", "plain-claude"])
+def test_a_named_user_install_keeps_the_winner_under_a_symlinked_claude_folder(
+    tmp_path: Path, apm_binary_path: Path, linked: bool
+) -> None:
+    """#6693 review (folder keys): with ~/.claude linked into a dotfiles folder (a
+    supported user-scope layout), a named `apm install -g beta` never overwrites the
+    agent alpha, declared first, holds: retained lock claims and the run's claims key
+    by the same resolved folder."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    shas = {name: _publish_shared(world, name, name) for name in ("alpha", "beta")}
+    home = world.isolated.home
+    dotfiles = home / "dotfiles" / "claude" if linked else home / ".claude"
+    dotfiles.mkdir(parents=True)
+    if linked:
+        (home / ".claude").symlink_to(dotfiles, target_is_directory=True)
+    for name in ("alpha", "beta"):
+        world.apm(home, "install", "-g", "--no-policy", f"{remote_url(name)}#{shas[name]}")
+    agent = dotfiles / "agents" / "reviewer.md"
+    assert agent.read_text(encoding="utf-8").endswith("SOURCE=alpha\n"), agent.read_text()
+    lock = (home / ".apm" / "apm.lock.yaml").read_bytes()
+
+    # The full pipeline integrates beta (no fast path), so the claims decide.
+    world.env = {**world.env, "APM_INSTALL_FAST_PATH": "0"}
+    named = world.apm(home, "install", "-g", "--no-policy", f"{remote_url('beta')}#{shas['beta']}")
+
+    said = output(named)
+    assert named.returncode == 0, said
+    assert "acme/beta" in said, said
+    # alpha's file is APM's: it is never called an unmanaged local file (#6610).
+    assert _UNMANAGED not in said, said
+    assert agent.read_text(encoding="utf-8").endswith("SOURCE=alpha\n"), said
+    assert (home / ".apm" / "apm.lock.yaml").read_bytes() == lock, said
