@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import re
 from pathlib import Path
 
@@ -130,7 +131,8 @@ def test_lifecycle_bug_ledger_regression_nodeids_exist() -> None:
             path = _REPOSITORY_ROOT / path_text
             assert path.is_file(), f"Missing regression test file: {path_text}"
             names = defined_by_path.setdefault(path, _defined_test_names(path))
-            assert leaf_name in names, f"Missing regression test: {nodeid}"
+            # A parametrized id (test_journey[E03]) names its function's case.
+            assert leaf_name.partition("[")[0] in names, f"Missing regression test: {nodeid}"
 
     for gap in ledger["known_gaps"]:
         path_text, separator, test_name = gap["bounded_by"].partition("::")
@@ -262,3 +264,100 @@ def test_ledger_not_applicable_needs_an_accepted_reason() -> None:
     assert _unledgered_fixes({"7001.fixed.md": bare}, []) == [
         "7001.fixed.md: no bug-ledger row has issue or pr 7001"
     ]
+
+
+# -- A bug row names the cell that models its class (Regent standing hold) ----------
+#
+# A row's class is modelled when one regression test drives the real CLI
+# (tests/lifecycle, tests/integration) or a real harness (scripts/real_harness).
+# A row whose class has no lifecycle surface says so with
+# ``component_only: "<kind>: <why>"``. Rows unmodelled when the rule landed are
+# frozen in ledger_modelling_baseline.json: it never grows, and a row is pruned
+# from it once modelled.
+
+_MODELLING_ROOTS = ("tests/lifecycle/", "tests/integration/", "scripts/real_harness/")
+_COMPONENT_ONLY_KINDS = frozenset({"ci-gate", "oracle", "pure-function"})
+_MODELLING_BASELINE = Path(__file__).resolve().parent / "ledger_modelling_baseline.json"
+
+
+def _component_only_problem(row: dict) -> str | None:
+    """Why *row*'s ``component_only`` is malformed, else None."""
+    kind, separator, why = str(row["component_only"]).partition(":")
+    if kind not in _COMPONENT_ONLY_KINDS or not separator or not why.strip():
+        kinds = "|".join(sorted(_COMPONENT_ONLY_KINDS))
+        return f"{row['issue']}: component_only must be '<{kinds}>: <why>'"
+    return None
+
+
+def _modelling_problems(rows: list[dict], baseline: set[int]) -> list[str]:
+    """Rows naming no modelling cell outside *baseline*, and stale baseline entries."""
+    problems = []
+    unmodelled = set()
+    for row in rows:
+        if "component_only" in row:
+            problem = _component_only_problem(row)
+            if problem is None:
+                continue
+            problems.append(problem)
+        elif any(test.startswith(_MODELLING_ROOTS) for test in row["regression_tests"]):
+            continue
+        unmodelled.add(row["issue"])
+        if row["issue"] not in baseline:
+            problems.append(
+                f"{row['issue']}: no regression test in {', '.join(_MODELLING_ROOTS)} models "
+                "this class; add one, or component_only '<kind>: <why>'"
+            )
+    problems.extend(
+        f"{issue}: modelled now, prune it from {_MODELLING_BASELINE.name}"
+        for issue in sorted(baseline - unmodelled)
+    )
+    return problems
+
+
+def _modelling_baseline() -> set[int]:
+    payload = json.loads(_MODELLING_BASELINE.read_text(encoding="utf-8"))
+    issues = payload["unmodelled"]
+    assert issues == sorted(set(issues)), "keep the baseline sorted and unique"
+    return set(issues)
+
+
+def test_every_bug_row_names_a_modelling_cell() -> None:
+    problems = _modelling_problems(_load_ledger()["bugs"], _modelling_baseline())
+    assert problems == [], problems
+
+
+_UNIT = "tests/unit/test_a.py::test_a"
+_LIFE = "tests/lifecycle/scenarios/test_a.py::test_a"
+
+
+def test_a_new_unmodelled_row_fails_and_a_modelled_one_passes() -> None:
+    rows = [{"issue": 7000, "regression_tests": [_UNIT]}]
+    assert _modelling_problems(rows, set()) == [
+        "7000: no regression test in tests/lifecycle/, tests/integration/, "
+        "scripts/real_harness/ models this class; add one, or component_only '<kind>: <why>'"
+    ]
+    assert _modelling_problems(rows, {7000}) == []
+    for root in _MODELLING_ROOTS:
+        modelled = [{"issue": 7000, "regression_tests": [_UNIT, f"{root}test_a.py::test_a"]}]
+        assert _modelling_problems(modelled, set()) == []
+
+
+def test_a_modelled_row_left_in_the_baseline_fails() -> None:
+    rows = [{"issue": 7000, "regression_tests": [_LIFE]}]
+    stale = "7000: modelled now, prune it from ledger_modelling_baseline.json"
+    assert _modelling_problems(rows, {7000}) == [stale]
+    assert _modelling_problems([], {7000}) == [stale]
+    owned = [{"issue": 7000, "regression_tests": [_UNIT], "component_only": "oracle: O2"}]
+    assert _modelling_problems(owned, {7000}) == [stale]
+
+
+def test_component_only_needs_a_known_kind_and_a_reason() -> None:
+    for kind in sorted(_COMPONENT_ONLY_KINDS):
+        row = {"issue": 7000, "regression_tests": [_UNIT], "component_only": f"{kind}: why"}
+        assert _modelling_problems([row], set()) == []
+    malformed = "7000: component_only must be '<ci-gate|oracle|pure-function>: <why>'"
+    for value in ("ci-gate:", "ci-gate:  ", "ci-gate", "unit: a helper", "", "CI-gate: why"):
+        row = {"issue": 7000, "regression_tests": [_UNIT], "component_only": value}
+        problems = _modelling_problems([row], set())
+        assert problems[0] == malformed, value
+        assert len(problems) == 2, problems  # malformed, and so still unmodelled
