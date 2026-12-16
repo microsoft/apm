@@ -213,12 +213,12 @@ def test_a_hermes_home_outside_the_home_folder_is_named_not_blocking(
         label = finding["path"]
         assert finding["status"] == "unsupported", finding
         if ci:
-            assert label.startswith("[local-path] skills #"), finding
-            assert "external-hermes" not in result.stdout + said, said
+            assert label.startswith("[local-path] external-hermes #"), finding
+            assert str(env.work_root) not in result.stdout + said, said
         else:
-            assert label == str(hermes / "skills"), finding
+            assert label == str(hermes), finding
         assert finding["reason"] == (
-            f"hermes skills at {label} are outside the home folder and were not scanned"
+            f"hermes files at {label} are outside the home folder and were not scanned"
         ), finding
         lines = [line for line in said.splitlines() if "outside the home folder" in line]
         assert lines == [f"[i] unsupported: {label} -- {finding['reason']}"], said
@@ -250,6 +250,110 @@ def test_a_linked_hermes_root_under_home_stays_unsafe(
     hermes = {f["path"]: f["status"] for f in report["findings"] if ".hermes" in f["path"]}
     assert hermes and set(hermes.values()) == {"unsafe"}, report["findings"]
     assert "outside the home folder" not in result.stdout, result.stdout
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the cell needs a directory symlink")
+def test_a_linked_configured_hermes_home_under_home_stays_unsafe(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6784 review: HERMES_HOME set to a link under HOME is checked as configured, not
+    as the folder it resolves to, so the linked skills stay unsafe and --apply refuses."""
+    env = _env(tmp_path)
+    private = env.home / "private-hermes"
+    _skill(private, "skills")
+    (env.home / "linked-hermes").symlink_to(private, target_is_directory=True)
+    cwd = env.work_root / "cwd"
+    cwd.mkdir()
+    run_env = {**env.subprocess_env(), "HERMES_HOME": str(env.home / "linked-hermes")}
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+
+    result = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=run_env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    found = {f["path"]: f["status"] for f in json.loads(result.stdout)["findings"]}
+    hermes = {path: status for path, status in found.items() if "hermes" in path.split("/")[0]}
+    assert hermes and set(hermes.values()) == {"unsafe"}, found
+    applied = runner.run(
+        ("init", "--discover", "--apply", "--yes", "--global"), cwd=cwd, env=run_env
+    )
+    assert applied.returncode != 0, applied.stdout + applied.stderr
+    assert not (env.config_root / "apm.yml").exists()
+
+
+def test_several_onedrive_tenants_name_cowork_and_keep_discovering(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6784 review: Cowork with two OneDrive tenants and no override cannot pick a root.
+    Discovery names it once with the remedy and still reports every other target;
+    install keeps refusing it (strict)."""
+    env = _env(tmp_path)
+    for tenant in ("OneDrive-Contoso", "OneDrive-Fabrikam"):
+        (env.home / "Library" / "CloudStorage" / tenant).mkdir(parents=True)
+    _skill(env.home, ".claude/skills", "kept")
+    cwd = env.work_root / "cwd"
+    cwd.mkdir()
+    run_env = {**env.subprocess_env()}
+    run_env.pop("APM_COPILOT_COWORK_SKILLS_DIR", None)
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    enabled = runner.run(("experimental", "enable", "copilot-cowork"), cwd=cwd, env=run_env)
+    assert enabled.returncode == 0, enabled.stdout + enabled.stderr
+
+    result = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=run_env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    findings = json.loads(result.stdout)["findings"]
+    cowork = [f for f in findings if f["path"] == "copilot-cowork"]
+    assert [f["status"] for f in cowork] == ["unsupported"], findings
+    assert "apm config set copilot-cowork-skills-dir <path>" in cowork[0]["reason"], cowork
+    assert "CloudStorage" not in result.stdout, result.stdout
+    assert {f["path"]: f["status"] for f in findings}.get(".claude/skills/kept") == "supported"
+    applied = runner.run(
+        ("init", "--discover", "--apply", "--yes", "--global"), cwd=cwd, env=run_env
+    )
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert "kept" in (env.config_root / "apm.yml").read_text("utf-8")
+    strict = runner.run(("install", "--target", "copilot-cowork", "--global"), cwd=cwd, env=run_env)
+    assert strict.returncode != 0 and "Multiple OneDrive" in strict.stdout + strict.stderr
+
+
+@pytest.mark.parametrize(
+    ("variable", "native"),
+    [("CODEX_HOME", "agents/reviewer.toml"), ("CLAUDE_CONFIG_DIR", "agents/reviewer.md")],
+    ids=["codex", "claude"],
+)
+def test_every_env_rooted_target_outside_home_is_named_once_not_blocking(
+    tmp_path: Path, apm_binary_path: Path, variable: str, native: str
+) -> None:
+    """#6784 review: the outside-HOME rule holds for every target whose root an env
+    variable sets (USER_ROOT_VARIABLES), not just hermes: its native folders are named
+    once and never queued as unsafe, and the skills inside HOME are still discovered."""
+    env = _env(tmp_path)
+    external = env.work_root / f"ext-{variable.lower()}"
+    (external / native).parent.mkdir(parents=True)
+    (external / native).write_text("x\n", "utf-8")
+    _skill(external, "skills", "remote")
+    _skill(env.home, ".agents/skills", "kept")
+    cwd = env.work_root / "cwd"
+    cwd.mkdir()
+    run_env = {**env.subprocess_env(), variable: str(external)}
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+
+    result = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=run_env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    findings = json.loads(result.stdout)["findings"]
+    assert [f for f in findings if f["status"] == "unsafe"] == [], findings
+    named = [f for f in findings if "outside the home folder" in f["reason"]]
+    assert [f["path"] for f in named] == [str(external)], findings
+    assert {f["path"]: f["status"] for f in findings}.get(".agents/skills/kept") == "supported"
+    applied = runner.run(
+        ("init", "--discover", "--apply", "--yes", "--global"), cwd=cwd, env=run_env
+    )
+    said = applied.stdout + applied.stderr
+    assert applied.returncode == 0, said
+    assert said.count("outside the home folder") == 1, said
+    declared = (env.config_root / "apm.yml").read_text("utf-8")
+    assert "kept" in declared and "remote" not in declared, declared
 
 
 def test_discover_global_keeps_install_s_experimental_gate_for_openclaw(
