@@ -1,0 +1,25 @@
+{
+  "issue": 6777,
+  "pr": 6777,
+  "fixed_in": "Unreleased",
+  "summary": "Rule H4 judges the tree that lands: a PR that closes an issue fails when the merged tree (PR merge commit, merge-queue commit, train or main-push head, or the lander's merge-tree) still has known cells citing it. Before, only the PR head was checked against the main it ran on, so #6750 landed while three known cells still cited the issue it closed.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/quality/test_known_cell_closing.py::test_a_pr_whose_merged_tree_still_cites_its_closed_issue_fails",
+    "tests/quality/test_known_cell_closing.py::test_a_pr_without_closing_issues_passes_on_its_one_query",
+    "tests/quality/test_known_cell_closing.py::test_closing_references_union_the_keywords_of_the_body_and_commits",
+    "tests/quality/test_known_cell_closing.py::test_an_unreadable_pull_request_fails_closed",
+    "tests/quality/test_known_cell_closing.py::test_a_merge_queue_ref_names_its_pr",
+    "tests/quality/test_known_cell_closing.py::test_a_range_names_the_prs_a_train_or_push_lands",
+    "tests/quality/test_known_cell_closing.py::test_the_cli_judges_a_given_tree_for_a_queued_pr",
+    "tests/quality/test_known_cell_closing.py::test_the_lander_judges_only_a_clean_merge"
+  ],
+  "why_missed": "The closing check ran only at PR time against a stale main; admin landings never re-checked the merged tree.",
+  "negative_control": "Replayed on #6750's merge commit f3434b28 the gate fails naming its 3 cells, while #6750's head 3f5d2814 alone passes (the blind spot); #6772 merged with main and a PR with no closing issues pass.",
+  "component_only": "ci-gate: H4 judges the landing tree's known cells and the PR's closing issues; no CLI behaviour to model"
+}

@@ -74,3 +74,19 @@ def test_is_newer_counts_a_missing_patch_as_zero(named: str, known: str, newer: 
 def test_an_overlong_numeric_component_is_not_an_id(kind: str) -> None:
     assert parse_schema_id(f"{SCHEMA_BASE}{kind}-1.0.{'9' * 5000}.schema.json", kind) is None
     assert parse_schema_id(f"{SCHEMA_BASE}{kind}-1.0.999999999.schema.json", kind) is not None
+
+
+def test_an_unknown_major_manifest_refusal_cautions_before_its_contract_list() -> None:
+    """0.1.100 req-sid-003: the upgrade comes first, and a listed pin carries the caution."""
+    from apm_cli.models.manifest_contract import (
+        UnsupportedManifestContractError,
+        choose_manifest_contract,
+    )
+
+    with pytest.raises(UnsupportedManifestContractError) as caught:
+        choose_manifest_contract({"$schema": f"{SCHEMA_BASE}manifest-2.0.0.schema.json"})
+    message = str(caught.value)
+    listed = message.index("Use a supported explicit contract:")
+
+    assert -1 < message.find("Upgrade APM") < listed, message
+    assert -1 < message.find("safe only if the manifest uses nothing beyond what") < listed, message

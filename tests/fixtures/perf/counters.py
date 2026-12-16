@@ -67,6 +67,18 @@ def pinned_env(env: dict[str, str], root: Path) -> dict[str, str]:
     return pinned
 
 
+def spawn_counter_module():
+    """The counter's ``sitecustomize``, loaded by path: no hook, no chained file."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "apm_perf_spawn_counter", SPAWN_COUNTER_DIR / "sitecustomize.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _under(entry: str, root: Path) -> bool:
     return bool(entry) and Path(entry).is_relative_to(root)
 
