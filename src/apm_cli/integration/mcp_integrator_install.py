@@ -36,7 +36,6 @@ from apm_cli.integration.mcp_registry_hints import (
     CHOOSING_MCP_REGISTRY_DOCS_URL,  # noqa: F401 -- re-exported for tests
 )
 from apm_cli.integration.mcp_user_scope_runtimes import user_scope_runtime_labels
-from apm_cli.mcp_required_marker import required_marker_conflicts
 from apm_cli.runtime.utils import find_runtime_binary
 from apm_cli.utils.console import STATUS_SYMBOLS, _rich_echo, _rich_info
 from apm_cli.utils.yaml_io import load_yaml
@@ -148,6 +147,8 @@ def _warn_required_marker_conflicts(
 ) -> None:
     """One [!] per server whose registry fields disagree across required spellings (#6634)."""
     for name in servers:
+        from apm_cli.mcp_required_marker import required_marker_conflicts
+
         fields = required_marker_conflicts(server_info_cache.get(name))
         if fields:
             logger.warning(

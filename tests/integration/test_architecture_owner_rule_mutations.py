@@ -476,6 +476,22 @@ def test_deploy_selection_cannot_bypass_owner(path: str, original: str, replacem
     assert any(item.rule_id == rule for item in report.violations)
 
 
+def test_a_multiline_required_marker_read_is_caught() -> None:
+    """A marker read split across lines, beside a kept owner call, never escapes (#6685)."""
+    path = "src/apm_cli/mcp_env_reference.py"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    original = "and registry_field_is_required(data)\n"
+    assert source.count(original) == 1
+    mutated = source.replace(
+        original,
+        'and data.get(\n                        "isRequired", True\n                    ) is not False\n',
+    )
+    rule = "mutation_writes.mcp_required_marker"
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(item.rule_id == rule and item.path == path for item in report.violations)
+
+
 @pytest.mark.parametrize(
     ("path", "original"),
     [
@@ -3131,14 +3147,6 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    required = registry_required_marker(entry)\n",
         new='    required = entry.get("is_required", entry.get("isRequired"))\n',
         intent="Gemini re-reads two marker spellings in its own precedence instead of asking the owner.",
-    ),
-    MutationCase(
-        guard_id="hooks-integrations-mcp-required-marker",
-        rule_id="mutation_writes.mcp_required_marker",
-        path="src/apm_cli/mcp_env_reference.py",
-        old="and registry_field_is_required(data)\n",
-        new='and data.get(\n                        "isRequired", True\n                    ) is not False\n',
-        intent="A marker read split across lines, beside a kept owner call, must not escape.",
     ),
     MutationCase(
         guard_id="hooks-integrations-mcp-server-table-shape",

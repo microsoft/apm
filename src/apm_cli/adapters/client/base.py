@@ -12,7 +12,6 @@ from typing import Any, ClassVar
 from ...core.command_logger import library_logger
 from ...core.remediation import MCP_ENV_VARS_UNRESOLVED
 from ...mcp_env_reference import RuntimeEnvSubstitution, resolve_launcher_argument
-from ...mcp_required_marker import registry_field_is_required, registry_required_marker
 from ...models.dependency.mcp import TrustedEnvLiteral, merge_passthrough_extra
 from ...utils.atomic_io import umask_file_mode
 from ...utils.diagnostics import printable_ascii_text
@@ -849,6 +848,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             ValueError: If registry argument metadata is malformed or a required
                 variable cannot be resolved.
         """
+        from ...mcp_required_marker import registry_required_marker
+
         if arguments is None:
             return []
         if not isinstance(arguments, list):
@@ -1542,6 +1543,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             dict: ``{name: value}`` -- placeholder string in translate
             mode, literal value in legacy mode.
         """
+        from ...mcp_required_marker import registry_field_is_required
+
         # ---- translate mode, dict shape (self-defined stdio in apm.yml) ----
         if isinstance(env_vars, dict) and self._supports_runtime_env_substitution:
             # Value type is intentionally untyped: most entries are translated
@@ -1997,6 +2000,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             (empty string when unresolvable). *sources*, when given, gets the
             names whose value came from an override, the environment or a prompt.
         """
+        from ...mcp_required_marker import registry_field_is_required
+
         env_overrides = env_overrides or {}
         resolved: dict = {}
         mark = sources.add if sources is not None else (lambda _name: None)

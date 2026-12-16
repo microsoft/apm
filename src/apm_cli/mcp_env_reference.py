@@ -29,7 +29,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from .mcp_required_marker import registry_field_is_required, registry_required_marker
 from .utils.console import _rich_warning
 
 
@@ -832,6 +831,8 @@ def _unreferenceable_arguments(
 
 def _unset_required(package: Mapping[str, Any], runtime_vars: Mapping[str, Any]) -> list[str]:
     """Required variables a required argument uses that have no value or default."""
+    from .mcp_required_marker import registry_field_is_required, registry_required_marker
+
     names: set[str] = set()
     for key in _ARGUMENT_KEYS:
         for argument in package.get(key) or ():

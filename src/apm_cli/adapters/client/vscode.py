@@ -13,6 +13,7 @@ from typing import ClassVar
 from ...core.command_logger import library_logger
 from ...core.docker_args import DockerArgsProcessor
 from ...core.remediation import MCP_CONTAINER_OPTION_UNRESOLVED
+from ...mcp_required_marker import registry_field_is_required
 from ...mcp_transport import canonical_remote_transport
 from ...registry.client import SimpleRegistryClient
 from ...registry.integration import RegistryIntegration
@@ -22,7 +23,6 @@ from .base import (
     _INPUT_VAR_RE,
     _RUNTIME_TEMPLATE_VARIABLE_RE,
     MCPClientAdapter,
-    registry_field_is_required,
 )
 
 # Legacy ``<VAR>`` placeholder (Copilot CLI / Codex only). VS Code does not
