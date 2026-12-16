@@ -25,6 +25,10 @@
       "$id": "https://microsoft.github.io/apm/specs/schemas/lockfile-v0.1.schema.json",
       "sha256": "6c0dca9e7994035b55da17340b1f9f6c6673501c63ebd947400cf472d5723560"
     },
+    "manifest-1.0.0-rc.1.schema.json": {
+      "$id": "https://microsoft.github.io/apm/specs/schemas/manifest-1.0.0-rc.1.schema.json",
+      "sha256": "42087788bafeb9ee0628cfca82eab7434cf8e6b3b4a0d47f9ae8d1caf401c767"
+    },
     "manifest-source-replacements-v1.schema.json": {
       "$id": "https://microsoft.github.io/apm/specs/schemas/manifest-source-replacements-v1.schema.json",
       "sha256": "2c49cd2f1663d2a3d3c71fd21bd82300d61b1ac276a7c721bdfd33bc4129f4bc"

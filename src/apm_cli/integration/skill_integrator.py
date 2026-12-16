@@ -1132,28 +1132,10 @@ class SkillIntegrator(BaseIntegrator):
         skill_pairing: "SkillTargetSelection | None",
         target_names: tuple[str, ...],
     ) -> "Set[str] | None":
-        """Narrow *name_filter* to the skills paired with one skills root's targets.
+        """Delegate to :func:`~apm_cli.models.dependency.subsets.paired_name_filter`."""
+        from apm_cli.models.dependency.subsets import paired_name_filter
 
-        Without a pairing every target receives the whole filter. A root shared
-        by several targets receives the union of their paired skills, so a
-        shared directory never loses a skill one of its targets selected.
-        """
-        if skill_pairing is None:
-            return name_filter
-        selected = [
-            skill_pairing.skills_for_target(name)
-            for name in target_names
-            if skill_pairing.selects_target(name)
-        ]
-        if not selected:
-            return frozenset()
-        if any(skills is None for skills in selected):
-            return name_filter
-        paired = skill_subset_filter_tokens({name for skills in selected for name in skills})
-        if paired is None:
-            return name_filter  # a paired skills: ["*"] selects every skill
-        paired = frozenset(paired)
-        return paired if name_filter is None else frozenset(name_filter) & paired
+        return paired_name_filter(name_filter, skill_pairing, target_names)
 
     def _promote_sub_skills_standalone(
         self,

@@ -864,6 +864,16 @@ def resolved_skill_paths(
     }
 
 
+def selection_ambiguities(
+    root: Path, skill_subset: Collection[str] | None, package_info: Any = None
+) -> list[list[str]]:
+    """Groups of selected skill paths that would deploy under one name; never deployable."""
+    from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+
+    tokens = skill_subset_filter_tokens(skill_subset)
+    return package_skills(Path(root), package_info).selection_ambiguities(tokens)
+
+
 def report_skill_discovery(
     package_info: object,
     skill_subset: Collection[str] | None,

@@ -230,3 +230,54 @@ def test_another_field_edit_is_not_a_retired_placeholder() -> None:
     native = {"command": "edited", "args": ["${T}"]}
 
     assert retired_placeholders(native, {"command": "npx", "args": ["sek"]}, info) is False
+
+
+# -- the user-scope remedy a skip notice prints (#6673) --------------------------
+
+
+@pytest.mark.parametrize(
+    "hostile", ["io.github.a/b;touch pwned", "io.github.a/$(id)", "~/b", "io.github.a/b c"]
+)
+def test_a_server_name_that_is_not_a_plain_shell_word_never_reaches_the_command(
+    tmp_path, hostile: str
+) -> None:
+    from apm_cli.adapters.client.codex import CodexClientAdapter
+    from apm_cli.mcp_env_reference import argument_variable_notice
+
+    notice = argument_variable_notice(CodexClientAdapter(project_root=tmp_path), hostile, "FOO")
+
+    remedy = notice.split("to install it at user scope", 1)[1]
+    assert hostile not in remedy, notice
+    assert remedy.splitlines()[-1].strip() == "apm install -g --target codex", notice
+
+
+@pytest.mark.parametrize(
+    ("declaration", "command"),
+    [
+        (None, "apm install -g --mcp io.github.a/b --target codex"),
+        (
+            {"name": "io.github.a/b", "registry": "https://mcp.example.com", "transport": "stdio"},
+            "apm install -g --mcp io.github.a/b --target codex --registry "
+            "https://mcp.example.com --transport stdio",
+        ),
+        ({"name": "io.github.a/b", "package": "pypi"}, "apm install -g --target codex"),
+        ({"name": "io.github.a/b", "registry": "https://u:p@mcp.example.com"}, None),
+    ],
+    ids=["registry-name", "declared-flags", "package-copied", "unprintable-registry"],
+)
+def test_the_notice_prints_the_owner_s_command_alone_on_its_last_line(
+    tmp_path, declaration: dict | None, command: str | None
+) -> None:
+    from apm_cli.adapters.client.codex import CodexClientAdapter
+    from apm_cli.mcp_env_reference import argument_variable_notice, user_scope_remedy
+
+    remedy = user_scope_remedy("io.github.a/b", "codex", declaration)
+    notice = argument_variable_notice(
+        CodexClientAdapter(project_root=tmp_path), "io.github.a/b", "FOO", declaration
+    )
+
+    assert notice.splitlines()[-1] == f"    {remedy.command}", notice
+    assert notice.splitlines()[-2].endswith("run:"), notice
+    assert remedy.command == (command or "apm install -g --target codex")
+    assert (remedy.declare_in is None) is (command is not None and "--mcp" in command)
+    assert "u:p@" not in notice
