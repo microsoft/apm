@@ -266,6 +266,10 @@ class ReceiptEntry:
     sha256: str
     owner: str = ""  # the package that deployed it ("." for the project's own .apm/)
     shared: tuple[str, ...] = ()  # other personal harnesses using the same file
+    # The file's stat token when its sha256 was taken, and the clock read before
+    # that read (utils.stat_token): an unchanged, aged token proves the bytes.
+    stamp: tuple[int, ...] = ()
+    verified_at: int = 0
 
     @property
     def consumers(self) -> frozenset[str]:
@@ -314,9 +318,25 @@ def file_digest(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def personal_claims(project_root: Path, personal: Iterable[str]) -> dict[str, tuple[str, str]]:
+def stamped_digest(path: Path) -> tuple[str | None, tuple[int, ...], int]:
+    """:func:`file_digest` with the file's stat token and the clock read before it."""
+    import time
+
+    from apm_cli.utils.stat_token import stamp_of
+
+    verified_at = time.time_ns()
+    try:
+        stamp = stamp_of(os.lstat(path))
+    except OSError:
+        return None, (), 0
+    digest = file_digest(path)
+    return digest, (stamp if digest is not None else ()), verified_at
+
+
+def personal_claims(project_root: Path, personal: Iterable[str]) -> dict[str, tuple]:
     """This clone's receipt entries a current personal harness uses, as
-    path -> (owner, ``sha256:`` digest): the claims the deployment session may adopt.
+    path -> (owner, ``sha256:`` digest, stat token, verified_at): the claims the
+    deployment session may adopt.
 
     load_receipt only answers for this clone's identity (folder, git dir and
     common dir), so another clone's receipt never claims a file here.
@@ -325,7 +345,7 @@ def personal_claims(project_root: Path, personal: Iterable[str]) -> dict[str, tu
     if not current:
         return {}
     return {
-        name: (entry.owner, f"sha256:{entry.sha256}")
+        name: (entry.owner, f"sha256:{entry.sha256}", entry.stamp, entry.verified_at)
         for name, entry in load_receipt(project_root).items()
         if entry.owner and entry.consumers & current
     }
@@ -388,6 +408,8 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
                 str(entry["sha256"]),
                 str(entry.get("owner", "")),
                 tuple(str(name) for name in entry.get("shared", ())),
+                tuple(int(part) for part in entry.get("stamp", ())),
+                int(entry.get("verified_at", 0)),
             )
             for path, entry in data["files"].items()
             if _owned_by(entry, identity, recorded)
@@ -491,6 +513,11 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
             "sha256": entry.sha256,
             **({"owner": entry.owner} if entry.owner else {}),
             **({"shared": sorted(entry.shared)} if entry.shared else {}),
+            **(
+                {"stamp": list(entry.stamp), "verified_at": entry.verified_at}
+                if entry.stamp
+                else {}
+            ),
         }
     roots = {root: ident for root, ident in roots.items() if ident != identity}
     if files:

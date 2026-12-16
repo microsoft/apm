@@ -19,11 +19,16 @@ from typing import Any
 
 
 def adopt_personal_receipts(
-    session: Any, claims: Mapping[str, tuple[str, str]], targets: Sequence[Any]
+    session: Any, claims: Mapping[str, tuple], targets: Sequence[Any]
 ) -> frozenset[str]:
-    """Claim *claims* (project-relative path -> (owner, ``sha256:`` digest)); return the
-    lock values claimed, with their skill folders. They rebind to the committed claims
-    after the lockfile commits."""
+    """Claim *claims* (project-relative path -> (owner, ``sha256:`` digest, stat token,
+    verified_at)); return the lock values claimed, with their skill folders. They
+    rebind to the committed claims after the lockfile commits.
+
+    The bytes are proven without hashing when the file still shows the token the
+    overlay recorded with its digest and that token had aged out of the racy window
+    (:mod:`apm_cli.utils.stat_token`); otherwise the file is hashed once.
+    """
     from apm_cli.install.deployed_paths import deployed_path_entry, skill_dir_entry
 
     if session is None or not claims or session.verify_only:
@@ -40,10 +45,12 @@ def adopt_personal_receipts(
         claim = claims.get(value)
         if claim is None or session._claims.get(value):
             continue
-        owner, content_hash = claim
+        owner, content_hash, stamp, verified_at = claim
         if record.active_owner != owner or record.content_hash != content_hash:
             continue
-        if session._holds(Path(physical), record):
+        if _token_holds(Path(physical), stamp, verified_at) or session._holds(
+            Path(physical), record
+        ):
             session._claims[value] = [record]
             session._bindings[key] = [owner, session._claim_signature(value)]
             session._migrated[key], session._dirty = value, True
@@ -52,3 +59,17 @@ def adopt_personal_receipts(
             )
             adopted.update((value, *skill_dir))
     return frozenset(adopted)
+
+
+def _token_holds(path: Path, stamp: tuple[int, ...], verified_at: int) -> bool:
+    """Whether *path* still shows the aged stat token its digest was recorded with."""
+    import os
+
+    from apm_cli.utils.stat_token import stamp_of, trusted
+
+    if not trusted(stamp, verified_at):
+        return False
+    try:
+        return stamp_of(os.lstat(path)) == tuple(stamp)
+    except OSError:
+        return False

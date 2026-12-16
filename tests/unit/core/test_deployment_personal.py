@@ -1,0 +1,188 @@
+"""A clone's personal files are claimed from its overlay receipt only when proven APM's (#6608).
+
+The owner is ``core.deployment_personal.adopt_personal_receipts``: a lock claim
+wins, owner and content hash must match, and the bytes must be held. An aged,
+unchanged stat token proves them with no hash (``utils.stat_token``); anything
+else hashes once. Driven through the real session class and the real overlay
+receipt, never patched.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+from apm_cli.core.deployment_personal import adopt_personal_receipts
+from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.utils.content_hash import compute_file_hash
+from apm_cli.utils.stat_token import stamp_of
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I1")]
+
+_RULE = ".claude/rules/r.md"
+_OWNER = "pkg"
+_LATER = 10_000_000_000  # a verification taken well after the write: the token aged out
+
+
+def _session(root: Path, path: Path, record) -> SimpleNamespace:
+    """The session state adoption reads, with the real byte check and signature."""
+    return SimpleNamespace(
+        root=root,
+        verify_only=False,
+        _records={"k": record},
+        _destinations={"k": str(path)},
+        _claims={},
+        _bindings={},
+        _migrated={},
+        _dirty=False,
+        _holds=DeploymentMaterializationSession._holds,
+        _claim_signature=lambda value: f"sig:{value}",
+    )
+
+
+def _world(tmp_path: Path, data: bytes = b"rule\n"):
+    root = tmp_path / "project"
+    path = root / _RULE
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data)
+    digest = compute_file_hash(path)
+    record = SimpleNamespace(
+        active_owner=_OWNER, content_hash=digest, locator=SimpleNamespace(target="claude")
+    )
+    return root, path, record, digest
+
+
+def _claim(path: Path, digest: str, verified_at: int):
+    return {_RULE: (_OWNER, digest, stamp_of(os.lstat(path)), verified_at)}
+
+
+def _counting_hashes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    calls: list[int] = []
+    real = hashlib.sha256
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(hashlib, "sha256", counted)
+    return calls
+
+
+def test_an_unchanged_aged_personal_file_is_adopted_with_no_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, path, record, digest = _world(tmp_path)
+    session = _session(root, path, record)
+    claims = _claim(path, digest, time.time_ns() + _LATER)
+    hashes = _counting_hashes(monkeypatch)
+
+    adopted = adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]])
+
+    assert adopted == frozenset({_RULE})
+    assert hashes == []
+    assert session._claims[_RULE] == [record]
+    assert session._bindings["k"] == [_OWNER, f"sig:{_RULE}"]
+
+
+def test_a_token_inside_the_racy_window_hashes_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Negative control of the counter: a just-written file is hashed, then adopted."""
+    root, path, record, digest = _world(tmp_path)
+    session = _session(root, path, record)
+    claims = _claim(path, digest, time.time_ns())
+    hashes = _counting_hashes(monkeypatch)
+
+    adopted = adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]])
+
+    assert adopted == frozenset({_RULE})
+    assert len(hashes) == 1
+
+
+def test_a_same_size_edit_with_its_mtime_restored_is_caught_by_ctime(tmp_path: Path) -> None:
+    root, path, record, digest = _world(tmp_path)
+    before = os.stat(path)
+    claims = _claim(path, digest, time.time_ns() + _LATER)
+    time.sleep(0.01)
+    path.write_bytes(b"RULE\n")  # same size, different bytes
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))  # mtime restored, ctime moves
+    session = _session(root, path, record)
+
+    adopted = adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]])
+
+    assert adopted == frozenset()
+    assert session._claims == {}
+    assert path.read_bytes() == b"RULE\n"
+
+
+@pytest.mark.parametrize("flow", ["personal", "promoted"])
+def test_an_edited_copy_is_never_adopted(tmp_path: Path, flow: str) -> None:
+    """A personal copy, or a promoted harness's copy, the developer edited stays theirs."""
+    root, path, record, digest = _world(tmp_path)
+    claims = {_RULE: (_OWNER, digest, (), 0)}  # no token: the bytes decide
+    path.write_bytes(b"my own rule, longer\n")
+    session = _session(root, path, record)
+
+    adopted = adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]])
+
+    assert adopted == frozenset(), flow
+    assert session._bindings == {}
+
+
+def test_a_lock_claim_wins_over_the_overlay(tmp_path: Path) -> None:
+    root, path, record, digest = _world(tmp_path)
+    session = _session(root, path, record)
+    lock_record = SimpleNamespace(active_owner="team-pkg")
+    session._claims[_RULE] = [lock_record]
+    claims = _claim(path, digest, time.time_ns() + _LATER)
+
+    adopted = adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]])
+
+    assert adopted == frozenset()
+    assert session._claims[_RULE] == [lock_record]
+    assert session._bindings == {}
+
+
+def _git_project(path: Path) -> Path:
+    """A checkout as APM reads it without running git: its own ``.git`` folder."""
+    (path / ".git").mkdir(parents=True)
+    return path
+
+
+def test_another_installations_receipt_claims_nothing(tmp_path: Path) -> None:
+    """A receipt carried to another clone fails its identity check (folder and git dirs)."""
+    from apm_cli.install.overlay_state import ReceiptEntry, personal_claims, save_receipt
+
+    first = _git_project(tmp_path / "first")
+    (first / _RULE).parent.mkdir(parents=True)
+    (first / _RULE).write_bytes(b"rule\n")
+    save_receipt(first, {_RULE: ReceiptEntry("claude", "0" * 64, _OWNER)})
+    assert set(personal_claims(first, ["claude"])) == {_RULE}
+
+    second = _git_project(tmp_path / "second")
+    state = first / ".git" / "apm" / "harness-overlay.json"
+    (second / ".git" / "apm").mkdir(mode=0o700)
+    (second / ".git" / "apm" / state.name).write_bytes(state.read_bytes())
+
+    assert personal_claims(second, ["claude"]) == {}
+
+
+def test_a_harness_promoted_on_an_earlier_run_has_nothing_to_adopt(tmp_path: Path) -> None:
+    from apm_cli.install.harness_overlay import promote_personal
+    from apm_cli.install.overlay_state import ReceiptEntry, personal_claims, save_receipt
+
+    project = _git_project(tmp_path / "project")
+    (project / _RULE).parent.mkdir(parents=True)
+    (project / _RULE).write_bytes(b"rule\n")
+    save_receipt(project, {_RULE: ReceiptEntry("claude", "0" * 64, _OWNER)})
+    assert promote_personal(project, ["claude"]) == ["claude"]
+
+    assert personal_claims(project, ["claude"]) == {}
+    session = SimpleNamespace(verify_only=False)
+    assert adopt_personal_receipts(session, {}, [KNOWN_TARGETS["claude"]]) == frozenset()
