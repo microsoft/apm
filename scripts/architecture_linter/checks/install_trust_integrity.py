@@ -37,6 +37,7 @@ from scripts.architecture_linter.groups.common import violation
 from scripts.architecture_linter.models import Violation
 
 GUARD_TRUST_POLICY_OUTCOME = "install-deployment-trust-policy-outcome"
+GUARD_TRUST_POLICY_SKIP = "install-deployment-trust-policy-skip-callers"
 GUARD_UPDATE_CONTENT_INTEGRITY = "install-deployment-update-content-integrity"
 GUARD_UPDATE_MARKETPLACE_PROVENANCE = "install-deployment-update-marketplace-provenance"
 GUARD_UPDATE_REGISTRY_INTEGRITY = "install-deployment-update-registry-integrity"
@@ -91,6 +92,46 @@ _TRUST_READERS: dict[str, str] = {
         "return resolve_trust_policy(cfg.project_root, announce=False, fetch_result=fetch_policy())"
     ),
 }
+
+
+#: Readers whose command refused a --no-policy bypass at entry (#6724 H1): only these
+#: may skip the trust reader, and only with the user's flag, never a literal.
+_TRUST_POLICY_SKIP_CALLERS = frozenset(
+    {
+        _EXECUTABLES,
+        "src/apm_cli/install/frozen_retirement.py",
+        _LOCAL_BUNDLE,
+    }
+)
+_TRUST_POLICY_SKIP_FORM = "consult_policy=not no_policy,"
+
+
+def check_trust_policy_skip(provider: FactsProvider) -> tuple[Violation, ...]:
+    """``resolve_trust_policy(consult_policy=...)`` skips the bypass-refusal owner, so it
+    is a closed world: the named entry readers pass ``not no_policy``; nothing else."""
+    findings: list[Violation] = []
+    for path in _python_paths(provider, "src/apm_cli/"):
+        if path == _OWNER:
+            continue
+        facts, failures = _facts_for(provider, path, GUARD_TRUST_POLICY_SKIP)
+        if failures:
+            continue
+        for line in _lines(facts):
+            code = line.split("#", 1)[0]
+            if "consult_policy=" not in code:
+                continue
+            if path in _TRUST_POLICY_SKIP_CALLERS and _TRUST_POLICY_SKIP_FORM in code:
+                continue
+            findings.append(
+                _summary(
+                    GUARD_TRUST_POLICY_SKIP,
+                    path,
+                    "Only entry readers whose command refused --no-policy may skip the trust "
+                    f"reader, as {_TRUST_POLICY_SKIP_FORM.rstrip(',')}",
+                )
+            )
+            break
+    return tuple(findings)
 
 
 def check_trust_policy_outcome(provider: FactsProvider) -> tuple[Violation, ...]:

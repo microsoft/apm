@@ -291,6 +291,7 @@ from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT,
     GUARD_LOCAL_BUNDLE_HOOK_TRUST,
     GUARD_TRUST_POLICY_OUTCOME,
+    GUARD_TRUST_POLICY_SKIP,
     GUARD_UNPACK_EXECUTABLES,
     GUARD_UPDATE_CONTENT_INTEGRITY,
     GUARD_UPDATE_MARKETPLACE_PROVENANCE,
@@ -301,6 +302,7 @@ from scripts.architecture_linter.checks.install_trust_integrity import (
     check_local_bundle_hook_retirement,
     check_local_bundle_hook_trust,
     check_trust_policy_outcome,
+    check_trust_policy_skip,
     check_unpack_executable_refusal,
     check_update_content_integrity,
     check_update_marketplace_provenance,
@@ -536,6 +538,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_TRUST_POLICY_OUTCOME,
         "Executables-trust readers route policy outcomes through resolve_trust_policy.",
         check_trust_policy_outcome,
+    ),
+    _rule(
+        GUARD_TRUST_POLICY_SKIP,
+        "Only entry readers that refused --no-policy may skip resolve_trust_policy.",
+        check_trust_policy_skip,
     ),
     _rule(
         GUARD_UPDATE_CONTENT_INTEGRITY,
