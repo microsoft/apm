@@ -72,8 +72,14 @@ def mark(workspace: Path, record: Path | None = None) -> None:
         _fsync_dir(path.parent.parent)
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     flags |= getattr(os, "O_NONBLOCK", 0)
+    from apm_cli.install import read_set
+
+    read_set.creates(path)  # a no-op re-pass marks and clears: it leaves nothing (#6649)
     # apm_modules held open without following a link, through the write and its flush.
-    with folder_without_links(path.parent.parent, path.parent) as held:  # a link: ELOOP
+    with (
+        folder_without_links(path.parent.parent, path.parent) as held,  # a link: ELOOP
+        read_set.holding(held, path.parent),
+    ):
         if held is None:  # no folder handle (Windows): the marker itself is never a link
             _refuse_linked_marker(path)
         fd = os.open(path if held is None else MARKER, flags, 0o644, dir_fd=held)
@@ -257,9 +263,13 @@ def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:
 
 def _unlink_marker(path: Path) -> None:
     """Remove the marker at *path* by name in ``apm_modules``, never through a link."""
+    from apm_cli.install import read_set
     from apm_cli.utils.path_security import folder_without_links, unlink_in
 
-    with folder_without_links(path.parent.parent, path.parent) as folder:
+    with (
+        folder_without_links(path.parent.parent, path.parent) as folder,
+        read_set.holding(folder, path.parent),
+    ):
         unlink_in(folder, path)
 
 

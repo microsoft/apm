@@ -284,7 +284,8 @@
     "tests/unit/install/test_manifest_journal.py::test_where_ctime_is_the_creation_time_only_the_written_bytes_are_apms",
     "tests/unit/install/test_unfinished_marker.py::test_an_unlistable_snapshots_folder_is_unfinished_evidence",
     "tests/unit/install/test_unfinished_marker.py::test_a_marker_link_is_refused_where_no_folder_handle_exists",
-    "tests/unit/install/test_unfinished_marker.py::test_an_unlistable_record_store_never_reads_as_naming_no_workspace"
+    "tests/unit/install/test_unfinished_marker.py::test_an_unlistable_record_store_never_reads_as_naming_no_workspace",
+    "tests/unit/install/test_read_set_gates.py::test_a_no_op_that_marks_and_clears_its_workspace_still_records"
   ],
-  "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots"
+  "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots; mutation: src/apm_cli/install/read_set.py ReadSet.at returns None -> tests/unit/install/test_read_set_gates.py::test_a_no_op_that_marks_and_clears_its_workspace_still_records fails on 'assert clean == []' (the marker's held-folder open and removal are doubted, so no re-pass records)"
 }
