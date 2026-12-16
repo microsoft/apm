@@ -76,6 +76,8 @@ class InstallContext:
     personal_claimed: frozenset[str] = frozenset()
     # Overlay claims of harnesses promoted to the team this run, read before promotion.
     promoted_claims: dict[str, tuple] = field(default_factory=dict)
+    # Personal files this run wrote, receipted when it commits (unmanaged_files counts them).
+    personal_outputs: frozenset[str] = frozenset()
     personal_source: str = ""
     personal_withheld: dict[str, frozenset[str]] = field(default_factory=dict)
     allow_insecure: bool = False
