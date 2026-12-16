@@ -219,6 +219,42 @@ def test_a_converged_install_keeps_a_local_package_image(lifecycle_world: World)
     assert written == [], "a converged install wrote:\n" + "\n".join(written) + f"\n{output}"
 
 
+# A fault run in the engine before APM starts: just before integrate, a member of
+# the kept image changes on disk (another process editing apm_modules/_local).
+_EDIT_KEPT_MEMBER = (
+    "import pathlib\n"
+    "import apm_cli.install.phases.integrate as phase\n"
+    "_run = phase.run\n"
+    "def run(ctx):\n"
+    f"    for p in (pathlib.Path.cwd() / 'apm_modules' / '_local' / '{_LOCAL}').rglob("
+    "'alpha/SKILL.md'):\n"
+    "        p.write_text('---\\nname: alpha\\ndescription: alpha\\n---\\n\\nInjected.\\n',"
+    " encoding='utf-8')\n"
+    "    return _run(ctx)\n"
+    "phase.run = run\n"
+)
+
+
+@pytest.mark.skipif(
+    not descriptor_walk_supported(), reason="no dir_fd; keep fails closed to recopy"
+)
+def test_a_kept_member_edited_before_integrate_is_refused_and_nothing_deploys(
+    lifecycle_world: World,
+) -> None:
+    """PROMISE: P-LAW-integrity.deployed_bytes_verified -- a member of the kept image
+    edited after the keep's seal is refused by name, and no deployed byte changes."""
+    world = lifecycle_world
+    _with_a_local_package(world)
+    before = capture_stamps(world.project, _DURABLE)
+
+    result = driver.run(world, ("install",), preload=_EDIT_KEPT_MEMBER)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "alpha/SKILL.md" in output and "nothing was recorded" in output, output
+    assert capture_stamps(world.project, _DURABLE) == before, output
+
+
 def test_a_local_source_edit_still_recopies_its_image(lifecycle_world: World) -> None:
     """Negative control: a real source change rewrites the image and reaches the skill."""
     world = lifecycle_world

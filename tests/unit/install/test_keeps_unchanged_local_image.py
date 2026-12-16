@@ -294,6 +294,55 @@ def test_a_kept_image_root_replaced_before_integrate_is_not_kept(tmp_path: Path,
     assert kept_local_image(ctx, _KEY, image) is None
 
 
+@_KEEPS
+@pytest.mark.parametrize("inode", ["reused", "fresh"])
+def test_a_kept_image_recreated_with_an_edited_member_never_serves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inode: str
+) -> None:
+    """The root identity check is bounded by the seal: a folder deleted and recreated
+    at the same path can reuse the inode, so the keep may stand, yet every member read
+    still goes through the seal and refuses the edited bytes (pin; lstat faked at the
+    boundary to force the reused case)."""
+    import shutil
+
+    from apm_cli.install.phases.local_content import kept_local_image
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    recorded = os.lstat(image)
+    # Built beside the image first, so the fresh folder has its own inode.
+    rebuilt = tmp_path / "rebuilt"
+    _copy_tree_dereferencing_validated(source, rebuilt, source)
+    (rebuilt / "skills" / "a" / "SKILL.md").write_text("edited after the keep\n", "utf-8")
+    shutil.rmtree(image)
+    rebuilt.rename(image)
+    member = image / "skills" / "a" / "SKILL.md"
+    if inode == "reused":
+        real_lstat = os.lstat
+
+        def lstat(path, *args, **kwargs):
+            status = real_lstat(path, *args, **kwargs)
+            if os.fspath(path) == os.fspath(image):
+                fields = list(status)
+                fields[stat.ST_INO], fields[stat.ST_DEV] = recorded.st_ino, recorded.st_dev
+                return os.stat_result(fields)
+            return status
+
+        monkeypatch.setattr(os, "lstat", lstat)
+
+    kept = kept_local_image(ctx, _KEY, image)
+
+    if inode == "fresh":
+        assert kept is None  # a new folder: integrate recopies from source
+    else:
+        assert kept is not None  # the identity cannot tell; the seal must
+        with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+            read_sealed(member)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 def test_a_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
     """chmod +x on a source file changes what the copier writes, so the image is recopied."""
