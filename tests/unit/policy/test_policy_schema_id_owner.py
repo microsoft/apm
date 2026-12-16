@@ -206,11 +206,14 @@ def test_a_major_1_newer_notice_names_the_major_1_pin() -> None:
     ]
 
 
-def test_the_notice_pin_is_a_runnable_schema() -> None:
+@pytest.mark.parametrize(
+    "schema", [f"{_SCHEMAS}policy-v0.9.schema.json", f"{_SCHEMAS}policy-1.1.0.schema.json"]
+)
+def test_the_notice_pin_is_a_runnable_schema(schema: str) -> None:
     """0.1.100: the pin a notice names loads when pasted back into $schema."""
     from urllib.parse import urlparse
 
-    _, warnings = _load(f"{_SCHEMAS}policy-v0.9.schema.json")
+    _, warnings = _load(schema)
     pins = [w for w in warnings[0].rstrip(".,").split() if urlparse(w).scheme == "https"]
     assert len(pins) == 1, warnings
     policy, pinned_warnings = _load(pins[0].rstrip(","))

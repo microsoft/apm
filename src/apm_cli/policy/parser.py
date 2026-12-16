@@ -155,7 +155,7 @@ def _major_1_by_version() -> list[str]:
 
 
 def _published_pins() -> str:
-    """One published policy schema URL per major this APM reads.
+    """The published policy schema URLs this APM names as pins.
 
     The major-0 base id, then the major-1 ids in version order; not every
     published revision (policy-v0.1.92 reads as policy-v0.1).
