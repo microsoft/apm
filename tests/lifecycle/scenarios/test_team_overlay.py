@@ -267,7 +267,8 @@ def test_a_personal_only_dependency_names_its_personal_file_in_the_tree(
     # #6608 C3e (J v2 point 9, QL R5 false credit): team [copilot] and a dependency
     # whose own apm.yml says targets: [codex]; Bob (with ~/.codex) gets the codex copy on
     # the shared .agents/skills root, yet its tree block printed "(files unchanged)". The
-    # block names the personal file; apm.yml and the lock stay byte-identical. Control:
+    # block names the personal files the summary counts; apm.yml and the lock stay
+    # byte-identical. Control:
     # the team-only package in the same run still prints "(files unchanged)".
     world = TeamWorld(tmp_path, base=lifecycle_world)
     ana = world.dev("ana", harness="copilot")
@@ -304,7 +305,9 @@ def test_a_personal_only_dependency_names_its_personal_file_in_the_tree(
     lines = result.stdout.splitlines()
     cx = lines.index(next(line for line in lines if cx_header in line))
     assert "(files unchanged)" not in lines[cx + 1], args
-    assert "1 personal file -> .agents/skills/cx/SKILL.md" in lines[cx + 1], args
+    named = lines[cx + 1].split("->", 1)[-1].split(", ")
+    assert ".agents/skills/cx/SKILL.md" in [n.strip() for n in named], args
+    assert f"|-- {_summary_personal(result.stdout)} personal files ->" in lines[cx + 1], args
     review = lines.index(next(line for line in lines if "[+] ./packages/review" in line))
     assert lines[review + 1].strip() == "|-- (files unchanged)", args
     assert (bob.project / "apm.yml").read_bytes() == manifest, args

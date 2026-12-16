@@ -722,7 +722,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     result["hooks_contributed"] = _hooks_registered
     _direct = getattr(reconcile_package_targets, "retired", 0)  # direct target reconciles
     _hooks_retired += _direct if isinstance(_direct, int) else 0
-    log_package_tail(ctx, deployed, _total_integrated or _hooks_retired, _log_integration)
+    log_package_tail(ctx, deployed, _total_integrated or _hooks_retired, _log_integration, targets)
 
     from apm_cli.claude_plugins.admission import queue_native_claude
 

@@ -369,8 +369,10 @@ def team_paths(ctx: Any, paths: Any, project_root: Path) -> list:
     return keep(ctx, paths, project_root)
 
 
-def log_package_tail(ctx: Any, deployed: Any, changed: Any, log_integration: Any) -> None:
+def log_package_tail(
+    ctx: Any, deployed: Any, changed: Any, log_integration: Any, targets: Any = None
+) -> None:
     """The package's personal line or "(files unchanged)" (overlay_withhold)."""
     from apm_cli.install.overlay_withhold import log_package_tail as log
 
-    log(ctx, deployed, changed, log_integration)
+    log(ctx, deployed, changed, log_integration, targets)

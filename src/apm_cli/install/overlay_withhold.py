@@ -138,10 +138,12 @@ def _primitive_roots(harnesses) -> set[str]:
     return roots
 
 
-def personal_writes(ctx, entries) -> list[str]:
+def personal_writes(ctx, entries, targets=None) -> list[str]:
     """The personal files a package wrote this run, from its deployed *entries* (#6608
     R5): the receipt's own rule (not recorded, or recorded with other bytes), on the
-    folders only a personal harness writes, so the tree names what the summary counts."""
+    folders only a personal harness writes, so the tree names what the summary counts.
+    *targets* is the package's own plan: a shared root (.agents/skills) is personal for
+    a dependency no team harness of that plan reads (C3e, J v2 point 9)."""
     personal = tuple(getattr(ctx, "personal_targets", ()) or ())
     if not personal or not entries:
         return []
@@ -153,7 +155,8 @@ def personal_writes(ctx, entries) -> list[str]:
 
     if is_previewing():
         return []
-    team = [t for t in getattr(ctx, "targets", ()) or () if getattr(t, "name", t) not in personal]
+    planned = getattr(ctx, "targets", ()) if targets is None else targets
+    team = [t for t in planned or () if getattr(t, "name", t) not in personal]
     roots = _primitive_roots(personal) - _primitive_roots(team)
     receipt, root, written = load_receipt(ctx.project_root), ctx.project_root, set()
     gone = getattr(ctx, "personal_missing", None) or frozenset()  # restored: a write
@@ -254,10 +257,10 @@ def team_paths(ctx, paths, project_root: Path) -> list:
     return [path for path in paths if not own(path)]
 
 
-def log_package_tail(ctx, deployed, changed, log_integration) -> None:
+def log_package_tail(ctx, deployed, changed, log_integration, targets=None) -> None:
     """Name the personal files this package wrote (as the receipt and the summary count
     them, #6608 R5); say "(files unchanged)" only when it wrote nothing at all."""
-    personal = personal_writes(ctx, deployed) if ctx is not None else []
+    personal = personal_writes(ctx, deployed, targets) if ctx is not None else []
     if personal:
         noun = "file" if len(personal) == 1 else "files"
         log_integration(f"  |-- {len(personal)} personal {noun} -> {', '.join(personal)}")
