@@ -96,3 +96,56 @@ def test_one_owner_names_every_documented_gitlab_token_prefix() -> None:
     from apm_cli.utils.credential_rendering import GITLAB_TOKEN_PREFIXES
 
     assert GITLAB_TOKEN_PREFIXES == _PREFIXES
+
+
+_DOTTED = f"glpat-{_PAYLOAD}{_ROUTABLE_TAIL}"
+
+
+def _safe_text(text: str) -> str:
+    from apm_cli.core.json_envelope import safe_text
+
+    return safe_text(text) or ""
+
+
+def _diagnostic_detail(text: str) -> str:
+    from apm_cli.core.auth_outcome import sanitize_diagnostic_detail
+
+    return sanitize_diagnostic_detail(text)
+
+
+def _debug_log(text: str) -> str:
+    import logging
+
+    from apm_cli.core.auth_outcome import SecretRedactionFilter
+
+    record = logging.LogRecord("apm_cli", logging.DEBUG, __file__, 1, text, (), None)
+    SecretRedactionFilter().filter(record)
+    return record.getMessage()
+
+
+def _hook_command(text: str) -> str:
+    from apm_cli.hook_contract import display_hook_command
+
+    return display_hook_command(text)
+
+
+def _manifest_failure(text: str) -> str:
+    from apm_cli.commands.view import _manifest_failure
+
+    return _manifest_failure(ValueError(text))
+
+
+_SURFACES = {
+    "json-error-document": _safe_text,
+    "auth-diagnostic-detail": _diagnostic_detail,
+    "debug-log-record": _debug_log,
+    "hook-command-display": _hook_command,
+    "view-manifest-failure": _manifest_failure,
+}
+
+
+@pytest.mark.parametrize("surface", sorted(_SURFACES))
+def test_each_output_that_renders_through_the_owner_masks_the_whole_token(surface: str) -> None:
+    shown = _SURFACES[surface](f"git clone failed: remote said {_DOTTED} is not valid")
+
+    assert "glpat-" not in shown and _PAYLOAD not in shown and "0r1ajj2i3" not in shown, shown

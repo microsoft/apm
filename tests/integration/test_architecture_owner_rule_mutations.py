@@ -5546,6 +5546,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="GitLab file downloads bypass the executed HTTPS plan gate before REST.",
     ),
     MutationCase(
+        guard_id="transport-platform-gitlab-token-mask-owner",
+        rule_id="transport-platform-gitlab-token-mask-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old='    r"|" + gitlab_token_pattern() + r""\n',
+        new='    r"|glpat-[A-Za-z0-9_-]{20,}"\n',
+        intent="The .mcp.json value scrubber regrows its own GitLab mask that stops at '.'.",
+    ),
+    MutationCase(
         guard_id="transport-platform-held-directory-release",
         rule_id="transport-platform-held-directory-release",
         path="src/apm_cli/core/deployment_reanchor.py",
