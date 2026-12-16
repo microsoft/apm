@@ -414,3 +414,39 @@ def test_without_dir_fd_the_keep_fails_closed_and_reads_nothing(
     assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
     assert walked == []
     assert ctx.kept_local_images == {}
+
+
+@_KEEPS
+def test_a_member_edited_while_it_is_read_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stamp matches before the read; an in-place same-size edit lands during it.
+    The descriptor is checked again after reading, so the changed buffer is refused,
+    never served under the trusted stamp."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    _age(image)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    member = image / "skills" / "a" / "SKILL.md"
+    original = member.read_bytes()
+    before = os.stat(member)
+    real_read = os.read
+    edited = []
+
+    def _read_during_an_edit(fd, size):
+        if not edited:
+            edited.append(True)
+            time.sleep(0.01)
+            with open(member, "r+b") as handle:  # same inode, same size
+                handle.write(b"x" * len(original))
+            os.utime(member, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return real_read(fd, size)
+
+    monkeypatch.setattr(os, "read", _read_during_an_edit)
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_sealed(member)
+    assert edited
