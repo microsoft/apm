@@ -381,7 +381,9 @@ def test_disjoint_version_ranges_fail_closed_naming_both_chains(
     assert "Cannot resolve lifecycle/g-tags: conflicting version ranges." in step.output
     assert "lifecycle/g-tags@^1.0.0" in step.output, "I7: names the first chain"
     assert "lifecycle/g-tags@^2.0.0" in step.output, "I7: names the second chain"
-    assert "which does not satisfy ^2.0.0" in step.output
+    # #6797: an empty intersection says so; it never blames one chain's own pick.
+    assert "No release satisfies every range (^1.0.0, ^2.0.0)." in step.output
+    assert "Selected v" not in step.output
     assert "Change the version ranges in the root or parent manifests" in step.output
 
     # The printed hint: change the range so one release satisfies both, then install.
@@ -421,8 +423,95 @@ def test_disjoint_ranges_fail_when_the_selected_release_has_a_child(lifecycle_wo
     assert "Cannot resolve lifecycle/g-tags: conflicting version ranges." in step.output
     assert "lifecycle/g-tags@^1.0.0" in step.output, "I7: names the first chain"
     assert "lifecycle/g-tags@^2.0.0" in step.output, "I7: names the second chain"
-    assert "which does not satisfy ^2.0.0" in step.output
+    assert "No release satisfies every range (^1.0.0, ^2.0.0)." in step.output
     scenario.assert_deployed()
+    scenario.finish()
+
+
+def _tags_rows(scenario: Scenario) -> list:
+    return [
+        row
+        for row in scenario.lock().get_package_dependencies()
+        if row.repo_url == "lifecycle/g-tags"
+    ]
+
+
+@pytest.fixture
+def minor_tags(lifecycle_world):
+    """``lifecycle/g-tags`` tagged v1.4.2 and v1.9.0 (#6797's repro), distinct commits."""
+    factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
+    packages = LocalPackageFactory(lifecycle_world.root / "tag-src")
+    repository = factory.create("g-tags", source_tree=skill_package(packages, "g-tags"))
+    commits = {}
+    for tag in ("v1.4.2", "v1.9.0"):
+        (repository.worktree / "skills" / "g-tags" / "SKILL.md").write_text(
+            f"---\nname: g-tags\ndescription: g-tags {tag}.\n---\n\nUse g-tags {tag}.\n",
+            encoding="ascii",
+        )
+        commit = factory.commit(repository, message=f"g-tags {tag}")
+        factory.tag(repository, tag, commit)
+        commits[tag] = commit.sha
+    serve_repository(lifecycle_world, "lifecycle/g-tags", repository.origin)
+    return commits
+
+
+@pytest.mark.parametrize(
+    ("one", "two", "forcing"),
+    [
+        # '^' sorts before '~': on main the wide ^1.2 edge won, picked v1.9.0 and failed.
+        pytest.param("^1.2", "~1.4.0", "g-two", id="caret-then-tilde"),
+        pytest.param("~1.4.0", "^1.2", "g-one", id="tilde-then-caret"),
+        pytest.param(">=1.2.0 <2.0.0", "<1.5", "g-two", id="wide-then-upper-bound"),
+        pytest.param("<1.5", ">=1.2.0 <2.0.0", "g-one", id="upper-bound-then-wide"),
+    ],
+)
+def test_a_diamond_one_release_satisfies_installs_the_highest_common_release(
+    lifecycle_world, minor_tags, one, two, forcing
+) -> None:
+    """req-rs-001 clause 1 (#6797): g-one and g-two reach ``lifecycle/g-tags`` (v1.4.2,
+    v1.9.0) through ranges whose intersection holds v1.4.2 only. Whatever the
+    declaration order or range text, the install picks v1.4.2, records the range that
+    forced it with the chain that declared it (resolved_by and constraint agree), and
+    ``--frozen`` replays it."""
+    scenario, specs = _range_parents(lifecycle_world, one, two)
+
+    step = scenario.run("install g-one g-two")
+
+    assert_changes(
+        step.changed, (*INSTALL_WRITES, *_skills("g-one", "g-two", "g-tags")), label="diamond"
+    )
+    (row,) = _tags_rows(scenario)
+    assert row.resolved_ref == "v1.4.2", step.output
+    assert row.resolved_commit == minor_tags["v1.4.2"]
+    assert row.resolved_by and row.resolved_by.endswith(forcing), (row.resolved_by, step.output)
+    assert row.constraint == {"g-one": one, "g-two": two}[forcing], row.constraint
+    assert Path(specs[forcing]).name == forcing
+    scenario.assert_deployed()
+
+    # (4) --frozen replays the intersection pick without a write.
+    frozen = scenario.run("install --frozen")
+    assert_changes(frozen.changed, (), label="frozen replays the intersection pick")
+    scenario.pair()
+    scenario.finish()
+
+
+def test_a_shallow_range_the_deeper_one_excludes_takes_the_highest_common_release(
+    lifecycle_world, minor_tags
+) -> None:
+    """#6797: the root declares ``g-tags#^1.2`` (its own pick, v1.9.0, downloads first)
+    and g-two needs ``<1.5`` a level deeper; the install takes v1.4.2 instead of failing,
+    and ``--frozen`` replays it."""
+    scenario, _ = _range_parents(lifecycle_world, "^1.2", "<1.5")
+
+    step = scenario.run("install g-tags g-two")
+
+    assert_changes(step.changed, (*INSTALL_WRITES, *_skills("g-two", "g-tags")), label="deeper")
+    (row,) = _tags_rows(scenario)
+    assert row.resolved_ref == "v1.4.2", step.output
+    assert row.resolved_commit == minor_tags["v1.4.2"]
+    scenario.assert_deployed()
+    frozen = scenario.run("install --frozen")
+    assert_changes(frozen.changed, (), label="frozen replays the deeper pick")
     scenario.finish()
 
 
@@ -441,8 +530,44 @@ def test_compatible_version_ranges_still_resolve(lifecycle_world, tagged_reposit
         if row.repo_url == "lifecycle/g-tags"
     ]
     assert [row.resolved_ref for row in rows] == ["v1.0.0"]
+    # #6797: the recorded range is the one the recorded chain declared.
+    assert (rows[0].constraint, rows[0].resolved_by.rsplit("/", 1)[-1]) == ("^1.0.0", "g-one")
     scenario.assert_deployed()
+    # (#6797) Today's pick already satisfies both ranges: it stays, and a repeat
+    # install rewrites no byte of the lockfile.
+    lock = scenario.lock_path.read_bytes()
+    again = scenario.run("install g-one g-two")
+    assert_changes(again.changed, (), label="compatible repeat")
+    assert scenario.lock_path.read_bytes() == lock
     scenario.pair()
+    scenario.finish()
+
+
+def test_an_old_lock_whose_resolved_by_misnames_the_range_only_rewrites_that_pair(
+    lifecycle_world, tagged_repository
+) -> None:
+    """#6797 rule (e) (QL record 7776150152): an older APM could record resolved_by for one
+    chain beside another chain's range. ``--frozen`` replays that lock unchanged; the next
+    plain install rewrites only resolved_by, keeping versions, commits and deployments."""
+    scenario, _ = _range_parents(lifecycle_world, "^1.0.0", "~1.0.0")
+    scenario.run("install g-one g-two")
+    good = scenario.lock_path.read_bytes()
+    lock = scenario.lock()
+    (row,) = [row for row in lock.get_package_dependencies() if row.repo_url == "lifecycle/g-tags"]
+    right = row.resolved_by
+    row.resolved_by = right.replace("g-one", "g-two")
+    lock.write(scenario.lock_path)
+    old = scenario.lock_path.read_bytes()
+    assert old != good
+
+    frozen = scenario.run("install --frozen")
+    assert_changes(frozen.changed, (), label="frozen keeps an old attribution")
+    assert scenario.lock_path.read_bytes() == old
+
+    healed = scenario.run("install")
+    assert_changes(healed.changed, ("project:apm.lock.yaml",), label="attribution only")
+    assert scenario.lock_path.read_bytes() == good
+    scenario.assert_deployed()
     scenario.finish()
 
 
