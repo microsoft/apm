@@ -211,7 +211,7 @@
         "src/apm_cli/personal/*",
         "src/apm_cli/commands/profile.py"
       ],
-      "guards": ["registry-delegation-personal-state-readers"]
+      "guards": ["registry-delegation-personal-state-readers", "registry-delegation-checkout-state-owner"]
     }
   ]
 }

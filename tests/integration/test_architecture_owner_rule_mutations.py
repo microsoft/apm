@@ -4746,6 +4746,19 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The Build ID owner loses its canonical verification entry point.",
     ),
     MutationCase(
+        guard_id="registry-delegation-checkout-state-owner",
+        rule_id="registry_delegation.checkout_state_owner",
+        path="src/apm_cli/install/overlay_state.py",
+        old="    checkout = _checkout(project_root)\n    return None if checkout is None",
+        new=(
+            "    checkout = _checkout(project_root)\n"
+            "    if checkout is not None:\n"
+            '        (checkout.git_dir / "apm").mkdir(parents=True, exist_ok=True)\n'
+            "    return None if checkout is None"
+        ),
+        intent="The overlay makes the per-clone <git-dir>/apm folder itself, beside the store.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-cli-startup-import-budget",
         rule_id="registry_delegation.cli_startup_imports",
         path="src/apm_cli/cli.py",
@@ -8178,8 +8191,8 @@ def test_install_layering_guard_rejects_bypasses(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/install/phases/policy_target_check.py",
-            "    target_decision = ctx.target_decision\n",
-            "    target_decision = ctx.target_decision\n"
+            "    target_decision = policy_decision(ctx, ctx.target_decision)\n",
+            "    target_decision = policy_decision(ctx, ctx.target_decision)\n"
             '    config_target = getattr(ctx.apm_package, "target", None)\n',
             id="install-gate-getattr",
         ),

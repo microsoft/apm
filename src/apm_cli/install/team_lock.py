@@ -24,8 +24,19 @@ def team_records(ctx: InstallContext, records: dict, prior_ledger) -> dict:
     package = getattr(ctx, "apm_package", None)
     if package is None:
         return records
+    from apm_cli.install.overlay_state import in_git_checkout
+
+    # Outside git there is no team/personal split: the lock records what was
+    # deployed, as before team targets (legacy behaviour, #5955 record).
+    if not in_git_checkout(ctx.project_root):
+        return records
+    from apm_cli.core.scope import InstallScope
+
     override = getattr(ctx, "target_override", None)
-    split = split_declared_targets(package_target_selection(package), override)
+    user_scope = getattr(ctx, "scope", None) is InstallScope.USER
+    split = split_declared_targets(
+        package_target_selection(package), override, user_scope=user_scope
+    )
     return lock_records_for(split, records, prior_ledger.records if prior_ledger else ())
 
 

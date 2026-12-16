@@ -89,6 +89,13 @@ PARTIAL_CONFORMANCE = {
         "an entry whose dependency reference names a registry proxy host is exempt from the "
         "reachability verification even without a consumer proxy configuration; tracked in #5021"
     ),
+    # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.94 before adoption.
+    "req-tg-001": (
+        "amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working "
+        "copy, a personal harness chosen by a saved choice, config default, home session or home "
+        "folder deploys outside the lockfile; team targets still activate only by registered "
+        "predicates"
+    ),
 }
 
 

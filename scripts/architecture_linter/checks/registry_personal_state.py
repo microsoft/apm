@@ -8,10 +8,17 @@ static shape that promise depends on: only ``apm profile``
 (``lens/personal_layer.py``) and the ``personal`` package itself import
 ``apm_cli.personal``, and only ``lens/inventory.py`` imports the personal
 layer.
+
+The per-clone state folder ``<git-dir>/apm/`` has one owner,
+``personal/store.py``: other per-clone state (the personal harness overlay,
+once-per-clone notices) is a file there reached only through
+``checkout_state_file``. So no other module builds a ``<git-dir>/apm`` path,
+and the overlay may import only that accessor and ``find_checkout``.
 """
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Iterable
 
@@ -27,6 +34,13 @@ _PERSONAL_READERS = frozenset(
     {"src/apm_cli/commands/profile.py", "src/apm_cli/lens/personal_layer.py"}
 )
 _LAYER_READERS = frozenset({"src/apm_cli/lens/inventory.py"})
+# Modules that keep their own per-clone state file through the store's accessor,
+# and the only store names they may import (never the personal skill record).
+_STATE_FILE_USERS = frozenset({"src/apm_cli/install/overlay_state.py"})
+_STATE_FILE_NAMES = frozenset({"ProfileError", "checkout_state_file", "find_checkout"})
+_STATE_RULE_ID = "registry_delegation.checkout_state_owner"
+_STORE = "src/apm_cli/personal/store.py"
+_STATE_IMPORT = re.compile(r"^\s*from\s+apm_cli\.personal\.store\s+import\s+([\w\s,]+)$")
 
 _PERSONAL_IMPORT = re.compile(
     r"^\s*(?:from\s+(?:apm_cli\.personal\b|\.+personal\b)|import\s+apm_cli\.personal\b)"
@@ -40,6 +54,12 @@ _LAYER_IMPORT = re.compile(
 
 def _hits(lines: Iterable[str], pattern: re.Pattern[str]) -> list[int]:
     return [number for number, line in enumerate(lines, start=1) if pattern.search(line)]
+
+
+def _state_file_import(path: str, line: str) -> bool:
+    match = _STATE_IMPORT.match(line)
+    names = {name.strip() for name in match.group(1).split(",")} if match else set()
+    return path in _STATE_FILE_USERS and bool(names) and names <= _STATE_FILE_NAMES
 
 
 def _check_personal_state_readers(provider: FactsProvider) -> Iterable[Violation]:
@@ -62,6 +82,7 @@ def _check_personal_state_readers(provider: FactsProvider) -> Iterable[Violation
                     line=line,
                 )
                 for line in _hits(facts.lines, _PERSONAL_IMPORT)
+                if not _state_file_import(path, facts.lines[line - 1])
             )
         if path not in _LAYER_READERS:
             findings.extend(
@@ -76,6 +97,58 @@ def _check_personal_state_readers(provider: FactsProvider) -> Iterable[Violation
     return tuple(findings)
 
 
+def _names_record_dir(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant):
+        return node.value == "apm"
+    name = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
+    return name == "RECORD_DIRNAME"
+
+
+def _builds_checkout_state(node: ast.AST) -> bool:
+    """``<git dir> / "apm"`` (or RECORD_DIRNAME), as ``/``, ``joinpath`` or ``os.path.join``."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        return _names_record_dir(node.right) and "git" in ast.unparse(node.left).lower()
+    if isinstance(node, ast.Call):
+        parts = [*node.args]
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "joinpath":
+            parts.insert(0, func.value)
+        elif ast.unparse(func) != "os.path.join":
+            return False
+        return any(_names_record_dir(part) for part in parts[1:]) and any(
+            "git" in ast.unparse(part).lower() for part in parts
+        )
+    return False
+
+
+def _check_checkout_state_owner(provider: FactsProvider) -> Iterable[Violation]:
+    """Only personal/store.py builds a path under ``<git-dir>/apm/``."""
+    findings: list[Violation] = []
+    for path in _python_paths(provider, under=_SRC):
+        if path == _STORE:
+            continue
+        facts, failures = checked_facts(provider, path, _STATE_RULE_ID, require_python=True)
+        if failures:
+            findings.extend(failures)
+            continue
+        try:
+            tree = ast.parse("\n".join(facts.lines))
+        except SyntaxError:
+            continue
+        findings.extend(
+            violation(
+                _STATE_RULE_ID,
+                path,
+                "<git-dir>/apm/ is per-clone state owned by personal/store.py; reach a "
+                "file there through checkout_state_file",
+                line=node.lineno,
+            )
+            for node in ast.walk(tree)
+            if _builds_checkout_state(node)
+        )
+    return tuple(findings)
+
+
 RULES: tuple[Rule, ...] = (
     Rule(
         id=_RULE_ID,
@@ -86,6 +159,16 @@ RULES: tuple[Rule, ...] = (
             "layer; install, audit, pack and CI never import it."
         ),
         check=_check_personal_state_readers,
+    ),
+    Rule(
+        id=_STATE_RULE_ID,
+        group=GROUP,
+        guard_ids=("registry-delegation-checkout-state-owner",),
+        description=(
+            "Per-clone state under <git-dir>/apm/ has one owner, personal/store.py; other "
+            "state files there are reached only through checkout_state_file."
+        ),
+        check=_check_checkout_state_owner,
     ),
 )
 

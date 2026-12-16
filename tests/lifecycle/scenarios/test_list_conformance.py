@@ -34,7 +34,18 @@ from tests.lifecycle import driver, harness_contract, list_oracle
 from tests.lifecycle.harness_ratchet import load_ratchet
 from tests.lifecycle.obligations import ENGINE_ONLY_PROBE
 from tests.lifecycle.oracles import Evidence
-from tests.lifecycle.scenarios._list_kit import Scene, _author, _enable_flag, _installed
+from tests.lifecycle.scenarios._list_kit import (
+    COMMAND,
+    INSTRUCTION,
+    SKILL,
+    Scene,
+    _author,
+    _enable_flag,
+    _installed,
+    _real,
+    as_git_checkout,
+    drop_declared_targets,
+)
 from tests.lifecycle.world import World, use_policy
 
 pytestmark = [
@@ -61,6 +72,8 @@ def _hc(promise_id: str, scope: str | None = None) -> list:
 
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-LIST-01"))
 def test_hc_list_01(lifecycle_world: World, target, scope) -> None:
+    """Declared world: a personal harness's paths come from the overlay receipt (#6608)."""
+    as_git_checkout(lifecycle_world, target, scope)
     scene = _installed(lifecycle_world, target, scope)
     before, result = scene.list_json()
     scene.check_witness(
@@ -73,6 +86,76 @@ def test_hc_list_01(lifecycle_world: World, target, scope) -> None:
 
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-LIST-03.targets"))
 def test_hc_list_03_targets(lifecycle_world: World, target, scope) -> None:
+    """Declared world: a personal harness's paths come from the overlay receipt (#6608)."""
+    as_git_checkout(lifecycle_world, target, scope)
+    scene = _installed(lifecycle_world, target, scope)
+    before, result = scene.list_json()
+    expected = {path: (target,) for path in scene.expected_paths()}
+    scene.check_witness(
+        "HC-LIST-03.targets", before, result, Evidence(json_equal={"@apm_targets": expected})
+    )
+
+
+def test_hc_list_01_a_personal_skill_lists_as_its_folder_and_files_as_files(
+    lifecycle_world: World,
+) -> None:
+    """Only a folder primitive collapses: a personal instruction or command is its file."""
+    target, scope = "claude", harness_contract.PROJECT
+    as_git_checkout(lifecycle_world, target, scope)
+    scene = _installed(lifecycle_world, target, scope)
+    assert scene.personal
+    before, result = scene.list_json()
+    root = scene.deploy_root / ".claude"
+    expected = {
+        _real(root / "skills" / SKILL): "ok",
+        _real(root / "rules" / f"{INSTRUCTION}.md"): "ok",
+        _real(root / "commands" / f"{COMMAND}.md"): "ok",
+    }
+    scene.check_witness("HC-LIST-01", before, result, Evidence(json_equal={"@apm_paths": expected}))
+
+
+# Negative control (#6608): personal rows exist only through this clone's overlay
+# receipt. The same personal install seen from outside git (its .git moved away)
+# lists no personal row and writes nothing.
+
+
+def test_hc_list_01_outside_git_lists_no_personal_row(lifecycle_world: World) -> None:
+    target, scope = "claude", harness_contract.PROJECT
+    as_git_checkout(lifecycle_world, target, scope)
+    scene = _installed(lifecycle_world, target, scope)
+    assert scene.personal
+    expected = scene.expected_paths()
+    _, inside = scene.list_json()
+    assert list_oracle.JSON_VIEWS["apm_paths"](inside) == expected
+    (lifecycle_world.project / ".git").rename(lifecycle_world.project / "moved-git")
+    before, result = scene.list_json()
+    scene.check_witness(
+        "HC-LIST-01", before, result, Evidence(json_equal={"@apm_paths": {}, "schema_version": 1})
+    )
+
+
+# Negative control (#6608, rule (e)): with no ``targets:`` key every harness is the
+# team's, so the old rows hold verbatim: the install deploys and locks.
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-LIST-01", scope=harness_contract.PROJECT))
+def test_hc_list_01_with_no_declared_targets(lifecycle_world: World, target, scope) -> None:
+    drop_declared_targets(lifecycle_world)
+    scene = _installed(lifecycle_world, target, scope)
+    before, result = scene.list_json()
+    scene.check_witness(
+        "HC-LIST-01",
+        before,
+        result,
+        Evidence(json_equal={"@apm_paths": scene.expected_paths(), "schema_version": 1}),
+    )
+
+
+@pytest.mark.parametrize(
+    ("target", "scope"), _hc("HC-LIST-03.targets", scope=harness_contract.PROJECT)
+)
+def test_hc_list_03_targets_with_no_declared_targets(lifecycle_world: World, target, scope) -> None:
+    drop_declared_targets(lifecycle_world)
     scene = _installed(lifecycle_world, target, scope)
     before, result = scene.list_json()
     expected = {path: (target,) for path in scene.expected_paths()}
