@@ -125,8 +125,11 @@ def test_the_trusted_reader_refuses_what_the_windows_check_refuses(
         asked.append(os.fstat(fd).st_ino)
         return owner, [admin_windows.Ace(*ace) for ace in _standard()]
 
-    # Only the security API read is replaced; the trust decision runs for real.
+    # Only the security API reads are replaced; the trust decision runs for real.
     monkeypatch.setattr(admin_windows, "security_of_fd", security_of)
+    folders = (SYSTEM, [admin_windows.Ace(*ace) for ace in _standard()])
+    monkeypatch.setattr(admin_windows, "known_program_data", lambda: str(tmp_path))
+    monkeypatch.setattr(admin_windows, "security_of_path", lambda path: folders)
 
     class _WindowsOs(types.ModuleType):
         name = "nt"

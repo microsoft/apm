@@ -197,3 +197,47 @@ def _ace(kind: str, mask: int, sid: str | None, inherit_only: bool) -> Ace:
     from .admin_windows import Ace
 
     return Ace(kind, mask, sid, inherit_only)
+
+
+def security_of_path(path) -> tuple[str, list[Ace] | None]:
+    """The owner SID and DACL entries of the folder *path*; a link or junction raises."""
+    import ctypes
+    import os
+    import stat
+    from ctypes import wintypes
+
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+        raise OSError(0, "a link or junction")
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    owner = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    descriptor = ctypes.c_void_p()
+    advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+    status = advapi32.GetNamedSecurityInfoW(
+        str(path),
+        1,
+        0x1 | 0x4,
+        ctypes.byref(owner),
+        None,
+        ctypes.byref(dacl),
+        None,
+        ctypes.byref(descriptor),
+    )
+    if status != 0:
+        raise OSError(status, "GetNamedSecurityInfoW failed")
+    try:
+        return _sid_text(advapi32, owner.value), _aces(advapi32, dacl.value)
+    finally:
+        ctypes.WinDLL("kernel32").LocalFree(descriptor)

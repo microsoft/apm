@@ -13,7 +13,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import NamedTuple
 
-from ._win_security import current_user_sid, known_program_data, security_of_fd
+from ._win_security import (
+    current_user_sid,
+    known_program_data,
+    security_of_fd,
+    security_of_path,
+)
 
 _DEFAULT_PROGRAM_DATA = r"C:\ProgramData"
 
@@ -26,6 +31,8 @@ _ADMIN_SIDS = frozenset(
 )
 # Write data, append, delete, change permissions, take ownership, generic write/all.
 _CHANGE_RIGHTS = 0x2 | 0x4 | 0x10000 | 0x40000 | 0x80000 | 0x40000000 | 0x10000000
+# On a folder: delete it, delete what is in it, change permissions, take ownership.
+_EMPTY_RIGHTS = 0x10000 | 0x40 | 0x40000 | 0x80000 | 0x10000000
 
 
 class Ace(NamedTuple):
@@ -49,12 +56,19 @@ def program_data_dir() -> Path:
 
 
 def trust_problem(
-    owner: str, aces: list[Ace] | None, *, system: bool, user: str | None
+    owner: str,
+    aces: list[Ace] | None,
+    *,
+    system: bool,
+    user: str | None,
+    directory: bool = False,
 ) -> str | None:
-    """Why a file with this owner and access list is not admin-managed, or ``None``.
+    """Why a file (or a *directory* above it) is not admin-managed, or ``None``.
 
-    ``aces=None`` is a missing access list: everyone may change the file.
+    ``aces=None`` is a missing access list: everyone may change the file. A
+    directory is judged by the rights that let another account remove the file.
     """
+    rights = _EMPTY_RIGHTS if directory else _CHANGE_RIGHTS
     trusted = set(_ADMIN_SIDS) if system or user is None else {*_ADMIN_SIDS, user}
     if owner not in trusted:
         return "is not owned by an administrator (owner must be SYSTEM or Administrators)"
@@ -65,7 +79,7 @@ def trust_problem(
             continue
         if ace.kind != "allow" or ace.sid is None:
             return "has an access entry that cannot be checked"
-        if ace.mask & _CHANGE_RIGHTS and ace.sid not in trusted:
+        if ace.mask & rights and ace.sid not in trusted:
             return f"is writable by {ace.sid}; an administrator must remove that access"
     return None
 
@@ -75,6 +89,32 @@ def trusted_file_problem(fd: int, *, system: bool) -> str | None:
     try:
         owner, aces = security_of_fd(fd)
         user = None if system else current_user_sid()
-    except OSError as exc:
+    except (AttributeError, OSError, ValueError) as exc:
         return f"cannot have its owner and permissions checked ({exc})"
     return trust_problem(owner, aces, system=system, user=user)
+
+
+def directory_chain_problem(path: Path) -> str | None:
+    """Why a folder from the ProgramData known folder down to *path*'s folder is not
+    admin-only, or ``None``; the first missing folder ends the walk.
+
+    A file outside ProgramData has each of its ancestors checked instead.
+    """
+    root = program_data_dir()
+    folder = Path(path).parent
+    try:
+        below = folder.relative_to(root).parts
+        chain = [root, *(root.joinpath(*below[: depth + 1]) for depth in range(len(below)))]
+    except ValueError:
+        chain = [*reversed(folder.parents), folder]
+    for directory in chain:
+        if not directory.exists():
+            return None
+        try:
+            owner, aces = security_of_path(directory)
+        except (AttributeError, OSError, ValueError) as exc:
+            return f"folder {directory} cannot have its owner and permissions checked ({exc})"
+        problem = trust_problem(owner, aces, system=True, user=None, directory=True)
+        if problem is not None:
+            return f"folder {directory} {problem}"
+    return None

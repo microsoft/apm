@@ -60,3 +60,32 @@ def test_a_system_file_a_standard_user_owns_is_refused(tmp_path) -> None:
     with _owned_by_me(tmp_path).open("rb") as handle:
         problem = trusted_file_problem(handle.fileno(), system=True)
     assert problem is not None and "not owned" in problem, problem
+
+
+@pytest.mark.windows_compat
+@_WINDOWS
+def test_a_folder_a_standard_user_owns_is_refused_above_the_system_file(tmp_path) -> None:
+    """#6724 QL fold 2: a squatted %ProgramData%\\apm (owned by a user) is refused."""
+    from apm_cli.policy.admin_windows import security_of_path, trust_problem
+
+    folder = tmp_path / "apm"
+    folder.mkdir()
+    _icacls(folder, "/setowner", os.environ["USERNAME"])
+    owner, aces = security_of_path(folder)
+
+    problem = trust_problem(owner, aces, system=True, user=None, directory=True)
+
+    assert problem is not None and "not owned" in problem, problem
+    assert folder.is_dir() and not any(folder.iterdir())  # the check only reads
+
+
+@pytest.mark.windows_compat
+@_WINDOWS
+def test_the_real_programdata_root_is_admin_only() -> None:
+    from apm_cli.policy.admin_windows import program_data_dir, security_of_path, trust_problem
+
+    root = program_data_dir()
+    owner, aces = security_of_path(root)
+
+    assert root.is_dir(), root
+    assert trust_problem(owner, aces, system=True, user=None, directory=True) is None
