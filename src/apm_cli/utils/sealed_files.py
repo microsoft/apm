@@ -254,7 +254,7 @@ def read_sealed(path: str | Path) -> bytes | None:
     if not digest:  # under a sealed image, but no member was verified there
         raise changed_error(path)
     try:
-        data, status = _read_regular_file_status(path)
+        data, status, after = _read_regular_file_status(path)
     except OSError as exc:
         raise changed_error(path) from exc
     member = _key(path)
@@ -263,14 +263,10 @@ def read_sealed(path: str | Path) -> bytes | None:
         trusted = member in _TRUSTED
     # The open descriptor still shows the very file the digest was taken from, and
     # that file was not written inside the seal's mtime tick.
-    observed = (
-        status.st_dev,
-        status.st_ino,
-        status.st_size,
-        status.st_mtime_ns,
-        status.st_ctime_ns,
-    )
-    matches = stamp is not None and observed == stamp
+    # The descriptor is stamped before and after the read: an edit landing during
+    # the read moves the second stamp, so the buffer is hashed (and refused if it
+    # changed), never served under the trusted stamp.
+    matches = stamp is not None and _stamp_of(status) == stamp == _stamp_of(after)
     if matches and trusted:
         return data
     if hashlib.sha256(data).hexdigest() != digest:
@@ -281,14 +277,26 @@ def read_sealed(path: str | Path) -> bytes | None:
     return data
 
 
+def _stamp_of(status: os.stat_result) -> tuple[int, ...]:
+    return (
+        status.st_dev,
+        status.st_ino,
+        status.st_size,
+        status.st_mtime_ns,
+        status.st_ctime_ns,
+    )
+
+
 def _read_regular_file(path: str | Path) -> bytes:
     """*path*'s bytes in one read, never through a final link and never blocking."""
     return _read_regular_file_status(path)[0]
 
 
-def _read_regular_file_status(path: str | Path) -> tuple[bytes, os.stat_result]:
-    """*path*'s bytes and its open descriptor's status, never through a final link
-    and never blocking.
+def _read_regular_file_status(
+    path: str | Path,
+) -> tuple[bytes, os.stat_result, os.stat_result]:
+    """*path*'s bytes and its open descriptor's status before and after the read,
+    never through a final link and never blocking.
 
     A link swapped in for a member is refused at open (``O_NOFOLLOW``; an
     ``lstat`` where the platform lacks it); a FIFO or device opens without
@@ -306,6 +314,7 @@ def _read_regular_file_status(path: str | Path) -> tuple[bytes, os.stat_result]:
         chunks = []
         while chunk := os.read(fd, 1 << 20):
             chunks.append(chunk)
+        after = os.fstat(fd)
     finally:
         os.close(fd)
-    return b"".join(chunks), status
+    return b"".join(chunks), status, after
