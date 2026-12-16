@@ -149,6 +149,8 @@ def _write_state(project_root: Path, key: str, value: object) -> Path | None:
 
 # How the exclude file is named to the developer (the transcript renders it).
 EXCLUDE_DISPLAY = ".git/info/exclude"
+# Overlay state section of compilation/personal_instructions.py, the only writer.
+PERSONAL_INSTRUCTIONS_KEY = "instructions"
 BLOCK_START = "# >>> APM-managed personal harness files: "
 BLOCK_END = "# <<< APM-managed personal harness files: "
 _PATTERN_SPECIALS = frozenset("*?[\\")
@@ -241,6 +243,9 @@ def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
         for path, entry in _receipt_files(project_root).items()
         if not _owned_by(entry, identity, offset)
     ]
+    # The personal instruction file compile writes (#6672) stays excluded beside them.
+    rows = _read_state(project_root).get(PERSONAL_INSTRUCTIONS_KEY)
+    files = [*files, *(rows if isinstance(rows, dict) else ())]
     rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
     try:  # no newline translation: foreign lines and sibling blocks keep every byte
         existing = exclude.read_bytes().decode("utf-8")

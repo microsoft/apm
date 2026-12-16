@@ -498,7 +498,11 @@ def remove_personal_target(
     retired = retire_personal(project_root, keep)
     left = load_receipt(project_root)
     save_receipt(project_root, {path: receipt[path] or left[path] for path in left})
-    return updated, unchanged, retired
+    from apm_cli.compilation.personal_instructions import retire_personal_instructions
+
+    section = retire_personal_instructions(project_root, removed)
+    merged = RetireResult(retired.deleted, retired.kept_edited + section.kept_edited)
+    return updated, unchanged, merged
 
 
 def _with_readers(produced: dict, personal: set[str]) -> dict:

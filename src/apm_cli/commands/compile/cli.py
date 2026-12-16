@@ -45,6 +45,7 @@ from ...utils.console import (
     _rich_error,
     _rich_info,
     _rich_panel,
+    _rich_warning,
 )
 from .._helpers import (
     _check_orphaned_packages,
@@ -1039,6 +1040,25 @@ def _report_target_without_compile_output(
 
 @serialized_lifecycle_unless("dry_run")
 @lockfile_writer(LockfileWriter.COMPILE)
+def _compile_personal_instructions(target, dry_run: bool, source_root: Path | None) -> None:
+    """The team's instructions for your personal harnesses, after the team compile (#6672)."""
+    from ...compilation.personal_instructions import compile_personal_instructions
+    from ...models.apm_package import APMPackage, package_target_selection
+
+    root = (source_root or Path(".")).resolve()
+    manifest = manifest_file(root)
+    if not manifest.exists():
+        return
+    compile_personal_instructions(
+        root,
+        package_target_selection(APMPackage.from_apm_yml(manifest)),
+        target,
+        dry_run=dry_run,
+        info=lambda message: _rich_info(message, symbol="info"),
+        warn=lambda message: _rich_warning(message, symbol="warning"),
+    )
+
+
 def _run_compilation(  # noqa: PLR0912 -- one flow per compile mode
     logger: CommandLogger,
     target: str | list[str] | None,
@@ -1747,6 +1767,7 @@ def compile(  # noqa: PLR0913 -- Click handler
             source_root=source_root,
             run_scripts=run_scripts,
         )
+        _compile_personal_instructions(target, dry_run, source_root)
 
     except ImportError as e:
         logger.error(f"Compilation module not available: {e}")

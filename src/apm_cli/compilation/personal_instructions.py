@@ -1,0 +1,211 @@
+"""The one writer of a personal harness's local instruction file (#6672).
+
+When the team does not declare your harness, ``apm compile`` puts the team's
+instructions where that harness reads personal, uncommitted, project-local
+instructions: the file its catalog entry names
+(``TargetProfile.personal_instruction_file``; for 1.0 only Claude Code's
+``CLAUDE.local.md``). APM owns only the section between its markers; every
+other line is yours. The exact path joins APM's ``.git/info/exclude`` block and
+this clone's overlay state records the section, so removing the harness takes
+out only that section. A harness with no such file gets one ``[i]`` line. CI,
+a dry run, user scope and a project outside git write nothing.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Iterable
+from pathlib import Path
+
+from apm_cli.install.overlay_state import (
+    EXCLUDE_DISPLAY,
+    PERSONAL_INSTRUCTIONS_KEY,
+    RetireResult,
+    _read_state,
+    _write_state,
+    contained_file,
+    in_git_checkout,
+    lock_claims,
+    sync_exclude,
+    tracked_paths,
+)
+
+MARK_START = "<!-- >>> APM-managed team instructions (apm compile); edits here are replaced -->"
+MARK_END = "<!-- <<< APM-managed team instructions (apm compile) -->"
+DOCS = "https://microsoft.github.io/apm/consumer/personal-harness/#personal-instructions"
+_STATE_KEY = PERSONAL_INSTRUCTIONS_KEY
+# Claude Code stops reading AGENTS.md once a CLAUDE.local.md exists unless the
+# repository tracks a CLAUDE.md (its claude-md-and-agents-md setting aside).
+_SILENCES_AGENTS_MD = "CLAUDE.local.md"
+
+
+def instruction_paths(project_root: Path) -> list[str]:
+    """Every personal instruction file this clone's overlay state records."""
+    rows = _read_state(project_root).get(_STATE_KEY)
+    return sorted(rows) if isinstance(rows, dict) else []
+
+
+def compile_personal_instructions(
+    project_root: Path,
+    manifest_target,
+    explicit_target,
+    *,
+    dry_run: bool,
+    info,
+    warn,
+) -> list[str]:
+    """Write the team's instructions for each personal harness; returns the paths written."""
+    from apm_cli.lens.ci_scope import is_ci
+
+    if dry_run or is_ci() or not in_git_checkout(project_root):
+        return []
+    personal = _personal_harnesses(project_root, manifest_target, explicit_target)
+    if not personal:
+        return []
+    section = _render(project_root)
+    if not section:
+        return []
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    written: list[str] = []
+    for harness in personal:
+        name = KNOWN_TARGETS[harness].personal_instruction_file
+        if name is None:
+            info(
+                f"{harness} has no personal instruction file, so the team's instructions "
+                f"are not compiled for it. See {DOCS}"
+            )
+            continue
+        reason = _withheld(project_root, name)
+        if reason is not None:
+            info(f"Not writing {name} for your {harness}: {reason}")
+            continue
+        if _write(project_root, harness, name, section, warn):
+            written.append(name)
+            info(f"Wrote the team's instructions for your {harness} to {name} ({EXCLUDE_DISPLAY})")
+    return written
+
+
+def retire_personal_instructions(project_root: Path, harnesses: Iterable[str]) -> RetireResult:
+    """Take out APM's section for *harnesses*; an edited section is kept and named."""
+    rows = dict(_read_state(project_root).get(_STATE_KEY) or {})
+    removed, kept = [], []
+    for name, row in sorted(rows.items()):
+        if not isinstance(row, dict) or row.get("harness") not in set(harnesses):
+            continue
+        path = project_root / name
+        text = _read(path) if contained_file(project_root, name) else None
+        if text is None:
+            del rows[name]
+            continue
+        parts = _split(text)
+        if parts is None or _digest(parts[1]) != row.get("section_sha256"):
+            kept.append(name)
+            continue
+        rest = parts[0] + parts[2]
+        if row.get("created") and not rest.strip():
+            path.unlink()
+        else:
+            _write_file(project_root, path, rest)
+        removed.append(name)
+        del rows[name]
+    _save(project_root, rows)
+    return RetireResult(tuple(removed), tuple(kept))
+
+
+def _personal_harnesses(project_root: Path, manifest_target, explicit_target) -> tuple[str, ...]:
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.install.harness_overlay import personal_choice, personal_targets
+
+    split = split_declared_targets(manifest_target, explicit_target)
+    if split.mode == "legacy":
+        return ()
+    return personal_targets(split, personal_choice(project_root)).harnesses
+
+
+def _render(project_root: Path) -> str:
+    """The team's instructions as compile renders them for a root context file."""
+    from apm_cli.compilation.template_builder import build_conditional_sections
+    from apm_cli.primitives.discovery import discover_primitives_with_dependencies
+
+    primitives = discover_primitives_with_dependencies(str(project_root))
+    if not primitives.instructions:
+        return ""
+    body = build_conditional_sections(primitives.instructions, source_dir=project_root)
+    return f"# Team instructions\n\n{body.strip()}\n"
+
+
+def _withheld(project_root: Path, name: str) -> str | None:
+    if name in tracked_paths(project_root, [name]) or name in lock_claims(project_root):
+        return "it is the team's file (git tracks it), so it is left as it is"
+    if not contained_file(project_root, name) and (project_root / name).exists():
+        return "it is not a regular file inside this project"
+    if name == _SILENCES_AGENTS_MD and (project_root / "AGENTS.md").is_file():
+        if "CLAUDE.md" not in tracked_paths(project_root, ["CLAUDE.md"]):
+            return (
+                "Claude Code stops reading AGENTS.md once CLAUDE.local.md exists, and this "
+                "repository tracks no CLAUDE.md (Claude setting claude-md-and-agents-md)"
+            )
+    return None
+
+
+def _write(project_root: Path, harness: str, name: str, section: str, warn) -> bool:
+    path = project_root / name
+    rows = dict(_read_state(project_root).get(_STATE_KEY) or {})
+    existing = _read(path)
+    block = f"{MARK_START}\n{section}{MARK_END}\n"
+    if existing is None:
+        content, created = block, True
+    else:
+        parts = _split(existing)
+        if parts is None:
+            warn(
+                f"Kept your {name}: it has no single APM section, so the team's "
+                f"instructions were not written there. Remove it, or add the lines "
+                f"'{MARK_START}' and '{MARK_END}' where APM may write."
+            )
+            return False
+        content = parts[0] + block + parts[2]
+        created = bool((rows.get(name) or {}).get("created"))
+    if content != existing:
+        _write_file(project_root, path, content)
+    rows[name] = {"harness": harness, "section_sha256": _digest(block), "created": created}
+    _save(project_root, rows)
+    return True
+
+
+def _split(text: str) -> tuple[str, str, str] | None:
+    """``(before, APM block with its markers, after)``, or None unless one block."""
+    lines = text.splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == MARK_START]
+    ends = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == MARK_END]
+    if len(starts) != 1 or len(ends) != 1 or ends[0] < starts[0]:
+        return None
+    first, last = starts[0], ends[0] + 1
+    return "".join(lines[:first]), "".join(lines[first:last]), "".join(lines[last:])
+
+
+def _read(path: Path) -> str | None:
+    from apm_cli.utils.path_security import read_regular_file
+
+    try:
+        return read_regular_file(path).decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _write_file(project_root: Path, path: Path, content: str) -> None:
+    from apm_cli.compilation.output_writer import CompiledOutputWriter
+
+    CompiledOutputWriter(project_root).write(path, content, preserve_line_endings=True)
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _save(project_root: Path, rows: dict) -> None:
+    from apm_cli.install.overlay_state import load_receipt
+
+    _write_state(project_root, _STATE_KEY, rows)
+    sync_exclude(project_root, list(load_receipt(project_root)))
