@@ -20,6 +20,11 @@ them are not comparable.
 (``_parsed_instructions``) and listed directories (``_hint_listing``), retired-shape renders
 (``render_retired``, #6382) and ``Path.home()`` lookups (the ``calls`` table, #5838). They are
 engine invariants, not budget rows.
+
+``APM_PERF_PIN_CLOCK=1`` makes ``time.time()`` whole seconds (rule (e)). A verdict
+record hashes ``repr()`` of its timestamps, whose width follows the clock's last
+digits, so hashed_bytes moves by two bytes per character. With the pin every
+timestamp has one width, and two runs hash the same bytes.
 """
 
 import atexit
@@ -29,6 +34,22 @@ import sys
 import threading
 
 _LOG = os.environ.get("APM_PERF_SPAWN_LOG")
+
+
+def whole_seconds(clock):
+    """*clock* truncated to whole seconds: ``repr()`` of each reading and of a whole
+    number of seconds added to it has one width (until the year 2286)."""
+
+    def pinned():
+        return float(int(clock()))
+
+    return pinned
+
+
+if os.environ.get("APM_PERF_PIN_CLOCK") == "1":
+    import time
+
+    time.time = whole_seconds(time.time)
 
 if _LOG:
     _counts = {}
@@ -325,4 +346,5 @@ def _chain_next_sitecustomize():
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
 
 
-_chain_next_sitecustomize()
+if __name__ == "sitecustomize":  # a test loading this file by path chains nothing
+    _chain_next_sitecustomize()
