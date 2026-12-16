@@ -1137,3 +1137,80 @@ def test_hook_bundle_link_leaving_the_package_cannot_be_pinned(tmp_path: Path) -
     with pytest.raises(ValueError, match=r"escapes|outside"):
         hook_file_fingerprint(tmp_path / "pkg", hook)
     assert outside.read_text(encoding="utf-8") == "export const x = 1;\n"
+
+
+def test_hook_pin_shows_and_binds_one_read_of_the_hook_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6261 item 6: the commands an approval shows are the ones its pin binds.
+
+    The file changes between two reads (it holds other bytes from its second
+    open on), so a pin computed from a second read could approve commands
+    never shown.
+    """
+    from apm_cli.security.trust_fingerprint import KIND_HOOK, definition_fingerprint
+
+    package = tmp_path / "pkg"
+    hooks = package / ".apm" / "hooks"
+    hooks.mkdir(parents=True)
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    shown = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "lint-shown"}]}]}}
+    swapped = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "lint-swapped"}]}]}}
+    lint = hooks / "lint.json"
+    lint.write_text(json.dumps(shown), encoding="utf-8")
+    opens: list[str] = []
+    real_open = os.open
+
+    def opening(path, flags, *args, **kwargs):
+        if os.path.basename(path) == "lint.json":
+            opens.append(os.fspath(path))
+            if len(opens) == 2:
+                lint.write_text(json.dumps(swapped), encoding="utf-8")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", opening)
+
+    [pin] = package_pins(package, transitive=False)
+
+    # One read: a second open would have swapped the file on disk.
+    assert "lint-shown" in lint.read_text(encoding="utf-8")
+    assert pin.summary == "Stop: lint-shown"
+    expected = definition_fingerprint(
+        KIND_HOOK,
+        ".apm/hooks/lint.json",
+        {"document": shown, "scripts": [], "bundle": [], "module_types": []},
+    )
+    assert pin.fingerprint == expected
+
+
+def test_hook_pin_names_prompt_and_agent_handlers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#6261 item 5: approval names every handler it covers, shell or not."""
+    from types import SimpleNamespace
+
+    package = tmp_path / "pkg"
+    hooks = package / ".apm" / "hooks"
+    hooks.mkdir(parents=True)
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    document = {
+        "hooks": {
+            "Stop": [
+                {
+                    "hooks": [
+                        {"type": "command", "command": "lint-run"},
+                        {"type": "prompt", "prompt": "Check the work."},
+                    ]
+                }
+            ],
+            "PreToolUse": [{"hooks": [{"type": "agent", "prompt": "Review the call."}]}],
+        }
+    }
+    (hooks / "review.json").write_text(json.dumps(document), encoding="utf-8")
+
+    ex._echo_prompt_pins(SimpleNamespace(install_path=str(package), is_transitive=False))
+
+    shown = capsys.readouterr().out
+    assert "Stop: lint-run" in shown, shown
+    assert "Stop: [prompt hook]" in shown, shown
+    assert "PreToolUse: [agent hook]" in shown, shown

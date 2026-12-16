@@ -270,6 +270,8 @@ _APM_HOME_CONSUMER_NEEDLES: dict[str, str] = {
     "src/apm_cli/core/deployment_ledger.py": (
         'state_path = get_apm_home() / "deployment-receipts" / f"{key}.json"'
     ),
+    # The frozen restore's scope: the user workspace check is the scope owner's (#6713).
+    "src/apm_cli/install/local_edits.py": "user_scope = is_user_workspace(lockfile.parent)",
 }
 
 

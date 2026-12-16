@@ -204,6 +204,17 @@ NATIVE_MCP_ENTRY_EDITED = _entry(
     before="undo your edit to each entry or remove the entry",
 )
 KEPT_MCP_CLAIM_STALE = _entry("kept-mcp-claim-stale", "apm install", "update apm.lock.yaml")
+# The user-scope step an MCP skip notice prints (#6673); the call site binds the
+# command with its flags (mcp_env_reference.user_scope_remedy owns which shape).
+MCP_USER_SCOPE_INSTALL = _entry(
+    "mcp-user-scope-install", "apm install -g {flags}", "install it at user scope"
+)
+MCP_USER_SCOPE_DECLARED = _entry(
+    "mcp-user-scope-declared",
+    "apm install -g --target {target}",
+    "install it at user scope",
+    before="copy the server's declaration under dependencies.mcp into {manifest}",
+)
 KEPT_MCP_ENTRY_UNPROVEN = _entry(
     "kept-mcp-entry-unproven",
     "apm install",

@@ -347,3 +347,30 @@ def test_duck_typed_extends_result_without_ancestry_fields_still_resolves(
     assert result is leaf
     assert _deny(result) == {"evil/pkg", "leaf/pkg"}
     assert result.outcome == "found"
+
+
+_SCHEMAS = "https://microsoft.github.io/apm/specs/schemas/"
+
+
+@pytest.mark.parametrize("level", ["acme/apm-policy", "acme/dept-a/team-x/apm-policy"])
+def test_an_unreadable_contract_refuses_instead_of_serving_the_stale_composition(
+    project: Path, level: str
+) -> None:
+    """#6636 (1): an unknown major in the leaf or an ancestor is never a refresh failure."""
+    projects = {"acme/apm-policy": _ACME, "acme/dept-a/team-x/apm-policy": _TEAM}
+    _discover(project, _GitLab(projects))
+    cache_dir = discovery._get_cache_dir(project)
+    cached = {path.name: path.read_text("utf-8") for path in cache_dir.glob("*.yml")}
+    assert cached, "the first discovery cached the composition"
+    later = time.time() + 2 * discovery.DEFAULT_CACHE_TTL
+    unreadable = f"$schema: '{_SCHEMAS}policy-2.0.0.schema.json'\n{projects[level]}"
+
+    with patch("time.time", return_value=later):
+        result = _discover(project, _GitLab({**projects, level: unreadable}))
+
+    assert result.outcome == "unsupported_schema", result
+    assert result.policy is None
+    assert "major 0" in (result.error or "")
+    # The refusal never rewrites the cached composition it declined to serve.
+    after = {path.name: path.read_text("utf-8") for path in cache_dir.glob("*.yml")}
+    assert after == cached

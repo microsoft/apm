@@ -174,8 +174,8 @@ def render_and_exit(
     if selected_apm_dependencies or cleanup_pending:
         logger.dry_run_notice(
             "Stale-file cleanup (renames within a package or in the project's "
-            ".apm/ content) is not previewed -- it requires running "
-            "integration. Run without --dry-run to apply."
+            ".apm/ content) and same-name skill winners are not previewed -- they "
+            "require running integration. Run without --dry-run to apply."
         )
 
 
