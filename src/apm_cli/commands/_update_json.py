@@ -76,8 +76,8 @@ def _resolve_scope(global_: bool, check_only: bool, project_manifest: Path | Non
     if project_manifest is None:
         _refuse(
             PROJECT_SCOPE_REQUIRED,
-            "No project apm.yml found. JSON output updates dependencies only and never "
-            "forwards to 'apm self-update'; run it inside a project or pass --global.",
+            "Cannot update: no project apm.yml found. JSON output updates dependencies only: "
+            "run 'apm update --format json --yes' inside a project, or pass --global.",
         )
     return InstallScope.PROJECT, project_manifest.parent
 

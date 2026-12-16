@@ -34,3 +34,28 @@ steps:
     exit: 0
     files: []
     key_lines: ['"outcome": "preview"', '"ref": "v1.1.0"']
+  # Steps 3-5: outside any project JSON output refuses and names the real remedy;
+  # run back inside the project, that command applies the update as printed.
+  - n: 3
+    run: [mkdir ../outside]
+    exit: 0
+    files: []
+    chdir: ../outside
+  - n: 4
+    run: [apm update --format json]
+    exit: 1
+    files: []
+    chdir: ../project
+    key_lines: ["run 'apm update --format json --yes' inside a project, or pass --global."]
+  - n: 5
+    hint:
+      from: 4
+      advice: apm update --format json --yes
+      values: {}
+      outcome:
+        has: {apm.lock.yaml: [c9663563]}
+        lacks: {apm.lock.yaml: [6a2b9bdb90792fcee80ecbbb345b368446506e71]}
+    run: [apm update --format json --yes]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, apm_modules/, .gitattributes, ".agents/skills/*"]
+    key_lines: ['"ref": "v1.1.0"']
