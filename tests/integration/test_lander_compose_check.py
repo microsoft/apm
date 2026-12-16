@@ -7,6 +7,7 @@ be refused on whichever lands second, as #6786 and #6766 composed red on main.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -106,7 +107,6 @@ def _land(repo: Path, branch: str) -> str:
 
 def _check(repo: Path, head: str, **kwargs: object) -> lander.Result:
     kwargs.setdefault("steps", [GATE])
-    kwargs.setdefault("main_green", True)
     kwargs.setdefault("ci_started", lambda sha: "2030-01-01T00:00:00Z")
     return lander.check(repo, "main", head, scratch_dir=repo.parent, **kwargs)
 
@@ -181,38 +181,90 @@ class _Recorder:
 STUBBED = [lander.Step("quality", ("run", "quality")), lander.Step("arch", ("run", "arch"))]
 
 
-@pytest.mark.parametrize(
-    ("files", "main_green", "ran"),
-    [
-        ({"docs/x.md": "x\n"}, True, ["quality"]),
-        ({"docs/x.md": "x\n"}, False, ["quality", "arch"]),
-        ({"src/apm_cli/x.py": "x = 1\n"}, True, ["quality", "arch"]),
-    ],
-)
-def test_the_arch_linter_is_skipped_only_for_an_untouched_input_on_a_green_main(
-    repo: Path,
-    capsys: pytest.CaptureFixture[str],
-    files: dict[str, str],
-    main_green: bool,
-    ran: list[str],
-) -> None:
-    head = _pr(repo, "pr", files)
+def test_the_arch_linter_runs_for_a_docs_only_landing(repo: Path) -> None:
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
     recorder = _Recorder()
-    asked: list[str] = []
 
-    def green(sha: str) -> bool:
-        asked.append(sha)
-        return main_green
+    result = _check(repo, head, steps=STUBBED, runner=recorder)
 
-    result = _check(repo, head, steps=STUBBED, runner=recorder, main_green=green)
-
-    assert [name for name, _ in recorder.calls] == ran
-    assert result.ran == ran
+    assert [name for name, _ in recorder.calls] == ["quality", "arch"]
     assert result.rcs == {"quality": 0, "arch": 0}
     assert result.exit_code == 0
-    skipped = lander.ARCH_SKIPPED in capsys.readouterr().out.splitlines()
-    assert skipped is (ran == ["quality"])
-    assert asked == ([] if "src/apm_cli/x.py" in files else [_git(repo, "rev-parse", "main")])
+
+
+# The gate reports what it can see of the lander's gh credentials.
+PROBE = """\
+import json, os
+path = os.path.expanduser("~/.config/gh/hosts.yml")
+seen = open(path).read() if os.path.exists(path) else None
+print("PROBE " + json.dumps({"home": os.environ.get("HOME"), "path": path, "seen": seen}))
+"""
+
+
+def test_a_gate_cannot_read_the_landers_gh_credentials(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    real_home = tmp_path / "lander-home"
+    planted = real_home / ".config" / "gh" / "hosts.yml"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("github.com:\n    oauth_token: planted-secret\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(real_home))
+    monkeypatch.setenv("GH_TOKEN", "planted-secret")
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    probe = lander.Step("quality", (sys.executable, "-c", PROBE))
+
+    result = _check(repo, head, steps=[probe], runner=lander.run_step)
+
+    out = capfd.readouterr().out
+    assert result.exit_code == 0
+    assert "planted-secret" not in out
+    (line,) = [line for line in out.splitlines() if line.startswith("PROBE ")]
+    seen = json.loads(line[len("PROBE ") :])
+    assert seen["home"] != str(real_home)
+    assert seen["path"] != str(planted)
+    assert seen["seen"] is None
+    assert not Path(seen["home"]).exists()  # the throwaway HOME is removed afterwards
+
+
+def test_a_moved_file_reports_its_old_path(repo: Path) -> None:
+    _commit(repo, "src module", {"src/apm_cli/x.py": "x = 1\n"})
+    _git(repo, "checkout", "-q", "-b", "move", "main")
+    (repo / "docs").mkdir()
+    _git(repo, "mv", "src/apm_cli/x.py", "docs/x.py")
+    _git(repo, "commit", "-q", "-m", "move")
+    head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+
+    paths = lander.landing_paths(repo, _git(repo, "rev-parse", "main"), head)
+
+    assert sorted(paths) == ["docs/x.py", "src/apm_cli/x.py"]
+
+
+MODULE = "a = 1\n" + "\n" * 12 + "b = 2\n"
+
+
+def _ruff_only(argv: Sequence[str], cwd: Path, env: Mapping[str, str]) -> int:
+    """Run the plan's ruff step for real; every other gate passes."""
+    if Path(argv[0]).name.startswith("ruff"):
+        return lander.run_step(argv, cwd, env)
+    return 0
+
+
+def test_two_landings_that_compose_a_duplicate_def_are_refused(repo: Path) -> None:
+    _commit(repo, "module", {"pkg/m.py": MODULE})
+    top = _pr(repo, "top", {"pkg/m.py": "def f():\n    return 1\n\n\n" + MODULE})
+    bottom = _pr(repo, "bottom", {"pkg/m.py": MODULE + "\n\ndef f():\n    return 2\n"})
+    alone = {
+        name: _check(repo, sha, steps=None, runner=_ruff_only)
+        for name, sha in {"top": top, "bottom": bottom}.items()
+    }
+    assert {name: r.exit_code for name, r in alone.items()} == {"top": 0, "bottom": 0}
+    _land(repo, "top")
+
+    refused = _check(repo, bottom, steps=None, runner=_ruff_only)
+
+    assert refused.exit_code == 1
+    assert refused.rcs["ruff"] == 1
 
 
 def test_the_gate_python_imports_the_composed_tree_without_pythonpath(tmp_path: Path) -> None:
@@ -298,9 +350,19 @@ def test_the_real_plan_runs_the_registry_gates_and_only_the_quality_modules_touc
     result = _check(repo, head, steps=None, runner=runner)
 
     assert result.exit_code == 0
-    assert result.rcs == {"registry": 0, "taxonomy": 0, "quality": 0, "arch": 0}
-    assert calls == [
+    assert result.rcs == {
+        "registry": 0,
+        "taxonomy": 0,
+        "quality": 0,
+        "ruff": 0,
+        "pylint": 0,
+        "arch": 0,
+    }
+    assert calls[:4] == [
         ("-m", "pytest", *lander.PYTEST_FLAGS, *lander.REGISTRY_GATES),
         ("-m", "tests.quality.taxonomy", "--changed"),
         ("-m", "pytest", *lander.PYTEST_FLAGS, "tests/quality/test_uses_helper.py"),
+        ("check", "--no-cache", "tests/quality/helper.py"),
     ]
+    assert calls[4][:3] == ("scripts/lint_architecture_boundaries.py", "--root", ".")
+    assert len(calls) == 5  # no src/ change, so no pylint duplication run
