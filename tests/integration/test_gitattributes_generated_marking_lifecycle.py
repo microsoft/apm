@@ -1109,18 +1109,15 @@ def test_the_decide_diagnostic_never_calls_a_stale_block_a_no_op(
         env = {k: v for k, v in served.env.items() if k not in _NO_HIT}
         runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=600)
 
-        def install(mode: str) -> CommandResult:
+        def install(mode: str, *args: str, **extra: str) -> CommandResult:
+            run_env = {**env, **extra, "APM_INSTALL_FAST_PATH": mode}
             if mode != "decide":
-                return runner.run(
-                    ("install",), cwd=project, env={**env, "APM_INSTALL_FAST_PATH": mode}
-                )
+                return runner.run(("install", *args), cwd=project, env=run_env)
             from tests.utils.lifecycle_evidence import expect_output_violation
 
             why = f"the decide seam exits DECIDE_EXIT={DECIDE_EXIT} by design; the cell asserts it"
             with expect_output_violation("I8", reason=why):
-                return runner.run(
-                    ("install",), cwd=project, env={**env, "APM_INSTALL_FAST_PATH": mode}
-                )
+                return runner.run(("install", *args), cwd=project, env=run_env)
 
         assert install("verdict").returncode == 0
         attributes = project / ".gitattributes"
@@ -1142,6 +1139,16 @@ def test_the_decide_diagnostic_never_calls_a_stale_block_a_no_op(
         assert "install fast path:" in decided.stderr, _evidence(decided)
         assert "no-op" not in decided.stderr, _evidence(decided)
         assert attributes.read_bytes() == stale and _tree(project) == tree_before
+
+        # A frozen run (explicit or CI-implied) never syncs the block, so deciding one
+        # over the same stale block is a no-op, as the real frozen run proves.
+        for args, extra in ((("--frozen",), {}), ((), {"CI": "true"})):
+            frozen = install("decide", *args, **extra)
+            assert frozen.returncode == DECIDE_EXIT, _evidence(frozen)
+            assert "install fast path: no-op" in frozen.stderr, _evidence(frozen)
+        replayed = install("verdict", "--frozen")
+        assert replayed.returncode == 0, _evidence(replayed)
+        assert attributes.read_bytes() == stale, _evidence(replayed)
 
 
 @pytest.mark.parametrize(("damaged", "named"), _DAMAGED)
