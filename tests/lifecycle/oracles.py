@@ -34,6 +34,7 @@ from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
 from tests.lifecycle import list_oracle, receipts
 from tests.lifecycle.model.expected import exit_contract
+from tests.lifecycle.snapshot import FileStamp, capture_stamps, touched
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
@@ -95,7 +96,8 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "no silent success; a failed command preserves durable state "
         "(I7-X1: except retiring an executable it denies or revoked; "
         "I7-X2: an install that keeps a user edit may write the lockfile and the "
-        "files it names as written)",
+        "files it names as written; I7-X3: a path holding exactly the bytes a scenario "
+        "declared as a user write is the user's, not the command's)",
         ("transaction.failed_command_preserves_state", "transaction.committed_command_finishes"),
     ),
     "I8": OracleLaw(
@@ -944,14 +946,45 @@ def user_kept_cells(after: Observation, allowed: frozenset[str]) -> frozenset[st
     )
 
 
+def _i7_x3_user_write(path: str, before: Observation, after: Observation) -> bool:
+    """I7-X3: *path* ("project:<rel>") is a declared user write holding its declared
+    bytes, or a folder above one that did not exist before (its creation)."""
+    root, _, relative = path.partition(":")
+    # Declared user writes are deploy-root relative: the same relative path under
+    # another snapshot root (HOME in a user-scope scenario) is never covered.
+    if before.artifacts.snapshot(root).root.resolve() != before.deploy_root.resolve():
+        return False
+    held = [rel for rel in after.user_bytes if _holds_user_bytes(after, rel)]
+    if relative in held:
+        return True
+    created = relative not in before.artifacts.snapshot(root).paths
+    # An exempt ancestor is a real folder the command created, never a link (#6668 review).
+    folder = after.deploy_root / relative
+    real = folder.is_dir() and not _crosses_link(after.deploy_root, relative)
+    return created and real and any(rel.startswith(relative + "/") for rel in held)
+
+
 def _holds_user_bytes(after: Observation, relative: str) -> bool:
     declared = after.user_bytes.get(relative)
     path = after.deploy_root / relative
+    # A link is never the user's bytes, even to equal content, nor is a file
+    # reached through a linked folder (#6668 review).
     return (
         declared is not None
+        and not _crosses_link(after.deploy_root, relative)
         and path.is_file()
         and hashlib.sha256(path.read_bytes()).hexdigest() == declared
     )
+
+
+def _crosses_link(root: Path, relative: str) -> bool:
+    """Whether any component of *relative* below *root* is a symlink."""
+    path = root
+    for part in relative.split("/"):
+        path = path / part
+        if path.is_symlink():
+            return True
+    return False
 
 
 def _i4_keep_gap(surface: str, after: Observation, output: str) -> str | None:
@@ -1096,6 +1129,7 @@ def _i7_failure_preserves_state(
         and not _within_retirement(path, retirement)
         and not (retirement and _RETIREMENT_BOOKKEEPING in path)
         and not _i7_x2_written(path, before, after, kept_writes)
+        and not _i7_x3_user_write(path, before, after)
     ]
     if changed:
         found.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
@@ -1448,6 +1482,27 @@ def durable_changes(before: Observation, after: Observation) -> list[str]:
     if after.state.semantic_bytes != before.state.semantic_bytes:
         changed.append("lock or manifest semantics")
     return changed
+
+
+# A converged command writes nothing (P-LAW-idempotency.byte_stable). A same-bytes
+# rewrite passes every digest comparison, so this oracle compares identity stamps
+# (inode, mtime_ns, ctime_ns) of every file under the project, apm_modules and its
+# _local package images included. Git's own state is not the command's write.
+_NOT_THE_COMMANDS = (".git/",)
+
+
+def project_stamps(project: Path) -> dict[str, FileStamp]:
+    """Identity stamp of every file under *project* (``apm_modules`` included)."""
+    return {
+        path: stamp
+        for path, stamp in capture_stamps(project, ("**/*",)).items()
+        if not path.startswith(_NOT_THE_COMMANDS)
+    }
+
+
+def project_writes(before: Mapping[str, FileStamp], after: Mapping[str, FileStamp]) -> list[str]:
+    """Files created, removed, rewritten or replaced between two :func:`project_stamps`."""
+    return touched(dict(before), dict(after))
 
 
 def _changed_paths(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> list[str]:

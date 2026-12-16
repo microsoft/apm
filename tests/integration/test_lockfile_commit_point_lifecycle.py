@@ -122,10 +122,11 @@ def test_interrupt_restores_a_symlinked_manifest_through_its_link(
     process = _held_at_commit(
         world, apm_binary_path, tmp_path / "held", "install", "--no-policy", delta
     )
-    # Held before the lockfile commits, after the install wrote through the link.
+    # Held before the lockfile commits: apm.yml is staged until then (#6467), so the
+    # referent still holds its bytes and the link its text.
     assert world.lockfile_bytes() == lock
     assert manifest.is_symlink() and os.readlink(manifest) == link_text
-    assert shared.read_bytes() != pre_bytes and b"delta" in shared.read_bytes()
+    assert shared.read_bytes() == pre_bytes
     os.killpg(process.pid, getattr(signal, interrupt))
     output, _ = process.communicate(timeout=120)
 
@@ -366,7 +367,10 @@ def test_a_killed_install_is_reported_by_audit_and_converged_by_the_next_install
     assert audit.returncode != 0, evidence(audit)
     reported = audit.stdout + audit.stderr
     if change == "new-package":
-        assert "./packages/delta: not found in lockfile" in reported, evidence(audit)
+        # #6467: apm.yml is staged until the lockfile commits, so the kill leaves it as it
+        # was; audit reports the unfinished deploy (one advice line), not the package.
+        assert "delta" not in (world.project / "apm.yml").read_text(encoding="utf-8")
+        assert reported.count("An interrupted install") == 1, evidence(audit)
         # #5454: the next command restores the pre-install apm.yml and names the
         # command that adds the package again, instead of locking the new package.
         restored = world.install()

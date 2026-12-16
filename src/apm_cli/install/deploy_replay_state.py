@@ -556,3 +556,58 @@ def ledger_hashes(apm_dir: Path, *prior: bytes | None) -> dict[str, str | None]:
     )
     ledger.update(DeploymentLedgerCodec.deployed_file_hashes(lockfile))
     return ledger
+
+
+def unfinished_deploy(
+    store_parent: Path,
+    root: Path,
+    workspace: Path,
+    committed: Callable[[], str | None],
+) -> list[Path]:
+    """The deploy journals for *root* a killed install left that replay would act on.
+
+    Not settled by its exact commit evidence (:func:`settles`), or an aborted
+    rollback, or unreadable: only an install entry may handle it (#6383). The
+    caller asks whether each one's owner still runs.
+    """
+    from apm_cli.install import deploy_snapshot as journal
+
+    try:
+        stores = sorted(store_parent.glob(f"{journal._STORE_PREFIX}*"))
+    except OSError:
+        return []
+    left: list[Path] = []
+    for store in stores:
+        # Replay's own filter (#6383): the stores replay would act on for this root.
+        if store.is_symlink() or not store.is_dir():
+            continue
+        if os.path.lexists(store / journal._RETAINED_MARKER):
+            continue
+        if not os.path.lexists(store / journal._MANIFEST):
+            continue  # an in-memory journal: replay reclaims it, nothing to stop for
+        if not journal._replays_for(store, root, workspace):
+            continue
+        try:
+            header, body = journal._read_manifest(store, allow_group_home=True)
+            marks = journal._parse(body)[2]
+            if marks.get("abort") is None and settles(header, marks, committed):
+                continue
+        except Exception:  # unknown, unreadable or unprovable: an install entry reports it
+            pass
+        left.append(store)
+    return left
+
+
+def report_deploy_restore(logger: Any, issues: list[tuple[Path, str]]) -> None:
+    """Name each path a rollback could not restore and where its copies are kept."""
+    if logger is None:
+        return
+    if not issues:
+        logger.progress("Deployed files restored to their previous state.")
+        return
+    logger.warning(
+        "Some deployed files could not be restored. Close programs using them, "
+        "then copy them back from the retained pre-install copies before retrying."
+    )
+    for path, reason in issues:
+        logger.warning(f"Deploy restore path {path}: {reason}")

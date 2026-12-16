@@ -32,10 +32,12 @@ import shlex
 import stat
 import tempfile
 import weakref
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
+
+from apm_cli.install.unfinished_marker import UnsupportedRecord, refused_record
 
 _FORMAT = "apm-manifest-journal"
 _VERSION = 1
@@ -59,6 +61,42 @@ def manifest_record_path(workspace: Path) -> Path:
     return _record_path(workspace)
 
 
+def workspaces_naming(manifest: Path) -> list[Path]:
+    """The workspaces of install records that name *manifest* as the apm.yml they wrote.
+
+    A bootstrap ``apm install --root D <package>`` from S keys its record by D but
+    writes S/apm.yml, so a reader of S finds that record only by the manifest it
+    names (#6383). One listing of the snapshots directory, one read per record.
+    """
+    from apm_cli.utils.path_security import read_regular_file
+
+    target = os.path.realpath(manifest)
+    found: list[Path] = []
+    try:
+        records = list(_record_path(Path(".")).parent.glob(f"{_PREFIX}*.json"))
+    except OSError:
+        return found
+    for path in records:
+        try:
+            record = json.loads(read_regular_file(path).decode("utf-8"))  # no FIFO, no link
+            # The apm.yml it names now, or the file it wrote through a link (#6649).
+            named = {os.path.realpath(record["manifest"]), record.get("resolved")}
+            workspace = Path(record["workspace"])
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            continue  # another project's record this one cannot read: not this one's
+        if target in named:
+            found.append(workspace)
+    return found
+
+
+def is_record_path(path: Path) -> bool:
+    """Whether *path* is a record's own name (no owner lock, no kept copy) in APM home's store."""
+    path, key = Path(os.path.abspath(path)), Path(path).name[len(_PREFIX) : -len(".json")]
+    store = Path(os.path.abspath(_record_path(Path(".")).parent))
+    named = path.name == f"{_PREFIX}{key}.json" and len(key) == 32  # _record_path's shape
+    return path.parent == store and named and not key.strip("0123456789abcdef")
+
+
 def _write(path: Path, record: dict[str, Any], *, own: bool = False) -> None:
     """Write *record*; *own* first takes its owner lock, so a reader sees its owner live."""
     from apm_cli.install.journal_modes import private_dir
@@ -72,14 +110,55 @@ def _write(path: Path, record: dict[str, Any], *, own: bool = False) -> None:
     atomic_write_text(path, json.dumps(record, sort_keys=True), new_file_mode=0o600)
 
 
+def _abandon_in_process(path: Path) -> None:
+    """This process journals the record at *path* no longer: no overlay or companion stays."""
+    global _ACTIVE
+    if _ACTIVE is not None and _ACTIVE.path == path:
+        _ACTIVE._forget_staged()
+        _ACTIVE = None
+
+
+def continue_remedy(user_scope: bool) -> Any:
+    """The one remedy a reader prints for an unfinished install, in the scope replaying it."""
+    from apm_cli.core.remediation import INTERRUPTED_ADD_ORPHANED
+
+    return INTERRUPTED_ADD_ORPHANED.with_command("apm install -g" if user_scope else "apm install")
+
+
+def _set_aside(path: Path, logger: Any) -> None:
+    """Keep a record whose bytes do not decode or parse beside it, never deleted (#6649).
+
+    Only a torn write gets here; every other unreadable record stays a refusal.
+    """
+    from apm_cli.install.locking import release_record_owner
+
+    _abandon_in_process(path)
+    kept, n = path.with_name(f"{path.name}.unreadable"), 0
+    while os.path.lexists(kept):
+        n += 1
+        kept = path.with_name(f"{path.name}.unreadable-{n}")
+    os.replace(path, kept)
+    release_record_owner(path)
+    if logger is not None:
+        logger.warning(
+            f"An interrupted install left a record APM cannot parse, kept at {kept}. Its "
+            "change is not recovered: this install applies only what apm.yml declares now; "
+            "run the interrupted command again if apm.yml lacks it."
+        )
+
+
+def _retire(path: Path, record: dict[str, Any]) -> None:
+    """Drop a record replay settled, and unmark both folders it named (#6649): the
+    workspace it is keyed by and the source folder of the apm.yml it names (--root)."""
+    _remove(path)
+    settle_marker(Path(record["workspace"]), Path(record["manifest"]), record.get("resolved"))
+
+
 def _remove(path: Path) -> None:
     """Delete the record and, like a discarded deploy journal, its parent once empty."""
     from apm_cli.utils.realpath_win import release_held
 
-    global _ACTIVE
-    if _ACTIVE is not None and _ACTIVE.path == path:
-        _ACTIVE = None  # this process journals that record no longer
-
+    _abandon_in_process(path)
     with contextlib.suppress(FileNotFoundError):
         path.unlink()
     from apm_cli.install.locking import release_record_owner
@@ -226,6 +305,18 @@ class ManifestJournal:
             "link": _link_text(self.manifest_path),
             "resolved": str(_resolved(self.manifest_path)),
         }
+        self.staged: tuple[Path, str, bool] | None = None  # (path, text, exact) at the commit
+        self._publishing = False  # the staged apm.yml may already be on disk (an interrupt)
+        if not any(ref() is not None for ref in _OWNERS):
+            forget_invocation_state()  # a new attempt: nothing an earlier one kept applies
+        _JOURNALED.add(self.manifest_path)  # a restore of it puts back only our bytes
+        from apm_cli.install.unfinished_marker import mark
+
+        # Before the record: a reader stats it first (#6383). The folder a linked apm.yml
+        # names is marked too, and every folder but the record's own lists it (#6649).
+        named = Path(self._record["resolved"]).parent
+        for marked in dict.fromkeys([self.workspace, self.manifest_path.parent, named]):
+            mark(marked, None if marked == self.workspace else self.path)
         _write(self.path, self._record, own=True)
         _ACTIVE = self
 
@@ -238,34 +329,45 @@ class ManifestJournal:
     def expect(self, text: str) -> None:
         """Record the bytes a write is about to publish, as LF or platform newlines."""
         lf = text.replace("\r\n", "\n")
-        self._add(
-            [_digest(v.encode("utf-8")) for v in dict.fromkeys((lf, lf.replace("\n", os.linesep)))]
-        )
+        named = [
+            _digest(v.encode("utf-8")) for v in dict.fromkeys((lf, lf.replace("\n", os.linesep)))
+        ]
+        self._add(named)
 
     def publish(self, text: str, *, exact: bool = False) -> None:
-        """Name *text*, then replace the manifest (a link's referent) with it in one rename.
+        """Name *text* and stage it for the commit point; this command reads it in place (#6383).
 
-        *exact* keeps *text*'s line endings byte for byte (a CRLF apm.yml stays CRLF).
+        ``apm.yml`` keeps its bytes on disk until :func:`publish_staged_manifest`
+        writes *text* there just before the lockfile, so a kill before that leaves
+        it as it was. A bootstrap (no prior ``apm.yml``) writes it now. *exact*
+        keeps *text*'s line endings byte for byte (a CRLF apm.yml stays CRLF).
         """
-        from apm_cli.utils.atomic_io import atomic_write_text, umask_file_mode
-
         self.expect(text)
         if exact:
             self._add([_digest(text.encode("utf-8"))])
-        target = _resolved(self.manifest_path)  # renaming onto a link would replace the link
-        atomic_write_text(
-            target,
-            text,
-            new_file_mode=umask_file_mode(target),
-            normalize_line_endings=not exact,
-        )
+        if self._record["prior"] is None:
+            _write_manifest(self.manifest_path, text, exact)
+            return
+        from apm_cli.deps.lockfile_write_authority import publish_with_lockfile
+
+        target = _resolved(self.manifest_path)
+        self.staged = (target, text, exact)
+        _STAGED[target] = (text if exact else text.replace("\r\n", "\n")).encode("utf-8")
+        _forget_manifest_reads()
+        publish_with_lockfile(self._publish_staged)
+
+    def _publish_staged(self) -> None:
+        publish_staged_manifest(self)
 
     def seal(self) -> None:
-        """Record the manifest this attempt wrote, so replay may undo exactly it."""
-        try:
-            self._add([_digest(self.manifest_path.read_bytes())])
-        except OSError:
-            return
+        """Record the manifest this attempt staged, so replay may undo exactly it.
+
+        Never the bytes on disk: this attempt names what it writes before writing
+        it, so unnamed bytes there are the user's and no restore may claim them.
+        """
+        data = _STAGED.get(self.staged[0]) if self.staged else None
+        if data is not None:
+            self._add([_digest(data)])
 
     def mark_commit(self, lockfile_identity: str) -> None:
         """Name the lockfile about to commit: a kill after its write settles the record."""
@@ -273,8 +375,232 @@ class ManifestJournal:
         self._record["commit"] = lockfile_identity
         _write(self.path, self._record)
 
+    def _forget_staged(self) -> None:
+        """Drop the staged apm.yml and its lockfile companion: it will never be published."""
+        if self.staged is not None:
+            from apm_cli.deps.lockfile_write_authority import forget_lockfile_companion
+
+            forget_lockfile_companion(self._publish_staged)
+            _STAGED.pop(self.staged[0], None)  # the overlay first: an interrupt here retries
+            _forget_manifest_reads()
+            self.staged = None
+
     def discard(self) -> None:
+        self._forget_staged()
         _remove(self.path)
+        settle_marker(self.workspace, self.manifest_path, self._record["resolved"])
+
+
+def settle_marker(workspace: Path, manifest: Path, referent: str | None = None) -> None:
+    """Unmark *workspace* and *manifest*'s folder once no journal of theirs is left.
+
+    A record settles here, and so does replay: a crash after both journals settled
+    leaves a marker with nothing behind it, which the next install entry clears. Each
+    folder keeps its marker while its own evidence is left: its record, a record naming
+    its ``apm.yml`` (a ``--root`` install from it), or its own deploy store (#6383).
+    """
+    from apm_cli.core.scope import get_apm_home
+    from apm_cli.install.journal_modes import workspace_stores_left
+    from apm_cli.install.unfinished_marker import clear, listed_records
+
+    workspace = Path(os.path.abspath(workspace))
+    manifest = Path(os.path.abspath(manifest))
+    snapshots = get_apm_home() / "install-snapshots"
+
+    def journals_left(marked: Path) -> bool:
+        # The marked folder's own evidence: its record, a record naming its apm.yml
+        # (a --root install from it), or its own deploy stores.
+        return (
+            _record_path(marked).exists()
+            or bool(workspaces_naming(marked / manifest.name))
+            or workspace_stores_left(snapshots, marked)
+            or bool(listed_records(marked))  # every record its marker lists, until gone
+        )
+
+    # The folder a linked apm.yml named when its install began (#6649), else now.
+    named = Path(referent or os.path.realpath(manifest)).parent
+    for marked in dict.fromkeys([workspace, manifest.parent, named]):
+        clear(marked, lambda marked=marked: journals_left(marked))
+
+
+# The apm.yml an install staged for its commit point, by path: this process reads it (#6383).
+_STAGED: dict[Path, bytes] = {}
+
+
+def staged_manifest_bytes(path: Any) -> bytes | None:
+    """The bytes staged for the ``apm.yml`` at *path* this command, else ``None``."""
+    if not _STAGED:
+        return None
+    return _STAGED.get(_resolved(Path(os.path.abspath(path))))
+
+
+def publish_staged_manifest(journal: ManifestJournal) -> None:
+    """Write the staged apm.yml to disk at the commit point, just before the lockfile (#6383)."""
+    staged = journal.staged
+    if staged is not None:
+        from apm_cli.install.errors import InstallFailureAlreadyRendered
+
+        _refuse_if_edited(journal, staged[0])
+        journal._publishing = True  # an interrupt from here on may land after the rename
+
+        def still_ours() -> bool:  # checked again with the temp file complete, at the rename
+            _refuse_if_edited(journal, staged[0])
+            return True
+
+        try:  # a failed write keeps the overlay, so a rollback drops it
+            _write_manifest(*staged, before_publish=still_ours)
+        except (OSError, InstallFailureAlreadyRendered):
+            journal._publishing = False  # the rename never happened: apm.yml holds its bytes
+            raise
+        _STAGED.pop(staged[0], None)  # before the reference: an interrupt leaves it to drop
+        _forget_manifest_reads()
+        journal.staged = None
+
+
+def _refuse_if_edited(journal: ManifestJournal, target: Path) -> None:
+    """Never overwrite an ``apm.yml`` edited while this install ran (#6467).
+
+    The staged bytes replace the file only while it still holds the bytes, and
+    the link, this install read at its start. Otherwise the install stops with
+    the overlay still staged, so its rollback drops it and keeps the user's file.
+    """
+    from apm_cli.utils.path_security import read_regular_file
+
+    record = journal._record
+    try:  # never blocking, never through a link: anything else is an edit (#6649)
+        current = read_regular_file(target)
+    except OSError:
+        current = None
+    prior = base64.b64decode(record["prior"])
+    path = journal.manifest_path
+    if current == prior and (_link_text(path), str(_resolved(path))) == (
+        record["link"],
+        record["resolved"],
+    ):
+        return
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.utils.console import _rich_error
+
+    _rich_error(
+        f"{path.name} changed while this install ran: your edits are kept and the install"
+        f" was rolled back. Run '{_interrupted(record)}' again to apply it to the edited file.",
+        symbol="error",
+    )
+    # No restore of this command writes over it either, whatever link now names it.
+    _KEPT_FOR_USER.update({target, path, _resolved(path)})
+    raise InstallFailureAlreadyRendered(f"{path.name} changed during the install")
+
+
+# The apm.yml files a commit point refused to replace because the user edited them
+# (#6467): every restore this command runs afterwards leaves them as the user wrote them.
+_KEPT_FOR_USER: set[Path] = set()
+
+
+def user_edit_kept(path: Any) -> bool:
+    """Whether this command's commit point kept the user's edit of the apm.yml at *path*."""
+    named = Path(os.path.abspath(path))
+    return named in _KEPT_FOR_USER or _resolved(named) in _KEPT_FOR_USER
+
+
+def restore_overwrites_user(path: Any) -> bool:
+    """Whether an in-process restore of the ``apm.yml`` at *path* would replace user bytes.
+
+    True for an edit a commit point kept, and for an apm.yml this command journaled
+    whose bytes on disk (through whatever link now names them) are not ones this
+    command wrote: the user edited or relinked it meanwhile (#6467). Replay proves
+    ownership from its record instead.
+    """
+    named = Path(os.path.abspath(path))
+    if user_edit_kept(named):
+        return True
+    if named not in _JOURNALED:
+        return False  # not journaled here: the caller's own restore stands
+    try:
+        current = os.stat(_resolved(named))
+    except OSError:
+        return False
+    return _write_token(current) not in _WRITTEN  # equal bytes prove nothing (#6649)
+
+
+# The apm.yml paths a journal of this process covers, and the write token (device, inode,
+# mtime, ctime, size) of every apm.yml this command published: a restore puts back those.
+_JOURNALED: set[Path] = set()
+_WRITTEN: set[tuple[int, ...]] = set()
+
+
+def _write_token(status: os.stat_result) -> tuple[int, ...]:
+    return (status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns, status.st_size)
+
+
+def forget_invocation_state() -> None:
+    """End one attempt: no kept edit, digest, overlay or journal reaches the next (#6467).
+
+    Run when a command ends and when a journal starts with no transaction of this
+    process live, so a later command in the same process restores its own apm.yml.
+    """
+    global _ACTIVE
+    _KEPT_FOR_USER.clear()
+    _JOURNALED.clear()
+    _WRITTEN.clear()
+    if _ACTIVE is not None:
+        _ACTIVE._forget_staged()  # its lockfile companion too
+        _ACTIVE = None
+    if _STAGED:
+        _STAGED.clear()
+        _forget_manifest_reads()
+
+
+def publish_now(journal: ManifestJournal) -> Callable[[], None]:
+    """Nothing staged for the lockfile: publish the staged apm.yml now, then drop the record."""
+
+    def publish() -> None:
+        publish_staged_manifest(journal)
+        journal.discard()
+
+    return publish
+
+
+def drop_staged_manifest(journal: ManifestJournal | None, logger: Any) -> bool:
+    """Roll back an apm.yml this attempt only staged (#6383): it never reached disk.
+
+    Dropping the staged bytes is its restore, reported as one. ``False`` when
+    nothing was staged (the caller restores the file from its snapshot).
+    """
+    if journal is None or journal.staged is None:
+        return False
+    if journal._publishing:  # interrupted mid-publish: the caller restores apm.yml
+        journal._forget_staged()
+        return False
+    journal.discard()
+    if logger is not None:
+        logger.progress("apm.yml restored to its previous state.")
+    return True
+
+
+def _write_manifest(
+    path: Path, text: str, exact: bool, before_publish: Callable[[], bool] | None = None
+) -> None:
+    """Replace the manifest (a link's referent) with *text* in one rename."""
+    from apm_cli.utils.atomic_io import atomic_write_text, umask_file_mode
+
+    target = _resolved(path)  # renaming onto a link would replace the link
+    atomic_write_text(
+        target,
+        text,
+        new_file_mode=umask_file_mode(target),
+        normalize_line_endings=not exact,
+        before_publish=before_publish,
+        written=lambda status: _WRITTEN.add(_write_token(status)),
+    )
+
+
+def _forget_manifest_reads() -> None:
+    """Drop parsed apm.yml memos, so this command reads the staged bytes (or the file) next."""
+    import sys
+
+    package = sys.modules.get("apm_cli.models.apm_package")
+    if package is not None:
+        package.clear_apm_yml_cache()
 
 
 def _link_text(path: Path) -> str | None:
@@ -299,14 +625,15 @@ def _strings(value: Any) -> bool:
 
 
 def _load(path: Path, workspace: Path) -> dict[str, Any]:
-    if path.is_symlink():
-        raise ValueError("the record is a symbolic link")
-    record = json.loads(path.read_text(encoding="utf-8"))
+    from apm_cli.utils.path_security import read_regular_file
+
+    record = json.loads(read_regular_file(path).decode("utf-8"))  # never a link or a FIFO
     if not isinstance(record, dict) or (record.get("format"), record.get("version")) != (
         _FORMAT,
         _VERSION,
     ):
-        raise ValueError("the record has an unknown format or version")
+        stamped = isinstance(record, dict) and ("format" in record or "version" in record)
+        raise (UnsupportedRecord if stamped else ValueError)("unknown format or version")
     if record.get("workspace") != str(workspace):
         raise ValueError("the record names another workspace")
     manifest = record.get("manifest")
@@ -409,17 +736,20 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
 
     workspace = Path(os.path.abspath(workspace))
     path = _record_path(workspace)
+    _abandon_in_process(path)  # an earlier attempt of this process, refused or not (#6467)
+    from apm_cli.install.unfinished_marker import replay_listed
+
+    replay_listed(Path(os.path.abspath(manifest)).parent, logger)  # records keyed elsewhere
     if not os.path.lexists(path):
         return
     try:
         record = _load(path, workspace)
-    except (OSError, ValueError, UnicodeDecodeError) as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError):  # a torn write, never a trust failure
+        _set_aside(path, logger)
+        return
+    except (OSError, ValueError, RecursionError) as exc:  # nested too deeply: refused too
         if logger is not None:
-            logger.error(
-                f"An interrupted install left a manifest record APM cannot read ({exc}): {path}. "
-                f"Check that apm.yml declares what you want, delete {path}, "
-                "then run the command again."
-            )
+            logger.error(refused_record(path, exc))
         raise InstallFailureAlreadyRendered(f"unreadable manifest record {path}") from None
     target = Path(record["manifest"])
     lock = _lock_identity(workspace)
@@ -428,7 +758,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     ):
         # The killed install's lockfile reached disk, or a later command changed
         # it: nothing is left to restore, whichever source the record names.
-        _remove(path)
+        _retire(path, record)
         return
     if target != Path(os.path.abspath(manifest)):
         # Never trust the record's own path, and never let another source's
@@ -442,11 +772,22 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     fix = _interrupted(record)
     update = record["command"] == "update"
     change = "changed in" if update else "added to"
+    retry_advice = (
+        INTERRUPTED_UPDATE_RETRY.with_command(fix).sentence()
+        if update
+        else INTERRUPTED_ADD_RETRY.bind(packages=retry).sentence()
+    )
     if current == prior:
-        _remove(path)
+        # The add staged apm.yml until its commit point (#6383): nothing to put back.
+        _retire(path, record)
+        if logger is not None:
+            logger.warning(
+                f"An interrupted '{fix}' never locked what it {change} {target.name}, "
+                f"which kept its bytes from before that {record['command']}. {retry_advice}"
+            )
         return
     if current is None or _digest(current) not in record["written"]:
-        _remove(path)
+        _retire(path, record)
         kept = INTERRUPTED_ADD_KEPT
         if scope := _scope_prefix(record["options"]):
             kept = kept.with_command(f"apm install {shell_words(scope)}")
@@ -460,20 +801,18 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         restore_to.unlink()  # the file the install created, never a link to it
     else:
         restore_manifest_from_snapshot(restore_to, prior)  # a link stays a link
-    _remove(path)
+    _retire(path, record)
     if logger is not None:
         logger.warning(
             f"An interrupted '{fix}' never locked what it {change} {target.name}; "
             f"{target.name} was restored to its state before that {record['command']}. "
-            + (
-                INTERRUPTED_UPDATE_RETRY.with_command(fix).sentence()
-                if update
-                else INTERRUPTED_ADD_RETRY.bind(packages=retry).sentence()
-            )
+            + retry_advice
         )
 
 
-def unfinished_manifest_advice(workspace: Path, *, stops: bool = True) -> str | None:
+def unfinished_manifest_advice(
+    workspace: Path, *, stops: bool = True, user_scope: bool = False
+) -> str | None:
     """Why a command that reads project state must stop: a live record a kill left (#6383).
 
     An ``apm install <package>`` (or migrating ``apm update``) killed after it
@@ -486,7 +825,6 @@ def unfinished_manifest_advice(workspace: Path, *, stops: bool = True) -> str | 
     command that reports what it finds instead (``apm audit``).
     """
     from apm_cli.core.remediation import (
-        INTERRUPTED_ADD_ORPHANED,
         INTERRUPTED_ADD_RETRY,
         INTERRUPTED_UPDATE_RETRY,
     )
@@ -497,17 +835,20 @@ def unfinished_manifest_advice(workspace: Path, *, stops: bool = True) -> str | 
         return None
     try:
         record = _load(path, workspace)
-    except (OSError, ValueError, UnicodeDecodeError):
-        return f"An interrupted install left a record APM cannot read: {path}. " + (
-            INTERRUPTED_ADD_ORPHANED.sentence()
-        )
+    except (json.JSONDecodeError, UnicodeDecodeError):  # a torn write: install sets it aside
+        from apm_cli.install.unfinished_install import torn_advice
+
+        return torn_advice(path, user_scope)
+    except (OSError, ValueError, RecursionError) as exc:  # replay refuses it: the same words
+        return refused_record(path, exc)
     lock, target = _lock_identity(workspace), Path(record["manifest"])
     if (record.get("commit") is not None and lock == record["commit"]) or lock != record.get(
         "lock"
     ):
         return None
+    wrote = Path(record.get("resolved") or target)  # the file it wrote, even once relinked
     try:
-        current = target.read_bytes() if target.is_file() else None
+        current = wrote.read_bytes() if wrote.is_file() else None
     except OSError:
         current = None
     if current == record["prior"] or current is None or _digest(current) not in record["written"]:
@@ -534,6 +875,8 @@ def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None
     """
     from apm_cli.utils.atomic_io import umask_file_mode
 
+    if user_edit_kept(manifest_path):
+        return  # the commit point kept the user's edit: nothing to put back (#6467)
     destination = _resolved(manifest_path)
     try:  # publish kept the file's mode, so the file on disk still carries the user's (#6398)
         mode = stat.S_IMODE(os.stat(destination).st_mode)
@@ -570,19 +913,22 @@ def rollback_manifest(
     logger: Any,
     manifest_existed: bool | None = None,
     link: tuple[str | None, str | None] | None = None,
+    journal: ManifestJournal | None = None,
 ) -> None:
     """Best-effort restore or removal of the attempt's manifest.
 
     *link* is :func:`manifest_link_identity` at snapshot time. A link re-pointed
     since then is never followed: its new referent stays byte-identical and
     the snapshot is kept as recovery data (#5707), as replay does with
-    :func:`_same_link`.
+    :func:`_same_link`. An apm.yml *journal* only staged is dropped instead (#6383).
     """
+    if drop_staged_manifest(journal, logger):
+        return
     if manifest_existed is None:
         manifest_existed = snapshot is not None or manifest_path.exists()
     if not manifest_existed:
-        if not manifest_path.exists():
-            return
+        if not manifest_path.exists() or restore_overwrites_user(manifest_path):
+            return  # gone, or the user edited the file this install created (#6649)
         try:
             manifest_path.unlink()
             if logger is not None:
@@ -595,8 +941,8 @@ def rollback_manifest(
                 )
         return
     try:
-        if snapshot is None:
-            return
+        if snapshot is None or restore_overwrites_user(manifest_path):
+            return  # nothing to put back, or the user's bytes are there now (#6467)
         if link is not None and manifest_link_identity(manifest_path) != link:
             _keep_unrestored_snapshot(manifest_path, snapshot, logger)
             return

@@ -1,0 +1,495 @@
+"""The local image keep decision (#6704): keep only an image the copier would produce now.
+
+``keeps_unchanged_local_image`` lets a converged install skip deleting and
+recopying ``apm_modules/_local/<name>``. Keeping is safe only when the image is
+exactly what the copier would write from the current source: the same files and
+bytes under the framed (unambiguous) digest, no repository metadata the copier
+drops, and the same copier-normalised permissions.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from apm_cli.install.phases.local_content import (
+    _copy_tree_dereferencing_validated,
+    keeps_unchanged_local_image,
+)
+from apm_cli.utils.path_security import descriptor_walk_supported
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-idempotency.byte_stable")]
+
+_KEY = "packages/noop-kit"
+
+# Without dir_fd (Windows) the keep fails closed: every image is recopied. Cells that
+# need a kept image are skipped there with this reason, never passed silently.
+_KEEPS = pytest.mark.skipif(
+    not descriptor_walk_supported(), reason="no dir_fd; keep fails closed to recopy"
+)
+
+
+@pytest.fixture(autouse=True)
+def _one_command():
+    """The keep seals the image for one command, as an install runs inside one."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    with invocation_scope():
+        yield
+
+
+def _lock(*, framed: bool) -> SimpleNamespace:
+    row = SimpleNamespace(content_hash="sha256:recorded", content_hash_framed=framed)
+    return SimpleNamespace(
+        framed_content_hashes=framed, get_dependency=lambda key: row if key == _KEY else None
+    )
+
+
+def _ctx(*, framed: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(
+        existing_lockfile=_lock(framed=framed), update_refs=False, kept_local_images={}
+    )
+
+
+def _dep() -> SimpleNamespace:
+    return SimpleNamespace(get_unique_key=lambda: _KEY, get_display_name=lambda: "noop-kit")
+
+
+def _source(root: Path, files: dict[str, str]) -> Path:
+    source = root / "source"
+    for rel, text in files.items():
+        path = source / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return source
+
+
+def _image(root: Path, source: Path) -> Path:
+    image = root / "apm_modules" / "_local" / "noop-kit"
+    _copy_tree_dereferencing_validated(source, image, source)
+    return image
+
+
+def _age(image: Path) -> None:
+    """Every image file last written well before the keep (not racy)."""
+    old = time.time_ns() - 10_000_000_000
+    for path in image.rglob("*"):
+        if path.is_file():
+            os.utime(path, ns=(old, old))
+
+
+_FILES = {"apm.yml": "name: noop-kit\nversion: 1.0.0\n", "skills/a/SKILL.md": "use a\n"}
+
+
+@_KEEPS
+def test_an_image_the_copier_would_write_now_is_kept(tmp_path: Path) -> None:
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    assert _KEY in ctx.kept_local_images
+
+
+def test_an_image_holding_repository_metadata_is_recopied(tmp_path: Path) -> None:
+    """The copier never copies .git; an image holding one (remote URLs, credentials)
+    hashes equal to the source because hashes skip .git, but must be recopied."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    (image / ".git").mkdir()
+    (image / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://user:secret@example.invalid/r.git\n', encoding="utf-8"
+    )
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
+def test_a_legacy_lock_still_compares_the_unambiguous_digest(tmp_path: Path) -> None:
+    """The legacy stream concatenates path and bytes: ``a``="bc" and ``ab``="c" collide.
+    Under a v1-3 lock an image holding a file the source no longer has is recopied."""
+    source = _source(tmp_path, {"apm.yml": _FILES["apm.yml"], "a": "bc"})
+    image = _image(tmp_path, _source(tmp_path / "old", {"apm.yml": _FILES["apm.yml"], "ab": "c"}))
+    ctx = _ctx(framed=False)
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_a_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
+    """chmod +x on a source file changes what the copier writes, so the image is recopied."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    script = source / "skills" / "a" / "SKILL.md"
+    script.chmod(stat.S_IMODE(script.stat().st_mode) | stat.S_IXUSR)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX permission bits")
+def test_an_image_with_an_unreadable_folder_is_recopied(tmp_path: Path) -> None:
+    """A folder the walk cannot read may hide a link; nothing proves the image, so it
+    is recopied."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    hidden = image / "skills" / "a"
+    hidden.chmod(0)
+    ctx = _ctx()
+    try:
+        kept = keeps_unchanged_local_image(ctx, _dep(), source, image)
+    finally:
+        hidden.chmod(0o755)
+
+    assert kept is False
+    assert ctx.kept_local_images == {}
+
+
+@pytest.mark.parametrize(
+    "rel",
+    ["__pycache__/helper.cpython-312.pyc", ".apm-pin"],
+    ids=["pycache", "root-apm-pin"],
+)
+def test_an_image_differing_in_a_file_the_copier_writes_is_recopied(
+    tmp_path: Path, rel: str
+) -> None:
+    """The copier writes __pycache__ and a root .apm-pin too; the payload digest skips
+    them, so the proof must compare everything the copier writes."""
+    source = _source(tmp_path, {**_FILES, rel: "source bytes\n"})
+    image = _image(tmp_path, source)
+    (image / rel).write_text("other bytes\n", encoding="utf-8")
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
+@_KEEPS
+def test_an_image_equal_in_every_file_the_copier_writes_is_kept(tmp_path: Path) -> None:
+    """Negative control: the same __pycache__ and .apm-pin bytes keep the image."""
+    files = {**_FILES, "__pycache__/helper.cpython-312.pyc": "x\n", ".apm-pin": "pin\n"}
+    source = _source(tmp_path, files)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_a_folder_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
+    """chmod 0700 on a source folder changes what the copier writes (copystat)."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    folder = source / "skills" / "a"
+    folder.chmod(0o700)
+    (image / "skills" / "a").chmod(0o755)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX links")
+def test_a_file_swapped_for_a_link_during_the_walk_is_not_read_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TOCTOU: the walk stats an image file, then it becomes a link to same-byte content
+    outside the image. Reading through the link would prove a linked image; the open
+    refuses the link, so the image is recopied."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    outside = tmp_path / "outside.md"
+    outside.write_text(_FILES["skills/a/SKILL.md"], encoding="utf-8")
+    swapped = image / "skills" / "a" / "SKILL.md"
+    real_scandir = os.scandir
+    holders = []
+
+    class _Listing:
+        """The source is listed first, then the image: swap once the image's
+        folder holding SKILL.md (the second such listing) has been listed."""
+
+        def __init__(self, directory):
+            self._inner = real_scandir(directory)
+            self._entries = list(self._inner)
+            for entry in self._entries:
+                entry.stat(follow_symlinks=False)  # the walk's stat, taken now
+            if any(entry.name == "SKILL.md" for entry in self._entries):
+                holders.append(directory)
+                if len(holders) == 2:
+                    swapped.unlink()
+                    swapped.symlink_to(outside)
+
+        def __enter__(self):
+            return iter(self._entries)
+
+        def __exit__(self, *exc):
+            self._inner.close()
+
+    monkeypatch.setattr(os, "scandir", _Listing)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
+@_KEEPS
+def test_an_image_edited_after_the_keep_is_refused_where_it_is_deployed(
+    tmp_path: Path,
+) -> None:
+    """The kept digests describe the image as resolve saw it, so the lock digest must
+    equal the deployed bytes' hash: a member edited before deploy reads it is refused
+    by the deploy reader (nothing recorded), never deployed under the stale digest."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    unchanged = image / "apm.yml"
+    edited = image / "skills" / "a" / "SKILL.md"
+    edited.write_text("edited after resolve\n", encoding="utf-8")
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_sealed(edited)
+    # Control: an unchanged member is served as verified.
+    assert read_sealed(unchanged) == unchanged.read_bytes()
+
+
+@_KEEPS
+def test_an_unchanged_kept_member_is_served_without_hashing_it_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The keep hashed each image file once; deploy reads of an unchanged member take
+    its seal stamp and make no new hash (0 hashlib.sha256 calls)."""
+    import hashlib
+
+    from apm_cli.utils.sealed_files import read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    _age(image)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    made = []
+    real_sha256 = hashlib.sha256
+
+    def _counted(*args, **kwargs):
+        made.append(args)
+        return real_sha256(*args, **kwargs)
+
+    monkeypatch.setattr(hashlib, "sha256", _counted)
+    member = image / "skills" / "a" / "SKILL.md"
+
+    assert read_sealed(member) == member.read_bytes()
+    assert read_sealed(image / "apm.yml") == (image / "apm.yml").read_bytes()
+    assert made == []
+
+
+@_KEEPS
+def test_a_same_size_edit_inside_one_mtime_tick_after_the_keep_is_refused(
+    tmp_path: Path,
+) -> None:
+    """Racy stamp: a file written within 2 s of the seal is hashed before it is served,
+    so an edit keeping size, inode and mtime (one coarse mtime tick) is still refused."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    member = image / "skills" / "a" / "SKILL.md"
+    before = os.stat(member)
+    original = member.read_bytes()
+    with open(member, "r+b") as handle:  # same inode, same size
+        handle.write(b"x" * len(original))
+    os.utime(member, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert os.stat(member).st_mtime_ns == before.st_mtime_ns
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_sealed(member)
+
+
+@_KEEPS
+def test_an_in_place_rewrite_with_its_mtime_restored_is_refused(tmp_path: Path) -> None:
+    """An old (trusted) member rewritten in place with the same size and its mtime put
+    back with os.utime keeps inode, size and mtime; its ctime moves, so the stamp no
+    longer matches and read_sealed refuses it."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    _age(image)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    member = image / "skills" / "a" / "SKILL.md"
+    before = os.stat(member)
+    original = member.read_bytes()
+    time.sleep(0.01)  # a ctime tick apart from the keep's
+    with open(member, "r+b") as handle:  # same inode, same size
+        handle.write(b"x" * len(original))
+    os.utime(member, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = os.stat(member)
+    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
+        before.st_ino,
+        before.st_size,
+        before.st_mtime_ns,
+    )
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_sealed(member)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX links")
+def test_a_folder_swapped_for_a_link_during_the_walk_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TOCTOU on a folder: listed as a folder, then swapped for a link to a same-content
+    folder outside the image before the walk descends. Following it would prove files
+    outside the image; the walk refuses, so the image is recopied."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    target = image / "skills" / "a"
+    outside = tmp_path / "outside-a"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text(_FILES["skills/a/SKILL.md"], encoding="utf-8")
+    real_scandir = os.scandir
+    swapped = []
+    parents_of_a = []
+
+    class _Listing:
+        """The source is listed first, then the image: swap when the image's
+        ``skills`` folder (the second one holding ``a``) has been listed."""
+
+        def __init__(self, directory):
+            self._inner = real_scandir(directory)
+            self._entries = list(self._inner)
+            if any(entry.name == "a" for entry in self._entries):
+                parents_of_a.append(directory)
+            if not swapped and len(parents_of_a) == 2 and not target.is_symlink():
+                held = tmp_path / "held-a"
+                target.rename(held)
+                target.symlink_to(outside, target_is_directory=True)
+                swapped.append(held)
+
+        def __enter__(self):
+            return iter(self._entries)
+
+        def __exit__(self, *exc):
+            self._inner.close()
+
+    monkeypatch.setattr(os, "scandir", _Listing)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert swapped, "the folder was never swapped"
+    assert ctx.kept_local_images == {}
+
+
+def test_without_dir_fd_the_keep_fails_closed_and_reads_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows has no dir_fd, so the walk cannot be pinned: the keep refuses before
+    listing or opening anything, and the image is recopied (the behaviour before #6704)."""
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    monkeypatch.setattr(os, "supports_dir_fd", frozenset())
+    walked = []
+    real_scandir = os.scandir
+
+    def _counted(directory):
+        walked.append(directory)
+        return real_scandir(directory)
+
+    monkeypatch.setattr(os, "scandir", _counted)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert walked == []
+    assert ctx.kept_local_images == {}
+
+
+@_KEEPS
+def test_a_member_edited_while_it_is_read_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stamp matches before the read; an in-place same-size edit lands during it.
+    The descriptor is checked again after reading, so the changed buffer is refused,
+    never served under the trusted stamp."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    _age(image)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    member = image / "skills" / "a" / "SKILL.md"
+    original = member.read_bytes()
+    before = os.stat(member)
+    real_read = os.read
+    edited = []
+
+    def _read_during_an_edit(fd, size):
+        if not edited:
+            edited.append(True)
+            time.sleep(0.01)
+            with open(member, "r+b") as handle:  # same inode, same size
+                handle.write(b"x" * len(original))
+            os.utime(member, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return real_read(fd, size)
+
+    monkeypatch.setattr(os, "read", _read_during_an_edit)
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_sealed(member)
+    assert edited
+
+
+@_KEEPS
+def test_the_kept_manifest_is_served_from_its_verified_bytes(tmp_path: Path) -> None:
+    """The keep seals the manifest's verified bytes: an edit to apm.yml after the keep
+    is never parsed under the kept digest (yaml_io.sealed_bytes serves the seal)."""
+    from apm_cli.utils.yaml_io import sealed_bytes
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    manifest = image / "apm.yml"
+    verified = manifest.read_bytes()
+    manifest.write_text("name: changed\nversion: 9.9.9\n", encoding="utf-8")
+
+    assert sealed_bytes(manifest) == verified
+
+
+@_KEEPS
+def test_a_racy_member_is_not_trusted_after_one_read_inside_its_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A member written within one timestamp tick of the seal is hashed at every read
+    until the tick has passed: on a coarse-timestamp filesystem a same-size edit in
+    that tick keeps the whole stamp (simulated at the os.fstat boundary)."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    member = image / "skills" / "a" / "SKILL.md"
+    assert read_sealed(member) == member.read_bytes()  # racy: hashed, verified
+    coarse = os.stat(member)
+    original = member.read_bytes()
+    with open(member, "r+b") as handle:  # same inode, same size, same tick
+        handle.write(b"x" * len(original))
+    real_fstat = os.fstat
+    monkeypatch.setattr(os, "fstat", lambda fd: coarse if fd >= 0 else real_fstat(fd))
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_sealed(member)

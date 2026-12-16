@@ -1,0 +1,17 @@
+{
+  "issue": 6704,
+  "pr": 6704,
+  "fixed_in": "Unreleased",
+  "summary": "A converged apm install with a local path dependency deleted apm_modules/_local/<name> and copied the unchanged source back every run (new inodes, same bytes) while reporting no changes. The image is now kept when its source hashes to it, so a no-op install writes nothing under the project.",
+  "failure_modes": [
+    "idempotency"
+  ],
+  "properties": [
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_converged_install_writes_nothing.py::test_a_converged_install_keeps_a_local_package_image"
+  ],
+  "why_missed": "the converged-install oracle compares deployed content, never write events under apm_modules/_local or the plugin marketplace, so same-bytes rewrites and a false 'Installed' summary passed; and no cell made the keep proof face what the copier really writes (pycache, the root pin, folder modes), a file swapped for a link mid-walk, or an image edited between the keep and its deploy, so a kept image could differ from its recorded digest; and no cell swapped a folder of the image for a link between the walk's listing and its descent, which a path-based walk follows",
+  "negative_control": "tests/lifecycle/scenarios/test_converged_install_writes_nothing.py::test_a_local_source_edit_still_recopies_its_image"
+}
