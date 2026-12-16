@@ -174,6 +174,28 @@ def test_prune_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
     _survives(scenario, tree, "prune", "p-exec-mcp")
 
 
+def test_prune_retires_a_dropped_packages_personal_copy(lifecycle_world) -> None:
+    """#5955 S4: the user's own untracked .claude makes claude a personal harness;
+    prune retires a dropped package's personal copy as uninstall does, and the
+    user's own skill beside it keeps its bytes."""
+    use_policy(lifecycle_world, "allow")
+    tree = _unmanaged(lifecycle_world.project)
+    scenario = Scenario(lifecycle_world, ("p-skill",), policy="allow")
+    scenario.run("install p-skill")
+    personal = lifecycle_world.project / ".claude/skills/p-skill/SKILL.md"
+    assert personal.is_file(), "the personal claude copy was not deployed"
+    scenario.drop_from_manifest("p-skill")
+
+    step = scenario.run("prune")
+
+    assert step.result.returncode == 0, step.output
+    assert not personal.exists(), step.output
+    user_own = lifecycle_world.project / ".claude/skills/user-own/SKILL.md"
+    assert user_own.read_text(encoding="utf-8") == _USER_SKILL
+    tree.assert_intact("prune")
+    scenario.finish()
+
+
 def test_update_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
     """``lifecycle/o-multi`` v1.1.0 drops skill o-gone; update retires only it."""
     repos = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
