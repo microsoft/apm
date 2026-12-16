@@ -316,19 +316,24 @@ def test_a_listed_helper_that_returns_a_constant_is_refused(tmp_path: Path) -> N
     kit.parent.mkdir(parents=True)
     kit.write_text(
         "class World:\n    def locked(self):\n        return {}\n\n"
-        "def reads(path):\n    return path.read_text()\n",
+        "def reads(path):\n    return path.read_text()\n\n"
+        "def fixture_named(root):\n    snapshot = {}\n    return snapshot\n\n"
+        "def nested_unused(path):\n"
+        "    def inner():\n        return path.read_text()\n\n"
+        "    return {}\n",
         encoding="utf-8",
     )
-    helpers = frozenset(
-        {("tests/kit.py", "World.locked"), ("tests/kit.py", "reads"), ("tests/kit.py", "gone")}
-    )
+    names = ("World.locked", "reads", "gone", "fixture_named", "nested_unused")
+    helpers = frozenset(("tests/kit.py", name) for name in names)
 
     problems = read_helper_problems(tmp_path, helpers)
 
     assert kit.is_file()
     assert problems == [
         "tests/kit.py::World.locked: reads no on-disk state or output",
+        "tests/kit.py::fixture_named: reads no on-disk state or output",
         "tests/kit.py::gone: no such definition",
+        "tests/kit.py::nested_unused: reads no on-disk state or output",
     ]
 
 

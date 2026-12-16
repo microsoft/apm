@@ -303,6 +303,26 @@ def _delegate(call: ast.Call, owner: str | None, tree: ast.Module, path: str):
     return None
 
 
+def _own_nodes(definition: ast.AST) -> Iterator[ast.AST]:
+    """The nodes *definition* itself executes: never a nested def, lambda or class body."""
+    pending = list(ast.iter_child_nodes(definition))
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _helper_body_observes(definition: ast.AST) -> bool:
+    """Whether *definition*'s own body reads an observable attribute or call. Unlike a
+    test, a helper earns nothing from a variable that happens to share a fixture name."""
+    return any(
+        (isinstance(node, ast.Attribute) and node.attr in OBSERVABLE_ATTRIBUTES)
+        or (isinstance(node, ast.Call) and _call_name(node) in OBSERVABLE_CALLS)
+        for node in _own_nodes(definition)
+    )
+
+
 def read_helper_problems(
     root: Path, helpers: frozenset[tuple[str, str]] = READ_HELPERS
 ) -> list[str]:
@@ -324,12 +344,12 @@ def read_helper_problems(
         if not isinstance(node, ast.FunctionDef):
             problems.append(f"{path}::{qualname}: no such definition")
             continue
-        if _observes(node, set()):
+        if _helper_body_observes(node):
             direct.add(entry)
         owner = qualname.rsplit(".", 1)[0] if "." in qualname else None
         delegates[entry] = {
             target
-            for child in ast.walk(node)
+            for child in _own_nodes(node)
             if isinstance(child, ast.Call)
             and (target := _delegate(child, owner, tree, path)) in helpers
             and target != entry
