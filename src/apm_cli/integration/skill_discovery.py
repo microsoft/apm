@@ -1215,7 +1215,9 @@ class _Walk:
             )
             return None
         try:
-            return json.loads(read_package_text(path) if sealed is None else sealed)
+            # Decoded as the plain read decodes, so both accept the same encodings.
+            text = read_package_text(path) if sealed is None else sealed.decode("utf-8")
+            return json.loads(text)
         except (OSError, UnicodeError, ValueError) as exc:
             reraise_integrity(exc)
             self.warnings.append(f"Ignored {relative}: {exc}")
