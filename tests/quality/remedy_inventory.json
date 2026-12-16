@@ -6183,7 +6183,7 @@
       "catalog": [
         "lock-mirror"
       ],
-      "step": "J12:8",
+      "step": "J12:10",
       "outcome": "the printed install rewrites the lock mirror from the deployments ledger: apm.lock.yaml no longer holds the edited hash and apm audit --ci passes"
     },
     {
@@ -6193,7 +6193,7 @@
       "catalog": [
         "lock-mirror-frozen"
       ],
-      "step": "J12:10",
+      "step": "J12:12",
       "outcome": "under CI the printed install --no-frozen rewrites the lock mirror from the deployments ledger: apm.lock.yaml no longer holds the edited hash and apm audit --ci passes"
     },
     {
