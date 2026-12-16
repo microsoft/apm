@@ -93,3 +93,17 @@ def test_every_no_policy_command_refuses_under_a_required_admin_file(
 
     assert result.exit_code == 1, result.output
     assert "--no-policy is refused: admin policy x sets required: true" in result.output
+
+
+def test_profile_apply_names_the_refused_switch(monkeypatch, tmp_path) -> None:
+    """``apm profile apply`` judges its selection through the trust-policy owner, which
+    names the refused switch instead of applying policy silently."""
+    from apm_cli.personal.store import ProfileError
+    from apm_cli.personal.plan import _project_policy
+
+    layer = admin_source.AdminPolicyFile(tmp_path / "policy.yml", "admin policy x", True)
+    monkeypatch.setattr(admin_source, "required_admin_file", lambda: layer)
+    monkeypatch.setenv("APM_POLICY_DISABLE", "1")
+
+    with pytest.raises(ProfileError, match=r"APM_POLICY_DISABLE=1 is refused: admin policy x"):
+        _project_policy(tmp_path, logger=None)
