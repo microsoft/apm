@@ -673,7 +673,8 @@ def test_a_back_to_back_reseal_on_a_fine_grain_serves_without_a_hash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A member copied just before the previous run, verified once the short window
-    has passed, is served without hashing it again (the re-install's steady state)."""
+    has passed, is served without hashing it again (the re-install's steady state).
+    The host clock is stated, as the ctime rule is: the grain is what is judged."""
     import hashlib
 
     from apm_cli.utils.sealed_files import read_sealed, seal_image
@@ -696,6 +697,7 @@ def test_a_back_to_back_reseal_on_a_fine_grain_serves_without_a_hash(
         stamps={rel: stamp_of(os.stat(member))},
         verified_at={rel: verified_at},
         ctime_is_change_time=True,
+        host_clock=True,
     )
     hashes: list[int] = []
     real_sha256 = hashlib.sha256
