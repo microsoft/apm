@@ -2088,6 +2088,38 @@ def test_a_personal_output_force_added_to_git_is_never_overwritten(
     assert staged not in " ".join(_tree_personal(result.stdout)), args
 
 
+def test_a_tracked_receipted_leftover_is_kept_by_install_and_by_both_gates(
+    tmp_path: Path,
+) -> None:
+    # #6608 FSN1l (I3): the team drops the package but commits its skill file as its
+    # own. Bob's receipt still proves APM wrote those bytes; install keeps the file
+    # git tracks, so audit --ci and install --frozen must not report it as an orphan
+    # that only another install could clear.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    skill = ".claude/skills/review/SKILL.md"
+    kept = (bob.project / skill).read_text(encoding="utf-8")
+    ana.write("apm.yml", "name: team\nversion: 1.0.0\ntargets: [claude]\n")
+    assert ana.apm("install").returncode == 0
+    ana.write(skill, kept)
+    ana.commit_push("the team keeps the review skill as its own file")
+    bob.pull()
+
+    installed = bob.apm("install")
+    audited = bob.apm("audit", "--ci")
+    frozen = bob.apm("install", "--frozen")
+
+    args = tuple(_args(bob, result) for result in (installed, audited, frozen))
+    assert installed.returncode == 0, args
+    assert (bob.project / skill).read_text(encoding="utf-8") == kept, args
+    assert audited.returncode == 0 and skill not in audited.stdout, args
+    assert frozen.returncode == 0 and skill not in frozen.stdout + frozen.stderr, args
+    assert (bob.project / skill).read_text(encoding="utf-8") == kept, args
+
+
 def test_a_team_force_install_overwrites_when_git_cannot_say(tmp_path: Path) -> None:
     # QL ruling: team writes never consulted git tracking, so in the unknown state a
     # team --force (copilot on the shared root) still overwrites, as on main.

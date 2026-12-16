@@ -302,7 +302,7 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
     any personal write: when it cannot be (a linked exclude file or folder, FN7M0, or
     a failed write, FPpIu) every personal destination is withheld, named once, and the
     harnesses stay personal, so the team targets run as usual.
-    cost: one git rev-parse pair and one exclude read and write per personal run."""
+    cost: one git rev-parse pair, one exclude read and one staged probe per personal run."""
     from apm_cli.core.deployment_personal import protect_tracked_personal
     from apm_cli.install.overlay_state import TrackingUnknownError, tracked_under
 
@@ -346,9 +346,10 @@ def withhold_unreadable_state(ctx) -> bool:
 
 
 def establish_exclude(ctx) -> str | None:
-    """Rewrite this clone's exclude block in place before any personal write (#6608
+    """Prove this clone's exclude block can be written before any personal write (#6608
     FPpIu) and hand it to :func:`cover_personal`, which adds each personal file's exact
-    line before its bytes are written. Why it cannot be established, else ``None``."""
+    line before its bytes are written. A missing file is created; an existing one is
+    never replaced (FSN0B). Why it cannot be established, else ``None``."""
     from apm_cli.install.overlay_state import exclude_target
     from apm_cli.utils.atomic_io import atomic_write_text
 
@@ -360,12 +361,13 @@ def establish_exclude(ctx) -> str | None:
         return linked
     try:
         try:
-            data = exclude_bytes(exclude)
+            text = exclude_bytes(exclude).decode("utf-8", errors="surrogateescape")
         except FileNotFoundError:
-            data = b""
+            text = ""
             exclude.parent.mkdir(parents=True, exist_ok=True)
-        text = data.decode("utf-8", errors="surrogateescape")
-        atomic_write_text(exclude, text, normalize_line_endings=False, errors="surrogateescape")
+            atomic_write_text(exclude, text, normalize_line_endings=False)
+        else:  # unchanged bytes are never replaced (FSN0B): probe the folder instead
+            _probe_writable(exclude.parent)
     except (OSError, ValueError) as error:
         return exclude_failure(error)
     _remember_cover(Path(ctx.project_root), located, text)
@@ -428,6 +430,17 @@ def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
     except (OSError, ValueError) as error:
         return exclude_failure(error)
     return None
+
+
+def _probe_writable(folder: Path) -> None:
+    """Raise ``OSError`` unless the publish's staged write can land in *folder*."""
+    import tempfile
+
+    from apm_cli.utils.atomic_io import STAGING_PREFIX
+
+    handle, staged = tempfile.mkstemp(prefix=STAGING_PREFIX, dir=folder)
+    os.close(handle)
+    os.unlink(staged)
 
 
 def publish_established(ctx) -> None:

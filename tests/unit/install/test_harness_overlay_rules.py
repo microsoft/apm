@@ -498,3 +498,24 @@ def test_a_declared_empty_team_never_locks_a_new_root_local_output(tmp_path) -> 
     assert files == [old]
     assert hashes == {old: "h1"}
     assert sorted(r.locator.value for r in kept.records.values()) == [old]
+
+
+def test_an_established_exclude_file_is_not_replaced_when_its_bytes_hold(tmp_path: Path) -> None:
+    """#6608 FSN0B: establishing the block on a converged clone keeps the exclude
+    file's bytes, inode and mtime; only a missing file is created."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.overlay_withhold import establish_exclude
+
+    _hand_checkout(tmp_path)
+    ctx = SimpleNamespace(project_root=tmp_path)
+    assert establish_exclude(ctx) is None
+    exclude = tmp_path / ".git" / "info" / "exclude"
+    assert exclude.is_file()
+    exclude.write_bytes(b"# mine\r\n/keep\n")
+    before = exclude.stat()
+    assert establish_exclude(ctx) is None
+    after = exclude.stat()
+    assert exclude.read_bytes() == b"# mine\r\n/keep\n"
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    assert [p.name for p in exclude.parent.iterdir()] == ["exclude"]
