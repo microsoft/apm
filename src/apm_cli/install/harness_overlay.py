@@ -636,7 +636,12 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     if is_previewing():
         return _preview_personal(ctx, split)
     # A promoted harness's files stay for this install to adopt as the team's (R6).
-    ctx.promoted_claims = personal_claims(ctx.project_root, split.team)
+    from apm_cli.install.overlay_state import promoted_claims
+
+    ctx.promoted_claims = {
+        **promoted_claims(ctx.project_root, split.team),
+        **personal_claims(ctx.project_root, split.team),
+    }
     promote_personal(ctx.project_root, split.team)
     _remember_left_team(ctx.project_root, split.team)
     saved = read_saved_choice(ctx.project_root)
@@ -698,13 +703,15 @@ def _preview_personal(ctx, split: TargetSplit) -> tuple[str, ...]:
     return personal.harnesses
 
 
-def promote_personal(project_root: Path, names: Iterable[str]) -> list[str]:
+def promote_personal(project_root: Path, names: Iterable[str], *, stash: bool = False) -> list[str]:
     """Hand personal harnesses *names* to the team (R6): retire only their personal state.
 
     Their files stay where they are for the team's install to adopt: the saved
     choice drops them, their receipt entries go, and so do their exclude
     lines, so the team can stage the promoted files. Returns the harnesses
-    promoted (those that were personal).
+    promoted (those that were personal). With *stash* (``apm targets add``, which
+    promotes before any install runs) their claims are kept for the next install,
+    so it still tells an edited file from APM's copy (#6608 F4).
     """
     promoted = set(names)
     saved = read_saved_choice(project_root)
@@ -713,6 +720,18 @@ def promote_personal(project_root: Path, names: Iterable[str]) -> list[str]:
     moved = sorted(promoted & ({*(saved or ())} | held))
     if not moved:
         return []
+    if stash:
+        from apm_cli.install.overlay_state import personal_claims, stash_promoted
+
+        harness_of = {
+            path: sorted(entry.consumers & promoted)[0]
+            for path, entry in receipt.items()
+            if entry.consumers & promoted
+        }
+        claims = personal_claims(project_root, moved)
+        stash_promoted(
+            project_root, {p: c for p, c in claims.items() if p in harness_of}, harness_of
+        )
     if saved is not None:
         save_choice(project_root, [name for name in saved if name not in promoted])
     save_receipt(
@@ -754,6 +773,36 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
                 f"exists and APM did not write it, so it is kept. {share_remedy(name)}"
             )
     return True
+
+
+def keep_edited_promoted(ctx, conflicts) -> list:
+    """Keep, and name once, a promoted harness's personal file the developer edited (#6608 F4).
+
+    A harness the team takes over hands its personal files to the team's install to
+    adopt; one whose bytes no longer match its receipt is the developer's edit. That
+    conflict never refuses the install: the file keeps its bytes, the skill is not
+    written over it, and the deploy names the path once. ``unmanaged_files: deny``
+    still refuses it at the commit gate, like any other file APM did not write.
+    """
+    promoted = getattr(ctx, "promoted_claims", None) or {}
+    if not promoted:
+        return list(conflicts)
+    remaining, kept = [], []
+    for conflict in conflicts:
+        claim = promoted.get(conflict.path)
+        current = file_digest(ctx.project_root / conflict.path) if claim else None
+        if (
+            conflict.untrusted
+            or claim is None
+            or current is None
+            or claim[1] == f"sha256:{current}"
+        ):
+            remaining.append(conflict)
+        elif conflict.path not in kept:
+            kept.append(conflict.path)
+    # The deploy keeps each one with its own single "Kept ... edited" line.
+    ctx.promoted_kept = (*getattr(ctx, "promoted_kept", ()), *kept)
+    return remaining
 
 
 def _team_root_owners(ctx) -> dict[str, str]:

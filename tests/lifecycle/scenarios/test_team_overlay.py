@@ -524,14 +524,16 @@ def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(tmp_pat
     assert not files, (files, args)
 
 
+@pytest.mark.parametrize("promote", ["targets-add", "manifest-edit"])
 def test_widening_the_team_skips_an_edited_personal_file_and_names_it_once(
-    tmp_path: Path,
+    tmp_path: Path, promote: str
 ) -> None:
-    # #6608 F4 (QL): the team takes over a harness whose personal copy the developer
-    # edited. The install keeps the edit, skips that file, names it once and exits 0;
-    # the unedited personal files are adopted into the team lock as before.
+    # #6608 F4 (QL): the developer promotes a harness whose personal copy they edited
+    # (apm targets add). The install keeps the edit, skips that file, names it once
+    # and exits 0. (A teammate's committed outputs would replace an excluded file at
+    # git pull, before APM runs, so the edit must be on disk at promotion.)
     world = TeamWorld(tmp_path)
-    ana = _team_project(world)
+    _team_project(world)
     bob = world.dev("bob", harness="cursor")
     first = bob.apm("install")
     assert first.returncode == 0, _args(bob, first)
@@ -541,14 +543,18 @@ def test_widening_the_team_skips_an_edited_personal_file_and_names_it_once(
     edited = bob.project / edited_rel
     edited.write_text(edited.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
     mine = edited.read_bytes()
-    widen = ana.apm("targets", "add", "cursor")
-    assert widen.returncode == 0 and ana.apm("install").returncode == 0, _args(ana, widen)
-    ana.commit_push("team adopts cursor")
-    bob.pull()
+    if promote == "targets-add":
+        widen = bob.apm("targets", "add", "cursor")
+    else:
+        manifest = bob.project / "apm.yml"
+        text = manifest.read_text(encoding="utf-8")
+        manifest.write_text(text.replace("targets: [claude]", "targets: [claude, cursor]"), "utf-8")
+        widen = bob.apm("targets")
+    assert widen.returncode == 0, _args(bob, widen)
 
     result = bob.apm("install")
 
-    args = (_args(bob, first), _args(bob, result))
+    args = (_args(bob, first), _args(bob, widen), _args(bob, result))
     assert result.returncode == 0, args
     assert edited.read_bytes() == mine, args
     output = result.stdout + result.stderr
