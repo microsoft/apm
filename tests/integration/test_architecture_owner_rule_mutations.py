@@ -5245,6 +5245,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A deploy store read returns bytes without re-hashing them against the key.",
     ),
     MutationCase(
+        guard_id="transport-platform-direct-output-sites",
+        rule_id="transport-platform-direct-output-sites",
+        path="src/apm_cli/core/json_envelope.py",
+        old="    click.echo(mask_resolved_values(json.dumps(doc, indent=2, ensure_ascii=True)))\n",
+        new="    click.echo(mask_resolved_values(json.dumps(doc, indent=2, ensure_ascii=True)))\n    print(doc)\n",
+        intent="A new direct print beside the JSON emit bypasses the console helpers.",
+    ),
+    MutationCase(
         guard_id="transport-platform-egress-route-policy",
         rule_id="transport-platform-egress-route-policy",
         path="src/apm_cli/install/pipeline.py",
@@ -5692,6 +5700,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    ref_part = display_ref(dep.resolved_ref)\n",
         new="    ref_part = dep.resolved_ref\n",
         intent="apm find --source prints a lock-only resolved_ref without display_ref.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-resolved-value-registration",
+        rule_id="transport-platform-resolved-value-registration",
+        path="src/apm_cli/core/token_manager.py",
+        old="                register_secret(token)\n                return token\n",
+        new="                return token\n",
+        intent="gh auth token returns its token without registering it, so output shows it.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-resolved-value-sinks",
+        rule_id="transport-platform-resolved-value-sinks",
+        path="src/apm_cli/core/json_envelope.py",
+        old="    click.echo(mask_resolved_values(json.dumps(doc, indent=2, ensure_ascii=True)))\n",
+        new="    click.echo(json.dumps(doc, indent=2, ensure_ascii=True))\n",
+        intent="The JSON document is written around the sink owner, unmasked.",
     ),
     MutationCase(
         guard_id="transport-platform-revision-pin-lock-consistency",

@@ -912,6 +912,7 @@ transport-platform-credential-origin-scope
 transport-platform-credential-report-owner
 transport-platform-credential-value-rendering
 transport-platform-deploy-store-verified-reads
+transport-platform-direct-output-sites
 transport-platform-egress-route-policy
 transport-platform-external-executable-owner
 transport-platform-git-cache-identity
@@ -941,6 +942,8 @@ transport-platform-proxy-http-token
 transport-platform-ref-freshness
 transport-platform-release-metadata-discovery
 transport-platform-resolved-ref-display
+transport-platform-resolved-value-registration
+transport-platform-resolved-value-sinks
 transport-platform-revision-pin-lock-consistency
 transport-platform-revision-pin-outcome
 transport-platform-rmtree-callback-no-follow-chmod

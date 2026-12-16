@@ -1,0 +1,307 @@
+"""Resolved credential values reach output only through one sink owner (#6768).
+
+``transport-platform-resolved-value-sinks``: every output sink renders through
+``credential_rendering.mask_resolved_values`` (the console helpers, the JSON
+document, captured Git diagnostics, ``redact_secrets`` behind the logging
+filter, and the process output stream), and only ``credential_rendering``
+reaches the registry's ``mask_registered``.
+
+``transport-platform-resolved-value-registration``: every credential
+resolution point calls ``register_secret`` with the value it resolved.
+
+``transport-platform-direct-output-sites``: a direct ``print``,
+``click.echo``/``click.secho`` or ``sys.stdout``/``sys.stderr`` write outside
+``utils/console.py`` bypasses the console helpers. A shrink-only, per-file
+baseline in ``.apm/architecture/direct-output-baseline.json`` holds the sites
+not yet migrated: a file over its count fails, and a file under its count fails
+until the baseline is lowered. The process output stream still masks these
+sites; the ratchet moves them onto the helpers.
+
+Regenerate the baseline with
+``python -m scripts.architecture_linter.checks.transport_resolved_value_sinks --write-baseline``.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import sys
+from collections.abc import Iterable
+from pathlib import Path
+
+from scripts.architecture_linter.checks.lexical_shared import python_paths
+from scripts.architecture_linter.checks.transport_platform_shared import GROUP
+from scripts.architecture_linter.facts import FactsProvider
+from scripts.architecture_linter.groups.common import checked_facts, source_text, violation
+from scripts.architecture_linter.models import Rule, Violation
+
+SINK_RULE_ID = "transport-platform-resolved-value-sinks"
+REGISTRATION_RULE_ID = "transport-platform-resolved-value-registration"
+DIRECT_OUTPUT_RULE_ID = "transport-platform-direct-output-sites"
+_OWNER = "src/apm_cli/utils/credential_rendering.py"
+_REGISTRY = "src/apm_cli/utils/secret_registry.py"
+_CONSOLE = "src/apm_cli/utils/console.py"
+BASELINE_PATH = ".apm/architecture/direct-output-baseline.json"
+
+# (path, function qualname, the call it must make).
+_SINKS = (
+    (_CONSOLE, "_mask_resolved", "mask_resolved_values"),
+    (_CONSOLE, "_rich_echo", "_mask_resolved"),
+    (_CONSOLE, "_rich_panel", "_mask_resolved"),
+    ("src/apm_cli/core/json_envelope.py", "emit", "mask_resolved_values"),
+    ("src/apm_cli/utils/git_env.py", "redact_git_diagnostic", "mask_resolved_values"),
+    (_OWNER, "redact_secrets", "mask_resolved_values"),
+    (_OWNER, "_MaskingStream._mask", "mask_resolved_values"),
+    (_OWNER, "mask_resolved_values", "mask_registered"),
+)
+_REGISTRATIONS = (
+    ("src/apm_cli/core/token_manager.py", "GitHubTokenManager.get_token_for_purpose"),
+    ("src/apm_cli/core/token_manager.py", "GitHubTokenManager._get_available_tokens"),
+    ("src/apm_cli/core/token_manager.py", "GitHubTokenManager.resolve_git_helper_credential"),
+    ("src/apm_cli/core/token_manager.py", "GitHubTokenManager.resolve_credential_from_gh_cli"),
+    ("src/apm_cli/core/auth.py", "AuthContext.__post_init__"),
+    ("src/apm_cli/core/auth.py", "AuthResolver._resolve_token"),
+    ("src/apm_cli/core/auth.py", "AuthResolver._env_credential"),
+    ("src/apm_cli/core/azure_cli.py", "AzureCliBearerProvider.get_bearer_token"),
+    ("src/apm_cli/core/catalog_credentials.py", "resolve_catalog_credential"),
+    ("src/apm_cli/deps/registry_proxy.py", "RegistryConfig.from_env"),
+    ("src/apm_cli/deps/registry/auth.py", "resolve_registry_token"),
+    ("src/apm_cli/deps/registry/auth.py", "resolve_registry_basic"),
+    ("src/apm_cli/utils/http_credentials.py", "split_url_credentials"),
+)
+
+
+def _functions(tree: ast.AST) -> dict[str, ast.AST]:
+    """Every function in *tree* by dotted qualname (``Class.method``)."""
+    found: dict[str, ast.AST] = {}
+
+    def walk(node: ast.AST, prefix: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                walk(child, f"{prefix}{child.name}.")
+            elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                found[f"{prefix}{child.name}"] = child
+                walk(child, f"{prefix}{child.name}.")
+
+    walk(tree, "")
+    return found
+
+
+def _called(function: ast.AST, name: str) -> bool:
+    for node in ast.walk(function):
+        if isinstance(node, ast.Call):
+            func = node.func
+            callee = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+            if callee == name:
+                return True
+    return False
+
+
+def _parsed(provider: FactsProvider, path: str, rule_id: str, findings: list[Violation]):
+    facts, failures = checked_facts(provider, path, rule_id, require_python=True)
+    findings.extend(failures)
+    return None if failures else ast.parse(source_text(facts), filename=path)
+
+
+def _require_calls(
+    provider: FactsProvider, rule_id: str, table: Iterable[tuple[str, str, str]], why: str
+) -> list[Violation]:
+    findings: list[Violation] = []
+    trees: dict[str, ast.AST | None] = {}
+    for path, qualname, callee in table:
+        if path not in trees:
+            trees[path] = _parsed(provider, path, rule_id, findings)
+        tree = trees[path]
+        if tree is None:
+            continue
+        function = _functions(tree).get(qualname)
+        if function is None:
+            findings.append(violation(rule_id, path, f"{qualname} is gone; {why}"))
+        elif not _called(function, callee):
+            findings.append(
+                violation(
+                    rule_id, path, f"{qualname} must call {callee}; {why}", line=function.lineno
+                )
+            )
+    return findings
+
+
+def _check_sinks(provider: FactsProvider) -> tuple[Violation, ...]:
+    findings = _require_calls(
+        provider,
+        SINK_RULE_ID,
+        _SINKS,
+        "every output sink masks resolved credential values through "
+        "credential_rendering.mask_resolved_values",
+    )
+    for path in python_paths(provider, under="src/apm_cli/"):
+        if path in (_OWNER, _REGISTRY):
+            continue
+        facts, failures = checked_facts(provider, path, SINK_RULE_ID, require_python=True)
+        findings.extend(failures)
+        if failures or "mask_registered" not in source_text(facts):
+            continue
+        findings.append(
+            violation(
+                SINK_RULE_ID,
+                path,
+                "only utils/credential_rendering.py reaches the registry's mask_registered; "
+                "render through mask_resolved_values",
+            )
+        )
+    return tuple(findings)
+
+
+def _check_registration(provider: FactsProvider) -> tuple[Violation, ...]:
+    return tuple(
+        _require_calls(
+            provider,
+            REGISTRATION_RULE_ID,
+            ((path, qualname, "register_secret") for path, qualname in _REGISTRATIONS),
+            "a credential resolution point registers the value it resolved "
+            "(utils/secret_registry.register_secret)",
+        )
+    )
+
+
+def direct_output_lines(tree: ast.AST) -> list[int]:
+    """Lines of direct ``print``, ``click.echo``/``secho`` and ``sys.std*.write`` calls."""
+    lines: list[int] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id == "print":
+            lines.append(node.lineno)
+        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            if func.value.id == "click" and func.attr in ("echo", "secho"):
+                lines.append(node.lineno)
+        elif (
+            isinstance(func, ast.Attribute)
+            and func.attr == "write"
+            and isinstance(func.value, ast.Attribute)
+            and isinstance(func.value.value, ast.Name)
+            and func.value.value.id == "sys"
+            and func.value.attr in ("stdout", "stderr")
+        ):
+            lines.append(node.lineno)
+    return sorted(lines)
+
+
+def _baseline(provider: FactsProvider) -> tuple[dict[str, int] | None, list[Violation]]:
+    facts, failures = checked_facts(provider, BASELINE_PATH, DIRECT_OUTPUT_RULE_ID)
+    if failures:
+        return None, list(failures)
+    try:
+        payload = json.loads("\n".join(facts.lines))
+        files = payload["files"]
+        if payload.get("version") != 1 or not isinstance(files, dict):
+            raise ValueError("expected {'version': 1, 'files': {path: count}}")
+        return {str(path): int(count) for path, count in files.items()}, []
+    except (ValueError, KeyError, TypeError) as exc:
+        return None, [
+            violation(DIRECT_OUTPUT_RULE_ID, BASELINE_PATH, f"unreadable baseline: {exc}")
+        ]
+
+
+def _check_direct_output(provider: FactsProvider) -> tuple[Violation, ...]:
+    baseline, findings = _baseline(provider)
+    if baseline is None:
+        return tuple(findings)
+    seen: set[str] = set()
+    for path in python_paths(provider, under="src/apm_cli/"):
+        if path == _CONSOLE:
+            continue
+        tree = _parsed(provider, path, DIRECT_OUTPUT_RULE_ID, findings)
+        if tree is None:
+            continue
+        lines = direct_output_lines(tree)
+        allowed = baseline.get(path, 0)
+        seen.add(path)
+        if len(lines) > allowed:
+            findings.extend(
+                violation(
+                    DIRECT_OUTPUT_RULE_ID,
+                    path,
+                    "direct output bypasses the console helpers (utils/console.py); "
+                    f"use _rich_echo and its siblings ({len(lines)} in this file, "
+                    f"baseline {allowed})",
+                    line=line,
+                )
+                for line in lines
+            )
+        elif len(lines) < allowed:
+            findings.append(
+                violation(
+                    DIRECT_OUTPUT_RULE_ID,
+                    BASELINE_PATH,
+                    f"{path} has {len(lines)} direct output site(s) but the baseline "
+                    f"allows {allowed}: lower the baseline (shrink-only)",
+                )
+            )
+    findings.extend(
+        violation(DIRECT_OUTPUT_RULE_ID, BASELINE_PATH, f"baseline names a file with no sites: {p}")
+        for p, count in sorted(baseline.items())
+        if p not in seen and count
+    )
+    return tuple(findings)
+
+
+RULES: tuple[Rule, ...] = (
+    Rule(
+        id=SINK_RULE_ID,
+        group=GROUP,
+        guard_ids=(SINK_RULE_ID,),
+        description=(
+            "Every output sink (console helpers, JSON document, Git diagnostics, "
+            "redact_secrets, process output stream) masks resolved credential values "
+            "through credential_rendering.mask_resolved_values; only that owner reaches "
+            "mask_registered."
+        ),
+        check=_check_sinks,
+    ),
+    Rule(
+        id=REGISTRATION_RULE_ID,
+        group=GROUP,
+        guard_ids=(REGISTRATION_RULE_ID,),
+        description=(
+            "Every credential resolution point registers the value it resolved with "
+            "utils/secret_registry.register_secret."
+        ),
+        check=_check_registration,
+    ),
+    Rule(
+        id=DIRECT_OUTPUT_RULE_ID,
+        group=GROUP,
+        guard_ids=(DIRECT_OUTPUT_RULE_ID,),
+        description=(
+            "Direct print/click.echo/sys.std*.write sites outside utils/console.py stay "
+            "within a shrink-only per-file baseline."
+        ),
+        check=_check_direct_output,
+    ),
+)
+
+COLLECTORS: tuple[object, ...] = ()
+
+__all__ = ["COLLECTORS", "RULES", "direct_output_lines"]
+
+
+def _write_baseline(root: Path) -> None:
+    files: dict[str, int] = {}
+    for path in sorted((root / "src" / "apm_cli").rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        if rel == _CONSOLE:
+            continue
+        count = len(direct_output_lines(ast.parse(path.read_text(encoding="utf-8"))))
+        if count:
+            files[rel] = count
+    payload = {"version": 1, "files": files}
+    (root / BASELINE_PATH).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--write-baseline"]:
+        _write_baseline(Path.cwd())
+    else:
+        sys.exit("usage: --write-baseline")

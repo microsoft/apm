@@ -313,7 +313,10 @@
         "transport-platform-credential-value-rendering",
         "transport-platform-hook-command-display",
         "transport-platform-resolved-ref-display",
-        "transport-platform-userinfo-redaction-owner"
+        "transport-platform-userinfo-redaction-owner",
+        "transport-platform-resolved-value-sinks",
+        "transport-platform-resolved-value-registration",
+        "transport-platform-direct-output-sites"
       ]
     },
     {
