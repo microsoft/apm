@@ -252,6 +252,17 @@ def seal_of(root: str | Path, key: str) -> object | None:
     return entry[1] if entry is not None and entry[0] == key else None
 
 
+def seal_identity(root: str | Path) -> object | None:
+    """The token of the seal on *root* itself, whatever key made it, or None (#6704).
+
+    Both forms of a sealed root (as given and resolved) carry the same token, so a
+    path whose resolved folder carries another token was swapped after the seal.
+    """
+    with _LOCK:
+        entry = _SEALS.get(_key(root))
+    return None if entry is None else entry[1]
+
+
 def member_name(relative: str) -> str:
     """*relative* (a "/"-separated path) in the form :func:`members_under` lists it.
 

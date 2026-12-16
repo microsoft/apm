@@ -464,17 +464,21 @@ def _require_sealed_members_present(
     a prompt, a whole folder) would otherwise just be left out under the kept
     digest. Members the plan listed were just seen; only the others are checked, one
     lstat per path component, so a folder swapped for a link is refused too.
-    A sealed *install_path* that now resolves to an unsealed folder (its root was
-    swapped for a link after the keep) is refused, never read raw: two registry
-    lookups, no syscall.
+    A sealed *install_path* that now resolves to a folder without its own seal
+    (unsealed, or another image's) was swapped for a link after the keep and is
+    refused, never read raw or under the other seal: registry lookups, no syscall.
     """
     from apm_cli.utils.sealed_probe import loaded_sealed_files
 
     registry = loaded_sealed_files()
     members = None if registry is None else registry.members_under(source_root)
-    if members is None and registry is not None:
+    if registry is not None:
+        # The resolved root must carry the logical path's own seal: unsealed, or
+        # another image's seal, means the root was swapped for a link after the keep.
         sealed = registry.members_under(install_path)
-        if sealed:
+        if sealed and registry.seal_identity(source_root) is not registry.seal_identity(
+            install_path
+        ):
             raise registry.changed_error(install_path / sorted(sealed)[0])
     if not members:
         return
