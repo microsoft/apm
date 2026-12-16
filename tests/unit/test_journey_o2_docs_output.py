@@ -1,0 +1,73 @@
+"""The output a docs page shows for a journey step is what the CLI prints for it (#6511).
+
+O2 compares a step's transcribed ``docs.output`` with the step's output. These cells
+replay a step's recorded golden output (tests/lifecycle/journeys/goldens/) through the
+runner's O2, so a transcription that drifts from the CLI fails without a journey run.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.lifecycle.journeys import normalize as norm
+from tests.lifecycle.journeys.test_journeys import (
+    HERE,
+    JourneyRun,
+    _Command,
+    _o2_form,
+    _StepFacts,
+    load_journey,
+)
+from tests.utils.apm_lifecycle_runner import CommandResult
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-docs.output_matches_cli")]
+
+# Steps whose docs output is transcribed and whose output a golden records.
+_TRANSCRIBED = [("consumer/J05-marketplace-plugin.yaml", 1), ("consumer/J06-mcp-server.yaml", 1)]
+
+
+def _step(path: str, n: int) -> dict:
+    journey = load_journey(HERE / path)
+    return next(step for step in journey["steps"] if step["n"] == n)
+
+
+def _golden_facts(path: str, n: int, step: dict) -> _StepFacts:
+    """The step's facts as its golden records them: each command with its stdout and stderr."""
+    jid = Path(path).stem.split("-")[0]
+    text = norm.golden_path(jid, n).read_text(encoding="utf-8")
+    commands = []
+    for block in text.split("\n$ ")[1:]:
+        line, rest = block.split("\n", 1)
+        stdout = rest.split("--- stdout\n", 1)[1].split("--- stderr\n", 1)[0]
+        stderr = rest.split("--- stderr\n", 1)[1]
+        result = CommandResult(tuple(line.split()), 0, stdout, stderr, HERE)
+        commands.append(_Command(line, result, stdout, stderr))
+    return _StepFacts(step, commands, [], None, None)
+
+
+@pytest.mark.parametrize(("path", "n"), _TRANSCRIBED, ids=["J05-1", "J06-1"])
+def test_a_transcribed_docs_output_is_what_the_cli_prints(path: str, n: int) -> None:
+    """The step carries the page's output block, and O2 finds it, in order, in the output
+    the CLI printed for the step."""
+    step = _step(path, n)
+    output = (step.get("docs") or {}).get("output") or []
+    facts = _golden_facts(path, n, step)
+
+    assert output, f"{path} step {n} transcribes no docs output"
+    assert JourneyRun._o2(None, facts) == []
+
+
+@pytest.mark.parametrize(("path", "n"), _TRANSCRIBED, ids=["J05-1", "J06-1"])
+def test_a_docs_output_line_the_cli_does_not_print_fails_o2(path: str, n: int) -> None:
+    """Negative control: one character changed in a transcribed line makes O2 fail."""
+    step = _step(path, n)
+    output = list((step.get("docs") or {}).get("output") or [])
+    assert output, f"{path} step {n} transcribes no docs output"
+    output[0] = output[0].replace("[", "(", 1)
+    drifted = {**step, "docs": {**step["docs"], "output": output}}
+
+    problems = JourneyRun._o2(None, _golden_facts(path, n, drifted))
+
+    assert problems == [f"docs line not printed in order: {_o2_form(output[0])!r}"]
