@@ -18,11 +18,17 @@ It waits while the 5-minute load is above 16, then:
    worktree;
 3. runs there, serially, each gate under ``gate_env`` (an allowlist with a
    throwaway HOME, so PR code never sees lander credentials): the registry gates
-   (one pytest run) and ``python -m tests.quality.taxonomy --changed``; the other
+   (one pytest run), ``python -m tests.quality.taxonomy --changed``, the ledger
+   modelling baseline and the complexity ratchet against MAIN; the other
    ``tests/quality`` modules whose inputs the PR touches (``quality_modules``);
-   ``ruff check --no-cache`` on the PR's touched ``.py`` files as composed (a
-   duplicate def only composition makes); pylint R0801 on ``src/apm_cli/`` when
-   the PR touches ``src/``; and always the architecture linter.
+   ``ruff check`` and ``ruff format --check`` on the PR's touched ``.py`` files as
+   composed (a duplicate def only composition makes); pylint R0801 on
+   ``DUPLICATION_SCOPE`` when the PR touches it; and always the architecture linter.
+   A timeout, a missing tool or a kill by signal is undecided (exit 2), never red;
+   each failing step's output tail is printed (``--log-dir`` keeps it all).
+
+It prints ``COMPOSED_MAIN=<sha> COMPOSED_HEAD=<sha>``: the lander passes the signed
+head and the fetched main, and re-composes if main moves before the merge.
 
 It never runs a whole suite. Exit 0 land, 1 red (a conflict or a failing step),
 2 undecided (fetch, GitHub or git failure), 4 fresh CI on the merge ref needed.
@@ -31,6 +37,7 @@ It never runs a whole suite. Exit 0 land, 1 red (a conflict or a failing step),
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -57,7 +64,21 @@ REGISTRY_GATES = (
     "tests/quality/test_generated_obligations.py",
     "tests/quality/test_ci_topology.py",
 )
-STEP_NAMES = ("registry", "taxonomy", "quality", "ruff", "pylint", "arch")
+STEP_NAMES = (
+    "registry",
+    "taxonomy",
+    "baseline",
+    "ratchet",
+    "quality",
+    "ruff",
+    "format",
+    "pylint",
+    "arch",
+)
+# R0801 duplication scope, run when the PR touches it.
+DUPLICATION_SCOPE = ("src/apm_cli/", "scripts/architecture_linter/")
+STEP_TIMEOUT = 3600.0
+TAIL_LINES = 20
 PYTEST_FLAGS = ("-q", "-p", "no:cacheprovider", "-p", "no:xdist")
 # A main move touching any of these since the PR's CI run started needs fresh CI.
 FRESH_CI_INPUTS = (
@@ -77,11 +98,16 @@ _IDENTITY = {
     "GIT_COMMITTER_EMAIL": "lander@localhost",
 }
 
-Runner = Callable[[Sequence[str], Path, Mapping[str, str]], int]
+# A runner returns the step's exit code, or (exit code, output).
+Runner = Callable[[Sequence[str], Path, Mapping[str, str]], "int | tuple[int, str]"]
 
 
 class Undecidable(Exception):
     """The check could not decide (exit 2)."""
+
+    def __init__(self, message: str, output: str = "") -> None:
+        super().__init__(message)
+        self.output = output
 
 
 @dataclass(frozen=True)
@@ -101,15 +127,19 @@ class Result:
     tree: str = ""
     conflict: bool = False
     stale: str = ""
+    undecided: str = ""
     rcs: dict[str, int] = field(default_factory=dict)
+    tails: dict[str, str] = field(default_factory=dict)
     ran: list[str] = field(default_factory=list)
     wall: float = 0.0
 
     @property
     def exit_code(self) -> int:
-        """0 land, 1 red, 4 fresh CI needed."""
+        """0 land, 1 red, 2 undecided, 4 fresh CI needed."""
         if self.stale:
             return 4
+        if self.undecided:
+            return 2
         if self.conflict or any(self.rcs.values()):
             return 1
         return 0
@@ -122,8 +152,22 @@ class Result:
             return f"{label} {refs} {FRESH_CI_NEEDED}: {self.stale} wall={self.wall:.1f}s"
         if self.conflict:
             return f"{label} {refs} conflict wall={self.wall:.1f}s"
+        if self.undecided:
+            return f"{label} {refs} tree={self.tree[:8]} undecided: {self.undecided}"
         steps = " ".join(f"{name}={rc}" for name, rc in self.rcs.items())
         return f"{label} {refs} tree={self.tree[:8]} {steps} wall={self.wall:.1f}s"
+
+    def composed(self) -> str:
+        """The exact refs judged, so the lander refuses a merge if main moved since."""
+        return f"COMPOSED_MAIN={self.main} COMPOSED_HEAD={self.head}"
+
+    def report(self) -> str:
+        """The output tail of every step that failed or could not decide."""
+        blocks = []
+        for name, tail in self.tails.items():
+            if self.rcs.get(name, 0) != 0 or self.undecided.startswith(f"{name}:"):
+                blocks.append(f"--- {name} rc={self.rcs.get(name, '?')} (last lines) ---\n{tail}")
+        return "\n".join(blocks)
 
 
 def _is_quality_test(path: str) -> bool:
@@ -200,33 +244,47 @@ def ruff_binary() -> str:
 
 
 def default_steps(
-    python: str, workers: int, quality: Sequence[str], touched_py: Sequence[str], src: bool
+    python: str,
+    workers: int,
+    quality: Sequence[str],
+    touched_py: Sequence[str],
+    duplication: bool,
+    main: str,
 ) -> list[Step]:
-    """The real gates, in order; ruff, pylint and quality only when the PR feeds them."""
+    """The real gates, in order; quality, ruff and pylint only when the PR feeds them."""
     steps = [
         Step("registry", (python, "-m", "pytest", *PYTEST_FLAGS, *REGISTRY_GATES)),
         Step("taxonomy", (python, "-m", "tests.quality.taxonomy", "--changed")),
+        Step(
+            "baseline", (python, "scripts/check_ledger_modelling_baseline.py", "--base-ref", main)
+        ),
+        Step("ratchet", (python, "scripts/check_complexity_ratchet.py", "--base-ref", main)),
     ]
     if quality:
         steps.append(Step("quality", (python, "-m", "pytest", *PYTEST_FLAGS, *quality)))
     if touched_py:
-        steps.append(Step("ruff", (ruff_binary(), "check", "--no-cache", *touched_py)))
-    if src:
-        duplication = ("--disable=all", "--enable=R0801", "--min-similarity-lines=10")
-        pylint = (python, "-m", "pylint", *duplication, "--fail-on=R0801", "src/apm_cli/")
-        steps.append(Step("pylint", pylint))
+        ruff = ruff_binary()
+        steps.append(Step("ruff", (ruff, "check", "--no-cache", *touched_py)))
+        steps.append(Step("format", (ruff, "format", "--check", "--no-cache", *touched_py)))
+    if duplication:
+        r0801 = ("--disable=all", "--enable=R0801", "--min-similarity-lines=10", "--fail-on=R0801")
+        steps.append(Step("pylint", (python, "-m", "pylint", *r0801, *DUPLICATION_SCOPE)))
     linter = f"scripts/{ARCH_LINTER}.py"
     return [*steps, Step("arch", (python, linter, "--root", ".", "--workers", str(workers)))]
 
 
-def gate_env(tree: Path, home: Path, environ: Mapping[str, str] | None = None) -> dict[str, str]:
+def gate_env(
+    tree: Path, home: Path, environ: Mapping[str, str] | None = None, tools: Sequence[str] = ()
+) -> dict[str, str]:
     """The environment every gate runs with: an allowlist and a throwaway *home*.
 
     Gates run PR-controlled code, so no token, PAT, gh or git config of the lander
-    reaches them.
+    reaches them. *tools* (the lander's ruff directory) go first on PATH.
     """
     source = os.environ if environ is None else environ
     env = {name: source[name] for name in _PASSED_ENV if name in source}
+    if tools:
+        env["PATH"] = os.pathsep.join([*tools, *([env["PATH"]] if "PATH" in env else [])])
     env["PYTHONPATH"] = os.pathsep.join((str(tree / "src"), str(tree)))
     for name in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
         env[name] = str(home)
@@ -236,13 +294,36 @@ def gate_env(tree: Path, home: Path, environ: Mapping[str, str] | None = None) -
     return env
 
 
-def run_step(argv: Sequence[str], cwd: Path, env: Mapping[str, str]) -> int:
-    """Run one gate command; its output streams to the lander's terminal."""
+def _text(output: object) -> str:
+    if isinstance(output, bytes):
+        return output.decode("utf-8", errors="replace")
+    return output if isinstance(output, str) else ""
+
+
+def run_step(
+    argv: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: float = STEP_TIMEOUT
+) -> tuple[int, str]:
+    """Run one gate command; (exit code, output). A timeout, a missing tool or a kill
+    by signal is undecided, never red."""
     try:
-        gate = subprocess.run(list(argv), cwd=cwd, env=dict(env), check=False)  # noqa: S603
-        return gate.returncode
+        gate = subprocess.run(  # noqa: S603 - list argv, no shell
+            list(argv),
+            cwd=cwd,
+            env=dict(env),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise Undecidable(f"timed out after {timeout:.0f}s", _text(exc.output)) from exc
     except OSError as exc:
         raise Undecidable(f"could not run {argv[0]} ({exc})") from exc
+    if gate.returncode < 0:
+        raise Undecidable(f"killed by signal {-gate.returncode}", gate.stdout)
+    return gate.returncode, gate.stdout
 
 
 def _run(
@@ -298,12 +379,15 @@ def _gh_json(path: str) -> object:
 
 
 def green_ci_started(head_sha: str, fetch: Callable[[str], object] = _gh_json) -> str | None:
-    """``run_started_at`` of the head's latest successful pull_request CI run, else None."""
+    """``created_at`` of the head's latest successful pull_request CI run, else None.
+
+    ``created_at``, not ``run_started_at``: a re-run moves its start, never what it tested.
+    """
     path = f"repos/{REPO}/actions/runs?head_sha={head_sha}&event=pull_request&status=success&per_page=100"
     try:
         runs = fetch(path)["workflow_runs"]
         starts = [
-            run["run_started_at"]
+            run["created_at"]
             for run in runs
             if run["name"] == CI_WORKFLOW and run["conclusion"] == "success"
         ]
@@ -364,11 +448,24 @@ def _composed_worktree(repo: Path, tree: str, main: str, head: str, scratch: Pat
     return path
 
 
-def _real_steps(worktree: Path, scratch: Path, paths: list[str]) -> list[Step]:
+def _real_steps(worktree: Path, scratch: Path, paths: list[str], main: str) -> list[Step]:
     quality = quality_modules(paths, _tree_quality_modules(worktree))
     touched_py = [path for path in paths if path.endswith(".py") and (worktree / path).is_file()]
-    src = any(path.startswith("src/") for path in paths)
-    return default_steps(tree_python(scratch, worktree), arch_workers(), quality, touched_py, src)
+    duplication = any(path.startswith(("src/", *DUPLICATION_SCOPE)) for path in paths)
+    python = tree_python(scratch, worktree)
+    return default_steps(python, arch_workers(), quality, touched_py, duplication, main)
+
+
+def _record(result: Result, name: str, output: str, log_dir: Path | None) -> None:
+    result.tails[name] = "\n".join(output.splitlines()[-TAIL_LINES:])
+    if log_dir is not None:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / f"{name}.log").write_text(output, encoding="utf-8")
+
+
+def _run_one(step: Step, worktree: Path, env: Mapping[str, str], runner: Runner) -> tuple[int, str]:
+    outcome = runner(step.argv, worktree, env)
+    return outcome if isinstance(outcome, tuple) else (outcome, "")
 
 
 def _run_gates(
@@ -378,16 +475,23 @@ def _run_gates(
     steps: Sequence[Step] | None,
     runner: Runner,
     result: Result,
+    log_dir: Path | None,
 ) -> list[str]:
     names = list(STEP_NAMES) if steps is None else [step.name for step in steps]
     if steps is None:
-        steps = _real_steps(worktree, scratch, paths)
+        steps = _real_steps(worktree, scratch, paths, result.main)
     home = Path(tempfile.mkdtemp(prefix="home-", dir=scratch))
     try:
-        env = gate_env(worktree, home)
+        env = gate_env(worktree, home, tools=[str(Path(ruff_binary()).parent)])
         for step in steps:
             result.ran.append(step.name)
-            result.rcs[step.name] = runner(step.argv, worktree, env)
+            try:
+                result.rcs[step.name], output = _run_one(step, worktree, env, runner)
+            except Undecidable as exc:
+                result.undecided = f"{step.name}: {exc}"
+                _record(result, step.name, exc.output, log_dir)
+                break
+            _record(result, step.name, output, log_dir)
     finally:
         shutil.rmtree(home, ignore_errors=True)
     return names
@@ -399,18 +503,22 @@ def check(
     head: str,
     *,
     steps: Sequence[Step] | None = None,
-    runner: Runner = run_step,
-    ci_started: Callable[[str], str | None] = green_ci_started,
+    runner: Runner | None = None,
+    ci_started: Callable[[str], str | None] | None = None,
     scratch_dir: Path | None = None,
+    step_timeout: float = STEP_TIMEOUT,
+    log_dir: Path | None = None,
 ) -> Result:
     """Judge the landing of *head* onto *main* on its composed tree."""
+    if runner is None:
+        runner = functools.partial(run_step, timeout=step_timeout)
     started = time.monotonic()
     result = Result(
         main=git(repo, "rev-parse", f"{main}^{{commit}}"),
         head=git(repo, "rev-parse", f"{head}^{{commit}}"),
     )
     paths = landing_paths(repo, result.main, result.head)
-    result.stale = stale_ci(repo, result.main, result.head, paths, ci_started)
+    result.stale = stale_ci(repo, result.main, result.head, paths, ci_started or green_ci_started)
     tree = None if result.stale else merged_tree(repo, result.main, result.head)
     if tree is None:
         result.conflict = not result.stale
@@ -421,7 +529,7 @@ def check(
     try:
         worktree = _composed_worktree(repo, tree, result.main, result.head, scratch)
         try:
-            names = _run_gates(worktree, scratch, paths, steps, runner, result)
+            names = _run_gates(worktree, scratch, paths, steps, runner, result, log_dir)
         finally:
             _run(["git", "worktree", "remove", "--force", str(worktree)], repo)
     finally:
@@ -458,6 +566,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--scratch-dir", type=Path, default=None, help="parent of the temporary worktree"
     )
+    parser.add_argument("--log-dir", type=Path, default=None, help="write each step's output here")
     return parser.parse_args(argv)
 
 
@@ -468,10 +577,14 @@ def main(argv: list[str] | None = None) -> int:
     wait_for_load()
     try:
         main_sha, head_sha = resolve(repo, args.pr, args.main, args.head)
-        result = check(repo, main_sha, head_sha, scratch_dir=args.scratch_dir)
+        result = check(repo, main_sha, head_sha, scratch_dir=args.scratch_dir, log_dir=args.log_dir)
     except Undecidable as exc:
         print(f"[x] compose #{args.pr if args.pr is not None else '-'}: could not decide: {exc}")
         return 2
+    report = result.report()
+    if report:
+        print(report)
+    print(result.composed())
     print(result.summary(args.pr))
     return result.exit_code
 

@@ -116,8 +116,8 @@ def test_a_loaded_host_is_waited_out_before_anything_runs(
 def _runs(*runs: tuple[str, str, str]):
     return lambda path: {
         "workflow_runs": [
-            {"name": name, "conclusion": conclusion, "run_started_at": started}
-            for name, conclusion, started in runs
+            {"name": name, "conclusion": conclusion, "created_at": created, "run_started_at": "z"}
+            for name, conclusion, created in runs
         ]
     }
 
@@ -139,3 +139,12 @@ def _runs(*runs: tuple[str, str, str]):
 )
 def test_the_fresh_ci_rule_starts_at_the_heads_latest_green_ci_run(fetch, started) -> None:
     assert lander.green_ci_started("abc123", fetch=fetch) == started
+
+
+def test_duplication_covers_the_architecture_linter_and_a_src_landing_only() -> None:
+    with_src = lander.default_steps("py", 1, [], [], True, "m" * 40)
+    without = lander.default_steps("py", 1, [], [], False, "m" * 40)
+
+    (pylint,) = [step.argv for step in with_src if step.name == "pylint"]
+    assert pylint[-2:] == ("src/apm_cli/", "scripts/architecture_linter/")
+    assert "pylint" not in [step.name for step in without]

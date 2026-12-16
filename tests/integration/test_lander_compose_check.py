@@ -202,7 +202,7 @@ print("PROBE " + json.dumps({"home": os.environ.get("HOME"), "path": path, "seen
 
 
 def test_a_gate_cannot_read_the_landers_gh_credentials(
-    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real_home = tmp_path / "lander-home"
     planted = real_home / ".config" / "gh" / "hosts.yml"
@@ -215,7 +215,7 @@ def test_a_gate_cannot_read_the_landers_gh_credentials(
 
     result = _check(repo, head, steps=[probe], runner=lander.run_step)
 
-    out = capfd.readouterr().out
+    out = result.tails["quality"]
     assert result.exit_code == 0
     assert "planted-secret" not in out
     (line,) = [line for line in out.splitlines() if line.startswith("PROBE ")]
@@ -240,7 +240,7 @@ def test_a_moved_file_reports_its_old_path(repo: Path) -> None:
     assert sorted(paths) == ["docs/x.py", "src/apm_cli/x.py"]
 
 
-MODULE = "a = 1\n" + "\n" * 12 + "b = 2\n"
+MODULE = "".join(f"v{i} = {i}\n" for i in range(12))
 
 
 def _ruff_only(argv: Sequence[str], cwd: Path, env: Mapping[str, str]) -> int:
@@ -350,19 +350,93 @@ def test_the_real_plan_runs_the_registry_gates_and_only_the_quality_modules_touc
     result = _check(repo, head, steps=None, runner=runner)
 
     assert result.exit_code == 0
-    assert result.rcs == {
-        "registry": 0,
-        "taxonomy": 0,
-        "quality": 0,
-        "ruff": 0,
-        "pylint": 0,
-        "arch": 0,
-    }
-    assert calls[:4] == [
+    main = _git(repo, "rev-parse", "main")
+    assert result.rcs == {name: 0 for name in lander.STEP_NAMES}
+    assert calls[:8] == [
         ("-m", "pytest", *lander.PYTEST_FLAGS, *lander.REGISTRY_GATES),
         ("-m", "tests.quality.taxonomy", "--changed"),
+        ("scripts/check_ledger_modelling_baseline.py", "--base-ref", main),
+        ("scripts/check_complexity_ratchet.py", "--base-ref", main),
         ("-m", "pytest", *lander.PYTEST_FLAGS, "tests/quality/test_uses_helper.py"),
         ("check", "--no-cache", "tests/quality/helper.py"),
+        ("format", "--check", "--no-cache", "tests/quality/helper.py"),
+        ("scripts/lint_architecture_boundaries.py", "--root", ".", "--workers", calls[7][-1]),
     ]
-    assert calls[4][:3] == ("scripts/lint_architecture_boundaries.py", "--root", ".")
-    assert len(calls) == 5  # no src/ change, so no pylint duplication run
+    assert len(calls) == 8  # no src/ change, so no pylint duplication run
+
+
+def _runs_api(created_at: str, run_started_at: str):
+    def fetch(path: str) -> object:
+        run = {"name": "CI", "conclusion": "success", "created_at": created_at}
+        return {"workflow_runs": [{**run, "run_started_at": run_started_at}]}
+
+    return fetch
+
+
+def test_a_rerun_after_main_moved_does_not_refresh_the_pr_ci(repo: Path) -> None:
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    created_at = _now()
+    _pr(repo, "other", {"tests/fixtures/lifecycle_bug_ledger/bugs/1.json": "{}\n"})
+    _land(repo, "other")
+    _NOW[0] += 1
+    rerun_started_at = _now()  # the run was re-run after main moved
+    fetch = _runs_api(created_at, rerun_started_at)
+    recorder = _Recorder()
+
+    result = _check(
+        repo,
+        head,
+        steps=STUBBED,
+        runner=recorder,
+        ci_started=lambda sha: lander.green_ci_started(sha, fetch=fetch),
+    )
+
+    assert result.exit_code == 4
+    assert recorder.calls == []
+
+
+def test_the_cli_prints_the_main_and_head_it_composed(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    main = _git(repo, "rev-parse", "main")
+    monkeypatch.setattr(lander, "wait_for_load", lambda: None)
+    monkeypatch.setattr(lander, "green_ci_started", lambda sha: None)
+
+    code = lander.main(["--main", main, "--head", head, "--repo-root", str(repo)])
+
+    assert code == 4
+    assert f"COMPOSED_MAIN={main} COMPOSED_HEAD={head}" in capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        (sys.executable, "-c", "import time; time.sleep(30)"),
+        (str(Path(os.devnull).parent / "no-such-apm-gate-tool"),),
+    ],
+    ids=["timeout", "tool-not-found"],
+)
+def test_a_gate_that_times_out_or_cannot_start_is_undecided(
+    repo: Path, argv: tuple[str, ...]
+) -> None:
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+
+    result = _check(repo, head, steps=[lander.Step("quality", argv)], step_timeout=2)
+
+    assert result.exit_code == 2
+    assert result.undecided.startswith("quality: ")
+    assert _worktrees(repo) == 1
+
+
+def test_a_failing_gate_shows_its_output_tail_and_log(repo: Path, tmp_path: Path) -> None:
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    loud = (sys.executable, "-c", "print('boom-marker'); raise SystemExit(3)")
+    logs = tmp_path / "logs"
+
+    result = _check(repo, head, steps=[lander.Step("quality", loud)], log_dir=logs)
+
+    assert result.exit_code == 1
+    assert result.rcs == {"quality": 3}
+    assert "boom-marker" in result.report()
+    assert (logs / "quality.log").read_text(encoding="utf-8").strip() == "boom-marker"
