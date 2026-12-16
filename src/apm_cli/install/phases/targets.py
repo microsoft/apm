@@ -291,15 +291,16 @@ def _gate_cowork_target(
                     ctx.logger.error(_cowork_msg, symbol="cross")
                 raise SystemExit(1)
 
-    # Amendment 5: project-scope gate for cowork target.
+    # Amendment 5: project-scope gate. The profile owner decides eligibility
+    # (TargetProfile.project_scope_supported), as init's discovery reads it (#6784).
     if not is_user:
-        _cowork_in_set = any(t.name == "copilot-cowork" for t in targets)
-        if _cowork_in_set:
+        _user_only = [t.name for t in targets if not t.project_scope_supported]
+        if _user_only:
             if ctx.logger:
                 from apm_cli.core.remediation import COWORK_TARGET_USER_SCOPE
 
                 ctx.logger.error(
-                    "The 'copilot-cowork' target requires --global (user scope). "
+                    f"The '{_user_only[0]}' target requires --global (user scope). "
                     + COWORK_TARGET_USER_SCOPE.sentence()
                 )
             raise SystemExit(1)

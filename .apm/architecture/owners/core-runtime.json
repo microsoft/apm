@@ -31,6 +31,7 @@
       ],
       "guards": [
         "registry-delegation-install-target-selection",
+        "registry-delegation-project-scope-eligibility",
         "registry-delegation-audit-target-selection",
         "registry-delegation-policy-target-projection"
       ]

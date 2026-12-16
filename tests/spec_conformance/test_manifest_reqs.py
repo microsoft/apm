@@ -720,15 +720,9 @@ def _remote_declarer(tmp_path, source, *, commit=None):
     return APMDependencyResolver(apm_modules_dir=modules), parent, package
 
 
-# Known gaps of the CLI against proposed 0.1.93 (#2818): strict, so each goes green
-# only when the implementation conforms, and the fix flips it in the same commit.
+# Clauses of proposed 0.1.93 (#2818) the CLI met in #6781 (G1, G2, G3); each was a
+# strict known cell until that fix.
 @_AHEAD_0193
-@pytest.mark.xfail(
-    reason="#2818 (e)(4): the declarer is classified by a source-string heuristic, "
-    "not by the kind of reference it was fetched through, so a declarer of unknown "
-    "kind has its local path expanded instead of refused",
-    strict=True,
-)
 def test_consumer_refuses_local_paths_from_a_declarer_of_unknown_kind(tmp_path, capsys):
     """Clause (e)(4) of proposed 0.1.93: a declarer of any kind other than registry,
     git or a registered local catalog refuses every local-path entry it declares,
@@ -748,11 +742,6 @@ def test_consumer_refuses_local_paths_from_a_declarer_of_unknown_kind(tmp_path, 
 
 
 @_AHEAD_0193
-@pytest.mark.xfail(
-    reason="#2818 (e)(2): with no full resolved commit the same-repository child "
-    "keeps the declarer's symbolic selector",
-    strict=True,
-)
 def test_consumer_never_fetches_a_same_repo_child_at_a_moving_selector(tmp_path, capsys):
     """Clause (e)(2) of proposed 0.1.93: with no full resolved commit for the
     declarer, the same-repository child is refused, naming the entry, or pinned to a
@@ -774,11 +763,6 @@ def test_consumer_never_fetches_a_same_repo_child_at_a_moving_selector(tmp_path,
 
 
 @_AHEAD_0193
-@pytest.mark.xfail(
-    reason="#2818 (e): the refusal diagnostic interpolates the path guard's message, "
-    "which carries resolved filesystem locations",
-    strict=True,
-)
 def test_consumer_refusal_diagnostic_names_no_filesystem_location(tmp_path, capsys):
     """Clause (e) of proposed 0.1.93: a refusal names the declared path and the
     declaring package and never includes a resolved filesystem location."""

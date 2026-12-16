@@ -616,6 +616,11 @@ class TargetProfile:
         return self.root_dir
 
     @property
+    def project_scope_supported(self) -> bool:
+        """False for a dynamic user-only root (Cowork): install refuses it at project scope."""
+        return self.user_root_resolver is None or self.scope_invariant_resolver
+
+    @property
     def managed_deploy_root(self) -> Path | None:
         """Return the resolved or absolute static deployment root."""
         if self.resolved_deploy_root is not None:
@@ -1958,6 +1963,7 @@ def resolve_targets(
     explicit_target: str | list[str] | None = None,
     *,
     create_config: bool = True,
+    validate_project_roots: bool = True,  # False: a scan reports a linked root itself
 ) -> list:
     """Return scope-resolved ``TargetProfile`` instances.
 
@@ -1983,7 +1989,7 @@ def resolve_targets(
     for t in raw:
         scoped = t.for_scope(user_scope=user_scope)
         if scoped is not None:
-            if not user_scope:
+            if not user_scope and validate_project_roots:
                 _validate_project_target_root(Path(project_root), scoped)
             resolved.append(scoped)
     return resolved

@@ -4990,6 +4990,16 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="LSP user config re-reads COPILOT_HOME outside the user-root owner.",
     ),
     MutationCase(
+        guard_id="registry-delegation-init-discovery-user-profiles",
+        rule_id="registry_delegation.init_discovery_user_profiles",
+        path="src/apm_cli/adopt/discovery.py",
+        old=(
+            "                root, user_scope=user_scope, explicit_target=name, create_config=False,\n"
+        ),
+        new='                root, user_scope=user_scope, explicit_target="all", create_config=False,\n',
+        intent="init expands raw user profiles again instead of install's scoped owner.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-install-layering",
         rule_id="registry_delegation.install_layering",
         path="src/apm_cli/install/summary.py",
@@ -5127,6 +5137,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    _route_sigterm_to_interrupt()\n",
         new="",
         intent="The CLI entry stops routing SIGTERM to the interrupt rollback path.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-project-scope-eligibility",
+        rule_id="registry_delegation.project_scope_eligibility",
+        path="src/apm_cli/install/phases/targets.py",
+        old="        _user_only = [t.name for t in targets if not t.project_scope_supported]\n",
+        new='        _user_only = [t.name for t in targets if t.name == "copilot-cowork"]\n',
+        intent="Install's project-scope gate checks a literal name again, not the profile owner.",
     ),
     MutationCase(
         guard_id="registry-delegation-runtime-descriptors",
