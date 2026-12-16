@@ -1139,6 +1139,44 @@ def test_an_in_place_save_with_its_mtime_restored_is_the_users(workspace: Path) 
     assert restore_overwrites_user(workspace / "apm.yml") is True
 
 
+def test_where_ctime_is_the_creation_time_only_the_written_bytes_are_apms(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 (L1 on 1902165c): on Windows st_ctime_ns is the creation time, so a user's
+    in-place save of the published apm.yml, same size, with its mtime set back, keeps the
+    whole write token. There a matching token proves nothing: only the bytes APM wrote do,
+    so no restore writes over the save; the untouched file is still APM's."""
+    from apm_cli.install.manifest_journal import restore_overwrites_user
+
+    path = workspace / "apm.yml"
+    journal = ManifestJournal(path, workspace, _PRIOR, ["./x"])
+    journal.publish(_NEW.decode())
+    publish_staged_manifest(journal)
+    born, real_stat = os.stat(path), os.stat
+
+    class _Created:  # Windows: the change time is fixed when the file is created
+        def __init__(self, status: os.stat_result) -> None:
+            self._status = status
+
+        def __getattr__(self, name: str) -> object:
+            return born.st_ctime_ns if name == "st_ctime_ns" else getattr(self._status, name)
+
+    def with_creation_ctime() -> bool:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "stat", lambda *args, **kwargs: _Created(real_stat(*args, **kwargs)))
+            return restore_overwrites_user(path)
+
+    ours = with_creation_ctime()
+    with open(path, "r+b") as handle:  # same inode, same size
+        handle.write(_NEW.upper()[: len(_NEW)])
+    os.utime(path, ns=(born.st_atime_ns, born.st_mtime_ns))
+    users = with_creation_ctime()
+
+    assert ours is False
+    assert os.stat(path).st_ino == born.st_ino
+    assert users is True
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX FIFO")
 def test_a_fifo_left_for_apm_yml_never_hangs_the_transaction_rollback(workspace: Path) -> None:
     """#6649 review (transaction.py:474): after the commit point refuses a FIFO put in

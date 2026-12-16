@@ -497,8 +497,8 @@ def restore_overwrites_user(path: Any) -> bool:
 
     True for an edit a commit point kept, and for an apm.yml this command journaled
     whose bytes on disk (through whatever link now names them) are not ones this
-    command wrote: the user edited or relinked it meanwhile (#6467). Replay proves
-    ownership from its record instead.
+    command wrote: the user edited or relinked it meanwhile (#6467; replay uses its record).
+    A matching write token is checked on those bytes too: Windows ctime is the creation time.
     """
     named = Path(os.path.abspath(path))
     if user_edit_kept(named):
@@ -509,13 +509,14 @@ def restore_overwrites_user(path: Any) -> bool:
         current = os.stat(_resolved(named))
     except OSError:
         return False
-    return _write_token(current) not in _WRITTEN  # equal bytes prove nothing (#6649)
+    wrote = _WRITTEN.get(_write_token(current))  # equal bytes alone prove nothing (#6649)
+    return wrote is None or _regular_or_none(named) != wrote
 
 
 # The apm.yml paths a journal of this process covers, and the write token (device, inode,
-# mtime, ctime, size) of every apm.yml this command published: a restore puts back those.
+# mtime, ctime, size) of each apm.yml this command published, with its bytes (#6649).
 _JOURNALED: set[Path] = set()
-_WRITTEN: set[tuple[int, ...]] = set()
+_WRITTEN: dict[tuple[int, ...], bytes] = {}
 
 
 def _write_token(status: os.stat_result) -> tuple[int, ...]:
@@ -571,16 +572,17 @@ def _write_manifest(
     path: Path, text: str, exact: bool, before_publish: Callable[[], bool] | None = None
 ) -> None:
     """Replace the manifest (a link's referent) with *text* in one rename."""
-    from apm_cli.utils.atomic_io import atomic_write_text, umask_file_mode
+    from apm_cli.utils.atomic_io import atomic_write_text, normalize_crlf_to_lf, umask_file_mode
 
     target = _resolved(path)  # renaming onto a link would replace the link
+    data = (text if exact else normalize_crlf_to_lf(text)).encode("utf-8")  # as atomic_io writes
     atomic_write_text(
         target,
         text,
         new_file_mode=umask_file_mode(target),
         normalize_line_endings=not exact,
         before_publish=before_publish,
-        written=lambda status: _WRITTEN.add(_write_token(status)),
+        written=lambda status: _WRITTEN.__setitem__(_write_token(status), data),
     )
 
 
