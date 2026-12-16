@@ -3604,6 +3604,23 @@ def _said(result, needle: str) -> list[str]:
     return [line for line in (result.stdout + result.stderr).splitlines() if needle in line]
 
 
+def _trap_git(dev: Dev, tmp_path: Path) -> Path | None:
+    """Put a logging ``git`` first on *dev*'s PATH; the log path, or None on Windows."""
+    if os.name == "nt":
+        return None
+    real = shutil.which("git", path=dev.env.get("PATH"))
+    assert real, "git is required"
+    trap, log = tmp_path / "git-trap", tmp_path / "git-calls.log"
+    trap.mkdir()
+    (trap / "git").write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nexec "{real}" "$@"\n')
+    (trap / "git").chmod(0o755)
+    dev.env = {**dev.env, "PATH": f"{trap}{os.pathsep}{dev.env.get('PATH', '')}"}
+    return log
+
+
+_REMOTE_VERBS = frozenset({"fetch", "ls-remote", "pull", "clone"})
+
+
 @pytest.mark.parametrize("edited", [True, False], ids=["edited", "unedited-control"])
 def test_an_edited_personal_file_is_warned_before_a_teammate_commit_can_overwrite_it(
     tmp_path: Path, edited: bool
@@ -3619,12 +3636,17 @@ def test_an_edited_personal_file_is_warned_before_a_teammate_commit_can_overwrit
     before = personal.read_bytes()
     ana.write(rel, "---\nname: review\ndescription: Team\n---\nThe team's copy.\n")
     ana.commit_push("team commits the same path")
+    log = _trap_git(bob, tmp_path)
 
     result = bob.apm("install")
 
     args = _args(bob, result)
     assert result.returncode == 0, args
     assert personal.read_bytes() == before, args
+    if log is not None:  # #5757: a personal install never contacts the remote
+        calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        assert calls, "the git trap saw no call: it is not on the install's PATH"
+        assert [c for c in calls if _REMOTE_VERBS & set(c.split())] == [], calls
     warned = _said(result, _OVERWRITE_RISK)
     if not edited:
         assert warned == [], args
