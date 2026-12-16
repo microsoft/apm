@@ -120,6 +120,27 @@ def test_discover_reports_a_linked_target_root_without_dropping_valid_skills(
     assert not any(outside.iterdir()), sorted(outside.iterdir())
 
 
+def test_an_unresolvable_user_root_hides_no_other_target(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6784 review: an invalid user-root setting (a relative CODEX_HOME) makes only
+    that target unresolvable, as for install; ~/.claude/skills/demo is still found."""
+    env = _env(tmp_path)
+    _skill(env.home, ".claude/skills")
+    cwd = env.work_root / "cwd"
+    cwd.mkdir()
+    run_env = {**env.subprocess_env(), "CODEX_HOME": "relative-codex"}
+
+    result = ApmLifecycleRunner((str(apm_binary_path),)).run(
+        (*_DISCOVER, "--global"), cwd=cwd, env=run_env
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    found = {f["path"]: f["status"] for f in report["findings"]}
+    assert found.get(".claude/skills/demo") == "supported", sorted(found)
+
+
 def test_discover_global_keeps_install_s_experimental_gate_for_openclaw(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
