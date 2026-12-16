@@ -3616,8 +3616,8 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 109,
-      "partial": 4,
+      "active": 108,
+      "partial": 5,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,
