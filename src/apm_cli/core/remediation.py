@@ -139,9 +139,13 @@ def kept_note(subject: str, reason: str, next_step: str | None = None) -> str:
 
     The single owner of every "Kept ..." line about a file APM left in place;
     *next_step* is a manual step (a full sentence), never an apm command
-    (:func:`kept_file_message` renders those).
+    (:func:`kept_file_message` renders those). *subject* is often a
+    package-controlled path, so it renders as printable ASCII: it never forges or
+    recolors a line.
     """
-    text = f"Kept {subject}: {reason}."
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    text = f"Kept {printable_ascii_text(subject)}: {reason}."
     return f"{text} {next_step}" if next_step else text
 
 

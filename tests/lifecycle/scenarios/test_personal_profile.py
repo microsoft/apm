@@ -21,6 +21,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import zipfile
 from dataclasses import replace
@@ -1553,3 +1554,82 @@ def test_reset_names_every_file_it_removes(lifecycle_world: World) -> None:
     assert removed == [".claude/skills/my-a/SKILL.md", ".claude/skills/my-a2/SKILL.md"]
     assert [line for line in lines if line in removed] == removed
     assert f"removed {len(removed)} file(s), kept 0." in reset.stdout
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows forbids control characters in file names"
+)
+@pytest.mark.parametrize("edited", [False, True], ids=["removed", "kept"])
+def test_reset_prints_each_removed_path_on_one_printable_line(
+    lifecycle_world: World, edited: bool
+) -> None:
+    """A package-controlled file name never forges an output line: a newline or an ANSI
+    escape in a removed (or, once edited, kept) path prints escaped on its one line; a
+    plain path prints verbatim."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    folder = pkg / ".apm" / "skills" / "my-a"
+    hostile = ("a\n[x] forged.md", "b\x1b[31mred.md")
+    for name in hostile:
+        (folder / name).write_bytes(b"x\n")
+    _run(a, "profile", "save", "mine", str(pkg))
+    _run(a, "profile", "apply", "mine")
+    for name in hostile if edited else ():
+        (a.project / ".claude" / "skills" / "my-a" / name).write_bytes(b"my edit\n")
+    reset = _run(_offline(a), "profile", "reset", "mine")
+    lines = reset.stdout.splitlines()
+    assert "  .claude/skills/my-a/SKILL.md" in lines  # control: plain path verbatim
+    assert not any(line.lstrip().startswith("[x] forged") for line in lines)
+    assert "\x1b[31m" not in reset.stdout + reset.stderr
+    assert sum("Kept" in line for line in lines) == (2 if edited else 0)
+    assert sum("forged" in line for line in lines) == 1
+    assert sum("red.md" in line for line in lines) == 1
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows forbids control characters in file names"
+)
+def test_reapply_prints_a_kept_hostile_name_on_one_printable_line(lifecycle_world: World) -> None:
+    """apply's kept notes escape package-controlled names: an edited copy whose name holds a
+    newline or an ANSI escape, kept in a retired target, prints on one printable line."""
+    a, _b, personal = _two_checkouts(
+        lifecycle_world,
+        targets=("claude", "copilot"),
+        extra_ignore=".github/skills/my-*/\n.agents/skills/my-*/\n",
+    )
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    hostile = ("a\n[x] forged.md", "b\x1b[31mred.md")
+    for name in hostile:
+        (pkg / ".apm" / "skills" / "my-a" / name).write_bytes(b"x\n")
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    retired = next(
+        p.parent for p in a.project.glob("*/skills/my-a/SKILL.md") if p.parts[-4] != ".claude"
+    )
+    for name in hostile:
+        (retired / name).write_bytes(b"my edit\n")
+    manifest = yaml.safe_load((a.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude"]
+    (a.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    _run(a, "install")
+    again = _run(a, "profile", "apply", "mine-a")
+    lines = again.stdout.splitlines()
+    assert sum("Kept" in line for line in lines) == 2
+    assert not any(line.lstrip().startswith("[x] forged") for line in lines)
+    assert "\x1b[31m" not in again.stdout + again.stderr
+    assert sum("forged" in line for line in lines) == 1
+
+
+def test_reset_prints_a_non_ascii_removed_name_as_printable_ascii(lifecycle_world: World) -> None:
+    """On every OS (Windows allows it): a non-ASCII package file name prints as printable
+    ASCII on its one line, never raw."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    (pkg / ".apm" / "skills" / "my-a" / "caf\u00e9-\u00fc.md").write_bytes(b"x\n")
+    _run(a, "profile", "save", "mine", str(pkg))
+    _run(a, "profile", "apply", "mine")
+    reset = _run(_offline(a), "profile", "reset", "mine")
+    lines = [line.strip() for line in reset.stdout.splitlines()]
+    assert ".claude/skills/my-a/caf?-?.md" in lines
+    assert ".claude/skills/my-a/SKILL.md" in lines  # control: plain path verbatim
+    assert reset.stdout.isascii()
