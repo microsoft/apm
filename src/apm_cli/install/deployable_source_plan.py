@@ -459,7 +459,8 @@ def _require_sealed_members_present(source_root: Path, planned: Iterable[str]) -
 
     The plan lists only what it will deploy, so a removed member (a root SKILL.md,
     a prompt, a whole folder) would otherwise just be left out under the kept
-    digest. Members the plan listed were just seen; only the others are checked.
+    digest. Members the plan listed were just seen; only the others are checked, one
+    lstat per path component, so a folder swapped for a link is refused too.
     """
     from apm_cli.utils.sealed_probe import loaded_sealed_files
 
@@ -469,8 +470,24 @@ def _require_sealed_members_present(source_root: Path, planned: Iterable[str]) -
         return
     listed = {registry.member_name(path) for path in planned}
     for member in sorted(members - listed):
-        if not os.path.lexists(source_root / member):
+        if not _present_without_links(source_root, member):
             raise registry.changed_error(source_root / member)
+
+
+def _present_without_links(root: Path, member: str) -> bool:
+    """Whether *member* is still a regular file under *root* with no link on the way
+    (one lstat per component): a folder or file swapped for a link, a FIFO or a
+    directory is not what the seal verified."""
+    path, parts = root, member.split("/")
+    for index, part in enumerate(parts):
+        path = path / part
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:
+            return False
+        if stat.S_ISLNK(mode) or (index == len(parts) - 1 and not stat.S_ISREG(mode)):
+            return False
+    return True
 
 
 def _require_sealed_members(skill_dir: Path, files: list[Path]) -> None:

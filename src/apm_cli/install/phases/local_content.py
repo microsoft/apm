@@ -64,7 +64,6 @@ from apm_cli.utils.path_security import (
     resolve_for_containment,
     safe_rmtree,
 )
-from apm_cli.utils.stat_token import stamp_of
 from apm_cli.utils.yaml_io import load_frontmatter
 
 # ---------------------------------------------------------------------------
@@ -827,6 +826,7 @@ def _paired_files(written, image, manifest_name: str) -> dict[str, tuple] | None
     digest and its descriptor's stamp (:func:`_stamp`) seal it.
     """
     from apm_cli.utils.path_security import open_regular_file_at
+    from apm_cli.utils.stat_token import stamp_of
 
     proven: dict[str, tuple] = {}
     owner_rw = stat.S_IRUSR | stat.S_IWUSR
