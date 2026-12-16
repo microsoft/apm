@@ -295,11 +295,12 @@ class TestAuthFlow:
         assert "the token cannot read /user; repository access is not checked" in result.output
         assert "Paste the token" not in result.output
 
-    def test_unvalidatable_credential_still_exports(self):
+    def test_unvalidatable_credential_still_exports(self, capfd):
         """The CI path: GITHUB_TOKEN that cannot be validated must still export.
 
         Short-circuiting on 'indeterminate' must not drop the export line --
         that is the branch an Actions job running --check --export lands on.
+        The line is written to fd 1 itself (#6775), so it is read from there.
         """
         with (
             patch(
@@ -311,7 +312,7 @@ class TestAuthFlow:
         ):
             result = self.runner.invoke(auth, ["github.com", "--check", "--export"])
         assert result.exit_code == 0
-        assert "export GITHUB_APM_PAT='ghs_actions'" in result.stdout
+        assert "export GITHUB_APM_PAT='ghs_actions'" in capfd.readouterr().out
 
     def test_non_interactive_without_token_exits_1(self):
         with (
@@ -486,14 +487,16 @@ class TestExportMode:
         # mix_stderr=False argument was removed.
         self.runner = CliRunner()
 
-    def test_stdout_carries_only_the_export_line(self):
+    def test_stdout_carries_only_the_export_line(self, capfd):
+        """The export line is written to fd 1 itself (#6775); nothing else is."""
         with patch(
             "apm_cli.commands.auth.resolve_existing_token",
             return_value=("glpat-x", "GITLAB_APM_PAT"),
         ):
             result = self.runner.invoke(auth, ["gitlab.com", "--export"])
         assert result.exit_code == 0
-        lines = [ln for ln in result.stdout.splitlines() if ln.strip()]
+        assert result.stdout.strip() == ""
+        lines = [ln for ln in capfd.readouterr().out.splitlines() if ln.strip()]
         assert lines == ["export GITLAB_APM_PAT='glpat-x'"]
 
     def test_narration_goes_to_stderr(self):
@@ -548,14 +551,14 @@ class TestExportMode:
             f"stdout must carry only the export line, got: {proc.stdout!r}"
         )
 
-    def test_single_quote_in_token_cannot_break_out_of_the_quoting(self):
+    def test_single_quote_in_token_cannot_break_out_of_the_quoting(self, capfd):
         """The output is eval'd, so a quote must not become shell syntax."""
         with patch(
             "apm_cli.commands.auth.resolve_existing_token",
             return_value=("ab'; echo pwned; '", "GITLAB_APM_PAT"),
         ):
-            result = self.runner.invoke(auth, ["gitlab.com", "--export"])
-        line = result.stdout.strip()
+            self.runner.invoke(auth, ["gitlab.com", "--export"])
+        line = capfd.readouterr().out.strip()
         assert "'\\''" in line  # POSIX close-escape-reopen
         assert line.startswith("export GITLAB_APM_PAT='")
         assert line.endswith("'")

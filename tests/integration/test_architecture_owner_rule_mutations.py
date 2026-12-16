@@ -4950,6 +4950,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Install pipeline stops resolving the shared EffectiveTargetDecision.",
     ),
     MutationCase(
+        guard_id="registry-delegation-intentional-stdout",
+        rule_id="registry_delegation.intentional_stdout",
+        path="src/apm_cli/commands/auth.py",
+        old="            emit_intentional_stdout(line)",
+        new="            click.echo(line)",
+        intent="apm auth --export echoes its line through a stream holding a stale console handle.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-json-error-source-free",
         rule_id="registry_delegation.json_error_source_free",
         path="src/apm_cli/commands/deps/cli.py",
