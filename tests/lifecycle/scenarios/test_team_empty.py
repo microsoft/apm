@@ -9,6 +9,7 @@ meaning and is never an empty team.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -116,6 +117,32 @@ def _harness_home(dev: Dev) -> list[Path]:
         for path in dev.home.rglob("*")
         if path.relative_to(dev.home).parts[0] not in own
     )
+
+
+def test_an_empty_team_retires_a_personal_output_its_package_dropped(tmp_path: Path) -> None:
+    """With the stale pass skipped for an empty team (req-mf-030 (c) keeps team records),
+    a personal output its package no longer ships is still retired, by the overlay's
+    receipts, and the one it still ships stays."""
+    ana = _team(TeamWorld(tmp_path), "[]")
+    ana.write("packages/kit/apm.yml", "name: kit\nversion: 1.0.0\n")
+    for name in ("keep", "drop"):
+        ana.write(f"packages/kit/.apm/skills/{name}/SKILL.md", _skill(name))
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/kit\n")
+    first = ana.apm("install")
+    skills = ana.project / ".claude" / "skills"
+    assert first.returncode == 0 and (skills / "drop" / "SKILL.md").is_file(), _evidence(
+        "ana", first
+    )
+    shutil.rmtree(ana.project / "packages" / "kit" / ".apm" / "skills" / "drop")
+
+    result = ana.apm("install")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert not (skills / "drop").exists(), f"dropped personal output lingers: {args}"
+    assert (skills / "keep" / "SKILL.md").is_file(), args
+    assert [line for line in ana.status() if ".claude" in line] == [], args
 
 
 def test_a_hand_edit_to_an_empty_team_changes_nothing_on_disk(tmp_path: Path) -> None:
@@ -437,7 +464,51 @@ def test_a_malformed_later_hook_config_leaves_every_file_byte_identical(tmp_path
     args = _evidence("ana", refused)
     assert refused.returncode == 1, args
     assert "Fix the hook settings above" in refused.stdout + refused.stderr, args
+    assert "could not be put back" not in refused.stdout + refused.stderr, args  # restored
     assert ana.snapshot() == before, args
+
+
+_SETTINGS_RESTORE_FAILS = """
+import os as _os
+import shutil as _shutil
+
+_real_copy2 = _shutil.copy2
+
+
+def _copy2(src, dst, *args, **kwargs):
+    if "install-snapshots" in _os.fspath(src) and _os.fspath(dst).endswith(
+        _os.path.join(".claude", "settings.json")
+    ):
+        raise PermissionError(13, "Permission denied", _os.fspath(dst))
+    return _real_copy2(src, dst, *args, **kwargs)
+
+
+_shutil.copy2 = _copy2
+"""
+
+
+def test_a_failed_restore_names_exactly_the_files_left_changed(tmp_path: Path) -> None:
+    """req-mf-030 (d), the restore's own failure: when putting .claude/settings.json back
+    fails, the command exits non-zero and names exactly that file as left changed; every
+    other file is byte-identical (the negative control is the cell above)."""
+    from tests.lifecycle import driver
+
+    ana = _hooked_team(TeamWorld(tmp_path), "[claude, codex]")
+    (ana.project / ".codex" / "hooks.json").write_text("{ not json", encoding="utf-8")
+    before = ana.snapshot()
+
+    failed = driver.run(
+        ana, ("targets", "remove", "claude", "codex"), preload=_SETTINGS_RESTORE_FAILS
+    )
+
+    args = _evidence("ana", failed)
+    output = failed.stdout + failed.stderr
+    assert failed.returncode == 1, args
+    assert "no team file was" not in output, args  # never a false "nothing changed"
+    named = output.split("could not be put back: ", 1)[1].split(", and apm.yml", 1)[0]
+    assert named == ".claude/settings.json", args
+    after = ana.snapshot()
+    assert oracles.changed(before, after) == [".claude/settings.json"], args
 
 
 _FAILING_LOCK_WRITE = """

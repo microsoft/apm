@@ -370,6 +370,23 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     _rich_success(f"Team targets in apm.yml: {shown}")
 
 
+def _restore_issues(issues, project_root: Path) -> tuple[str, str]:
+    """The files a failed restore left changed, and where their copies are kept."""
+    from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
+    from apm_cli.utils.diagnostics import printable_ascii_text
+    from apm_cli.utils.paths import portable_relpath
+
+    left = [path for path, why in issues if why != RETAINED_COPIES_REASON]
+    copies = [str(path) for path, why in issues if why == RETAINED_COPIES_REASON]
+    named = ", ".join(
+        printable_ascii_text(
+            portable_relpath(path, project_root) if path.is_relative_to(project_root) else str(path)
+        )
+        for path in left
+    )
+    return named, printable_ascii_text(copies[0] if copies else "APM's install-snapshots folder")
+
+
 @lockfile_writer(LockfileWriter.TARGETS)
 def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
     """The empty team's migration (req-mf-030 (d)): retire what the lockfile recorded.
@@ -397,8 +414,8 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
         again = " ".join(printable_ascii_text(name) for name in names)
         if isinstance(exc, ApplyRestoreIncomplete):
             # Only a complete restore may claim nothing changed: name what stayed changed.
-            left = ", ".join(printable_ascii_text(str(path)) for path, _why in exc.issues)
-            fix = "Put those files back (for example from git)"
+            left, copies = _restore_issues(exc.issues, Path.cwd())
+            fix = f"Put those files back from the pre-command copies in {copies}"
             reason = f"The migration failed and these files could not be put back: {left}"
         elif isinstance(exc, HookRetirementError):
             fix = "Fix the hook settings above"

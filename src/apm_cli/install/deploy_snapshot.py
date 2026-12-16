@@ -113,6 +113,9 @@ def _remove(path: Path) -> None:
         path.unlink()
 
 
+RETAINED_COPIES_REASON = "pre-install copies retained here for recovery"
+
+
 class DeployJournal:
     """Prior state of every path one install touched, recorded on first touch."""
 
@@ -324,7 +327,7 @@ class DeployJournal:
                 issues.append((unit.path, f"could not restore: {exc}"))
         remove_empty_directories(_links.vacated_ancestors(units, self._crosses_link))
         if issues and self.store is not None:
-            issues.append((self._retain(), "pre-install copies retained here for recovery"))
+            issues.append((self._retain(), RETAINED_COPIES_REASON))
         elif not keep:
             self.discard()
         return issues
