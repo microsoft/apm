@@ -23,6 +23,6 @@
     "tests/unit/test_claude_marketplaces_registry.py::test_another_checkout_with_different_plugins_warns_with_the_remedy",
     "tests/unit/test_claude_marketplaces_registry.py::test_same_plugin_folders_behind_another_catalog_are_not_the_same_plugins"
   ],
-  "why_missed": "P-OWN-claude-native-plugin-registration only checked that apm install registers this checkout's entry and never overwrites another's, so no oracle asked which checkout Claude's name-resolved sessions load.",
+  "why_missed": "P-OWN-claude-native-plugin-registration only checked that apm install registers this checkout's entry and never overwrites another's, so no oracle asked which checkout Claude's name-resolved sessions load; amendment 2 (#6755): the record assumed checkout-local loading for every primitive and no real-harness cell exercised hooks across two checkouts.",
   "negative_control": "mutation: src/apm_cli/native_plugins/claude_marketplaces.py:408 insert 'return None' in shared_marketplace_report -> tests/unit/test_claude_marketplaces_registry.py::test_another_checkout_with_different_plugins_warns_with_the_remedy 'assert len(logger.warnings) == 1' fails (no warning)"
 }
