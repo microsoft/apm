@@ -10,7 +10,7 @@ parts:
   (``read_package_text``, ``read_package_bytes``, ``verified_bytes``);
 * in ``src/apm_cli/integration/`` and ``src/apm_cli/install/`` the raw file
   reads (``open`` and any ``.open``, ``read_text``, ``read_bytes``,
-  ``os.read``, ``shutil.copy*``) are count-pinned per file in
+  ``os.read``, ``shutil.copy*``, ``path_security.read_regular_file``) are count-pinned per file in
   ``.apm/architecture/sealed-source-reader-baseline.json``. Most of them read
   lockfiles, targets and state, never a package source; a new one fails, so a
   new deploy-path reader cannot skip the probe unnoticed. A file under its count
@@ -41,6 +41,8 @@ _SEAL_OWNERS = frozenset({"src/apm_cli/utils/sealed_probe.py", "src/apm_cli/util
 _PINNED_ROOTS = ("src/apm_cli/integration/", "src/apm_cli/install/")
 _READ_METHODS = frozenset({"read_text", "read_bytes"})
 _EXEMPT = re.compile(r"#\s*sealed-source-exempt:(?P<reason>[^#]*)")
+# path_security's whole-file readers: a package read through them skips the seal too.
+_HELPER_READS = frozenset({"read_regular_file", "read_regular_or_none"})
 _MODULE_READS = {
     "os": frozenset({"open", "read"}),
     "io": frozenset({"open"}),
@@ -67,6 +69,10 @@ def _bindings(tree: ast.AST) -> tuple[dict[str, str], frozenset[str]]:
                 for alias in node.names
                 if alias.name in _MODULE_READS[node.module]
             )
+        elif isinstance(node, ast.ImportFrom):
+            readers.update(
+                alias.asname or alias.name for alias in node.names if alias.name in _HELPER_READS
+            )
     return modules, frozenset(readers)
 
 
@@ -78,7 +84,9 @@ def raw_read_calls(tree: ast.AST) -> list[ast.Call]:
         if not isinstance(node, ast.Call):
             continue
         func = node.func
-        if isinstance(func, ast.Name) and (func.id == "open" or func.id in readers):
+        if isinstance(func, ast.Name) and (
+            func.id == "open" or func.id in readers or func.id in _HELPER_READS
+        ):
             found.append(node)
         elif isinstance(func, ast.Attribute):
             owner = func.value.id if isinstance(func.value, ast.Name) else None
@@ -86,6 +94,7 @@ def raw_read_calls(tree: ast.AST) -> list[ast.Call]:
             # ``.open`` on any object: a Path, os, io, gzip or a zip archive.
             if (
                 func.attr in _READ_METHODS
+                or func.attr in _HELPER_READS
                 or func.attr == "open"
                 or func.attr in _MODULE_READS.get(module, ())
             ):
@@ -213,8 +222,14 @@ if __name__ == "__main__":  # pragma: no cover - maintenance entry point
     repo = Path(__file__).resolve().parents[3]
     if sys.argv[1:] == ["--write-baseline"]:
         pinned = _count(repo)
-        (repo / SEALED_READER_BASELINE).write_text(
-            json.dumps({"version": 1, "files": pinned}, indent=2, sort_keys=True) + "\n",
+        baseline = repo / SEALED_READER_BASELINE
+        kept = json.loads(baseline.read_text(encoding="utf-8")).get("reasons", {})
+        reasons = {path: why for path, why in kept.items() if path in pinned}
+        baseline.write_text(
+            json.dumps(
+                {"version": 1, "files": pinned, "reasons": reasons}, indent=2, sort_keys=True
+            )
+            + "\n",
             encoding="utf-8",
         )
         print(f"{sum(pinned.values())} raw read(s) in {len(pinned)} file(s) pinned")
