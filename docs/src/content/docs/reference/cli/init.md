@@ -160,7 +160,7 @@ the author and target harness remain responsible for compliance.
   not listed. A target root that an environment variable places outside the
   home folder (for example `HERMES_HOME` or `CODEX_HOME`) is named once as
   `unsupported` and not scanned; Copilot Cowork with more than one OneDrive
-  folder is named with its `apm config set copilot-cowork-skills-dir` remedy.
+  folder is named with its `APM_COPILOT_COWORK_SKILLS_DIR` remedy.
 - **Structured reports:** JSON and YAML reports include `scope`, `root`,
   `manifest`, `findings`, `additions`, and `applied`; JSON also carries
   `schema_version` (`1`). Each finding includes its

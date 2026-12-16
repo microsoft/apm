@@ -235,8 +235,7 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
             )
             continue
         if kind.startswith("unresolved:"):
-            from apm_cli.core.remediation import COWORK_SKILLS_DIR_REQUIRED
-
+            # The resolver's first source (copilot_cowork_paths): naming it converges.
             findings.append(
                 {
                     "path": kind[11:],
@@ -244,7 +243,8 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
                     "status": "unsupported",
                     "reason": (
                         f"{kind[11:]} has no single skills folder, so it was not scanned. "
-                        f"{COWORK_SKILLS_DIR_REQUIRED.sentence()}"
+                        "Set APM_COPILOT_COWORK_SKILLS_DIR to the Cowork skills folder, "
+                        "then run discovery again."
                     ),
                     "dependency": None,
                 }

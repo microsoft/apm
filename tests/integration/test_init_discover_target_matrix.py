@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.lens.ci_scope import CI_ENV_VARS
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -34,7 +35,9 @@ _WORKING = (".agents/skills", ".claude/skills", ".grok/skills", ".kiro/skills")
 
 
 def _env(tmp_path: Path) -> IsolatedApmEnvironment:
-    return IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    # Outside CI unless a cell sets it: a CI runner's own markers redact local paths.
+    base = {k: v for k, v in os.environ.items() if k not in CI_ENV_VARS}
+    return IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=base)
 
 
 def _discover(env: IsolatedApmEnvironment, apm: Path, cwd: Path, *flags: str) -> CommandResult:
@@ -304,7 +307,7 @@ def test_several_onedrive_tenants_name_cowork_and_keep_discovering(
     findings = json.loads(result.stdout)["findings"]
     cowork = [f for f in findings if f["path"] == "copilot-cowork"]
     assert [f["status"] for f in cowork] == ["unsupported"], findings
-    assert "apm config set copilot-cowork-skills-dir <path>" in cowork[0]["reason"], cowork
+    assert "Set APM_COPILOT_COWORK_SKILLS_DIR to the Cowork skills folder" in cowork[0]["reason"]
     assert "CloudStorage" not in result.stdout, result.stdout
     assert {f["path"]: f["status"] for f in findings}.get(".claude/skills/kept") == "supported"
     applied = runner.run(
