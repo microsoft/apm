@@ -290,16 +290,10 @@ def detected_choice(
 
 
 def _remember_left_team(project_root: Path, team: Iterable[str]) -> None:
-    """Remember harnesses whose outputs the lock holds but the team no longer
-    declares: what APM leaves in their folder is never a personal signal. A record
-    names its harness, so a shared deploy root (codex's .agents/skills) counts (T13)."""
+    """Remember each dropped harness its lock records name (T13): never a personal signal."""
     owners, legacy = lock_owners(project_root)
-    team_set = set(team)
-    gone = {
-        name
-        for name in {*_known_harnesses(), *owners}
-        if name not in team_set and (name in owners or _project_dir(name) in legacy)
-    }
+    gone = {*_known_harnesses(), *owners} - set(team)
+    gone = {name for name in gone if name in owners or _project_dir(name) in legacy}
     known = set(_read_state(project_root).get("left_team") or ())
     if gone - known:
         _write_state(project_root, "left_team", sorted(known | gone))
