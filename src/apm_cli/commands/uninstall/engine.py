@@ -1628,6 +1628,7 @@ def _sync_integrations_after_uninstall(
         lockfile,
         _resolved_targets,
         project_declaration_order(manifest_root(project_root, user_scope=user_scope), lockfile),
+        integrator=_integrators["skills"],
     )
     with _integrators["skills"].ownership_snapshot(materialization_session=materialization_session):
         for dep_ref, pkg_info, authorized_targets in target_survivor_plan:

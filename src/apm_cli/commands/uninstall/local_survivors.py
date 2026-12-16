@@ -114,7 +114,9 @@ def _reintegration_error_detail(
     return f"{error_type}: {error}"
 
 
-def survivor_skill_winners(survivors, lockfile, default_targets, declared=None) -> object:
+def survivor_skill_winners(
+    survivors, lockfile, default_targets, declared=None, integrator=None
+) -> object:
     """The one same-name skill decision the survivor rebuild consumes (#5832).
 
     *survivors* are ``(dep_ref, package_info, targets)`` for every surviving
@@ -159,4 +161,24 @@ def survivor_skill_winners(survivors, lockfile, default_targets, declared=None) 
                 ),
             )
         )
-    return select_skill_winners(claims)
+    winners = select_skill_winners(claims)
+    if integrator is not None:
+        # The rebuild writes each tied member once, as install decides (#6662).
+        from types import SimpleNamespace
+
+        from ...install.skill_winners import member_writers
+
+        listings, plans, pairings = {}, {}, {}
+        for dep_ref, package_info, targets in survivors:
+            key = dep_ref.get_unique_key()
+            source = selected_skill_sources(package_info)
+            listings[key] = (package_info, source)
+            plans[key] = SimpleNamespace(
+                projection_targets=default_targets if targets is None else targets,
+                source_plan=None,
+            )
+            pairings[key] = effective_dependency_selection(dep_ref).skill_pairing
+        integrator.skill_member_writers = member_writers(
+            winners, listings, plans, lockfile, pairings
+        )
+    return winners

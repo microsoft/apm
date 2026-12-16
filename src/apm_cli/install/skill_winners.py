@@ -283,10 +283,13 @@ def _retained_claims(lockfile, integrated: set[str], ranks, declared=None) -> li
             roots = skills_root_prefixes()
         names: set[str] = set()
         for value in row.deployed_files or ():
-            parent, _, name = value.rstrip("/").rpartition("/")
-            # Keep legacy and dynamic .../skills/<name> claims alongside registered roots.
-            if parent in roots or parent.rsplit("/", 1)[-1] == "skills":
-                names.add(name)
+            parts = value.rstrip("/").split("/")
+            # A skill folder or any member beneath one (a member-only provider still
+            # claims it), under registered roots and legacy/dynamic .../skills/.
+            for i in range(1, len(parts)):
+                if "/".join(parts[:i]) in roots or parts[i - 1] == "skills":
+                    names.add(parts[i])
+                    break
         if names:
             depth, nid = ranks[key]
             order = (declared or {}).get(key, SkillClaim.order)
@@ -437,7 +440,7 @@ def install_skill_winners(
     )
     skill_integrator.skill_tie_withheld = set()  # this run's tie-withheld members only
     skill_integrator.skill_member_writers = member_writers(
-        winners, listings, deployment_plans, lockfile
+        winners, listings, deployment_plans, lockfile, skill_pairings
     )
     # The winner-change notice waits for the committed lock (announce_committed_winners).
     return winners
@@ -589,13 +592,39 @@ def _recorded_members(lockfile, key: str, name: str):
     return (frozenset(members), frozenset(roots)) if members else None
 
 
-def _plan_roots(plan) -> frozenset[str]:
-    """The skill roots (``.claude/skills``) a deployment *plan* writes skills into."""
-    targets = getattr(plan, "projection_targets", None) or ()
-    return frozenset(target.skills_rel_root for target in targets if target.supports("skills"))
+def _skill_root_entry(target, name: str) -> str:
+    """The lock-entry root of *target*'s skill folders (``cowork://skills`` for external roots).
+
+    Derived through the target's own locator codec, so it matches deployed entries.
+    """
+    encoder = getattr(target, "external_locator_encoder", None)
+    if encoder is None:
+        return target.skills_rel_root
+    base = Path("/apm-skill-root")
+    return encoder(base / name, base).rpartition("/")[0]
 
 
-def member_writers(winners: SkillWinners, listings, plans=None, lockfile=None):
+def _plan_roots(plan, name: str, pairing=None) -> frozenset[str]:
+    """The skill roots (``.claude/skills``) a *plan* writes skill *name* into.
+
+    A target pairing narrows each root as the copy does (a root shared by several
+    targets takes the union of their paired skills).
+    """
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+
+    by_root: dict[str, list[str]] = {}
+    for target in getattr(plan, "projection_targets", None) or ():
+        if target.supports("skills"):
+            by_root.setdefault(_skill_root_entry(target, name), []).append(target.name)
+    roots = set()
+    for root, names in by_root.items():
+        allowed = SkillIntegrator._paired_name_filter(None, pairing, tuple(names))
+        if allowed is None or name in allowed:
+            roots.add(root)
+    return frozenset(roots)
+
+
+def member_writers(winners: SkillWinners, listings, plans=None, lockfile=None, pairings=None):
     """Each tied skill's :class:`MemberWriters` (ruling A rank, one writer per member).
 
     Install uses it, and re-anchor predicts the same writer. A tied provider this
@@ -609,7 +638,8 @@ def member_writers(winners: SkillWinners, listings, plans=None, lockfile=None):
             plan = (plans or {}).get(key)
             members = _source_members(info, listing, plan, name)
             if members is not None:
-                roots = _plan_roots(plan) if plan is not None else frozenset(skills_roots())
+                pairing = (pairings or {}).get(key)
+                roots = _plan_roots(plan, name, pairing) if plan is not None else skills_roots()
                 providers.append((key, members, roots))
                 listed.add(key)
             elif (recorded := _recorded_members(lockfile, key, name)) is not None:
@@ -635,8 +665,10 @@ def member_write_allowed(
     it ships while the others' unique members still deploy (#3288, #6300).
     """
     replay = getattr(integrator, "_replay_owners", None)
-    if replay is not None and replay.get(entry, owner) != owner:
-        return False
+    if replay is not None and entry in replay:
+        # A replay (frozen, audit) restores what the lock records: its per-file owner
+        # decides, and the member ranking applies only to unrecorded paths.
+        return replay[entry] == owner
     winners = getattr(integrator, "skill_winners", None) or NO_COLLISIONS
     tied = winners.tied.get(skill_name, ())
     if owner not in tied:
@@ -666,8 +698,12 @@ def keeps_skipped_member(integrator, path) -> bool:
         return False
     if not getattr(integrator, "_skill_targets", None):
         return False
-    posix = Path(path).as_posix()
+    session = integrator._materialization_session
     withheld = getattr(integrator, "skill_tie_withheld", ())
+    # The same locator codec as the withheld entries (cowork://skills/... for external roots).
+    if integrator._skill_path_entry(Path(path), session.root) in withheld:
+        return False
+    posix = Path(path).as_posix()
     return not any(posix == entry or posix.endswith(f"/{entry}") for entry in withheld)
 
 

@@ -261,3 +261,27 @@ def test_an_existing_project_moves_to_the_first_declared_winner_once(
     again = world.apm(consumer, "install", "--no-policy")
     assert _notices(again.stdout) == [], output(again)
     assert tree_bytes(consumer) == settled, output(again)
+
+
+def test_uninstalling_an_unrelated_package_keeps_the_first_declared_writer(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6662 review: the uninstall survivor rebuild writes each tied member as install
+    decides, so beta (declared first) keeps review when gamma leaves."""
+    world, consumer = _equal_depth_world(
+        tmp_path, apm_binary_path, deeper=False, order="beta-first"
+    )
+    gamma = _publish(world, "gamma", skill=False)
+    manifest = consumer / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"].append({"git": remote_url("gamma"), "ref": gamma})
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    installed = world.apm(consumer, "install", "--no-policy")
+    _assert_winner(world, consumer, "beta", "alpha", output(installed))
+
+    removed = world.apm(consumer, "uninstall", remote_url("gamma"))
+
+    text = output(removed)
+    assert removed.returncode == 0, text
+    _assert_winner(world, consumer, "beta", "alpha", text)
+    assert _notices(removed.stdout) == [], text

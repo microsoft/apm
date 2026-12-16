@@ -214,8 +214,10 @@ def test_an_alias_gives_the_second_package_its_own_slot_through_its_lifecycle(
     assert not (world.project / "apm_modules" / "review-b").exists()
 
 
-def test_a_shared_skill_name_under_an_alias_warns_naming_both(lifecycle_world: World) -> None:
-    """Same deployed name from both packages: the #6300 owner warns naming both, last wins."""
+def test_a_shared_skill_name_under_an_alias_goes_to_the_first_declared(
+    lifecycle_world: World,
+) -> None:
+    """Same deployed name from both packages: the first declared writes it (#6300)."""
     world = lifecycle_world
     _world(world, b_skill="alpha")
     _declare(world, _A, _B)
@@ -226,8 +228,11 @@ def test_a_shared_skill_name_under_an_alias_warns_naming_both(lifecycle_world: W
     result = driver.run(world, ("install",))
     out = result.stdout + result.stderr
     assert result.returncode == 0, out
-    assert "Skill 'alpha' is shipped by" in out, out
-    assert f"'{_A}'" in out and f"'{_B}'" in out, out
+    assert "see #6300" not in out, out  # the interim last-installed warning is gone
+    skill = ".claude/skills/alpha/SKILL.md"
+    rows = _rows(world)
+    assert skill in rows[_A].get("deployed_files", []), rows
+    assert skill not in rows[_B].get("deployed_files", []), rows
     assert _deployed(world, "alpha").exists()
 
 
