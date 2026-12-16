@@ -96,6 +96,7 @@ right-aligned at column 80, or on the next line when the row is too long.
 | Status | Meaning |
 |--------|---------|
 | `locked` | From an APM package; the files match APM's lock record. |
+| `personal` | From an APM package for a personal harness (one outside the team's `targets:`); the files match this clone's own record, never the lock. In `-f json` every such item also carries `"personal": true`, whatever its status. |
 | `modified` | Edited since install. |
 | `missing` | In `apm.yml`, not on disk. |
 | `orphaned` | Recorded by APM, no longer declared. |

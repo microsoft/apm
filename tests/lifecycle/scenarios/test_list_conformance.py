@@ -167,6 +167,46 @@ def test_hc_list_01_a_personal_skill_lists_as_its_folder_and_files_as_files(
 # lists no personal row and writes nothing.
 
 
+def _ownership(result, expected: Mapping[str, str]) -> dict[str, tuple[str, bool]]:
+    """(status, personal) per listed copy among *expected* paths, from the JSON document."""
+    return {
+        os.path.realpath(location["path"]): (location["status"], item.get("personal") is True)
+        for item in list_oracle.document(result)["items"]
+        for location in item["locations"]
+        if os.path.realpath(location["path"]) in expected
+    }
+
+
+def test_a_personal_copy_lists_as_personal_never_locked(lifecycle_world: World) -> None:
+    """F1 (#6608, C2 verifier R4): a receipt-only copy of a personal harness is never
+    credited as locked: unchanged it lists as "personal", edited as "modified", and
+    every one carries personal: true (ownership, not state)."""
+    target, scope = _personal_target(), harness_contract.PROJECT
+    as_git_checkout(lifecycle_world, target, scope)
+    scene = _installed(lifecycle_world, target, scope)
+    assert scene.personal
+    expected = scene.expected_paths()
+    _, result = scene.list_json()
+    assert _ownership(result, expected) == {path: ("personal", True) for path in expected}
+
+    rel, file = _first_file(scene)
+    file.write_bytes(file.read_bytes() + b"\nlocal edit\n")
+    _, edited = scene.list_json()
+    changed = _real(scene.deploy_root / rel)
+    assert _ownership(edited, expected)[changed] == ("modified", True)
+
+
+def test_a_team_copy_still_lists_as_locked(lifecycle_world: World) -> None:
+    """Control: a team harness's copy stays "locked" and carries no personal flag."""
+    target, scope = TEAM[0], harness_contract.PROJECT
+    as_git_checkout(lifecycle_world, target, scope)
+    scene = _installed(lifecycle_world, target, scope)
+    assert not scene.personal
+    expected = scene.expected_paths()
+    _, result = scene.list_json()
+    assert _ownership(result, expected) == {path: ("locked", False) for path in expected}
+
+
 def test_hc_list_01_outside_git_lists_no_personal_row(lifecycle_world: World) -> None:
     target, scope = _personal_target(), harness_contract.PROJECT
     as_git_checkout(lifecycle_world, target, scope)
