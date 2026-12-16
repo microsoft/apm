@@ -332,7 +332,6 @@ class DeployableSourcePlan:
                     package_info, source_root, selected, has_root_skill, source_directory
                 )
 
-            planned: set[Path] = set()
             for skill_dir in _unshadowed(candidates, shadowed_skills):
                 if not (
                     safe(skill_dir)
@@ -342,7 +341,6 @@ class DeployableSourcePlan:
                     and (selected is None or skill_dir.name in selected)
                 ):
                     continue
-                planned.add(skill_dir)
                 skill_source_roots.add(portable_relpath(skill_dir, source_root))
                 skill_files = list(tree_files(skill_dir))
                 _require_sealed_members(skill_dir, skill_files)
@@ -351,10 +349,6 @@ class DeployableSourcePlan:
                     if skip_bin and relative.parts[0] == "bin":
                         continue
                     add_file(path, skill_member=True)
-            if not is_marketplace_plugin:
-                _require_sealed_layout_skills(
-                    source_root, planned, selected, shadowed_skills, skip_root=has_root_skill
-                )
             if selected is not None and not set(selected).issubset(
                 {Path(root).name for root in skill_source_roots} | skill_source_roots
             ):
@@ -458,47 +452,6 @@ def _require_sealed_skills(
             and (wanted is None or name in wanted)
         ):
             raise registry.changed_error(source_root / member)
-
-
-def _require_sealed_layout_skills(
-    source_root: Path,
-    planned: set[Path],
-    selected: set[str] | None,
-    shadowed: frozenset[str],
-    *,
-    skip_root: bool,
-) -> None:
-    """Refuse a sealed package whose sealed ``skills/<name>/`` or ``.apm/skills/<name>/``
-    skill lost its entrypoint or folder after the seal (#6704).
-
-    Membership comes from the seal, so a skill removed after it is refused here
-    instead of silently not deployed under the kept digest. A skill the subset
-    leaves out, or one the project shadows, is not expected.
-    """
-    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
-    from apm_cli.utils.sealed_probe import loaded_sealed_files
-
-    registry = loaded_sealed_files()
-    if registry is None:
-        return
-    entrypoint = registry.member_name("SKILL.md")
-    wanted = None if selected is None else {registry.member_name(name) for name in selected}
-    kept = {_key_of(path) for path in planned}
-    for skills_root in (source_root / "skills", source_root / ".apm" / "skills"):
-        if skip_root and selected is None and skills_root == source_root / "skills":
-            continue  # a root skill deploys skills/ as its own files
-        for member in sorted(registry.members_under(skills_root) or ()):
-            name, _, rest = member.partition("/")
-            if rest != entrypoint or (wanted is not None and name not in wanted):
-                continue
-            skill_dir = skills_root / name
-            if promoted_skill_name(name) in shadowed or _key_of(skill_dir) in kept:
-                continue
-            raise registry.changed_error(skill_dir / entrypoint)
-
-
-def _key_of(path: Path) -> str:
-    return os.path.normcase(os.path.normpath(os.fspath(path)))
 
 
 def _require_sealed_members_present(source_root: Path, planned: Iterable[str]) -> None:
