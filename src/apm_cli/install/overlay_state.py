@@ -359,7 +359,7 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
 
     An audit may classify these as personal, never as unmanaged or unrecorded, and a
     receipt never makes a file count as locked. A file whose exclude line was removed
-    (committable) or whose bytes changed does not qualify.
+    (committable), whose bytes changed, or that the lock records does not qualify.
     """
     receipt = load_receipt(project_root)
     located = exclude_target(project_root) if receipt else None
@@ -371,10 +371,12 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
         offset = project_root.resolve().relative_to(worktree).as_posix()
     except (OSError, UnicodeDecodeError, ValueError):
         return frozenset()
+    locked = lock_claims(project_root)  # a lock claim always wins: never personal
     return frozenset(
         name
         for name, entry in receipt.items()
-        if exclude_pattern(name if offset == "." else f"{offset}/{name}") in listed
+        if name not in locked
+        and exclude_pattern(name if offset == "." else f"{offset}/{name}") in listed
         and contained_file(project_root, name)
         and _bytes_held(project_root / name, entry)
     )
