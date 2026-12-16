@@ -96,3 +96,34 @@ def test_an_untracked_harness_folder_is_still_probed(
 
     assert any("ls-files" in call for call in spawned), spawned
     assert ana.snapshot() == before and (ana.project / ".cursor").is_dir()
+
+
+def test_outside_git_an_unrecorded_harness_folder_spawns_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Outside a git working copy nothing is untracked, so there are no personal
+    targets (0.1.94): a harness folder the lock does not record (a loose plugin's
+    .opencode/) is never asked about (old: one git ls-files per replay)."""
+    from apm_cli.install.harness_overlay import detected_choice
+
+    project = tmp_path / "project"
+    (project / ".opencode").mkdir(parents=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    spawned: list[str] = []
+    real_run = subprocess.run
+
+    def run(argv, *args, **kwargs):  # the I/O boundary: every child process
+        spawned.append(" ".join(str(part) for part in argv[-4:]))
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    try:
+        choice = detected_choice(project, env={}, home=home)
+    finally:
+        monkeypatch.setattr(subprocess, "run", real_run)
+
+    assert (spawned, choice.harnesses) == ([], ()), (spawned, choice)
+    assert (project / ".opencode").is_dir()

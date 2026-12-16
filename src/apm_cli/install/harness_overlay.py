@@ -263,14 +263,12 @@ def detected_choice(
     """Harnesses found on this machine: the session the command runs in, harness
     folders in the home folder, then untracked harness folders in the project.
 
-    A tracked project folder is the team's signal and never counts. Without
-    *probe_untracked* (a dry run spawns no git) project folders are not read.
+    A tracked folder is the team's; without *probe_untracked* (a dry run) none is read.
     """
     env = os.environ if env is None else env
     names = _known_harnesses()
     in_home = tuple(name for name in names if _installed_in_home(name, home))
-    # A session marker counts only for a harness installed here: a stray
-    # environment variable alone never adds a personal target.
+    # A session marker counts only for a harness installed here, never a stray variable.
     session = tuple(
         name for name in in_home if any(env.get(var) for var in _SESSION_MARKERS.get(name, ()))
     )
@@ -285,6 +283,8 @@ def detected_choice(
     }
     if not probe_untracked:
         return PersonalChoice((), NOT_CHECKED_IN_DRY_RUN if present else SOURCE_UNTRACKED)
+    if not in_git_checkout(project_root):  # outside git nothing is untracked: no probe
+        return PersonalChoice((), SOURCE_UNTRACKED)
     # APM's own folders are no signal: the lock's first, receipts and git only past it.
     recorded = _lock_roots(project_root)
     if unrecorded := [f for f in present.values() if f not in recorded]:
