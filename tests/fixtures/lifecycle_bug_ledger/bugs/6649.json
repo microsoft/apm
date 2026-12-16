@@ -133,6 +133,11 @@
       "case": "a refused link record prints its target as one printable-ASCII line",
       "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_refused_link_record_prints_its_target_as_printable_text",
       "negative_control": "mutation: record_kind prints os.readlink raw -> this cell fails (an escape or a forged [x] line reaches the terminal); a plain target still renders verbatim"
+    },
+    {
+      "case": "a listed record a newer APM wrote (another format or version) is refused and kept, never set aside",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_root_record_a_newer_apm_wrote_is_refused_and_kept_by_its_source",
+      "negative_control": "mutation: listed_records maps every _load ValueError to InvalidRecord -> this cell fails (the newer journal is set aside); test_an_empty_root_record_is_torn_for_its_source keeps {} torn"
     }
   ],
   "regression_tests": [
@@ -163,7 +168,8 @@
     "tests/unit/install/test_unfinished_marker.py::test_a_root_record_removed_while_it_is_read_is_settled",
     "tests/unit/test_cli_unfinished_install_gate.py::test_find_and_profile_checkout_commands_stop_on_an_unfinished_install",
     "tests/unit/install/test_unfinished_marker.py::test_a_refused_record_names_what_it_is_and_the_way_out",
-    "tests/unit/install/test_unfinished_marker.py::test_a_refused_link_record_prints_its_target_as_printable_text"
+    "tests/unit/install/test_unfinished_marker.py::test_a_refused_link_record_prints_its_target_as_printable_text",
+    "tests/unit/install/test_unfinished_marker.py::test_a_root_record_a_newer_apm_wrote_is_refused_and_kept_by_its_source"
   ],
   "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots"
 }

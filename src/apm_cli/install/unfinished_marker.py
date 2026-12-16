@@ -96,13 +96,14 @@ def listed(workspace: Path) -> list[Path]:
 def listed_records(workspace: Path) -> list[tuple[Path, BaseException | None]]:
     """Each record *workspace*'s marker lists that still exists, with why it cannot be
     inspected (``None`` when it can): its install has not settled (#6649)."""
-    from apm_cli.install.manifest_journal import _load
+    from apm_cli.install.manifest_journal import _FORMAT, _VERSION, _load
     from apm_cli.utils.path_security import read_regular_file
 
     found: list[tuple[Path, BaseException | None]] = []
     for path in listed(workspace):
         if not os.path.lexists(path):
             continue  # proven absent: settled
+        record: Any = None
         try:
             record = json.loads(read_regular_file(path).decode("utf-8"))
             # The record validator replay uses: a schema it cannot use names no apm.yml.
@@ -112,7 +113,10 @@ def listed_records(workspace: Path) -> list[tuple[Path, BaseException | None]]:
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:  # a torn write
             found.append((path, exc))
         except (ValueError, KeyError, TypeError) as exc:  # parses, but no record replay uses
-            found.append((path, InvalidRecord(str(exc))))
+            # A format or version this APM does not know: another APM's journal, refused and kept.
+            stamped = isinstance(record, dict) and ("format" in record or "version" in record)
+            newer = stamped and (record.get("format"), record.get("version")) != (_FORMAT, _VERSION)
+            found.append((path, (UnsupportedRecord if newer else InvalidRecord)(str(exc))))
         except (OSError, RecursionError) as exc:  # a link, a FIFO, EACCES, nested too deep
             found.append((path, exc))
         else:
@@ -122,6 +126,10 @@ def listed_records(workspace: Path) -> list[tuple[Path, BaseException | None]]:
 
 class InvalidRecord(ValueError):
     """A listed record that parses but is no record replay can use (``{}``, a schema gap)."""
+
+
+class UnsupportedRecord(ValueError):
+    """A listed record stamped with another format or version: never torn, always refused."""
 
 
 # Why a listed record is torn: it names no apm.yml any more, so install sets it aside.
