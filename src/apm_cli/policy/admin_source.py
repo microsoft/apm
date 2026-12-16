@@ -54,8 +54,10 @@ class AdminPolicyFile:
 def system_admin_policy_path() -> Path:
     """The system path an administrator writes, for this operating system."""
     if sys.platform == "win32":
-        root = os.environ.get("PROGRAMDATA") or r"C:\ProgramData"
-        return Path(root) / "apm" / "policy.yml"
+        from .admin_windows import program_data_dir
+
+        # The known folder, never the user-controlled PROGRAMDATA variable (#6724).
+        return program_data_dir() / "apm" / "policy.yml"
     if sys.platform == "darwin":
         return Path("/Library/Application Support/apm/policy.yml")
     return Path("/etc/apm/policy.yml")
