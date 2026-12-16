@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.lens.ci_scope import CI_ENV_VARS
 from apm_cli.utils.yaml_io import load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot, ArtifactSnapshotSet
@@ -281,20 +282,134 @@ def test_declining_the_adoption_prompt_writes_nothing(
     assert _changed(before, world.artifacts()) == set(), "declining writes nothing"  # I5, I7
 
 
+def _outside_ci(world: _World) -> _World:
+    """``apm list`` reads only the project scope under CI; the user-scope cells list both."""
+    env = {k: v for k, v in world.isolated.subprocess_env().items() if k not in CI_ENV_VARS}
+    return dataclasses.replace(world, env=env)
+
+
 @pytest.mark.parametrize("scope", ["project", "user"])
-def test_list_shows_adopted_mcp_servers_as_managed_without_an_init_hint(
+def test_list_shows_an_adopted_mcp_server_as_declared_and_still_the_users(
     tmp_path: Path, apm_binary_path: Path, scope: str
 ) -> None:
-    world = _world(tmp_path, apm_binary_path, ("claude", scope), plugins={})
+    """QL ruling A: install never takes over the identical native entry, so apm list names
+    the declaration and leaves the entry the user's, with no init hint (#5478)."""
+    world = _outside_ci(_world(tmp_path, apm_binary_path, ("claude", scope), plugins={}))
     world.run("init", "--discover", "--apply", "--yes", phase="apply")
-    world.run("install", "--no-policy", phase="install")
+    world.run("install", phase="install")
 
     listed = world.run("list", "--format", "json", phase="list")
-    items = [i for i in json.loads(listed.stdout)["items"] if i.get("name") == _SERVER]
-    assert items, listed.stdout
-    assert all(str(i["source"]["layer"]).startswith("apm-") for i in items), items
+    native = os.path.realpath(world.mcp)
+    items = [
+        i
+        for i in json.loads(listed.stdout)["items"]
+        if i.get("kind") == "mcp"
+        and i.get("name") == _SERVER
+        and any(os.path.realpath(loc["path"]) == native for loc in i["locations"])
+    ]
+    assert len(items) == 1, listed.stdout
+    (item,) = items
+    assert item["source"]["layer"] not in ("apm-project", "apm-user"), item
+    assert item["source"]["declared_in"] == ("~/.apm/apm.yml" if scope == "user" else "apm.yml"), (
+        item
+    )
+    (location,) = item["locations"]
+    assert location["status"] == "untracked", item
+    assert location["package"] is None, item
     text = world.run("list", phase="list-text")
+    lines = [line.strip() for line in text.stdout.splitlines()]
+    assert "declared and locked; the entry stays yours" in lines, text.stdout
     assert "apm init --discover" not in text.stdout + text.stderr
+
+
+def _apply_then_install(world: _World, *, native: dict | None = None) -> CommandResult:
+    """Adopt the server, optionally rewrite the native entry, then install."""
+    world.run("init", "--discover", "--apply", "--yes", phase="apply")
+    if native is not None:
+        world.mcp.write_text(json.dumps({"mcpServers": {_SERVER: native}}, indent=2) + "\n")
+    return world.run("install", phase="install", ok=False)
+
+
+def test_install_leaves_the_identical_adopted_entry_the_users(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Claude runs a command entry without ``type`` over stdio: the adopted entry is the
+    connection APM renders, so install succeeds without a write or a receipt (#5478)."""
+    world = _world(tmp_path, apm_binary_path, ("claude", "project"), plugins={})
+    native = ArtifactSnapshot.capture(world.mcp)
+
+    installed = _apply_then_install(world)
+
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    delta = native.diff(ArtifactSnapshot.capture(world.mcp))
+    assert not (delta.added or delta.removed or delta.changed), ".mcp.json bytes changed"
+    lock = LockFile.read(world.project / "apm.lock.yaml")
+    assert _SERVER in lock.mcp_servers, lock.mcp_servers
+    assert not any(_SERVER in names for names in lock.mcp_target_servers.values()), (
+        lock.mcp_target_servers
+    )
+
+    converged = world.artifacts()
+    world.run("init", "--discover", "--apply", "--yes", phase="reapply")
+    world.run("install", phase="reinstall")
+    assert _changed(converged, world.artifacts()) == set(), "a re-run is a no-op"  # I2
+
+
+_SECRET = "s3cr3t-v4lue"
+
+
+@pytest.mark.parametrize(
+    ("initial", "native"),
+    [
+        (None, {**_SERVER_ENTRY, "args": ["-y", "other-server"]}),
+        (None, {"type": None, **_SERVER_ENTRY}),
+        ({**_SERVER_ENTRY, "env": {"TOKEN": _SECRET}}, None),
+    ],
+    ids=["differing-args", "null-type", "secret-literal"],
+)
+def test_install_refuses_an_entry_that_is_not_the_adopted_connection(
+    tmp_path: Path, apm_binary_path: Path, initial: dict | None, native: dict | None
+) -> None:
+    """A native entry that differs from what apply recorded stays the user's: install
+    refuses, keeps the bytes and never prints a secret value (#3239, #5478)."""
+    world = _world(tmp_path, apm_binary_path, ("claude", "project"), plugins={})
+    if initial is not None:
+        world.mcp.write_text(json.dumps({"mcpServers": {_SERVER: initial}}, indent=2) + "\n")
+    world.run("init", "--discover", "--apply", "--yes", phase="apply")
+    if native is not None:
+        world.mcp.write_text(json.dumps({"mcpServers": {_SERVER: native}}, indent=2) + "\n")
+    before = ArtifactSnapshot.capture(world.mcp)
+
+    installed = world.run("install", phase="install", ok=False)
+
+    assert installed.returncode != 0, installed.stdout
+    delta = before.diff(ArtifactSnapshot.capture(world.mcp))
+    assert not (delta.added or delta.removed or delta.changed), ".mcp.json bytes changed"
+    assert (installed.stdout + installed.stderr).count(_SECRET) == 0
+
+
+def test_removing_the_adopted_server_leaves_the_users_entry(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """No receipt means no deletion authority: dropping the declaration and installing,
+    as ``apm uninstall`` directs, keeps the user's entry byte-identical (#5478)."""
+    world = _world(tmp_path, apm_binary_path, ("claude", "project"), plugins={})
+    native = ArtifactSnapshot.capture(world.mcp)
+    assert _apply_then_install(world).returncode == 0
+
+    refused = world.run("uninstall", _SERVER, phase="uninstall", ok=False)
+    assert refused.returncode != 0, refused.stdout
+    hint = refused.stdout + refused.stderr
+    assert "Remove 'fs' under dependencies.mcp in apm.yml" in hint, hint
+    manifest = load_yaml(world.manifest())
+    manifest["dependencies"].pop("mcp")
+    world.manifest().write_text(json.dumps(manifest) + "\n", encoding="ascii")
+    world.run("install", phase="install-after-removal")
+
+    delta = native.diff(ArtifactSnapshot.capture(world.mcp))
+    assert not (delta.added or delta.removed or delta.changed), ".mcp.json bytes changed"
+    lock = LockFile.read(world.project / "apm.lock.yaml")
+    assert _SERVER not in lock.mcp_servers, lock.mcp_servers
 
 
 def _serve_marketplace(world: _World, tmp_path: Path) -> dict:

@@ -882,3 +882,39 @@ def test_a_replay_backed_audit_binds_the_live_package_root(tmp_path) -> None:
     (check,) = audit("/usr/bin/personal")
     assert check.name == "native-mcp-drift" and not check.passed
     assert "'root-srv'" in check.details[0]
+
+
+_ADOPTED = {
+    "name": "managed",
+    "registry": False,
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "pkg", "."],
+}
+
+
+@pytest.mark.parametrize(
+    ("managed", "native_type", "expected"),
+    [
+        (False, "absent", NativeMcpConnectionState.MATCHING_FOREIGN),
+        (False, None, NativeMcpConnectionState.CONFLICT),
+        (True, "absent", NativeMcpConnectionState.CONFLICT),
+    ],
+    ids=["unowned-absent", "unowned-null", "owned-absent"],
+)
+def test_only_an_unowned_entry_may_omit_claude_s_stdio_type(
+    tmp_path: Path, managed: bool, native_type: object, expected: NativeMcpConnectionState
+) -> None:
+    """A user's Claude command entry without ``type`` is the connection APM renders with
+    ``type: stdio`` (#5478); an explicit null, or an entry APM owns, compares as written."""
+    client = ClaudeClientAdapter(project_root=tmp_path)
+    native = client.render_server_config(
+        MCPIntegrator._build_self_defined_info(MCPDependency.from_dict(_ADOPTED))
+    )
+    assert native.pop("type") == "stdio"
+    if native_type != "absent":
+        native["type"] = native_type
+
+    result = _compare_managed_claude(client, _ADOPTED, native, _ADOPTED, managed=managed)
+
+    assert result is expected
