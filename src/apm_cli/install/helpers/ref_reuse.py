@@ -177,7 +177,8 @@ def replay_locked_git_semver(dep_ref: DependencyReference, existing_lockfile: An
     if not (
         locked is not None
         and locked.matches_replacement(dep_ref)
-        and locked.constraint == dep_ref.reference
+        and locked.constraint == (dep_ref.range_constraint or dep_ref.reference)
+        and (dep_ref.range_pick is None or locked.version == dep_ref.range_pick)
         and locked.resolved_tag
         and locked.resolved_commit
         and locked.version
@@ -362,12 +363,19 @@ def maybe_resolve_git_semver(
             else None
         )
     )
-    return GitSemverResolver(ref_resolver).resolve(
+    resolution = GitSemverResolver(ref_resolver).resolve(
         owner_repo=owner_repo,
         package_name=package_name,
-        constraint=constraint,
+        constraint=dep_ref.range_pick or constraint,
         remote_url=remote_url,
     )
+    if dep_ref.range_pick is None:
+        return resolution
+    from dataclasses import replace as _replace
+
+    # A diamond pick (#6797): fetch the release every range admits, record the
+    # forcing chain's range (constraint and resolved_by name the same chain).
+    return _replace(resolution, constraint=dep_ref.range_constraint or constraint)
 
 
 def get_shared_ref_resolver(

@@ -557,6 +557,7 @@ def test_an_old_lock_whose_resolved_by_misnames_the_range_only_rewrites_that_pai
     right = row.resolved_by
     row.resolved_by = right.replace("g-one", "g-two")
     lock.write(scenario.lock_path)
+    scenario.source_moved()
     old = scenario.lock_path.read_bytes()
     assert old != good
 

@@ -208,8 +208,10 @@ def locked_parent_identity(ctx: InstallContext, node: DependencyNode | None) -> 
 
     if node is None or node.parent is None:
         return None
+    # A diamond pick names the parent whose range forced it (#6797, req-rs-001).
+    parent = getattr(node.dependency_ref, "range_parent", None) or node.parent.dependency_ref
     return lockfile_parent_identity(
-        node.parent.dependency_ref,
+        parent,
         ctx.apm_package.replace_rules if ctx.apm_package is not None else None,
     )
 
