@@ -226,7 +226,11 @@ def test_aq003_credits_a_listed_read_helper_called_on_its_own_world(tmp_path: Pa
         "    assert world.lock_bytes() == b''\n"
         "\n"
         "def test_kit_reader(tmp_path):\n"
-        "    assert tree_snapshot(tmp_path) == {}\n",
+        "    assert tree_snapshot(tmp_path) == {}\n"
+        "\n"
+        "def test_a_reader_the_test_imports_itself(tmp_path):\n"
+        "    from apm_cli.utils.yaml_io import load_yaml\n"
+        "    assert load_yaml(tmp_path / 'apm.yml') is None\n",
     )
     baseline = root / "baseline.json"
     _write_baseline(baseline, {})
@@ -259,6 +263,25 @@ def test_aq003_credits_a_listed_read_helper_called_on_its_own_world(tmp_path: Pa
             "    world = World.create(tmp_path, apm_binary_path)\n"
             "    assert world.apm('install') is not None\n",
             id="a-command-call-is-not-a-read",
+        ),
+        pytest.param(
+            _SNAPSHOT + "\ndef tree_snapshot(path):\n    return {}\n"
+            "\ndef test_x(tmp_path):\n    assert tree_snapshot(tmp_path) == {}\n",
+            id="shadowed-import",
+        ),
+        pytest.param(
+            "\ndef _helper():\n" + "    " + _SNAPSHOT + "\ndef test_x(tmp_path):\n"
+            "    assert tree_snapshot(tmp_path) == {}\n",
+            id="import-inside-another-function",
+        ),
+        pytest.param(
+            "from unittest.mock import MagicMock\n"
+            + _WORLD
+            + "\ndef test_x(tmp_path, apm_binary_path):\n"
+            "    world = World.create(tmp_path, apm_binary_path)\n"
+            "    world = MagicMock(locked=lambda: {})\n"
+            "    assert world.locked() == {}\n",
+            id="receiver-rebound-to-a-mock",
         ),
     ],
 )
@@ -307,6 +330,35 @@ def test_a_listed_helper_that_returns_a_constant_is_refused(tmp_path: Path) -> N
         "tests/kit.py::World.locked: reads no on-disk state or output",
         "tests/kit.py::gone: no such definition",
     ]
+
+
+def test_a_delegation_is_validated_by_binding_not_by_name(tmp_path: Path) -> None:
+    """Mutation control: World.locked calling a module-level lock() that returns a
+    constant is refused, although a genuine World.lock reader of the same name is listed."""
+    from scripts.test_static_facts import read_helper_problems
+
+    kit = tmp_path / "tests" / "kit.py"
+    kit.parent.mkdir(parents=True)
+    kit.write_text(
+        "def lock():\n    return {}\n\n"
+        "class World:\n"
+        "    def lock(self):\n        return self.path.read_text()\n\n"
+        "    def locked(self):\n        return lock()\n\n"
+        "    def entries(self):\n        return self.lock()\n",
+        encoding="utf-8",
+    )
+    helpers = frozenset(
+        {
+            ("tests/kit.py", "World.lock"),
+            ("tests/kit.py", "World.locked"),
+            ("tests/kit.py", "World.entries"),
+        }
+    )
+
+    problems = read_helper_problems(tmp_path, helpers)
+
+    assert kit.is_file()
+    assert problems == ["tests/kit.py::World.locked: reads no on-disk state or output"]
 
 
 def test_aq004_patching_a_symbol_defined_in_the_imported_owner_fails(tmp_path: Path) -> None:

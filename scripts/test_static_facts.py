@@ -113,6 +113,7 @@ class ReadCredit:
     functions: frozenset[str] = frozenset()
     classes: Mapping[str, frozenset[str]] = field(default_factory=dict)
     factories: Mapping[str, str] = field(default_factory=dict)
+    module_path: str = ""
 
 
 def _imported_path(statement: ast.ImportFrom, module_path: str) -> str:
@@ -128,16 +129,48 @@ def _imported_path(statement: ast.ImportFrom, module_path: str) -> str:
     return "/".join(part for part in parts if part) + ".py"
 
 
-def read_credit(tree: ast.Module, module_path: str) -> ReadCredit:
-    """The :class:`ReadCredit` of test module *tree* at *module_path*."""
-    functions: set[str] = set()
-    classes: dict[str, frozenset[str]] = {}
-    for node in ast.walk(tree):
+def _bindings(tree: ast.AST, *, nested: bool = True) -> dict[str, int]:
+    """How many times each name is bound in *tree* (stores, defs, imports, args).
+
+    With ``nested=False`` only the module's own scope counts: a nested def or class
+    binds its name, but its body is another scope.
+    """
+    counts: dict[str, int] = {}
+
+    def bind(name: str) -> None:
+        counts[name] = counts.get(name, 0) + 1
+
+    pending = list(tree.body) if not nested else [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
+            bind(node.id)
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            bind(node.name)
+            if not nested and node in tree.body:
+                continue
+        elif isinstance(node, ast.alias):
+            bind(node.asname or node.name.split(".")[0])
+        elif isinstance(node, ast.arg):
+            bind(node.arg)
+        pending.extend(ast.iter_child_nodes(node))
+    return counts
+
+
+def _credit_imports(
+    statements: list[ast.AST],
+    module_path: str,
+    bound: Mapping[str, int],
+    functions: set[str],
+    classes: dict[str, frozenset[str]],
+) -> None:
+    """Credit each unrenamed import of a listed helper bound only by that import."""
+    for node in statements:
         if not isinstance(node, ast.ImportFrom):
             continue
         source = _imported_path(node, module_path)
         for alias in node.names:
-            if alias.asname not in (None, alias.name):
+            if alias.asname not in (None, alias.name) or bound.get(alias.name) != 1:
                 continue
             if (source, alias.name) in READ_HELPERS:
                 functions.add(alias.name)
@@ -148,14 +181,45 @@ def read_credit(tree: ast.Module, module_path: str) -> ReadCredit:
             )
             if methods:
                 classes[alias.name] = methods
+
+
+def read_credit(tree: ast.Module, module_path: str) -> ReadCredit:
+    """The module-level :class:`ReadCredit` of test module *tree* at *module_path*.
+
+    Only a module-level, unrenamed import counts, and only while the module's own scope
+    binds that name nowhere else (a local def, an assignment or a second import shadows
+    it). A test's own imports and rebindings are applied per test (_function_credit).
+    """
+    functions: set[str] = set()
+    classes: dict[str, frozenset[str]] = {}
+    bound = _bindings(tree, nested=False)
+    _credit_imports(tree.body, module_path, bound, functions, classes)
     factories = {
         node.name: node.returns.id
         for node in tree.body
         if isinstance(node, ast.FunctionDef)
         and isinstance(node.returns, ast.Name)
         and node.returns.id in classes
+        and bound.get(node.name) == 1
     }
-    return ReadCredit(frozenset(functions), classes, factories)
+    return ReadCredit(frozenset(functions), classes, factories, module_path)
+
+
+def _function_credit(function: ast.AST, credit: ReadCredit) -> ReadCredit:
+    """*credit* as one test sees it: a name the test rebinds loses its module credit,
+    and an import inside the test credits that test alone."""
+    bound = _bindings(function)
+    bound.pop(getattr(function, "name", ""), None)
+    functions = {name for name in credit.functions if not bound.get(name)}
+    classes = {name: methods for name, methods in credit.classes.items() if not bound.get(name)}
+    local = [node for node in ast.walk(function) if isinstance(node, ast.ImportFrom)]
+    _credit_imports(local, credit.module_path, bound, functions, classes)
+    factories = {
+        name: cls
+        for name, cls in credit.factories.items()
+        if cls in classes and not bound.get(name)
+    }
+    return ReadCredit(frozenset(functions), classes, factories, credit.module_path)
 
 
 def _instances(function: ast.AST, credit: ReadCredit) -> dict[str, frozenset[str]]:
@@ -185,7 +249,9 @@ def _instances(function: ast.AST, credit: ReadCredit) -> dict[str, frozenset[str
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     found[target.id] = credit.classes[cls]
-    return found
+    # A receiver rebound anywhere in the test (a later MagicMock) is not credited.
+    bound = _bindings(function)
+    return {name: methods for name, methods in found.items() if bound.get(name) == 1}
 
 
 def _reads_through_helper(
@@ -219,33 +285,67 @@ def _definition(tree: ast.Module, qualname: str) -> ast.AST | None:
     return found
 
 
+def _delegate(call: ast.Call, owner: str | None, tree: ast.Module, path: str):
+    """The (module, qualname) a call inside a listed definition resolves to, else None:
+    ``self.m()`` in class *owner*, or a bare name defined or imported (unrenamed) there."""
+    func = call.func
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        return (path, f"{owner}.{func.attr}") if func.value.id == "self" and owner else None
+    if not isinstance(func, ast.Name):
+        return None
+    if any(isinstance(node, ast.FunctionDef) and node.name == func.id for node in tree.body):
+        return (path, func.id)
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == func.id and alias.asname in (None, alias.name):
+                    return (_imported_path(node, path), alias.name)
+    return None
+
+
 def read_helper_problems(
     root: Path, helpers: frozenset[tuple[str, str]] = READ_HELPERS
 ) -> list[str]:
-    """Each listed READ helper whose definition is missing or does not itself observe.
+    """Each listed READ helper whose definition is missing or reaches no observation.
 
-    A definition observes when its body reads an observable attribute or call, or calls
-    another listed helper (``self.lock()``); a helper returning a constant does neither.
+    A definition is valid when its body observes (an observable attribute or call), or
+    when it calls a listed definition that is itself valid, resolved by binding
+    (``self.lock()`` to ``Class.lock``, a name to its own def or import), never by name.
+    A helper returning a constant, or delegating only to one, is refused.
     """
     problems = []
-    listed = {qualname.rsplit(".", 1)[-1] for _path, qualname in helpers}
-    for path, qualname in sorted(helpers):
+    direct: set[tuple[str, str]] = set()
+    delegates: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for entry in sorted(helpers):
+        path, qualname = entry
         source = root / path
-        node = (
-            _definition(ast.parse(source.read_text(encoding="utf-8")), qualname)
-            if (source.is_file())
-            else None
-        )
+        tree = ast.parse(source.read_text(encoding="utf-8")) if source.is_file() else None
+        node = _definition(tree, qualname) if tree is not None else None
         if not isinstance(node, ast.FunctionDef):
             problems.append(f"{path}::{qualname}: no such definition")
             continue
-        reads_listed = any(
-            isinstance(child, ast.Call) and _call_name(child) in listed - {node.name}
+        if _observes(node, set()):
+            direct.add(entry)
+        owner = qualname.rsplit(".", 1)[0] if "." in qualname else None
+        delegates[entry] = {
+            target
             for child in ast.walk(node)
-        )
-        if not (_observes(node, set()) or reads_listed):
-            problems.append(f"{path}::{qualname}: reads no on-disk state or output")
-    return problems
+            if isinstance(child, ast.Call)
+            and (target := _delegate(child, owner, tree, path)) in helpers
+            and target != entry
+        }
+    valid = set(direct)
+    while True:
+        grown = {entry for entry, targets in delegates.items() if targets & valid} - valid
+        if not grown:
+            break
+        valid |= grown
+    problems += [
+        f"{path}::{qualname}: reads no on-disk state or output"
+        for path, qualname in sorted(delegates)
+        if (path, qualname) not in valid
+    ]
+    return sorted(problems)
 
 
 def module_markers(tree: ast.Module) -> frozenset[str]:
@@ -329,6 +429,8 @@ def asserts_observable_outcome(
     *credit* (the module's :func:`read_credit`) also counts a call to a listed READ
     helper as an observation.
     """
+    if credit is not None:
+        credit = _function_credit(function, credit)
     instances = _instances(function, credit) if credit is not None else {}
     observable: set[str] = set()
     for _ in range(2):
