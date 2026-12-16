@@ -293,6 +293,89 @@ def test_a_folder_swapped_for_a_link_mid_retirement_never_deletes_outside(
         assert set(overlay.load_receipt(project)) == {target}, result
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX unlinkat through a held folder")
+@pytest.mark.parametrize("replaced", [True, False], ids=["replaced-after-hash", "control"])
+def test_a_file_replaced_between_the_hash_and_the_delete_is_kept_and_named(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    """#6608 C3f (QL tightening): the delete runs inside the held folder, but the name
+    could point at another file by then. Right before unlinkat the name's (st_dev,
+    st_ino) must be the hashed file's; a file swapped in after the hash is kept and
+    named, never deleted. Control: removed. Cost: one fstatat per retired file."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    hashed: set[int] = set()
+    real_open, real_close = os.open, os.close
+
+    def open_(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if os.fsdecode(path) == "a.mdc" and kwargs.get("dir_fd") is not None:
+            hashed.add(fd)
+        return fd
+
+    def close(fd):
+        real_close(fd)
+        if replaced and fd in hashed:
+            hashed.clear()
+            swap = project / ".cursor" / "rules" / "other.mdc"
+            swap.write_text("theirs\n", encoding="utf-8")
+            swap.replace(project / target)
+
+    monkeypatch.setattr(os, "open", open_)
+    monkeypatch.setattr(os, "close", close)
+
+    result = overlay.retire_personal(project, keep=[])
+
+    monkeypatch.undo()
+    if not replaced:
+        assert result.deleted == (target,) and not (project / target).exists(), result
+        return
+    assert result.deleted == (), result
+    assert (project / target).read_text(encoding="utf-8") == "theirs\n"
+    assert result.kept_moved == (target,), result
+    assert [line for line in result.unknown_lines() if target in line], result
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX FIFOs")
+@pytest.mark.parametrize("planted", ["fifo", "regular"])
+def test_a_fifo_at_a_retired_path_is_kept_and_named_without_blocking(
+    tmp_path: Path, home: Path, planted: str
+) -> None:
+    """#6608 C3f (L1, the #6397 rule): retirement opened the file to hash it without
+    O_NONBLOCK, so a FIFO planted at a receipt path blocked the install forever. A FIFO
+    is kept and named, never read; the regular-file control still retires."""
+    import signal
+
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    if planted == "fifo":
+        (project / target).unlink()
+        os.mkfifo(project / target)
+
+    class Hung(BaseException):  # never an OSError, so no handler in the owner swallows it
+        pass
+
+    def hung(signum, frame):
+        raise Hung("retirement blocked on the planted path")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(10)
+    try:
+        result = overlay.retire_personal(project, keep=[])
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    if planted == "regular":
+        assert result.deleted == (target,) and not (project / target).exists(), result
+        return
+    assert result.deleted == () and (project / target).exists(), result
+    assert target in result.kept_edited, result
+    assert set(overlay.load_receipt(project)) == {target}, result
+
+
 def test_retire_prunes_only_folders_it_emptied(tmp_path: Path, home: Path) -> None:
     project = _repo(tmp_path / "p")
     overlay.save_receipt(project, {".cursor/rules/a.mdc": _written(project, ".cursor/rules/a.mdc")})
