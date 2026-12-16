@@ -773,12 +773,15 @@ def keep_edited_promoted(ctx, conflicts) -> list:
     promoted = getattr(ctx, "promoted_claims", None) or {}
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
     denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
-    if not promoted or denied:
+    if not promoted:
         return list(conflicts)
     remaining, kept = [], []
     for conflict in conflicts:
         claim = promoted.get(conflict.path)
         current = file_digest(ctx.project_root / conflict.path) if claim else None
+        if denied:  # one verdict whatever route promoted the harness (QL)
+            remaining.append(_denied_edit(conflict, claim, current))
+            continue
         # A receipt-proven personal file stays the developer's edit even when a pulled
         # team lock claims its path without a baseline here (untrusted, #6608 widen).
         if claim is None or current is None or claim[1] == f"sha256:{current}":
@@ -793,6 +796,19 @@ def keep_edited_promoted(ctx, conflicts) -> list:
     if kept and ctx.logger is not None and hasattr(ctx.logger, "record_kept_edited"):
         ctx.logger.record_kept_edited(kept)
     return remaining
+
+
+def _denied_edit(conflict, claim, current):
+    from dataclasses import replace
+
+    if claim is None or current is None or claim[1] == f"sha256:{current}":
+        return conflict
+    return replace(
+        conflict,
+        reason=f"Refused {conflict.path}: you edited it since APM deployed it, and policy "
+        "unmanaged_files: deny does not let the team's install keep an edited file. "
+        "Restore it or move it aside, then run 'apm install'.",
+    )
 
 
 def _team_root_owners(ctx) -> dict[str, str]:

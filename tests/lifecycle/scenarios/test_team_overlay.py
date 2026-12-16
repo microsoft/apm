@@ -659,14 +659,16 @@ def test_uninstall_retires_the_packages_personal_files_and_keeps_an_edited_one(
     assert len(kept) == 1 and notes_rel in kept[0], (kept, args)
 
 
+@pytest.mark.parametrize("policy", ["none", "deny"])
 @pytest.mark.parametrize("copy", ["identical", "edited"])
 def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(
-    tmp_path: Path, copy: str
+    tmp_path: Path, copy: str, policy: str
 ) -> None:
     # P3 (#6608, QL): a teammate adds Bob's personal harness to the team and Bob pulls.
     # A personal copy byte-identical to the team's locked output becomes the team's
     # (R11): adopted silently, receipt and exclude entries gone. An edited copy is kept
-    # and named once, rc 0. (A team that commits the outputs would have git replace an
+    # and named once, rc 0; under unmanaged_files: deny it refuses (rc 1), as on every
+    # other route (QL). (A team that commits the outputs would have git replace an
     # excluded edit at pull, so the edited world keeps .agents/ out of git.)
     world = TeamWorld(tmp_path)
     ana = _team_project(world)
@@ -688,18 +690,33 @@ def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(
     assert widen.returncode == 0 and ana.apm("install").returncode == 0, _args(ana, widen)
     ana.commit_push("team adopts cursor")
     bob.pull()
+    if policy == "deny":
+        source = tmp_path / "deny-policy.yml"
+        source.write_text(
+            'name: deny\nversion: "1.0"\nenforcement: block\nunmanaged_files:\n  action: deny\n',
+            encoding="utf-8",
+        )
+        bob.env["APM_POLICY_SOURCE"] = str(source)
+    lock_before = world.lock_bytes(bob)
 
     result = bob.apm("install")
 
     args = (_args(bob, first), _args(bob, result))
-    assert result.returncode == 0, args
     assert {p: (bob.project / p).read_bytes() for p in personal} == before, args
+    output = result.stdout + result.stderr
+    if policy == "deny" and copy == "edited":
+        assert result.returncode == 1, args
+        assert world.lock_bytes(bob) == lock_before, args
+        named = [line for line in output.splitlines() if edited_rel in line]
+        assert len(named) == 1 and "unmanaged_files: deny" in named[0], (named, args)
+        assert "[x] 1 package failed" in output, args
+        return
+    assert result.returncode == 0, args
     lock = (world.lock_bytes(bob) or b"").decode("utf-8")
     assert all(p in lock for p in personal), (personal, args)
     files = json.loads(state.read_text("utf-8")).get("receipt", {}).get("files", {})
     assert not files, (files, args)
     assert not [line for line in (_exclude_block(bob) or []) if line[1:] in personal], args
-    output = result.stdout + result.stderr
     named = [line for line in output.splitlines() if edited_rel in line]
     assert "skipped -- local files exist" not in output and "[x]" not in output, args
     if copy == "identical":
