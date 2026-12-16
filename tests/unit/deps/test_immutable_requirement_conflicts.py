@@ -526,3 +526,48 @@ def test_frozen_admission_reads_a_lock_that_recorded_only_the_literal_tag(
 
     assert f"apm.lock.yaml selects {tag}, which does not satisfy ^2.0.0" in str(raised.value)
     assert sorted(path.name for path in tmp_path.iterdir()) == []
+
+
+def test_a_reselection_lists_tags_once_and_records_a_final_chain(tmp_path: Path) -> None:
+    """#6797 (QL round 2 (d), 0.1.101 nearest parent): org/other needs org/shared
+    ``^1.0.0``; org/mid, a level deeper, needs ``<1.5``. The first pass downloads
+    v1.6.0; the re-selection pass takes v1.4.0. One tag listing serves the whole
+    install. The deeper ``<1.5`` forced the pick, but the record names the nearest
+    live chain: org/other and ``^1.0.0``."""
+    _project(tmp_path, "^1.0.0", "<1.5", transitive=True)
+    parent = tmp_path / "apm_modules" / "org" / "parent"
+    _manifest(parent, "parent", ["org/mid"])
+    _manifest(tmp_path / "apm_modules" / "org" / "mid", "mid", ["org/shared#<1.5"])
+    listings: list[str] = []
+    refs = Mock()
+
+    def list_remote_refs(dep):
+        listings.append(dep.get_unique_key())
+        return [
+            RemoteRef(name=tag, ref_type=GitReferenceType.TAG, commit_sha=sha * 40)
+            for tag, sha in (("v1.4.0", "c"), ("v1.6.0", "d"))
+        ]
+
+    refs.list_remote_refs = list_remote_refs
+
+    def download(dep_ref, modules_dir, parent_chain=""):
+        if dep_ref.ref_kind == "semver":
+            dep_ref.reference = f"v{getattr(dep_ref, 'range_pick', None) or '1.6.0'}"
+            _manifest(dep_ref.get_install_path(modules_dir), f"shared-{dep_ref.reference}", [])
+        return dep_ref.get_install_path(modules_dir)
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=download,
+        reference_resolver=refs,
+    ).resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    assert listings == ["org/shared"]
+    node = graph.dependency_tree.get_node("org/shared")
+    assert node.dependency_ref.reference == "v1.4.0"
+    assert node.dependency_ref.range_constraint == "^1.0.0"
+    assert node.dependency_ref.range_parent.get_unique_key() == "org/other"
+    # The materialized package is the lower release the re-selection fetched.
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.0"

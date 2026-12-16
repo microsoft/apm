@@ -35,29 +35,27 @@ def apply_range_picks(tree: Any, requirements: ImmutableRequirements, work_items
         targets = (dep_ref, node.dependency_ref, first.dependency_ref if first else dep_ref)
         # A root-declared row keeps its own range and no resolved_by (0.1.101).
         root_row = first is None or first.parent is None
-        for target in {id(ref): ref for ref in targets}.values():
+        unique = tuple({id(ref): ref for ref in targets}.values())
+        for target in unique:
             target.range_pick = pick.version
             target.range_constraint = None if root_row else pick.constraint
             target.range_parent = None if root_row else pick.parent
+        requirements.pinned(key, unique, root_row)
 
 
-def range_requirements(
-    resolver: Any, root_package: Any, reselect: tuple[dict, dict] | None
-) -> ImmutableRequirements:
-    """One pass's requirement owner, carrying an earlier pass's picks and ranges."""
+def reselection_state(resolver: Any, root_package: Any, reselect: tuple[dict, dict] | None) -> dict:
+    """One pass's re-selection inputs for ``ImmutableRequirements``: an earlier pass's
+    picks and ranges, and the install's one tag listing per package."""
     if reselect is None:
         # A download rewrites a root range to its tag in place; a re-selection
-        # pass starts again from the declared ranges.
+        # pass starts again from the declared ranges. Tags list once per install.
         resolver._root_refs = [(d, d.reference) for d in root_package.get_apm_dependencies()]
-    return ImmutableRequirements(
-        root_package.name,
-        resolver._reference_resolver,
-        resolver._existing_lockfile,
-        frozen=resolver._frozen,
-        update_refs=resolver._update_refs,
-        forced=reselect[0] if reselect else None,
-        carried=reselect[1] if reselect else None,
-    )
+        resolver._range_releases = {}
+    return {
+        "forced": reselect[0] if reselect else None,
+        "carried": reselect[1] if reselect else None,
+        "releases": resolver._range_releases,
+    }
 
 
 def ranges_hold(
@@ -76,6 +74,7 @@ def ranges_hold(
     except RangeRepick as repick:
         for dep, reference in getattr(resolver, "_root_refs", ()):
             dep.reference = reference
+        requirements.restore_declared()
         forced = {**(reselect[0] if reselect else {}), repick.key: repick.pick}
         resolver._repick_keys = set(forced)
         with resolver._download_lock:
@@ -88,4 +87,5 @@ def ranges_hold(
     except ImmutableRequirementError as exc:
         tree.resolution_errors.append(str(exc))
         return tree
+    requirements.finalize()
     return None

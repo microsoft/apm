@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import REPLACEMENT_RULES_PARTIAL_INSTALL
-from apm_cli.install.helpers.ref_reuse import annotate_update_plan_refs, prepare_fetch, reselected
+from apm_cli.install.helpers.ref_reuse import annotate_update_plan_refs, reselected
 from apm_cli.install.helpers.ref_reuse import (
     maybe_resolve_git_semver as _maybe_resolve_git_semver,
 )
@@ -504,7 +504,9 @@ def _resolve_dependencies(
                     update_keys=update_keys,
                 ) or keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
                     return install_path
-            replacement_path = prepare_fetch(ctx, staging_session, dep_ref, install_path)
+            replacement_path = staging_session.prepare_replacement(
+                install_path, reselect=reselected(ctx, dep_ref)
+            )
             # Emit progress only after the cache fast path decides to fetch.
             if logger:
                 with callback_lock:

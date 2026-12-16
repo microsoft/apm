@@ -63,6 +63,7 @@ class RangePick:
     tag: str
     constraint: str
     parent: DependencyReference | None
+    replayed: bool = False
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,7 @@ class _Requirement:
     dependency: DependencyReference
     chain: str
     parent: DependencyReference | None = None
+    depth: int = 0
 
 
 def _replays_locked_proxy_archive(dep: DependencyReference, locked) -> bool:
@@ -115,6 +117,7 @@ class ImmutableRequirements:
         update_refs: bool = False,
         forced: Mapping[str, RangePick] | None = None,
         carried: Mapping[str, list] | None = None,
+        releases: dict | None = None,
     ) -> None:
         self._root_name = root_name
         # Re-selection (#6797, F1'): picks earlier passes proved, and every range they saw.
@@ -122,9 +125,14 @@ class ImmutableRequirements:
         self._carried = {key: list(seen) for key, seen in (carried or {}).items()}
         # One decision per diamond, from the ranges known at its shallowest reach (#6797).
         self._picks: dict[str, RangePick | ImmutableRequirementError | None] = {}
-        # Nodes admitted through a range edge (by identity: a download renames them).
+        # Nodes admitted through a range edge (by identity: a download renames them),
+        # and each edge's declared range: a download rewrites it to a tag in place.
         self._range_nodes: set[int] = set()
-        self._releases: dict[str, list[tuple[SemVer, str]]] = {}
+        self._declared: list[tuple[DependencyReference, str]] = []
+        # One tag listing per package per install, shared by every pass (#6797).
+        self._releases: dict[str, list[tuple[SemVer, str]]] = {} if releases is None else releases
+        # Pinned packages: the refs that record the pick, and whether the row is root.
+        self._pinned: dict[str, tuple[tuple, bool]] = {}
         self._resolver = resolver
         self._lockfile = lockfile
         self._frozen = frozen
@@ -151,10 +159,11 @@ class ImmutableRequirements:
         ):
             return
         parent = node.parent.dependency_ref if node.parent is not None else None
-        requirement = _Requirement(replace(dep), self._chain(node), parent)
+        requirement = _Requirement(replace(dep), self._chain(node), parent, node.depth)
         key = dep.get_unique_key()
         if dep.ref_kind == "semver":
             self._range_nodes.add(id(node))
+            self._declared.append((dep, dep.reference))
             self._ranges.setdefault(key, []).append(requirement)
             if self._frozen:
                 self._check_locked_range(key)
@@ -280,10 +289,15 @@ class ImmutableRequirements:
             forcing.parent,
         )
 
-    @staticmethod
-    def _no_release(key: str, ranges: list[_Requirement]) -> None:
-        """Clause 2: no release satisfies every range; name each with its chain."""
-        chains = "".join(f"\n  {r.chain}" for r in ranges)
+    def _no_release(self, key: str, ranges: list[_Requirement]) -> None:
+        """Clause 2: no release satisfies every range; name each with its chain, marking
+        a range a discarded release declared (it still constrains this pick)."""
+        current = self._ranges.get(key, [])
+        chains = "".join(
+            f"\n  {r.chain}"
+            + ("" if r in current else " (declared by a release no longer selected)")
+            for r in ranges
+        )
         spelled = ", ".join(dict.fromkeys(r.dependency.reference for r in ranges))
         raise ImmutableRequirementError(
             f"Cannot resolve {key}: conflicting version ranges.{chains}\n"
@@ -318,7 +332,56 @@ class ImmutableRequirements:
             ),
             declaring[0],
         )
-        return RangePick(locked.version, release[1], chain.dependency.reference, chain.parent)
+        return RangePick(
+            locked.version, release[1], chain.dependency.reference, chain.parent, replayed=True
+        )
+
+    def restore_declared(self) -> None:
+        """Put back every range a download rewrote to its tag (before a re-selection)."""
+        for dep, reference in self._declared:
+            dep.reference = reference
+
+    def pinned(self, key: str, targets: tuple, root_row: bool) -> None:
+        """Remember the refs that record *key*'s pick, for :meth:`finalize`."""
+        self._pinned[key] = (targets, root_row)
+
+    def finalize(self) -> None:
+        """Record each pinned package's chain from the FINAL resolution only (0.1.101):
+        a range from a release a re-selection discarded steers the pick but is never
+        recorded. Root rows keep their own range and no resolved_by."""
+        for key, (targets, root_row) in self._pinned.items():
+            final = self._attributable(key)
+            pick = self.pick(key) if final else None
+            if root_row or pick is None:
+                continue
+            chain = self._final_chain(key, pick, final)
+            for target in targets:
+                target.range_constraint = chain.dependency.reference
+                target.range_parent = chain.parent
+
+    def _attributable(self, key: str) -> list[_Requirement]:
+        """Live chains whose parent sits one level above the entry (the nearest-parent
+        rule, req-pl-018 (g)): a deeper range constrains the pick, never the record."""
+        final = self._ranges.get(key, [])
+        nearest = min((r.depth for r in final), default=0)
+        return [r for r in final if r.depth == nearest]
+
+    def _final_chain(self, key: str, pick: RangePick, final: list[_Requirement]) -> _Requirement:
+        if pick.replayed:
+            # Replay repairs the pair from local data: the final chain whose parent the
+            # lock names, else the shallowest, then first (no candidate tags).
+            locked = self._lockfile.get_dependency(key) if self._lockfile else None
+            named = locked.resolved_by if locked is not None else None
+            return next(
+                (r for r in final if r.parent is not None and r.parent.get_unique_key() == named),
+                final[0],
+            )
+        version = parse_semver(pick.version)
+        seen = self._seen(key)
+        releases = self._releases.get(key, [])
+        higher = [v for v, _ in releases if v > version and any(_admits(r, v) for r in seen)]
+        bounding = [r for r in final if higher and not _admits(r, min(higher))]
+        return (bounding or final)[0]
 
     def _release_list(self, key: str, dep: DependencyReference) -> list[tuple[SemVer, str]]:
         """Every semver release tag of *key*'s repository, listed once per run."""

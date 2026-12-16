@@ -542,8 +542,8 @@ def test_ranges_with_no_common_release_across_depths_fail_closed_the_same_every_
     scenario.finish()
 
 
-def _looping_tags(lifecycle_world, loop_range: str) -> None:
-    """``lifecycle/g-tags`` v1.4.2 (no dependencies) and v1.9.0, which depends on
+def _looping_tags(lifecycle_world, loop_range: str, low: str = "v1.4.2") -> None:
+    """``lifecycle/g-tags`` *low* (no dependencies) and v1.9.0, which depends on
     ``lifecycle/g-loop``; g-loop requires ``lifecycle/g-tags#<loop_range>``."""
     factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
     packages = LocalPackageFactory(lifecycle_world.root / "loop-src")
@@ -552,7 +552,7 @@ def _looping_tags(lifecycle_world, loop_range: str) -> None:
     factory.commit(loop, message="g-loop")
     serve_repository(lifecycle_world, "lifecycle/g-loop", loop.origin)
     repository = factory.create("g-tags", source_tree=skill_package(packages, "g-tags"))
-    factory.tag(repository, "v1.4.2", factory.commit(repository, message="g-tags v1.4.2"))
+    factory.tag(repository, low, factory.commit(repository, message=f"g-tags {low}"))
     with_loop = skill_package(
         LocalPackageFactory(lifecycle_world.root / "loop-src-2"),
         "g-tags",
@@ -599,6 +599,78 @@ def test_a_release_whose_own_dependency_excludes_it_ends_in_one_pick_or_fails_cl
     ]
     again = scenario.run("install g-tags")
     assert_changes(again.changed, (), label="settled pick repeats")
+    scenario.finish()
+
+
+def test_an_empty_set_names_a_ghost_range_with_the_release_that_declared_it(
+    lifecycle_world,
+) -> None:
+    """#6797 (QL round 2 (f)): v1.9.0's g-loop requires ``<1.7``; re-selected, v1.6.0's
+    g-gate requires ``>=1.8``. No release satisfies ``^1.2.0``, ``<1.7`` and ``>=1.8``,
+    so the install fails closed naming all three, and marks ``<1.7``: the release that
+    declared it is no longer selected."""
+    factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
+    packages = LocalPackageFactory(lifecycle_world.root / "gate-src")
+    for name, needs in (("g-loop", "<1.7"), ("g-gate", ">=1.8")):
+        repo = factory.create(
+            name,
+            source_tree=skill_package(packages, name, dependencies=(f"lifecycle/g-tags#{needs}",)),
+        )
+        factory.commit(repo, message=name)
+        serve_repository(lifecycle_world, f"lifecycle/{name}", repo.origin)
+    repository = factory.create("g-tags", source_tree=skill_package(packages, "g-tags"))
+    for tag, child in (("v1.6.0", "g-gate"), ("v1.9.0", "g-loop")):
+        manifest = skill_package(
+            LocalPackageFactory(lifecycle_world.root / f"gate-{tag}"),
+            "g-tags",
+            dependencies=(f"lifecycle/{child}",),
+        )
+        (repository.worktree / "apm.yml").write_bytes((manifest / "apm.yml").read_bytes())
+        factory.tag(repository, tag, factory.commit(repository, message=f"g-tags {tag}"))
+    serve_repository(lifecycle_world, "lifecycle/g-tags", repository.origin)
+    scenario = _scenario(
+        lifecycle_world, {"g-tags": "lifecycle/g-tags#^1.2.0"}, kinds={"g-tags": ("skill",)}
+    )
+
+    step = scenario.run("install g-tags", exit=1)
+
+    assert_changes(step.changed, (), label="ghost in an empty set")
+    assert "No release satisfies every range (" in step.output
+    for spelled in ("^1.2.0", "<1.7", ">=1.8"):
+        assert spelled in step.output, spelled
+    ghost = [line for line in step.output.splitlines() if "lifecycle/g-tags@<1.7" in line]
+    assert ghost and "(declared by a release no longer selected)" in ghost[0], step.output
+    scenario.finish()
+
+
+def test_a_ghost_range_steers_the_pick_but_is_never_recorded(lifecycle_world) -> None:
+    """#6797 (0.1.101, QL round 2 (b)): g-one needs ``g-tags#^1.2.0``; v1.9.0 pulls
+    g-loop, whose ``<1.7`` excludes it, so g-tags is selected again at v1.6.0, which
+    has no g-loop. g-loop's range steered the pick, but only final chains are
+    recorded: the row names g-one and ``^1.2.0``, and a second install leaves the
+    lock byte for byte."""
+    _looping_tags(lifecycle_world, "<1.7", low="v1.6.0")
+    factory = LocalPackageFactory(lifecycle_world.root / "graph")
+    one = str(skill_package(factory, "g-one", dependencies=("lifecycle/g-tags#^1.2.0",)))
+    scenario = _scenario(
+        lifecycle_world,
+        {"g-one": one, "g-tags": "lifecycle/g-tags#^1.2.0"},
+        kinds={"g-one": ("skill",), "g-tags": ("skill",)},
+        requires={"g-one": ("g-tags",)},
+    )
+
+    step = scenario.run("install g-one")
+
+    (row,) = _tags_rows(scenario)
+    assert row.resolved_ref == "v1.6.0", step.output
+    assert (row.constraint, row.resolved_by.rsplit("/", 1)[-1]) == ("^1.2.0", "g-one")
+    assert not [
+        r for r in scenario.lock().get_package_dependencies() if r.repo_url == "lifecycle/g-loop"
+    ]
+    lock = scenario.lock_path.read_bytes()
+    again = scenario.run("install g-one")
+    assert_changes(again.changed, (), label="ghost-free lock repeats")
+    assert scenario.lock_path.read_bytes() == lock
     scenario.finish()
 
 

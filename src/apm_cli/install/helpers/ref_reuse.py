@@ -540,18 +540,3 @@ def reselected(ctx: Any, dep_ref: Any) -> bool:
     pick = getattr(dep_ref, "range_pick", None)
     prior = ctx.git_semver_resolutions.get(dep_ref.get_unique_key())
     return pick is not None and prior is not None and prior.resolved_version != pick
-
-
-def prepare_fetch(ctx: Any, staging_session: Any, dep_ref: Any, install_path: Any) -> Any:
-    """Reserve *install_path*'s replacement; a re-selected package may replace its
-    earlier copy from this run once more (#6797)."""
-    if not reselected(ctx, dep_ref):
-        return staging_session.prepare_replacement(install_path)
-    from apm_cli.models.apm_package import invalidate_apm_yml_cache_entry
-
-    staging_session.reselect(install_path)
-    replacement = staging_session.prepare_replacement(install_path)
-    # The lower release rewrites apm.yml at both paths within this run.
-    for root in (install_path, replacement):
-        invalidate_apm_yml_cache_entry(root / "apm.yml")
-    return replacement

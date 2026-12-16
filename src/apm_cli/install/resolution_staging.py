@@ -130,8 +130,13 @@ class ResolutionStagingSession:
         with self._lock:
             return resolved in self._backups or resolved in self._replacement_by_destination
 
-    def prepare_replacement(self, path: Path) -> Path:
-        """Return an isolated download path without disturbing *path*."""
+    def prepare_replacement(self, path: Path, *, reselect: bool = False) -> Path:
+        """Return an isolated download path without disturbing *path*.
+
+        *reselect* lets a re-selection pass replace this run's earlier copy (#6797).
+        """
+        if reselect:
+            self.reselect(path)
         resolved = ensure_path_within(path, self._modules_dir)
         replacement = self._isolated_staging_path("replacements", resolved)
         replacement = ensure_path_within(replacement, self._staging_root)
@@ -218,10 +223,16 @@ class ResolutionStagingSession:
         Only a destination this session already published: its backup still holds
         the pre-install original, so a rollback restores that, never this pass's copy.
         """
+        from apm_cli.core.scope import manifest_file
+        from apm_cli.models.apm_package import invalidate_apm_yml_cache_entry
+
         resolved = ensure_path_within(path, self._modules_dir)
         with self._lock:
             if resolved in self._backups:
                 self._reselected.add(resolved)
+        # The lower release rewrites apm.yml at both paths within this run.
+        for root in (resolved, self._isolated_staging_path("replacements", resolved)):
+            invalidate_apm_yml_cache_entry(manifest_file(root))
 
     def _publish_reselection(self, staged: Path, resolved: Path) -> Path:
         """Swap this session's earlier copy at *resolved* for *staged* (lock held)."""
