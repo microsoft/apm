@@ -100,3 +100,62 @@ def test_an_unchanged_sealed_member_deploys_its_verified_text(tmp_path: Path, ki
 
     deploy(member, target)
     assert "Use the kept text." in target.read_text(encoding="utf-8")
+
+
+def _sealed(tmp_path: Path, rel: str, text: str) -> Path:
+    from apm_cli.utils.sealed_files import seal_image
+
+    image = tmp_path / "apm_modules" / "_local" / "kit"
+    member = image / rel
+    member.parent.mkdir(parents=True)
+    member.write_text(text, encoding="utf-8")
+    seal_image(image, {}, {rel: hashlib.sha256(member.read_bytes()).hexdigest()}, owner="kit")
+    return member
+
+
+def test_command_and_workflow_front_matter_is_read_from_the_seal(tmp_path: Path) -> None:
+    """Commands and Copilot App workflows parse their source with load_frontmatter."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+    from apm_cli.utils.yaml_io import load_frontmatter
+
+    member = _sealed(tmp_path, ".apm/prompts/c.prompt.md", _ORIGINAL)
+    assert load_frontmatter(str(member)).content == "Use the kept text.\n"
+    member.write_text(_ORIGINAL.replace("kept", "edited"), encoding="utf-8")
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        load_frontmatter(str(member))
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        load_frontmatter(member)
+
+
+def test_a_hook_file_edited_after_the_seal_is_refused(tmp_path: Path) -> None:
+    import logging
+
+    from apm_cli.integration.hook_source_selection import _parse_hook_json
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, ".apm/hooks/h.json", '{"hooks": {}}')
+    logger = logging.getLogger(__name__)
+    assert _parse_hook_json(member, logger=logger) == {"hooks": {}}
+    member.write_text('{"hooks": {"PreToolUse": []}}', encoding="utf-8")
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        _parse_hook_json(member, logger=logger)
+
+
+def test_a_canvas_copied_from_an_edited_member_is_refused(tmp_path: Path) -> None:
+    """Canvas deploys copy with write_seam.copyfile."""
+    from apm_cli.integration import write_seam
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, ".apm/canvas/c.html", "<p>kept</p>\n")
+    kept = tmp_path / "deployed" / "kept.html"
+    kept.parent.mkdir(parents=True)
+    write_seam.copyfile(member, kept)
+    assert kept.read_text(encoding="utf-8") == "<p>kept</p>\n"
+    member.write_text("<p>edited</p>\n", encoding="utf-8")
+    target = tmp_path / "deployed" / "c.html"
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        write_seam.copyfile(member, target)
+    assert not target.exists()
