@@ -12,29 +12,57 @@ from apm_cli.utils.json_output import with_schema_version
 from apm_cli.utils.yaml_io import yaml_to_str
 
 
+def _local(value: Any) -> Any:
+    """*value* in the one printed form when it is an absolute local path, else as is."""
+    return local_path_field(value, mode="text") if isinstance(value, str) else value
+
+
 def _entry(entry: Any) -> Any:
-    """A dependency entry with its local path in the one printed form."""
-    if not isinstance(entry, dict) or "path" not in entry:
+    """A dependency entry with its local paths in the one printed form: a package path,
+    or an MCP server's command, cwd and path-like args (other args as written)."""
+    if not isinstance(entry, dict):
         return entry
-    return {**entry, "path": local_path_field(entry["path"], mode="text")}
+    shown = {key: _local(entry[key]) for key in ("path", "command", "cwd") if key in entry}
+    if isinstance(entry.get("args"), list):
+        shown["args"] = [_local(arg) for arg in entry["args"]]
+    return {**entry, **shown}
+
+
+def _market(entry: Any) -> Any:
+    """A marketplace entry whose source (a git URL or a local repository) is printed safely."""
+    if not isinstance(entry, dict) or "source" not in entry:
+        return entry
+    return {**entry, "source": _local(entry["source"])}
+
+
+def _finding(finding: dict[str, Any]) -> dict[str, Any]:
+    shown = {
+        **finding,
+        "path": local_path_field(finding["path"], mode="text"),
+        "dependency": _entry(finding.get("dependency")),
+    }
+    market = finding.get("marketplace")
+    if isinstance(market, dict) and "name" in market and "source" in market:
+        shown["marketplace"] = _market(market)
+        shown["source"] = f"{market['name']} ({_local(market['source'])})"
+    return shown
 
 
 def _shown(report: dict[str, Any]) -> dict[str, Any]:
     """The report as printed: every local path through ``local_path_field``, so CI
-    logs never name the home folder or its parents (outside CI, paths as written)."""
+    logs never name the home folder or its parents (outside CI, paths as written).
+    That covers the adopted harness fields too: an MCP server's command, cwd and
+    path-like args, and a marketplace's source (#6787)."""
     return {
         **report,
         "root": local_path_field(report["root"], mode="text"),
         "manifest": local_path_field(report.get("manifest"), mode="text"),
-        "findings": [
-            {
-                **finding,
-                "path": local_path_field(finding["path"], mode="text"),
-                "dependency": _entry(finding.get("dependency")),
-            }
-            for finding in report["findings"]
-        ],
+        "findings": [_finding(finding) for finding in report["findings"]],
         "additions": [_entry(entry) for entry in report["additions"]],
+        "mcp_additions": [_entry(entry) for entry in report.get("mcp_additions") or ()],
+        "marketplace_additions": [
+            _market(entry) for entry in report.get("marketplace_additions") or ()
+        ],
     }
 
 
