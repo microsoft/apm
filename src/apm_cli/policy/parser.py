@@ -806,7 +806,12 @@ def load_policy(source: str | Path) -> tuple[ApmPolicy, list[str]]:
             raw = path.read_text(encoding="utf-8")
         else:
             raw = source
+    return load_policy_text(raw)
 
+
+def load_policy_text(raw: str) -> tuple[ApmPolicy, list[str]]:
+    """Load and validate policy YAML *text*: never read as a path, so bytes a caller
+    already checked (the admin chain, #6724 R3) are the only bytes parsed."""
     try:
         data = load_yaml_str(raw)
     except yaml.YAMLError as exc:

@@ -473,9 +473,9 @@ def discover_admin_layer(
 ) -> tuple[PolicyFetchResult | None, PolicyFetchResult | None]:
     """The admin layer (#3703 slice 2): ``(policy, None)``, ``(None, failure)`` or ``(None, None)``.
 
-    An untrusted admin file always fails closed; an unloadable one fails
-    closed when it sets ``required: true`` and is skipped otherwise. The
-    chain is parsed from the bytes :func:`read_trusted` returned, never re-read.
+    An untrusted, unparsable, schema-invalid or incompletely chained admin file
+    fails closed, required or not. The chain is parsed as text from the bytes
+    :func:`read_trusted` returned, never re-read and never taken as a path.
     """
     from .selected_source import is_usable, selected_source_failure
 
@@ -493,9 +493,9 @@ def discover_admin_layer(
             failed = PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
             return None, selected_source_failure(failed, "", label=refused_label(layer.label))
         if not is_usable(result) or result.policy is None:
-            if layer.required:
-                return None, selected_source_failure(result, "", label=layer.label)
-            continue
+            # Schema-invalid or an incomplete chain refuses like a YAML error,
+            # required or not: an admin file is never silently dropped (#6724 M1).
+            return None, selected_source_failure(result, "", label=layer.label)
         composed = result if composed is None else _merge_admin(composed, result)
     return composed, None
 
@@ -522,12 +522,12 @@ def _walk_chain(layer: AdminPolicyFile, raw: bytes):
     import yaml
 
     from .inheritance import MAX_CHAIN_DEPTH
-    from .parser import PolicyValidationError, load_policy
+    from .parser import PolicyValidationError, load_policy_text
 
     path, visited = layer.path, [os.path.abspath(layer.path)]
     while True:
         try:
-            policy, warnings = load_policy(raw.decode("utf-8"))
+            policy, warnings = load_policy_text(raw.decode("utf-8"))
         except (UnicodeDecodeError, PolicyValidationError) as exc:
             error = f"Invalid policy file {path}: {exc}"
             raise _ChainStop(PolicyFetchResult(error=error, outcome="malformed")) from exc

@@ -230,13 +230,13 @@ policy: other sources only tighten it.
 
 - **Trusted or refused.** APM refuses the file, and stops the command, when it is a
   link or can be written by anyone but its administrator owner. It opens the file
-  without following links. A file it cannot read or parse also stops the command.
+  without following links. A file it cannot read, parse or validate, or whose
+  `extends:` parent is missing, also stops the command with one error naming it.
 - **A local leaf.** `extends:` may name only a local file. A URL, a host-qualified
   reference, or `owner/repo` and `org` shorthand is refused when the file is read,
   before any request. Distribute the full policy file instead.
-- **`required: true`.** A policy that cannot be resolved stops the command with one
-  error naming the file, and `--no-policy` and `APM_POLICY_DISABLE=1` are refused.
-  Without it, both bypasses work as before.
+- **`required: true`.** `--no-policy` and `APM_POLICY_DISABLE=1` are refused, with
+  one error naming the file. Without it, both bypasses work as before.
 
 Only an administrator can recover: edit or remove the file. `apm policy status`
 prints its path.

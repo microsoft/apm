@@ -4165,8 +4165,9 @@ MUTATIONS: tuple[MutationCase, ...] = (
         path="src/apm_cli/security/executables.py",
         old=(
             "    policy = resolve_trust_policy(\n"
-            "        manifest_root(project_root, user_scope=user_scope), no_policy=no_policy, "
-            "logger=logger\n"
+            "        manifest_root(project_root, user_scope=user_scope),\n"
+            "        consult_policy=not no_policy,\n"
+            "        logger=logger,\n"
             "    )\n"
         ),
         new=(

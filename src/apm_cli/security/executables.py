@@ -1306,7 +1306,9 @@ def resolve_project_exec_allow_map(
     from apm_cli.policy.outcome_routing import resolve_trust_policy
 
     policy = resolve_trust_policy(
-        manifest_root(project_root, user_scope=user_scope), no_policy=no_policy, logger=logger
+        manifest_root(project_root, user_scope=user_scope),
+        consult_policy=not no_policy,
+        logger=logger,
     )
 
     return effective_exec_map_for_project(
