@@ -12,6 +12,7 @@ import yaml
 from ..core.deprecations import deprecation_message
 from ..mcp_transport import POLICY_TRANSPORTS, canonical_transport_names
 from ..models.extension_keys import is_extension_key
+from ..models.openapm_schema_id import SCHEMA_BASE, SchemaVersion, parse_schema_id, parse_version
 from ..utils.diagnostics import printable_ascii_text
 from ..utils.yaml_io import load_yaml_str
 from .schema import (
@@ -96,54 +97,69 @@ class UnsupportedPolicySchemaError(PolicyValidationError):
         self.args = (error,)
 
 
-# The policy contract pin (#6626). The newest published policy schema this
-# APM reads; a later minor of its major loads under these rules plus the
-# forward-compatibility rules (req-pl-009), and any other major is refused.
-_POLICY_SCHEMA_BASE = "https://microsoft.github.io/apm/specs/schemas/"
-POLICY_SCHEMA_URI = f"{_POLICY_SCHEMA_BASE}policy-v0.1.schema.json"
-_READER_SCHEMA_VERSION = (0, 1)
-_POLICY_SCHEMA_RE = re.compile(
-    re.escape(_POLICY_SCHEMA_BASE) + r"policy-v?(\d+)\.(\d+)(?:\.\d+)?\.schema\.json"
-)
+# The policy contract pin (#6626). The ``$id`` grammar belongs to
+# models/openapm_schema_id.py; this reader decides what a version means: per
+# major, the newest published policy schema it reads. A later version of a
+# known major loads under these rules plus the forward-compatibility rules
+# (req-pl-009), and any other major is refused.
+POLICY_SCHEMA_URI = f"{SCHEMA_BASE}policy-v0.1.schema.json"
+_NEWEST_KNOWN = {0: "0.1", 1: "1.0.0-rc.2"}
+
+
+def _reads(version: SchemaVersion) -> SchemaVersion:
+    """The newest version this APM reads of *version*'s major."""
+    known = parse_version(_NEWEST_KNOWN[version.major])
+    if known is None:  # pragma: no cover - the table holds published versions only
+        raise ValueError(f"unparseable reader version {_NEWEST_KNOWN[version.major]!r}")
+    return known
+
+
+def _newer_than_reader(version: SchemaVersion) -> bool:
+    known = _reads(version)
+    if version.patch is None or known.patch is None:
+        return (version.major, version.minor) > (known.major, known.minor)
+    return version.sort_key() > known.sort_key()
+
+
 _SCHEMA_ATTR = "_apm_policy_schema"
 
 
-def _check_schema_pin(data: dict, warnings: list[str]) -> tuple[int, int] | None:
+def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
     """Validate the ``$schema`` pin; raise when this APM cannot read the contract.
 
-    Returns the pinned ``(major, minor)``, or ``None`` when the policy is unpinned.
+    Returns the pinned version, or ``None`` when the policy is unpinned.
     """
     if "$schema" not in data:
         return None
     pin = data["$schema"]
-    supported = _READER_SCHEMA_VERSION[0]
+    majors = " or ".join(f"major {major}" for major in sorted(_NEWEST_KNOWN))
     remedy = f"Upgrade APM, or set $schema to {POLICY_SCHEMA_URI}"
-    match = _POLICY_SCHEMA_RE.fullmatch(pin) if isinstance(pin, str) else None
-    if match is None:
+    version = parse_schema_id(pin, "policy")
+    if version is None:
         shown = printable_ascii_text(pin if isinstance(pin, str) else _type_name(pin))
         raise UnsupportedPolicySchemaError(
             f"apm-policy.yml $schema {shown!r} is not a published OpenAPM policy "
-            f"schema; this APM supports policy major {supported}. {remedy}"
+            f"schema; this APM supports policy {majors}. {remedy}"
         )
-    major, minor = int(match.group(1)), int(match.group(2))
-    if major != supported:
+    if version.major not in _NEWEST_KNOWN:
         raise UnsupportedPolicySchemaError(
-            f"apm-policy.yml $schema {pin} targets OpenAPM policy major {major}; "
-            f"this APM supports policy major {supported}. {remedy}"
+            f"apm-policy.yml $schema {printable_ascii_text(pin)} targets OpenAPM policy "
+            f"major {version.major}; this APM supports policy {majors}. {remedy}"
         )
-    if (major, minor) > _READER_SCHEMA_VERSION:
-        reader = "{}.{}".format(*_READER_SCHEMA_VERSION)
-        upgrade = f"Upgrade APM to a release that reads OpenAPM policy schema {major}.{minor}."
+    if _newer_than_reader(version):
+        reader = _NEWEST_KNOWN[version.major]
+        named = version.text if version.patch is not None else f"{version.major}.{version.minor}"
+        upgrade = f"Upgrade APM to a release that reads OpenAPM policy schema {named}."
         if data.get("schema_required") is True:
             raise UnsupportedPolicySchemaError(
                 f"policy '{_policy_label(data)}' requires OpenAPM policy schema "
-                f"{major}.{minor}; this APM reads {reader}. {upgrade}"
+                f"{named}; this APM reads {reader}. {upgrade}"
             )
         warnings.append(
-            f"policy uses schema {major}.{minor}, newer than this APM supports "
+            f"policy uses schema {named}, newer than this APM supports "
             f"({reader}); unknown fields are ignored. {upgrade}"
         )
-    return major, minor
+    return version
 
 
 def _policy_label(data: dict) -> str:
@@ -151,7 +167,7 @@ def _policy_label(data: dict) -> str:
     return printable_ascii_text(name) if isinstance(name, str) and name else "apm-policy.yml"
 
 
-def _check_required_reading(data: dict, pinned: tuple[int, int] | None) -> None:
+def _check_required_reading(data: dict, pinned: SchemaVersion | None) -> None:
     """Under ``schema_required``, refuse a key this APM does not read (#6638).
 
     The author opted into strict reading: a typo must never silently drop a
@@ -169,7 +185,7 @@ def _check_required_reading(data: dict, pinned: tuple[int, int] | None) -> None:
         keys = ", ".join(f"'{printable_ascii_text(key)}'" for key in unknown)
         raise UnsupportedPolicySchemaError(
             f"policy '{_policy_label(data)}' requires OpenAPM policy schema "
-            f"{pinned[0]}.{pinned[1]} and sets keys this apm does not read: {keys}. "
+            f"{pinned.text} and sets keys this apm does not read: {keys}. "
             "Fix or remove those keys, or upgrade APM to a release that reads them."
         )
 
@@ -220,9 +236,9 @@ def with_policy_contract(policy: ApmPolicy, pin: str | None, required: bool) -> 
     return policy
 
 
-def _contract_version(pin: str) -> tuple[int, int]:
-    match = _POLICY_SCHEMA_RE.fullmatch(pin)
-    return (int(match.group(1)), int(match.group(2))) if match else (-1, -1)
+def _contract_version(pin: str) -> tuple:
+    version = parse_schema_id(pin, "policy")
+    return version.sort_key() if version is not None else (-1,)
 
 
 def compose_contract(leaf: ApmPolicy, chain: list[ApmPolicy]) -> tuple[str | None, bool]:

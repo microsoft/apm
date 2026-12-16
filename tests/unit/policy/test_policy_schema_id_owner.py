@@ -36,9 +36,10 @@ def _plain():
         f"{_SCHEMAS}policy-1.0.0-rc.1.schema.json",
         f"{_SCHEMAS}policy-v0.1.schema.json",
         f"{_SCHEMAS}policy-0.1.0.schema.json",
+        f"{_SCHEMAS}policy-v0.1.92.schema.json",
     ],
 )
-def test_a_published_policy_id_this_apm_reads_loads_as_unpinned(schema: str) -> None:
+def test_a_published_policy_id_this_apm_reads_loads_like_the_unpinned_policy(schema: str) -> None:
     policy, warnings = _load(schema)
     base, base_warnings = _plain()
     assert policy == base
