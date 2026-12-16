@@ -149,7 +149,8 @@ def test_a_fresh_apm_modules_is_flushed_before_the_record_is_written(
 
     def recording_open(path, *args, **kwargs):
         fd = real_open(path, *args, **kwargs)
-        opened[fd] = os.path.abspath(path)
+        folder = kwargs.get("dir_fd")  # a name opened in a held folder (#6649)
+        opened[fd] = os.path.abspath(path if folder is None else os.path.join(opened[folder], path))
         return fd
 
     def recording_fsync(fd):
@@ -215,7 +216,8 @@ def test_every_folder_the_marker_creates_is_flushed_in_its_parent(
 
     def recording_open(path, *args, **kwargs):
         fd = real_open(path, *args, **kwargs)
-        opened[fd] = os.path.abspath(path)
+        folder = kwargs.get("dir_fd")  # a name opened in a held folder (#6649)
+        opened[fd] = os.path.abspath(path if folder is None else os.path.join(opened[folder], path))
         return fd
 
     def recording_fsync(fd):
@@ -315,7 +317,8 @@ def test_a_removed_journal_reaches_disk_before_its_marker_goes(
 
     def recording_open(path, *args, **kwargs):
         fd = real_open(path, *args, **kwargs)
-        opened[fd] = os.path.abspath(path)
+        folder = kwargs.get("dir_fd")  # a name opened in a held folder (#6649)
+        opened[fd] = os.path.abspath(path if folder is None else os.path.join(opened[folder], path))
         return fd
 
     def recording_fsync(fd):

@@ -1622,6 +1622,49 @@ def has_symlink_component(base_dir: Path, path: Path, *, raise_on_error: bool = 
         return True
 
 
+def status_or_none(path: Path, *, follow_links: bool = False) -> os.stat_result | None:
+    """*path*'s status, or ``None`` only when it is missing (``ENOENT``, ``ENOTDIR``).
+
+    Any other failure (``EACCES``, I/O) raises, so a caller never reads a path it
+    cannot inspect as absent (#6649). ``os.path.exists``/``lexists`` return False there.
+    """
+    try:
+        return os.stat(path) if follow_links else os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def present(path: Path, *, follow_links: bool = False) -> bool:
+    """Whether *path* exists; one that cannot be probed counts as present (#6649)."""
+    try:
+        return status_or_none(path, follow_links=follow_links) is not None
+    except OSError:
+        return True
+
+
+def read_regular_or_none(path: Path, *, follow_links: bool = False) -> bytes | None:
+    """The bytes :func:`read_regular_file` reads, or ``None`` when *path* is missing."""
+    try:
+        return read_regular_file(path, follow_links=follow_links)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def unlink_in(folder: int | None, path: Path) -> None:
+    """Remove *path* by name in *folder* (from :func:`folder_without_links`), or by path
+    where ``dir_fd`` is unsupported."""
+    os.unlink(path if folder is None else path.name, dir_fd=folder)
+
+
+def rename_in(folder: int | None, path: Path, new: Path) -> None:
+    """Rename *path* to *new*, both entries of *folder*, by name in it (or by path where
+    ``dir_fd`` is unsupported). *new* names no existing entry."""
+    if folder is None:
+        os.replace(path, new)
+    else:
+        os.rename(path.name, new.name, src_dir_fd=folder, dst_dir_fd=folder)
+
+
 @contextlib.contextmanager
 def folder_without_links(base_dir: Path, folder: Path) -> Iterator[int | None]:
     """*folder* opened without following a link, for ``dir_fd`` operations on its entries.

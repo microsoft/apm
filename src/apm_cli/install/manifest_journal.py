@@ -38,6 +38,14 @@ from pathlib import Path
 from typing import Any
 
 from apm_cli.install.unfinished_marker import UnsupportedRecord, refused_record, set_aside
+from apm_cli.utils.path_security import (
+    NotRegularFileError,
+    folder_without_links,
+    present,
+    read_regular_or_none,
+    rename_in,
+    unlink_in,
+)
 
 _FORMAT = "apm-manifest-journal"
 _VERSION = 1
@@ -138,8 +146,11 @@ def _remove(path: Path) -> None:
     from apm_cli.utils.realpath_win import release_held
 
     _abandon_in_process(path)
-    with contextlib.suppress(FileNotFoundError):
-        path.unlink()
+    with (
+        contextlib.suppress(FileNotFoundError),
+        folder_without_links(path.parent.parent, path.parent) as store,
+    ):
+        unlink_in(store, path)  # never through a linked store (#6649)
     from apm_cli.install.locking import release_record_owner
 
     release_record_owner(path)
@@ -390,7 +401,7 @@ def settle_marker(workspace: Path, manifest: Path, referent: str | None = None) 
         # The marked folder's own evidence: its record, a record naming its apm.yml
         # (a --root install from it), or its own deploy stores.
         return (
-            _record_path(marked).exists()
+            present(_record_path(marked))
             or bool(workspaces_naming(marked / manifest.name))
             or workspace_stores_left(snapshots, marked)
             or bool(listed_records(marked))  # every record its marker lists, until gone
@@ -582,6 +593,15 @@ def _forget_manifest_reads() -> None:
         package.clear_apm_yml_cache()
 
 
+def _regular_or_none(path: Path) -> bytes | None:
+    """apm.yml's bytes through any link, never blocking: ``None`` when it is missing or
+    no regular file (a FIFO put there), as a non-file read before (#6649)."""
+    try:
+        return read_regular_or_none(path, follow_links=True)
+    except NotRegularFileError:
+        return None
+
+
 def _link_text(path: Path) -> str | None:
     return os.readlink(path) if path.is_symlink() else None
 
@@ -719,7 +739,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     from apm_cli.install.unfinished_marker import replay_listed
 
     replay_listed(Path(os.path.abspath(manifest)).parent, logger)  # records keyed elsewhere
-    if not os.path.lexists(path):
+    if not present(path):
         return
     try:
         record = _load(path, workspace)
@@ -746,7 +766,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         return
     restore_to = _same_link(record, target, path, logger)
     prior = record["prior"]
-    current = target.read_bytes() if target.is_file() else None
+    current = _regular_or_none(target)
     retry = _retry(record)
     fix = _interrupted(record)
     update = record["command"] == "update"
@@ -777,7 +797,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
             )
         return
     if prior is None:
-        restore_to.unlink()  # the file the install created, never a link to it
+        unlink_in(None, restore_to)  # the file the install created, never a link to it
     else:
         restore_manifest_from_snapshot(restore_to, prior)  # a link stays a link
     _retire(path, record)
@@ -810,7 +830,7 @@ def unfinished_manifest_advice(
 
     workspace = Path(os.path.abspath(workspace))
     path = _record_path(workspace)
-    if not os.path.lexists(path):
+    if not present(path):
         return None
     try:
         record = _load(path, workspace)
@@ -827,7 +847,7 @@ def unfinished_manifest_advice(
         return None
     wrote = Path(record.get("resolved") or target)  # the file it wrote, even once relinked
     try:
-        current = wrote.read_bytes() if wrote.is_file() else None
+        current = read_regular_or_none(wrote, follow_links=True)
     except OSError:
         current = None
     if current == record["prior"] or current is None or _digest(current) not in record["written"]:
@@ -875,10 +895,10 @@ def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None
             handle.write(snapshot)
     except BaseException:
         with contextlib.suppress(OSError):
-            os.unlink(temporary_name)
+            unlink_in(None, Path(temporary_name))
         raise
     try:
-        os.replace(temporary_name, destination)
+        rename_in(None, Path(temporary_name), destination)
     except OSError as exc:
         raise OSError(
             f"Could not restore {manifest_path}: {exc}. "
@@ -904,12 +924,12 @@ def rollback_manifest(
     if drop_staged_manifest(journal, logger):
         return
     if manifest_existed is None:
-        manifest_existed = snapshot is not None or manifest_path.exists()
+        manifest_existed = snapshot is not None or present(manifest_path, follow_links=True)
     if not manifest_existed:
-        if not manifest_path.exists() or restore_overwrites_user(manifest_path):
+        if not present(manifest_path, follow_links=True) or restore_overwrites_user(manifest_path):
             return  # gone, or the user edited the file this install created (#6649)
         try:
-            manifest_path.unlink()
+            unlink_in(None, manifest_path)
             if logger is not None:
                 logger.progress("Removed apm.yml created by the failed install.")
         except Exception as exc:
@@ -925,7 +945,7 @@ def rollback_manifest(
         if link is not None and manifest_link_identity(manifest_path) != link:
             _keep_unrestored_snapshot(manifest_path, snapshot, logger)
             return
-        if manifest_path.exists() and manifest_path.read_bytes() == snapshot:
+        if _regular_or_none(manifest_path) == snapshot:
             return
         restore_manifest_from_snapshot(manifest_path, snapshot)  # a link stays a link
         if logger is not None:

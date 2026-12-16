@@ -3501,6 +3501,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The install pipeline loses its rollback wrapper (#5645).",
     ),
     MutationCase(
+        guard_id="install-deployment-journal-fs-safety",
+        rule_id="install-deployment-journal-fs-safety",
+        path="src/apm_cli/install/unfinished_marker.py",
+        old="        return status_or_none(marker_path(workspace)) is not None\n",
+        new="        return os.path.lexists(marker_path(workspace))\n",
+        intent="The marker probe reads an unsearchable apm_modules as no marker.",
+    ),
+    MutationCase(
         guard_id="install-deployment-lifecycle-serialization",
         rule_id="install-deployment-lifecycle-serialization",
         path="src/apm_cli/commands/config.py",

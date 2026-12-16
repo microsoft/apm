@@ -25,6 +25,7 @@ from apm_cli.install.manifest_journal import (
 from apm_cli.install.resolution_staging import ResolutionStagingSession
 from apm_cli.marketplace.version_pins import open_ref_pin_stage
 from apm_cli.models.results import InstallDisposition, InstallResult
+from apm_cli.utils.path_security import present, read_regular_or_none, rename_in
 
 if TYPE_CHECKING:
     from apm_cli.cache.deploy_store import StagedEvidence
@@ -187,7 +188,7 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
         stores = list(store_parent.glob("deploy-*"))
         # apm.yml first: the command reads it next (#5454). After a rollback a kill cut
         # short, the lockfile goes back first: the manifest record is bound to it (#6398).
-        aborted = any(os.path.lexists(store / PRIOR_LOCK) for store in stores)
+        aborted = any(present(store / PRIOR_LOCK) for store in stores)
         if not aborted:
             replay_abandoned_manifest(apm_dir, logger, manifest_path)
         if not stores:
@@ -348,8 +349,8 @@ class InstallTransaction:
             if self._workspace_lock is not None and recover_deploys:
                 # Under the lifecycle lock, before this attempt reads or changes anything.
                 self._replay_abandoned_deploys()
-            self._manifest_existed = manifest_path.exists()
-            self._manifest_snapshot = manifest_path.read_bytes() if self._manifest_existed else None
+            self._manifest_snapshot = read_regular_or_none(manifest_path, follow_links=True)
+            self._manifest_existed = self._manifest_snapshot is not None
             self._manifest_link = manifest_link_identity(manifest_path)
             self._resolution = ResolutionStagingSession(apm_modules_dir)
             # Marketplace ref pins resolved by this attempt; written on commit only.
@@ -471,7 +472,7 @@ class InstallTransaction:
     def _manifest_restored(self) -> bool:
         """Whether apm.yml holds its pre-attempt state; otherwise replay keeps trying."""
         try:
-            current = self.manifest_path.read_bytes() if self.manifest_path.exists() else None
+            current = read_regular_or_none(self.manifest_path, follow_links=True)
         except OSError:
             return False
         return current == self._manifest_snapshot
@@ -664,8 +665,8 @@ class InstallTransaction:
         from apm_cli.deps.lockfile_regular import read_lockfile_bytes
 
         with contextlib.suppress(OSError):
-            if not legacy.exists() and read_lockfile_bytes(current) == snapshot:
-                current.rename(legacy)
+            if not present(legacy) and read_lockfile_bytes(current) == snapshot:
+                rename_in(None, current, legacy)
 
     def journal_materialization_moves(
         self, moved: tuple[tuple[Path, Path, tuple[Path, ...]], ...]
@@ -995,5 +996,5 @@ def stage_existing_copy(ctx: Any, path: Path, locked: Any, *, skip: bool = False
     """
     if skip or not getattr(locked, "content_hash", None):
         return
-    if path.exists() or path.is_symlink():
+    if present(path):
         resolution_for_context(ctx).prepare_path(path)
