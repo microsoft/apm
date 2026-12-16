@@ -6,13 +6,20 @@ The real-git landings are in tests/integration/test_lander_compose_check.py.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
 from scripts import lander_compose_check as lander
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-ci-validation-topology")]
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-OWN-ci-validation-topology"),
+    pytest.mark.skipif(
+        sys.platform == "win32", reason="the lander runs on the POSIX release host only"
+    ),
+]
 
 
 @pytest.mark.parametrize(

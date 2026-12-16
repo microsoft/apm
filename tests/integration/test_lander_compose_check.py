@@ -19,7 +19,13 @@ import pytest
 
 from scripts import lander_compose_check as lander
 
-pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-ci-validation-topology")]
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise("P-OWN-ci-validation-topology"),
+    pytest.mark.skipif(
+        sys.platform == "win32", reason="the lander runs on the POSIX release host only"
+    ),
+]
 
 GATE = lander.Step(
     "quality",
@@ -237,7 +243,16 @@ def test_a_moved_file_reports_its_old_path(repo: Path) -> None:
 
     paths = lander.landing_paths(repo, _git(repo, "rev-parse", "main"), head)
 
-    assert sorted(paths) == ["docs/x.py", "src/apm_cli/x.py"]
+    shown = subprocess.run(
+        ["git", "show", "--no-renames", "--name-only", "--format=", head],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert shown.returncode == 0
+    assert sorted(shown.stdout.split()) == ["docs/x.py", "src/apm_cli/x.py"]
+    assert sorted(paths) == sorted(shown.stdout.split())
 
 
 MODULE = "".join(f"v{i} = {i}\n" for i in range(12))
@@ -507,8 +522,13 @@ def test_the_ci_topology_gate_is_green_under_the_scrubbed_gate_env(tmp_path: Pat
     python = lander.tree_python(tmp_path, ROOT)
     env = lander.gate_env(ROOT, home, tools=[str(lander.lander_ruff().parent)])
 
-    rc, output = lander.run_step(
-        [python, "-m", "pytest", *lander.PYTEST_FLAGS, *CI_TOPOLOGY_NODES], ROOT, env
+    gate = subprocess.run(
+        [python, "-m", "pytest", *lander.PYTEST_FLAGS, *CI_TOPOLOGY_NODES],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
 
-    assert rc == 0, output[-4000:]
+    assert gate.returncode == 0, gate.stdout[-4000:] + gate.stderr[-4000:]

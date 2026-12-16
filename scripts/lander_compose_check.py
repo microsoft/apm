@@ -217,8 +217,16 @@ def _arch_linter_running() -> bool:
         return True
 
 
+def _loadavg() -> Sequence[float]:
+    """The host's load averages; OSError where the platform has none (Windows)."""
+    getloadavg = getattr(os, "getloadavg", None)
+    if getloadavg is None:
+        raise OSError("no load average on this platform")
+    return getloadavg()
+
+
 def arch_workers(
-    load: Callable[[], Sequence[float]] = os.getloadavg,
+    load: Callable[[], Sequence[float]] = _loadavg,
     running: Callable[[], bool] = _arch_linter_running,
 ) -> int:
     """4 workers when the 5-minute load is below 16 and no other linter runs, else 1."""
@@ -230,12 +238,21 @@ def arch_workers(
 
 
 def wait_for_load(
-    load: Callable[[], Sequence[float]] = os.getloadavg,
+    load: Callable[[], Sequence[float]] = _loadavg,
     sleep: Callable[[float], None] = time.sleep,
     limit: float = LOAD_LIMIT,
 ) -> None:
-    """Wait, 30 seconds at a time, while the 5-minute load average is above *limit*."""
-    while (load5 := load()[1]) > limit:
+    """Wait, 30 seconds at a time, while the 5-minute load average is above *limit*.
+
+    An unknown load (no load average on this platform) does not wait.
+    """
+    while True:
+        try:
+            load5 = load()[1]
+        except OSError:
+            return
+        if load5 <= limit:
+            return
         print(f"[i] waiting: 5-minute load {load5:.1f} > {limit:.0f}, sleeping 30s", flush=True)
         sleep(30)
 
