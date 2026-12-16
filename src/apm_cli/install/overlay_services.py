@@ -105,12 +105,65 @@ def policy_decision(ctx, decision):
 def _declares_services(ctx) -> bool:
     """Whether this run writes MCP or LSP config: the manifest declares a server, or the
     lock already records one."""
+    return bool(_judged_names(ctx))
+
+
+def _judged_names(ctx) -> set:
+    """The servers the target policy check knows of: the root manifest's and the lock's."""
     package, lock = getattr(ctx, "apm_package", None), getattr(ctx, "existing_lockfile", None)
-    if package is not None and (package.get_mcp_dependencies() or package.get_lsp_dependencies()):
-        return True
-    return bool(lock is not None and (lock.mcp_servers or lock.lsp_servers))
+    names = set(lock.mcp_servers) | set(lock.lsp_servers) if lock is not None else set()
+    if package is not None:
+        declared = [*package.get_all_mcp_dependencies(), *package.get_lsp_dependencies()]
+        names.update(getattr(dep, "name", dep) for dep in declared)
+    return names
 
 
 def is_personal_target(ctx, name: str) -> bool:
     """Whether *name* is a personal (non-team) target of this install run."""
     return name in (getattr(ctx, "personal_targets", ()) or ())
+
+
+_JUDGED = "policy-judged-service-writes"
+
+
+def publish_judged_services(ctx, targets) -> None:
+    """Record the (server, target) pairs the target policy judged for a personal run.
+
+    The service stage writes a server only to a judged pair (#6608 FPpH4): one a
+    dependency's manifest declares is unknown here on a first install.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_JUDGED)
+    if memo is None or not getattr(ctx, "personal_targets", None):
+        return
+    names = _judged_names(ctx)
+    memo["pairs"] = frozenset((name, target) for name in names for target in targets or ())
+
+
+def judged_service_writes(dependencies, decision, logger, kind: str):
+    """*dependencies* without a server whose landing the target policy never judged.
+
+    Unchanged unless the policy check published its pairs. Each dropped *kind*
+    server gets one warning and is not written; a run whose apm.yml or lock
+    names it judges it.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_JUDGED)
+    pairs = memo.get("pairs") if memo is not None else None
+    if pairs is None or not dependencies:
+        return dependencies
+    landing = tuple((decision.canonical_targets or ()) if decision is not None else ())
+    kept = []
+    for dep in dependencies:
+        name = getattr(dep, "name", dep)
+        # cost: one set lookup per server write.
+        if all((name, target) in pairs for target in landing):
+            kept.append(dep)
+        elif logger is not None:
+            logger.warning_once(
+                f"Skipped {kind} server '{name}': the org target policy did not judge its "
+                f"target ({', '.join(landing)}); declare it in apm.yml so the policy judges it"
+            )
+    return kept
