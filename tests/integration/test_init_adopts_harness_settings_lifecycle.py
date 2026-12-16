@@ -665,6 +665,31 @@ def test_two_user_scope_servers_each_stay_in_their_own_harness(
     assert "server-filesystem" not in copilot.read_text(encoding="utf-8")
 
 
+def test_a_user_scope_server_no_capable_harness_holds_is_reported_not_recorded(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Record 7775267323: a server found only where APM cannot write user-scope MCP
+    (OpenClaw) gets no per-server targets to keep it there, so it is reported unsupported
+    by name and left out of apm.yml; install -g never spreads it to another harness."""
+    world = _user_world(tmp_path, apm_binary_path)
+    openclaw = world.isolated.home / ".openclaw" / "openclaw.json"
+    openclaw.parent.mkdir()
+    entry = {"command": "claw-only-server", "args": []}
+    openclaw.write_text(json.dumps({"mcp": {"servers": {"claw": entry}}}) + "\n")
+    others = _other_configs(world)
+
+    applied = world.run("init", "--discover", "--apply", "--yes", phase="apply")
+
+    assert "apm.yml dependencies.mcp: claw" not in applied.stdout, applied.stdout
+    assert "MCP server 'claw' was found only in openclaw" in applied.stdout, applied.stdout
+    servers = load_yaml(world.manifest())["dependencies"]["mcp"]
+    assert [server["name"] for server in servers] == [_SERVER], servers
+    world.run("install", phase="install")
+    assert _changed(others, _other_configs(world)) == set(), "claw spread to another harness"
+    claude = (world.isolated.home / ".claude.json").read_text(encoding="utf-8")
+    assert "claw-only-server" not in claude
+
+
 def test_a_frozen_install_refuses_an_edited_per_server_target(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -709,8 +734,10 @@ def test_an_adopted_plugin_names_every_harness_install_g_deploys_it_to(
 
     applied = world.run("init", "--discover", "--apply", "--yes", phase="apply")
     prefix = f"[i] plugin {_PLUGIN}@{_MARKET}: apm install --global also deploys it to "
+    origin = " (it was found enabled for claude)"
     (line,) = [line for line in applied.stdout.splitlines() if line.startswith(prefix)]
-    named = line[len(prefix) :].split(", ")
+    assert line.endswith(origin), line
+    named = line[len(prefix) : -len(origin)].split(", ")
     assert named == ["codex", "copilot", "kiro"], applied.stdout
     world.run("install", "--no-policy", phase="install")
 
