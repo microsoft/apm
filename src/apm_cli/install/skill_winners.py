@@ -592,6 +592,18 @@ def _recorded_members(lockfile, key: str, name: str):
     return (frozenset(members), frozenset(roots)) if members else None
 
 
+def _skill_root_entry(target, name: str) -> str:
+    """The lock-entry root of *target*'s skill folders (``cowork://skills`` for external roots).
+
+    Derived through the target's own locator codec, so it matches deployed entries.
+    """
+    encoder = getattr(target, "external_locator_encoder", None)
+    if encoder is None:
+        return target.skills_rel_root
+    base = Path("/apm-skill-root")
+    return encoder(base / name, base).rpartition("/")[0]
+
+
 def _plan_roots(plan, name: str, pairing=None) -> frozenset[str]:
     """The skill roots (``.claude/skills``) a *plan* writes skill *name* into.
 
@@ -603,7 +615,7 @@ def _plan_roots(plan, name: str, pairing=None) -> frozenset[str]:
     by_root: dict[str, list[str]] = {}
     for target in getattr(plan, "projection_targets", None) or ():
         if target.supports("skills"):
-            by_root.setdefault(target.skills_rel_root, []).append(target.name)
+            by_root.setdefault(_skill_root_entry(target, name), []).append(target.name)
     roots = set()
     for root, names in by_root.items():
         allowed = SkillIntegrator._paired_name_filter(None, pairing, tuple(names))
