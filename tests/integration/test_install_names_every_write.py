@@ -21,7 +21,11 @@ from click.testing import CliRunner
 from apm_cli.cli import cli
 from apm_cli.models.apm_package import clear_apm_yml_cache
 
-pytestmark = [pytest.mark.integration, pytest.mark.component]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.component,
+    pytest.mark.promise("P-LAW-outcome.status_matches_state"),
+]
 
 _PATCH_UPDATES = "apm_cli.commands._helpers.check_for_updates"
 _HOOK = {
@@ -77,8 +81,8 @@ def test_install_names_the_claude_hook_sidecar_it_writes(
     output = _install(project, monkeypatch)
 
     assert (project / ".claude" / "apm-hooks.json").is_file()
-    assert ".claude/settings.json" in output, output
-    assert ".claude/apm-hooks.json" in output, output
+    # The one install tree line names the merged config and its sidecar together.
+    assert "integrated -> .claude/settings.json, .claude/apm-hooks.json" in output, output
     assert output.isascii()
 
     again = _install(project, monkeypatch)
@@ -94,8 +98,9 @@ def test_install_names_the_cursor_mcp_config_it_writes(
     output = _install(project, monkeypatch)
 
     assert "echo-srv" in (project / ".cursor" / "mcp.json").read_text("utf-8")
-    assert ".cursor/mcp.json" in output, output
+    assert "|     +- wrote: .cursor/mcp.json (Cursor)" in output, output
     assert output.isascii()
 
-    again = _install(project, monkeypatch)
+    again = _install(project, monkeypatch)  # the server already matches: no write
     assert ".cursor/mcp.json" not in again, again
+    assert "+- wrote:" not in again, again

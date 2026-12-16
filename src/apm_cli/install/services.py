@@ -104,6 +104,17 @@ def _label_and_deploy_dir(prim_name: str, mapping, target, deploy_dir: str) -> t
     return prim_name, deploy_dir
 
 
+def _written_paths(prim_name: str, deploy_dir: str, result: Any) -> list[str]:
+    """The per-kind line's paths: *deploy_dir*, plus a merged hook's changed sidecar (#6756)."""
+    if (
+        prim_name == "hooks"
+        and deploy_dir.endswith(".json")
+        and getattr(result, "sidecar_changed", False) is True
+    ):
+        return [deploy_dir, f"{deploy_dir.rsplit('/', 1)[0]}/apm-hooks.json"]
+    return [deploy_dir]
+
+
 def _emit_integration_hints(prim_name: str, info: dict, log_integration) -> None:
     """Emit per-primitive 'next step' hints after an integration line."""
     # copilot-app workflows arrive disabled: the row lands enabled=0 and the
@@ -596,7 +607,7 @@ def integrate_package_primitives(  # noqa: PLR0913
                 _agg_hook_payloads.extend(
                     p for p in getattr(_int_result, "display_payloads", []) or []
                 )
-            _agg_paths.append(_deploy_dir)
+            _agg_paths.extend(_written_paths(_prim_name, _deploy_dir, _int_result))
 
         if _agg_files > 0 or _agg_adopted > 0:
             _per_kind[_prim_name] = {

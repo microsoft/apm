@@ -48,7 +48,9 @@ class MergeKeeps:
     # Taken before write_sidecar strips the inline markers the decision reads.
     beside: dict = field(default_factory=dict)
 
-    def write_sidecar(self, hooks: dict, sidecar_path: Path, project_root: Path, user_scope):
+    def write_sidecar(
+        self, hooks: dict, sidecar_path: Path, project_root: Path, user_scope
+    ) -> bool:
         """Write the merged sidecar, then put the kept entries' records back (R134).
 
         The merge rebuilt the sidecar from marked entries alone, so each kept
@@ -57,15 +59,22 @@ class MergeKeeps:
         entry but never proves one (R163); untagged, it would prove a user's
         byte-identical twin too. A lone record stays untagged, so a restored
         deployed entry is still proven and retires (I1). No record repeats.
+
+        Returns whether the sidecar's bytes changed, so the install line names it
+        only then (#6756).
         """
         from apm_cli.integration.hook_ownership import remove_hook_sidecar, write_hook_sidecar
 
         self.beside.update({id(entry): self._written(event, entry) for event, entry in self.kept})
         data = sidecar_with_retained(hooks, self.retained)
+        before = sidecar_path.read_bytes() if sidecar_path.is_file() else None
         if data:  # kept records alone still keep the file (an emptied descriptor)
             write_hook_sidecar(sidecar_path, data, project_root, user_scope)
-        elif sidecar_path.exists():
+            return sidecar_path.read_bytes() != before
+        if sidecar_path.exists():
             remove_hook_sidecar(sidecar_path)
+            return True
+        return False
 
     def _written(self, event: str, entry: dict) -> bool:
         """Whether this merge left a deployed entry of its own in *entry*'s slot."""

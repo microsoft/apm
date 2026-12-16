@@ -480,7 +480,7 @@ def _install_registry_group(  # noqa: PLR0913
                             f" [dim]({label})[/dim]"
                         )
                         if not user_scope:
-                            _print_user_wide_configs(console, successful_runtimes)
+                            _print_user_wide_configs(console, successful_runtimes, project_root)
                     configured_count += 1
                     if is_update:
                         successful_updates.add(dep)
@@ -1221,11 +1221,13 @@ def _resolve_target_runtimes(
     return target_runtimes
 
 
-def _print_user_wide_configs(console: Any, runtimes: list[str]) -> None:
-    """Name config files a project install wrote outside each harness's own dir.
+def _print_user_wide_configs(console: Any, runtimes: list[str], project_root: Any) -> None:
+    """Name each config file a project install wrote for *runtimes*, once.
 
     Root ``.mcp.json`` (Copilot, Claude Code; the 0.37 Copilot move) and
-    user-wide files (Windsurf has no workspace config) are named once (#3994).
+    user-wide files (Windsurf has no workspace config) are named once (#3994),
+    and so is each harness's own project config (``.cursor/mcp.json``), which
+    #3994 left unnamed (#6756, journey O6). *runtimes* are the ones written.
     """
     from apm_cli.factory import ClientFactory
 
@@ -1244,6 +1246,27 @@ def _print_user_wide_configs(console: Any, runtimes: list[str]) -> None:
                 markup=False,
                 highlight=False,
             )
+        elif rt not in shared and (own := _project_config_display(rt, project_root)):
+            console.print(
+                f"|     +- wrote: {own} ({harness_label(rt)})", markup=False, highlight=False
+            )
+
+
+def _project_config_display(runtime: str, project_root: Any) -> str | None:
+    """*runtime*'s own project MCP config, relative to the project; None outside it."""
+    from apm_cli.factory import ClientFactory
+    from apm_cli.utils.paths import portable_relpath
+
+    root = Path(project_root or Path.cwd())
+    try:
+        adapter = ClientFactory.create_client(runtime, project_root=root, user_scope=False)
+        config = Path(adapter.peek_config_path())  # never creates a directory
+    except Exception:  # an adapter that cannot name its file is not named
+        return None
+    config = config if config.is_absolute() else root / config
+    if not config.is_relative_to(root):
+        return None
+    return portable_relpath(config, root)
 
 
 def _declared_mcp_targets(dep: Any) -> list[str] | None:
@@ -1565,7 +1588,7 @@ def _install_self_defined_deps(
                     f" [dim]({label})[/dim]"
                 )
                 if not user_scope:
-                    _print_user_wide_configs(console, successful_runtimes)
+                    _print_user_wide_configs(console, successful_runtimes, project_root)
             configured_count += 1
             if is_update:
                 successful_updates.add(dep.name)
