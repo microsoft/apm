@@ -285,6 +285,8 @@ def _source_is_live(root: Path, package: Any) -> bool:
             )
         ):
             return True
+    from apm_cli.utils.sealed_probe import read_package_bytes
+
     for directory, dirs, names in os.walk(root):
         dirs[:] = [d for d in dirs if d != ".git"]
         if _LIVE_DIRS.intersection(dirs) or _LIVE_FILES.intersection(names):
@@ -299,7 +301,7 @@ def _source_is_live(root: Path, package: Any) -> bool:
                 return True
             # Live primitive discovery parses every markdown file, deployed or
             # not, and warns about one a text read cannot take as-is.
-            if name.lower().endswith(".md") and not _plain_text(path.read_bytes()):
+            if name.lower().endswith(".md") and not _plain_text(read_package_bytes(path)):
                 return True
     return False
 
@@ -307,6 +309,7 @@ def _source_is_live(root: Path, package: Any) -> bool:
 def _plain_bytes(source: Path, root: Path) -> bytes | None:
     """Bytes of a regular, non-executable file inside *root*, else ``None``."""
     from apm_cli.utils.path_security import has_symlink_component
+    from apm_cli.utils.sealed_probe import read_package_bytes
 
     try:
         source.relative_to(root)
@@ -317,7 +320,7 @@ def _plain_bytes(source: Path, root: Path) -> bytes | None:
     info = os.lstat(source)
     if not stat.S_ISREG(info.st_mode) or info.st_mode & _EXEC_BITS:
         return None
-    return source.read_bytes()
+    return read_package_bytes(source)
 
 
 class ServedDestinationChangedError(RuntimeError):
