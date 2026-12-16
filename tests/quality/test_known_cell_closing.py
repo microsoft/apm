@@ -599,12 +599,13 @@ def test_no_git_run_on_a_pr_tree_gets_the_landers_tokens(tmp_path, monkeypatch) 
     tree = _tree(tmp_path / "repo", _TREE_FILES)
     monkeypatch.setenv("GH_TOKEN", "lander-secret")
     monkeypatch.setenv("GITHUB_TOKEN", "lander-secret")
-    seen: list[dict] = []
+    seen: list[tuple[str, dict]] = []
     real_run = subprocess.run
 
     def run(argv, *args, **kwargs):
         if argv[0] == "git":
-            seen.append(kwargs.get("env") or dict(os.environ))
+            verb = next(a for a in argv[1:] if not a.startswith("-"))
+            seen.append((verb, kwargs.get("env") or dict(os.environ)))
         return real_run(argv, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -612,10 +613,32 @@ def test_no_git_run_on_a_pr_tree_gets_the_landers_tokens(tmp_path, monkeypatch) 
     merged = known_cell_closing.merged_tree(tree, tree, cwd=tmp_path / "repo")
     known_cell_closing.tree_cells(merged, cwd=tmp_path / "repo")
 
-    assert len(seen) == 3
-    assert all("lander-secret" not in env.values() for env in seen)
+    assert {"merge-tree", "ls-tree", "cat-file"} <= {verb for verb, _ in seen}
+    assert all("lander-secret" not in env.values() for _, env in seen)
 
 
 def test_the_data_reader_lists_the_known_cells_the_loader_does() -> None:
     """The lander's data-only reader and the importing loader agree on this checkout."""
     assert tree_known_cells(ROOT) == known_cells()
+
+
+def test_a_tree_cannot_hide_a_known_cell_with_export_ignore(tmp_path) -> None:
+    """The tree's own .gitattributes does not decide what the lander reads: an
+    export-ignored test still lands, so its strict xfail is still judged."""
+    files = {**_TREE_FILES, ".gitattributes": "tests/unit/test_x.py export-ignore\n"}
+    tree = _tree(tmp_path / "repo", files)
+
+    cells = known_cell_closing.tree_cells(tree, cwd=tmp_path / "repo")
+
+    assert cells["source:tests/unit/test_x.py:4"] == "#4703"
+
+
+def test_a_known_cell_added_by_augmented_assignment_fails_closed(tmp_path) -> None:
+    """``KNOWN_OUTPUT_CELLS += (...)`` adds a cell only code would see; the data reader
+    refuses it instead of reading the empty initializer."""
+    added = "KNOWN_OUTPUT_CELLS += (KnownOutputCell(id='p', law='I9', issue='#4703'),)\n"
+    evidence = _TREE_FILES["tests/utils/lifecycle_evidence.py"] + added
+    tree = _tree(tmp_path / "repo", {**_TREE_FILES, "tests/utils/lifecycle_evidence.py": evidence})
+
+    with pytest.raises(SystemExit, match=r"KNOWN_OUTPUT_CELLS is bound more than once"):
+        known_cell_closing.tree_cells(tree, cwd=tmp_path / "repo")

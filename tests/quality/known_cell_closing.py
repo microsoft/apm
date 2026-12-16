@@ -20,13 +20,11 @@ prepared list.
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import os
 import re
 import subprocess
 import sys
-import tarfile
 import tempfile
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
@@ -300,30 +298,69 @@ def pull_request_closings(
 
 # The data the known cells of a tree are read from (tree_known_cells parses it).
 _TREE_PATHS = ("tests",)
+_REGULAR_FILE_MODES = (b"100644", b"100755")
+
+
+def _git_bytes(*args: str, cwd: Path | None, stdin: bytes | None = None) -> bytes:
+    out = subprocess.run(
+        ["git", "--no-replace-objects", *args],
+        cwd=cwd,
+        env=_tokenless_env(),
+        input=stdin,
+        capture_output=True,
+        check=False,
+    )
+    if out.returncode != 0:
+        detail = out.stderr.decode("utf-8", "replace").strip()
+        raise SystemExit(f"[x] H4: 'git {args[0]}' failed ({detail}); failing closed")
+    return out.stdout
+
+
+def _write_tree_files(tree: str, scratch: Path, cwd: Path | None) -> None:
+    """Every regular file of *tree* under ``_TREE_PATHS``, written below *scratch*.
+
+    Blobs are read with ``ls-tree`` and ``cat-file``, never ``git archive``: the tree's
+    own ``.gitattributes`` (``export-ignore``, ``export-subst``) must not hide or
+    rewrite a file that lands.
+    """
+    listing = _git_bytes("ls-tree", "-r", "-z", "--full-tree", tree, "--", *_TREE_PATHS, cwd=cwd)
+    entries = []
+    for record in filter(None, listing.split(b"\0")):
+        meta, _, path = record.partition(b"\t")
+        mode, kind, sha = meta.split()
+        if kind == b"blob" and mode in _REGULAR_FILE_MODES:
+            entries.append((path.decode("utf-8"), sha))
+    request = b"".join(sha + b"\n" for _, sha in entries)
+    output = _git_bytes("cat-file", "--batch", cwd=cwd, stdin=request) if entries else b""
+    root = scratch.resolve()
+    offset = 0
+    for path, sha in entries:
+        header_end = output.index(b"\n", offset)
+        header = output[offset:header_end].split()
+        if len(header) != 3 or header[0] != sha or header[1] != b"blob":
+            raise SystemExit(f"[x] H4: could not read {path} in tree {tree}; failing closed")
+        start = header_end + 1
+        offset = start + int(header[2]) + 1
+        target = (root / path).resolve()
+        if not target.is_relative_to(root):
+            raise SystemExit(
+                f"[x] H4: tree {tree} names a path outside it ({path}); failing closed"
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(output[start : offset - 1])
 
 
 def tree_cells(tree: str, cwd: Path | None = None) -> dict[str, str]:
     """The strict known cells of *tree* (a tree or commit), read as data.
 
-    No checkout and no code from *tree* runs: ``git archive`` extracts its ``tests/``
-    into scratch space and this checkout's (trusted) ``tree_known_cells`` parses it, so
-    a lander holding credentials can judge a tree that has not landed (``--merge <main>
+    No checkout and no code from *tree* runs: its ``tests/`` blobs are written to
+    scratch space and this checkout's (trusted) ``tree_known_cells`` parses them, so a
+    lander holding credentials can judge a tree that has not landed (``--merge <main>
     <head>`` computes it and refuses a conflicted merge).
     """
     _git("cat-file", "-e", f"{tree}^{{tree}}", cwd=cwd)
-    archive = subprocess.run(
-        ["git", "archive", "--format=tar", tree, *_TREE_PATHS],
-        cwd=cwd,
-        env=_tokenless_env(),
-        capture_output=True,
-        check=False,
-    )
-    if archive.returncode != 0:
-        detail = archive.stderr.decode("utf-8", "replace").strip()
-        raise SystemExit(f"[x] H4: could not read tree {tree} ({detail}); failing closed")
     with tempfile.TemporaryDirectory(prefix="apm-h4-tree-") as scratch:
-        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-            tar.extractall(scratch, filter="data")
+        _write_tree_files(tree, Path(scratch), cwd)
         try:
             return tree_known_cells(Path(scratch))
         except (OSError, ValueError, KeyError, SyntaxError, yaml.YAMLError) as exc:

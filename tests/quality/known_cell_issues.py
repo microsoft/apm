@@ -209,7 +209,11 @@ def harness_cells(harness: Ratchet) -> dict[str, str]:
 
 
 def _module_value(path: Path, name: str) -> tuple[ast.AST | None, dict[str, str]]:
-    """The value a module assigns to *name* at top level, and its string constants."""
+    """The value a module assigns to *name* at top level, and its string constants.
+
+    Only one plain top-level binding is data: a second binding, an augmented one
+    (``+=``) or one inside a block would change the value at run time, so it fails.
+    """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     value = None
     for statement in tree.body:
@@ -218,6 +222,12 @@ def _module_value(path: Path, name: str) -> tuple[ast.AST | None, dict[str, str]
             targets = [statement.target]
         if any(isinstance(t, ast.Name) and t.id == name for t in targets):
             value = statement.value
+    bindings = sum(
+        isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store)
+        for node in ast.walk(tree)
+    )
+    if bindings > 1 or (bindings and value is None):
+        raise ValueError(f"{path.name}: {name} is bound more than once or outside the top level")
     return value, _constants(tree)
 
 
