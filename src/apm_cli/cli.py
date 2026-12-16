@@ -655,6 +655,8 @@ class _Invocation(NamedTuple):
 
 
 def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) -> None:
+    if ctx.invoked_subcommand in ("install", "update") and "--dry-run" not in raw_args:
+        return  # as _stops: they replay the record; never import their module here (#6649)
     invocation = _parse_invocation(ctx, raw_args) or _Invocation((ctx.invoked_subcommand,), {})
     stops = _stops(invocation)
     if stops is None or (locked and not stops):
