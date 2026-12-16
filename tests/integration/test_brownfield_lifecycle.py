@@ -558,10 +558,14 @@ def test_apply_keeps_every_row_of_a_legacy_apm_lock(tmp_path: Path, apm_binary_p
     )
     legacy = LockFile()
     legacy.add_dependency(kept)
-    (onboarding.root / "apm.lock").write_text(legacy.to_yaml(), encoding="utf-8")
+    legacy_text = legacy.to_yaml()
+    (onboarding.root / "apm.lock").write_text(legacy_text, encoding="utf-8")
 
     onboarding.run(_APPLY, "apply-over-legacy-lock")
 
+    # The legacy lock is read, not rewritten; the canonical lock carries its rows.
+    assert (onboarding.root / "apm.lock").read_text(encoding="utf-8") == legacy_text
+    assert "owner/kept" in (onboarding.root / "apm.lock.yaml").read_text(encoding="utf-8")
     rows = LockFile.read(onboarding.root / "apm.lock.yaml").dependencies
     assert sorted(rows) == sorted(["owner/kept", _REFERENCE]), sorted(rows)
     assert rows["owner/kept"].resolved_commit == "a" * 40
