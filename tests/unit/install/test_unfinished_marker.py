@@ -783,3 +783,36 @@ def test_a_refused_link_record_prints_its_target_as_printable_text(
 
     assert all(0x20 <= ord(char) <= 0x7E for char in line), repr(line)
     assert f"it is a link to {shown}): {record}." in line, line
+
+
+@pytest.mark.parametrize("field", ["version", "format"])
+def test_a_root_record_a_newer_apm_wrote_is_refused_and_kept_by_its_source(
+    tmp_path: Path, monkeypatch, field: str
+):
+    """#6649 review (unfinished_marker.py:115): a listed D record with another format or a
+    future version was written by an APM this one does not understand, so S's reader and
+    S's install refuse it and keep it; only a record naming neither (``{}``) is torn."""
+    import json
+    from unittest.mock import MagicMock
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    source, _deploy, killed = _killed_root_add(tmp_path, monkeypatch)
+    record = json.loads(killed.path.read_text(encoding="utf-8"))
+    record[field] = 99 if field == "version" else "apm-manifest-journal-next"
+    killed.path.write_text(json.dumps(record), encoding="utf-8")
+    before = killed.path.read_bytes()
+    logger = MagicMock()
+
+    advice = unfinished_install_advice(InstallScope.PROJECT, source, stops=True)
+    with pytest.raises(InstallFailureAlreadyRendered):
+        replay_abandoned_manifest(source, logger, source / "apm.yml")
+
+    assert advice is not None and f"delete {killed.path}" in advice, advice
+    assert logger.error.call_count == 1 and logger.warning.call_count == 0
+    assert killed.path.read_bytes() == before
+    assert not killed.path.with_name(killed.path.name + ".unreadable").exists()
+    assert _marker(source).is_file()
