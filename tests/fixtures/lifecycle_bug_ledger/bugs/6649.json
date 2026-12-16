@@ -183,6 +183,11 @@
       "case": "settling a folder never unlinks another folder's marker through a linked apm_modules",
       "regression_test": "tests/unit/install/test_unfinished_marker.py::test_settling_a_folder_never_unlinks_another_folders_marker_through_a_link",
       "negative_control": "mutation: clear() unlinks the marker by path -> this cell fails (T's marker is removed); clearing T itself still removes it"
+    },
+    {
+      "case": "a record store swapped for a link is refused with one [x]; nothing outside is set aside",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_record_store_swapped_for_a_link_is_never_renamed_into",
+      "negative_control": "mutation: set_aside renames by path (os.replace(path, kept)) -> this cell fails (the outside entry is renamed .unreadable); a torn record in a real store is still set aside (test_an_empty_root_record_is_torn_for_its_source)"
     }
   ],
   "regression_tests": [
@@ -224,7 +229,8 @@
     "tests/unit/utils/test_atomic_io.py::test_a_save_between_the_rename_and_the_check_is_never_credited_to_the_write",
     "tests/unit/install/test_unfinished_marker.py::test_a_marker_line_that_climbs_out_through_a_link_is_never_read_or_set_aside",
     "tests/unit/install/test_unfinished_marker.py::test_a_marker_line_with_a_doubled_separator_is_never_read_or_set_aside",
-    "tests/unit/install/test_unfinished_marker.py::test_settling_a_folder_never_unlinks_another_folders_marker_through_a_link"
+    "tests/unit/install/test_unfinished_marker.py::test_settling_a_folder_never_unlinks_another_folders_marker_through_a_link",
+    "tests/unit/install/test_unfinished_marker.py::test_a_record_store_swapped_for_a_link_is_never_renamed_into"
   ],
   "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots"
 }

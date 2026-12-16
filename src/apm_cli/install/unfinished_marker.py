@@ -179,11 +179,10 @@ def replay_listed(workspace: Path, logger: Any) -> None:
     """What an install of *workspace* does with the records its marker lists (#6649): a
     torn one is set aside; one it cannot inspect stops it with the reader's own refusal."""
     from apm_cli.install.errors import InstallFailureAlreadyRendered
-    from apm_cli.install.manifest_journal import _set_aside
 
     for path, exc in listed_records(workspace):
         if isinstance(exc, TORN):
-            _set_aside(path, logger)
+            set_aside(path, logger)
         elif exc is not None:
             if logger is not None:
                 logger.error(refused_record(path, exc))
@@ -221,20 +220,47 @@ def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:
 
 
 def _unlink_marker(path: Path) -> None:
-    """Remove the marker at *path*, never through a link in ``apm_modules`` or the marker:
-    unlinked by name in the ``apm_modules`` folder opened without following links."""
-    from apm_cli.utils.path_security import has_symlink_component
+    """Remove the marker at *path* by name in ``apm_modules``, never through a link."""
+    from apm_cli.utils.path_security import folder_without_links
 
-    if has_symlink_component(path.parent.parent, path, raise_on_error=True):
-        raise OSError(errno.ELOOP, "an install marker is never removed through a link", str(path))
-    if os.unlink not in os.supports_dir_fd or not hasattr(os, "O_DIRECTORY"):
-        path.unlink()  # Windows: the link check above is the guard
-        return
-    folder = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    with folder_without_links(path.parent.parent, path.parent) as folder:
+        os.unlink(path if folder is None else path.name, dir_fd=folder)
+
+
+def set_aside(path: Path, logger: Any) -> None:
+    """Keep a record whose bytes do not decode or parse beside it, never deleted (#6649).
+
+    Only a torn write gets here; every other unreadable record stays a refusal. It is
+    renamed by name in the record store opened without following a link, so a store
+    swapped for a link is refused with the reader's own words and nothing moves.
+    """
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.install.locking import release_record_owner
+    from apm_cli.install.manifest_journal import _abandon_in_process
+    from apm_cli.utils.path_security import folder_without_links
+
+    _abandon_in_process(path)
+    kept, n = path.with_name(f"{path.name}.unreadable"), 0
+    while os.path.lexists(kept):
+        n += 1
+        kept = path.with_name(f"{path.name}.unreadable-{n}")
     try:
-        os.unlink(path.name, dir_fd=folder)
-    finally:
-        os.close(folder)
+        with folder_without_links(path.parent.parent, path.parent) as store:
+            if store is None:
+                os.replace(path, kept)
+            else:
+                os.rename(path.name, kept.name, src_dir_fd=store, dst_dir_fd=store)
+    except OSError as exc:  # a linked store: refused, nothing moved
+        if logger is not None:
+            logger.error(refused_record(path, exc))
+        raise InstallFailureAlreadyRendered(f"unreadable manifest record {path}") from None
+    release_record_owner(path)
+    if logger is not None:
+        logger.warning(
+            f"An interrupted install left a record APM cannot parse, kept at {kept}. Its "
+            "change is not recovered: this install applies only what apm.yml declares now; "
+            "run the interrupted command again if apm.yml lacks it."
+        )
 
 
 def _removals_flushed() -> bool:

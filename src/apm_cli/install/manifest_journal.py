@@ -37,7 +37,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from apm_cli.install.unfinished_marker import UnsupportedRecord, refused_record
+from apm_cli.install.unfinished_marker import UnsupportedRecord, refused_record, set_aside
 
 _FORMAT = "apm-manifest-journal"
 _VERSION = 1
@@ -124,28 +124,6 @@ def continue_remedy(user_scope: bool) -> Any:
     from apm_cli.core.remediation import INTERRUPTED_ADD_ORPHANED
 
     return INTERRUPTED_ADD_ORPHANED.with_command("apm install -g" if user_scope else "apm install")
-
-
-def _set_aside(path: Path, logger: Any) -> None:
-    """Keep a record whose bytes do not decode or parse beside it, never deleted (#6649).
-
-    Only a torn write gets here; every other unreadable record stays a refusal.
-    """
-    from apm_cli.install.locking import release_record_owner
-
-    _abandon_in_process(path)
-    kept, n = path.with_name(f"{path.name}.unreadable"), 0
-    while os.path.lexists(kept):
-        n += 1
-        kept = path.with_name(f"{path.name}.unreadable-{n}")
-    os.replace(path, kept)
-    release_record_owner(path)
-    if logger is not None:
-        logger.warning(
-            f"An interrupted install left a record APM cannot parse, kept at {kept}. Its "
-            "change is not recovered: this install applies only what apm.yml declares now; "
-            "run the interrupted command again if apm.yml lacks it."
-        )
 
 
 def _retire(path: Path, record: dict[str, Any]) -> None:
@@ -746,7 +724,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     try:
         record = _load(path, workspace)
     except (json.JSONDecodeError, UnicodeDecodeError):  # a torn write, never a trust failure
-        _set_aside(path, logger)
+        set_aside(path, logger)
         return
     except (OSError, ValueError, RecursionError) as exc:  # nested too deeply: refused too
         if logger is not None:

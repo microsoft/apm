@@ -1622,6 +1622,26 @@ def has_symlink_component(base_dir: Path, path: Path, *, raise_on_error: bool = 
         return True
 
 
+@contextlib.contextmanager
+def folder_without_links(base_dir: Path, folder: Path) -> Iterator[int | None]:
+    """*folder* opened without following a link, for ``dir_fd`` operations on its entries.
+
+    A linked component below *base_dir* is refused first (``ELOOP``). Yields ``None``
+    where ``dir_fd`` operations are unsupported (Windows): the component check is the
+    guard there. The unfinished-install marker and record store use it (#6649).
+    """
+    if has_symlink_component(base_dir, folder, raise_on_error=True):
+        raise OSError(errno.ELOOP, "refusing to act through a link", str(folder))
+    if not hasattr(os, "O_DIRECTORY") or not {os.unlink, os.rename} <= os.supports_dir_fd:
+        yield None
+        return
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def _collapse_unlinked(path: Path) -> Path | None:
     """Collapse ``..`` in *path*; ``None`` when a ``..`` steps back over a symlink."""
     path = path if path.is_absolute() else Path.cwd() / path
