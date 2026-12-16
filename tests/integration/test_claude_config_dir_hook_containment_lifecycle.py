@@ -132,6 +132,33 @@ def test_install_g_names_the_hook_sidecar_under_the_claude_config_root(
         assert not (scene.home / ".claude").exists(), sorted(_files(scene.home))
 
 
+@pytest.mark.parametrize("relocated", [False, True], ids=["default-root", "home-relative"])
+def test_install_g_names_the_codex_hooks_config_under_codex_home(
+    scene: HarnessScene, relocated: bool
+) -> None:
+    """#6756 review: the same route for Codex. With CODEX_HOME=$HOME/alt-codex the
+    install line names alt-codex/hooks.json, where the writer merged the hooks."""
+    root = scene.home / ("alt-codex" if relocated else ".codex")
+    if relocated:
+        scene.env["CODEX_HOME"] = str(root)
+    root.mkdir()
+    (scene.isolated.config_root / "hooks" / "guard.json").write_text(
+        _hook("./scripts/g.sh"), encoding="utf-8"
+    )
+    cwd = scene.isolated.work_root / "cwd"
+    cwd.mkdir(exist_ok=True)
+
+    result = scene.runner.run(("install", "-g", "--target", "codex"), cwd=cwd, env=scene.env)
+
+    assert result.returncode == 0, describe(result)
+    assert (root / "hooks.json").is_file(), sorted(_files(scene.home))
+    said = result.stdout + result.stderr
+    named = "alt-codex" if relocated else ".codex"
+    assert f"integrated -> {named}/hooks.json" in said, describe(result)
+    if relocated:
+        assert ".codex/hooks.json" not in said, describe(result)
+
+
 def _foreign(*paths: Path) -> str:
     """APM_TEST_FOREIGN_OWNED roots faking another owner for *paths* (both spellings)."""
     import os
