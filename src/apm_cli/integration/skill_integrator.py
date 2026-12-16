@@ -1114,6 +1114,7 @@ class SkillIntegrator(BaseIntegrator):
         """
         root_targets = self._skill_root_target_names(targets, root_of)
         seen: set[Path] = set()
+        primary: set[Path] = set()
         for target in targets:
             if not target.supports("skills"):
                 continue
@@ -1125,9 +1126,11 @@ class SkillIntegrator(BaseIntegrator):
                         f"{root} -- already deployed, skipping for {target.name}", symbol="info"
                     )
                 continue
-            is_primary = not seen
+            # The first TEAM root owns the count; a personal-only root is named apart (R5).
+            is_primary = not primary and not personal_writer(*root_targets[resolved])
             seen.add(resolved)
             if is_primary:
+                primary.add(resolved)
                 self._skill_primary_root = resolved
             self.init_target_link_resolver(
                 package_info, project_root, target, source_plan, skill_pairing, targets

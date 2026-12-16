@@ -439,11 +439,12 @@ def _bytes_by_path(dev: Dev) -> dict[str, bytes]:
     }
 
 
+@pytest.mark.parametrize("shape", ["native-skill", "apm-skills", "both"])
 @pytest.mark.parametrize(
     ("team", "personal"), [("copilot", "kiro"), ("claude", "cursor"), ("copilot", "claude")]
 )
 def test_every_integrated_line_names_a_root_the_run_wrote(
-    tmp_path: Path, team: str, personal: str
+    tmp_path: Path, team: str, personal: str, shape: str
 ) -> None:
     # #6608 QL R5 class oracle (Seat J v2, C2a'): with the team's outputs committed, a
     # personal --target run writes only personal files. Every "integrated -> <root>"
@@ -452,13 +453,19 @@ def test_every_integrated_line_names_a_root_the_run_wrote(
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness=team)
     ana.write(".gitignore", "apm_modules/\n")
-    ana.write("packages/review/SKILL.md", _SKILL)
+    deps = "    - path: ./packages/p\n"
     ana.write("packages/p/apm.yml", "name: p\nversion: 1.0.0\n")
     ana.write("packages/p/.apm/instructions/p.instructions.md", _RULE)
+    if shape in ("native-skill", "both"):
+        ana.write("packages/review/SKILL.md", _SKILL)
+        deps += "    - path: ./packages/review\n"
+    if shape in ("apm-skills", "both"):
+        ana.write("packages/foo/apm.yml", "name: foo\nversion: 1.0.0\n")
+        ana.write("packages/foo/.apm/skills/foo-skill/SKILL.md", _SUB)
+        deps += "    - path: ./packages/foo\n"
     ana.write(
         "apm.yml",
-        f"name: team\nversion: 1.0.0\ntargets: [{team}]\ndependencies:\n  apm:\n"
-        "    - path: ./packages/review\n    - path: ./packages/p\n",
+        f"name: team\nversion: 1.0.0\ntargets: [{team}]\ndependencies:\n  apm:\n{deps}",
     )
     assert ana.apm("install").returncode == 0
     ana.commit_push("team setup with committed outputs")
