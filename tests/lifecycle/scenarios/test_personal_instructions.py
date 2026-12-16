@@ -854,3 +854,67 @@ def test_a_moved_project_keeps_only_its_new_path_out_of_git(tmp_path: Path) -> N
     rows = state["instructions"]["files"]
     assert set(rows) == {f"moved/{_LOCAL}"}, rows
     assert all(isinstance(row.get("root"), list) and row["root"] for row in rows.values()), rows
+
+
+def test_two_projects_that_swap_folders_each_keep_their_record_and_exclusion(
+    tmp_path: Path,
+) -> None:
+    # #6761 review (personal_instructions.py:440): projects a/ and b/ each compile a
+    # personal CLAUDE.local.md, then swap folders. Compiling in a/ (now project b) never
+    # takes project a's record: both files stay out of git, each row keeps its project.
+    from tests.lifecycle.driver import driver_command, driver_env
+
+    world = TeamWorld(tmp_path)
+    ana = _team(world)
+    for folder in ("a", "b"):
+        rule = _INSTRUCTION.replace(_RULE, f"{folder.upper()} RULE")
+        ana.write(f"{folder}/.apm/instructions/{folder}.instructions.md", rule)
+        ana.write(f"{folder}/CLAUDE.md", f"# {folder}\n")
+        ana.write(f"{folder}/apm.yml", f"name: {folder}\nversion: 1.0.0\ntargets: [cursor]\n")
+    ana.commit_push("two projects")
+    bob = world.dev("bob", harness="claude")
+
+    def compile_in(folder: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [*driver_command("engine"), "compile"],
+            cwd=bob.project / folder,
+            env=driver_env(bob.env, "engine"),
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+
+    def rows() -> dict:
+        path = bob.project / ".git" / "apm" / "harness-overlay.json"
+        return json.loads(path.read_text("utf-8"))["instructions"]["files"]
+
+    for folder in ("a", "b"):
+        first = compile_in(folder)
+        assert first.returncode == 0, first.stdout[-2000:]
+    identity = {key: row["root"] for key, row in rows().items()}
+    bob.git("mv", "a", "swap")
+    bob.git("mv", "b", "a")
+    bob.git("mv", "swap", "b")
+
+    in_a = compile_in("a")  # project b, now at a/
+
+    args = (in_a.returncode, in_a.stdout[-2000:], in_a.stderr[-2000:])
+    assert in_a.returncode == 0, args
+    block = _exclude_block(bob)
+    for folder in ("a", "b"):
+        assert exclude_pattern(f"{folder}/{_LOCAL}") in block, (folder, block, args)
+    assert not [line for line in bob.status() if _LOCAL in line], (bob.status(), args)
+    assert "B RULE" in (bob.project / "a" / _LOCAL).read_text(encoding="utf-8"), args
+    assert "A RULE" in (bob.project / "b" / _LOCAL).read_text(encoding="utf-8"), args
+    swapped = {key: row["root"] for key, row in rows().items()}
+    assert swapped == {
+        f"a/{_LOCAL}": identity[f"b/{_LOCAL}"],
+        f"b/{_LOCAL}": identity[f"a/{_LOCAL}"],
+    }, (swapped, identity)
+
+    in_b = compile_in("b")  # project a, now at b/
+
+    assert in_b.returncode == 0, in_b.stdout[-2000:]
+    assert {key: row["root"] for key, row in rows().items()} == swapped
+    assert not [line for line in bob.status() if _LOCAL in line], bob.status()

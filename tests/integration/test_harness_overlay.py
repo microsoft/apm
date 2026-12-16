@@ -604,3 +604,56 @@ def test_a_real_move_keeps_the_receipt_under_the_full_identity(tmp_path: Path, h
     result = overlay.retire_personal(moved, keep=[])
 
     assert result.deleted == (".cursor/a.mdc",) and not (moved / ".cursor/a.mdc").exists()
+
+
+def test_an_install_refused_after_the_team_adds_claude_keeps_its_personal_file(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (harness_overlay.py:701): the team adds claude, and this clone's
+    install is refused later (org policy allows only cursor), so its lockfile never
+    commits. CLAUDE.local.md keeps its bytes, its record and its exclude line; only
+    the commit retires them, as it retires the rest of a promoted harness."""
+    from types import SimpleNamespace
+
+    from apm_cli.compilation import personal_instructions as personal
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+    from apm_cli.models.apm_package import APMPackage
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    project = _repo(tmp_path / "p")
+    rule = '---\napplyTo: "**"\ndescription: Team rule\n---\nTeam rule.\n'
+    (project / ".apm" / "instructions").mkdir(parents=True)
+    (project / ".apm" / "instructions" / "team.instructions.md").write_text(rule, "utf-8")
+    (project / "CLAUDE.md").write_text("# Team\n", "utf-8")
+    subprocess.run(["git", "-C", str(project), "add", "CLAUDE.md", ".apm"], check=True)
+    (project / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [cursor]\n", "utf-8")
+    overlay.save_choice(project, ("claude",))
+    written = personal.compile_personal_instructions(
+        project, ["cursor"], None, dry_run=False, info=lambda _m: None, warn=lambda _m: None
+    )
+    assert written == ["CLAUDE.local.md"], written
+    local = project / "CLAUDE.local.md"
+    exclude = project / ".git" / "info" / "exclude"
+    before = (local.read_bytes(), exclude.read_bytes(), personal.instruction_paths(project))
+    (project / "apm.yml").write_text(
+        "name: p\nversion: 1.0.0\ntargets: [cursor, claude]\n", "utf-8"
+    )
+    ctx = SimpleNamespace(
+        project_root=project,
+        apm_package=APMPackage.from_apm_yml(project / "apm.yml"),
+        target_override=None,
+        scope=InstallScope.PROJECT,
+        frozen=False,
+        logger=None,
+    )
+
+    overlay.select_personal_targets(ctx, user_scope=False)  # the policy refuses next
+
+    after = (local.read_bytes(), exclude.read_bytes(), personal.instruction_paths(project))
+    assert after == before, "a refused install retired the personal instructions"
+    for action in getattr(ctx, "personal_publish", None) or ():
+        action()  # the lockfile commits: the promoted harness's section goes
+    assert not local.exists()
+    assert personal.instruction_paths(project) == []
