@@ -295,14 +295,16 @@ def local_deployment_plan(ctx: InstallContext, local: Any) -> PackageDeploymentP
 
 
 def _personal_claimed(ctx, skill) -> frozenset[str]:
-    """This clone's unedited personal files, claimed for this run from its overlay receipt
-    (core.deployment_personal): APM's own, like the files the lock claims (#6608)."""
-    if not ctx.personal_targets:
-        return ctx.personal_claimed
+    """This clone's unedited personal files, and those of a harness promoted to the team
+    this run, claimed from its overlay receipt (core.deployment_personal): APM's own,
+    like the files the lock claims (#6608)."""
+    promoted = getattr(ctx, "promoted_claims", None) or {}
+    if not getattr(ctx, "personal_targets", ()) and not promoted:
+        return frozenset(getattr(ctx, "personal_claimed", ()) or ())
     from apm_cli.core.deployment_personal import adopt_personal_receipts
     from apm_cli.install.overlay_state import personal_claims
 
-    claims = personal_claims(ctx.project_root, ctx.personal_targets)
+    claims = {**promoted, **personal_claims(ctx.project_root, ctx.personal_targets)}
     session = getattr(skill, "_materialization_session", None)
     ctx.personal_claimed |= adopt_personal_receipts(session, claims, ctx.targets)
     ctx.managed_files |= ctx.personal_claimed  # the deploy writes them as APM's, too

@@ -45,6 +45,7 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
     in_git_checkout,
     load_receipt,
     lock_claims,
+    personal_claims,
     personal_entries,
     render_exclude,
     retire_personal,
@@ -651,6 +652,8 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
         return ()
     if is_previewing():
         return _preview_personal(ctx, split)
+    # A promoted harness's files stay for this install to adopt as the team's (R6).
+    ctx.promoted_claims = personal_claims(ctx.project_root, split.team)
     promote_personal(ctx.project_root, split.team)
     _remember_left_team(ctx.project_root, split.team)
     saved = read_saved_choice(ctx.project_root)

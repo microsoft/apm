@@ -74,6 +74,8 @@ class InstallContext:
     personal_targets: tuple[str, ...] = ()
     # This clone's personal files the deployment session claimed from its overlay receipt.
     personal_claimed: frozenset[str] = frozenset()
+    # Overlay claims of harnesses promoted to the team this run, read before promotion.
+    promoted_claims: dict[str, tuple[str, str]] = field(default_factory=dict)
     personal_source: str = ""
     personal_withheld: dict[str, frozenset[str]] = field(default_factory=dict)
     allow_insecure: bool = False
