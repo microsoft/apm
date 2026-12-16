@@ -497,7 +497,6 @@ def test_the_record_inputs_open_each_admin_chain_file_once(tmp_path, monkeypatch
     )
     for path in admin.iterdir():
         path.chmod(0o644)
-    monkeypatch.setattr(admin_source, "system_admin_policy_path", lambda: tmp_path / "none.yml")
     monkeypatch.setenv(admin_source.SEAM_ENV, str(admin / "policy.yml"))
     names = {"policy.yml", "parent.yml"}
     opened: list[str] = []
