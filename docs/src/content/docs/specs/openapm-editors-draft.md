@@ -171,26 +171,31 @@ it is.
 The #6299 decision
 (https://github.com/microsoft/apm/issues/6299#issuecomment-7762143608)
 requires each release cut to carry a migration ledger covering every
-requirement ID. The first 1.0.0 release candidate is **rc.2**. It adopts
-0.1.89 (`targets: []`), which the published
+requirement ID. The first 1.0.0 release candidate is **rc.2**. It is
+planned to adopt 0.1.89 (`targets: []`), which the published
 `manifest-1.0.0-rc.1.schema.json` rejects. Under the rc.1 note below, that
 resource stays published but is not listed in the cut, its `$id` is never
 reassigned, and rc.2 publishes `manifest-1.0.0-rc.2.schema.json` instead.
-This seed lists all 153 OpenAPM v0.1 requirements and the one new
-requirement the amendments above add. The editor completes it before the
+This seed lists all 153 OpenAPM v0.1 requirements and req-mf-030, the one new
+requirement that proposed amendment 0.1.89 adds. The editor completes it before the
 cut.
 
 - **Carried unchanged:** no amendment after the freeze touches it, and no
   v0.1 PROPOSED row names it.
 - **Carried; verdict note:** its text is unchanged, but an adopted
   amendment changes or clarifies what conforms.
-- **Revised** or **new:** an amendment above changes or adds its text.
+- **Revised** or **new:** an amendment changes or adds its text.
+- **Revised; to settle:** an amendment changes its text, and an older
+  v0.1 PROPOSED row also names it; the open amendment does not settle
+  that row.
+- **Pending registry entry (PR #N):** the amendment's row and text land
+  with that PR, which flips the ledger row to the plain number.
 - **To settle:** a v0.1 Appendix D row still marked (proposed) names it.
   The editor adopts or withdraws each such row before the cut.
 - **Waits on the 0.1.93 Section 9.3 panel:** not adopted until the panel
   and public comment close.
 
-Seed totals: 104 carried unchanged, 39 to settle, 7 revised, 2 carried; verdict note, 1 waits on the 0.1.93 Section 9.3 panel, 1 new.
+Seed totals: 102 carried unchanged, 41 to settle, 4 revised, 3 revised; to settle, 2 carried; verdict note, 1 waits on the 0.1.93 Section 9.3 panel, 1 new.
 
 | Requirement | Keyword | Section | Class | Amendments after the freeze | v0.1 PROPOSED rows naming it | Disposition in the cut |
 |---|---|---|---|---|---|---|
@@ -204,12 +209,12 @@ Seed totals: 104 carried unchanged, 39 to settle, 7 revised, 2 carried; verdict 
 | [req-mf-008](/apm/specs/openapm-v01/#req-mf-008) | MUST | 4.3.3 | consumer | - | - | carried unchanged |
 | [req-mf-009](/apm/specs/openapm-v01/#req-mf-009) | MUST | 4.3.4 | consumer | - | - | carried unchanged |
 | [req-mf-010](/apm/specs/openapm-v01/#req-mf-010) | MUST | 4.3.2 | consumer | - | - | carried unchanged |
-| [req-mf-011](/apm/specs/openapm-v01/#req-mf-011) | MUST | 4.3.2 | consumer | - | - | carried unchanged |
-| [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) | MUST | 4.3.6 | consumer | - | - | carried unchanged |
+| [req-mf-011](/apm/specs/openapm-v01/#req-mf-011) | MUST | 4.3.2 | consumer | - | 0.1.48 | to settle |
+| [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) | MUST | 4.3.6 | consumer | - | 0.1.48 | to settle |
 | [req-mf-013](/apm/specs/openapm-v01/#req-mf-013) | MUST | 4.5 | consumer | - | - | carried unchanged |
 | [req-mf-014](/apm/specs/openapm-v01/#req-mf-014) | MUST | 4.2.3 | producer | - | - | carried unchanged |
 | [req-mf-015](/apm/specs/openapm-v01/#req-mf-015) | MUST | 4.2.3 | producer | - | - | carried unchanged |
-| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | MUST | 4.3.5 | consumer | 0.1.93 (changed MUST; #4660 open) | - | waits on the 0.1.93 Section 9.3 panel |
+| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | MUST | 4.3.5 | consumer | 0.1.93 pending registry entry (PR #4660): changed MUST | - | waits on the 0.1.93 Section 9.3 panel |
 | [req-mf-017](/apm/specs/openapm-v01/#req-mf-017) | MUST | 4.7 | producer | - | - | carried unchanged |
 | [req-mf-018](/apm/specs/openapm-v01/#req-mf-018) | MUST | 4.6.1 | consumer | - | - | carried unchanged |
 | [req-mf-019](/apm/specs/openapm-v01/#req-mf-019) | MUST | 4.2.4 | consumer | - | 0.1.67 | to settle |
@@ -245,13 +250,13 @@ Seed totals: 104 carried unchanged, 39 to settle, 7 revised, 2 carried; verdict 
 | [req-lk-017](/apm/specs/openapm-v01/#req-lk-017) | MUST | 5.2 | consumer | - | 0.1.56, 0.1.80 | to settle |
 | [req-lk-018](/apm/specs/openapm-v01/#req-lk-018) | SHOULD | 5.5 | consumer | - | - | carried unchanged |
 | [req-lk-019](/apm/specs/openapm-v01/#req-lk-019) | MUST | 5.2 | consumer | - | - | carried unchanged |
-| [req-lk-020](/apm/specs/openapm-v01/#req-lk-020) | MUST | 5.2 | consumer | 0.1.89 (back-reference; #6613 open) | - | revised |
-| [req-lk-021](/apm/specs/openapm-v01/#req-lk-021) | MUST | 5.2 | consumer | 0.1.89 (back-reference; #6613 open) | - | revised |
+| [req-lk-020](/apm/specs/openapm-v01/#req-lk-020) | MUST | 5.2 | consumer | 0.1.89 pending registry entry (PR #6613): back-reference | - | revised |
+| [req-lk-021](/apm/specs/openapm-v01/#req-lk-021) | MUST | 5.2 | consumer | 0.1.89 pending registry entry (PR #6613): back-reference | - | revised |
 | [req-lk-022](/apm/specs/openapm-v01/#req-lk-022) | MUST | 5.2 | consumer | - | - | carried unchanged |
 | [req-lk-023](/apm/specs/openapm-v01/#req-lk-023) | MUST | 5.2.1 | consumer | - | 0.1.52 | to settle |
 | [req-lk-024](/apm/specs/openapm-v01/#req-lk-024) | MUST | 5.2 | consumer | - | 0.1.77, 0.1.84 | to settle |
 | [req-lk-025](/apm/specs/openapm-v01/#req-lk-025) | MUST | 5.2 | consumer | - | 0.1.83 | to settle |
-| [req-pl-001](/apm/specs/openapm-v01/#req-pl-001) | MUST | 6.1 | governance | 0.1.95 (revised; #6659 open) | 0.1.55, 0.1.85 | revised |
+| [req-pl-001](/apm/specs/openapm-v01/#req-pl-001) | MUST | 6.1 | governance | 0.1.95 pending registry entry (PR #6659): revised | 0.1.55, 0.1.85 | revised; to settle |
 | [req-pl-002](/apm/specs/openapm-v01/#req-pl-002) | MUST | 6.2 | governance | - | - | carried unchanged |
 | [req-pl-003](/apm/specs/openapm-v01/#req-pl-003) | MUST | 6.4 | governance | - | - | carried unchanged |
 | [req-pl-004](/apm/specs/openapm-v01/#req-pl-004) | MUST | 6.4 | governance | - | - | carried unchanged |
@@ -296,14 +301,14 @@ Seed totals: 104 carried unchanged, 39 to settle, 7 revised, 2 carried; verdict 
 | [req-pr-003](/apm/specs/openapm-v01/#req-pr-003) | MUST | 8.3 | consumer | - | - | carried unchanged |
 | [req-pr-004](/apm/specs/openapm-v01/#req-pr-004) | MUST | 7.8 | producer | - | - | carried unchanged |
 | [req-pr-005](/apm/specs/openapm-v01/#req-pr-005) | SHOULD | 7.8 | producer | - | - | carried unchanged |
-| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | MUST | 8.4 | consumer | 0.1.87 (verdict only); 0.1.94 (revised; #6608 open) | 0.1.45 | revised |
+| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | MUST | 8.4 | consumer | 0.1.87 (verdict only); 0.1.94 pending registry entry (PR #6608): revised | 0.1.45 | revised; to settle |
 | [req-tg-002](/apm/specs/openapm-v01/#req-tg-002) | MUST | 8.5 | consumer | - | - | carried unchanged |
 | [req-tg-003](/apm/specs/openapm-v01/#req-tg-003) | MUST | 8.5 | consumer | - | - | carried unchanged |
 | [req-tg-004](/apm/specs/openapm-v01/#req-tg-004) | MUST | 4.2.1 | consumer | - | - | carried unchanged |
 | [req-tg-005](/apm/specs/openapm-v01/#req-tg-005) | MUST | 8.5 | consumer | - | 0.1.56, 0.1.80 | to settle |
 | [req-tg-006](/apm/specs/openapm-v01/#req-tg-006) | MUST | 8.5 | consumer | - | - | carried unchanged |
 | [req-tg-007](/apm/specs/openapm-v01/#req-tg-007) | MUST | 8.5 | consumer | - | - | carried unchanged |
-| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | MUST | 8.5.3 | consumer | 0.1.87 (verdict only); 0.1.89 (revised; #6613 open) | - | revised |
+| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | MUST | 8.5.3 | consumer | 0.1.87 (verdict only); 0.1.89 pending registry entry (PR #6613): revised | - | revised |
 | [req-tg-009](/apm/specs/openapm-v01/#req-tg-009) | MUST | 8.5.1 | consumer | - | - | carried unchanged |
 | [req-tg-010](/apm/specs/openapm-v01/#req-tg-010) | MUST | 8.5.4 | consumer | - | - | carried unchanged |
 | [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) | MUST | 8.5.5 | consumer | - | - | carried unchanged |
@@ -315,7 +320,7 @@ Seed totals: 104 carried unchanged, 39 to settle, 7 revised, 2 carried; verdict 
 | [req-tg-017](/apm/specs/openapm-v01/#req-tg-017) | MUST | 8.5.9 | consumer | - | 0.1.44 | to settle |
 | [req-tg-018](/apm/specs/openapm-v01/#req-tg-018) | MUST | 8.5.10 | consumer | - | 0.1.58 | to settle |
 | [req-na-001](/apm/specs/openapm-v01/#req-na-001) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
-| [req-na-002](/apm/specs/openapm-v01/#req-na-002) | MUST | 8.5.11 | consumer | 0.1.89 (back-reference; #6613 open) | 0.1.66, 0.1.74 | revised |
+| [req-na-002](/apm/specs/openapm-v01/#req-na-002) | MUST | 8.5.11 | consumer | 0.1.89 pending registry entry (PR #6613): back-reference | 0.1.66, 0.1.74 | revised; to settle |
 | [req-na-003](/apm/specs/openapm-v01/#req-na-003) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
 | [req-na-004](/apm/specs/openapm-v01/#req-na-004) | MUST | 8.5.11 | consumer | - | 0.1.66, 0.1.74 | to settle |
 | [req-na-005](/apm/specs/openapm-v01/#req-na-005) | MUST | 8.5.11 | consumer | - | 0.1.66, 0.1.74 | to settle |
@@ -347,7 +352,7 @@ Seed totals: 104 carried unchanged, 39 to settle, 7 revised, 2 carried; verdict 
 | [req-rpl-002](/apm/specs/openapm-v01/#req-rpl-002) | MUST | 4.8.1 | consumer | - | 0.1.67 | to settle |
 | [req-rpl-003](/apm/specs/openapm-v01/#req-rpl-003) | MUST | 4.8.1 | consumer | - | - | carried unchanged |
 | [req-rpl-004](/apm/specs/openapm-v01/#req-rpl-004) | MUST | 4.8.1 | consumer | - | 0.1.54 | to settle |
-| req-mf-030 (new) | MUST | 4.2.1 | consumer | 0.1.89 (new; #6613 open) | - | new |
+| req-mf-030 (new) | MUST | 4.2.1 | consumer | 0.1.89 pending registry entry (PR #6613): new | - | new |
 
 ## OpenAPM 1.0.0-rc.1 notes
 
