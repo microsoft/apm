@@ -2298,6 +2298,49 @@ def test_a_record_is_written_only_against_the_admin_bytes_the_run_enforced(
     assert (_home(project) / "verdicts").exists() is not edited
 
 
+@pytest.mark.parametrize("source", ["admin", "cached-policy"])
+@pytest.mark.parametrize(
+    ("entry", "records"),
+    [
+        pytest.param(".github/../custom", False, id="dotdot-escape"),
+        pytest.param("./.github/../custom", False, id="dot-escape"),
+        pytest.param(".github//x", False, id="empty-segment"),
+        pytest.param(".github/agents", True, id="canonical-control"),
+    ],
+)
+def test_a_governed_directory_is_judged_as_the_scanner_resolves_it(
+    project: Path, monkeypatch: pytest.MonkeyPatch, source: str, entry: str, records: bool
+) -> None:
+    """#6724 N1: ``.github/../custom`` passed the target-root prefix test, but the
+    unmanaged-file scanner resolves it to custom/, outside the keyed trees, so a
+    record could replay without the deny. A non-canonical entry never records, for
+    the admin layer and a cached org policy alike (one owner); a canonical entry
+    under a target root still records (control)."""
+    import json
+    import time
+
+    document = f"unmanaged_files:\n  action: deny\n  directories: ['{entry}']\n"
+    if source == "admin":
+        from apm_cli.policy import admin_source
+
+        admin = project.parent / "admin" / "policy.yml"
+        admin.parent.mkdir()
+        admin.write_text(document, encoding="utf-8")
+        admin.chmod(0o644)
+        monkeypatch.setenv(admin_source.SEAM_ENV, str(admin))
+    else:
+        cache = project.parent / "cache" / "policy_v1"
+        cache.mkdir(parents=True)
+        (cache / "k.yml").write_text(
+            f"enforcement: warn\ncache:\n  ttl: 3600\n{document}", encoding="utf-8"
+        )
+        (cache / "k.meta.json").write_text(json.dumps({"cached_at": time.time()}), "utf-8")
+
+    _record()
+
+    assert (_home(project) / "verdicts").exists() is records
+
+
 def test_the_seam_notice_prints_once_per_install_with_the_recorder_armed(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:

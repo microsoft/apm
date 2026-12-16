@@ -349,7 +349,16 @@ class _FakeAclLibc:
 
     def acl_get_tag_type(self, entry, tag) -> int:
         acl, index = self._current
-        tag.contents.value = self.acls[acl][index]
+        tag.contents.value = self.acls[acl][index][0]
+        return 0
+
+    def acl_get_qualifier(self, entry):
+        _acl, index = self._current
+        return 1 + index  # a handle to the entry's principal
+
+    def mbr_uuid_to_id(self, qualifier, ident, kind) -> int:
+        acl, _index = self._current
+        _tag, kind.contents.value, ident.contents.value = self.acls[acl][qualifier - 1]
         return 0
 
     def acl_free(self, acl) -> int:
@@ -357,15 +366,24 @@ class _FakeAclLibc:
 
 
 _ALLOW, _DENY = 1, 2
+_UID, _GID = 0, 1
+_USER_ALLOW, _DENY_EVERYONE = (_ALLOW, _UID, 501), (_DENY, _GID, 12)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
 @pytest.mark.parametrize(
     ("where", "acl", "refused"),
     [
-        pytest.param("file", [_ALLOW], "extended access control list", id="file-allow"),
-        pytest.param("folder", [_DENY, _ALLOW], "extended access control list", id="folder-allow"),
-        pytest.param("file", [_DENY], None, id="deny-only"),
+        pytest.param("file", [_USER_ALLOW], "extended access control list", id="file-allow"),
+        pytest.param(
+            "folder", [_DENY_EVERYONE, _USER_ALLOW], "extended access control", id="folder-allow"
+        ),
+        pytest.param("file", [_DENY_EVERYONE], None, id="deny-only"),
+        # QL: an ALLOW naming a principal the walk trusts grants nothing new.
+        pytest.param("file", [(_ALLOW, _GID, 80)], None, id="admin-group-allow"),
+        pytest.param("file", [(_ALLOW, _UID, 0)], None, id="root-allow"),
+        pytest.param("file", [(_ALLOW, _GID, 20)], "non-administrator", id="staff-allow"),
+        pytest.param("file", [(_ALLOW, _GID, 12)], "non-administrator", id="everyone-allow"),
         pytest.param("file", errno.ENOENT, None, id="no-acl"),
         pytest.param("file", errno.EOPNOTSUPP, None, id="no-acl-support"),
         pytest.param("file", errno.EIO, "cannot have its access control list", id="eio"),
@@ -377,7 +395,9 @@ def test_a_macos_extended_acl_that_grants_access_is_refused(
     """#6724 S1: on macOS a 0644 file an administrator owns can still let a user write
     it through an extended ACL. An ALLOW entry on the file or any folder above it
     refuses; DENY entries, no ACL and a volume without ACL support (ENOTSUP) are
-    accepted; any other failure refuses. Cost: one acl_get_fd_np per checked descriptor."""
+    accepted, and so is an ALLOW for root or an administrator group (wheel, admin);
+    any other failure refuses. Cost: one acl_get_fd_np per checked descriptor, the
+    calls bound once per process."""
     import sys
 
     from apm_cli.policy import _mac_acl

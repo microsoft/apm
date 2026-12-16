@@ -410,6 +410,28 @@ def test_a_refused_bypass_in_json_audit_still_prints_the_json_error_document(
     assert admin.name in result.stderr and "is refused" in result.stderr, result.stderr
 
 
+def test_policy_org_without_an_org_policy_still_enforces_the_admin_file(
+    lifecycle_world: World,
+) -> None:
+    """#6724 N4 (a regression of S3, which no cell caught: S3's cells named only file
+    sources): ``audit --ci --policy org`` with no git remote is discovery, not a named
+    source, so under fetch_failure_default warn the loaded admin layer still stands
+    and the audit passes, as the explicit-source owner rules (audit_policy_is_required).
+    The admin layer is enforced: its deny still fails the audit for a denied package."""
+    world = lifecycle_world
+    assert _install(world, "project").returncode == 0
+    _admin_file(world, {"name": "admin", "version": "1.0", "dependencies": {"deny": ["no/*"]}})
+
+    result = driver.run(world, ["audit", "--ci", "--policy", "org"], scope="project")
+    _admin_file(world, _deny())
+    denied = driver.run(world, ["audit", "--ci", "--policy", "org"], scope="project")
+
+    assert result.returncode == 0, _output(result)
+    assert "could not be loaded" not in _output(result), _output(result)
+    assert denied.returncode != 0, _output(denied)
+    assert "denied by pattern" in _output(denied), _output(denied)
+
+
 #: Every command that honours APM_POLICY_DISABLE=1 (#6724 review): the deprecated
 #: ``deps update`` route reaches the install policy gate without the command helper.
 _ENV_BYPASS_COMMANDS = {

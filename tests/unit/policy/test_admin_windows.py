@@ -503,10 +503,17 @@ def test_a_directory_at_the_policy_path_is_judged_by_its_owner_first(
     policy.yml directory is a user-owned entry: ignored and named, never a refusal that
     fails every other user closed. An administrator-owned directory is still refused.
     Cost: unchanged, one open and one security read on the handle."""
+    from apm_cli.policy import admin_windows
+
+    real_open = admin_windows.open_no_reparse
     policy = _programdata(monkeypatch, tmp_path, "admin-owned")
     policy.mkdir()
     (_user_file_security if owner == "user" else _admin_file_security)(monkeypatch)
     _as_windows(monkeypatch)
+    if os.name == "nt":
+        # #6724 N5: os.open cannot open a directory on Windows; the real opener can
+        # (FILE_FLAG_BACKUP_SEMANTICS). The stand-in is for POSIX hosts only.
+        monkeypatch.setattr(admin_windows, "open_no_reparse", real_open)
 
     if owner == "user":
         with pytest.raises(admin_source.AdminFileAbsent):
@@ -542,6 +549,88 @@ def test_a_folder_that_cannot_be_inspected_is_refused_never_skipped(monkeypatch,
     assert "cannot be inspected" in failure[1], failure
     with pytest.raises(admin_source.AdminPolicyRefused, match="cannot be inspected"):
         admin_source.read_trusted(policy, system=True)
+
+
+@_POSIX_LINK
+def test_a_link_above_a_deeper_chain_folder_is_found_before_anything_below_it(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    """#6724 N2: for a chain file at ProgramData\\apm\\defaults\\nested\\base.yml
+    with ``defaults`` a link, the walk is top-down and lstat-only first: nothing below
+    the link (``defaults\\nested``, the file) is ever resolved or opened, so a link to
+    a share is never followed. Named once, absent. Cost: one lstat per folder down to
+    the link, no security read, no open."""
+    from apm_cli.policy import admin_windows
+
+    root = tmp_path / "ProgramData"
+    (root / "apm").mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "nested").mkdir(parents=True)
+    (elsewhere / "nested" / "base.yml").write_bytes(b"dependencies: {}\n")
+    (root / "apm" / "defaults").symlink_to(elsewhere, target_is_directory=True)
+    base = root / "apm" / "defaults" / "nested" / "base.yml"
+    monkeypatch.setattr(admin_windows, "known_program_data", lambda: str(root))
+    reads, inspected, opened = [], [], []
+    monkeypatch.setattr(admin_windows, "security_of_path", lambda path: reads.append(path))
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        inspected.append(Path(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    _as_windows(monkeypatch)
+    monkeypatch.setattr(admin_windows, "open_no_reparse", lambda path: opened.append(path))
+
+    with pytest.raises(admin_source.AdminFileAbsent):
+        admin_source.read_trusted(base, system=True)
+
+    below = root / "apm" / "defaults"
+    assert not [path for path in inspected if below in path.parents], inspected
+    assert opened == [] and reads == []
+    said = capsys.readouterr().out
+    assert said.count("is not admin-controlled") == 1 and "a link or junction" in said, said
+
+
+@pytest.mark.parametrize("case", ["user-creatable", "admin-only", "required"])
+def test_a_denied_open_is_absent_only_where_users_may_create_files(
+    monkeypatch, tmp_path, capsys, case
+) -> None:
+    """#6724 N3 (QL ruling a): in a folder where users may create files a user can plant
+    policy.yml with a private access list, so another user's denied open is named and
+    the layer is absent, never a cross-user refusal. In an admin-only folder, and for a
+    file named on purpose ([required], the seam), the denied open still refuses.
+    Cost: one folder security read, only on the denied open."""
+    import errno
+
+    from apm_cli.policy import admin_windows
+
+    root = tmp_path / "ProgramData"
+    (root / "apm").mkdir(parents=True)
+    policy = root / "apm" / "policy.yml"
+    policy.write_bytes(b"dependencies: {}\n")
+    apm_aces = _standard(_ace(USERS, 0x6)) if case == "user-creatable" else _standard()
+    facts = {
+        root: (SYSTEM, [admin_windows.Ace(*ace) for ace in _standard()]),
+        root / "apm": (ADMINS, [admin_windows.Ace(*ace) for ace in apm_aces]),
+    }
+    monkeypatch.setattr(admin_windows, "known_program_data", lambda: str(root))
+    monkeypatch.setattr(admin_windows, "security_of_path", lambda path: facts[Path(path)])
+    _as_windows(monkeypatch)
+
+    def denied(path):
+        raise OSError(errno.EACCES, "CreateFileW failed (5)", str(path))
+
+    monkeypatch.setattr(admin_windows, "open_no_reparse", denied)
+
+    if case == "user-creatable":
+        with pytest.raises(admin_source.AdminFileAbsent):
+            admin_source.read_trusted(policy, system=True)
+        said = capsys.readouterr().out
+        assert "Ignored admin policy" in said and "users may create files" in said, said
+    else:
+        with pytest.raises(admin_source.AdminPolicyRefused, match="cannot be read"):
+            admin_source.read_trusted(policy, system=case != "required")
 
 
 # L4: no apm folder under ProgramData costs no security read.
