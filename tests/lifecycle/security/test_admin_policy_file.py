@@ -109,26 +109,22 @@ def test_an_admin_file_anyone_can_change_is_refused_never_honoured(
     assert not _deployed(world, "user")
 
 
-def test_a_required_admin_file_whose_policy_cannot_load_fails_closed(
+def test_a_required_admin_file_whose_policy_cannot_resolve_fails_closed(
     lifecycle_world: World,
 ) -> None:
     world = lifecycle_world
-    path = "/policies/gone.yml"
-    world.services.script(SOURCE_HOST, path, 503, {"Content-Type": "text/yaml"}, b"down")
+    missing = world.root / "admin" / "missing-parent.yml"
     admin = _admin_file(
         world,
-        {
-            "name": "admin",
-            "version": "1.0",
-            "required": True,
-            "extends": f"https://{SOURCE_HOST}{path}",
-        },
+        {"name": "admin", "version": "1.0", "required": True, "extends": str(missing)},
     )
 
     result = _install(world, "user")
 
     assert result.returncode == 1, _output(result)
-    assert _output(result).count("[x]") >= 1 and admin.name in _output(result), _output(result)
+    named = [line for line in _output(result).splitlines() if "[x]" in line and admin.name in line]
+    assert len(named) == 1, _output(result)
+    assert "APM_POLICY_SOURCE" not in _output(result), _output(result)
     assert not _deployed(world, "user")
 
 
@@ -150,6 +146,8 @@ def test_a_required_admin_file_refuses_every_policy_bypass(
 
     assert result.returncode == 1, _output(result)
     said = _output(result)
+    assert said.count("[x]") == 1, said
+    assert "APM_POLICY_SOURCE" not in said, said
     assert admin.name in said and "administrator" in said, said
     assert not _deployed(world, "user")
 
@@ -165,3 +163,68 @@ def test_without_required_each_policy_bypass_works_as_today(
 
     assert result.returncode == 0, _output(result)
     assert _deployed(world, "user")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="req-pl-004 rejects a file leaf extending an https host; ruling pending on #6724",
+)
+def test_a_required_admin_file_uses_a_fresh_cached_policy_offline(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    path = "/policies/admin-allow.yml"
+    body = yaml.safe_dump(policy_documents()["allow"]).encode()
+    world.services.script(SOURCE_HOST, path, 200, {"Content-Type": "text/yaml"}, body)
+    _admin_file(
+        world,
+        {
+            "name": "admin",
+            "version": "1.0",
+            "required": True,
+            "extends": f"https://{SOURCE_HOST}{path}",
+        },
+    )
+    online = _install(world, "user")
+    assert online.returncode == 0, _output(online)
+    world.services.script(SOURCE_HOST, path, 503, {"Content-Type": "text/yaml"}, b"down")
+
+    offline = _install(world, "user")
+
+    assert offline.returncode == 0, _output(offline)
+    assert "[x]" not in _output(offline), _output(offline)
+
+
+def test_the_test_seam_says_so_once_on_every_command(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    admin = _admin_file(world, policy_documents()["allow"])
+
+    result = _install(world, "user")
+
+    lines = [line for line in _output(result).splitlines() if ADMIN_ENV in line]
+    assert len(lines) == 1 and lines[0].lstrip().startswith("[!]"), _output(result)
+    assert str(admin) in lines[0], lines
+
+
+def test_the_test_seam_is_never_labelled_admin(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    admin = _admin_file(world, policy_documents()["allow"])
+
+    status = driver.run(world, ["policy", "status", "--json"])
+
+    assert status.returncode == 0, _output(status)
+    assert f"test seam: {admin}" in status.stdout, status.stdout
+    for label in ('"admin"', '"system"', "admin policy file", "system policy file"):
+        assert label not in status.stdout.lower(), status.stdout
+
+
+def test_a_permissive_test_seam_never_loosens_a_stricter_policy(lifecycle_world: World) -> None:
+    """Add-only: an allow-everything seam file over a denying policy source stays denying."""
+    world = lifecycle_world
+    denying = world.root / "project-deny.yml"
+    denying.write_text(yaml.safe_dump(policy_documents()["deny-pkg"]), encoding="utf-8")
+    world.env["APM_POLICY_SOURCE"] = str(denying)
+    _admin_file(world, policy_documents()["allow"])
+
+    result = _install(world, "project")
+
+    assert result.returncode == 1, _output(result)
+    assert not _deployed(world, "project")

@@ -285,6 +285,34 @@ def discover_policy_with_chain(
     if policy_disabled_by_env():
         return PolicyFetchResult(outcome="disabled")
 
+    from .admin_source import compose_admin_layer, discover_admin_layer
+
+    admin, admin_failure = discover_admin_layer(
+        project_root, no_cache=no_cache, cache_only=cache_only
+    )
+    if admin_failure is not None:
+        return admin_failure
+    result = _discover_policy_below_admin(
+        project_root,
+        expected_hash=expected_hash,
+        policy_override=policy_override,
+        additive_sources=additive_sources,
+        no_cache=no_cache,
+        cache_only=cache_only,
+    )
+    return compose_admin_layer(project_root, admin, result)
+
+
+def _discover_policy_below_admin(
+    project_root: Path,
+    *,
+    expected_hash: str | None,
+    policy_override: str | None,
+    additive_sources: tuple[str, ...],
+    no_cache: bool,
+    cache_only: bool,
+) -> PolicyFetchResult:
+    """Every policy layer below the admin file, as discovery resolved it before #3703 slice 2."""
     # -- Resolve project-side hash pin (#827) --------------------------
     # An explicit *expected_hash* argument always wins (test seam, future
     # CLI override). Otherwise fall back to ``policy.hash`` in the

@@ -51,6 +51,8 @@ _KNOWN_TOP_LEVEL_KEYS = {
     "extends",
     "enforcement",
     "fetch_failure",
+    # Admin system policy file only (#3703, 0.1.97): fail closed, refuse bypasses.
+    "required",
     "cache",
     "dependencies",
     "mcp",

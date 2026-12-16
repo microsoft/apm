@@ -738,9 +738,23 @@ def explicit_policy_option(command):
 
 
 def refuse_no_policy_with_selected_source(no_policy: bool, *, user_scope: bool = False) -> None:
-    """``--no-policy`` cannot skip a policy the operator selected with APM_POLICY_SOURCE."""
+    """``--no-policy`` cannot skip a policy the operator selected with APM_POLICY_SOURCE.
+
+    Under a required admin policy file (#3703 slice 2) neither ``--no-policy``
+    nor ``APM_POLICY_DISABLE=1`` skips policy, at any scope.
+    """
+    from ..policy.admin_source import bypass_refusal, seam_notice
     from ..policy.discovery import policy_disabled_by_env
     from ..policy.selected_source import POLICY_SOURCE_ENV, selected_policy_source
+    from ..utils.console import _rich_error, _rich_warning
+
+    notice = seam_notice()
+    if notice is not None:
+        _rich_warning(notice, symbol="warning")
+    refusal = bypass_refusal(no_policy=no_policy, disabled_by_env=policy_disabled_by_env())
+    if refusal is not None:
+        _rich_error(refusal, symbol="error")
+        sys.exit(1)
 
     if not no_policy or user_scope or policy_disabled_by_env() or not selected_policy_source():
         return
