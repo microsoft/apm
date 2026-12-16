@@ -275,7 +275,9 @@ recorded on that row.
 - **Withdrawn:** the requirement is retired at the cut; its ID is never
   reassigned.
 - **Held for its Section 9.3 panel:** a row whose scope record demands
-  the Section 9.3 panel and public comment (0.1.48, 0.1.93). The rc.2
+  the Section 9.3 panel and public comment: 0.1.48 (panel #6759) and
+  0.1.93 (panel #4660). Such a row reads "held: pending Section 9.3
+  panel (#N); not adopted". The rc.2
   cut carries it marked "pending Section 9.3 panel; not adopted", and
   OpenAPM 1.0.0 is not cut until its panel adopts or withdraws it.
 - **Experimental appendix:** adopted into the appendix outside the
@@ -315,8 +317,8 @@ Seed totals:
 | [req-mf-008](/apm/specs/openapm-v01/#req-mf-008) | MUST | 4.3.3 | consumer | - | - | carried unchanged |
 | [req-mf-009](/apm/specs/openapm-v01/#req-mf-009) | MUST | 4.3.4 | consumer | - | - | carried unchanged |
 | [req-mf-010](/apm/specs/openapm-v01/#req-mf-010) | MUST | 4.3.2 | consumer | - | - | carried unchanged |
-| [req-mf-011](/apm/specs/openapm-v01/#req-mf-011) | MUST | 4.3.2 | consumer | - | 0.1.48 (held for panel) | held for its Section 9.3 panel |
-| [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) | MUST | 4.3.6 | consumer | - | 0.1.48 (held for panel) | held for its Section 9.3 panel |
+| [req-mf-011](/apm/specs/openapm-v01/#req-mf-011) | MUST | 4.3.2 | consumer | - | 0.1.48 (held: pending Section 9.3 panel (#6759); not adopted) | held for its Section 9.3 panel |
+| [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) | MUST | 4.3.6 | consumer | - | 0.1.48 (held: pending Section 9.3 panel (#6759); not adopted) | held for its Section 9.3 panel |
 | [req-mf-013](/apm/specs/openapm-v01/#req-mf-013) | MUST | 4.5 | consumer | - | - | carried unchanged |
 | [req-mf-014](/apm/specs/openapm-v01/#req-mf-014) | MUST | 4.2.3 | producer | - | - | carried unchanged |
 | [req-mf-015](/apm/specs/openapm-v01/#req-mf-015) | MUST | 4.2.3 | producer | - | - | carried unchanged |
