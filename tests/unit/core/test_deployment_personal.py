@@ -21,7 +21,7 @@ from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 from apm_cli.core.deployment_personal import adopt_personal_receipts
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.content_hash import compute_file_hash
-from apm_cli.utils.stat_token import ctime_is_change_time, stamp_of
+from apm_cli.utils.stat_token import platform_ctime_is_change_time, stamp_of
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I1")]
 
@@ -86,7 +86,7 @@ def test_an_unchanged_aged_personal_file_is_adopted_with_no_hash(
 
     assert adopted == frozenset({_RULE})
     # Windows ctime is the creation time: the token is never trusted, the file is hashed.
-    assert len(hashes) == (0 if ctime_is_change_time() else 1)
+    assert len(hashes) == (0 if platform_ctime_is_change_time() else 1)
     assert session._claims[_RULE] == [record]
     assert session._bindings["k"] == [_OWNER, f"sig:{_RULE}"]
 
