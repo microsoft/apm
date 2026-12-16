@@ -162,6 +162,12 @@ the author and target harness remain responsible for compliance.
   and the run still exits `0`. An MCP server is recorded as a self-defined
   `dependencies.mcp` entry; `env` and `headers` values are recorded by name
   only, as `${NAME}` references. Native settings files are never edited.
+  A following `apm install` leaves an adopted MCP entry that matches the
+  declaration in place and does not take it over: the entry stays yours,
+  `apm list` shows it as `declared and locked; the entry stays yours`, and
+  removing the declaration never deletes it. An entry that differs (for
+  example a literal secret where `apm.yml` now names `${NAME}`) is preserved
+  and reported as a conflict.
   `unsupported` means the file is not adopted as an APM package, not that it
   is invalid for its tool: a root `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md`
   stays in place untouched. Discovery checks root files and known target

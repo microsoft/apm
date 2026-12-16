@@ -207,6 +207,25 @@ def retain_native_receipt(
         native_hashes.setdefault(runtime, {})[name] = fingerprint
 
 
+def _as_run(client: Any, native: object) -> object:
+    """An unowned command entry as its harness runs it, when it omits ``type`` (#5478).
+
+    Only the adapter's documented default (``omitted_command_type``) fills an
+    ABSENT key; ``null``, a remote entry and every owned entry compare as written,
+    so equality never widens what APM may own.
+    """
+    default = getattr(client, "omitted_command_type", None)
+    if (
+        default is None
+        or not isinstance(native, dict)
+        or "type" in native
+        or "command" not in native
+        or "url" in native
+    ):
+        return native
+    return {**native, "type": default}
+
+
 def compare_native_mcp_connection(
     client: Any,
     name: str,
@@ -432,7 +451,9 @@ def compare_native_mcp_connection(
             isinstance(requested_native, dict)
             and client.json_identical(client.managed_server_config(requested_native), requested)
             if registry_request
-            else client.matches_managed_server_config(requested_native, requested)
+            else client.matches_managed_server_config(
+                requested_native if managed else _as_run(client, requested_native), requested
+            )
         )
         if matches_request:
             return (

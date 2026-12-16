@@ -201,6 +201,9 @@ def join(
     apm_mcp, claimed = mcp_items(layers, scan, (scan_ctx or {}).get("cwd"))
     items.extend(apm_mcp)
     seen: set[tuple[str, str | None]] = {(_norm(path), entry) for path, entry in claimed}
+    declared = {
+        (layer.scope, name): layer.declared_in for layer in layers for name in layer.declared_mcp
+    }
     for native in scan.items:
         if native.source.layer in APM_LAYERS:
             continue  # only the ledger makes an APM claim
@@ -214,6 +217,10 @@ def join(
         if not kept:
             continue
         item = replace(native, locations=tuple(kept), state="found")
+        declared_in = declared.get((item.scope, item.name)) if item.kind == "mcp" else None
+        if declared_in:
+            # Declared in apm.yml and locked, but APM never wrote it: still the user's.
+            item = replace(item, source=replace(item.source, declared_in=declared_in))
         if native.scope in unreadable:
             item = _not_checked(item)
         items.append(item)
