@@ -208,22 +208,27 @@ def retain_native_receipt(
 
 
 def _as_run(client: Any, native: object) -> object:
-    """An unowned command entry as its harness runs it, when it omits ``type`` (#5478).
+    """An unowned command entry as its harness runs it (#5478).
 
-    Only the adapter's documented default (``omitted_command_type``) fills an
-    ABSENT key; ``null``, a remote entry and every owned entry compare as written,
-    so equality never widens what APM may own.
+    Only adapter data fills it in: an ABSENT ``type`` reads as the documented
+    default (``omitted_command_type``), and at user scope an ABSENT key reads as
+    its ``unowned_user_omitted_fields`` value while a present empty object in
+    ``unowned_user_empty_fields`` reads as absent. ``null``, remote and owned
+    entries compare as written, so equality never widens what APM may own.
     """
-    default = getattr(client, "omitted_command_type", None)
-    if (
-        default is None
-        or not isinstance(native, dict)
-        or "type" in native
-        or "command" not in native
-        or "url" in native
-    ):
+    if not isinstance(native, dict) or "command" not in native or "url" in native:
         return native
-    return {**native, "type": default}
+    view = dict(native)
+    default = getattr(client, "omitted_command_type", None)
+    if default is not None and "type" not in view:
+        view["type"] = default
+    if getattr(client, "user_scope", False):
+        for key, value in getattr(client, "unowned_user_omitted_fields", {}).items():
+            view.setdefault(key, value)
+        for key in getattr(client, "unowned_user_empty_fields", ()):
+            if key in view and view[key] == {}:
+                del view[key]
+    return view
 
 
 def compare_native_mcp_connection(
