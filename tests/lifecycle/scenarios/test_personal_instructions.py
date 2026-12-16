@@ -10,6 +10,8 @@ line and no file. Team files and ``apm.lock.yaml`` never change.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -344,3 +346,91 @@ def test_a_personal_target_flag_writes_only_its_personal_file(
     assert _tracked(bob) == tracked, args
     if claude_md == "tracked":
         assert _RULE in (bob.project / _LOCAL).read_text(encoding="utf-8"), args
+
+
+_PERSONAL_PHASE = """
+import inspect
+from pathlib import Path
+from apm_cli.commands.compile import cli
+
+phase = cli._compile_personal_instructions
+accepted = inspect.signature(phase).parameters
+kwargs = {k: v for k, v in {"redirected": False, "local_only": False}.items() if k in accepted}
+phase(None, False, Path.cwd(), **kwargs)
+"""
+
+
+def _run_personal_phase(dev: Dev, *, timeout: float) -> subprocess.CompletedProcess:
+    """The compile command's personal phase alone, as its own process (the seam a
+    concurrent install or targets command races)."""
+    return subprocess.run(
+        [sys.executable, "-c", _PERSONAL_PHASE],
+        cwd=dev.project,
+        env=dict(dev.env),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def test_the_personal_phase_waits_for_the_lifecycle_lock_and_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    # Another APM command holds the lifecycle lock: the personal phase must not read
+    # or write overlay state, CLAUDE.local.md or the exclude block until it is free.
+    from filelock import FileLock
+
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    lock = FileLock(str(Path(bob.env["APM_HOME"]) / ".apm-lifecycle.lock"))
+    before = bob.snapshot()
+    exclude_file = bob.project / ".git" / "info" / "exclude"
+    exclude = exclude_file.read_bytes() if exclude_file.exists() else None
+
+    with lock.acquire(timeout=5):
+        with pytest.raises(subprocess.TimeoutExpired):
+            _run_personal_phase(bob, timeout=8)
+        assert bob.snapshot() == before
+        assert (exclude_file.read_bytes() if exclude_file.exists() else None) == exclude
+        assert not (bob.project / ".git" / "apm" / "harness-overlay.json").exists()
+
+    done = _run_personal_phase(bob, timeout=120)
+    assert done.returncode == 0, (done.stdout[-2000:], done.stderr[-2000:])
+    assert _RULE in (bob.project / _LOCAL).read_text(encoding="utf-8")
+
+
+def test_two_projects_in_one_worktree_keep_their_own_personal_files(tmp_path: Path) -> None:
+    # a/ (the team project at the root) and sub/ (a second project) both compile for
+    # a personal Claude: each keeps its record and its exact exclude line.
+    from tests.lifecycle.driver import driver_command, driver_env
+
+    world = TeamWorld(tmp_path)
+    ana = _team(world)
+    ana.write("sub/.apm/instructions/sub.instructions.md", _INSTRUCTION.replace(_RULE, "SUB RULE"))
+    ana.write("sub/CLAUDE.md", "# Sub\n")
+    ana.write("sub/apm.yml", "name: sub\nversion: 1.0.0\ntargets: [cursor]\n")
+    ana.commit_push("second project")
+    bob = world.dev("bob", harness="claude")
+
+    root = bob.apm("compile")
+    sub = subprocess.run(
+        [*driver_command("engine"), "compile"],
+        cwd=bob.project / "sub",
+        env=driver_env(bob.env, "engine"),
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    again = bob.apm("compile")
+
+    args = (_args(bob, root), sub.returncode, sub.stdout[-2000:], _args(bob, again))
+    assert root.returncode == 0 and sub.returncode == 0 and again.returncode == 0, args
+    assert _RULE in (bob.project / _LOCAL).read_text(encoding="utf-8"), args
+    assert "SUB RULE" in (bob.project / "sub" / _LOCAL).read_text(encoding="utf-8"), args
+    block = _exclude_block(bob)
+    assert exclude_pattern(_LOCAL) in block, (block, args)
+    assert exclude_pattern(f"sub/{_LOCAL}") in block, (block, args)
+    assert not [line for line in bob.status() if _LOCAL in line], (bob.status(), args)
