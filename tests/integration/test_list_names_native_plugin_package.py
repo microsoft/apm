@@ -17,6 +17,7 @@ from click.testing import CliRunner
 
 from apm_cli.cli import cli
 from apm_cli.deps.lockfile import LockedDependency, LockFile
+from apm_cli.lens.ci_scope import CI_ENV_VARS
 from apm_cli.models.dependency.reference import DependencyReference
 from apm_cli.native_plugins.record import NativePluginRecord
 from apm_cli.native_plugins.scopes import PROJECT_MARKETPLACE_PATH
@@ -136,6 +137,12 @@ def test_list_names_the_package_after_claude_cached_the_plugin(
     assert plugin["source"]["package"] == "acme/commit-commands", plugin
 
 
+def _outside_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``apm list`` reads only the project scope under CI; these cells need the user scope."""
+    for name in CI_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
 def _cache_in_claude(tmp_path: Path, plugin_id: str) -> None:
     """Claude Code's user install record lists *plugin_id* (it ran a session)."""
     installed = tmp_path / "home" / ".claude" / "plugins" / "installed_plugins.json"
@@ -153,6 +160,7 @@ def test_an_unreadable_user_lock_keeps_the_project_lock_package(
 ) -> None:
     """The folded entry is judged on its activating (project) scope first: a broken user
     lock cannot hide the readable project lock's claim (#6764 review)."""
+    _outside_ci(monkeypatch)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     _project(tmp_path, monkeypatch)
     apm_home = tmp_path / "home" / ".apm"
@@ -177,6 +185,7 @@ def test_a_project_override_keeps_the_user_lock_package(
 ) -> None:
     """A project settings entry overriding a user-installed APM plugin falls back to the
     user lock's claim instead of reading as untracked (#6764 review)."""
+    _outside_ci(monkeypatch)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     home = tmp_path / "home"
     home.mkdir()
@@ -225,6 +234,7 @@ def test_a_same_id_entry_of_another_harness_never_folds(
     """A Claude project declaration never folds into a Codex user cache entry with the same
     id: each keeps its own row and scope, so the project lock never judges the Codex entry
     (#6764 review)."""
+    _outside_ci(monkeypatch)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("CODEX_HOME", raising=False)
     home = tmp_path / "home"
