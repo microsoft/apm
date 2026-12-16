@@ -1295,16 +1295,6 @@ def _strip_extended_prefix(p: Path) -> Path:
     return p if stripped == s else Path(stripped)
 
 
-def strip_extended_prefix_text(text: str) -> str:
-    """*text* without a leading Windows ``\\\\?\\`` extended-length prefix, else as is.
-
-    The UNC spelling ``\\\\?\\UNC\\server\\share`` becomes ``\\\\server\\share``.
-    """
-    if text[:8].upper() == "\\\\?\\UNC\\":
-        return "\\\\" + text[8:]
-    return text[4:] if text.startswith("\\\\?\\") else text
-
-
 def _is_symlink_loop(exc: BaseException) -> bool:
     """Whether *exc* is a symlink loop: pathlib's RuntimeError, or ELOOP from the walk."""
     if isinstance(exc, OSError):
