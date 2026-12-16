@@ -659,5 +659,6 @@ def test_a_required_admin_layer_is_enforced_by_the_trust_reader_without_a_bypass
     result = _install(world, "project")
 
     said = _output(result)
+    assert result.returncode == 0, said
     assert "is refused" not in said and "Traceback" not in said, said
-    assert _EXEC_WITHHELD.search(said), said
+    assert _EXEC_WITHHELD.search(result.stdout + result.stderr), said
