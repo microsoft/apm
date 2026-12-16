@@ -58,6 +58,9 @@ def _hook_package(project: Path) -> str:
     (package / ".apm" / "hooks").mkdir(parents=True)
     (package / "apm.yml").write_text("name: guard\nversion: 1.0.0\n", "utf-8")
     (package / ".apm" / "hooks" / "pre.json").write_text(json.dumps(_HOOK), "utf-8")
+    # The script the hook runs ships with the package, so the hook integrates.
+    (package / ".apm" / "hooks" / "scripts").mkdir()
+    (package / ".apm" / "hooks" / "scripts" / "guard.sh").write_text("#!/bin/sh\nexit 0\n", "utf-8")
     return "./packages/guard"
 
 
@@ -81,6 +84,7 @@ def test_install_names_the_claude_hook_sidecar_it_writes(
     output = _install(project, monkeypatch)
 
     assert (project / ".claude" / "apm-hooks.json").is_file()
+    assert "Hook script not found" not in output, output
     # The one install tree line names the merged config and its sidecar together.
     assert "integrated -> .claude/settings.json, .claude/apm-hooks.json" in output, output
     assert output.isascii()
@@ -92,6 +96,7 @@ def test_install_names_the_claude_hook_sidecar_it_writes(
     sidecar = project / ".claude" / "apm-hooks.json"
     sidecar.write_text(json.dumps(json.loads(sidecar.read_text("utf-8"))), "utf-8")
     rewrite = _install(project, monkeypatch)
+    assert "Hook script not found" not in rewrite, rewrite
     assert rewrite.count(".claude/apm-hooks.json") == 1, rewrite
     assert "hook state updated -> .claude/apm-hooks.json" in rewrite, rewrite
     assert "hook integrated" not in rewrite, rewrite
