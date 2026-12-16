@@ -164,7 +164,9 @@ def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
         "empty `targets:` list states that package's own team choice under",
         "`targets:` list counts as none), a consumer MAY infer an",
         "a null or empty-string `targets:` value, a `targets:` token that is not",
-        "consumers built to that text (APM 0.41.0 and",
+        "consumers built to that text (APM releases before",
+        "activated set derives from that record. The deployed plugin roots and",
+        "selects no team target, and auto-detection does not apply to it",
         "consumer refuses every project that depends on it. Because an empty",
     )
 
