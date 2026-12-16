@@ -381,4 +381,16 @@ class StrictCell(probe.Cell):
             verdict = strict_verdict(self.harness, {}, self.evidence, hook=False)
             return [self.row(c, *verdict, {}) for c in CACHES]
         base = json.loads(json.dumps(self.evidence))
-        return [self.session(cache, base) for cache in CACHES]
+        rows = []
+        for cache in CACHES:
+            if cache != CACHES[0] and self.route == "apm":
+                # A later install and audit report again on their own (a repeat-install
+                # fast path must not drop the warning), never reusing the first run's;
+                # the session evidence starts from the install, never the earlier session.
+                self.evidence = json.loads(json.dumps(base))
+                self.evidence["apm_reports"] = None
+                if self.apm_install(plugin):
+                    self.evidence["apm_reports"] = self.apm_reports()
+                base = json.loads(json.dumps(self.evidence))
+            rows.append(self.session(cache, base))
+        return rows

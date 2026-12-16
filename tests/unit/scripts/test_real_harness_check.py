@@ -195,6 +195,33 @@ def test_a_strict_cell_fails_unless_apm_reports_the_policy_at_install_and_audit(
         assert len(problems) == 1 and problem in problems[0], problems
 
 
+@pytest.mark.parametrize(
+    "recorded",
+    [None, {"install": 0, "audit": 1, "audit_rc": 0}, {"install": 1, "audit": 1, "audit_rc": 2}],
+    ids=["never-recorded", "install-silent", "audit-exit-changed"],
+)
+def test_a_blocked_strict_session_never_exempts_the_apm_report(
+    tmp_path: Path, recorded: dict | None
+) -> None:
+    # VL: apm's report needs no harness auth, so a BLOCKED session (no token at PR
+    # time) still fails a missing or wrong report; without a token BLOCKED alone passes.
+    out = tmp_path / "out"
+    expected = tmp_path / "expected.json"
+    cell = "claude-strict-remote-only-apm-user-warm"
+    reports = {"install": 1, "audit": 1, "audit_rc": 0}
+    expected.write_text(
+        json.dumps({"cells": {cell: {"verdict": "DOES NOT LOAD", "reports": reports}}}),
+        encoding="utf-8",
+    )
+    _cell(out, cell, "BLOCKED", **({"apm_reports": recorded} if recorded else {}))
+
+    problems = probe.check(out, expected)
+
+    assert len(problems) == 1 and "expected apm reports" in problems[0], problems
+    _cell(tmp_path / "ok", cell, "BLOCKED", apm_reports=reports)
+    assert probe.check(tmp_path / "ok", expected) == []
+
+
 def test_committed_strict_apm_cells_pin_the_policy_report() -> None:
     """The remote-only apm cells report at install and audit; a permissive file never does."""
     expected = json.loads(
