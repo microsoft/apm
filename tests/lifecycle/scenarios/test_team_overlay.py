@@ -989,6 +989,40 @@ def test_promoting_a_personal_harness_retires_its_receipt_and_exclude_lines(
     oracles.harness_receives(bob, "cursor", ["review"], args=args)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands in for an unwritable exclude")
+@pytest.mark.parametrize("exclude", ["refused", "healthy"])
+def test_a_promotion_that_fails_midway_leaves_apm_yml_and_the_receipt_as_they_were(
+    tmp_path: Path, exclude: str
+) -> None:
+    # #6608 C3g (Copilot FSN2O, QL data): `apm targets add cursor` replaced apm.yml
+    # first, then promoted the personal state, so a .git/apm or exclude failure left
+    # apm.yml declaring cursor while cursor's receipt and exclude lines were half gone.
+    # Every promotion step that can fail runs first and the manifest is replaced last;
+    # on a failure both stay byte-equal. Control: a healthy exclude promotes.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    manifest, saved = (bob.project / "apm.yml").read_bytes(), state.read_bytes()
+    if exclude == "refused":
+        info = bob.project / ".git" / "info"
+        (info / "exclude").rename(info / "exclude.real")
+        (info / "exclude").symlink_to(info / "exclude.real")  # a linked exclude is refused
+
+    add = bob.apm("targets", "add", "cursor")
+
+    args = _args(bob, add)
+    if exclude == "healthy":
+        assert add.returncode == 0, args
+        assert b"cursor" in (bob.project / "apm.yml").read_bytes(), args
+        return
+    assert add.returncode != 0, args
+    assert (bob.project / "apm.yml").read_bytes() == manifest, args
+    assert state.read_bytes() == saved, args
+
+
 def test_a_harness_installed_later_is_named_once_and_never_picked_up(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)
