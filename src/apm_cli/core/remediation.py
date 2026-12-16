@@ -22,10 +22,21 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
+# What a double-quoted shell string still interprets: a command holding any of these is
+# never wrapped in double quotes, so pasting it with its delimiters runs nothing.
+_DOUBLE_QUOTE_ACTIVE = frozenset('$`\\"!')
+
 
 def delimiter(command: str) -> str:
-    """The quote a printed *command* is wrapped in: single, or double when it holds one."""
-    return '"' if "'" in command else "'"
+    """The quote a printed *command* is wrapped in (#6713).
+
+    Single quotes, as always; double quotes only for a command that holds a single quote
+    (a quoted path word) and nothing a double-quoted string would expand, so the
+    delimiter never nests and never turns pasted text into a substitution.
+    """
+    if "'" in command and _DOUBLE_QUOTE_ACTIVE.isdisjoint(command):
+        return '"'
+    return "'"
 
 
 @dataclass(frozen=True)

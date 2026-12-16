@@ -87,14 +87,16 @@ def _echo(shell: list[str], word: str, cwd: Path, *, stdin: bool) -> str:
 def test_a_root_word_round_trips_literally_and_never_nests(tmp_path: Path, root: str):
     """RA-048, #6713: the printed --root word is literal in bash (as a script and typed
     interactively, where '!' history-expands inside double quotes) and in sh: '$NAME', a
-    backtick, '!', a space and a quote never expand, and the tip's own delimiter never
-    appears inside the command it wraps."""
+    backtick, '!', a space and a quote never expand; the tip's delimiter is the one owner's
+    choice, double quotes only around text they cannot expand."""
     from apm_cli.install.local_edits import frozen_deployed_tip
 
     tip = frozen_deployed_tip([object()], [], repair="Tip: repair.", root=Path(root))
+    from apm_cli.core.remediation import delimiter
+
     command = _printed_restore(tip)
-    delimiter = '"' if "'" in command else "'"
-    assert delimiter not in command, tip
+    if delimiter(command) == '"':  # double only around text it cannot expand: no nesting
+        assert '"' not in command and "$" not in command, tip
     word = command.removeprefix("apm install --no-frozen --root ")
 
     assert _echo(["bash", "-c"], word, tmp_path, stdin=False) == root
@@ -134,3 +136,24 @@ def test_a_clause_delimits_its_command_through_the_one_owner(
 
     assert argv == shlex.split(command)
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs the printed command through a POSIX shell")
+def test_a_command_holding_a_substitution_stays_single_delimited_and_runs_nothing(tmp_path: Path):
+    """#6713: a printed command holding both a quoted word and $(...) keeps single quotes,
+    and its text pasted into bash runs nothing the word spells (PWNED is never created)."""
+    import subprocess
+
+    from apm_cli.core import remediation
+
+    command = "printf '%s' '.claude/skills/a/$(touch PWNED)'"
+    clause = remediation.RESTORE_EDITED.with_command(command).bind(subject="x").clause()
+    assert f"run '{command}' to " in clause, clause
+    printed = clause.split("run '", 1)[1].rsplit("' to ", 1)[0]
+
+    echoed = subprocess.run(
+        ["bash", "-c", printed], cwd=tmp_path, capture_output=True, text=True, check=True
+    )
+
+    assert echoed.stdout == ".claude/skills/a/$(touch PWNED)"
+    assert not (tmp_path / "PWNED").exists()

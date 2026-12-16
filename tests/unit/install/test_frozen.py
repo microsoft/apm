@@ -988,3 +988,25 @@ def test_a_windows_root_word_is_a_powershell_literal(root: str, word: str):
     from apm_cli.install.local_edits import _root_word
 
     assert _root_word(root, windows=True) == word
+
+
+@pytest.mark.parametrize(
+    ("command", "outer"),
+    [
+        ("apm install --root '/tmp/out dir'", '"'),
+        ("apm install --skill '.claude/skills/a/$(touch PWNED)'", "'"),
+        ("apm install --root '/tmp/a`b'", "'"),
+        ("apm install --root '/tmp/it'\\''s'", "'"),
+        ("apm install --root '/tmp/out\"dir'", "'"),
+        ("apm install --root '/tmp/apm!x'", "'"),
+        ("apm install --no-frozen", "'"),
+    ],
+    ids=["space", "substitution", "backtick", "single-quote", "double-quote", "history", "plain"],
+)
+def test_the_double_delimiter_never_wraps_text_a_shell_would_expand(command: str, outer: str):
+    """#6713: a printed command is wrapped in double quotes only when it holds a quoted word
+    and nothing a double-quoted string interprets ($, a backtick, a backslash, a double
+    quote, !), so pasting it together with its delimiters runs nothing it spells."""
+    from apm_cli.core.remediation import delimiter
+
+    assert delimiter(command) == outer
