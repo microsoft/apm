@@ -761,40 +761,23 @@ adopted in 1.0.0".
     (amendment 0.1.100, not adopted in 1.0.0)."
   - Closing sentence: "Otherwise, unknown keys warn and never fail
     parsing."
-- [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (0.1.93, held for panel
-  #4660). OpenAPM 1.0.0 is not cut until that panel adopts or withdraws
-  0.1.93. If it is withdrawn, the deviation reads: "APM admits a local
-  path anchored on its declaring manifest even when the path escapes the
-  project root through `..`, which OpenAPM 1.0.0 refuses (amendment
-  0.1.93, not adopted in 1.0.0). Unanchored user-scope input,
-  registry-declared paths and remote, symlink and destination escapes are
-  refused." If it is adopted, the partial ends only when APM meets every
-  clause (a) to (h) and a passing cell evidences each one. Each
-  conformance gap still open at the cut is listed as: "APM does not yet
-  meet req-mf-016 as amended by 0.1.93:" followed by the open items among
-  these:
-  - a same-repository child falls back to the declarer's symbolic ref when
-    no full commit is available, including after a ref-refresh error
-    (clause (e)(2));
-  - the refusal diagnostic can include resolved filesystem locations
-    (clause (e));
-  - an absolute `anchored_local_path` is recorded without install-output
-    disclosure (clause (h));
-  - it classifies a declarer by a source-string heuristic that treats an
-    unrecognised source as local, not by its Section 7.1 kind (clause
-    (e)(4)), until PR #6781 lands;
-  - a refused entry is skipped and the install exits zero (clause (e)),
-    until PR #6781 lands.
+- [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (0.1.93, adopted for
+  OpenAPM 1.0.0 final by maintainer decision of 2026-12-16, without a
+  Section 9.3 panel). The partial ends only when APM meets every clause
+  (a) to (h) and a passing cell evidences each one. PR #6781 (landed)
+  closed clause (e)(4) (a declarer whose Section 7.1 kind is unknown fails
+  closed), the clause (e) diagnostic and its non-zero exit on a refused
+  local path, the clause (e)(2) symbolic-ref fallback and the clause (h)
+  disclosure, so they carry no deviation text. Each conformance gap still
+  open at the cut is listed as: "APM does not yet meet req-mf-016 as
+  amended by 0.1.93:" followed by the open items among these:
+  - a frozen install does not compare a parent-pinned same-repository
+    child's locked commit with its parent's (clause (e)(2)), until PR
+    #6818 lands.
 
-  The last two items carry no deviation text once PR #6781 (signed, not
-  yet landed) lands: it makes a refused local path fail the install with a
-  non-zero exit, and a declarer whose Section 7.1 kind is unknown fail
-  closed instead of being treated as local. Per the Regent's ruling, the
-  non-zero exit closes before the final cut in any case.
-
-  Each evidence gap still open at the cut is listed as: "No passing cell
-  yet evidences req-mf-016 as amended by 0.1.93 for:" followed by the open
-  items among these:
+  Each evidence gap still open at the cut is listed as:
+  "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for:"
+  followed by the open items among these:
   - marketplace classification through marketplace resolution (clause
     (e)(3));
   - frozen anchor recompute (clause (h)).
