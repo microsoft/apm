@@ -619,3 +619,152 @@ def test_where_ctime_is_a_change_time_an_aged_member_is_served_without_a_hash(
 
     assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
     assert hashes == []
+
+
+_AT = 1_700_000_000 * 1_000_000_000  # a whole even second
+
+
+def _token(ctime_ns: int) -> tuple[int, int, int, int, int]:
+    """A stat token whose mtime is old and whose ctime is *ctime_ns*."""
+    return (1, 2, 3, ctime_ns - 10_000_000_000, ctime_ns)
+
+
+def test_on_a_nanosecond_grain_a_stamp_ages_out_after_the_short_window() -> None:
+    """A sub-millisecond ctime marks a fine-grained filesystem: the token is trusted
+    once the short window has passed, so a back-to-back re-install hashes nothing."""
+    from apm_cli.utils.stat_token import FINE_RACY_NS, RACY_NS, trusted
+
+    stamp = _token(_AT + 123_457)
+    assert trusted(stamp, stamp[4] + FINE_RACY_NS, ctime_is_change_time=True, host_clock=True)
+    assert FINE_RACY_NS < RACY_NS
+
+
+def test_on_a_two_second_grain_a_stamp_keeps_the_full_window() -> None:
+    """A ctime on a whole second (FAT, HFS+, exFAT) keeps the 2 s window."""
+    from apm_cli.utils.stat_token import FINE_RACY_NS, RACY_NS, trusted
+
+    stamp = _token(_AT)
+    assert not trusted(stamp, _AT + FINE_RACY_NS, ctime_is_change_time=True, host_clock=True)
+    assert not trusted(stamp, _AT + RACY_NS - 1, ctime_is_change_time=True, host_clock=True)
+    assert trusted(stamp, _AT + RACY_NS, ctime_is_change_time=True, host_clock=True)
+
+
+def test_a_same_tick_edit_inside_the_short_window_is_still_hashed() -> None:
+    """On a fine grain a token verified inside the short window stays racy: a
+    same-size edit in that tick could keep the whole token."""
+    from apm_cli.utils.stat_token import FINE_RACY_NS, trusted
+
+    stamp = _token(_AT + 123_457)
+    assert not trusted(
+        stamp, stamp[4] + FINE_RACY_NS - 1, ctime_is_change_time=True, host_clock=True
+    )
+    assert not trusted(stamp, stamp[4], ctime_is_change_time=True, host_clock=True)
+
+
+def test_a_back_to_back_reseal_on_a_fine_grain_serves_without_a_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A member copied just before the previous run, verified once the short window
+    has passed, is served without hashing it again (the re-install's steady state)."""
+    import hashlib
+
+    from apm_cli.utils.sealed_files import read_sealed, seal_image
+    from apm_cli.utils.stat_token import FINE_RACY_NS, stamp_of
+
+    image = tmp_path / "image"
+    member = image / "skills" / "a" / "SKILL.md"
+    member.parent.mkdir(parents=True)
+    member.write_bytes(b"---\nname: a\n---\n")
+    if os.stat(member).st_ctime_ns % 1_000_000 == 0:
+        pytest.skip("this filesystem's ctime has a coarse grain")
+    time.sleep(FINE_RACY_NS * 1.5 / 1e9)
+    rel = "skills/a/SKILL.md"
+    verified_at = time.time_ns()
+    seal_image(
+        image,
+        {},
+        {rel: hashlib.sha256(member.read_bytes()).hexdigest()},
+        owner="probe",
+        stamps={rel: stamp_of(os.stat(member))},
+        verified_at={rel: verified_at},
+        ctime_is_change_time=True,
+    )
+    hashes: list[int] = []
+    real_sha256 = hashlib.sha256
+    monkeypatch.setattr(hashlib, "sha256", lambda *a: hashes.append(1) or real_sha256(*a))
+
+    assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
+    assert hashes == []
+
+
+def test_a_filesystem_not_stamped_by_this_host_keeps_the_full_window() -> None:
+    """A network server stamps with its own clock: without host_clock a fine-grained
+    token keeps the 2 s window, so a skew past the short window trusts nothing."""
+    from apm_cli.utils.stat_token import FINE_RACY_NS, RACY_NS, trusted
+
+    stamp = _token(_AT + 123_457)
+    assert not trusted(stamp, stamp[4] + FINE_RACY_NS, ctime_is_change_time=True)
+    assert not trusted(stamp, stamp[4] + RACY_NS - 1, ctime_is_change_time=True)
+    assert trusted(stamp, stamp[4] + RACY_NS, ctime_is_change_time=True)
+
+
+@pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason="statfs allowlist")
+def test_this_hosts_temporary_folder_is_stamped_by_its_clock(tmp_path: Path) -> None:
+    from apm_cli.utils.stat_token import clock_is_host
+
+    assert clock_is_host(tmp_path) is True
+
+
+@pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason="statfs allowlist")
+@pytest.mark.parametrize("f_type", [0x6969, 0xFE534D42, 0x12345678], ids=["nfs", "smb2", "unknown"])
+def test_a_network_or_unknown_filesystem_keeps_the_full_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, f_type: int
+) -> None:
+    """statfs (faked at the ctypes boundary) reports nfs, smb2 or an unknown type, or
+    no MNT_LOCAL on macOS: the seal judges the host clock absent, so a fine-grained
+    member copied past the short window is still racy and hashed."""
+    import ctypes
+    import hashlib
+
+    from apm_cli.utils.sealed_files import read_sealed, seal_image
+    from apm_cli.utils.stat_token import FINE_RACY_NS, clock_is_host, stamp_of
+
+    class _Libc:
+        def __getitem__(self, name: str):
+            raise AttributeError(name)
+
+        @staticmethod
+        def statfs(path: bytes, buffer) -> int:
+            if sys.platform == "darwin":
+                buffer[64:68] = (0).to_bytes(4, sys.byteorder)
+            else:
+                width = ctypes.sizeof(ctypes.c_long)
+                buffer[0:width] = f_type.to_bytes(width, sys.byteorder)
+            return 0
+
+    monkeypatch.setattr(ctypes, "CDLL", lambda *a, **k: _Libc())
+    assert clock_is_host(tmp_path) is False
+
+    image = tmp_path / "image"
+    member = image / "skills" / "a" / "SKILL.md"
+    member.parent.mkdir(parents=True)
+    member.write_bytes(b"---\nname: a\n---\n")
+    if os.stat(member).st_ctime_ns % 1_000_000 == 0:
+        pytest.skip("this filesystem's ctime has a coarse grain")
+    time.sleep(FINE_RACY_NS * 1.5 / 1e9)
+    rel = "skills/a/SKILL.md"
+    seal_image(
+        image,
+        {},
+        {rel: hashlib.sha256(member.read_bytes()).hexdigest()},
+        owner="probe",
+        stamps={rel: stamp_of(os.stat(member))},
+        verified_at={rel: time.time_ns()},
+        ctime_is_change_time=True,
+    )
+    hashes: list[int] = []
+    real_sha256 = hashlib.sha256
+    monkeypatch.setattr(hashlib, "sha256", lambda *a: hashes.append(1) or real_sha256(*a))
+
+    assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
+    assert hashes == [1]

@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-from apm_cli.utils.stat_token import stamp_of
+from apm_cli.utils.stat_token import clock_is_host, stamp_of
 from apm_cli.utils.stat_token import trusted as stamp_trusted
 
 _LOCK = threading.Lock()
@@ -37,6 +37,8 @@ _STAMPS: dict[str, tuple[int, ...]] = {}
 # window before its own read, and never on Windows, where ctime is the creation
 # time); any other member is hashed at every read.
 _TRUSTED: set[str] = set()
+# Member -> whether this host's clock stamps its filesystem (judged once per seal).
+_HOST_CLOCK: dict[str, bool] = {}
 _ROOTS: dict[str, str] = {}
 # Root -> (dependency key, the token its seal returned): integrate binds to that object.
 _SEALS: dict[str, tuple[str, object]] = {}
@@ -88,6 +90,7 @@ def reset() -> None:
         _MEMBERS.clear()
         _STAMPS.clear()
         _TRUSTED.clear()
+        _HOST_CLOCK.clear()
         _ROOTS.clear()
         _SEALS.clear()
         _ROOT_MEMBERS.clear()
@@ -105,12 +108,16 @@ def seal_image(
     stamps: dict[str, tuple[int, ...]] | None = None,
     verified_at: dict[str, int] | None = None,
     ctime_is_change_time: bool | None = None,
+    host_clock: bool | None = None,
 ) -> object:
     """Serve *files* (relative path -> bytes) and bind *members* (relative path -> sha256).
 
     *ctime_is_change_time* states the platform's ctime rule (default: this
     platform's, :func:`apm_cli.utils.stat_token.platform_ctime_is_change_time`);
     where ctime is the creation time no token is trusted and every read hashes.
+    *host_clock* says whether this host's clock stamps *root*'s filesystem
+    (default: one :func:`apm_cli.utils.stat_token.clock_is_host` per seal); only
+    then may a fine-grained stamp age out in the short window.
     *owner* names the plugin in a refusal. *stamps* (relative path ->
     ``(st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns)`` of the file the digest
     was taken from) lets
@@ -122,6 +129,8 @@ def seal_image(
     until the image is unsealed or sealed again.
     """
     token = object()
+    if host_clock is None:
+        host_clock = bool(stamps) and clock_is_host(root)
     with _LOCK:
         for base in _forms(root):
             _ROOTS[base] = owner or Path(root).name
@@ -135,11 +144,15 @@ def seal_image(
             for relative, stamp in (stamps or {}).items():
                 member = _key(os.path.join(base, relative))
                 _STAMPS[member] = stamp
+                _HOST_CLOCK[member] = host_clock
                 # Judged at this member's own read, never at the seal: hashing the
                 # rest of an image may take longer than the racy window.
                 read_at = (verified_at or {}).get(relative)
                 if read_at is not None and stamp_trusted(
-                    stamp, read_at, ctime_is_change_time=ctime_is_change_time
+                    stamp,
+                    read_at,
+                    ctime_is_change_time=ctime_is_change_time,
+                    host_clock=host_clock,
                 ):
                     _TRUSTED.add(member)
                 else:
@@ -172,6 +185,7 @@ def unseal_image(root: str | Path) -> None:
                 _MEMBERS.pop(key, None)
                 _STAMPS.pop(key, None)
                 _TRUSTED.discard(key)
+                _HOST_CLOCK.pop(key, None)
             for directory in _ROOT_DIRS.pop(base, ()):
                 _DIR_MEMBERS.pop(directory, None)
             prefix = base + os.sep
@@ -276,6 +290,7 @@ def read_sealed(path: str | Path, *, ctime_is_change_time: bool | None = None) -
     with _LOCK:
         stamp = _STAMPS.get(member)
         trusted = member in _TRUSTED
+        host_clock = _HOST_CLOCK.get(member, False)
     # The open descriptor still shows the very file the digest was taken from, and
     # that file was not written inside the seal's mtime tick.
     # The descriptor is stamped before and after the read: an edit landing during
@@ -288,7 +303,9 @@ def read_sealed(path: str | Path, *, ctime_is_change_time: bool | None = None) -
         raise changed_error(path)
     # Verified once, the stamp is trusted for later reads only after its timestamp
     # tick has passed: inside it a same-size edit can keep the whole stamp.
-    if matches and stamp_trusted(stamp, read_at, ctime_is_change_time=ctime_is_change_time):
+    if matches and stamp_trusted(
+        stamp, read_at, ctime_is_change_time=ctime_is_change_time, host_clock=host_clock
+    ):
         with _LOCK:
             _TRUSTED.add(member)
     return data
