@@ -209,3 +209,41 @@ def test_a_sealed_prompt_edited_to_match_a_local_target_is_refused_not_adopted(
             KNOWN_TARGETS["copilot"], info, tmp_path, force=False, managed_files=None
         )
     assert target.read_text(encoding="utf-8") == edited
+
+
+def test_a_sealed_agent_turned_invalid_utf8_is_refused_not_skipped(tmp_path: Path) -> None:
+    """Agent discovery classifies each source by reading it: a sealed agent edited
+    after the keep (here into invalid UTF-8) must raise the sealed-image refusal,
+    never be skipped with a warning so the install omits it under the kept digest."""
+    from datetime import datetime
+
+    from apm_cli.integration.agent_integrator import AgentIntegrator
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.models.apm_package import (
+        APMPackage,
+        GitReferenceType,
+        PackageInfo,
+        ResolvedReference,
+    )
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, ".apm/agents/a.agent.md", _ORIGINAL)
+    image = member.parents[2]
+    member.write_bytes(b"---\ndescription: x\n---\n\xff\xfe not utf-8\n")
+    package = APMPackage(name="kit", version="1.0.0", package_path=image, source="./kit")
+    info = PackageInfo(
+        package=package,
+        install_path=image,
+        resolved_reference=ResolvedReference(
+            original_ref="main",
+            ref_type=GitReferenceType.BRANCH,
+            resolved_commit="abc123",
+            ref_name="main",
+        ),
+        installed_at=datetime.now().isoformat(),
+    )
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        AgentIntegrator().integrate_agents_for_target(
+            KNOWN_TARGETS["copilot"], info, tmp_path, force=False, managed_files=None
+        )
