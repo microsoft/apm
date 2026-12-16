@@ -776,6 +776,57 @@ def test_a_denied_open_is_absent_only_where_users_may_create_files(
             admin_source.read_trusted(policy, system=case != "required")
 
 
+def test_a_handle_that_opened_but_cannot_be_inspected_refuses_never_reads_absent(
+    monkeypatch, tmp_path
+) -> None:
+    """#6724 S6: CreateFileW opened the file, then GetFileInformationByHandleEx failed;
+    that was reported as EACCES, the denied-open case N3 reads as an absent user plant,
+    so in a folder users may create files in a genuine (even required) admin policy was
+    skipped. An inspection failure after a successful open is EIO: it refuses. Only
+    kernel32 and msvcrt are replaced; open_no_reparse and the reader decide for real."""
+    import ctypes
+    import errno
+    import types
+
+    from apm_cli.policy import _win_security, admin_windows
+
+    closed = []
+
+    class _Kernel32:
+        class _Call:
+            def __init__(self, fn):
+                self.fn = fn
+
+            def __call__(self, *args):
+                return self.fn(*args)
+
+        def __init__(self):
+            self.CreateFileW = self._Call(lambda *a: 7)
+            self.GetFileInformationByHandleEx = self._Call(lambda *a: 0)
+            self.CloseHandle = self._Call(lambda handle: closed.append(handle) or 1)
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: _Kernel32(), raising=False)
+    monkeypatch.setitem(sys.modules, "msvcrt", types.ModuleType("msvcrt"))
+    root = tmp_path / "ProgramData"
+    (root / "apm").mkdir(parents=True)
+    policy = root / "apm" / "policy.yml"
+    facts = {
+        root: (SYSTEM, [admin_windows.Ace(*ace) for ace in _standard()]),
+        root / "apm": (ADMINS, [admin_windows.Ace(*ace) for ace in _standard(_ace(USERS, 0x6))]),
+    }
+    monkeypatch.setattr(admin_windows, "known_program_data", lambda: str(root))
+    monkeypatch.setattr(admin_windows, "security_of_path", lambda path: facts[Path(path)])
+
+    with pytest.raises(OSError) as raised:
+        _win_security.open_no_reparse(policy)
+    monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
+    with pytest.raises(admin_source.AdminPolicyRefused):
+        admin_source.read_trusted(policy, system=True)
+
+    assert raised.value.errno == errno.EIO, raised.value
+    assert closed == [7, 7]  # the handle is closed on each failure, never leaked
+
+
 # L4: no apm folder under ProgramData costs no security read.
 def test_an_absent_apm_folder_reads_absent_without_a_security_read(monkeypatch, tmp_path) -> None:
     from apm_cli.policy import admin_windows
