@@ -788,8 +788,13 @@ def keep_edited_promoted(ctx, conflicts) -> list:
             remaining.append(conflict)
         elif conflict.path not in kept:
             kept.append(conflict.path)
-    # The deploy keeps each one with its own single "Kept ... edited" line.
+    # The deploy keeps each one with its own single "Kept ... edited" line, so the
+    # generic skipped-files count never names it again and the summary counts it (R8b).
     ctx.promoted_kept = (*getattr(ctx, "promoted_kept", ()), *kept)
+    if kept and ctx.diagnostics is not None:
+        ctx.diagnostics.retract_skips(kept)
+    if kept and ctx.logger is not None and hasattr(ctx.logger, "record_kept_edited"):
+        ctx.logger.record_kept_edited(len(kept))
     return remaining
 
 

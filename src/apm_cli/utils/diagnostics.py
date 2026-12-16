@@ -96,6 +96,7 @@ class DiagnosticCollector:
     def __init__(self, verbose: bool = False) -> None:
         self.verbose = verbose
         self._diagnostics: list[Diagnostic] = []
+        self._named_elsewhere: frozenset[str] = frozenset()
         self._warned_once: set[tuple[str, str]] = set()
         self._lock = threading.Lock()
 
@@ -105,6 +106,8 @@ class DiagnosticCollector:
 
     def skip(self, path: str, package: str = "") -> None:
         """Record a collision skip (file exists, not managed by APM)."""
+        if self._covers(path):
+            return
         with self._lock:
             self._diagnostics.append(
                 Diagnostic(
@@ -113,6 +116,29 @@ class DiagnosticCollector:
                     package=package,
                 )
             )
+
+    def retract_skips(self, paths) -> None:
+        """Withdraw collision skips for files another line already names (#6608 R8b).
+
+        A skip for a kept path, or for the skill folder holding it, is dropped now
+        and refused later in the run, so the generic skipped-files count never
+        names that file a second time.
+        """
+        kept = {str(path).replace("\\", "/") for path in paths}
+        if not kept:
+            return
+        with self._lock:
+            self._named_elsewhere = self._named_elsewhere | kept
+            self._diagnostics = [
+                d
+                for d in self._diagnostics
+                if d.category != CATEGORY_COLLISION or not self._covers(d.message)
+            ]
+
+    def _covers(self, path: str) -> bool:
+        folder = path.replace("\\", "/").rstrip("/")
+        named = self._named_elsewhere
+        return folder in named or any(kept.startswith(f"{folder}/") for kept in named)
 
     def overwrite(self, path: str, package: str = "", detail: str = "") -> None:
         """Record a sub-skill or file overwrite."""

@@ -660,6 +660,16 @@ def test_widening_the_team_skips_an_edited_personal_file_and_names_it_once(
     output = result.stdout + result.stderr
     named = [line for line in output.splitlines() if edited_rel in line]
     assert len(named) == 1 and "[!]" in named[0], (named, args)
+    # R8b (QL, INT): the kept file is not counted again by the generic skipped-files
+    # line, the run never reports "No changes", and the promoted path is team output
+    # now: it leaves APM's exclude block, so git and audit both see the local edit.
+    assert "skipped -- local files exist" not in output, args
+    assert "No changes" not in output, args
+    assert f"/{edited_rel}" not in (_exclude_block(bob) or []), args
+    assert any(edited_rel in line for line in bob.status()), (bob.status(), args)
+    audit = bob.apm("audit")
+    drift = audit.stdout.split("Drift detected", 1)
+    assert len(drift) == 2 and edited_rel in drift[1], _args(bob, audit)
     assert all(ord(c) < 128 for c in output), args
 
 
