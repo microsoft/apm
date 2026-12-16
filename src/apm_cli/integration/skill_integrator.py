@@ -1295,10 +1295,11 @@ class SkillIntegrator(BaseIntegrator):
             if not target.supports("skills"):
                 continue
 
-            # The first successful TEAM target owns result/diagnostics; a personal copy is
-            # named on its package's personal line only (#6608 R5).
+            # The first successful TEAM root owns result/diagnostics, judged by every harness
+            # sharing it (as _distinct_skill_roots does); a personal-only copy is named on its
+            # package's personal line (#6608 R5).
             root = self._target_skills_root(target, project_root).resolve()
-            is_primary = primary_skill_md is None and not personal_writer(target.name)
+            is_primary = primary_skill_md is None and not personal_writer(*sharers[root])
             target_skill_dir = self._target_skill_dir(target, project_root, skill_name)
 
             # Security: validate name + containment + symlink rejection.
