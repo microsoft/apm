@@ -180,6 +180,39 @@ def personal_target(ctx, target) -> bool:
     return getattr(target, "name", target) in (getattr(ctx, "personal_targets", ()) or ())
 
 
+def planned_harness(ctx, owners, personal):
+    """``(record, target) -> harness`` whose plan holds the record's output (#6608 C3d).
+
+    A path on a team harness's root (a shared root such as .agents/skills) is that
+    team harness's only when the record's package deploys to it; a dependency that
+    apm.yml ``targets:`` restricts to personal harnesses stays theirs, whichever
+    sharer the write was tagged for. *owners* maps team roots to team harnesses.
+    """
+    from apm_cli.core.target_detection import canonical_target_token
+    from apm_cli.install.harness_overlay import _team_owner, _under, team_read_roots
+    from apm_cli.install.package_resolution import effective_dependency_selection
+
+    package = getattr(ctx, "apm_package", None)
+    deps = {d.get_unique_key(): d for d in (package.get_all_apm_dependencies() if package else ())}
+    team = set(owners.values())
+
+    def harness_of(record, target: str) -> str:
+        subset = effective_dependency_selection(deps.get(record.active_owner)).target_subset
+        allowed = None if subset is None else {canonical_target_token(n) for n in subset}
+        path = record.locator.value
+        if target not in team:
+            owner = _team_owner(path, owners)
+            return owner if owner and (allowed is None or owner in allowed) else target
+        if allowed is None or target in allowed:
+            return target
+        sharers = sorted(allowed & (team | set(personal)))
+        return next(
+            (n for n in sharers if any(_under(path, r) for r in team_read_roots([n]))), target
+        )
+
+    return harness_of
+
+
 def team_paths(ctx, paths, project_root: Path) -> list:
     """*paths* without those on folders only a personal harness writes (R5): the team's
     "Skill integrated -> ..." line never names a personal copy twice."""
