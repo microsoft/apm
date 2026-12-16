@@ -6261,9 +6261,14 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/registry/client.py::SimpleRegistryClient._refuse_direct_egress_when_proxy_only | apm config set mcp-registry-url",
-      "command": "apm config set mcp-registry-url",
-      "placeholders": []
+      "id": "src/apm_cli/registry/client.py::SimpleRegistryClient._refuse_direct_egress_when_proxy_only | apm config set mcp-registry-url <url>",
+      "command": "apm config set mcp-registry-url <url>",
+      "placeholders": [
+        "<url>"
+      ],
+      "catalog": [
+        "mcp-registry-url-set"
+      ]
     },
     {
       "id": "src/apm_cli/registry/client.py::mcp_registry_recovery_hint | apm config get mcp-registry-url",
