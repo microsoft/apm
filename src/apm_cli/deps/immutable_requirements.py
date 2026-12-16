@@ -129,6 +129,8 @@ class ImmutableRequirements:
         # and each edge's declared range: a download rewrites it to a tag in place.
         self._range_nodes: set[int] = set()
         self._declared: list[tuple[DependencyReference, str]] = []
+        # Range edges in admission order: the BFS queue order a conflict is found in.
+        self._order: list[tuple[str, _Requirement]] = []
         # One tag listing per package per install, shared by every pass (#6797).
         self._releases: dict[str, list[tuple[SemVer, str]]] = {} if releases is None else releases
         # Pinned packages: the refs that record the pick, and whether the row is root.
@@ -164,6 +166,7 @@ class ImmutableRequirements:
         if dep.ref_kind == "semver":
             self._range_nodes.add(id(node))
             self._declared.append((dep, dep.reference))
+            self._order.append((key, requirement))
             self._ranges.setdefault(key, []).append(requirement)
             if self._frozen:
                 self._check_locked_range(key)
@@ -201,21 +204,32 @@ class ImmutableRequirements:
         # its download, its live id; look both up.
         nodes = {node.get_id(): node for node in self._admitted.values()}
         nodes.update(self._admitted)
+        selections = {}
         for key in self._ranges:
             node = nodes.get(winner_ids.get(key, ""))
-            if node is None:
-                continue
-            selected = self._selected_release(node.dependency_ref) or self._materialized_release(
-                key
-            )
-            if selected is None:
-                continue
-            if self._satisfies_all(key, selected[0]):
+            selected = None
+            if node is not None:
+                selected = self._selected_release(
+                    node.dependency_ref
+                ) or self._materialized_release(key)
+            if selected is not None:
+                selections[key] = (node, selected)
+        # The first range in queue order that excludes its package's selection decides
+        # (the pinned FIFO schedule): edges queued after it are not seen yet.
+        for index, (key, requirement) in enumerate(self._order):
+            node, selected = selections.get(key, (None, None))
+            if selected is None or _admits(requirement, selected[0]):
                 continue
             if self._frozen or id(node) not in self._range_nodes:
                 # A literal pin is never re-selected (immutable); --frozen keeps the lock.
                 self._require_satisfied(key, *selected, from_lock=False)
-            self._reselect(key, selected[0])
+            self._reselect(key, selected[0], index)
+        for key, (node, selected) in selections.items():
+            # A range an earlier pass carried still holds the selection.
+            if not self._satisfies_all(key, selected[0]):
+                if self._frozen or id(node) not in self._range_nodes:
+                    self._require_satisfied(key, *selected, from_lock=False)
+                self._reselect(key, selected[0], len(self._order))
 
     def _satisfies_all(self, key: str, version: SemVer) -> bool:
         return all(_admits(r, version) for r in self._seen(key))
@@ -223,24 +237,37 @@ class ImmutableRequirements:
     def _seen(self, key: str) -> list[_Requirement]:
         """Every range seen for *key* in this install: this pass's and earlier passes'."""
         current = self._ranges.get(key, [])
+        upto = getattr(self, "_seen_upto", None)
+        if upto is not None:
+            # Only edges queued up to the conflict are seen (FIFO schedule).
+            admitted = {id(r) for _k, r in self._order[: upto + 1]}
+            current = [r for r in current if id(r) in admitted]
         carried = [r for r in self._carried.get(key, []) if r not in current]
         return [*carried, *current]
 
-    def _reselect(self, key: str, selected: SemVer) -> None:
+    def _reselect(self, key: str, selected: SemVer, upto: int) -> None:
         """Select *key* again against every range seen so far (F1', #6797).
 
         Each re-selection only lowers the release, so the passes terminate; no other
         package is searched. An empty set fails closed naming every range (clause 2).
         """
+        self._seen_upto = upto
         seen = self._seen(key)
         self._picks.pop(key, None)
         pick = self._decide(key, seen, allow_single=True)
         if pick is None:
             raise ImmutableRequirementError(f"Cannot resolve {key}: no release tags to select.")
         version = parse_semver(pick.version)
-        if version is None or version >= selected:
+        if version is None or (version >= selected and not self._replay_exit(key, selected)):
             self._no_release(key, seen)
         raise RangeRepick(key, pick, seen)
+
+    def _replay_exit(self, key: str, selected: SemVer) -> bool:
+        """A locked release a later range excludes leaves replay once and is picked
+        fresh, possibly higher (0.1.101); later re-selections only lower it."""
+        locked = self._lockfile.get_dependency(key) if self._lockfile else None
+        release = _locked_release(locked) if locked is not None else None
+        return release is not None and release[0] == selected and key not in self._forced
 
     def pick(self, key: str) -> RangePick | None:
         """The release a diamond of version ranges resolves to (req-rs-001 clause 1).
@@ -341,6 +368,11 @@ class ImmutableRequirements:
         for dep, reference in self._declared:
             dep.reference = reference
 
+    def root_range(self, key: str) -> str | None:
+        """A root entry's recorded range: its FIRST root edge's, in queue order."""
+        roots = [r for k, r in self._order if k == key and r.parent is None]
+        return roots[0].dependency.reference if roots else None
+
     def pinned(self, key: str, targets: tuple, root_row: bool) -> None:
         """Remember the refs that record *key*'s pick, for :meth:`finalize`."""
         self._pinned[key] = (targets, root_row)
@@ -350,9 +382,13 @@ class ImmutableRequirements:
         a range from a release a re-selection discarded steers the pick but is never
         recorded. Root rows keep their own range and no resolved_by."""
         for key, (targets, root_row) in self._pinned.items():
+            if root_row:
+                for target in targets:
+                    target.range_constraint = self.root_range(key)
+                continue
             final = self._attributable(key)
             pick = self.pick(key) if final else None
-            if root_row or pick is None:
+            if pick is None:
                 continue
             chain = self._final_chain(key, pick, final)
             for target in targets:

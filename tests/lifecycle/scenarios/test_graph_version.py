@@ -522,6 +522,81 @@ def test_a_deeper_range_that_excludes_the_root_pick_selects_it_again_lower(
     scenario.finish()
 
 
+def test_a_locked_release_a_later_range_excludes_steps_up_once(lifecycle_world, minor_tags) -> None:
+    """#6797 (0.1.101 replay exit): the lock holds v1.4.2 (root ``^1.2.0`` and g-two's
+    ``<1.5``). g-two now needs ``>=1.5``: the locked release leaves replay once and the
+    install takes v1.9.0, the highest release every range admits."""
+    scenario, specs = _range_parents(lifecycle_world, "^1.2.0", "<1.5")
+    scenario.run("install g-tags g-two")
+    (row,) = _tags_rows(scenario)
+    assert row.resolved_ref == "v1.4.2"
+    _set_range(specs["g-two"], "<1.5", ">=1.5")
+    scenario.source_moved()
+
+    step = scenario.run("install")
+
+    (row,) = _tags_rows(scenario)
+    assert row.resolved_ref == "v1.9.0", step.output
+    assert row.resolved_commit == minor_tags["v1.9.0"]
+    scenario.assert_deployed()
+    scenario.finish()
+
+
+def _cross_required(lifecycle_world) -> None:
+    """g-a and g-b at v1.0.0 and v2.0.0; each v2.0.0 requires the other ``<2.0.0``."""
+    factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
+    for name, other in (("g-a", "g-b"), ("g-b", "g-a")):
+        plain = LocalPackageFactory(lifecycle_world.root / f"{name}-v1")
+        repository = factory.create(name, source_tree=skill_package(plain, name))
+        factory.tag(repository, "v1.0.0", factory.commit(repository, message=f"{name} v1"))
+        needs = skill_package(
+            LocalPackageFactory(lifecycle_world.root / f"{name}-v2"),
+            name,
+            dependencies=(f"lifecycle/{other}#<2.0.0",),
+        )
+        (repository.worktree / "apm.yml").write_bytes((needs / "apm.yml").read_bytes())
+        factory.tag(repository, "v2.0.0", factory.commit(repository, message=f"{name} v2"))
+        serve_repository(lifecycle_world, f"lifecycle/{name}", repository.origin)
+
+
+@pytest.mark.parametrize(
+    ("order", "expected"),
+    [
+        pytest.param(
+            "g-a g-b", {"lifecycle/g-a": "v2.0.0", "lifecycle/g-b": "v1.0.0"}, id="a-first"
+        ),
+        pytest.param(
+            "g-b g-a", {"lifecycle/g-a": "v1.0.0", "lifecycle/g-b": "v2.0.0"}, id="b-first"
+        ),
+    ],
+)
+def test_cross_requiring_releases_resolve_once_per_declaration_order(
+    lifecycle_world, order, expected
+) -> None:
+    """#6797 (0.1.101 F2): g-a@2 requires g-b ``<2.0.0`` and g-b@2 requires g-a
+    ``<2.0.0``. In FIFO order the first excluding edge re-selects its package, which
+    drops the other release's queued edge unseen: declaration order decides, once,
+    deterministically, never looping."""
+    _cross_required(lifecycle_world)
+    scenario = _scenario(
+        lifecycle_world,
+        {"g-a": "lifecycle/g-a#>=1.0.0", "g-b": "lifecycle/g-b#>=1.0.0"},
+        kinds={"g-a": ("skill",), "g-b": ("skill",)},
+    )
+
+    step = scenario.run(f"install {order}")
+
+    picked = {
+        row.repo_url: row.resolved_ref
+        for row in scenario.lock().get_package_dependencies()
+        if row.repo_url in expected
+    }
+    assert picked == expected, step.output
+    again = scenario.run("install")
+    assert_changes(again.changed, (), label="cross-required pick repeats")
+    scenario.finish()
+
+
 def test_ranges_with_no_common_release_across_depths_fail_closed_the_same_every_run(
     lifecycle_world,
 ) -> None:

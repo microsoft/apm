@@ -1,0 +1,29 @@
+{
+  "issue": 6797,
+  "pr": 6803,
+  "fixed_in": "Unreleased",
+  "summary": "A version-range diamond failed when the shallowest, lexically first edge's release missed another range although one release satisfied all; install now picks the highest release every range admits, re-selects a package a later range excludes (only lower), fails closed naming every range when none fits, and records the nearest bounding chain",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "resolution.highest_release_satisfying_every_range"
+  ],
+  "why_missed": "diamonds only covered agreeing ranges and the empty intersection",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_graph_version.py::test_a_diamond_one_release_satisfies_installs_the_highest_common_release",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_a_deeper_range_that_excludes_the_root_pick_selects_it_again_lower",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_a_release_whose_own_dependency_excludes_it_ends_in_one_pick_or_fails_closed",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_cross_requiring_releases_resolve_once_per_declaration_order",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_a_locked_release_a_later_range_excludes_steps_up_once",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_the_forcing_chain_excludes_the_lowest_higher_release_a_range_admits",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_a_prerelease_counts_only_under_the_edge_that_opts_in",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_a_ghost_range_steers_the_pick_but_is_never_recorded",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_an_empty_set_names_a_ghost_range_with_the_release_that_declared_it",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_disjoint_version_ranges_fail_closed_naming_both_chains",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_an_old_lock_whose_resolved_by_misnames_the_range_only_rewrites_that_pair",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_reselection_lists_tags_once_and_records_a_final_chain",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_root_entry_with_several_root_edges_records_the_first_root_range"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_graph_version.py::test_compatible_version_ranges_still_resolve: a diamond whose selected release already satisfies every range keeps its versions and a byte-identical lockfile"
+}

@@ -1,0 +1,6 @@
+{
+  "id": "resolution.highest_release_satisfying_every_range",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Resolution picks the highest release satisfying every collected range for a package; with none, it fails closed naming every range."
+}

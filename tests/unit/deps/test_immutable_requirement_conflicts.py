@@ -571,3 +571,46 @@ def test_a_reselection_lists_tags_once_and_records_a_final_chain(tmp_path: Path)
     # The materialized package is the lower release the re-selection fetched.
     shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
     assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.0"
+
+
+def test_a_root_entry_with_several_root_edges_records_the_first_root_range(
+    tmp_path: Path,
+) -> None:
+    """#6797 (0.1.101 8d617fec): the consumer declares org/shared ``^1.0.0`` in
+    dependencies and ``<1.5`` in devDependencies. Both are root edges: the pick is
+    v1.4.0, and the root entry records the FIRST root edge's range in queue order."""
+    (tmp_path / "apm.yml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "consumer",
+                "version": "1.0.0",
+                "dependencies": {"apm": ["org/shared#^1.0.0"]},
+                "devDependencies": {"apm": ["org/shared#<1.5"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    refs = Mock()
+    refs.list_remote_refs = lambda dep: [
+        RemoteRef(name=tag, ref_type=GitReferenceType.TAG, commit_sha=sha * 40)
+        for tag, sha in (("v1.4.0", "c"), ("v1.6.0", "d"))
+    ]
+
+    def download(dep_ref, modules_dir, parent_chain=""):
+        if dep_ref.ref_kind == "semver":
+            dep_ref.reference = f"v{getattr(dep_ref, 'range_pick', None) or '1.6.0'}"
+            _manifest(dep_ref.get_install_path(modules_dir), f"shared-{dep_ref.reference}", [])
+        return dep_ref.get_install_path(modules_dir)
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=download,
+        reference_resolver=refs,
+    ).resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    node = graph.dependency_tree.get_node("org/shared")
+    assert node.dependency_ref.range_constraint == "^1.0.0"
+    assert node.dependency_ref.range_parent is None
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.0"

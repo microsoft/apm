@@ -602,7 +602,12 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
     from apm_cli.install.local_plugin_image import reuse_unchanged_local_plugin
 
     if not (dep_ref.is_local and dep_ref.local_path):
-        return False
+        # A re-selection pass reuses this run's copy of a release it did not move (#6797).
+        from apm_cli.install.helpers.ref_reuse import reselected
+
+        return bool(getattr(ctx, "git_semver_resolutions", None)) and (
+            staging_session.owns_path(install_path) and not reselected(ctx, dep_ref)
+        )
     if staging_session.owns_path(install_path):
         return True
     source_dir = local_dependency_source_dir(
