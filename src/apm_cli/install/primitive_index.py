@@ -16,6 +16,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
+from apm_cli.utils.paths import portable_relpath
 
 # Kind -> the plural label the update plan prints, in `apm list` section order.
 KIND_LABELS: dict[str, str] = {
@@ -68,8 +69,13 @@ def _skills(root: Path, name: str) -> PrimitiveIndex:
     if (root / "SKILL.md").is_file():
         digest = _folder_digest(root, root)
         return {("skill", name): digest} if digest else {}
+    from apm_cli.models.validation import detect_package_type
+
+    # The package type routes skill discovery: a skill repository's bundle
+    # (.claude/skills/<x>, a nested container) and a plugin's normalized skills.
+    package_type, _ = detect_package_type(root)
     found: PrimitiveIndex = {}
-    for skill, folder in sorted(SkillIntegrator.skill_source_paths(root).items()):
+    for skill, folder in sorted(SkillIntegrator.skill_source_paths(root, package_type).items()):
         digest = _folder_digest(root, folder)
         if digest:
             found[("skill", skill)] = digest
@@ -92,17 +98,12 @@ def _agent_files(root: Path, name: str) -> list[Path]:
         if folder.exists():
             ensure_path_within(folder, root)
     except (OSError, ValueError, PathTraversalError):
-        from apm_cli.core.command_logger import library_logger
         from apm_cli.install.primitive_classification import (
             PrimitiveKind,
             classify_agent_source_file,
         )
 
-        # Both copies of one package are indexed: one line per package per command.
-        library_logger().warning_once(
-            f"{name}: .apm/agents points outside the package; its agents are not read or listed",
-            symbol="warning",
-        )
+        _refuse_outward(name, ".apm/agents")
         return [
             path
             for path in integrator.find_files_by_glob(root, "*.agent.md")
@@ -111,8 +112,56 @@ def _agent_files(root: Path, name: str) -> list[Path]:
     return integrator.find_agent_files(root)
 
 
-def _files(root: Path, name: str) -> PrimitiveIndex:
+def _refuse_outward(name: str, folder: str) -> None:
+    from apm_cli.core.command_logger import library_logger
+
+    # Both copies of one package are indexed: one line per package per command.
+    library_logger().warning_once(
+        f"{name}: {folder} points outside the package; "
+        f"its {folder.rsplit('/', 1)[-1]} are not read or listed",
+        symbol="warning",
+    )
+
+
+def _contained(root: Path, path: Path) -> bool:
+    try:
+        ensure_path_within(path, root)
+    except (OSError, ValueError, PathTraversalError):
+        return False
+    return True
+
+
+def _hooks(root: Path, name: str) -> PrimitiveIndex:
+    """Each hook descriptor with the scripts and bundle files it deploys (#6331).
+
+    The hook selection owner parses each descriptor to find what it deploys,
+    so a hook folder linked out of the package is refused first.
+    """
     from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    descriptors: list[Path] = []
+    for path in sorted(HookIntegrator().find_hook_files(root)):
+        if _contained(root, path.parent):
+            descriptors.append(path)
+        else:
+            _refuse_outward(name, portable_relpath(path.parent, root))
+    found: PrimitiveIndex = {}
+    for descriptor in descriptors:
+        selection = HookIntegrator.select_deployable_hook_sources(
+            root, tuple(KNOWN_TARGETS), hook_files=[descriptor]
+        )
+        parts = [_file_digest(root, descriptor)]
+        parts += [_file_digest(root, f) for f in sorted(selection.files - {descriptor})]
+        if parts[0] is not None and None not in parts:
+            joined = "\0".join(part for part in parts if part is not None)
+            found[("hook", _strip(descriptor.name, ".json"))] = hashlib.sha256(
+                joined.encode("ascii")
+            ).hexdigest()
+    return found
+
+
+def _files(root: Path, name: str) -> PrimitiveIndex:
     from apm_cli.integration.instruction_integrator import InstructionIntegrator
     from apm_cli.integration.prompt_integrator import PromptIntegrator
 
@@ -124,7 +173,6 @@ def _files(root: Path, name: str) -> PrimitiveIndex:
             (".instructions.md",),
         ),
         ("prompt", PromptIntegrator().find_prompt_files(root), (".prompt.md",)),
-        ("hook", HookIntegrator().find_hook_files(root), (".json",)),
     )
     found: PrimitiveIndex = {}
     for kind, paths, suffixes in sources:
@@ -132,7 +180,7 @@ def _files(root: Path, name: str) -> PrimitiveIndex:
             digest = _file_digest(root, Path(path))
             if digest:
                 found[(kind, _strip(Path(path).name, *suffixes))] = digest
-    return found
+    return {**found, **_hooks(root, name)}
 
 
 def _mcp_servers(root: Path) -> PrimitiveIndex:

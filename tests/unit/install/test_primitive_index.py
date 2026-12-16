@@ -150,3 +150,37 @@ def test_a_by_name_listing_never_claims_a_hook_was_added_or_removed() -> None:
     assert (changes.added, changes.removed, changes.uncompared) == ((), (), ("hook",))
     assert "      hooks: not compared (deployed under target names)" in rendered
     assert not [line for line in rendered if "events" in line]
+
+
+def test_a_skill_repository_lists_the_skills_its_bundle_deploys(tmp_path: Path) -> None:
+    repo = tmp_path / "skills-repo"
+    (repo / ".claude" / "skills" / "review").mkdir(parents=True)
+    (repo / ".claude" / "skills" / "review" / "SKILL.md").write_text(
+        "---\nname: review\ndescription: r\n---\n# review\n", encoding="utf-8"
+    )
+
+    assert ("skill", "review") in package_primitive_index(repo, "skills-repo")
+
+
+def _hook_package(root: Path, script: str) -> Path:
+    import json
+
+    (root / ".apm" / "hooks").mkdir(parents=True)
+    (root / "scripts").mkdir()
+    (root / "scripts" / "check.sh").write_text(script, encoding="utf-8")
+    entry = {"hooks": [{"type": "command", "command": "./scripts/check.sh"}]}
+    (root / ".apm" / "hooks" / "guard.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [entry]}}), encoding="utf-8"
+    )
+    return root
+
+
+def test_a_hook_whose_script_changed_is_a_changed_hook(tmp_path: Path) -> None:
+    old = package_primitive_index(_hook_package(tmp_path / "a" / "pkg", "#!/bin/sh\n"), "pkg")
+    new = package_primitive_index(
+        _hook_package(tmp_path / "b" / "pkg", "#!/bin/sh\nexit 1\n"), "pkg"
+    )
+    same = package_primitive_index(_hook_package(tmp_path / "c" / "pkg", "#!/bin/sh\n"), "pkg")
+
+    assert diff_primitives(old, new).changed == (("hook", "guard"),)
+    assert diff_primitives(old, same).changed == ()
