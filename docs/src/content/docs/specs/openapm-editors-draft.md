@@ -29,7 +29,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.92 | #6626, #6638 | minor | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | Proposed |
 | 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Proposed: Section 9.3 panel and public comment pending |
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
-| 0.1.99 | #6298 | Deprecation notice (deprecated in 1.0.0; removed in the first minor on or after 2027-02-17) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
+| 0.1.99 | #6298 | Deprecation notice (deprecated in 1.0.0; removed in the first minor on or after the later of 2027-02-17 and 90 days after 1.0.0 is published) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
 
 ## Amendment text
@@ -442,10 +442,12 @@ scheduled". This entry schedules the removal:
   the JSON Schema `deprecated: true` keyword; the published
   `manifest-1.0.0-rc.1.schema.json` keeps its bytes.
 - `target:` is removed in the first OpenAPM minor release published on
-  or after 2027-02-17, 90 days after the Section 9.5 window opened on
-  2026-11-19. Under Section 9.5 the announcement goes in the revision
-  history of the minor before it, so OpenAPM 1.0.0's Appendix D carries
-  it. The normative removal text lands as its own amendment in that
+  or after the later of 2027-02-17 (90 days after the Section 9.5 window
+  opened on 2026-11-19) and 90 days after OpenAPM 1.0.0 is published.
+  Under Section 9.5 the announcement goes in the revision history of the
+  minor before the removing minor, so OpenAPM 1.0.0's Appendix D carries
+  it, and at least 90 days must elapse between that announcement and the
+  removal. The normative removal text lands as its own amendment in that
   minor. That amendment states the rule as a consumer-class requirement;
   scopes rejection to manifests evaluated under that minor's contract
   (root, packed and published manifests); states how a locked dependency
@@ -797,8 +799,7 @@ adopted in 1.0.0".
     (e)(3));
   - frozen anchor recompute (clause (h)).
 
-OpenAPM 1.0.0 keeps singular `target:` deprecated (0.1.99 removes it only
-in the first minor on or after 2027-02-17), so the req-mf-005 and
+OpenAPM 1.0.0 keeps singular `target:` deprecated (0.1.99 removes it only in the first minor on or after the later of 2027-02-17 and 90 days after 1.0.0 is published), so the req-mf-005 and
 req-tg-008 texts keep their clauses about singular `target:` at the 1.0.0
 cut. At the minor that removes it, the editor recomputes both texts
 against the revised rows and drops every clause about singular `target:`;
@@ -832,7 +833,7 @@ Seed totals:
 | [req-mf-002](/apm/specs/openapm-v01/#req-mf-002) | MUST | 4.1 | producer | - | - | carried unchanged |
 | [req-mf-003](/apm/specs/openapm-v01/#req-mf-003) | MUST | 4.1 | producer | - | - | carried unchanged |
 | [req-mf-004](/apm/specs/openapm-v01/#req-mf-004) | SHOULD | 4.1 | producer | - | - | carried unchanged |
-| [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | MUST | 4.2.1 | producer | 0.1.87 (verdict only); 0.1.99 (deprecation; text change in the first minor on or after 2027-02-17, none in 1.0.0) | - | carried; verdict note |
+| [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | MUST | 4.2.1 | producer | 0.1.87 (verdict only); 0.1.99 (deprecation; text change in the first minor on or after the later of 2027-02-17 and 90 days after 1.0.0, none in 1.0.0) | - | carried; verdict note |
 | [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) | MUST | 4.1 | consumer | 0.1.99 (deprecation; reconciled in the removing minor, no text change in 1.0.0) | 0.1.46 (adopted) | carried unchanged |
 | [req-mf-007](/apm/specs/openapm-v01/#req-mf-007) | MUST | 4.3.1 | consumer | - | - | carried unchanged |
 | [req-mf-008](/apm/specs/openapm-v01/#req-mf-008) | MUST | 4.3.3 | consumer | - | - | carried unchanged |
@@ -937,7 +938,7 @@ Seed totals:
 | [req-tg-005](/apm/specs/openapm-v01/#req-tg-005) | MUST | 8.5 | consumer | - | 0.1.56 (adopted), 0.1.80 (adopted) | carried unchanged |
 | [req-tg-006](/apm/specs/openapm-v01/#req-tg-006) | MUST | 8.5 | consumer | - | - | carried unchanged |
 | [req-tg-007](/apm/specs/openapm-v01/#req-tg-007) | MUST | 8.5 | consumer | - | - | carried unchanged |
-| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | MUST | 8.5.3 | consumer | 0.1.87 (verdict only); 0.1.89 pending registry entry (PR #6613): revised; 0.1.99 (deprecation; text change in the first minor on or after 2027-02-17, none in 1.0.0) | - | revised |
+| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | MUST | 8.5.3 | consumer | 0.1.87 (verdict only); 0.1.89 pending registry entry (PR #6613): revised; 0.1.99 (deprecation; text change in the first minor on or after the later of 2027-02-17 and 90 days after 1.0.0, none in 1.0.0) | - | revised |
 | [req-tg-009](/apm/specs/openapm-v01/#req-tg-009) | MUST | 8.5.1 | consumer | - | - | carried unchanged |
 | [req-tg-010](/apm/specs/openapm-v01/#req-tg-010) | MUST | 8.5.4 | consumer | - | - | carried unchanged |
 | [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) | MUST | 8.5.5 | consumer | - | - | carried unchanged |
