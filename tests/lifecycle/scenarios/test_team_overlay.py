@@ -1722,6 +1722,73 @@ def test_a_linked_git_info_never_redirects_the_personal_exclude(tmp_path: Path, 
         assert _receipt_digests(bob), args
 
 
+@pytest.mark.parametrize("exclude", ["linked-file", "linked-folder", "unwritable", "healthy"])
+def test_an_exclude_block_apm_cannot_establish_withholds_every_personal_file(
+    tmp_path: Path, exclude: str
+) -> None:
+    # #6608 QL FN7M0 + FPpIu (data): the exclude block is established before any
+    # personal write. When it cannot be (a linked exclude file or folder, or a write
+    # that fails), every personal destination is withheld under ONE [!] line, the
+    # receipt stays empty, and the team's claude install runs as it would anyway
+    # (a --target cursor run is an exact override: claude is not in it, healthy or not).
+    if exclude == "unwritable" and (os.name == "nt" or os.geteuid() == 0):
+        pytest.skip("a read-only folder does not stop this user from writing")
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "exclude").write_text("# a foreign exclude file\n", encoding="utf-8")
+    before = (foreign / "exclude").read_bytes()
+    info = bob.project / bob.git("rev-parse", "--git-common-dir").stdout.strip() / "info"
+    try:
+        if exclude == "linked-file":
+            info.mkdir(exist_ok=True)
+            (info / "exclude").unlink(missing_ok=True)
+            (info / "exclude").symlink_to(foreign / "exclude")
+        elif exclude == "linked-folder":
+            shutil.rmtree(info, ignore_errors=True)
+            info.symlink_to(foreign, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a symlink")
+    if exclude == "unwritable":
+        info.mkdir(exist_ok=True)
+        (info / "exclude").touch()
+        (info / "exclude").chmod(0o444)
+        info.chmod(0o555)
+    try:
+        result = bob.apm("install")  # cursor is detected as yours
+    finally:
+        if exclude == "unwritable":
+            info.chmod(0o755)
+            (info / "exclude").chmod(0o644)
+
+    args = _args(bob, result)
+    lines = (result.stdout + result.stderr).splitlines()
+    status = bob.git("status", "--porcelain", "--untracked-files=all").stdout.splitlines()
+    exposed = [
+        line
+        for line in status
+        if line.startswith("??") and (".cursor/" in line or ".agents/" in line)
+    ]
+    selection = [line for line in lines if "Targets:" in line]
+    warned = [line for line in lines if "[!]" in line]
+    assert (foreign / "exclude").read_bytes() == before, args
+    assert result.returncode == 0 and exposed == [], (exposed, args)
+    assert len(selection) == 1 and "claude" in selection[0], (selection, args)
+    assert "cursor yours" in selection[0], (selection, args)
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    personal = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    if exclude == "healthy":
+        assert warned == [] and personal.is_file(), (warned, args)
+        assert _receipt_digests(bob), args
+    else:
+        assert len(warned) == 1 and ".git/info" in warned[0], (warned, args)
+        assert "Not writing your personal files" in warned[0], (warned, args)
+        assert not personal.exists(), args
+        assert _receipt_digests(bob) == {}, args
+
+
 def test_an_inherited_git_index_never_hides_a_tracked_file(tmp_path: Path) -> None:
     # #6608 QL 9ZhD (security): the tracked-file probe runs with git's scrubbed env, so
     # an inherited GIT_INDEX_FILE naming a foreign index cannot make the team's tracked
