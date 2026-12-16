@@ -909,7 +909,7 @@ def _check_git_child_environment(provider: FactsProvider) -> tuple[Violation, ..
                 "def _git_remote_refs_once(",
                 "def redact_git_diagnostic(",
                 "github_pat_",
-                "gl(?:agent|cbt|ft|pat|ptt|rt|soat)",
+                'gitlab_token_pattern(min_body=6, separator="[-_]")',
                 "eyJ[A-Za-z0-9_-]",
                 "AZDO",
                 "{52}",
