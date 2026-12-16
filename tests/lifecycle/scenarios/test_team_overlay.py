@@ -11,6 +11,7 @@ known reason and turns green when the overlay lands.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -2355,3 +2356,44 @@ def test_a_kept_promoted_edit_locks_this_runs_render_when_the_package_moved(
     frozen = carol.apm("install", "--frozen")
     assert frozen.returncode == 0, (_args(bob, promoted), _args(carol, frozen))
     assert (carol.project / edited_rel).read_bytes() == source.read_bytes(), _args(carol, frozen)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX file name can hold a newline")
+def test_a_personal_file_name_with_a_newline_is_withheld_never_split_into_exclude_lines(
+    tmp_path: Path,
+) -> None:
+    # #6608 QL FK1qS (security): a package-controlled name holding CR/LF cannot be one
+    # exact exclude line; split, its middle line would be an unanchored pattern that
+    # hides an unrelated file while the personal copy stays committable. The personal
+    # deploy withholds it with one [!] line; the exclude never gains a secrets.txt line.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n.agents/\n.claude/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write("packages/p/.apm/instructions/a\nsecrets.txt\nb.instructions.md", _RULE)
+    ana.write("packages/p/apm.yml", "name: p\nversion: 1.0.0\n")
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/p\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+    bob.write("secrets.txt", "local only\n")
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    common = bob.git("rev-parse", "--git-common-dir").stdout.strip()
+    exclude = bob.project / common / "info" / "exclude"
+    text = exclude.read_text("utf-8") if exclude.is_file() else ""
+    assert not [line for line in text.splitlines() if "secrets.txt" in line], text
+    status = bob.git("status", "--porcelain", "--untracked-files=all").stdout
+    assert "secrets.txt" in status, status
+    rules = bob.project / ".cursor" / "rules"
+    written = [p.name for p in rules.iterdir()] if rules.is_dir() else []
+    assert not [name for name in written if "\n" in name or "\r" in name], written
+    said = (result.stdout + result.stderr).splitlines()
+    assert [line for line in said if "[!]" in line and "line break" in line], args
