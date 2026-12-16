@@ -1,0 +1,20 @@
+{
+  "issue": 6550,
+  "pr": 6658,
+  "fixed_in": "Unreleased",
+  "summary": "apm init --discover --apply pins skill folders in place without losing state. A lock row now counts as an init pin only while no install has recorded it (no deployed files, package type or content hash), so an unrelated partial apm install --force no longer reintegrates a collision-skipped skill over the user's own copy. A project still on the legacy apm.lock keeps every recorded row in the apm.lock.yaml the pin writes.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "upgrade.previous_release_state_accepted"
+  ],
+  "regression_tests": [
+    "tests/integration/test_brownfield_lifecycle.py::test_a_partial_force_install_keeps_a_skill_its_collision_blocked",
+    "tests/integration/test_brownfield_lifecycle.py::test_apply_keeps_every_row_of_a_legacy_apm_lock",
+    "tests/unit/install/test_package_selection.py::test_a_partial_install_integrates_only_a_pin_init_wrote"
+  ],
+  "why_missed": "no cell ran a partial --force install over a zero-claim row an earlier release wrote, or applied discovery over a legacy apm.lock",
+  "negative_control": "On fcb8fec2 the partial --force cell is red: the install reintegrates ./skills/a over the user's .claude/skills/a/SKILL.md; the unit cell's init-pin row is red because the old discriminator read the folder layout. On e388f61b the legacy cell is red: apm.lock.yaml holds only the pin and owner/kept is gone."
+}
