@@ -247,3 +247,37 @@ def test_a_sealed_agent_turned_invalid_utf8_is_refused_not_skipped(tmp_path: Pat
         AgentIntegrator().integrate_agents_for_target(
             KNOWN_TARGETS["copilot"], info, tmp_path, force=False, managed_files=None
         )
+
+
+def test_a_plugin_file_edited_to_match_its_target_is_refused_not_skipped(tmp_path: Path) -> None:
+    """The hash gate that skips an identical plugin file compares the sealed
+    member's verified bytes, so an edit made to equal the deployed target is
+    refused, never skipped under the kept digest."""
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, "skills/a/SKILL.md", _ORIGINAL)
+    edited = _ORIGINAL.replace("kept", "edited")
+    member.write_text(edited, encoding="utf-8")
+    target = tmp_path / ".claude" / "skills" / "a" / "SKILL.md"
+    target.parent.mkdir(parents=True)
+    target.write_text(edited, encoding="utf-8")
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        SkillIntegrator()._copy_plugin_file(
+            member, target, force=False, make_executable=False, logger=None, rel_label="a"
+        )
+    assert target.read_text(encoding="utf-8") == edited
+
+
+def test_a_skills_config_edited_after_the_seal_is_refused_not_ignored(tmp_path: Path) -> None:
+    """Discovery reads a package's skills config to choose what deploys: a sealed
+    config edited after the keep is refused, never read raw or warned past."""
+    from apm_cli.integration.skill_discovery import discover_skills
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, "skills.sh.json", '{"paths": ["skills"]}')
+    member.write_text('{"paths": ["elsewhere"]}', encoding="utf-8")
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        discover_skills(member.parent)
