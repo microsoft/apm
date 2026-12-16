@@ -816,3 +816,42 @@ def test_a_root_record_a_newer_apm_wrote_is_refused_and_kept_by_its_source(
     assert killed.path.read_bytes() == before
     assert not killed.path.with_name(killed.path.name + ".unreadable").exists()
     assert _marker(source).is_file()
+
+
+@pytest.mark.parametrize("where", ["listed", "own"])
+def test_a_record_a_newer_apm_wrote_says_to_upgrade(tmp_path: Path, monkeypatch, where: str):
+    """#6649 (QL, PGM on :115): the one [x] for a record of a future version names it and
+    says, in plain words, to upgrade APM; the reader and the install say the same, for a
+    record S's marker lists and for S's own."""
+    import json
+    from unittest.mock import MagicMock
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    source, deploy, killed = _killed_root_add(tmp_path, monkeypatch)
+    path = killed.path
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if where == "own":  # D's own record, its install dead: D's reader and install replay it
+        from apm_cli.install.locking import release_record_owner
+
+        release_record_owner(path)
+        source = deploy
+    record["version"] = 99
+    path.write_text(json.dumps(record), encoding="utf-8")
+    logger = MagicMock()
+
+    advice = unfinished_install_advice(InstallScope.PROJECT, source, stops=True)
+    with pytest.raises(InstallFailureAlreadyRendered):
+        replay_abandoned_manifest(source, logger, source / "apm.yml")
+
+    said = (
+        f"{path}: it was written by a newer version of APM; upgrade APM to a release that "
+        "reads it, then run the command again."
+    )
+    assert advice is not None and said in advice, advice
+    assert logger.error.call_args[0][0] == advice
+    assert "apm " not in advice, advice
+    assert json.loads(path.read_text(encoding="utf-8"))["version"] == 99
