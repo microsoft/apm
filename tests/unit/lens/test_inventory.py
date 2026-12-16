@@ -457,7 +457,8 @@ def _plugin(path: str, harness: str, *, scope="project", declared_scope=None) ->
         tier="reads",
         plugin_id="kit@apm-p-1",
         record_kind=f"{harness} plugin",
-        declared_scope=declared_scope,
+        # Only the folded cell sets it, so the other cells also run before it exists.
+        **({"declared_scope": declared_scope} if declared_scope else {}),
     )
     return Item("plugin", "kit", scope, source, "found", (location,))
 
