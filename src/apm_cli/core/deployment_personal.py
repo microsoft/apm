@@ -24,6 +24,7 @@ def adopt_personal_receipts(
     claims: Mapping[str, tuple],
     targets: Sequence[Any],
     kept: set[str] | None = None,
+    refused: set[str] | None = None,
 ) -> frozenset[str]:
     """Claim *claims* (project-relative path -> (owner, ``sha256:`` digest, stat token,
     verified_at)); return the lock values claimed, with their skill folders. They
@@ -33,7 +34,7 @@ def adopt_personal_receipts(
     overlay recorded with its digest and that token had aged out of the racy window
     (:mod:`apm_cli.utils.stat_token`); otherwise the file is hashed once. A locked
     path whose receipted copy the developer edited is bound and added to *kept*;
-    with *kept* ``None`` it is left unbound.
+    with *kept* ``None`` it is left unbound and added to *refused*.
     """
     from apm_cli.install.deployed_paths import deployed_path_entry, skill_dir_entry
 
@@ -75,8 +76,11 @@ def adopt_personal_receipts(
             session._migrated[key], session._dirty = value, True
         if held:
             adopted.add(value)
-        elif locked and kept is not None and os.path.lexists(path):
-            kept.add(value)
+        elif locked and os.path.lexists(path):
+            if kept is not None:
+                kept.add(value)
+            elif refused is not None:
+                refused.add(value)  # deny: unbound, and its refusal names the policy
         # A skill folder is APM's while each receipted member in it is unedited or gone
         # (a gone member is redeployed); one edited member keeps the folder the user's.
         for folder in skill_dir_entry(path, session.root, record.locator.target, targets):
@@ -99,3 +103,32 @@ def _token_holds(path: Path, stamp: tuple[int, ...], verified_at: int) -> bool:
         return stamp_of(os.lstat(path)) == tuple(stamp)
     except OSError:
         return False
+
+
+_DENY_REFUSED = "_deny_refused_personal"
+
+
+def deny_edit_refusal(path: str) -> str:
+    """The one refusal line for an edited file ``unmanaged_files: deny`` will not keep (#6608).
+
+    Both refusal branches render it (a skill conflict at preflight, and the deploy's
+    overwrite gate for any other file), so the line itself names the path and policy.
+    """
+    return (
+        f"Refused {path}: you edited it since APM deployed it, and policy "
+        "unmanaged_files: deny does not let the team's install keep an edited file."
+    )
+
+
+def refuse_personal_edits(session: Any, paths: set[str]) -> None:
+    """Mark this clone's edited personal copies that deny leaves unbound on *session*."""
+    if session is not None and paths:
+        refused = getattr(session, _DENY_REFUSED, frozenset())
+        setattr(session, _DENY_REFUSED, refused | frozenset(paths))
+
+
+def personal_edit_refusal(session: Any, claim: str) -> str | None:
+    """The deny refusal for *claim* when *session* marked it, else ``None``."""
+    refused = getattr(session, _DENY_REFUSED, frozenset()) if session is not None else ()
+    claim = claim.replace("\\", "/")
+    return deny_edit_refusal(claim) if claim in refused else None

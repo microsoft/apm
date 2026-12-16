@@ -802,13 +802,11 @@ def keep_edited_promoted(ctx, conflicts) -> list:
 def _denied_edit(conflict, claim, current):
     from dataclasses import replace
 
+    from apm_cli.core.deployment_personal import deny_edit_refusal
+
     if claim is None or current is None or claim[1] == f"sha256:{current}":
         return conflict
-    return replace(
-        conflict,
-        reason=f"Refused {conflict.path}: you edited it since APM deployed it, and policy "
-        "unmanaged_files: deny does not let the team's install keep an edited file.",
-    )
+    return replace(conflict, reason=deny_edit_refusal(conflict.path))
 
 
 def _team_root_owners(ctx) -> dict[str, str]:

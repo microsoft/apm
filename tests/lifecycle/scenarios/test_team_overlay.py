@@ -659,6 +659,64 @@ def test_uninstall_retires_the_packages_personal_files_and_keeps_an_edited_one(
     assert len(kept) == 1 and notes_rel in kept[0], (kept, args)
 
 
+def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(tmp_path: Path) -> None:
+    # #6608 R17c (J, QL F-B): a personal Cursor rule (an instruction, not a skill) the
+    # developer edited before a teammate's pull adds Cursor to the team. Under
+    # unmanaged_files: deny the install refuses (rc 1) and the refusal line itself
+    # names the file and the policy, not only the "[!] Policy:" header; the edit and
+    # the team lock keep their bytes.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n.agents/\n.cursor/\n.claude/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write(
+        "packages/p/.apm/instructions/p.instructions.md",
+        '---\napplyTo: "**"\ndescription: p\n---\n\nUse p.\n',
+    )
+    ana.write("packages/p/apm.yml", "name: p\nversion: 1.0.0\n")
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/p\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    rules = [
+        p
+        for p in json.loads(state.read_text("utf-8"))["receipt"]["files"]
+        if p.startswith(".cursor/rules/")
+    ]
+    assert rules, _args(bob, first)
+    rule = bob.project / rules[0]
+    rule.write_text(rule.read_text(encoding="utf-8") + "bob edit\n", encoding="utf-8")
+    mine = rule.read_bytes()
+    widen = ana.apm("targets", "add", "cursor")
+    assert widen.returncode == 0 and ana.apm("install").returncode == 0, _args(ana, widen)
+    ana.commit_push("team adopts cursor")
+    bob.pull()
+    source = tmp_path / "deny-policy.yml"
+    source.write_text(
+        'name: deny\nversion: "1.0"\nenforcement: block\nunmanaged_files:\n  action: deny\n',
+        encoding="utf-8",
+    )
+    bob.env["APM_POLICY_SOURCE"] = str(source)
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 1, args
+    assert rule.read_bytes() == mine, args
+    assert world.lock_bytes(bob) == lock_before, args
+    output = result.stdout + result.stderr
+    named = [line for line in output.splitlines() if rules[0] in line]
+    assert len(named) == 1 and "unmanaged_files: deny" in named[0], (named, args)
+
+
 @pytest.mark.parametrize("policy", ["none", "deny"])
 @pytest.mark.parametrize("copy", ["identical", "edited"])
 def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(
