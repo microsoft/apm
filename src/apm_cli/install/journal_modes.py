@@ -738,21 +738,25 @@ def clear_workspace(journal: Any) -> None:
     settle_marker(journal.workspace, manifest_file(journal.workspace))
 
 
-def workspace_stores_left(store_parent: Path, workspace: Path) -> bool:
+def workspace_stores_left(
+    store_parent: Path, workspace: Path, stores: list[Path] | None = None
+) -> bool:
     """Whether a deploy store of *workspace*, or one whose identity is unreadable, is left.
 
     Keyed by the workspace the store's header names, whatever its deploy root: a store
     of another project never counts, and a store of this one that replay kept (also a
-    retained one) always does.
+    retained one) always does. *stores*, when given, is the ``deploy-*`` listing a
+    caller already made: no second listing, and no realpath without a store (J2).
     """
     from apm_cli.install.deploy_snapshot import _MANIFEST, _store_identity
 
-    mine = os.path.realpath(workspace)
+    mine = None
     with contextlib.suppress(OSError):
-        for store in Path(store_parent).glob("deploy-*"):
+        for store in Path(store_parent).glob("deploy-*") if stores is None else stores:
             if not store.is_dir():
                 continue
             named = _store_identity(store) if os.path.lexists(store / _MANIFEST) else None
+            mine = os.path.realpath(workspace) if mine is None else mine
             if named is None or named[1] == mine:
                 return True
     return False

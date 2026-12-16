@@ -24,7 +24,41 @@ from apm_cli.core.scope import UNFINISHED_MARKER, apm_modules_linked, workspace_
 
 MARKER = UNFINISHED_MARKER
 marked = workspace_marked  # the one reader check lives with the scope paths (#6649)
-_linked_modules = apm_modules_linked
+
+# J2 (#6649): what this invocation knows of each folder's apm_modules, by absolute path:
+# "linked" (a link), True (marked) or False. The lifecycle lock keeps other processes
+# out, and mark()/clear() keep it current, so each folder is probed once per command.
+_MEMO = "unfinished-marker-state"
+
+
+def _known(workspace: Path) -> dict[str, Any] | None:
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    return invocation_memo(_MEMO)
+
+
+def _state(workspace: Path) -> Any:
+    key, memo = os.path.abspath(workspace), _known(workspace)
+    if memo is not None and key in memo:
+        return memo[key]
+    try:
+        state = "linked" if apm_modules_linked(workspace) else workspace_marked(workspace)
+    except OSError:
+        state = True  # it cannot be ruled out: treated as marked, never written through
+    if memo is not None:
+        memo[key] = state
+    return state
+
+
+def _note(workspace: Path, state: Any) -> None:
+    memo = _known(workspace)
+    if memo is not None:
+        memo[os.path.abspath(workspace)] = state
+
+
+def _linked_modules(workspace: Path) -> bool:
+    return _state(workspace) == "linked"
+
 
 # The ``apm_modules`` folders this process created for a marker: clear() removes such
 # a folder again once it is empty, so a project that had none keeps none.
@@ -59,6 +93,7 @@ def mark(workspace: Path, record: Path | None = None) -> None:
     if _linked_modules(workspace):
         return  # never written through a link: a linked apm_modules counts as marked
     path = marker_path(workspace)
+    _note(workspace, True)  # from here on a reader must take the full check
     missing, folder = [], path.parent
     while status_or_none(folder) is None:
         missing.append(folder)
@@ -263,8 +298,9 @@ def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:
     path = marker_path(workspace)
     try:
         _unlink_marker(path)
+        _note(workspace, False)
     except FileNotFoundError:
-        pass
+        _note(workspace, False)
     except OSError as exc:  # through a link it is another folder's marker (#6649)
         from apm_cli.utils.console import _rich_error
 
@@ -276,6 +312,54 @@ def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:
         _CREATED.discard(path.parent)
         with contextlib.suppress(OSError):
             path.parent.rmdir()  # only when empty; never a folder this run did not create
+
+
+def settle(workspace: Path, manifest: Path, referent: str | None = None) -> None:
+    """Unmark *workspace* and *manifest*'s folder once no journal of theirs is left.
+
+    A record settles here, and so does replay: a crash after both journals settled
+    leaves a marker with nothing behind it, which the next install entry clears. Each
+    folder keeps its marker while its own evidence is left: its record, a record naming
+    its ``apm.yml`` (a ``--root`` install from it), its own deploy store, or a record
+    its marker lists (#6383). Cost (#6649 J2): a folder with no marker is passed over
+    on what this command already knows of it (one or two lstats the first time); a
+    marked one lists APM home's journal folder once and reads a record or a store only
+    when one is there.
+    """
+    from apm_cli.core.scope import get_apm_home
+    from apm_cli.install.journal_modes import workspace_stores_left
+    from apm_cli.install.manifest_journal import _PREFIX, _record_path, workspaces_naming
+    from apm_cli.utils.path_security import entries_named, is_link_stat, status_or_none
+
+    workspace = Path(os.path.abspath(workspace))
+    manifest = Path(os.path.abspath(manifest))
+    snapshots = get_apm_home() / "install-snapshots"
+
+    def journals_left(folder: Path) -> bool:
+        try:
+            left = entries_named(snapshots, "")
+        except OSError:
+            return True  # an unlistable journal folder: the marker stays (fail closed)
+        records = [p for p in left if p.name.startswith(_PREFIX) and p.name.endswith(".json")]
+        stores = [p for p in left if p.name.startswith("deploy-")]
+        return (
+            _record_path(folder).name in {p.name for p in records}
+            or workspace_stores_left(snapshots, folder, stores)
+            or bool(workspaces_naming(folder / manifest.name, [folder], records))
+            or bool(listed_records(folder))  # every record its marker lists, until gone
+        )
+
+    folders = [workspace, manifest.parent]
+    if referent:
+        folders.append(Path(referent).parent)
+    else:  # the folder a linked apm.yml names now; no realpath for a plain file (J2)
+        with contextlib.suppress(OSError):
+            status = status_or_none(manifest)
+            if status is not None and is_link_stat(status):
+                folders.append(Path(os.path.realpath(manifest)).parent)
+    for folder in dict.fromkeys(folders):
+        if _state(folder) is True:  # unmarked or linked: nothing of it to clear
+            clear(folder, lambda folder=folder: journals_left(folder))
 
 
 def _unlink_marker(path: Path) -> None:

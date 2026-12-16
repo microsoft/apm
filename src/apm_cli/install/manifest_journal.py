@@ -70,20 +70,25 @@ def manifest_record_path(workspace: Path) -> Path:
     return _record_path(workspace)
 
 
-def workspaces_naming(manifest: Path, unlistable: list[Path] | None = None) -> list[Path]:
+def workspaces_naming(
+    manifest: Path, unlistable: list[Path] | None = None, records: list[Path] | None = None
+) -> list[Path]:
     """The workspaces of records naming *manifest* as the apm.yml they wrote (#6383): a
     ``--root D`` install from S keys its record by D but writes S/apm.yml. A store that
-    cannot be listed raises, or returns *unlistable* when given (#6649)."""
+    cannot be listed raises, or returns *unlistable* when given (#6649). *records*, when
+    given, is the store's listing a caller already made: no second listing (J2)."""
     from apm_cli.utils.path_security import entries_named, read_regular_file
 
-    target = os.path.realpath(manifest)
-    found: list[Path] = []
     try:
-        records = entries_named(_record_path(Path(".")).parent, _PREFIX, ".json")
+        if records is None:
+            records = entries_named(_record_path(Path(".")).parent, _PREFIX, ".json")
     except OSError:
         if unlistable is None:
             raise
         return unlistable
+    if not records:
+        return []  # no record: no realpath either (J2)
+    target, found = os.path.realpath(manifest), []
     for path in records:
         try:
             record = json.loads(read_regular_file(path).decode("utf-8"))  # no FIFO, no link
@@ -383,35 +388,10 @@ class ManifestJournal:
 
 
 def settle_marker(workspace: Path, manifest: Path, referent: str | None = None) -> None:
-    """Unmark *workspace* and *manifest*'s folder once no journal of theirs is left.
+    """Unmark the folders an install named once none of their journals is left (#6383)."""
+    from apm_cli.install.unfinished_marker import settle
 
-    A record settles here, and so does replay: a crash after both journals settled
-    leaves a marker with nothing behind it, which the next install entry clears. Each
-    folder keeps its marker while its own evidence is left: its record, a record naming
-    its ``apm.yml`` (a ``--root`` install from it), or its own deploy store (#6383).
-    """
-    from apm_cli.core.scope import get_apm_home
-    from apm_cli.install.journal_modes import workspace_stores_left
-    from apm_cli.install.unfinished_marker import clear, listed_records
-
-    workspace = Path(os.path.abspath(workspace))
-    manifest = Path(os.path.abspath(manifest))
-    snapshots = get_apm_home() / "install-snapshots"
-
-    def journals_left(marked: Path) -> bool:
-        # The marked folder's own evidence: its record, a record naming its apm.yml
-        # (a --root install from it), or its own deploy stores.
-        return (
-            present(_record_path(marked))
-            or bool(workspaces_naming(marked / manifest.name, unlistable=[marked]))
-            or workspace_stores_left(snapshots, marked)
-            or bool(listed_records(marked))  # every record its marker lists, until gone
-        )
-
-    # The folder a linked apm.yml named when its install began (#6649), else now.
-    named = Path(referent or os.path.realpath(manifest)).parent
-    for marked in dict.fromkeys([workspace, manifest.parent, named]):
-        clear(marked, lambda marked=marked: journals_left(marked))
+    settle(workspace, manifest, referent)
 
 
 # The apm.yml an install staged for its commit point, by path: this process reads it (#6383).
