@@ -1294,6 +1294,12 @@ def install(  # noqa: PLR0913
                 raise
             except ValueError as exc:
                 raise click.UsageError(f"Bundle security check failed: {exc}") from exc
+            from ..install.bundle_route import takes_dependency_route
+
+            if _bundle_info is not None and takes_dependency_route(
+                _bundle_info, target=target, user_scope=global_, logger=logger
+            ):
+                _bundle_info = None  # the declared route's owner installs it (#6823)
             if _bundle_info is not None:
                 clean_up_on_exit(ctx, _bundle_info)  # every exit, a refusal before the handler too
                 enforce_agent_plugin_deployment_boundary(bundle_info=_bundle_info)
