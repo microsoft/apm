@@ -1387,18 +1387,36 @@ def test_a_same_bytes_save_after_the_ownership_read_keeps_a_created_apm_yml(
     text = b"name: project\nversion: 1.0.0\n"
     journal = ManifestJournal(manifest, workspace, None, ["./x"])
     journal.publish(text.decode())  # a bootstrap writes it at once
-    real_open, saved = os.open, []
+    from apm_cli.utils import atomic_io
 
-    def save_at_the_ownership_read(path, flags, *args, **kwargs):
-        reading = not flags & (os.O_WRONLY | os.O_RDWR)
-        if not saved and reading and os.fspath(path) == str(manifest):
-            saved.append(path)
-            fresh = workspace / ".apm.yml.saving"
-            fresh.write_bytes(text)
-            os.replace(fresh, manifest)  # an editor's atomic save
-        return real_open(path, flags, *args, **kwargs)
+    saved: list[str] = []
 
-    monkeypatch.setattr(os, "open", save_at_the_ownership_read)
+    def editor_saves() -> None:
+        saved.append(site)
+        fresh = workspace / ".apm.yml.saving"
+        fresh.write_bytes(text)
+        os.replace(fresh, manifest)  # an editor's atomic save: the same bytes, a new file
+
+    if site == "rollback":  # right after the ownership check reads the write token
+        real_status = atomic_io.published_status
+
+        def save_after_the_token(path):
+            status = real_status(path)
+            if not saved and os.fspath(path) == str(manifest):
+                editor_saves()
+            return status
+
+        monkeypatch.setattr(atomic_io, "published_status", save_after_the_token)
+    else:  # replay: at the read its digest check makes
+        real_open = os.open
+
+        def save_at_the_ownership_read(path, flags, *args, **kwargs):
+            reading = not flags & (os.O_WRONLY | os.O_RDWR)
+            if not saved and reading and os.fspath(path) == str(manifest):
+                editor_saves()
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", save_at_the_ownership_read)
     logger = MagicMock()
 
     if site == "rollback":
