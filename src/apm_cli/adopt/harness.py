@@ -167,7 +167,10 @@ def _names_only(value: Any) -> dict[str, str]:
             continue
         if isinstance(item, str) and _REFERENCE.search(item):
             literal = _REFERENCE.sub("", item)
-            if redact_secrets(literal) == literal:
+            embedded = [word for word in item.split() if "://" in word]
+            if redact_secrets(literal) == literal and not any(
+                url_holds_literal_credential(word) for word in embedded
+            ):
                 named[key] = item
                 continue
         if isinstance(item, str):
