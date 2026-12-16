@@ -366,18 +366,48 @@ def test_readers_stay_quiet_after_a_successful_install(
         assert _INTERRUPTED not in result.stdout + result.stderr, evidence(result)
 
 
-def test_a_journal_whose_lockfile_reached_disk_is_not_an_unfinished_install(
+def test_a_journal_whose_lockfile_reached_disk_is_reported_until_install_settles_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Negative control: killed after the lockfile write, before its mark: readers go on."""
+    """#6649 G2, rule (e) named by QL; it was ``..._is_not_an_unfinished_install`` (readers
+    went on). Killed after the lockfile write, before its mark: a dead owner's journal stops
+    or is reported by every reader whatever its marks. Audit reports it (rc 0) and changes
+    nothing; one ``apm install`` settles it with no file change, and readers go on."""
     world = _world(tmp_path / "w", apm_binary_path)
     _install_killed(world, APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:before")
-    assert list((world.isolated.config_root / "install-snapshots").glob("deploy-*"))
+    assert _stores(world)
+    half = _state(world)
     audit = world.apm("audit", "--ci", "--no-policy")
+    reported = " ".join((audit.stdout + audit.stderr).split())
     assert audit.returncode == 0, evidence(audit)
-    assert _INTERRUPTED not in audit.stdout + audit.stderr, evidence(audit)
+    assert _INTERRUPTED in reported and "nothing was lost" in reported, evidence(audit)
+    assert "'apm install'" in reported, evidence(audit)
+    assert _state(world) == half, "audit changed the project"
 
+    settled = world.install()
+    assert settled.returncode == 0, evidence(settled)
+    assert _state(world) == half, "the one install changed bytes"
+    assert _stores(world) == []
+    again = world.apm("audit", "--ci", "--no-policy")
+    assert again.returncode == 0, evidence(again)
+    assert _INTERRUPTED not in again.stdout + again.stderr, evidence(again)
     world.assert_converges()
+
+
+def test_a_successful_install_leaves_no_journal_so_readers_go_on(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6649 G2 (QL red-team): readers stop on any journal left, so a clean exit must
+    leave none: no deploy store, no install record, no marker."""
+    world = _world(tmp_path / "w", apm_binary_path)
+    installed = world.install()
+    assert installed.returncode == 0, evidence(installed)
+    assert _stores(world) == []
+    assert _records(world) == {}
+    assert not (world.project / "apm_modules" / ".apm-install-unfinished").exists()
+    listed = world.apm("list")
+    assert listed.returncode == 0, evidence(listed)
+    assert _INTERRUPTED not in listed.stdout + listed.stderr, evidence(listed)
 
 
 def test_a_journal_whose_header_cannot_be_read_stops_readers_as_replay_would(
@@ -404,10 +434,9 @@ def test_audit_ci_passes_after_an_add_killed_before_its_commit(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """The overlay keeps apm.yml off disk until the lockfile commits: an add killed at
-    ``publish:after`` leaves the project as it was, so audit passes with no advice.
-
-    The killed add's install record stays in APM home (it is opened before apm.yml is
-    staged); audit reads past it and leaves it byte for byte for the next install.
+    ``publish:after`` leaves apm.yml as it was. Rule (e), #6649 G2 (QL): its install
+    record is a dead owner's journal, so audit passes (rc 0) and reports it, leaving it
+    byte for byte; one ``apm install`` then replays it with no file change.
     """
     world = build_world(tmp_path / "killed", apm_binary_path)
     delta = world.write_package("delta")
@@ -417,10 +446,19 @@ def test_audit_ci_passes_after_an_add_killed_before_its_commit(
     journal = _records(world)
     assert journal, "the killed add left no install record"
     audit = world.apm("audit", "--ci", "--no-policy")
+    reported = " ".join((audit.stdout + audit.stderr).split())
     assert audit.returncode == 0, evidence(audit)
-    assert _INTERRUPTED not in audit.stdout + audit.stderr, evidence(audit)
+    assert _INTERRUPTED in reported and "nothing was lost" in reported, evidence(audit)
     assert _state(world) == before, "audit changed the project"
     assert _records(world) == journal, "audit wrote to the install record"
+
+    settled = world.install()
+    assert settled.returncode == 0, evidence(settled)
+    assert _state(world) == before, "the one install changed bytes"
+    assert _records(world) == {}
+    again = world.apm("audit", "--ci", "--no-policy")
+    assert again.returncode == 0, evidence(again)
+    assert _INTERRUPTED not in again.stdout + again.stderr, evidence(again)
 
 
 @pytest.mark.parametrize(

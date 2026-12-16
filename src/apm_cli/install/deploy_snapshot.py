@@ -147,8 +147,8 @@ class DeployJournal:
             _modes.private_dir(self.store_parent)
             _modes.mark_workspace(self)  # before the store: a reader stats it first
             self.store = Path(tempfile.mkdtemp(prefix=_STORE_PREFIX, dir=self.store_parent))
-            _modes.own_store(self.store)  # a reader asks this lock whether its install runs
-            if self.root is not None:
+            if self.root is not None:  # an in-memory store has no reader to ask (#6649)
+                _modes.own_store(self.store)  # a reader asks this lock whether its install runs
                 header = {
                     "format": _FORMAT,
                     "version": _VERSION,

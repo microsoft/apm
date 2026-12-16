@@ -588,17 +588,12 @@ def ledger_hashes(apm_dir: Path, *prior: bytes | None) -> dict[str, str | None]:
     return ledger
 
 
-def unfinished_deploy(
-    store_parent: Path,
-    root: Path,
-    workspace: Path,
-    committed: Callable[[], str | None],
-) -> list[Path]:
-    """The deploy journals for *root* a killed install left that replay would act on.
+def unfinished_deploy(store_parent: Path, root: Path, workspace: Path) -> list[Path]:
+    """The deploy journals for *root* a killed install left, whatever their marks.
 
-    Not settled by its exact commit evidence (:func:`settles`), or an aborted
-    rollback, or unreadable: only an install entry may handle it (#6383). The
-    caller asks whether each one's owner still runs.
+    Only an install entry decides whether one settles or rolls back (#6383, #6649 G2):
+    a reader never weighs commit evidence, so it never parses a lockfile. The caller
+    asks whether each one's owner still runs.
     """
     from apm_cli.install import deploy_snapshot as journal
     from apm_cli.utils.path_security import entries_named, status_or_none
@@ -622,16 +617,8 @@ def unfinished_deploy(
             continue
         if not journaled:
             continue  # an in-memory journal: replay reclaims it, nothing to stop for
-        if not journal._replays_for(store, root, workspace):
-            continue
-        try:
-            header, body = journal._read_manifest(store, allow_group_home=True)
-            marks = journal._parse(body)[2]
-            if marks.get("abort") is None and settles(header, marks, committed):
-                continue
-        except Exception:  # unknown, unreadable or unprovable: an install entry reports it
-            pass
-        left.append(store)
+        if journal._replays_for(store, root, workspace):
+            left.append(store)
     return left
 
 

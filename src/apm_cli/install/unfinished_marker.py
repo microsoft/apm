@@ -346,11 +346,15 @@ def settle(workspace: Path, manifest: Path, referent: str | None = None) -> None
     manifest = Path(os.path.abspath(manifest))
     snapshots = get_apm_home() / "install-snapshots"
 
+    listing: list[list[Path]] = []  # APM home's journal folder, listed once per settle
+
     def journals_left(folder: Path) -> bool:
         try:
-            left = entries_named(snapshots, "")
+            if not listing:
+                listing.append(entries_named(snapshots, ""))
         except OSError:
             return True  # an unlistable journal folder: the marker stays (fail closed)
+        left = listing[0]
         records = [p for p in left if p.name.startswith(_PREFIX) and p.name.endswith(".json")]
         stores = [p for p in left if p.name.startswith("deploy-")]
         return (

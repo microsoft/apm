@@ -38,7 +38,7 @@ def unfinished_install_advice(
         unfinished_manifest_advice,
         workspaces_naming,
     )
-    from apm_cli.install.transaction import _committed_lockfile, _deploy_root_of
+    from apm_cli.install.transaction import _deploy_root_of
     from apm_cli.install.unfinished_marker import TORN, listed_records
 
     if workspace is None:
@@ -80,19 +80,15 @@ def unfinished_install_advice(
         return None
 
     snapshots, deploy_root = get_apm_home() / "install-snapshots", _deploy_root_of(modules)
-
-    def committed():
-        return _committed_lockfile(workspace)
-
-    stores = unfinished_deploy(snapshots, deploy_root, workspace, committed)
+    stores = unfinished_deploy(snapshots, deploy_root, workspace)
     if any(not record_owner_alive(store_owner(store)) for store in stores):
         # Its owner is dead: read the evidence once more, since an install that just
         # committed removes its store (#6502's re-read, deploy side).
-        stores = unfinished_deploy(snapshots, deploy_root, workspace, committed)
+        stores = unfinished_deploy(snapshots, deploy_root, workspace)
     if any(not record_owner_alive(store_owner(store)) for store in stores):
         return (
-            "An interrupted install left deployed files its lockfile does not "
-            f"record{stopped}. {continue_remedy(user).sentence()}"
+            f"An interrupted install left its deploy journal{stopped}; nothing was lost. "
+            f"{continue_remedy(user).sentence()}"
         )
     return None
 

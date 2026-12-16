@@ -3576,3 +3576,24 @@ def test_a_journal_found_not_private_as_it_is_read_stays_a_refusal(
 
     assert [reason for _path, reason in kept.value.issues] == [_NOT_PRIVATE]
     assert config.read_bytes() == b"killed\n"
+
+
+def test_a_fast_apply_journal_writes_no_owner_lock(tmp_path: Path, apm_home: Path) -> None:
+    """#6649 (QL, PGM; red at 7ecbc0ae: every no-op install wrote deploy-X/journal.owner):
+    a fast apply journals in memory, so no reader asks its store's owner. It keeps the
+    lockfile's pre-write copy for its own rollback and leaves no owner lock and no store."""
+    from apm_cli.install.transaction import journaled_apply
+
+    project = tmp_path / "project"
+    project.mkdir()
+    lock = project / "apm.lock.yaml"
+    lock.write_bytes(b"lockfile_version: '1'\n")
+    with journaled_apply(project) as journal:
+        journal.record(lock)  # what diff_apply records before the services phase
+        store = journal.store
+        assert store is not None
+        names = sorted(p.name for p in store.iterdir())
+    assert "journal.owner" not in names, names
+    assert names, "the lockfile's pre-write copy is kept for the apply's own rollback"
+    assert not store.exists()
+    assert lock.read_bytes() == b"lockfile_version: '1'\n"

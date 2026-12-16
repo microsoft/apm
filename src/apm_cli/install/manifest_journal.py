@@ -367,8 +367,9 @@ class ManifestJournal:
     def mark_commit(self, lockfile_identity: str) -> None:
         """Name the lockfile about to commit: a kill after its write settles the record."""
         self.seal()
-        self._record["commit"] = lockfile_identity
-        self._persist()
+        if self._record.get("commit") != lockfile_identity:  # named once, before the write
+            self._record["commit"] = lockfile_identity
+            self._persist()
 
     def _forget_staged(self) -> None:
         """Drop the staged apm.yml and its lockfile companion: it will never be published."""
@@ -520,6 +521,26 @@ def forget_invocation_state() -> None:
     if _STAGED:
         _STAGED.clear()
         _forget_manifest_reads()
+
+
+def name_commit_before_write(journal: ManifestJournal) -> None:
+    """Name the lockfile in *journal*'s record just before its bytes land (#6649 G2).
+
+    A write that fails leaves the prior lockfile, which the record names as its
+    ``lock``, so replay restores; one that lands is the record's ``commit``.
+    """
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.deps.lockfile_write_authority import before_lockfile_write
+    from apm_cli.install.deploy_snapshot import lockfile_identity
+
+    lockfile = os.path.abspath(get_lockfile_path(journal.workspace))
+
+    def name(path: Path, data: bytes) -> None:
+        if os.path.abspath(path) == lockfile:
+            with contextlib.suppress(UnicodeDecodeError):  # else named once on disk
+                journal.mark_commit(lockfile_identity(data.decode("utf-8")))
+
+    before_lockfile_write(name)
 
 
 def publish_now(journal: ManifestJournal) -> Callable[[], None]:
@@ -794,23 +815,15 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
 def unfinished_manifest_advice(
     workspace: Path, *, stops: bool = True, user_scope: bool = False
 ) -> str | None:
-    """Why a command that reads project state must stop: a live record a kill left (#6383).
+    """Why a command that reads project state must stop: a record a kill left (#6383).
 
-    An ``apm install <package>`` (or migrating ``apm update``) killed after it
-    wrote ``apm.yml`` and before its lock committed left ``apm.yml`` declaring
-    what nothing deployed or locked. Only an install entry replays the record;
-    any other command reading the project stops on it, changes nothing, and
-    names the command whose one rerun converges. ``None`` when no record
-    replay would act on is left: none, a committed or changed lock, or an
-    ``apm.yml`` it neither wrote nor left as before it. Its prior bytes still stop a
-    reader: a publish it staged, or a user's revert, which install replay keeps (#6649).
+    An ``apm install <package>`` (or migrating ``apm update``) killed before it
+    dropped its record leaves the project somewhere between before and after it.
+    Only an install entry replays the record and decides whether it settles or
+    restores; any other command stops on it, whatever its marks, changes nothing,
+    and names ``apm install`` (#6649 G2). ``None`` when no record is left.
     ``stops=False`` words it for a command that reports what it finds (``apm audit``).
     """
-    from apm_cli.core.remediation import (
-        INTERRUPTED_ADD_RETRY,
-        INTERRUPTED_UPDATE_RETRY,
-    )
-
     workspace = Path(os.path.abspath(workspace))
     path = _record_path(workspace)
     if not present(path):
@@ -823,33 +836,11 @@ def unfinished_manifest_advice(
         return torn_advice(path, user_scope)
     except (OSError, ValueError, RecursionError) as exc:  # replay refuses it: the same words
         return refused_record(path, exc)
-    lock, target = _lock_identity(workspace), Path(record["manifest"])
-    if (record.get("commit") is not None and lock == record["commit"]) or lock != record.get(
-        "lock"
-    ):
-        return None
-    wrote = Path(record.get("resolved") or target)  # the file it wrote, even once relinked
-    try:
-        current = read_regular_or_none(wrote, follow_links=True)
-    except OSError:
-        current = None
-    if current != record["prior"] and (
-        current is None or _digest(current) not in record["written"]
-    ):
-        return None
-    fix = _interrupted(record)
-    retry = (
-        INTERRUPTED_UPDATE_RETRY.with_command(fix)
-        if record["command"] == "update"
-        else INTERRUPTED_ADD_RETRY.bind(packages=_retry(record))
-    )
     stopped = ", so this command stopped without reading it" if stops else ""
-    left = (
-        f"never finished what it began in {target.name}, which holds its bytes from before it"
-        if current == record["prior"]
-        else f"left {target.name} declaring what it never locked or deployed"
+    return (
+        f"An interrupted install ('{_interrupted(record)}') left its record{stopped}; "
+        f"nothing was lost. {continue_remedy(user_scope).sentence()}"
     )
-    return f"An interrupted '{fix}' {left}{stopped}. {retry.sentence()}"
 
 
 def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None:

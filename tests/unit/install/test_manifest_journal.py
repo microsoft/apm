@@ -118,13 +118,36 @@ def test_an_apm_yml_back_at_its_prior_bytes_stops_readers_and_replay_keeps_it(
         assert manifest.read_bytes() == _PRIOR
         advice = unfinished_manifest_advice(workspace)
         assert advice is not None, left_by.__name__
-        assert "which holds its bytes from before it, so this command stopped" in advice
+        assert (
+            "left its record, so this command stopped without reading it; nothing was lost"
+            in advice
+        )
         assert "apm install ./x" in advice
         logger = MagicMock()
         replay_abandoned_manifest(workspace, logger, manifest)
         assert manifest.read_bytes() == _PRIOR  # replay's outcome is the bytes on disk
         assert "kept its bytes from before that install" in logger.warning.call_args.args[0]
         assert unfinished_manifest_advice(workspace) is None  # replayed: readers go on
+
+
+def test_a_lockfile_write_that_fails_after_its_commit_was_named_still_restores(
+    workspace: Path,
+) -> None:
+    """#6649 G2 (QL): the record names the lockfile about to commit before its bytes
+    land. A write that then fails leaves the prior lockfile, the record's ``lock``, so
+    replay restores apm.yml; the named commit never reached disk."""
+    from apm_cli.install.deploy_snapshot import lockfile_identity
+
+    manifest = workspace / "apm.yml"
+    journal = _killed_add(workspace, ["./x"])
+    journal.mark_commit(lockfile_identity("lockfile_version: '1'\ndependencies: []\n"))
+    assert json.loads(journal.path.read_text(encoding="utf-8"))["commit"] is not None
+    assert not (workspace / "apm.lock.yaml").exists()  # the write failed
+
+    replay_abandoned_manifest(workspace, MagicMock(), manifest)
+
+    assert manifest.read_bytes() == _PRIOR
+    assert not journal.path.exists()
 
 
 def test_a_kill_between_publication_and_seal_still_restores(workspace: Path) -> None:

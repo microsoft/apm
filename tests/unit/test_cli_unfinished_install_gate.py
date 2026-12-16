@@ -171,7 +171,7 @@ def test_a_dead_owners_uncommitted_deploy_store_stops_the_reader(tmp_path, monke
 
     advice = unfinished_install_advice(InstallScope.PROJECT, project, stops=True)
 
-    assert advice is not None and "An interrupted install left deployed files" in advice
+    assert advice is not None and "An interrupted install left its deploy journal" in advice
     assert store.is_dir()
 
 
@@ -411,7 +411,7 @@ def test_compile_into_another_root_stops_on_its_source_projects_unfinished_deplo
         _Invocation(("compile",), {"root": str(clean)}), str(project), stops=True
     )
 
-    assert advice is not None and "An interrupted install left deployed files" in advice
+    assert advice is not None and "An interrupted install left its deploy journal" in advice
     assert store.is_dir()
 
 

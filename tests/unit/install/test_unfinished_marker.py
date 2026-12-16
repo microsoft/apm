@@ -373,6 +373,36 @@ def test_a_committed_root_record_replayed_from_its_root_unmarks_its_source(
     assert not _marker(workspace).exists(), "S kept a marker with no journal behind it"
 
 
+def test_settling_two_marked_folders_lists_the_journal_folder_once(
+    workspace: Path, tmp_path: Path, monkeypatch
+):
+    """#6649 J2 (QL; red at d110d594: one listing per marked folder): ``apm install
+    --root D`` from S marks both folders. Once no journal of theirs is left, settling
+    clears both markers and lists APM home's journal folder once, not once per folder."""
+    from apm_cli.install.manifest_journal import settle_marker
+
+    deploy = tmp_path / "D"
+    deploy.mkdir()
+    killed = _begun(ManifestJournal(workspace / "apm.yml", deploy, _PRIOR, ["./x"]))
+    assert _marker(deploy).is_file() and _marker(workspace).is_file()
+    killed.path.unlink()  # its record is gone; the markers are all that is left
+    snapshots = tmp_path / "home" / "install-snapshots"
+    listed: list[str] = []
+    real_scandir = os.scandir
+
+    def counting_scandir(path=".", *args, **kwargs):
+        if os.fspath(path) == os.fspath(snapshots):
+            listed.append(os.fspath(path))
+        return real_scandir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", counting_scandir)
+    settle_marker(deploy, workspace / "apm.yml")
+
+    assert not _marker(deploy).exists()
+    assert not _marker(workspace).exists()
+    assert len(listed) == 1, listed
+
+
 def test_a_linked_apm_yml_marks_and_settles_the_folder_it_names(tmp_path: Path, monkeypatch):
     """#6649 review (manifest_journal.py:313): S/apm.yml links to T/apm.yml, so an install
     in S publishes T's file. T is marked before the record, and unmarked by the identity
@@ -1087,7 +1117,7 @@ def test_an_unsearchable_deploy_store_stays_unfinished_evidence(workspace: Path,
     store = Path(_deploy(workspace, tmp_path / "home").store)
     store.chmod(0)
     try:
-        left = unfinished_deploy(store.parent, workspace, workspace, lambda: None)
+        left = unfinished_deploy(store.parent, workspace, workspace)
     finally:
         store.chmod(0o700)
 
@@ -1105,12 +1135,12 @@ def test_an_unlistable_snapshots_folder_is_unfinished_evidence(workspace: Path, 
     store = Path(_deploy(workspace, tmp_path / "home").store)
     store.parent.chmod(0o300)
     try:
-        left = unfinished_deploy(store.parent, workspace, workspace, lambda: None)
+        left = unfinished_deploy(store.parent, workspace, workspace)
     finally:
         store.parent.chmod(0o700)
 
     assert left == [store.parent]
-    assert unfinished_deploy(tmp_path / "missing", workspace, workspace, lambda: None) == []
+    assert unfinished_deploy(tmp_path / "missing", workspace, workspace) == []
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")

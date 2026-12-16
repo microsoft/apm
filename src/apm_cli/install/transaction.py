@@ -445,15 +445,14 @@ class InstallTransaction:
             after_lockfile_commit,
             unless_lockfile_commits,
         )
-        from apm_cli.install.manifest_journal import publish_now
+        from apm_cli.install.manifest_journal import name_commit_before_write, publish_now
 
         journal = self._manifest_journal
         if journal is None:
             return
 
         def settle() -> None:  # the lock is on disk: name it, then drop the record (#6383)
-            committed = _committed_lockfile(journal.workspace)
-            if committed is not None:
+            if (committed := _committed_lockfile(journal.workspace)) is not None:
                 journal.mark_commit(committed)
             journal.discard()
 
@@ -462,7 +461,8 @@ class InstallTransaction:
             if self._manifest_restored():
                 journal.discard()
 
-        staged = unless_lockfile_commits(abandoned)
+        if staged := unless_lockfile_commits(abandoned):
+            name_commit_before_write(journal)  # mark_commit's contract: before the bytes land
         if staged and self._manifest_waits:
             # After the deploy journal's mark, so a failed mark restores apm.yml too (#6398).
             self._manifest_settle = settle
