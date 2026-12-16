@@ -34,7 +34,11 @@ _REQUIRED_KEY = "required"
 
 
 class AdminPolicyRefused(Exception):
-    """The admin policy file cannot be trusted or loaded."""
+    """The admin policy file cannot be trusted or loaded; *label* names that layer."""
+
+    def __init__(self, message: str, label: str | None = None) -> None:
+        super().__init__(message)
+        self.label = label
 
 
 @dataclass(frozen=True)
@@ -127,33 +131,56 @@ def admin_policy_files() -> list[AdminPolicyFile]:
 
     layers = []
     for path, label in _candidates():
-        if not os.path.lexists(path):
-            if label.startswith("test seam:"):
-                # A file named on purpose must exist; the system path is optional.
-                raise AdminPolicyRefused(f"{path} does not exist")
-            continue
-        system = not label.startswith("test seam:")
-        _check_trusted(path, system=system)
         try:
-            raw = _read_no_follow(path)
-        except OSError as exc:
-            raise AdminPolicyRefused(f"{path} cannot be read ({exc.strerror})") from exc
-        try:
-            document = yaml.safe_load(raw.decode("utf-8")) or {}
-        except (ValueError, yaml.YAMLError) as exc:
-            raise AdminPolicyRefused(f"{path} cannot be parsed ({exc})") from exc
-        _refuse_host_qualified_extends(path, document)
-        required = isinstance(document, dict) and document.get(_REQUIRED_KEY) is True
-        layers.append(AdminPolicyFile(path, label, required))
+            layer = _admin_layer(path, label, yaml)
+        except AdminPolicyRefused as exc:
+            raise AdminPolicyRefused(str(exc), label=label) from exc
+        if layer is not None:
+            layers.append(layer)
     return layers
 
 
+def _admin_layer(path: Path, label: str, yaml) -> AdminPolicyFile | None:
+    """One candidate admin file, checked and read; ``None`` when the system file is absent."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    seam = label.startswith("test seam:")
+    if not os.path.lexists(path):
+        if seam:
+            # A file named on purpose must exist; the system path is optional.
+            shown = printable_ascii_text(str(path))
+            raise AdminPolicyRefused(f"{SEAM_ENV} names {shown}, which does not exist")
+        return None
+    _check_trusted(path, system=not seam)
+    try:
+        raw = _read_no_follow(path)
+    except OSError as exc:
+        raise AdminPolicyRefused(f"{path} cannot be read ({exc.strerror})") from exc
+    try:
+        document = yaml.safe_load(raw.decode("utf-8")) or {}
+    except (ValueError, yaml.YAMLError) as exc:
+        raise AdminPolicyRefused(f"{path} cannot be parsed ({exc})") from exc
+    _refuse_host_qualified_extends(path, document)
+    required = isinstance(document, dict) and document.get(_REQUIRED_KEY) is True
+    return AdminPolicyFile(path, label, required)
+
+
+def _local_extends_path(ref: str) -> bool:
+    """An explicit local file path: absolute, ``~``, ``./`` or ``../`` (never shorthand)."""
+    if ref.startswith(("./", "../", ".\\", "..\\")):
+        return True
+    return Path(ref).expanduser().is_absolute()
+
+
 def _refuse_host_qualified_extends(path: Path, document: object) -> None:
-    """A local admin leaf cannot extend a host-qualified policy (req-pl-004): refused at
-    parse, before any fetch; administrators distribute the full policy file."""
+    """The admin file is a local leaf (req-pl-004): any ``extends:`` that is not a local
+    file path (a URL, a host-qualified ref, ``owner/repo`` or ``org`` shorthand) is
+    refused at parse, before any fetch; administrators distribute the full policy."""
     extends = document.get("extends") if isinstance(document, dict) else None
     if not isinstance(extends, str):
         return
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
     from .discovery import _validate_extends_host
     from .inheritance import PolicyInheritanceError
 
@@ -161,6 +188,12 @@ def _refuse_host_qualified_extends(path: Path, document: object) -> None:
         _validate_extends_host(None, extends)
     except PolicyInheritanceError as exc:
         raise AdminPolicyRefused(f"{path}: {exc}") from exc
+    if not _local_extends_path(extends):
+        raise AdminPolicyRefused(
+            f"{path}: Policy extends: cross-host reference rejected "
+            f"(leaf: local admin file, extends: {printable_ascii_text(extends)}); "
+            "an admin policy file may extend only a local file"
+        )
 
 
 def required_admin_file() -> AdminPolicyFile | None:
@@ -204,7 +237,7 @@ def discover_admin_layer(
         layers = admin_policy_files()
     except AdminPolicyRefused as exc:
         failed = PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
-        return None, selected_source_failure(failed, "", label=ADMIN_FILE_LABEL)
+        return None, selected_source_failure(failed, "", label=exc.label or ADMIN_FILE_LABEL)
     composed: PolicyFetchResult | None = None
     for layer in layers:
         try:
