@@ -365,11 +365,15 @@ class ManifestJournal:
             self._add([_digest(data)])
 
     def mark_commit(self, lockfile_identity: str) -> None:
-        """Name the lockfile about to commit: a kill after its write settles the record."""
+        """Name the lockfile that just committed, once on disk: a kill after this settles.
+
+        Never before the write: deploys and the apm.yml publish precede the lockfile, so
+        a kill between them and the write is neither the pre- nor the converged state
+        (the #6398 crash law). Replay trusts the name only while that lockfile is on disk.
+        """
         self.seal()
-        if self._record.get("commit") != lockfile_identity:  # named once, before the write
-            self._record["commit"] = lockfile_identity
-            self._persist()
+        self._record["commit"] = lockfile_identity
+        self._persist()
 
     def _forget_staged(self) -> None:
         """Drop the staged apm.yml and its lockfile companion: it will never be published."""
@@ -521,26 +525,6 @@ def forget_invocation_state() -> None:
     if _STAGED:
         _STAGED.clear()
         _forget_manifest_reads()
-
-
-def name_commit_before_write(journal: ManifestJournal) -> None:
-    """Name the lockfile in *journal*'s record just before its bytes land (#6649 G2).
-
-    A write that fails leaves the prior lockfile, which the record names as its
-    ``lock``, so replay restores; one that lands is the record's ``commit``.
-    """
-    from apm_cli.deps.lockfile import get_lockfile_path
-    from apm_cli.deps.lockfile_write_authority import before_lockfile_write
-    from apm_cli.install.deploy_snapshot import lockfile_identity
-
-    lockfile = os.path.abspath(get_lockfile_path(journal.workspace))
-
-    def name(path: Path, data: bytes) -> None:
-        if os.path.abspath(path) == lockfile:
-            with contextlib.suppress(UnicodeDecodeError):  # else named once on disk
-                journal.mark_commit(lockfile_identity(data.decode("utf-8")))
-
-    before_lockfile_write(name)
 
 
 def publish_now(journal: ManifestJournal) -> Callable[[], None]:

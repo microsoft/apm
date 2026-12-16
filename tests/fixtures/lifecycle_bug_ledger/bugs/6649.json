@@ -245,7 +245,7 @@
       "negative_control": "mutation: unfinished_marker.settle's journals_left lists install-snapshots for every marked folder again -> this cell fails on 'assert len(listed) == 1' (2 listings)"
     },
     {
-      "case": "a lockfile write that fails after the record named its commit still restores apm.yml",
+      "case": "a record naming a commit whose lockfile never landed still restores apm.yml",
       "regression_test": "tests/unit/install/test_manifest_journal.py::test_a_lockfile_write_that_fails_after_its_commit_was_named_still_restores",
       "negative_control": "mutation: replay_abandoned_manifest retires a record whose commit is named without checking the lockfile on disk -> this cell fails on 'assert manifest.read_bytes() == _PRIOR'"
     },

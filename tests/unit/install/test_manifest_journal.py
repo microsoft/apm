@@ -133,9 +133,9 @@ def test_an_apm_yml_back_at_its_prior_bytes_stops_readers_and_replay_keeps_it(
 def test_a_lockfile_write_that_fails_after_its_commit_was_named_still_restores(
     workspace: Path,
 ) -> None:
-    """#6649 G2 (QL): the record names the lockfile about to commit before its bytes
-    land. A write that then fails leaves the prior lockfile, the record's ``lock``, so
-    replay restores apm.yml; the named commit never reached disk."""
+    """#6649 G2 (QL): replay trusts a record's named commit only while that lockfile is
+    on disk. A record naming a lockfile that never landed still has its prior ``lock``
+    on disk, so replay restores apm.yml."""
     from apm_cli.install.deploy_snapshot import lockfile_identity
 
     manifest = workspace / "apm.yml"
