@@ -520,8 +520,10 @@ def run(ctx: InstallContext) -> None:
 
         _explicit = list(expand_all("install"))
     from apm_cli.install.harness_overlay import select_personal_targets
+    from apm_cli.install.overlay_withhold import warn_personal_at_risk
 
-    select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER)
+    if select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER):
+        warn_personal_at_risk(ctx)  # before any write: a pull can destroy an edit (#5955)
 
     # ------------------------------------------------------------------
     # Deprecation warning for legacy '--target agents' alias (cli-review §1)
