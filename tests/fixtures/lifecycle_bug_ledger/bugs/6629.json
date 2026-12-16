@@ -9,7 +9,7 @@
   "properties": [
     "outcome.diagnostics_once"
   ],
-  "why_missed": "the skip warning was keyed on the rendered file, which a matcher-only edit leaves unchanged, and no cell edited only a skipped matcher; the content key then missed a target added to an unchanged package, and no cell added Copilot after a Claude-only install (#6629 review); the target-evidence rule then repeated the warning forever when no targets: is declared and nothing deploys for Copilot, and missed a dependency's own targets: widening, and no cell ran either (#6629 late review)",
+  "why_missed": "the skip warning was keyed on the rendered file, which a matcher-only edit leaves unchanged, and no cell edited only a skipped matcher; the content key then missed a target added to an unchanged package, and no cell added Copilot after a Claude-only install (#6629 review); the target-evidence rule then repeated the warning forever when no targets: is declared and nothing deploys for Copilot, and missed a dependency's own targets: widening, and no cell ran either (#6629 late review); an integration world built from a perf generator encoded the pre-#6261 assumption that every package writes a Copilot hook file",
   "regression_tests": [
     "tests/integration/test_copilot_flat_hook_lifecycle.py::test_a_matcher_only_edit_announces_the_new_skipped_set_once",
     "tests/integration/test_copilot_flat_hook_lifecycle.py::test_a_partial_skip_that_becomes_all_skipped_retires_the_file_and_warns_once",
