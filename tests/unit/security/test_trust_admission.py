@@ -488,6 +488,48 @@ def test_native_plugin_seam_admits_one_whole_root_pin(tmp_path: Path) -> None:
     assert admit_native_plugin(effective.trust_context, (PKG,), plugin).allowed
 
 
+@pytest.mark.parametrize("answer", [True, False], ids=["yes", "no"])
+def test_a_trust_answer_for_a_native_plugin_with_hooks_is_its_whole_plugin_pin(
+    tmp_path: Path, monkeypatch, capsys, answer: bool
+) -> None:
+    """#6802: a yes at the install question admits a native plugin in the same run.
+
+    The declaration is built as the native gate builds it; the answer goes through
+    the real prompt, and the re-judge is the native admission the gate runs next.
+    """
+    from dataclasses import replace
+
+    from apm_cli.security.executables import prompt_executable_approval, scan_package_executables
+    from apm_cli.security.trust import admit_native_plugin, native_declaration
+    from apm_cli.security.trust_fingerprint import native_plugin_fingerprint, short_fingerprint
+
+    plugin = _superpowers_plugin(tmp_path / "superpowers")
+    scanned = scan_package_executables(plugin, PKG, "", approval_identity=PKG)
+    parked = replace(native_declaration(scanned, plugin), install_path=str(plugin))
+    assert not admit_native_plugin(materialize_exec_map(_ctx()), (PKG,), plugin).allowed
+    asked: list[str] = []
+    # A terminal session: the prompt owner's own interactivity check passes.
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("click.confirm", lambda text, **_: asked.append(text) or answer)
+
+    granted = prompt_executable_approval([parked], allow_executables={})
+
+    pin = native_plugin_fingerprint(plugin)
+    assert asked == [f"  Trust {PKG}?"]
+    assert short_fingerprint(pin) in capsys.readouterr().out
+    verdict = admit_native_plugin(materialize_exec_map(_ctx(granted)), (PKG,), plugin)
+    if answer:
+        assert granted[PKG]["plugin"] == pin
+        assert json.dumps(granted).count(pin) == 1
+        # Admitted now, so the next install's gate parks nothing and asks nothing.
+        assert verdict.allowed, verdict
+    else:
+        assert PKG not in granted
+        assert (verdict.allowed, verdict.reason) == (False, "unapproved-executables")
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -1208,7 +1250,9 @@ def test_hook_pin_names_prompt_and_agent_handlers(
     }
     (hooks / "review.json").write_text(json.dumps(document), encoding="utf-8")
 
-    ex._echo_prompt_pins(SimpleNamespace(install_path=str(package), is_transitive=False))
+    ex._echo_prompt_pins(
+        SimpleNamespace(install_path=str(package), is_transitive=False, native_plugin=False)
+    )
 
     shown = capsys.readouterr().out
     assert "Stop: lint-run" in shown, shown

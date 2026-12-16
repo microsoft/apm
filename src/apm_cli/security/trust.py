@@ -899,10 +899,12 @@ def admit_native_plugin(
 
 
 def native_declaration(declaration: Any, plugin_root: Path) -> Any:
-    """Return *declaration* carrying the native gate's type set for *plugin_root*."""
+    """Return *declaration* as the native gate judges it: one plugin, its type set."""
     from dataclasses import replace
 
-    return replace(declaration, native_exec_types=native_plugin_exec_types(plugin_root))
+    return replace(
+        declaration, native_plugin=True, native_exec_types=native_plugin_exec_types(plugin_root)
+    )
 
 
 def parked_plugin_message(

@@ -929,7 +929,9 @@ def _prompt_pins(decl: ExecutableDeclaration) -> list:
         return []
     from .trust import package_pins
 
-    return package_pins(Path(decl.install_path), transitive=decl.is_transitive)
+    return package_pins(
+        Path(decl.install_path), transitive=decl.is_transitive, native=decl.native_plugin
+    )
 
 
 def _record_prompt_approval(result: dict, decl: ExecutableDeclaration) -> None:
