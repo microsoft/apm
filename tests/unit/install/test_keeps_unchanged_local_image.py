@@ -899,6 +899,26 @@ def test_outside_an_invocation_a_seal_trusts_no_stamp(
     assert hashes == [1, 1]
 
 
+def _trust_evidence(member: Path) -> dict:
+    """What a read saw, for a failure message only (nothing here is patched)."""
+    from apm_cli.core import invocation_memo
+    from apm_cli.utils import sealed_files
+    from apm_cli.utils.stat_token import stamp_of
+
+    trust = sealed_files._trust()
+    key = sealed_files._key(member)
+    return {
+        "depth": invocation_memo._depth,
+        "overlapped": invocation_memo._overlapped,
+        "trust": trust is not None,
+        "stamped": trust is not None and key in trust[0],
+        "trusted": trust is not None and key in trust[1],
+        "stamp": trust[0].get(key) if trust is not None else None,
+        "stat": stamp_of(os.stat(member)),
+        "key": key,
+    }
+
+
 def test_two_invocations_in_one_process_share_no_seal_trust(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside_invocation: None
 ) -> None:
@@ -917,7 +937,7 @@ def test_two_invocations_in_one_process_share_no_seal_trust(
         member = members["skills/a/SKILL.md"]
         hashes.clear()
         assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
-        assert hashes == []
+        assert hashes == [], _trust_evidence(member)
     with invocation_scope():
         assert member_digest(member) is None
         seal_image(
