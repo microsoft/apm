@@ -27,6 +27,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from apm_cli.core.invocation_memo import memoized_per_invocation
+
 from .discovery_support import PolicyFetchResult
 
 SEAM_ENV = "APM_TEST_ADMIN_POLICY_FILE"
@@ -387,8 +389,14 @@ class _AdminRead:
     refused: AdminPolicyRefused | None
 
 
-def _read_layers() -> list[_AdminRead]:
-    """Each admin layer on its own: a refused seam never hides the system file."""
+def _always(_result: object) -> bool:
+    return True
+
+
+@memoized_per_invocation("admin-layers", keep=_always)
+def _read_layers() -> tuple[_AdminRead, ...]:
+    """Each admin layer on its own: a refused seam never hides the system file. Read
+    once per invocation (#6724 R10): every reader sees the same checked bytes."""
     import yaml
 
     from apm_cli.utils.diagnostics import printable_ascii_text
@@ -411,7 +419,7 @@ def _read_layers() -> list[_AdminRead]:
             continue
         required = isinstance(document, dict) and document.get(_REQUIRED_KEY) is True
         reads.append(_AdminRead(AdminPolicyFile(path, label, required, system), raw, None))
-    return reads
+    return tuple(reads)
 
 
 def _labelled(exc: AdminPolicyRefused, label: str) -> AdminPolicyRefused:
@@ -632,18 +640,42 @@ def _walk_chain(layer: AdminPolicyFile, raw: bytes):
         path = target
 
 
+@dataclass(frozen=True)
+class _Chain:
+    """One admin layer's chain, walked once: its files (leaf first), or why it stopped."""
+
+    files: tuple
+    stop: PolicyFetchResult | None = None
+    refused: AdminPolicyRefused | None = None
+
+
+@memoized_per_invocation("admin-chain", keep=_always)
+def _chain_of(layer: AdminPolicyFile, raw: bytes) -> _Chain:
+    """The chain snapshot both the policy and :func:`admin_identity` derive from, so
+    the identity names exactly the bytes the policy was built from (#6724 L1)."""
+    files = []
+    try:
+        for path, content, policy, warnings in _walk_chain(layer, raw):
+            files.append((path, content, policy, tuple(warnings)))
+    except _ChainStop as stop:
+        return _Chain(tuple(files), stop=stop.result)
+    except AdminPolicyRefused as exc:
+        return _Chain(tuple(files), refused=exc)
+    return _Chain(tuple(files))
+
+
 def _admin_chain(layer: AdminPolicyFile, raw: bytes) -> PolicyFetchResult:
     """The admin leaf and its local ancestors, merged root first (tighten-only)."""
     from .discovery_support import merged_outcome
     from .inheritance import resolve_policy_chain
 
-    policies, warnings = [], []
-    try:
-        for _path, _raw, policy, found in _walk_chain(layer, raw):
-            policies.append(policy)
-            warnings.extend(found)
-    except _ChainStop as stop:
-        return stop.result
+    chain = _chain_of(layer, raw)
+    if chain.refused is not None:
+        raise chain.refused
+    if chain.stop is not None:
+        return chain.stop
+    policies = [policy for _path, _raw, policy, _found in chain.files]
+    warnings = [line for *_rest, found in chain.files for line in found]
     merged = resolve_policy_chain(list(reversed(policies)))
     return PolicyFetchResult(
         policy=merged,
@@ -664,11 +696,12 @@ def admin_identity() -> tuple[str, ...]:
         if read.refused is not None:
             identity.append(f"refused {read.refused.label}: {read.refused}")
             continue
-        try:
-            for path, raw, _policy, _warnings in _walk_chain(read.layer, read.raw):
-                identity.append(f"{path} {hashlib.sha256(raw).hexdigest()}")
-        except (_ChainStop, AdminPolicyRefused) as exc:
-            identity.append(f"unusable {read.layer.label}: {exc}")
+        chain = _chain_of(read.layer, read.raw)
+        for path, raw, _policy, _warnings in chain.files:
+            identity.append(f"{path} {hashlib.sha256(raw).hexdigest()}")
+        unusable = chain.refused or (chain.stop.error if chain.stop is not None else None)
+        if unusable is not None:
+            identity.append(f"unusable {read.layer.label}: {unusable}")
     return tuple(identity)
 
 
