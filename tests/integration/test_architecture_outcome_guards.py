@@ -561,6 +561,32 @@ def test_a_usage_error_before_any_work_prints_no_interruption_banner(
     assert (tmp_path / "apm.yml").read_text(encoding="utf-8") == "name: demo\n"
 
 
+def test_a_rejected_argv_has_no_side_effects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Argument errors come before root, replay, policy and bundle checks: nothing runs or writes."""
+    replays: list[object] = []
+    monkeypatch.setattr(
+        "apm_cli.commands.install.replay_before_install_entry",
+        lambda *args, **kwargs: replays.append(args),
+    )
+    (tmp_path / "apm.yml").write_text("name: demo\n", encoding="utf-8")
+    before = sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*"))
+
+    result = _invoke_install(
+        tmp_path,
+        monkeypatch,
+        *("--root", "new-root", "--mcp", "x", "--url", "http://a", "--transport", "stdio"),
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "stdio transport doesn't accept --url" in result.output
+    assert replays == []
+    assert not (tmp_path / "new-root").exists()
+    assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*")) == before
+    assert (tmp_path / "apm.yml").read_text(encoding="utf-8") == "name: demo\n"
+
+
 def test_a_usage_error_after_the_install_wrote_keeps_the_elapsed_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
