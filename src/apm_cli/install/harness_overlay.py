@@ -37,6 +37,8 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
     _lock_roots,
     _read_state,
     _receipt_roots,
+    _with_consumer,
+    _without_consumers,
     _write_state,
     committed_live_owners,
     exclude_pattern,
@@ -529,24 +531,6 @@ def _with_readers(produced: dict, personal: set[str]) -> dict:
                 entry = _with_consumer(entry, name, entry.sha256, entry.owner)
         out[path] = entry
     return out
-
-
-def _with_consumer(entry, harness: str, digest: str, owner: str, token=((), 0)):
-    """*entry* (or a new one) with *harness* recorded as one more user of the file."""
-    if entry is None:
-        return ReceiptEntry(harness, digest, owner, (), *token)
-    shared = tuple(sorted((entry.consumers | {harness}) - {entry.harness}))
-    return ReceiptEntry(entry.harness, digest, entry.owner or owner, shared, *token)
-
-
-def _without_consumers(entry, removed: set[str]):
-    """*entry* without *removed* users; ``None`` when no personal harness uses it."""
-    left = sorted(entry.consumers - removed)
-    if not left:
-        return None
-    first = entry.harness if entry.harness in left else left[0]
-    rest = tuple(n for n in left if n != first)
-    return ReceiptEntry(first, entry.sha256, entry.owner, rest, entry.stamp, entry.verified_at)
 
 
 # --- Install wiring ----------------------------------------------------------

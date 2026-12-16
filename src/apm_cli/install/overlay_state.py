@@ -318,6 +318,26 @@ def file_digest(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _with_consumer(entry, harness: str, digest: str, owner: str, token=None):
+    """*entry* (or a new one) with *harness* recorded as one more user of the file;
+    *token* is the (stat token, verified_at) of *digest*, else *entry*'s own."""
+    if entry is None:
+        return ReceiptEntry(harness, digest, owner, (), *(token or ((), 0)))
+    shared = tuple(sorted((entry.consumers | {harness}) - {entry.harness}))
+    token = token or (entry.stamp, entry.verified_at)
+    return ReceiptEntry(entry.harness, digest, entry.owner or owner, shared, *token)
+
+
+def _without_consumers(entry, removed: set[str]):
+    """*entry* without *removed* users; ``None`` when no personal harness uses it."""
+    left = sorted(entry.consumers - removed)
+    if not left:
+        return None
+    first = entry.harness if entry.harness in left else left[0]
+    rest = tuple(n for n in left if n != first)
+    return ReceiptEntry(first, entry.sha256, entry.owner, rest, entry.stamp, entry.verified_at)
+
+
 def stamped_digest(path: Path) -> tuple[str | None, tuple[int, ...], int]:
     """:func:`file_digest` with the file's stat token and the clock read before it."""
     import time
@@ -491,6 +511,43 @@ def _receipt_files(project_root: Path) -> dict:
     return files if isinstance(files, dict) else {}
 
 
+def _settled_token(entry: ReceiptEntry, recorded: object, *, refresh: bool) -> ReceiptEntry:
+    """*entry* keeping the verification time already recorded for the same digest and
+    stat token, so a converged install writes nothing (I2). With *refresh* (the receipt
+    is written anyway) a racy recorded time gives way to this run's aged one."""
+    from dataclasses import replace
+
+    from apm_cli.utils.stat_token import trusted
+
+    if not entry.stamp or not isinstance(recorded, dict):
+        return entry
+    try:
+        stamp = tuple(int(part) for part in recorded.get("stamp", ()))
+        earlier = int(recorded.get("verified_at", 0))
+    except (TypeError, ValueError):
+        return entry
+    if recorded.get("sha256") != entry.sha256:
+        return entry
+    if stamp != tuple(entry.stamp):
+        # Same bytes, moved metadata: the recorded token stands (it no longer matches,
+        # so the next adoption hashes) unless the receipt is written anyway.
+        return entry if refresh else replace(entry, stamp=stamp, verified_at=earlier)
+    upgrade = refresh and not trusted(stamp, earlier) and trusted(stamp, entry.verified_at)
+    return entry if upgrade else replace(entry, verified_at=earlier)
+
+
+def _receipt_row(entry: ReceiptEntry, offset: str, identity: list) -> dict:
+    return {
+        "harness": entry.harness,
+        "project": offset,
+        "root": identity,
+        "sha256": entry.sha256,
+        **({"owner": entry.owner} if entry.owner else {}),
+        **({"shared": sorted(entry.shared)} if entry.shared else {}),
+        **({"stamp": list(entry.stamp), "verified_at": entry.verified_at} if entry.stamp else {}),
+    }
+
+
 def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path | None:
     """Record the personal files and keep the exclude block in step with them."""
     offset = _offset(project_root)
@@ -500,25 +557,21 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
     identity = _root_identity(project_root)
     recorded = _recorded_offset(project_root, roots, identity)
     # Replace only this project's entries: another project's stay, even at this offset.
+    previous = _receipt_files(project_root)
     merged = {
         path: entry
-        for path, entry in _receipt_files(project_root).items()
+        for path, entry in previous.items()
         if not _owned_by(entry, identity, offset if recorded is None else recorded)
     }
+    unchanged = merged.copy()
     for name, entry in files.items():
-        merged[prefix + name] = {
-            "harness": entry.harness,
-            "project": offset,
-            "root": identity,
-            "sha256": entry.sha256,
-            **({"owner": entry.owner} if entry.owner else {}),
-            **({"shared": sorted(entry.shared)} if entry.shared else {}),
-            **(
-                {"stamp": list(entry.stamp), "verified_at": entry.verified_at}
-                if entry.stamp
-                else {}
-            ),
-        }
+        unchanged[prefix + name] = _receipt_row(
+            _settled_token(entry, previous.get(prefix + name), refresh=False), offset, identity
+        )
+    refresh = unchanged != previous  # the receipt is written anyway: settle racy tokens
+    for name, entry in files.items():
+        entry = _settled_token(entry, previous.get(prefix + name), refresh=refresh)
+        merged[prefix + name] = _receipt_row(entry, offset, identity)
     roots = {root: ident for root, ident in roots.items() if ident != identity}
     if files:
         # An empty receipt claims no root: another identity's root at this folder (a
