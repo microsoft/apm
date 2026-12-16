@@ -1,0 +1,25 @@
+{
+  "issue": 6823,
+  "pr": 6826,
+  "fixed_in": "Unreleased",
+  "summary": "apm install [-g] --target claude <bundle folder> from apm pack --format claude-plugin took the local-bundle route: files deployed loose and the MCP server written with ${CLAUDE_PLUGIN_ROOT} unresolved, so it never started, while declaring the same bundle installed it natively. The folder now goes through the declared route, recorded in apm.yml relative to the project. An archive or a non-Claude target skips a plugin-root MCP server with a named message, and a hook script the route deploys is no longer reported skipped. The real-harness cell claude-packed-user (scripts/real_harness/expected.json) is the e2e model.",
+  "failure_modes": [
+    "routing",
+    "outcome",
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "routing.authorized_targets_only"
+  ],
+  "why_missed": "real-harness and lifecycle cells covered only the declared dependency route for claude-plugin bundles, not apm install <bundle>; the imperative bundle route had no parity oracle against the declared route",
+  "regression_tests": [
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_an_imperative_bundle_install_matches_the_declared_install",
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_a_hooked_bundle_installs_as_a_listed_native_plugin_and_uninstalls",
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_a_bundle_inside_the_project_records_the_declared_entry_and_lock_row",
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_a_target_that_registers_no_plugin_refuses_the_plugin_root_server",
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_an_archive_bundle_writes_nothing_broken_and_names_the_folder_route",
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_a_server_only_in_the_root_mcp_json_matches_the_declared_install"
+  ],
+  "negative_control": "pre-fix src (git checkout 9d6584c0 -- src/apm_cli/commands/install.py src/apm_cli/install/local_bundle_handler.py): test_an_imperative_bundle_install_matches_the_declared_install fails at every {hooked, hookless} x {project, user} cell (the imperative outcome is loose, unregistered, with ${CLAUDE_PLUGIN_ROOT} in .mcp.json); the refusal cell fails with no skip line and the server written"
+}
