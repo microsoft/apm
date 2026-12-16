@@ -105,6 +105,7 @@ _PRIMITIVE_DECISIONS: dict[tuple[str, str], str] = {
         "claim"
     ),
     ("src/apm_cli/install/drift.py", "run_replay"): "ranked",
+    ("src/apm_cli/install/fast_output.py", "render"): "locked_integration_order",
     ("src/apm_cli/commands/uninstall/engine.py", "_sync_integrations_after_uninstall"): (
         "rebuild_rank"
     ),

@@ -27,6 +27,18 @@ Rank = tuple[int, int]
 _CLAIMS: WeakKeyDictionary[Any, dict[str, tuple[str, Rank | None, bool]]] = WeakKeyDictionary()
 # Dependency key -> rank, for the runs whose integration order ranked them.
 _RANKS: WeakKeyDictionary[Any, dict[str, Rank]] = WeakKeyDictionary()
+# Folder -> its resolved path, per run: a claim costs one realpath per folder.
+_FOLDERS: WeakKeyDictionary[Any, dict[Path, Path]] = WeakKeyDictionary()
+
+
+def _claim_key(scope: Any, path: Path) -> str:
+    """*path* under its resolved folder, so a symlinked folder claims as its target."""
+    path = Path(path)
+    folders = _FOLDERS.setdefault(scope, {})
+    folder = folders.get(path.parent)
+    if folder is None:
+        folder = folders[path.parent] = path.parent.resolve()
+    return (folder / path.name).as_posix()
 
 
 class _ReplayRun:
@@ -70,6 +82,30 @@ def integration_order(ctx: Any, deps: Sequence[Any]) -> list[Any]:
     return [dep_ref for _, dep_ref in sorted(enumerate(deps), key=rank)]
 
 
+def locked_integration_order(lockfile: Any, package: Any) -> list[Any]:
+    """The lock's packages in the order a full install integrates them (#6610).
+
+    The lock is the current graph: shallowest first, then in declaration rank, as
+    :func:`integration_order` ranks a resolved graph. A replay prints in this order
+    so its output matches the full pipeline's.
+    """
+    from apm_cli.install.skill_winners import declaration_order
+
+    rows = [row for row in lockfile.get_all_dependencies() if row.get_unique_key() != "."]
+    declared = declaration_order(package.get_all_apm_dependencies() if package else (), lockfile)
+
+    def rank(item: tuple[int, Any]) -> tuple[int, int, int]:
+        index, row = item
+        key = row.get_unique_key()
+        return (
+            row.depth if row.depth is not None else _UNRANKED,
+            declared.get(key, _UNRANKED),
+            index,
+        )
+
+    return [row for _, row in sorted(enumerate(rows), key=rank)]
+
+
 def _seed_retained(session, ranks, integrated, lockfile, project_root) -> None:
     """Claim, for each graph package this run does not integrate, its locked paths."""
     if lockfile is None or project_root is None:
@@ -80,7 +116,7 @@ def _seed_retained(session, ranks, integrated, lockfile, project_root) -> None:
         if key in integrated or key not in ranks:
             continue
         for path in row.deployed_files or ():
-            claims.setdefault((root / path).resolve().as_posix(), (key, ranks[key], True))
+            claims.setdefault(_claim_key(session, root / path), (key, ranks[key], True))
 
 
 def rebuild_rank(lockfile: Any, declared: dict[str, int]):
@@ -129,7 +165,7 @@ def claim(scope: Any, path: Path, owner: str) -> str:
     """
     claims = _CLAIMS.setdefault(scope, {})
     rank = _RANKS.get(scope, {}).get(owner)
-    key = Path(path).resolve().as_posix()
+    key = _claim_key(scope, path)
     held = claims.get(key)
     if (
         held is None

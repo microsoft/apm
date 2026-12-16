@@ -866,3 +866,35 @@ def test_a_withheld_external_root_member_is_not_kept_by_the_tie_loser(tmp_path) 
 
     assert not keeps_skipped_member(integrator, member)
     assert keeps_skipped_member(integrator, cowork_root / "review" / "own.md")
+
+
+def test_a_run_resolves_each_claimed_directory_once(tmp_path, monkeypatch) -> None:
+    """#6610 cost: claims key by the resolved parent folder, resolved once per run, so a
+    plugin's files cost one realpath per folder, not one per file; a symlinked folder
+    still claims as its target."""
+    import os
+
+    from apm_cli.integration.same_name_winners import claim
+
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    calls: list[str] = []
+    original = os.path.realpath
+
+    def counting(path, *args, **kwargs):
+        calls.append(str(path))
+        return original(path, *args, **kwargs)
+
+    class _Run:
+        pass
+
+    monkeypatch.setattr(os.path, "realpath", counting)
+    scope = _Run()
+
+    owners = [claim(scope, real / f"f{i}.md", "acme/a") for i in range(20)]
+    via_link = claim(scope, tmp_path / "link" / "f0.md", "acme/b")
+
+    assert owners == ["acme/a"] * 20
+    assert via_link == "acme/a", "a symlinked folder claims as its target"
+    assert len(calls) == 2, calls
