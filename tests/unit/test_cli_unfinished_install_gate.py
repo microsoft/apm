@@ -519,3 +519,30 @@ def test_profile_save_reads_no_checkout_and_is_not_stopped(tmp_path, monkeypatch
     result = CliRunner().invoke(cli, ["profile", "save", "mine", str(workspace / "skills")])
 
     assert "An interrupted" not in result.output, result.output
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or getattr(__import__("os"), "geteuid", lambda: 0)() == 0,
+    reason="POSIX permissions, as a non-root user",
+)
+def test_an_unsearchable_apm_modules_still_stops_the_reader(tmp_path, monkeypatch) -> None:
+    """#6649 review (unfinished_marker.py:37): only a missing marker is clean. When
+    apm_modules cannot be searched, the marker probe fails closed and the gate stops
+    the reader on the unfinished install it cannot rule out."""
+    from apm_cli.cli import cli
+    from apm_cli.install.unfinished_marker import marker_path
+
+    workspace, _record = _unreadable_record(tmp_path, monkeypatch)
+    marker = marker_path(workspace)
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    (workspace / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(workspace)
+    marker.parent.chmod(0)
+    try:
+        result = CliRunner().invoke(cli, ["list"])
+    finally:
+        marker.parent.chmod(0o755)
+
+    assert result.exit_code == 1, result.output
+    assert "An interrupted" in result.output, result.output

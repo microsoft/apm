@@ -7,6 +7,7 @@ journals is left.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 
@@ -1002,3 +1003,60 @@ def test_a_record_store_swapped_for_a_link_is_never_renamed_into(tmp_path: Path,
     assert (outside / killed.path.name).read_bytes() == b"{"
     assert not list(outside.glob("*.unreadable*"))
     assert logger.error.call_count == 1 and str(killed.path) in logger.error.call_args[0][0]
+
+
+_AS_USER = pytest.mark.skipif(
+    os.name == "nt" or getattr(os, "geteuid", lambda: 0)() == 0,
+    reason="POSIX permissions, as a non-root user",
+)
+
+
+@_AS_USER
+def test_an_unsearchable_record_store_is_evidence_and_keeps_the_marker(tmp_path: Path, monkeypatch):
+    """#6649 review (unfinished_marker.py:37 sibling): a record whose store cannot be
+    searched is never read as absent: the marker keeps listing it as evidence, and
+    settling the folder keeps its marker."""
+    from apm_cli.install.manifest_journal import settle_marker
+    from apm_cli.install.unfinished_marker import listed_records
+
+    source, _deploy, killed = _killed_root_add(tmp_path, monkeypatch)
+    store = killed.path.parent
+    store.chmod(0)
+    try:
+        found = listed_records(source)
+        settle_marker(source, source / "apm.yml")
+        kept = _marker(source).exists()
+    finally:
+        store.chmod(0o700)
+
+    assert [path for path, _ in found] == [killed.path]
+    assert isinstance(found[0][1], PermissionError)
+    assert kept
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")
+def test_an_apm_modules_swapped_for_a_link_while_marking_is_never_written_through(
+    tmp_path: Path, monkeypatch
+):
+    """#6649 review (unfinished_marker.py:70): the marker is opened by name in the
+    apm_modules folder held open without following a link, so a folder swapped for a
+    link after the link check never gets the marker (or a record line) written in."""
+    from apm_cli.install.unfinished_marker import mark
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    workspace, victim = tmp_path / "S", tmp_path / "victim"
+    (workspace / "apm_modules").mkdir(parents=True)
+    victim.mkdir()
+    real_open = os.open
+
+    def swap_then_open(path, flags, *args, **kwargs):
+        if str(path).endswith(MARKER) and flags & os.O_CREAT:
+            (workspace / "apm_modules").rename(workspace / "apm_modules.real")
+            (workspace / "apm_modules").symlink_to(victim)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    with contextlib.suppress(OSError):
+        mark(workspace, tmp_path / "home" / "install-snapshots" / f"manifest-{'e' * 32}.json")
+
+    assert not (victim / MARKER).exists()

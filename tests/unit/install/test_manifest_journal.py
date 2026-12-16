@@ -1137,3 +1137,50 @@ def test_an_in_place_save_with_its_mtime_restored_is_the_users(workspace: Path) 
     assert ours is False
     assert os.stat(workspace / "apm.yml").st_ino == before.st_ino
     assert restore_overwrites_user(workspace / "apm.yml") is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX FIFO")
+def test_a_fifo_left_for_apm_yml_never_hangs_the_transaction_rollback(workspace: Path) -> None:
+    """#6649 review (transaction.py:474): after the commit point refuses a FIFO put in
+    place of apm.yml, the rollback's restore checks read it as a regular file, so the
+    whole failure path ends instead of hanging under the lifecycle lock."""
+    import threading
+
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        lockfile_write_scope,
+        stage_lockfile,
+    )
+    from apm_cli.marketplace.subdir_migration import rewrite_manifest
+    from apm_cli.models.results import InstallResult
+
+    manifest, lock = workspace / "apm.yml", workspace / "apm.lock.yaml"
+    manifest.write_bytes(_ROOT_MANIFEST)
+    transaction = _live_update(workspace)
+    failed: list[BaseException] = []
+
+    def fail_then_roll_back() -> None:
+        try:
+            with lockfile_write_scope(LockfileWriter.UPDATE):
+                rewrite_manifest(manifest, [_subdir_migration()])
+                manifest.unlink()
+                os.mkfifo(manifest)
+                stage_lockfile(lock, "lockfile_version: '1'\n")
+                transaction.commit(InstallResult())
+        except InstallFailureAlreadyRendered as exc:
+            failed.append(exc)
+        transaction.rollback()
+
+    run = threading.Thread(target=fail_then_roll_back, daemon=True)
+    run.start()
+    run.join(timeout=10)
+    blocked = run.is_alive()
+    if blocked:  # release the read the FIFO holds, so the run ends either way
+        for _ in range(4):
+            with contextlib.suppress(OSError):
+                os.close(os.open(manifest, os.O_WRONLY | os.O_NONBLOCK))
+        run.join(timeout=10)
+
+    assert not blocked
+    assert len(failed) == 1
+    assert stat.S_ISFIFO(os.lstat(manifest).st_mode)
