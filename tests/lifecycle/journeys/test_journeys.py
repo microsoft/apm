@@ -2568,3 +2568,17 @@ def test_twin_fidelity_o10(slug: str, tmp_path: Path) -> None:
     assert twin_layouts.twin_layout_diff(recorded["layout"], real) == [], (
         f"{slug}@{twin.ref} moved: re-record with python -m tests.lifecycle.journeys.twins --record"
     )
+
+
+@pytest.mark.live
+def test_marketplace_twin_catalog_is_the_real_one(tmp_path: Path) -> None:
+    """Nightly, network: the claude-code-plugins catalog at the tag the pages pin lists
+    exactly the plugins the J05 twin records as upstream (the count the pages show)."""
+    from tests.lifecycle.journeys import twins_consumer_a as consumer
+
+    upstream = tmp_path / "upstream"
+    twin_layouts.clone_upstream(consumer.CLAUDE_CODE.slug, consumer.MARKETPLACE_TAG, upstream)
+    catalog = json.loads((upstream / ".claude-plugin/marketplace.json").read_text("utf-8"))
+    real = [plugin["name"] for plugin in catalog["plugins"]]
+
+    assert sorted(real) == sorted(consumer.UPSTREAM_PLUGINS), real

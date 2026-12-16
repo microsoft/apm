@@ -90,7 +90,7 @@ apm install commit-commands@claude-code-plugins
 ```
 
 ```text frame="none"
-[+] Marketplace 'claude-code-plugins' registered (13 plugins)
+[+] Marketplace 'claude-code-plugins' registered (12 plugins)
 ...
   [+] github.com/anthropics/claude-plugins-official/plugins/commit-commands #main @1a2c79d4
 ...

@@ -7,6 +7,7 @@ runner's O2, so a transcription that drifts from the CLI fails without a journey
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -14,11 +15,18 @@ import pytest
 from tests.lifecycle.journeys import normalize as norm
 from tests.lifecycle.journeys.test_journeys import (
     HERE,
+    REPO,
     JourneyRun,
     _Command,
     _o2_form,
     _StepFacts,
     load_journey,
+)
+from tests.lifecycle.journeys.twins import catalog_drift
+from tests.lifecycle.journeys.twins_consumer_a import (
+    MARKETPLACE_CATALOG,
+    TWIN_ONLY_PLUGINS,
+    UPSTREAM_PLUGINS,
 )
 from tests.utils.apm_lifecycle_runner import CommandResult
 
@@ -101,3 +109,41 @@ def test_a_docs_block_that_drops_a_warning_the_cli_prints_fails_o2() -> None:
 
     assert _o2_form(trust) in printed, "the CLI prints the trust warning"
     assert problems == [f"extra diagnostic not in the docs block: {_o2_form(trust).strip()!r}"]
+
+
+def _documented_catalog_count() -> int:
+    """The plugin count the coming-from page shows for J05 step 1's marketplace add."""
+    line = _step("consumer/J05-marketplace-plugin.yaml", 1)["docs"]["output"][0]
+    page = (REPO / "docs/src/content/docs/getting-started/coming-from.md").read_text("utf-8")
+    assert line in page.splitlines(), "the step's docs output is the page's line"
+    return int(re.search(r"\((\d+) plugins\)", line).group(1))
+
+
+def test_the_marketplace_twin_serves_the_real_catalog_and_the_page_its_count() -> None:
+    """O2 masks numbers, so the count a reader sees is checked here: the twin J05 reads
+    serves the recorded upstream catalog plus only the entries it declares as its own,
+    and the page shows the upstream count, not the twin's."""
+    served = [plugin["name"] for plugin in MARKETPLACE_CATALOG["plugins"]]
+
+    assert catalog_drift(served, UPSTREAM_PLUGINS, TWIN_ONLY_PLUGINS) == []
+    assert _documented_catalog_count() == len(UPSTREAM_PLUGINS) < len(served)
+
+
+@pytest.mark.parametrize(
+    ("served", "drift"),
+    [
+        (
+            [*UPSTREAM_PLUGINS, *TWIN_ONLY_PLUGINS, "twin-extra"],
+            ["the twin serves 'twin-extra'; upstream lacks it"],
+        ),
+        (
+            [*UPSTREAM_PLUGINS[1:], *TWIN_ONLY_PLUGINS],
+            [f"upstream has {UPSTREAM_PLUGINS[0]!r}; the twin lacks it"],
+        ),
+    ],
+    ids=["undeclared-extra", "missing-upstream"],
+)
+def test_a_twin_catalog_unlike_the_recorded_upstream_fails(served: list, drift: list) -> None:
+    """Negative control: a twin catalog with an undeclared entry, or without a real one,
+    is reported, so the page count cannot silently follow the twin."""
+    assert catalog_drift(served, UPSTREAM_PLUGINS, TWIN_ONLY_PLUGINS) == drift

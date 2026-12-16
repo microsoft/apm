@@ -15,10 +15,12 @@ steps:
     run: [apm marketplace add anthropics/claude-code --ref v2.1.328]
     exit: 0
     # O2 (#6511): the page runs this same pinned add; its first output line is this step's.
+    # The page shows the real catalog (12); the twin adds TWIN_ONLY_PLUGINS, so its key
+    # line counts 13. O2 masks the count; the twin-catalog cells check the real one.
     docs:
       page: getting-started/coming-from.md
       commands: [apm marketplace add anthropics/claude-code --ref v2.1.328]
-      output: ["[+] Marketplace 'claude-code-plugins' registered (13 plugins)"]
+      output: ["[+] Marketplace 'claude-code-plugins' registered (12 plugins)"]
     files: []
     key_lines:
       - "[+] Marketplace 'claude-code-plugins' registered (13 plugins)"
