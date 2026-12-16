@@ -162,7 +162,7 @@ class ImmutableRequirements:
         current: DependencyNode | None = node
         while current is not None:
             edge = current.dependency_ref
-            parts.append(f"{edge.get_unique_key()}@{edge.reference or 'HEAD'}")
+            parts.append(f"{edge.get_unique_key()}@{display_ref(edge.reference) or 'HEAD'}")
             current = current.parent
         return " -> ".join([self._root_name, *reversed(parts)])
 
