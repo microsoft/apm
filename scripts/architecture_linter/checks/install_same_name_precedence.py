@@ -8,12 +8,15 @@ rebuilds that order: the literal shapes of a second ranking are refused, and
 each precedence caller must read the order through ``PrecedenceIndex`` and
 ``.rank(``. MCP ownership under ``install/mcp/`` is not package precedence.
 
-A same-name claim is decided by rank, never by which package claimed first: the
-claim helpers in ``integration/same_name_winners.py`` never seed a claim with
-``claims.setdefault(`` (first-come keeps the path whatever its rank).
+The same-name claims map (``_CLAIMS``) has one writer,
+``integration/same_name_winners.py``, which seeds it first-reporter-wins
+(``claims.setdefault(``); no other module under ``install/`` or
+``integration/`` reads or writes that map.
 """
 
 from __future__ import annotations
+
+import re
 
 from scripts.architecture_linter.checks.install_deployment_shared import _facts_for
 from scripts.architecture_linter.facts import FactsProvider
@@ -41,7 +44,20 @@ _CALLERS = (
     "src/apm_cli/integration/same_name_winners.py",
 )
 _CLAIMS_OWNER = "src/apm_cli/integration/same_name_winners.py"
-_CLAIM_SEED = "claims.setdefault("
+# The owner holds the one claims map and seeds it first-reporter-wins.
+_CLAIMS_OWNER_REQUIRED = (
+    ("_CLAIMS:", "hold the one same-name claims map (_CLAIMS)"),
+    ("claims.setdefault(", "seed claims first-reporter-wins (claims.setdefault)"),
+)
+_CLAIMS_SURFACE_PREFIXES = ("src/apm_cli/install/", "src/apm_cli/integration/")
+# The map itself, not a local named like it (_WARNED_CLAIMS, self._claims).
+_CLAIMS_MAP = re.compile(r"(?<![A-Za-z0-9_.])_CLAIMS\b")
+
+
+def _on_claims_surface(path: str) -> bool:
+    return (
+        path.endswith(".py") and path != _CLAIMS_OWNER and path.startswith(_CLAIMS_SURFACE_PREFIXES)
+    )
 
 
 def _on_surface(path: str) -> bool:
@@ -89,19 +105,28 @@ def check_same_name_precedence(provider: FactsProvider) -> tuple[Violation, ...]
 
 
 def check_same_name_claim_seed(provider: FactsProvider) -> tuple[Violation, ...]:
-    """Refuse a first-come claim seed in the same-name claim helpers."""
+    """The same-name claims map has one writer, and it seeds first-reporter-wins."""
     rule_id = GUARD_SAME_NAME_CLAIM_SEED
+    findings: list[Violation] = []
     facts, failures = _facts_for(provider, _CLAIMS_OWNER, rule_id)
     if failures:
         return tuple(failures)
-    return tuple(
-        violation(
-            rule_id,
-            _CLAIMS_OWNER,
-            f"seeds a same-name claim with {_CLAIM_SEED!r}, so the first claimant keeps the "
-            "path whatever its rank; decide the claim by PrecedenceIndex.rank",
-            line=number,
+    owner_lines = tuple(getattr(facts, "lines", ()))
+    for needle, purpose in _CLAIMS_OWNER_REQUIRED:
+        if not any(needle in line for line in owner_lines):
+            findings.append(violation(rule_id, _CLAIMS_OWNER, f"the claims owner must {purpose}"))
+    for path in sorted(p for p in provider.inventory if _on_claims_surface(p)):
+        other, other_failures = _facts_for(provider, path, rule_id)
+        findings.extend(other_failures)
+        findings.extend(
+            violation(
+                rule_id,
+                path,
+                "writes the same-name claims map outside integration/same_name_winners.py; "
+                "claim a path through same_name_winners.claim",
+                line=number,
+            )
+            for number, line in enumerate(getattr(other, "lines", ()) if other else (), start=1)
+            if _CLAIMS_MAP.search(line)
         )
-        for number, line in enumerate(getattr(facts, "lines", ()), start=1)
-        if _CLAIM_SEED in line
-    )
+    return tuple(findings)

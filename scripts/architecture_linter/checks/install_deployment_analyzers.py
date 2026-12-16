@@ -860,7 +860,7 @@ RULES: tuple[Rule, ...] = (
     ),
     _rule(
         GUARD_SAME_NAME_CLAIM_SEED,
-        "A same-name claim is decided by rank, never seeded first-come with claims.setdefault.",
+        "The same-name claims map has one writer that seeds it first-reporter-wins.",
         check_same_name_claim_seed,
     ),
     *EXTRA_RULES,

@@ -4042,10 +4042,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-same-name-claim-seed",
         rule_id="install-deployment-same-name-claim-seed",
-        path="src/apm_cli/integration/same_name_winners.py",
-        old="        claims[key] = (owner, rank, False)\n",
-        new="        claims.setdefault(key, (owner, rank, False))\n",
-        intent="A same-name claim is seeded first-come, so the first claimant keeps it whatever its rank.",
+        path="src/apm_cli/integration/base_integrator.py",
+        old="        winner = claim(scope, target_path, gate.owner)\n",
+        new=(
+            "        from apm_cli.integration.same_name_winners import _CLAIMS\n"
+            "        held = _CLAIMS.setdefault(scope, {}).setdefault(str(target_path), (gate.owner,))\n"
+            "        winner = held[0]\n"
+        ),
+        intent="An integrator seeds the same-name claims map itself instead of through claim().",
     ),
     MutationCase(
         guard_id="install-deployment-same-name-precedence",
