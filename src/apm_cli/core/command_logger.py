@@ -1442,7 +1442,7 @@ class InstallLogger(CommandLogger):
             count = len(self._kept_edited)
             noun = "file" if count == 1 else "files"
             _rich_info(
-                f"Kept {count} edited {noun} in place; nothing else changed{timing_suffix}.",
+                f"{count} edited {noun} left in place; nothing else changed{timing_suffix}.",
                 symbol="info",
             )
         else:
