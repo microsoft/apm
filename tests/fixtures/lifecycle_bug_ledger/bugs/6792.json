@@ -17,7 +17,8 @@
     "tests/lifecycle/scenarios/test_codex_agent_description_shapes.py::test_a_codex_agent_description_comes_from_its_first_heading",
     "tests/unit/integration/test_instruction_integrator.py::TestConvertToCursorRules::test_derived_description_skips_comments_fences_and_keeps_headings_whole",
     "tests/unit/integration/test_body_description_owner.py::test_the_owner_derives_from_the_first_heading_or_sentence",
-    "tests/unit/integration/test_body_description_owner.py::test_fences_follow_commonmark_open_and_close_rules"
+    "tests/unit/integration/test_body_description_owner.py::test_fences_follow_commonmark_open_and_close_rules",
+    "tests/unit/integration/test_body_description_owner.py::test_fence_openers_and_closes_follow_commonmark_indent_and_info"
   ],
   "why_missed": "the derivation took the first non-blank line, and its tests only used bodies that start with a heading or a plain sentence",
   "negative_control": "tests/lifecycle/scenarios/test_cursor_rule_description.py::test_a_declared_description_is_written_unchanged"

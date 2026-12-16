@@ -73,3 +73,36 @@ def test_fences_follow_commonmark_open_and_close_rules(body, headings_only):
     its length, carries no info string, and a fence inside an HTML comment opens
     nothing."""
     assert body_description(body, headings_only=headings_only) == "Real Heading"
+
+
+@pytest.mark.parametrize(
+    ("body", "default", "headings"),
+    [
+        # A backtick info string cannot hold a backtick: inline code, not a fence.
+        ("```Use SQL``` for queries.\n# Real Heading\n", "```Use SQL``` for queries", ""),
+        ("```js`x\n# Real Heading\n```\n# Other\n", "```js`x", ""),
+        # A tilde info string may hold one.
+        ("~~~ a`b\n# hidden\n~~~\n# Real Heading\n", "Real Heading", "Real Heading"),
+        # Four leading spaces make indented code: neither a close nor an opener.
+        (
+            "```\ncode\n    ```\nInner example.\n```\n# Real Heading\n",
+            "Real Heading",
+            "Real Heading",
+        ),
+        ("    ```\n# Real Heading\n", "Real Heading", "Real Heading"),
+        # Up to three leading spaces still open and close a fence.
+        ("   ```\n# hidden\n   ```\n# Real Heading\n", "Real Heading", "Real Heading"),
+    ],
+    ids=[
+        "inline-backticks-are-prose",
+        "backtick-info-with-backtick",
+        "tilde-info-may-hold-backtick",
+        "indented-close-does-not-close",
+        "indented-opener-is-code",
+        "three-space-fence",
+    ],
+)
+def test_fence_openers_and_closes_follow_commonmark_indent_and_info(body, default, headings):
+    """#6792 residual: info strings and indentation decide what is a fence."""
+    assert body_description(body) == default
+    assert body_description(body, headings_only=True) == headings
