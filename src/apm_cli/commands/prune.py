@@ -977,8 +977,14 @@ def _restore_rekeyed_dirs(rekey, apm_modules_dir: Path, logger) -> None:
 def _retire_personal_outputs(project_root: Path, lockfile, logger) -> None:
     """A pruned package's personal-harness files go too, as uninstall's (#5955 S4)."""
     from ..install.overlay_state import retire_uninstalled
+    from ..install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
-    for note in retire_uninstalled(project_root, lockfile):
+    try:
+        notes = retire_uninstalled(project_root, lockfile)
+    except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
+        name_unreadable(error, logger.warning)
+        return
+    for note in notes:
         logger.warning(note)
 
 

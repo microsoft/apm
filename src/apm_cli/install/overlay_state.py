@@ -11,13 +11,18 @@ there is no state.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import subprocess
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from apm_cli.install.overlay_state_file import (
+    OverlayStateUnreadable,
+    _read_state,
+    _write_state,
+    name_unreadable,
+)
 from apm_cli.install.overlay_withhold import exclude_bytes
 from apm_cli.utils.pinned_delete import prune_empty_parents, retire_file
 
@@ -156,6 +161,14 @@ def state_path(project_root: Path, *, create: bool = False) -> Path | None:
     return None if checkout is None else checkout_state_file(checkout, _STATE_NAME, create=create)
 
 
+def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
+    """The saved personal harnesses, ``()`` for a saved "none", or ``None`` when unset."""
+    harnesses = _read_state(project_root).get("choice")
+    if not isinstance(harnesses, list) or not all(isinstance(h, str) for h in harnesses):
+        return None
+    return tuple(dict.fromkeys(harnesses))
+
+
 def _checkout(project_root: Path):
     """This project's checkout, read without running git; ``None`` outside git or on a link.
 
@@ -173,54 +186,6 @@ def _checkout(project_root: Path):
 def in_git_checkout(project_root: Path) -> bool:
     """Whether *project_root* is in a git checkout (read from ``.git``, no spawn)."""
     return _checkout(project_root) is not None
-
-
-def _read_state(project_root: Path) -> dict:
-    path = state_path(project_root)
-    if path is None:
-        return {}
-    from apm_cli.utils.path_security import read_regular_file
-
-    try:
-        # Only a regular file: a FIFO or device there never blocks audit or install.
-        raw = read_regular_file(path)  # sealed-source-exempt: APM's overlay state file
-        data = json.loads(raw.decode("utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _write_state(project_root: Path, key: str, value: object) -> Path | None:
-    """Set one section of the state file, keeping the others; ``None`` outside git.
-
-    Written only when its bytes change, and never created just to hold nothing
-    (an empty receipt or hint list), so a converged install writes no state (I2).
-    """
-    from apm_cli.utils.atomic_io import atomic_write_text
-
-    path = state_path(project_root)
-    if path is None:
-        return None
-    state = _read_state(project_root)
-    empty = not (value.get("files") if isinstance(value, dict) else value)
-    if key not in state and empty and key != "choice":
-        return path if path.exists() else None
-    state["version"] = 1
-    state[key] = value
-    text = json.dumps(state, indent=2, sort_keys=True) + "\n"
-    from apm_cli.utils.path_security import read_regular_file
-
-    try:
-        # Only a regular file is compared (a FIFO there never blocks the save, 9Zjb);
-        # only absence proceeds to publication, any other error refuses it.
-        raw = read_regular_file(path)  # sealed-source-exempt: APM's overlay state file
-        if raw.decode("utf-8", errors="replace") == text:
-            return path
-    except FileNotFoundError:
-        pass
-    state_path(project_root, create=True)
-    atomic_write_text(path, text)
-    return path
 
 
 # --- .git/info/exclude: one APM-managed block per worktree (T5) -------------
@@ -460,7 +425,11 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
     receipt never makes a file count as locked. A file whose exclude line was removed
     (committable), whose bytes changed, or that the lock records does not qualify.
     """
-    receipt = load_receipt(project_root)
+    try:
+        receipt = load_receipt(project_root)
+    except OverlayStateUnreadable as error:  # named once; no file is proven personal
+        name_unreadable(error)
+        return frozenset()
     located = exclude_target(project_root) if receipt else None
     if located is None:
         return frozenset()

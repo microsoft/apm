@@ -88,8 +88,12 @@ def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str]
 
     result = _write(project_root, update)
     from apm_cli.install.harness_overlay import promote_personal
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
-    promote_personal(project_root, added, stash=True)  # R6: a promoted harness leaves the overlay
+    try:
+        promote_personal(project_root, added, stash=True)  # R6: a promoted harness leaves
+    except OverlayStateUnreadable as error:  # an unreadable record keeps its bytes and files
+        name_unreadable(error)
     return result
 
 
