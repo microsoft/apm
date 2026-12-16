@@ -99,9 +99,18 @@ PARTIAL_CONFORMANCE = {
     ),
     "req-pl-009": (
         "unknown keys warn and never fail parsing, except in a policy that sets "
-        "schema_required: true, which fails closed on any unknown top-level or nested key "
-        "(amendment ahead: proposed 0.1.92 in the editor's draft; pinned by "
-        "tests/unit/policy/test_policy_schema_pin.py::test_a_required_policy_refuses_an_unknown_key)"
+        "schema_required: true with an accepted $schema pin, which fails closed on any "
+        "unknown top-level or nested key (vendor-extension keys excepted) and is refused "
+        "when $schema names a newer policy schema version than APM reads; schema_required "
+        "without $schema is invalid. A malformed, foreign-kind, unknown-major or null "
+        "$schema, a major-1 identity with a v prefix or without PATCH whatever its order "
+        "(req-sid-002 (a)), and a published-form major-1 identity that is not published and "
+        "orders at or below the newest version APM reads (req-sid-002 (b)) fail closed "
+        "whether or not schema_required is set; any other well-formed pin, including major 0 "
+        "and a later major-1 identity in the published form, is accepted (amendment ahead: "
+        "proposed 0.1.92 and 0.1.100 in the editor's draft; pinned by "
+        "tests/unit/policy/test_policy_schema_pin.py and "
+        "tests/unit/policy/test_policy_schema_id_owner.py)"
     ),
     "req-rs-015": (
         "deviation, held for the 1.0.0 final text (amendment 0.1.79): an entry whose dependency "
