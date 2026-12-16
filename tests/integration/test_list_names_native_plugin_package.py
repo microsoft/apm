@@ -134,3 +134,86 @@ def test_list_names_the_package_after_claude_cached_the_plugin(
     assert location["status"] == "edits not tracked", plugin
     assert location["package"] == "commit-commands@aaaaaaa", plugin
     assert plugin["source"]["package"] == "acme/commit-commands", plugin
+
+
+def _cache_in_claude(tmp_path: Path, plugin_id: str) -> None:
+    """Claude Code's user install record lists *plugin_id* (it ran a session)."""
+    installed = tmp_path / "home" / ".claude" / "plugins" / "installed_plugins.json"
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    installed.write_text(json.dumps({"version": 2, "plugins": {plugin_id: []}}), "utf-8")
+
+
+def _named_plugin(items: list[dict], name: str) -> dict:
+    (plugin,) = [item for item in items if item["kind"] == "plugin" and item["name"] == name]
+    return plugin
+
+
+def test_an_unreadable_user_lock_keeps_the_project_lock_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The folded entry is judged on its activating (project) scope first: a broken user
+    lock cannot hide the readable project lock's claim (#6764 review)."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    _project(tmp_path, monkeypatch)
+    apm_home = tmp_path / "home" / ".apm"
+    apm_home.mkdir(parents=True)
+    monkeypatch.setenv("APM_HOME", str(apm_home))
+    (apm_home / "apm.lock.yaml").write_text("lockfile_version: [\n", "utf-8")
+    _cache_in_claude(tmp_path, f"commit-commands@{_MARKETPLACE}")
+
+    listed = _list("-f", "json")
+
+    assert listed.exit_code == 0, listed.output
+    plugin = _named_plugin(json.loads(listed.stdout)["items"], "commit-commands")
+
+    (location,) = plugin["locations"]
+    assert location["status"] == "edits not tracked", plugin
+    assert location["package"] == "commit-commands@aaaaaaa", plugin
+    assert plugin["source"]["package"] == "acme/commit-commands", plugin
+
+
+def test_a_project_override_keeps_the_user_lock_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A project settings entry overriding a user-installed APM plugin falls back to the
+    user lock's claim instead of reading as untracked (#6764 review)."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    apm_home = home / ".apm"
+    marketplace = "apm-u-2f4bb778"
+    (apm_home / "plugins" / "commit-commands").mkdir(parents=True)
+    monkeypatch.setenv("APM_HOME", str(apm_home))
+    row = LockedDependency.from_dependency_ref(
+        DependencyReference.parse("acme/commit-commands"),
+        resolved_commit="a" * 40,
+        depth=1,
+        resolved_by=None,
+    )
+    row.native_plugin = NativePluginRecord(
+        "commit-commands", "sha256:" + "0" * 64, marketplace, str(apm_home / "plugins")
+    )
+    lock = LockFile()
+    lock.add_dependency(row)
+    lock.write(apm_home / "apm.lock.yaml")
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / "apm.yml").write_text("name: consumer\nversion: 1.0.0\ntargets: [claude]\n", "utf-8")
+    plugin_id = f"commit-commands@{marketplace}"
+    (project / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {plugin_id: False}}), "utf-8"
+    )
+    _cache_in_claude(tmp_path, plugin_id)
+    monkeypatch.chdir(project)
+
+    listed = _list("-f", "json")
+
+    assert listed.exit_code == 0, listed.output
+    plugin = _named_plugin(json.loads(listed.stdout)["items"], "commit-commands")
+
+    (location,) = plugin["locations"]
+    assert plugin["source"]["package"] == "acme/commit-commands", plugin
+    assert location["package"] == "commit-commands@aaaaaaa", plugin
+    assert location["status"] != "untracked", plugin
