@@ -63,10 +63,20 @@ from .discovery_support import (
     _policy_fingerprint,
     _redact_policy_ref,
     _strip_source_prefix,
+    _unsupported_schema,
 )
-from .explicit_source import compose_explicit_policy, is_explicit_policy_source
+from .explicit_source import audit_policy_is_required, compose_explicit_policy
 from .outcome_routing import keep_policy_answer
-from .parser import PolicyValidationError, forget_authorship, load_policy
+from .parser import (
+    PolicyValidationError,
+    UnsupportedPolicySchemaError,
+    compose_contract,
+    contract_header,
+    forget_authorship,
+    load_policy,
+    normalize_schema_notices,
+    with_policy_contract,
+)
 from .project_config import (
     _DEFAULT_HASH_ALGORITHM,
     ProjectPolicyConfigError,
@@ -317,7 +327,7 @@ def discover_policy_with_chain(
         from .outcome_routing import classify_project_policy
 
         # A valid addition cannot rescue a missing replacement or a blocked base.
-        if is_explicit_policy_source(policy_override) and not fetch_result.found:
+        if audit_policy_is_required(policy_override, project_root) and not fetch_result.found:
             return fetch_result
         if classify_project_policy(project_root, fetch_result=fetch_result).blocks:
             return fetch_result
@@ -767,9 +777,9 @@ def _resolve_and_persist_chain(
 
     def _segment(
         level: PolicyFetchResult, nearer: set[str]
-    ) -> list[tuple[ApmPolicy, str, PolicyFetchResult]] | tuple[str, int, int]:
+    ) -> list[tuple[ApmPolicy, str, PolicyFetchResult]] | tuple[str, int, int, PolicyFetchResult]:
         """Return *level* plus its ``extends:`` ancestors (leaf-first), or the
-        ``(ref, resolved, attempted)`` incomplete-chain marker on a failure."""
+        ``(ref, resolved, attempted, failed)`` incomplete-chain marker on a failure."""
         seed_ref = _strip_source_prefix(level.source) if ancestry is not None else leaf_cache_ref
         # Refs followed in this segment; seeded so a self-reference is a cycle.
         visited: list[str] = [seed_ref] if level.source else []
@@ -811,7 +821,7 @@ def _resolve_and_persist_chain(
             if parent_result.policy is None:
                 # Parent fetch failed -- never enforce the weaker partial chain.
                 resolved = len(composed) + len(segment)
-                return next_ref, resolved, resolved + 1
+                return next_ref, resolved, resolved + 1, parent_result
             segment.append((parent_result.policy, parent_result.source, parent_result))
             visited.append(next_ref)
             current = parent_result.policy
@@ -848,12 +858,15 @@ def _resolve_and_persist_chain(
     chain_sources = [source for _, source, _ in composed]
 
     if incomplete_chain is not None:
-        ref, resolved, attempted = incomplete_chain
+        ref, resolved, attempted, failed = incomplete_chain
         fetch_result.outcome = "incomplete_chain"
         fetch_result.error = (
             f"Policy chain incomplete: {_redact_policy_ref(ref)} unreachable "
             f"({resolved} of {attempted} policies resolved)"
         )
+        if failed.outcome == "unsupported_schema":
+            # An ancestor this APM cannot read names its contract (#6626).
+            fetch_result.outcome, fetch_result.error = failed.outcome, failed.error
         fetch_result.policy = None
         return
     # No actual ancestors fetched -- nothing to merge or re-cache.
@@ -862,6 +875,9 @@ def _resolve_and_persist_chain(
 
     # chain_policies is already ordered [root, ..., leaf].
     merged = _inheritance_mod.resolve_policy_chain(chain_policies)
+    # The composition keeps every level's required contract, else the leaf's pin.
+    with_policy_contract(merged, *compose_contract(fetch_result.policy, chain_policies))
+    fetch_result.warnings[:] = normalize_schema_notices(fetch_result.warnings)
     # Each composed policy's own evidence, in the merge's order (#6000).
     fetch_result.rule_origins = _attribution.compose_origins(
         [_level_origins(result, policy) for policy, _, result in composed]
@@ -902,7 +918,15 @@ def _level_origins(result: PolicyFetchResult, policy: ApmPolicy):
     return _attribution.single_origins(policy)
 
 
-def discover_policy(
+def discover_policy(project_root: Path, **kwargs) -> PolicyFetchResult:
+    """:func:`_discover_policy`; an unreadable cached contract blocks, never a miss (#6626)."""
+    try:
+        return _discover_policy(project_root, **kwargs)
+    except UnsupportedPolicySchemaError as exc:
+        return _unsupported_schema(f"Cached policy: {exc}", "cache", exc)
+
+
+def _discover_policy(
     project_root: Path,
     *,
     policy_override: str | None = None,
@@ -1026,6 +1050,8 @@ def _load_from_file(path: Path, *, expected_hash: str | None = None) -> PolicyFe
             expected_hash=expected_hash,
             warnings=warnings,
         )
+    except UnsupportedPolicySchemaError as e:
+        return _unsupported_schema(f"Invalid policy file {path}: {e}", source_label, e)
     except PolicyValidationError as e:
         return PolicyFetchResult(
             error=f"Invalid policy file {path}: {e}",
@@ -1276,7 +1302,7 @@ def _fetch_from_url(
         policy, warnings = load_policy(content)
     except PolicyValidationError as e:
         result = _malformed_refresh(
-            cache_entry, f"Invalid policy from {safe_url}: {e}", source_label, e.warnings
+            cache_entry, f"Invalid policy from {safe_url}: {e}", source_label, e
         )
         result.cache_ref = cache_key
         return result
@@ -1366,7 +1392,7 @@ def _fetch_from_repo(
         policy, warnings = load_policy(content)
     except PolicyValidationError as e:
         return _malformed_refresh(
-            cache_entry, f"Invalid policy in {repo_ref}: {e}", source_label, e.warnings
+            cache_entry, f"Invalid policy in {repo_ref}: {e}", source_label, e
         )
 
     chain_refs = [repo_ref]
@@ -1554,7 +1580,7 @@ def _fetch_from_ado_repo(
         policy, warnings = load_policy(content)
     except PolicyValidationError as e:
         return _malformed_refresh(
-            cache_entry, f"Invalid policy in {repo_ref}: {e}", source_label, e.warnings
+            cache_entry, f"Invalid policy in {repo_ref}: {e}", source_label, e
         )
 
     chain_refs = [repo_ref]
@@ -1781,6 +1807,7 @@ def _policy_to_dict(policy: ApmPolicy) -> dict:
             },
             "self_defined": policy.mcp.self_defined,
             "trust_transitive": policy.mcp.trust_transitive,
+            "require_pinned_version": policy.mcp.require_pinned_version,
         },
         "compilation": {
             "target": {
@@ -1853,18 +1880,21 @@ def _malformed_refresh(
     cache_entry: _CacheEntry | None,
     error: str,
     source_label: str,
-    warnings: list[str],
+    exc: PolicyValidationError,
 ) -> PolicyFetchResult:
     """A refreshed policy failed validation: keep a usable cached policy (#4476).
 
     Like a garbage response or a fetch failure, the refresh did not yield a
     usable policy, so a cached one within the stale window stays applied.
-    Without one, the outcome is ``malformed``.
+    Without one, the outcome is ``malformed``. A ``$schema`` naming a contract
+    this APM cannot read is ``unsupported_schema`` and never falls back (#6626).
     """
+    if isinstance(exc, UnsupportedPolicySchemaError):
+        return _unsupported_schema(error, source_label, exc)
     if cache_entry is not None:
         return _stale_fallback_or_error(cache_entry, error, source_label, "malformed")
     return PolicyFetchResult(
-        error=error, source=source_label, outcome="malformed", warnings=warnings
+        error=error, source=source_label, outcome="malformed", warnings=exc.warnings
     )
 
 
@@ -1950,6 +1980,8 @@ def _read_cache_entry(
                 chain_refs=[str(ref) for ref in meta.get("chain_refs", [repo_ref])],
             ),
         )
+    except UnsupportedPolicySchemaError:
+        raise  # a contract this reader cannot honour blocks; never a cache miss
     except Exception:
         return None
 
@@ -2014,6 +2046,8 @@ def _write_cache(
     meta_file = cache_dir / f"{key}.meta.json"
 
     serialized = _serialize_policy(policy)
+    # The contract lines lead the cached document, so a reload re-validates it (#6626).
+    serialized = contract_header(policy) + serialized
     fingerprint = _policy_fingerprint(serialized)
 
     # The document and its metadata are one pair: a reader rejects a document

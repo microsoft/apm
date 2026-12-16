@@ -187,6 +187,9 @@ class PrimitiveCollection:
         self.contexts = []
         self.skills = []
         self.conflicts = []
+        # Context files a same-name winner shadows: still link targets of their
+        # own package's instructions (#6035).
+        self.shadowed_contexts: list[Context] = []
         # Name->index maps for O(1) conflict lookups (see #171)
         self._chatmode_index: dict[str, int] = {}
         self._instruction_index: dict[str, int] = {}
@@ -252,6 +255,8 @@ class PrimitiveCollection:
                     file_path=new_primitive.file_path,
                 )
                 self.conflicts.append(conflict)
+                if primitive_type == "context":
+                    self.shadowed_contexts.append(existing)
                 collection[existing_index] = new_primitive
             else:
                 # Keep existing and record that new primitive was ignored
@@ -263,6 +268,8 @@ class PrimitiveCollection:
                     file_path=existing.file_path,
                 )
                 self.conflicts.append(conflict)
+                if primitive_type == "context":
+                    self.shadowed_contexts.append(new_primitive)
                 # Don't add new_primitive to collection
 
     def _should_replace_primitive(self, existing: Primitive, new: Primitive) -> bool:

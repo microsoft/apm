@@ -126,8 +126,14 @@ def run_mcp_policy_preflight(
     logger,
     target_decision: EffectiveTargetDecision,
     registry: tuple[str | None, str | None] = (None, None),
+    mcp_version: str | None = None,
+    dev: bool = False,
+    retained: bool = False,
 ) -> None:
     """Judge a direct MCP install through the commit gate before any persistent write.
+
+    The pin rule judges the server as apm.yml will declare it; with *retained*
+    (the user declined the replacement) that is the declarations already there.
 
     *registry* is the ``(url, source)`` pair from ``_resolve_registry_url``;
     the registry override is active so the transport check resolves a
@@ -141,6 +147,7 @@ def run_mcp_policy_preflight(
     from ...models.apm_package import APMPackage
     from ...models.dependency.mcp import MCPDependency
     from ...policy.install_preflight import PolicyBlockError
+    from ...policy.mcp_version_pinning import mcp_policy_subjects
     from ..commit_gate import enforce_mcp_policy, mcp_gate_apm_deps, refuse_blocked_mcp
 
     resolved_transport = transport
@@ -154,6 +161,7 @@ def run_mcp_policy_preflight(
         transport=resolved_transport,
         registry=False if url or command_argv else None,
         url=url,
+        version=mcp_version,
     )
     manifest_path = manifest_file(policy_root)
     manifest = APMPackage.from_apm_yml(manifest_path) if manifest_path.is_file() else None
@@ -170,7 +178,10 @@ def run_mcp_policy_preflight(
             # APM writes this server on every selected runtime, so it is always
             # a policy subject; target policy judges the selection itself.
             enforce_mcp_policy(
-                [dependency],
+                # The pin rule judges this server as apm.yml will declare it (#6590).
+                mcp_policy_subjects([dependency], manifest, brought={mcp_name})
+                if retained
+                else mcp_policy_subjects([dependency], manifest, adding=dependency, adding_dev=dev),
                 require_deps=lambda: mcp_gate_apm_deps(manifest=manifest, lock=lock),
                 brought_in_by=None,
                 runtime=None,
@@ -412,6 +423,23 @@ def run_mcp_install(  # noqa: PLR0913
     )
     if status == "skipped":
         logger.progress(f"MCP server '{mcp_name}' already declared; checking integrations")
+        # A declined replacement keeps the declarations on disk; judge those (#6590).
+        from apm_cli.core.target_detection import EffectiveTargetDecision as _Decision
+
+        run_mcp_policy_preflight(
+            policy_root=apm_dir,
+            mcp_name=mcp_name,
+            transport=transport,
+            url=url,
+            command_argv=command_argv,
+            no_policy=no_policy,
+            logger=logger,
+            target_decision=target_decision or _Decision(None, "mcp entry"),
+            registry=(registry_url, registry_source),
+            mcp_version=mcp_version,
+            dev=dev,
+            retained=True,
+        )
 
     # Reconcile just this server through the install's MCP service stage, which
     # records it in the lockfile. ``registry_env_override`` exports

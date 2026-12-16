@@ -825,3 +825,53 @@ def test_dictionary_lookup_and_install_share_identity(
     before_decoy = _snapshot(consumer)
     _run_install(scenario, consumer, scenario_id=f"{source_case}-decoy", expected_returncode=1)
     _assert_same_state(before_decoy, _snapshot(consumer))
+
+
+def test_a_bare_number_version_naming_no_ref_says_it_is_a_literal_ref(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6702: version "2" is a literal ref; a remote without it names the range forms."""
+    scenario = _new_scenario(tmp_path / "bare-number", apm_binary_path)
+    consumer = scenario.consumers.create("bare-number-consumer", targets=("copilot",))
+    _register_marketplace(scenario, consumer)
+    _declare_range(scenario, consumer, "2")
+    before = _snapshot(consumer)
+    result = _run_install(
+        scenario, consumer, scenario_id="bare-number-no-ref", expected_returncode=1
+    )
+    output = result.stdout + result.stderr
+    assert "read as a literal git ref" in output, output
+    assert "^2" in output and "=2.0.0" in output, output
+    _assert_same_state(before, _snapshot(consumer))
+
+
+def test_a_bare_number_version_naming_a_tag_resolves_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6702 control: a tag named "2" is what version "2" selects."""
+    scenario = _new_scenario(tmp_path / "bare-number-tag", apm_binary_path)
+    scenario.repositories.tag(scenario.package_repository, "2", scenario.initial_commit)
+    consumer = scenario.consumers.create("bare-number-tag-consumer", targets=("copilot",))
+    _register_marketplace(scenario, consumer)
+    _declare_range(scenario, consumer, "2")
+    result = _run_install(scenario, consumer, scenario_id="bare-number-tag")
+    output = result.stdout + result.stderr
+    assert "literal git ref" not in output, output
+    assert _locked_dependency(consumer)["resolved_ref"] == "2", output
+
+
+def test_a_bare_number_version_keeps_a_clone_failure_message(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6702 control: only a ref the remote lacks is relabelled; a missing remote keeps its error."""
+    import shutil
+
+    scenario = _new_scenario(tmp_path / "bare-number-gone", apm_binary_path)
+    consumer = scenario.consumers.create("bare-number-gone-consumer", targets=("copilot",))
+    _register_marketplace(scenario, consumer)
+    _declare_range(scenario, consumer, "2")
+    shutil.rmtree(scenario.package_repository.origin)
+    result = _run_install(scenario, consumer, scenario_id="bare-number-gone", expected_returncode=1)
+    output = result.stdout + result.stderr
+    assert "literal git ref" not in output, output
+    assert "tagged-skill" in output, output

@@ -1,0 +1,15 @@
+# apm journey golden v1: J06 step 3
+$ apm install --mcp filesystem -- npx -y @modelcontextprotocol/server-filesystem /workspace
+[exit 0]
+--- stdout
++- MCP Servers (1)
+[i] Targets: claude, copilot  (source: apm.yml)
+|  [>]  filesystem (self-defined, stdio)
+|     +- Configuring for Claude Code, Copilot CLI...
+|  [+]  filesystem -> Claude Code, Copilot CLI (configured)
+|     +- wrote: .mcp.json (Claude Code, Copilot CLI)
+[*] Configured 1 server
+[+] Added MCP server 'filesystem'
+  transport: stdio
+  manifest: apm.yml
+--- stderr

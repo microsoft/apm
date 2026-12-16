@@ -1,0 +1,19 @@
+{
+  "issue": 6588,
+  "pr": 6588,
+  "fixed_in": "Unreleased",
+  "summary": "A printed or applied target rewrite never drops a declared target: rewriting target: to targets: (the deprecation hint, apm init re-init including its interactive target prompt, and the apm compile -g hint) keeps every x- vendor entry the user declared.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/test_init_command.py::TestInitTargetPrompt::test_init_reinit_of_a_singular_target_keeps_every_declared_target",
+    "tests/unit/models/test_manifest_targets.py::test_the_target_rewrite_keeps_every_declared_vendor_entry",
+    "tests/unit/install/phases/test_finalize_user_compile.py::TestHintNamesTheDeclarationCompileNeeds::test_a_respelled_singular_target_keeps_its_vendor_entries"
+  ],
+  "why_missed": "The remedy and re-init cells declared only handled targets, never an x- vendor entry; rewrite_target_names built the list from the effective decision, and the re-init target prompt lists handled targets only, so both dropped vendor targets; and a vendor-only target: (x-acme-agent) selects nothing, so the rewrite returned None and the deprecation hint suggested deleting the declaration; and an upper- or mixed-case x- entry (X-Acme-Agent) failed the case-sensitive vendor split, so the rewrite dropped it although parse_target_field accepts and lowercases it.",
+  "negative_control": "[handled-only] cells (re-init and rewrite): a handled-only target: list keeps exactly its targets on main and with the fix; with main's init.py and rewrite_target_names, test_init_reinit_of_a_singular_target_keeps_every_declared_target[vendor] writes targets: [copilot] (x-acme-agent dropped from apm.yml); the [vendor-only] and [vendor-only-list] parameters of these cells cover target: x-acme-agent, red on 524bab3a's owner; the [mixed-case] and [mixed-case-list] parameters of test_the_target_rewrite_keeps_every_declared_vendor_entry (X-Acme-Agent, [copilot, X-Acme-Agent]) are red with authored_names split case-sensitively"
+}

@@ -36,8 +36,11 @@ Those controls are owned by the **agent harness** that runs your agents, not by 
 
 Discovery order, in priority:
 
-1. Explicit policy source on `apm audit --ci` via `--policy <ref>` or `apm policy status` via `--policy-source <ref>`. `apm install` auto-discovers from the project's git remote and supports `--no-policy`; it does not accept `--policy` today.
-2. Auto-discovery from the project's git remote -- checks the org policy repo cascade (`.github-private`, `.github`, `.apm`, `_apm`; Azure DevOps uses repository `apm-policy` in project `apm`, then falls back to legacy `_apm/_apm` only after a 404). When no candidate has a policy, the install proceeds silently; `apm policy status` reports outcome `absent` (see [output fields](../cli/policy/#output-fields)). On GitHub, if `.github-private` returned 404, the status adds a hint that the credential may lack read access, because GitHub also answers 404 for private repositories you cannot read. Offline, an unreachable earlier candidate does not hide a policy cached from a later one: a cached policy up to 7 days old is applied, and output names it as stale. An authentication error still fails closed.
+1. Explicit policy source. `apm audit --ci --policy <ref>` replaces discovery for that audit and fails closed when `<ref>` cannot load. `apm install --policy <ref>` and `apm update --policy <ref>` add a tighter policy on top of discovery. `apm policy status --policy-source <ref>` inspects `<ref>`. `apm install` also supports `--no-policy`.
+2. `APM_POLICY_SOURCE`: a local file or `https://` URL that replaces git-remote discovery for project-scope install, update, audit and policy status. `apm audit --ci --policy <ref>` replaces it for that audit; `apm install --policy` and `apm update --policy` add a tighter policy on top of it. `apm audit --ci --policy org` replaces it with git-remote discovery and fails closed (exit 1) when discovery resolves no org policy. Without `APM_POLICY_SOURCE`, `--policy org` is plain discovery: `policy.fetch_failure_default` decides fetch failures, and `absent`, `no_git_remote` and `empty` pass through.
+3. Auto-discovery from the project's git remote -- checks the org policy repo cascade (`.github-private`, `.github`, `.apm`, `_apm`; Azure DevOps uses repository `apm-policy` in project `apm`, then falls back to legacy `_apm/_apm` only after a 404). When no candidate has a policy, the install proceeds silently; `apm policy status` reports outcome `absent` (see [output fields](../cli/policy/#output-fields)). On GitHub, if `.github-private` returned 404, the status adds a hint that the credential may lack read access, because GitHub also answers 404 for private repositories you cannot read. Offline, an unreachable earlier candidate does not hide a policy cached from a later one: a cached policy up to 7 days old is applied, and output names it as stale. An authentication error still fails closed.
+
+User scope (`-g`) resolves no org policy: it has no git remote, and it ignores `APM_POLICY_SOURCE`.
 
 The `<ref>` accepts:
 
@@ -56,6 +59,8 @@ possible.
 
 | Field              | Type                | Default          | Required | Notes                                                                             |
 |--------------------|---------------------|------------------|----------|-----------------------------------------------------------------------------------|
+| `$schema`          | string              | none             | no       | The published policy schema the file targets. See [Contract pin](#contract-pin-schema). |
+| `schema_required`  | bool                | `false`          | no       | Require the `$schema` minor and read the policy strictly. See [Contract pin](#contract-pin-schema). |
 | `name`             | string              | `""`             | no       | Human label. Surfaces in `apm policy status`.                                     |
 | `version`          | string              | `""`             | no       | Free-form. Useful for change tracking.                                            |
 | `extends`          | string or null      | `null`           | no       | Parent policy reference. See [Inheritance](#inheritance).                         |
@@ -73,10 +78,45 @@ possible.
 | `executables`      | object              | see section      | no       | Org ceiling for executable-primitive trust (hooks, bin, self-defined MCP, LSP, canvas). See [executables](#executables). |
 | `bin_deploy`       | object              | see section      | no       | DEPRECATED alias folded into `executables.deny` (bin-scoped). See [bin_deploy](#bin_deploy). |
 
-Unknown top-level keys produce a warning, never an error -- so newer policy
-files load on older clients. `apm policy status --json` returns these in the
+Unknown top-level keys, and unknown keys inside a known block (for example
+`mcp.transpot`), produce a warning, never an error -- so newer policy
+files load on older clients. The exception is a policy that sets
+`schema_required: true`: see [Contract pin](#contract-pin-schema). `apm policy status --json` returns these in the
 `warnings` array. Known fields with the wrong native YAML type are rejected
 instead of being silently replaced by defaults.
+
+### Contract pin (`$schema`)
+
+`$schema` names the published OpenAPM policy schema the file was written for:
+
+```yaml
+$schema: https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json
+```
+
+This APM reads policy major `0` (newest: `policy-v0.1`).
+
+| `$schema` | Result |
+|---|---|
+| absent | Same as before the field existed. |
+| `policy-v0.1` (or a patch of it) | Enforced exactly as the same file without `$schema`. |
+| a later minor of major `0`, for example `policy-v0.2` | Enforced under this APM's v0.1 rules. Unknown keys warn and are ignored. Every command that enforces policy warns once, naming the newer minor. |
+| another major, for example `policy-1.0.0`, or any value that is not a published OpenAPM policy schema URL | The policy is not loaded. Outcome `unsupported_schema` blocks every command that reads policy, whatever `policy.fetch_failure_default` says. The message names the supported major. Upgrade APM, or pin a supported schema. `--no-policy` and `APM_POLICY_DISABLE=1` still skip policy. |
+
+Set `schema_required: true` (only with `$schema`) to make the pinned minor
+required. An APM that reads an older minor then refuses the policy (outcome
+`unsupported_schema`, always blocks, no network needed) and says which APM to
+install. A required policy is also read strictly: any unknown top-level or
+nested key refuses the policy, so a typo never drops a rule. `x-` keys stay
+silent.
+
+```yaml
+$schema: https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json
+schema_required: true
+```
+
+`apm policy status` shows the pin as `Schema pin` (`schema_pin` in `--json`).
+In an `extends:` chain every file is checked, and the nearest file's pin is
+the one shown.
 
 ## Enforcement modes
 
@@ -186,6 +226,9 @@ Rules over MCP server references, including transitive ones declared by deep dep
 | `transport.allow`  | list or null          | `null`  | Allowed transports: `stdio`, `streamable-http`, `sse` (`http` is an alias of `streamable-http`). Checked against the effective transport APM writes, including registry servers, by install, update and `apm audit --ci`; a registry server whose transport cannot be resolved is a violation (blocked under `enforcement: block`, a warning under the default `warn`). `null` = no opinion. |
 | `self_defined`     | enum                  | `warn`  | `allow` / `warn` / `deny` -- treatment of MCP servers defined inline in `apm.yml`.   |
 | `trust_transitive` | boolean               | `false` | When `false`, transitive MCP servers must be explicitly allow-listed.                |
+| `require_pinned_version` | boolean         | `false` | When `true`, every registry MCP server declared under `dependencies.mcp` or `devDependencies.mcp` in the root `apm.yml` must name an exact semver version (`1.2.3` or `v1.2.3`; pre-release and build parts such as `2.0.0-rc.1` are allowed). A missing or empty version, `latest`, a partial version such as `1.2`, a range (`^`, `~`, `>=`, `\|\|`) or a wildcard (`x`, `*`) is reported as `mcp-pinned-version` and routed through `policy.enforcement` by install, update and `apm audit --ci`. Self-defined servers and servers a dependency brings in are not judged. The key judges the declared version string only and is not a fetch pin: install still fetches the server from the registry by name. Enabling it on existing projects will likely surface violations; roll out with `enforcement: warn` first. |
+
+An unknown key under `mcp:`, such as a misspelled `require_pinned_version`, is reported as a warning that names the closest known key, for example `Unknown policy key: 'mcp.require_pined_version' (ignored; did you mean 'mcp.require_pinned_version'?)`. `x-` extension keys are ignored without a warning.
 
 ## compilation
 
@@ -201,7 +244,7 @@ Rules over MCP server references, including transitive ones declared by deep dep
 | Field                       | Type                    | Default | Notes                                                                  |
 |-----------------------------|-------------------------|---------|------------------------------------------------------------------------|
 | `required_fields`           | list of strings         | `[]`    | Top-level keys every `apm.yml` must declare (e.g. `description`, `license`). |
-| `scripts`                   | enum                    | `allow` | `allow` / `deny` -- whether `scripts:` blocks are permitted. `apm install` refuses (`block`) a `scripts:` block in the manifest it installs (`--root`, `-g`, `--mcp` and local bundles included) before fetching or writing anything, or warns (`warn`); `apm audit --ci` fails it too. `apm run` does not consult it. |
+| `scripts`                   | enum                    | `allow` | `allow` / `deny` -- whether `scripts:` blocks are permitted. `apm install` refuses (`block`) a `scripts:` block in the manifest it installs (`--root`, `--mcp` and local bundles included; `-g` resolves no org policy) before fetching or writing anything, or warns (`warn`); `apm audit --ci` fails it too. `apm run` does not consult it. |
 | `content_types`             | object or null          | `null`  | `{allow: [...]}`. Restricts primitive content types (e.g. `skill`, `prompt`). |
 | `require_explicit_includes` | boolean                 | `false` | When `true`, manifests must declare an explicit `includes:` list rather than rely on directory globs. |
 | `require_explicit_targets`  | boolean                 | `false` | When `true`, `apm audit --ci` fails (`explicit-targets`) unless the consumer `apm.yml` declares valid, non-empty `targets:` or `target:` (list or CSV). A missing declaration or legacy `all` fails; harness marker directories, a saved `apm config` target and lockfile targets do not count. Audit-time only: `apm install` and `apm compile` still autodetect. `required_fields: [targets]` checks only that the key is present. |
@@ -357,6 +400,7 @@ unmanaged-files check.
 | `dependencies.require_pinned_constraint` | Logical OR -- once a parent enables it, child cannot relax.            |
 | `mcp.self_defined`          | Stricter wins (`deny` > `warn` > `allow`).                                       |
 | `mcp.trust_transitive`      | Logical AND (`true` only if both sides true).                                    |
+| `mcp.require_pinned_version` | Logical OR -- once a parent enables it, child cannot relax.                     |
 | `manifest.scripts`          | Stricter wins (`deny` > `allow`).                                                |
 | `unmanaged_files.action`    | Stricter wins (`deny` > `warn` > `ignore`).                                      |
 | `unmanaged_files.exclude`   | Union, deduplicated; additive-only. `null` and `[]` both preserve the parent list; a child cannot clear an inherited `exclude`. |
@@ -441,6 +485,7 @@ mcp:
       - streamable-http
   self_defined: deny
   trust_transitive: false
+  require_pinned_version: true
 
 compilation:
   target:

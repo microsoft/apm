@@ -24,7 +24,7 @@ from apm_cli.core.remediation import (
     PROJECT_MANIFEST_MISSING,
 )
 from apm_cli.core.scope import manifest_file
-from apm_cli.install.locking import serialized_lifecycle
+from apm_cli.install.locking import serialized_lifecycle, serialized_lifecycle_refusing_nested
 from apm_cli.utils.console import (
     STATUS_SYMBOLS,
     _rich_echo,
@@ -544,7 +544,7 @@ def _validate_script_file(path: Path, source: str) -> list[str]:
     name="trust",
     help="Trust the project apm.yml lifecycle: block so its scripts run.",
 )
-@serialized_lifecycle
+@serialized_lifecycle_refusing_nested("apm lifecycle trust")
 def lifecycle_trust() -> None:
     """Record trust for the current lifecycle: subtree of apm.yml.
 
@@ -591,7 +591,7 @@ def lifecycle_trust() -> None:
     name="untrust",
     help="Revoke trust for the project apm.yml lifecycle: block.",
 )
-@serialized_lifecycle
+@serialized_lifecycle_refusing_nested("apm lifecycle untrust")
 def lifecycle_untrust() -> None:
     """Revoke trust for the apm.yml lifecycle: block so its scripts stop running."""
     from apm_cli.core.lifecycle_scripts import _get_project_apm_yml

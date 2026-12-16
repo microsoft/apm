@@ -281,7 +281,7 @@ def test_nested_root_declarations_route_through_materialization_owner(
         ),
         (
             "src/apm_cli/deps/apm_resolver.py",
-            "slots = MaterializationSlots(modules_dir)",
+            "slots = MaterializationSlots(modules_dir, consumer_root)",
             "slots = None",
         ),
         (
