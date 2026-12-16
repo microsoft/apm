@@ -155,19 +155,6 @@ def _check_native_claude_transition(
         )
 
 
-def _log_package_tail(ctx, deployed, changed, log_integration) -> None:
-    """Name the personal files this package wrote (as the receipt and the summary count
-    them, #6608 R5); say "(files unchanged)" only when it wrote nothing at all."""
-    from apm_cli.install.overlay_withhold import personal_writes
-
-    personal = personal_writes(ctx, deployed) if ctx is not None else []
-    if personal:
-        noun = "file" if len(personal) == 1 else "files"
-        log_integration(f"  |-- {len(personal)} personal {noun} -> {', '.join(personal)}")
-    elif not changed:
-        log_integration("  |-- (files unchanged)")
-
-
 def integrate_package_primitives(  # noqa: PLR0913
     package_info: Any,
     project_root: Path,
@@ -733,7 +720,9 @@ def integrate_package_primitives(  # noqa: PLR0913
     result["hooks_contributed"] = _hooks_registered
     _direct = getattr(reconcile_package_targets, "retired", 0)  # direct target reconciles
     _hooks_retired += _direct if isinstance(_direct, int) else 0
-    _log_package_tail(ctx, deployed, _total_integrated or _hooks_retired, _log_integration)
+    from apm_cli.install.overlay_withhold import log_package_tail
+
+    log_package_tail(ctx, deployed, _total_integrated or _hooks_retired, _log_integration)
 
     from apm_cli.claude_plugins.admission import queue_native_claude
 

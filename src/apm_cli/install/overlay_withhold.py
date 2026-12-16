@@ -163,10 +163,22 @@ def personal_writes(ctx, entries) -> list[str]:
         )
         for path in files:
             rel = path.relative_to(root).as_posix()
+            digest = file_digest(path)  # a link or non-regular file is never APM's write
             prior = receipt.get(rel)
-            if prior is None or prior.sha256 != file_digest(path):
+            if digest is not None and (prior is None or prior.sha256 != digest):
                 written.add(rel)
     return sorted(written)
+
+
+def log_package_tail(ctx, deployed, changed, log_integration) -> None:
+    """Name the personal files this package wrote (as the receipt and the summary count
+    them, #6608 R5); say "(files unchanged)" only when it wrote nothing at all."""
+    personal = personal_writes(ctx, deployed) if ctx is not None else []
+    if personal:
+        noun = "file" if len(personal) == 1 else "files"
+        log_integration(f"  |-- {len(personal)} personal {noun} -> {', '.join(personal)}")
+    elif not changed:
+        log_integration("  |-- (files unchanged)")
 
 
 def protect_tracked_outputs(ctx, harnesses) -> None:
