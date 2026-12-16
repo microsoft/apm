@@ -21,6 +21,9 @@ import threading
 import time
 from pathlib import Path
 
+from apm_cli.utils.stat_token import stamp_of
+from apm_cli.utils.stat_token import trusted as stamp_trusted
+
 _LOCK = threading.Lock()
 _FILES: dict[str, bytes] = {}
 _MEMBERS: dict[str, str] = {}
@@ -30,10 +33,9 @@ _MEMBERS: dict[str, str] = {}
 # with its mtime put back is seen. Residual: on a coarse-timestamp filesystem a
 # same-size write inside one tick is unseen; the racy guard below hashes those.
 _STAMPS: dict[str, tuple[int, ...]] = {}
-# A stamp is trusted only for a file last written (mtime and ctime) at least this long before its
-# seal: inside one coarse mtime tick (FAT, SMB) a same-size edit keeps the stamp
-# (racy git). Such a member is hashed at every read until its tick has passed.
-_RACY_NS = 2_000_000_000
+# A stamp is trusted only under utils.stat_token's racy-tick rule (written a full
+# window before its own read, and never on Windows, where ctime is the creation
+# time); any other member is hashed at every read.
 _TRUSTED: set[str] = set()
 _ROOTS: dict[str, str] = {}
 # Root -> (dependency key, the token its seal returned): integrate binds to that object.
@@ -132,7 +134,7 @@ def seal_image(
                 # Judged at this member's own read, never at the seal: hashing the
                 # rest of an image may take longer than the racy window.
                 read_at = (verified_at or {}).get(relative)
-                if read_at is not None and _written_at(stamp) <= read_at - _RACY_NS:
+                if read_at is not None and stamp_trusted(stamp, read_at):
                     _TRUSTED.add(member)
                 else:
                     _TRUSTED.discard(member)
@@ -273,33 +275,17 @@ def read_sealed(path: str | Path) -> bytes | None:
     # The descriptor is stamped before and after the read: an edit landing during
     # the read moves the second stamp, so the buffer is hashed (and refused if it
     # changed), never served under the trusted stamp.
-    matches = stamp is not None and _stamp_of(status) == stamp == _stamp_of(after)
+    matches = stamp is not None and stamp_of(status) == stamp == stamp_of(after)
     if matches and trusted:
         return data
     if hashlib.sha256(data).hexdigest() != digest:
         raise changed_error(path)
     # Verified once, the stamp is trusted for later reads only after its timestamp
     # tick has passed: inside it a same-size edit can keep the whole stamp.
-    if matches and read_at - _written_at(stamp) >= _RACY_NS:
+    if matches and stamp_trusted(stamp, read_at):
         with _LOCK:
             _TRUSTED.add(member)
     return data
-
-
-def _written_at(stamp: tuple[int, ...]) -> int:
-    """The later of the stamp's mtime and ctime: copy2 keeps an old mtime while the
-    copy's ctime is recent, so a stamp ages out only when both have."""
-    return max(stamp[3], stamp[4])
-
-
-def _stamp_of(status: os.stat_result) -> tuple[int, ...]:
-    return (
-        status.st_dev,
-        status.st_ino,
-        status.st_size,
-        status.st_mtime_ns,
-        status.st_ctime_ns,
-    )
 
 
 def _read_regular_file(path: str | Path) -> bytes:
