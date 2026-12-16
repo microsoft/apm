@@ -1064,3 +1064,54 @@ def test_a_refused_commit_point_prints_an_error_line(
     captured = capsys.readouterr()
     line = next(x for x in (captured.out + captured.err).splitlines() if "changed while" in x)
     assert line.lstrip().startswith("[x]"), line
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX FIFO")
+def test_a_fifo_swapped_in_for_apm_yml_is_refused_at_the_commit_point(workspace: Path) -> None:
+    """#6649 review (manifest_journal.py:471): the commit point reads apm.yml as a regular
+    file, so a FIFO put there while the install ran is refused as an edit instead of
+    hanging the install under the lifecycle lock."""
+    import threading
+
+    journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+    journal.publish(_NEW.decode())
+    (workspace / "apm.yml").unlink()
+    os.mkfifo(workspace / "apm.yml")
+    raised: list[BaseException] = []
+
+    def commit() -> None:
+        try:
+            publish_staged_manifest(journal)
+        except InstallFailureAlreadyRendered as exc:
+            raised.append(exc)
+
+    run = threading.Thread(target=commit, daemon=True)
+    run.start()
+    run.join(timeout=10)
+    blocked = run.is_alive()
+    if blocked:  # release the read the FIFO holds, so the run ends either way
+        os.close(os.open(workspace / "apm.yml", os.O_WRONLY | os.O_NONBLOCK))
+        run.join(timeout=10)
+
+    assert not blocked
+    assert len(raised) == 1
+    assert stat.S_ISFIFO(os.lstat(workspace / "apm.yml").st_mode)
+
+
+def test_a_user_save_equal_to_the_staged_bytes_is_never_restored_over(workspace: Path) -> None:
+    """#6649 review (manifest_journal.py:522): equal bytes prove nothing. Only a file this
+    command published (its write token) is APM's, so a user save of exactly the staged
+    bytes is kept by every restore; the file APM published is still restored."""
+    from apm_cli.install.manifest_journal import restore_overwrites_user
+
+    journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+    journal.publish(_NEW.decode())
+    (workspace / "apm.yml").write_bytes(_NEW)  # the user saves the staged text themselves
+
+    users = restore_overwrites_user(workspace / "apm.yml")
+    (workspace / "apm.yml").write_bytes(_PRIOR)
+    publish_staged_manifest(journal)
+
+    assert users is True
+    assert (workspace / "apm.yml").read_bytes() == _NEW
+    assert restore_overwrites_user(workspace / "apm.yml") is False

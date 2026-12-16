@@ -875,3 +875,32 @@ def test_a_hard_linked_marker_is_refused_and_the_other_file_untouched(tmp_path: 
 
     assert victim.read_bytes() == b"mine\n"
     assert not list((tmp_path / "home").glob("install-snapshots/manifest-*.json"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")
+def test_an_unreadable_marker_is_refusal_evidence_not_an_empty_one(tmp_path: Path, monkeypatch):
+    """#6649 review (unfinished_marker.py:94): only a missing marker lists nothing. One that
+    cannot be read (here a link) fails closed: S's reader and install refuse, and the
+    torn D record it listed stays."""
+    from unittest.mock import MagicMock
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+
+    source, _deploy, killed = _killed_root_add(tmp_path, monkeypatch)
+    killed.path.write_bytes(b"{")
+    marker = _marker(source)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_bytes(marker.read_bytes())
+    marker.unlink()
+    marker.symlink_to(elsewhere)
+
+    advice = unfinished_install_advice(InstallScope.PROJECT, source, stops=True)
+    with pytest.raises(InstallFailureAlreadyRendered):
+        replay_abandoned_manifest(source, MagicMock(), source / "apm.yml")
+
+    assert advice is not None and str(marker) in advice, advice
+    assert killed.path.read_bytes() == b"{"
+    assert marker.is_symlink()
