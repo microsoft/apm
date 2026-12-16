@@ -57,8 +57,10 @@ class PackageDeploymentPlan:
         default=None, compare=False
     )
 
-    def recheck_hook_pins(self, source: DeployableSourcePlan) -> DeployableSourcePlan:
+    def recheck_hook_pins(self, source: DeployableSourcePlan | None) -> DeployableSourcePlan:
         """*source* with every pinned hook file re-checked just before writing (#6802)."""
+        if source is None:
+            raise RuntimeError("Selected targets require an authorized source plan")
         return source if self.hook_recheck is None else self.hook_recheck(source)
 
     @property
@@ -429,13 +431,12 @@ def prepare_package_deployment(  # noqa: PLR0913
         if native_claude_plugin is not None and not native_claude_plugin.parked
         else None
     )
-    # The same plan is rebuilt, hook files judged again, when its package is written.
-    plan_sources = partial(
-        DeployableSourcePlan.create,
+    source_plan = DeployableSourcePlan.create(
         package_info,
         projection_targets,
         skill_subset=skill_subset,
         hooks_approved=hooks,
+        hook_file_admitted=hook_filter,
         canvas_approved=canvas or is_first_party,
         skip_bin=skip_bin,
         diagnostics=diagnostics,
@@ -459,9 +460,6 @@ def prepare_package_deployment(  # noqa: PLR0913
             skip_bin=skip_bin,
         ),
     )
-    source_plan = DeployableSourcePlan.create(
-        *plan_sources.args, **plan_sources.keywords, hook_file_admitted=hook_filter
-    )
     if hook_filter is not None and not hooks:
         # No pinned hook file was admitted, so the source plan never asks the
         # filter: name the parked files here. A deny is named by the skip line.
@@ -476,11 +474,7 @@ def prepare_package_deployment(  # noqa: PLR0913
     )
     if hook_filter is not None and hook_filter.parked:
         report(hook_filter, hooks=hooks)
-    recheck = (
-        None
-        if hook_filter is None
-        else partial(_recheck_hook_pins, hook_filter, report, plan_sources)
-    )
+    recheck = None if hook_filter is None else partial(_recheck_hook_pins, hook_filter, report)
     return PackageDeploymentPlan(
         selection,
         approvals,
@@ -521,10 +515,7 @@ def _report_parked_hooks(
 
 
 def _recheck_hook_pins(
-    hook_filter: Any,
-    report: Callable[..., None],
-    plan_sources: Callable[..., DeployableSourcePlan],
-    source: DeployableSourcePlan,
+    hook_filter: Any, report: Callable[..., None], source: DeployableSourcePlan
 ) -> DeployableSourcePlan:
     """Drop and name every planned hook file whose bytes no longer match its pin (#6802).
 
@@ -543,7 +534,7 @@ def _recheck_hook_pins(
         return source
     # Rebuilt, not subtracted: a file another primitive authorizes (a skill's
     # script a hook also runs) stays planned when the hook is dropped.
-    rebuilt = plan_sources(hook_file_admitted=now)
+    rebuilt = source.with_hook_admission(now)
     report(now, hooks=True)
     return rebuilt
 
