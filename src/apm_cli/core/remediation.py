@@ -1359,6 +1359,12 @@ CLAUDE_DIRECTORY_INSTRUCTION_SINGLE_FILE = _entry(
     before="set 'compilation.strategy: single-file' in apm.yml",
 )
 
+# PROXY_REGISTRY_ONLY refuses a direct MCP registry lookup (registry/client.py, #6745).
+MCP_REGISTRY_URL_SET = _entry(
+    "mcp-registry-url-set",
+    "apm config set mcp-registry-url <url>",
+    "use your proxied MCP registry (replace <url>)",
+)
 # -- end W3 deps-compilation --
 # -- W3 plugins-runtime --
 # Advice printed by adapters/, agent_plugins/, claude_plugins/, codex_plugins/,

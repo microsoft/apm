@@ -52,6 +52,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "covered by the immutable requirements unit tests",
     "immutable-requirements-conflict": _LOCK_CONFLICT,
     "immutable-requirements-conflict-frozen": _LOCK_CONFLICT,
+    "mcp-registry-url-set": "needs PROXY_REGISTRY_ONLY and a proxied MCP registry; executed "
+    "by the E03 journey's refusal step (#6745)",
     "nested-repository-skipped": "needs a nested Git worktree; covered by "
     "test_compile_clean_nested_worktree.py",
     "protocol-fallback-disallowed": "needs a strict clone failure against a real git remote",
