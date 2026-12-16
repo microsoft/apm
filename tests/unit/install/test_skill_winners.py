@@ -954,8 +954,9 @@ def test_a_symlinked_folder_below_the_root_is_refused_or_claimed_as_its_target(t
 def test_a_retained_lock_claim_costs_a_realpath_only_where_a_claim_lands(
     tmp_path, monkeypatch
 ) -> None:
-    """#6610 cost: retained lock paths wait by folder; a folder no claim touches is never
-    resolved, and a claimed folder still honours the retained, higher-ranked owner."""
+    """#6610 cost: retained lock paths wait by folder under the root resolved once; a
+    folder no claim touches is never resolved, and a claimed folder still honours the
+    retained, higher-ranked owner."""
     import os
 
     from apm_cli.integration.same_name_winners import _RANKS, _seed_retained, claim
@@ -985,4 +986,30 @@ def test_a_retained_lock_claim_costs_a_realpath_only_where_a_claim_lands(
     winner = claim(run, tmp_path / ".github" / "agents" / "a.agent.md", "acme/new")
 
     assert winner == "acme/kept", "the retained owner ranks first and keeps its path"
-    assert len(calls) == 1, calls
+    assert len(calls) == 2, calls  # the project root once, the claimed folder once
+
+
+def test_a_retained_owner_keeps_its_file_when_the_project_is_reached_through_a_link(
+    tmp_path,
+) -> None:
+    """#6610 (L1): the lock's root is written through a linked ancestor while the claim
+    arrives by the resolved path; both meet physically, so the retained owner wins."""
+    from apm_cli.integration.same_name_winners import _RANKS, _seed_retained, claim
+
+    real = tmp_path / "real"
+    (real / "project" / ".github" / "agents").mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(real, target_is_directory=True)
+    linked_project = tmp_path / "alias" / "project"
+    lock = SimpleNamespace(
+        dependencies={"acme/kept": SimpleNamespace(deployed_files=[".github/agents/a.agent.md"])}
+    )
+
+    class _Run:
+        pass
+
+    run = _Run()
+    _RANKS[run] = {"acme/kept": (1, 0), "acme/new": (1, 1)}
+    _seed_retained(run, _RANKS[run], set(), lock, linked_project)
+    resolved = real.resolve() / "project" / ".github" / "agents" / "a.agent.md"
+
+    assert claim(run, resolved, "acme/new") == "acme/kept"

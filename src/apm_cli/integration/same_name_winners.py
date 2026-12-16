@@ -30,7 +30,7 @@ _CLAIMS: WeakKeyDictionary[Any, dict[str, tuple[str, Rank | None, bool]]] = Weak
 _RANKS: WeakKeyDictionary[Any, dict[str, Rank]] = WeakKeyDictionary()
 # Folder -> its resolved path, per run: a claim costs one realpath per folder.
 _FOLDERS: WeakKeyDictionary[Any, dict[Path, Path]] = WeakKeyDictionary()
-# Written folder -> the retained lock claims in it, merged when a claim first resolves it.
+# Resolved folder -> the retained lock claims in it, merged when a claim first resolves it.
 _PENDING: WeakKeyDictionary[Any, dict[Path, list[tuple[str, str, Rank]]]] = WeakKeyDictionary()
 
 
@@ -38,7 +38,8 @@ def _claim_key(scope: Any, path: Path) -> str:
     """*path* under its resolved folder, so a symlinked folder claims as its target.
 
     A folder resolves once per run, on its first claim; the retained lock claims seeded
-    in it join the run's claims then, so a folder no claim touches costs no realpath.
+    in it (keyed by the same resolved folder) join the run's claims then, so a folder
+    no claim touches costs no realpath.
     """
     path = Path(os.path.normpath(path))
     folders = _FOLDERS.setdefault(scope, {})
@@ -46,7 +47,7 @@ def _claim_key(scope: Any, path: Path) -> str:
     if folder is None:
         folder = folders[path.parent] = path.parent.resolve()
         claims = _CLAIMS.setdefault(scope, {})
-        for name, key, rank in _PENDING.get(scope, {}).pop(path.parent, ()):
+        for name, key, rank in _PENDING.get(scope, {}).pop(folder, ()):
             claims.setdefault((folder / name).as_posix(), (key, rank, True))
     return (folder / path.name).as_posix()
 
@@ -121,17 +122,18 @@ def _seed_retained(session, ranks, integrated, lockfile, project_root) -> None:
     if lockfile is None or project_root is None:
         return
     pending = _PENDING.setdefault(session, {})
-    folders = _FOLDERS.setdefault(session, {})
+    resolved = set(_FOLDERS.setdefault(session, {}).values())
     claims = _CLAIMS.setdefault(session, {})
-    root = Path(project_root)
+    # One realpath per run: deploy refuses a link below the root, so a lock path under
+    # the resolved root names its physical folder and meets a claim's resolved one.
+    root = Path(project_root).resolve()
     for key, row in lockfile.dependencies.items():
         if key in integrated or key not in ranks:
             continue
         for path in row.deployed_files or ():
             written = Path(os.path.normpath(root / path))
-            folder = folders.get(written.parent)
-            if folder is not None:
-                claims.setdefault((folder / written.name).as_posix(), (key, ranks[key], True))
+            if written.parent in resolved:
+                claims.setdefault(written.as_posix(), (key, ranks[key], True))
             else:
                 pending.setdefault(written.parent, []).append((written.name, key, ranks[key]))
 
