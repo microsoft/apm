@@ -108,3 +108,29 @@ def test_list_names_the_package_of_a_plugin_apm_enabled(
     assert "untracked" not in row and "no APM package" not in row, text
     (hand_row,) = [line for line in text.splitlines() if line.split()[:1] == ["hand-made"]]
     assert "untracked" in hand_row and "no APM package" in hand_row, text
+
+
+def test_list_names_the_package_after_claude_cached_the_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a Claude Code session, its user install record lists the same plugin id;
+    the reader folds the project settings entry into that record. The plugin is still
+    the project lock's package, not untracked (#6764 review)."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    _project(tmp_path, monkeypatch)
+    installed = tmp_path / "home" / ".claude" / "plugins" / "installed_plugins.json"
+    installed.parent.mkdir(parents=True)
+    installed.write_text(
+        json.dumps({"version": 2, "plugins": {f"commit-commands@{_MARKETPLACE}": []}}), "utf-8"
+    )
+
+    listed = _list("-f", "json")
+    assert listed.exit_code == 0, listed.output
+    items = json.loads(listed.stdout)["items"]
+    (plugin,) = [
+        item for item in items if item["kind"] == "plugin" and item["name"] == "commit-commands"
+    ]
+    (location,) = plugin["locations"]
+    assert location["status"] == "edits not tracked", plugin
+    assert location["package"] == "commit-commands@aaaaaaa", plugin
+    assert plugin["source"]["package"] == "acme/commit-commands", plugin
