@@ -2199,6 +2199,75 @@ def test_o8a_follows_the_advice_under_the_failing_steps_environment(tmp_path: Pa
     assert "CI" not in stub.world.env
 
 
+_WARNING = "[!] Skipped 1 untrusted project script(s). Run 'apm lifecycle trust' to allow them."
+
+
+def test_o8a_credits_the_remedy_a_warning_step_prints() -> None:
+    """#6510: a step that exits 0 but warns with 'apm ...' advice and declares the remedy
+    earns O8a; a green step without a remedy earns none."""
+    step = {
+        "n": 3,
+        "run": ["apm install"],
+        "exit": 0,
+        "remediate": [{"advice": "apm lifecycle trust"}],
+        "rerun": ["apm install"],
+    }
+
+    assert _credited(step, "O8a")
+    assert not _credited({**step, "remediate": None, "rerun": None}, "O8a")
+
+
+@pytest.mark.parametrize(("works", "expected"), [(True, 0), (False, 1)])
+def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
+    tmp_path: Path, works: bool, expected: int
+) -> None:
+    """#6510: following a warning step's advice counts only when the rerun no longer warns;
+    a remedy that changes nothing still exits 0, so exit 0 alone proves nothing."""
+    from dataclasses import dataclass
+    from types import SimpleNamespace
+
+    @dataclass
+    class _World:
+        root: Path
+        project: Path
+        env: dict
+
+    project = tmp_path / "project"
+    project.mkdir()
+
+    def execute(line, world=None):
+        if line == "apm lifecycle trust" and works:
+            (world.project / "trusted").write_text("1\n", encoding="ascii")
+        warns = not (world.project / "trusted").exists()
+        out = _WARNING if warns else "[*] Installed 1 APM dependency."
+        return SimpleNamespace(result=SimpleNamespace(returncode=0, stdout=out, stderr=""))
+
+    def remediate(world, actions, text):
+        for action in actions:
+            execute(action["advice"], world)
+        return []
+
+    stub = SimpleNamespace(
+        world=_World(tmp_path, project, {}),
+        journey={"id": "P0"},
+        _remediate=remediate,
+        _execute=execute,
+    )
+    step = {
+        "n": 3,
+        "remediate": [{"advice": "apm lifecycle trust"}],
+        "rerun": ["apm install"],
+    }
+    green = SimpleNamespace(result=SimpleNamespace(returncode=0))
+    facts = SimpleNamespace(step=step, text=_WARNING, apm=[green], record=lambda *_a: None)
+
+    problems = JourneyRun._o8a(stub, facts)
+
+    assert len(problems) == expected, problems
+    assert all("still warns" in problem for problem in problems), problems
+    assert not (project / "trusted").exists(), "the advice runs in a copy, never in place"
+
+
 def test_a_hint_runs_the_printed_path_not_the_normalized_transcript(tmp_path: Path) -> None:
     """A hint slot takes what the CLI printed; ``<PROJECT>`` would run a path that does not exist."""
     from types import SimpleNamespace
