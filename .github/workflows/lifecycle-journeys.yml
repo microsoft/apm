@@ -341,7 +341,8 @@ jobs:
       - name: Compare every twin's recorded layout with its real upstream
         run: |
           uv run --frozen --extra dev python -m pytest -p no:cacheprovider -q --strict-markers \
-            -m live -k test_twin_fidelity_o10 tests/lifecycle/journeys/test_journeys.py
+            -m live -k "test_twin_fidelity_o10 or test_marketplace_twin_catalog_is_the_real_one" \
+            tests/lifecycle/journeys/test_journeys.py
 
   signal:
     name: Lifecycle Journeys Nightly Signal
