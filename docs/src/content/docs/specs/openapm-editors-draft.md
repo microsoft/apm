@@ -618,7 +618,7 @@ nested `x-` pattern properties, or states why they stay.
 ### 0.1.101 (proposed): req-rs-001 intersection pick (#6797)
 
 Scope record:
-https://github.com/microsoft/apm/issues/6797#issuecomment-7777371321.
+https://github.com/microsoft/apm/issues/6797#issuecomment-7781387133.
 Revises req-rs-001 (Section 7.2, consumer MUST) clauses 1 and 2 in place,
 with consequential edits to req-rs-010, req-lk-009 and req-rs-004; clause
 3 (nest mode) is unchanged. Class: substantive under Section 9.2, because
