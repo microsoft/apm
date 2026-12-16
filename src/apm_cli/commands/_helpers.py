@@ -760,14 +760,9 @@ def refuse_no_policy_with_selected_source(no_policy: bool, *, user_scope: bool =
     Under a required admin policy file (#3703 slice 2) neither ``--no-policy``
     nor ``APM_POLICY_DISABLE=1`` skips policy, at any scope.
     """
-    from ..policy.admin_source import seam_notice
     from ..policy.discovery import policy_disabled_by_env
     from ..policy.selected_source import POLICY_SOURCE_ENV, selected_policy_source
-    from ..utils.console import _rich_warning
 
-    notice = seam_notice()
-    if notice is not None:
-        _rich_warning(notice, symbol="warning")
     exit_if_policy_bypass_refused(no_policy)
 
     if not no_policy or user_scope or policy_disabled_by_env() or not selected_policy_source():

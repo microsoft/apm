@@ -298,6 +298,17 @@ def _windows_trusted_folders(path: Path, *, system: bool, absent: bool = False) 
 
 
 def read_trusted(path: Path, *, system: bool) -> bytes:
+    """:func:`_read_trusted`, with every other OS failure (an EIO from ``fstat`` or
+    ``read``) refused, never left to discovery's warn-default route (#6724 T3)."""
+    try:
+        return _read_trusted(path, system=system)
+    except (AdminFileAbsent, AdminPolicyRefused):
+        raise
+    except OSError as exc:
+        raise AdminPolicyRefused(f"{path} cannot be read ({exc.strerror or exc})") from exc
+
+
+def _read_trusted(path: Path, *, system: bool) -> bytes:
     """The bytes of one admin-chain file, read once from a descriptor that was
     checked: no link at any component, every directory and the file owned by an
     administrator and writable by no one else, a regular file. Raises
@@ -401,6 +412,12 @@ def _read_layers() -> tuple[_AdminRead, ...]:
 
     from apm_cli.utils.diagnostics import printable_ascii_text
 
+    notice = seam_notice()
+    if notice is not None:
+        from apm_cli.utils.console import _rich_warning
+
+        # The one [!] per invocation (this read is memoized), on stderr (#6724 T6).
+        _rich_warning(notice, symbol="warning", err=True)
     reads = []
     for path, label, system in _candidates():
         try:
@@ -427,10 +444,15 @@ def _labelled(exc: AdminPolicyRefused, label: str) -> AdminPolicyRefused:
 
 
 def _parse(path: Path, raw: bytes, yaml) -> object:
+    from apm_cli.utils.yaml_io import load_yaml_str
+
     try:
-        document = yaml.safe_load(raw.decode("utf-8")) or {}
-    except (ValueError, yaml.YAMLError) as exc:
+        document = load_yaml_str(raw.decode("utf-8")) or {}
+    except (ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
         raise AdminPolicyRefused(f"{path} cannot be parsed ({exc})") from exc
+    if isinstance(document, dict) and not isinstance(document.get(_REQUIRED_KEY, False), bool):
+        # "true", 1 or "yes" is a malformed admin setting, never an optional file (T4).
+        raise AdminPolicyRefused(f"{path}: {_REQUIRED_KEY} must be true or false")
     _refuse_host_qualified_extends(path, document)
     return document
 
@@ -471,16 +493,17 @@ def _refuse_host_qualified_extends(path: Path, document: object) -> None:
     from .discovery import _validate_extends_host
     from .inheritance import PolicyInheritanceError
 
+    if _local_extends_path(extends):
+        return  # ./defaults/base.yml is a path, never a host '.' (T5)
     try:
         _validate_extends_host(None, extends)
     except PolicyInheritanceError as exc:
         raise AdminPolicyRefused(f"{path}: {exc}") from exc
-    if not _local_extends_path(extends):
-        raise AdminPolicyRefused(
-            f"{path}: Policy extends: cross-host reference rejected "
-            f"(leaf: local admin file, extends: {printable_ascii_text(extends)}); "
-            "an admin policy file may extend only a local file"
-        )
+    raise AdminPolicyRefused(
+        f"{path}: Policy extends: cross-host reference rejected "
+        f"(leaf: local admin file, extends: {printable_ascii_text(extends)}); "
+        "an admin policy file may extend only a local file"
+    )
 
 
 def required_admin_file() -> AdminPolicyFile | None:
@@ -715,6 +738,7 @@ def _merge_admin(parent: PolicyFetchResult, child: PolicyFetchResult) -> PolicyF
     return replace(
         child,
         policy=merged,
+        warnings=[*parent.warnings, *child.warnings],
         source=f"{parent.source} + {child.source}",
         outcome=merged_outcome(merged, (parent.outcome, child.outcome)),
     )

@@ -51,7 +51,6 @@ from ._remote import (  # noqa: F401  -- re-exported for callers/tests
     _parse_remote_url,
     _remote_url_parts,
 )
-from .admin_source import required_admin_file, with_admin_layer
 from .discovery_support import (
     PolicyFetchResult,
     _cache_key,
@@ -66,6 +65,7 @@ from .discovery_support import (
     _strip_source_prefix,
     _unsupported_schema,
     merged_outcome,
+    with_admin_layer,
 )
 from .explicit_source import audit_policy_is_required, compose_explicit_policy
 from .outcome_routing import keep_policy_answer
@@ -241,8 +241,11 @@ def policy_disabled_by_env(*, requested: bool = False) -> bool:
     command that honours the switch reads it through this function. A required admin
     file refuses it (#3703 slice 2); *requested* reports the switch for that refusal.
     """
-    on = os.environ.get("APM_POLICY_DISABLE", "").strip() == "1"
-    return on and (requested or required_admin_file() is None)
+    if os.environ.get("APM_POLICY_DISABLE", "").strip() != "1":
+        return False
+    from .admin_source import required_admin_file  # only when the switch is set
+
+    return requested or required_admin_file() is None
 
 
 @memoized_per_invocation("policy-chain", keep=keep_policy_answer)

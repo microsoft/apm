@@ -190,6 +190,23 @@ def _policy_fingerprint(serialized: str) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:32]
 
 
+def with_admin_layer(discover):
+    """Discovery's chain entry composed beneath the admin layer (#3703 slice 2).
+
+    :mod:`admin_source` loads on the first call, not at import, which keeps it out of
+    the install verb's import budget; the composition itself is its ``with_admin_layer``.
+    """
+    import functools
+
+    @functools.wraps(discover)
+    def lazy(project_root, **options):
+        from .admin_source import with_admin_layer as compose
+
+        return compose(discover)(project_root, **options)
+
+    return lazy
+
+
 def merged_outcome(merged: ApmPolicy, outcomes: tuple[str | None, ...]) -> str:
     """The outcome of a tighten-only merge of layers: judged on the merged policy,
     never on one layer, so a deny in any layer is never reported as empty."""

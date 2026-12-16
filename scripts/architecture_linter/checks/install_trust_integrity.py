@@ -108,32 +108,62 @@ _TRUST_POLICY_SKIP_FORM = "consult_policy=not no_policy,"
 
 
 #: One hop out: the ``no_policy=`` each caller of the two trust-reader wrappers passes
-#: (#6724 QL ruling). A pass-through carries a flag its command refused at entry; a
-#: literal ``True`` skips policy only where nothing policy-governed is decided.
-_SKIP_WRAPPER_CALL = re.compile(
-    r"\b(scope_bundle_hook_inputs|resolve_project_exec_allow_map)\((?:[^()]|\([^()]*\))*?"
-    r"\bno_policy=([A-Za-z_][A-Za-z0-9_.]*)"
-)
-_SKIP_WRAPPER_ARGS: dict[tuple[str, str], str] = {
-    ("src/apm_cli/install/local_bundle_hook_scope.py", "no_policy"): (
-        "scope_bundle_hook_inputs forwards its own parameter"
+#: (#6724 QL ruling), keyed on (file, enclosing function qualname, argument). A
+#: pass-through carries a flag its command refused at entry; a literal ``True`` skips
+#: policy only where nothing policy-governed is decided.
+_SKIP_WRAPPERS = frozenset({"scope_bundle_hook_inputs", "resolve_project_exec_allow_map"})
+_SCOPE = "src/apm_cli/install/local_bundle_hook_scope.py"
+_SKIP_WRAPPER_ARGS: dict[tuple[str, str, str], str] = {
+    (_SCOPE, "scope_bundle_hook_inputs.allow_provider", "no_policy"): "forwards its own parameter",
+    (_BUNDLE_HOOK_TRUST, "reconcile_scope_bundle_hooks", "no_policy"): "install refused at entry",
+    (_CI_CHECKS, "_check_local_bundle_hooks.allow_provider", "no_policy"): "audit refused at entry",
+    (_CI_CHECKS, "_check_hook_approval_pins.trust_ctx", "no_policy"): "audit refused at entry",
+    ("src/apm_cli/install/lsp/integration.py", "prepare_lsp_integration", "no_policy"): (
+        "install's ctx.no_policy, refused at entry"
     ),
-    ("src/apm_cli/install/local_bundle_hook_trust.py", "no_policy"): (
-        "reconcile_scope_bundle_hooks: install refuses --no-policy at entry"
+    ("src/apm_cli/commands/prune.py", "_prune_may_rewrite_hooks", "True"): (
+        "reads deployed hook keys only; allow map unused"
     ),
-    ("src/apm_cli/policy/ci_checks.py", "no_policy"): "audit refuses --no-policy at entry",
-    ("src/apm_cli/install/lsp/integration.py", "no_policy"): (
-        "prepare_lsp_integration: install's ctx.no_policy, refused at entry"
-    ),
-    ("src/apm_cli/commands/prune.py", "True"): "reads deployed hook keys only; allow map unused",
-    ("src/apm_cli/commands/uninstall/local_bundle.py", "True"): (
+    ("src/apm_cli/commands/uninstall/local_bundle.py", "_resolve_scope", "True"): (
         "cleanup targets for removal only; allow map unused"
     ),
-    ("src/apm_cli/commands/update.py", "True"): "reports parked bundles; runs nothing",
-    ("src/apm_cli/install/local_bundle_hook_trust.py", "True"): (
-        "installed_local_bundles reports hooked bundles; allow map unused"
+    ("src/apm_cli/commands/update.py", "_parked_local_bundles", "True"): (
+        "reports parked bundles; runs nothing"
+    ),
+    (_BUNDLE_HOOK_TRUST, "installed_local_bundles", "True"): (
+        "reports hooked bundles; allow map unused"
     ),
 }
+
+
+def _wrapper_skip_calls(source: str) -> list[tuple[str, str, str]]:
+    """Every ``no_policy=`` given to a trust-reader wrapper, at any nesting depth, as
+    (enclosing qualname, wrapper, argument source)."""
+    import ast
+
+    found: list[tuple[str, str, str]] = []
+
+    def visit(node: ast.AST, scope: tuple[str, ...]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                visit(child, (*scope, child.name))
+                continue
+            if isinstance(child, ast.Call):
+                func = child.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if name in _SKIP_WRAPPERS:
+                    found.extend(
+                        (".".join(scope), name, ast.unparse(keyword.value))
+                        for keyword in child.keywords
+                        if keyword.arg == "no_policy"
+                    )
+            visit(child, scope)
+
+    try:
+        visit(ast.parse(source), ())
+    except SyntaxError:
+        return []
+    return found
 
 
 def check_trust_policy_skip_wrappers(provider: FactsProvider) -> tuple[Violation, ...]:
@@ -144,18 +174,16 @@ def check_trust_policy_skip_wrappers(provider: FactsProvider) -> tuple[Violation
         facts, failures = _facts_for(provider, path, GUARD_TRUST_POLICY_SKIP_WRAPPERS)
         if failures:
             continue
-        text = "\n".join(line.split("#", 1)[0] for line in _lines(facts))
-        for match in _SKIP_WRAPPER_CALL.finditer(text):
-            if (path, match.group(2)) not in _SKIP_WRAPPER_ARGS:
+        for scope, wrapper, argument in _wrapper_skip_calls("\n".join(_lines(facts))):
+            if (path, scope, argument) not in _SKIP_WRAPPER_ARGS:
                 findings.append(
                     _summary(
                         GUARD_TRUST_POLICY_SKIP_WRAPPERS,
                         path,
-                        f"{match.group(1)}(no_policy={match.group(2)}) is not an allowlisted "
+                        f"{scope}: {wrapper}(no_policy={argument}) is not an allowlisted "
                         "skip of the trust reader",
                     )
                 )
-                break
     return tuple(findings)
 
 
