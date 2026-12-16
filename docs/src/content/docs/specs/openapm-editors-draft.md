@@ -1217,3 +1217,29 @@ resource is not listed in its release-ledger entry, the cut's policy ships
 under a new `$id`, and this `$id` is never reassigned. Until the rc.2 cut
 publishes its prose, the 0.1.92 amendment as revised in this draft is the
 prose this resource's description calls authoritative.
+
+## OpenAPM 1.0.0 final cut: conformance sweep (2026-12-16)
+
+One line for every MUST row that the APM conformance statement reports
+as partial on main at 6bc5a94b, plus req-lk-018 (a SHOULD) and req-tg-001,
+which PR #6613 makes partial (0.1.94). Each line names the change that
+discharges the partial: a landed fix, a fix PR, or a PR that states the
+requirement's final-cut deviation text. Status is landed, signed and
+waiting on an admin merge, or open. The last column says whether the row
+holds the 1.0.0 final cut.
+
+| Requirement | Fix or deviation-text PR | Status | Blocks the final cut |
+|---|---|---|---|
+| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | Fix #6803 (resolver); amendment 0.1.101 text #6799 | Both open; 0.1.101 held for its Section 9.3 panel | y (held amendment) |
+| [req-rs-015](/apm/specs/openapm-v01/#req-rs-015) | Deviation text #6796 (named proxy-route exemption; the req-rs-015 text states it at the cut) | Signed, waiting on admin | n |
+| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Fix #6781 (clause (e) non-zero exit, clause (e)(4) kind classification); 0.1.93 text #4660 (landed); deviation text #6806 for the remaining clause (e)(2), (e) and (h) gaps | #6781 signed, waiting on admin; #4660 landed; #6806 open; 0.1.93 held for panel #4660 | y (held amendment; the clause (e) exit closes before the cut) |
+| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | 0.1.87: deviation text #6806; 0.1.89: amendment #6613 and adoption path #6805 (R-6613) | #6806, #6613 and #6805 open | n |
+| [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | 0.1.87: deviation text #6806 | Open | n |
+| [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | 0.1.92 and 0.1.100: deviation text #6806; conformance note #6808 | Both open | n |
+| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | 0.1.94 amendment-ahead in #6613; no deviation text yet | #6613 open | n, unless 0.1.94 misses the cut without a deviation text |
+| [req-lk-018](/apm/specs/openapm-v01/#req-lk-018) (SHOULD) | None; the partial note stands (frozen by default in CI only when a lockfile exists) | - | n |
+
+Rows with neither a fix nor a deviation text: req-tg-001 (0.1.94, ahead
+in #6613; the #6806 panel deferred its text as F11) and req-lk-018 (a
+SHOULD, outside the no-unexplained-PARTIAL rule for MUSTs). Their
+classification is INT's.
