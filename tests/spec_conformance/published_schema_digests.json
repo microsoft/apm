@@ -1,6 +1,10 @@
 {
   "doc": "Published OpenAPM schema resources and their sha256 (raw bytes, LF per .gitattributes). An entry is never edited or removed; a new resource adds an entry. Guarded by tests/spec_conformance/test_published_schema_bytes.py (#6299).",
   "schemas": {
+    "audit-ci-output-v1.schema.json": {
+      "$id": "https://microsoft.github.io/apm/specs/schemas/audit-ci-output-v1.schema.json",
+      "sha256": "30ca22adc39cd7897f662b6066215871387ea1bd736646a14bc5ec2015f4befd"
+    },
     "lockfile-source-replacements-v1.schema.json": {
       "$id": "https://microsoft.github.io/apm/specs/schemas/lockfile-source-replacements-v1.schema.json",
       "sha256": "af71397a4982b6748603df8732ebf91ed0638f97cb3a0c238d665d844dfcb35b"
