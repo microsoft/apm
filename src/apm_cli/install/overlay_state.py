@@ -183,7 +183,8 @@ def _read_state(project_root: Path) -> dict:
 
     try:
         # Only a regular file: a FIFO or device there never blocks audit or install.
-        data = json.loads(read_regular_file(path).decode("utf-8"))
+        raw = read_regular_file(path)  # sealed-source-exempt: APM's overlay state file
+        data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -212,7 +213,8 @@ def _write_state(project_root: Path, key: str, value: object) -> Path | None:
     try:
         # Only a regular file is compared (a FIFO there never blocks the save, 9Zjb);
         # only absence proceeds to publication, any other error refuses it.
-        if read_regular_file(path).decode("utf-8", errors="replace") == text:
+        raw = read_regular_file(path)  # sealed-source-exempt: APM's overlay state file
+        if raw.decode("utf-8", errors="replace") == text:
             return path
     except FileNotFoundError:
         pass
