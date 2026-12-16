@@ -31,7 +31,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
 | 0.1.99 | #6298 | Deprecation notice (removal scheduled at the next major) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
-| 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place; no count change) | Proposed, not adopted; pending its Section 9.3 panel |
+| 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); no count change | Proposed: Section 9.3 panel and public comment pending |
 
 ## Amendment text
 
@@ -619,81 +619,149 @@ nested `x-` pattern properties, or states why they stay.
 
 Scope record:
 https://github.com/microsoft/apm/issues/6797#issuecomment-7776390883.
-Revises req-rs-001 (Section 7.2, consumer MUST) clauses 1 and 2 in place;
-clause 3 (nest mode) is unchanged. Class: substantive under Section 9.2,
-because it restates which chain `resolved_by` names and pins the
-fail-closed diagnostic. The statement count is unchanged. The scope
-record asks for its Section 9.3 panel before OpenAPM 1.0.0 final, so the
-rc.2 cut carries it as held.
+Revises req-rs-001 (Section 7.2, consumer MUST) clauses 1 and 2 in place,
+with a consequential edit to req-rs-010; clause 3 (nest mode) is
+unchanged. Class: substantive under Section 9.2, because it restates
+which chain `resolved_by` names and pins the fail-closed diagnostic. The
+statement count is unchanged. The scope record asks for its Section 9.3
+panel before OpenAPM 1.0.0 final, so the rc.2 cut carries it as held.
 
 Clauses 1 and 2 of req-rs-001 to read:
 
-> 1. **Intersection-pick (default).** When every reachable version-range
->    constraint for the identity has a non-empty intersection, the
->    consumer MUST select the highest release that satisfies every
->    constraint. The release the shallowest, then first, declaration
->    selects for its own range is that release whenever it satisfies
->    every constraint, so a diamond that this declaration already
->    satisfies resolves exactly as breadth-first traversal alone would
->    resolve it. The selection MUST NOT depend on declaration order or on
->    the spelling of equivalent ranges. The **next-higher release** is
->    the lowest published release that orders above the selected one.
->    The **forcing chain** is the shallowest, then first, of the chains
->    whose range excludes the next-higher release; when no higher release
->    exists, or no range excludes it, the forcing chain is the
->    shallowest, then first, of all chains. For a transitive entry the
->    consumer MUST record the forcing chain's parent as `resolved_by`
->    (Section 5.2) and that chain's range as the entry's `constraint`, so
->    that the two name the same chain. A root-declared entry records no
->    `resolved_by` (Section 5.2) and keeps its own declared range as
->    `constraint`, even when a deeper range forces the selected release.
->    When an existing lockfile entry's `resolved_by` and `constraint`
->    already name the same chain and the selected release is unchanged, a
->    writable install MUST keep that pair, even if another chain would
->    also qualify as the forcing chain. The forcing-chain rule applies to
->    a newly written entry and to a pair whose two fields name different
->    chains.
+> 1. **Intersection-pick (default).** The constraints considered for an
+>    identity are the version ranges on every edge that reaches it at a
+>    depth no greater than its shallowest reach; each such edge is
+>    declared by the root manifest or by the manifest of a release
+>    already selected. A release is a candidate tag (Section 7.3). A
+>    pre-release candidate satisfies a constraint only when that
+>    constraint's own edge opts in under the Section 7.3.1 pre-release
+>    rule; one edge's opt-in does not extend to another edge.
+>    When at least one release satisfies every considered constraint, the
+>    consumer MUST select the highest such release (Section 7.3.1
+>    precedence, with ties broken per
+>    [req-rs-014](/apm/specs/openapm-v01/#req-rs-014)). For a given set
+>    of considered constraints and candidate tags, the selected release
+>    MUST NOT depend on declaration order, fetch order or the spelling of
+>    equivalent ranges. Chain order is the order in which the
+>    breadth-first traversal above reaches each chain's final edge, and
+>    "shallowest, then first" names the earliest chain in that order.
+>    Let N be the lowest-precedence release above the selected release
+>    that satisfies at least one considered constraint. The **forcing chain**
+>    is the shallowest, then first, chain whose final-edge range excludes
+>    N; when no such N exists, it is the shallowest, then first, of all
+>    considered chains. Only the forcing chain, never the selected
+>    release, depends on chain order. For a transitive entry the consumer
+>    MUST record the forcing chain's parent `repo_url` as `resolved_by`
+>    (Section 5.2) and the forcing chain's final-edge range, verbatim, as
+>    `constraint`, so that the two name the same chain. A root-declared
+>    entry records no `resolved_by` and keeps its own declared range as
+>    `constraint`; a deeper range that excludes its selected release is
+>    reached after the selection and is handled by clause 2. In both
+>    cases `depth` (Section 5.2) is the identity's shallowest reach, not
+>    the forcing chain's depth.
+>
+>    Replay ([req-lk-009](/apm/specs/openapm-v01/#req-lk-009),
+>    [req-rs-004](/apm/specs/openapm-v01/#req-rs-004)): for an identity
+>    reached by more than one chain, the locked `constraint` equals the
+>    current constraint when it is character-equal to the final-edge
+>    range of some considered chain and the locked `resolved_tag`
+>    satisfies every considered constraint. A consumer MUST NOT
+>    re-resolve against the remote, and a frozen install
+>    ([req-lk-006](/apm/specs/openapm-v01/#req-lk-006))
+>    MUST NOT fail, solely because a locked row's `resolved_by`, `constraint` or `depth`
+>    differs from what this clause records. A non-frozen install that
+>    writes the lockfile MUST record them as this clause states and MUST
+>    keep `resolved_tag`, `resolved_commit` and `resolved_at` unchanged,
+>    with one exception: when a locked row's `resolved_by` and
+>    `constraint` already name the same considered chain and its
+>    `resolved_tag` is unchanged, the install MUST keep that pair, even if
+>    another chain would also qualify as the forcing chain.
+>
+>    Note (informative): the highest release the shallowest, then first,
+>    chain admits on its own is the selected release whenever it
+>    satisfies every considered constraint; that chain then excludes N,
+>    so it is also the forcing chain. A diamond that this chain already
+>    satisfies therefore resolves to the same release as breadth-first
+>    traversal alone.
 > 2. **Empty-intersection fail-closed.** If no release satisfies every
->    reachable constraint, the install MUST fail with a diagnostic
->    stating that no release satisfies every range and naming each
->    conflicting range with its root-to-conflict chain. Silent
->    first-wins resolution MUST NOT be substituted.
+>    considered constraint, the install MUST fail with a diagnostic
+>    stating that no release satisfies every range and naming every
+>    considered range with its root-to-conflict chain, in chain order
+>    ([req-rs-010](/apm/specs/openapm-v01/#req-rs-010)). If a range on an
+>    edge reached after the selection excludes the selected release, the
+>    install MUST fail closed with a diagnostic naming the selected
+>    release and that range with its root-to-conflict chain, formatted
+>    per req-rs-010; the consumer MUST NOT re-select the identity. This
+>    is the boundary of the no-backtracking rule. The quoted phrase fixes
+>    the diagnostic's meaning, not its literal text. Silent first-wins
+>    resolution MUST NOT be substituted.
 
-Section 7.4 example, corrected at the cut: its three-chain lockfile
-fragment includes `root -> acme/foo#^1.2.0`, so `acme/foo` is a
-root-declared entry. The `~1.7.0` chain still forces the selected
-release (`v1.7.4`), but under clause 1 the entry records no
-`resolved_by`, keeps the root's `constraint: "^1.2.0"`, and has
-`depth: 1` (Section 5.2). At the cut, the fragment's fields are
-updated to match. The lead-in sentence ("`resolved_by` records the
-chain contributing the binding tightest constraint", which cites
-[req-rs-010](/apm/specs/openapm-v01/#req-rs-010), a diagnostic-format
-rule) and the "tightest lower bound" comment are replaced: they now say
-that the `~1.7.0` chain forces the selected release, and that the
-root-declared entry records no `resolved_by`.
+At the cut, the Section 7.4 lockfile fragment and its lead-in are
+replaced, because under clause 1 the current fragment (a root-declared
+`acme/foo` recording `~1.7.0`, a chain string as `resolved_by`, and depth
+3) does not conform. The lead-in reads: "Lockfile fragment for a
+transitive two-chain case (per req-rs-001 clause (1), `resolved_by` and
+`constraint` name the forcing chain):". Both chains reach `acme/foo` at
+depth 2, so both ranges are considered. The fragment reads:
+
+```yaml
+# Two chains reach acme/foo; the root does not declare it:
+#   root -> acme/bar#^2.0.0 -> acme/foo#^1.5.0    (depth 2)
+#   root -> acme/qux#^1.0.0 -> acme/foo#~1.7.0    (depth 2)
+# Tags: v1.7.4, v1.8.0. Intersection: [>=1.7.0, <1.8.0); select v1.7.4.
+# The next higher release, v1.8.0, satisfies ^1.5.0 but not ~1.7.0,
+# so the forcing chain is the one through acme/qux.
+# depth is the shallowest reach (2).
+dependencies:
+  - repo_url: github.com/acme/foo
+    resolved_tag: v1.7.4
+    constraint: "~1.7.0"
+    resolved_by: github.com/acme/qux
+    depth: 2
+```
+
+In the narrative example above it, `[>=1.5.0, <2.0.0]` is corrected to
+`[>=1.5.0, <2.0.0)`, and its pick comment reads: "acme/foo is
+root-declared, so its considered constraint is ^1.2.0 and the highest tag
+in ^1.2.0 is selected; acme/bar's ^1.5.0 is reached after the selection,
+and if it excludes that tag, install fails closed per req-rs-001 clause
+(2)." Its text is otherwise unchanged.
 
 Compatibility note (informative), restated from the scope record:
 installs that succeed today resolve the same releases, commits and
-deployments, and their lockfiles are byte-identical except that a row
-whose `resolved_by` and `constraint` name different chains has that pair
-corrected by the next writable install. A frozen install
-([req-lk-006](/apm/specs/openapm-v01/#req-lk-006)) does not fail on an
-existing lockfile because of such a pair. Out of scope: re-picking
-releases for diamonds that resolve today, a general constraint solver or
-backtracking across packages, and ranges for dependencies without
-version tags.
+deployments. Their lockfiles are byte-identical, except that a row whose
+`resolved_by` and `constraint` name two different chains, a root-declared
+row that records a deeper range or a `resolved_by`, or a row whose
+`depth` is not the identity's shallowest reach is rewritten by the next
+non-frozen install that writes the lockfile; a pair that already names
+one considered chain is kept. Clause 1 fixes replay and frozen behavior
+for such a row normatively. Installs that fail today may now succeed when
+a release satisfies every considered range; an install in which a range
+reached after the selection excludes the selected release still fails
+closed. Out of scope: re-picking releases for diamonds that resolve
+today, a general constraint solver or backtracking across packages, and
+ranges for dependencies without version tags.
 
 Requirements-manifest note for req-rs-001, carried at the cut: clause 1
-selects the highest release satisfying every range (the shallowest-first
-declaration's own release whenever it satisfies them all), independent of
-declaration order and range spelling, and for a transitive entry records
-the forcing chain's parent as `resolved_by` with that chain's range as
-`constraint` (the forcing chain excludes the next-higher release; a
-root-declared entry records no `resolved_by` and keeps its own range; an
-existing agreeing pair with an unchanged release is kept); clause 2 fails
-closed when
-no release satisfies every range, naming each conflicting range and its
-chain. The statement count is unchanged.
+considers the ranges that reach an identity no deeper than its shallowest
+reach and selects the highest release satisfying all of them (per-edge
+pre-release opt-in; req-rs-014 ties), independent of declaration order,
+fetch order and range spelling; for a transitive entry it records the
+forcing chain (the shallowest, then first, chain excluding the next
+higher release any range admits) as `resolved_by` and `constraint`, and
+for a root-declared entry no `resolved_by` and its own range, with
+`depth` as the shallowest reach; a locked pair naming one considered
+chain is kept, and any other locked pair is replayed and rewritten, never
+re-resolved or failed on. Clause 2 fails closed when no release satisfies
+every range, naming every range and its chain, and when a range reached
+after the selection excludes the selected release.
+Requirements-manifest note for req-rs-010: every range clause 2 names is
+listed, in chain order. The statement count is unchanged.
+
+req-rs-010 to read, at the cut, with its sentence "Both chains MUST be
+named;" replaced by: "Every range that req-rs-001 clause (2) names MUST
+be listed with its chain, in the chain order req-rs-001 clause (1)
+defines;". The rest of req-rs-010 is unchanged.
 
 ## OpenAPM 1.0.0-rc.2 cut: migration ledger (seed)
 
@@ -747,9 +815,9 @@ recorded on that row.
   reassigned.
 - **Held for its Section 9.3 panel:** a row whose scope record demands
   the Section 9.3 panel and public comment: 0.1.48 (panel #6759),
-  0.1.93 (panel #4660) and 0.1.101 (#6797). Such a row reads "held: pending Section 9.3
-  panel (#N); not adopted". The rc.2
-  cut carries it marked "pending Section 9.3 panel; not adopted", and
+  0.1.93 (panel #4660) and 0.1.101 (panel #6799). Such a row reads
+  "held: pending Section 9.3 panel (#N); not adopted". The rc.2 cut
+  carries it marked "pending Section 9.3 panel; not adopted", and
   OpenAPM 1.0.0 is not cut until its panel adopts or withdraws it.
 - **Experimental appendix:** adopted into the appendix outside the
   compatibility guarantee (0.1.54, source replacements); readers keep
@@ -775,12 +843,12 @@ Seed totals:
 
 | Disposition | Rows |
 |---|---:|
-| carried unchanged | 135 |
+| carried unchanged | 134 |
 | to settle | 0 |
 | revised | 7 |
 | revised; to settle | 0 |
 | carried; verdict note | 3 |
-| held for its Section 9.3 panel | 4 |
+| held for its Section 9.3 panel | 5 |
 | experimental appendix | 4 |
 | new | 4 |
 | Total | 157 |
@@ -866,7 +934,7 @@ Seed totals:
 | [req-pl-020](/apm/specs/openapm-v01/#req-pl-020) | MUST | 6.8.1 | governance | - | 0.1.42 (adopted) | carried unchanged |
 | [req-pl-021](/apm/specs/openapm-v01/#req-pl-021) | MUST | 6.1 | governance | - | 0.1.55 (adopted), 0.1.85 (adopted) | carried unchanged |
 | [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) | MUST | 6.1 | governance | - | 0.1.85 (adopted) | carried unchanged |
-| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | MUST | 7.2 | consumer | 0.1.101: revised (clauses 1 and 2) | - | held for its Section 9.3 panel |
+| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | MUST | 7.2 | consumer | 0.1.101 pending registry entry (PR #6799): revised MUST, clauses 1 and 2 | - | held for its Section 9.3 panel |
 | [req-rs-002](/apm/specs/openapm-v01/#req-rs-002) | MUST | 7.3 | consumer | - | - | carried unchanged |
 | [req-rs-003](/apm/specs/openapm-v01/#req-rs-003) | MUST | 7.3 | consumer | - | - | carried unchanged |
 | [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) | MUST | 7.5 | consumer | - | 0.1.79 (adopted) | carried unchanged |
@@ -875,7 +943,7 @@ Seed totals:
 | [req-rs-007](/apm/specs/openapm-v01/#req-rs-007) | MUST | 7.3 | consumer | 0.1.96 (errata, text unchanged) | - | carried; verdict note |
 | [req-rs-008](/apm/specs/openapm-v01/#req-rs-008) | MUST | 7.1 | consumer | - | - | carried unchanged |
 | [req-rs-009](/apm/specs/openapm-v01/#req-rs-009) | MUST | 7.5.1 | consumer | - | - | carried unchanged |
-| [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) | MUST | 7.2 | consumer | - | - | carried unchanged |
+| [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) | MUST | 7.2 | consumer | 0.1.101 pending registry entry (PR #6799): revised MUST, every range named | - | held for its Section 9.3 panel |
 | [req-rs-011](/apm/specs/openapm-v01/#req-rs-011) | MUST | 7.7 | consumer | - | - | carried unchanged |
 | [req-rs-012](/apm/specs/openapm-v01/#req-rs-012) | MUST | 7.7 | consumer | - | - | carried unchanged |
 | [req-rs-013](/apm/specs/openapm-v01/#req-rs-013) | MUST | 7.2 | consumer | - | - | carried unchanged |
