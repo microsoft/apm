@@ -679,23 +679,31 @@ def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) ->
 
 def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
     """Whether a workspace this invocation may read is marked, before anything is parsed or
-    the marker owners are imported (#6649): the current folder, the user workspace and any
-    ``--root``. ``lock`` and ``update`` find their project in an ancestor: the full check.
-    Cost: one lstat per folder with no ``apm_modules`` (usually APM home), two with one:
-    2-4 per command, one or two more per ``--root``. ``lock`` and ``update --dry-run`` take
-    the full check instead (one APM-home listing)."""
+    the marker owners are imported (#6649): the current folder, the user workspace only
+    when the command may read it (:func:`reads_user_workspace`), and any ``--root``,
+    resolved as Click resolves it (realpath). ``lock`` and ``update`` find their project
+    in an ancestor: the full check. Cost: one lstat per folder with no ``apm_modules``,
+    two with one: 1-2 for a project command, which never probes APM home, 2-4 with the
+    user workspace, one realpath and one or two lstats more per ``--root``. ``lock`` and
+    ``update --dry-run`` take the full check instead (one APM-home listing)."""
     if verb in ("lock", "update"):
         return True
+    import os
     from pathlib import Path
 
-    from apm_cli.core.scope import get_apm_home, workspace_marked
+    from apm_cli.core.scope import get_apm_home, reads_user_workspace, workspace_marked
 
-    roots = [Path(cwd), get_apm_home()]  # the user workspace is APM home (get_apm_dir)
+    roots = [Path(cwd)]
+    if reads_user_workspace(verb, raw_args):
+        roots.append(get_apm_home())  # the user workspace is APM home (get_apm_dir)
     for at, arg in enumerate(raw_args):
+        given = None
         if arg.startswith("--root="):
-            roots.append(Path(cwd, arg.partition("=")[2]))
+            given = arg.partition("=")[2]
         elif arg == "--root" and at + 1 < len(raw_args):
-            roots.append(Path(cwd, raw_args[at + 1]))
+            given = raw_args[at + 1]
+        if given:  # where the command writes: a link resolved, as Click's resolve_path does
+            roots.append(Path(os.path.realpath(os.path.join(cwd, given))))
     return any(workspace_marked(root) for root in roots)
 
 

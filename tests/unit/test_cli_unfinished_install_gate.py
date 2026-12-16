@@ -576,4 +576,73 @@ def test_the_gate_pre_check_finds_every_marked_workspace_an_invocation_reads(
     (project / "apm_modules").unlink()
     user.mkdir(parents=True)
     (user / UNFINISHED_MARKER).write_text("", encoding="utf-8")
-    assert _may_read_marked("list", [], str(project))
+    assert _may_read_marked("deps", ["list", "-g"], str(project))
+
+
+def test_the_gate_pre_check_probes_apm_home_only_for_a_command_that_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (cli.py:693; red at 457eeb48: every command stat'd APM home's
+    apm_modules): with only the user workspace marked, a project-only command is cleared
+    without probing APM home, and each command that reads the user workspace is sent on."""
+    from apm_cli.cli import _may_read_marked
+    from apm_cli.core.scope import UNFINISHED_MARKER
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CI", "true")  # in CI, apm list reads the project only
+    project = tmp_path / "project"
+    project.mkdir()
+    user = tmp_path / "home" / "apm_modules"
+    user.mkdir(parents=True)
+    (user / UNFINISHED_MARKER).write_text("", encoding="utf-8")
+
+    for verb, args in (("list", []), ("compile", []), ("audit", ["--ci"]), ("deps", ["list"])):
+        assert not _may_read_marked(verb, args, str(project)), (verb, args)
+    for verb, args in (
+        ("deps", ["list", "-g"]),
+        ("deps", ["list", "-gf", "json"]),
+        ("deps", ["list", "--all"]),
+        ("compile", ["--global"]),
+        ("approve", ["delta"]),
+        ("deny", ["--user", "delta"]),
+        ("lifecycle", ["validate"]),
+    ):
+        assert _may_read_marked(verb, args, str(project)), (verb, args)
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in CI_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    assert _may_read_marked("list", [], str(project)), "outside CI, apm list reads both scopes"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_root_through_a_link_is_checked_where_the_command_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (cli.py:698; red at 457eeb48: the pre-check probed S, not T):
+    S/link -> T/child, so ``apm compile --root link/..`` writes into T. With only T's
+    install unfinished, compile stops and writes nothing there."""
+    from apm_cli.cli import cli
+    from apm_cli.install.manifest_journal import manifest_record_path
+    from apm_cli.install.unfinished_marker import marker_path
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source, target = tmp_path / "S", tmp_path / "T"
+    (target / "child").mkdir(parents=True)
+    source.mkdir()
+    (source / "link").symlink_to(target / "child", target_is_directory=True)
+    (source / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    record = manifest_record_path(target)
+    record.parent.mkdir(parents=True)
+    record.write_text("{not json", encoding="utf-8")
+    marker = marker_path(target)
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    before = sorted(p.name for p in target.iterdir())
+    monkeypatch.chdir(source)
+
+    result = CliRunner().invoke(cli, ["compile", "--root", "link/.."])
+
+    assert result.exit_code == 1, result.output
+    assert "An interrupted" in result.output, result.output
+    assert sorted(p.name for p in target.iterdir()) == before

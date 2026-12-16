@@ -458,6 +458,30 @@ def apm_modules_linked(workspace: Path) -> bool:
     return status is not None and is_link_stat(status)
 
 
+def reads_user_workspace(verb: str | None, raw_args: list[str]) -> bool:
+    """Whether an invocation may read the user workspace, from its raw arguments (#6649).
+
+    The gate's pre-check runs before anything is parsed, so this over-approximates
+    ``install.unfinished_install.candidate_workspaces``: ``-g``/``--global`` (or a short
+    cluster holding ``g``), ``--all``, and the commands that read it without ``-g``
+    (``list`` outside CI, ``lifecycle``, ``approve``, ``deny``). A project-only command
+    never probes APM home.
+    """
+    if verb in ("lifecycle", "approve", "deny"):
+        return True
+    if verb == "list":
+        from apm_cli.lens.ci_scope import is_ci
+
+        if not is_ci():
+            return True
+    for arg in raw_args:
+        if arg == "--":
+            return False
+        if arg in ("--global", "--all") or (arg[:1] == "-" and arg[1:2] != "-" and "g" in arg):
+            return True
+    return False
+
+
 def workspace_marked(workspace: Path) -> bool:
     """Whether an install of *workspace* may have left a journal: the one reader check
     (#6383). Its marker is there, or its ``apm_modules`` is linked; only a missing marker
