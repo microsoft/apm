@@ -2107,6 +2107,35 @@ def test_target_all_never_writes_a_personal_mcp_file(tmp_path: Path) -> None:
     assert "lit" in (bob.project / ".mcp.json").read_text(encoding="utf-8"), args
 
 
+def test_a_home_harness_stays_team_when_target_narrows_a_singular_target_all(
+    tmp_path: Path,
+) -> None:
+    # #6608 C3d (red at 941cc3d0): `target: all` kept the sentinel in the split, so a
+    # --target run turned a home Claude personal (and team roots could not resolve 'all').
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="cursor")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntarget: all\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "Traceback" not in result.stdout + result.stderr, args
+    selection = [line for line in result.stdout.splitlines() if "Targets:" in line]
+    assert selection and all("yours" not in line for line in selection), (selection, args)
+    assert "personal file" not in result.stdout, args
+    assert not (bob.project / ".claude" / "skills" / "review").exists(), args
+    oracles.harness_receives(bob, "cursor", ["review"], args=args)
+
+
 def test_an_install_that_retires_an_edited_personal_file_names_it_once(tmp_path: Path) -> None:
     # #6608 item 8 (red at 782054ff: install kept the edited file without a word).
     world = TeamWorld(tmp_path)
