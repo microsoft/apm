@@ -1,13 +1,15 @@
 """Same-name agents, prompts and instructions: one winner per deployed path (#6610).
 
 Two dependencies can ship a primitive that renders to the same path. Packages
-integrate shallowest first, then in manifest declaration order (direct first,
-transitive in resolver order), and the first package to claim a path in this
-run keeps it; a later package skips it with one named warning. That is the
-#5832 depth rule and OpenAPM req-pr-003 (the first declared wins), the rule
-``install/skill_winners.py`` applies to skills (#6300). The claim
-lives for one run and is never read from the lockfile, so the first install
-and every later one pick the same package.
+integrate shallowest first, then in declaration rank (``skill_winners.declaration_order``:
+direct dependencies in manifest order, transitive ones in lock order), and the
+first package to claim a path in this run keeps it; a later package skips it with
+one named warning. That is the #5832 depth rule and OpenAPM req-pr-003, the rule
+``install/skill_winners.py`` applies to skills (#6300). The winner is a function of
+the current graph only: a package this run does not integrate (a named install of
+another package) still holds the paths the lockfile records for it, unless the
+integrating package ranks before it, and an uninstall rebuilds the survivors in
+the same rank.
 """
 
 from __future__ import annotations
@@ -19,8 +21,12 @@ from typing import Any
 from weakref import WeakKeyDictionary
 
 _UNRANKED = 1 << 30
-# Claimed path -> owning dependency key, per run (the run's materialization session).
-_CLAIMS: WeakKeyDictionary[Any, dict[str, str]] = WeakKeyDictionary()
+Rank = tuple[int, int]
+# Claimed path -> (owning dependency key, its rank, retained), per run (the run's
+# materialization session); a retained claim is a lock owner this run does not integrate.
+_CLAIMS: WeakKeyDictionary[Any, dict[str, tuple[str, Rank | None, bool]]] = WeakKeyDictionary()
+# Dependency key -> rank, for the runs whose integration order ranked them.
+_RANKS: WeakKeyDictionary[Any, dict[str, Rank]] = WeakKeyDictionary()
 
 
 class _ReplayRun:
@@ -31,27 +37,62 @@ _REPLAY: ContextVar[_ReplayRun | None] = ContextVar("same_name_replay", default=
 
 
 def integration_order(ctx: Any, deps: Sequence[Any]) -> list[Any]:
-    """*deps* shallowest first, then in manifest declaration order; stable otherwise."""
-    tree = getattr(getattr(ctx, "dependency_graph", None), "dependency_tree", None)
+    """*deps* shallowest first, then in declaration rank; stable otherwise.
+
+    The run's ranks are recorded for its claims, and every package of the current
+    graph this run does not integrate claims the paths its lock entry records.
+    """
+    from apm_cli.install.skill_winners import _graph_entries, declaration_order
+
+    graph = getattr(ctx, "dependency_graph", None)
+    tree = getattr(graph, "dependency_tree", None)
     depth: dict[str, int] = {}
     for node in getattr(tree, "nodes", {}).values():
         key = node.dependency_ref.get_unique_key()
         depth[key] = min(depth.get(key, node.depth), node.depth)
-    from apm_cli.install.skill_winners import _graph_entries, declaration_order
-
+    lockfile = getattr(ctx, "existing_lockfile", None)
     package = getattr(ctx, "apm_package", None)
     declared = declaration_order(
-        package.get_all_apm_dependencies() if package else (),
-        getattr(ctx, "existing_lockfile", None),
-        _graph_entries(getattr(ctx, "dependency_graph", None)),
+        package.get_all_apm_dependencies() if package else (), lockfile, _graph_entries(graph)
     )
+    ranks = {key: (level, declared.get(key, _UNRANKED)) for key, level in depth.items()}
+    skill = getattr(ctx, "integrators", {}).get("skill")
+    session = getattr(skill, "_materialization_session", None)
+    if session is not None:
+        _RANKS[session] = ranks
+        integrated = {dep_ref.get_unique_key() for dep_ref in deps}
+        _seed_retained(session, ranks, integrated, lockfile, getattr(ctx, "project_root", None))
 
     def rank(item: tuple[int, Any]) -> tuple[int, int, int]:
         index, dep_ref = item
-        key = dep_ref.get_unique_key()
-        return (depth.get(key, _UNRANKED), declared.get(key, _UNRANKED), index)
+        return (*ranks.get(dep_ref.get_unique_key(), (_UNRANKED, _UNRANKED)), index)
 
     return [dep_ref for _, dep_ref in sorted(enumerate(deps), key=rank)]
+
+
+def _seed_retained(session, ranks, integrated, lockfile, project_root) -> None:
+    """Claim, for each graph package this run does not integrate, its locked paths."""
+    if lockfile is None or project_root is None:
+        return
+    claims = _CLAIMS.setdefault(session, {})
+    root = Path(project_root)
+    for key, row in lockfile.dependencies.items():
+        if key in integrated or key not in ranks:
+            continue
+        for path in row.deployed_files or ():
+            claims.setdefault((root / path).resolve().as_posix(), (key, ranks[key], True))
+
+
+def rebuild_rank(lockfile: Any, declared: dict[str, int]):
+    """The sort key that puts an uninstall's ``(dep_ref, ...)`` survivor rebuild plan in
+    declaration rank (locked depth, then ``declaration_order``); ``sort`` keeps ties."""
+    depths = {key: row.depth for key, row in (lockfile.dependencies.items() if lockfile else ())}
+
+    def key(entry: tuple) -> tuple[int, int]:
+        dep_key = entry[0].get_unique_key()
+        return (depths.get(dep_key, _UNRANKED), declared.get(dep_key, _UNRANKED))
+
+    return key
 
 
 def replay_in_rank(prepared: Sequence[tuple], declared: dict[str, int]) -> Iterator[tuple]:
@@ -81,9 +122,23 @@ def claim_scope(session: Any) -> Any:
 
 
 def claim(scope: Any, path: Path, owner: str) -> str:
-    """Claim *path* for *owner* in *scope*'s run; return the owner that holds it."""
+    """Claim *path* for *owner* in *scope*'s run; return the owner that holds it.
+
+    The first claim of the run holds a path. A retained lock owner holds it too,
+    unless *owner* ranks before it (then *owner* takes it over).
+    """
     claims = _CLAIMS.setdefault(scope, {})
-    return claims.setdefault(Path(path).resolve().as_posix(), owner)
+    rank = _RANKS.get(scope, {}).get(owner)
+    key = Path(path).resolve().as_posix()
+    held = claims.get(key)
+    if (
+        held is None
+        or held[0] == owner
+        or (held[2] and rank is not None and held[1] is not None and rank < held[1])
+    ):
+        claims[key] = (owner, rank, False)
+        return owner
+    return held[0]
 
 
 def lost_claim_message(rel_path: str, winner: str, loser: str) -> str:

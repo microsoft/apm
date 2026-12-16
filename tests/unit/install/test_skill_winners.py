@@ -758,3 +758,19 @@ def test_a_first_declared_provider_not_read_this_run_keeps_its_recorded_members(
         "acme/a",
     ]
     assert decision.listed == {"acme/a"}
+
+
+def test_an_attribution_replay_ranks_and_claims_no_same_name_primitive() -> None:
+    """#6610: with ``on_package`` set, every package replays its own output: the
+    prepared order is kept and no claim scope is open, so no path is arbitrated."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.skill_winners import ranked
+    from apm_cli.integration.same_name_winners import claim_scope
+
+    prepared = [(SimpleNamespace(name=name), None, None, None) for name in ("b", "a")]
+    config = SimpleNamespace(on_package=lambda *_: None, project_root=None, user_scope=False)
+
+    seen = [(entry[0].name, claim_scope(None)) for entry in ranked(prepared, config)]
+
+    assert seen == [("b", None), ("a", None)]

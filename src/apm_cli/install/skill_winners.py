@@ -737,10 +737,15 @@ def ranked(prepared, config):
     """Audit replay's prepared packages in install's order, claiming as install does.
 
     Same-name agents, prompts and instructions go to the shallowest, then first
-    declared, package (#6610), so the replay renders what install deployed.
+    declared, package (#6610), so the replay renders what install deployed. An
+    attribution replay (``config.on_package``) needs every package's own output,
+    so it ranks nothing and claims nothing, as :func:`replay_skill_winners` does.
     """
     from apm_cli.core.scope import manifest_root
     from apm_cli.integration.same_name_winners import replay_in_rank
+
+    if config.on_package is not None:
+        return iter(prepared)
 
     root = manifest_root(config.project_root, user_scope=config.user_scope)
     return replay_in_rank(prepared, project_declaration_order(root))

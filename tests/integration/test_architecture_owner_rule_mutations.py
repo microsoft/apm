@@ -453,6 +453,18 @@ def test_manifest_rewrite_cannot_drop_the_atomic_publish(replacement: str) -> No
             id="skip-skill-decision",
         ),
         pytest.param(
+            "src/apm_cli/install/phases/integrate.py",
+            "integration_order(ctx, ctx.deps_to_install)",
+            "list(ctx.deps_to_install)",
+            id="skip-same-name-integration-order",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "if self._lost_same_name_claim(target_path, rel_path, diagnostics):",
+            "if False:",
+            id="skip-same-name-claim",
+        ),
+        pytest.param(
             "src/apm_cli/integration/skill_integrator.py",
             "source_paths=won.children,\n                # A shadowed skill still satisfies its"
             " parent's selection.\n                available_names=frozenset(selection.children),"
