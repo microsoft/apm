@@ -1,0 +1,18 @@
+{
+  "issue": 6833,
+  "pr": 6833,
+  "fixed_in": "Unreleased",
+  "summary": "A description derived from a Markdown body lost its real heading when a fence opener sat inside an HTML comment, and leaked a fenced example when a longer fence wrapped a shorter one. Fences now follow CommonMark: a close uses the opener's character, at least its length and nothing after it, and a fence inside a comment opens nothing.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/integration/test_body_description_owner.py::test_fences_follow_commonmark_open_and_close_rules"
+  ],
+  "why_missed": "the fence cells used only matching three-character fences outside comments",
+  "negative_control": "tests/unit/integration/test_body_description_owner.py::test_the_owner_derives_from_the_first_heading_or_sentence",
+  "component_only": "pure-function: body_description maps a body string to a description; the #6794 lifecycle scenarios drive its callers"
+}
