@@ -659,6 +659,29 @@ def test_another_checkout_with_different_plugins_warns_with_the_remedy(
     assert _registry(tmp_path).read_bytes() == before  # never edits another checkout's entry
 
 
+def test_a_checkout_with_different_plugins_names_where_its_hooks_run(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6431 amendment 2 (real Claude Code 2.1.323 and 2.1.326, run 49747476516): a
+    session in this checkout loads its plugin files and skills, but runs the plugin hooks
+    of the checkout the per-home entry names. The one [!] line says so."""
+    _plugin(env, "kit", "v2\n")
+    other = _other_checkout(tmp_path, "v1\n")
+
+    logger = _sync_with(env, monkeypatch, claude=True)
+
+    assert len(logger.warnings) == 1, logger.warnings
+    line = logger.warnings[0]
+    assert (
+        "Sessions started in this checkout load its own plugin files and skills but run "
+        f"plugin hooks from {other}, the last checkout a Claude Code session ran in." in line
+    )
+    assert "(a user-scope enable, a session outside the checkout, or 'claude plugin " in line
+    assert f"marketplace update') load {other} too." in line
+    assert "load its own plugins." not in line
+    assert line.isascii() and "\n" not in line
+
+
 def test_another_checkout_with_the_same_plugins_is_one_info_line(
     env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
