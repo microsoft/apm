@@ -297,3 +297,32 @@ def test_a_same_size_edit_inside_one_mtime_tick_after_the_keep_is_refused(
 
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
         read_sealed(member)
+
+
+def test_an_in_place_rewrite_with_its_mtime_restored_is_refused(tmp_path: Path) -> None:
+    """An old (trusted) member rewritten in place with the same size and its mtime put
+    back with os.utime keeps inode, size and mtime; its ctime moves, so the stamp no
+    longer matches and read_sealed refuses it."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    _age(image)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    member = image / "skills" / "a" / "SKILL.md"
+    before = os.stat(member)
+    original = member.read_bytes()
+    time.sleep(0.01)  # a ctime tick apart from the keep's
+    with open(member, "r+b") as handle:  # same inode, same size
+        handle.write(b"x" * len(original))
+    os.utime(member, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = os.stat(member)
+    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
+        before.st_ino,
+        before.st_size,
+        before.st_mtime_ns,
+    )
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_sealed(member)
