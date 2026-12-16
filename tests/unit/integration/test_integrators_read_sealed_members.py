@@ -119,7 +119,12 @@ def test_command_and_workflow_front_matter_is_read_from_the_seal(tmp_path: Path)
     from apm_cli.utils.yaml_io import load_frontmatter
 
     member = _sealed(tmp_path, ".apm/prompts/c.prompt.md", _ORIGINAL)
-    assert load_frontmatter(str(member)).content == "Use the kept text.\n"
+    plain = tmp_path / "plain" / member.name
+    plain.parent.mkdir()
+    plain.write_text(_ORIGINAL, encoding="utf-8")
+    sealed_post, plain_post = load_frontmatter(str(member)), load_frontmatter(str(plain))
+    # Same as the unsealed read, whatever its newline policy.
+    assert (sealed_post.metadata, sealed_post.content) == (plain_post.metadata, plain_post.content)
     member.write_text(_ORIGINAL.replace("kept", "edited"), encoding="utf-8")
 
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):

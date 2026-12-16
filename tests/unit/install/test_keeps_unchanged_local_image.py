@@ -205,6 +205,27 @@ def test_a_folder_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
     assert ctx.kept_local_images == {}
 
 
+@_KEEPS
+def test_an_image_root_with_wider_permissions_than_the_copier_gives_is_recopied(
+    tmp_path: Path,
+) -> None:
+    """The copier creates the image root with this process's umask (mkdir); a root
+    made group or world writable since then is not its output, so it is recopied."""
+    from apm_cli.cache.deploy_store import process_umask
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    created = 0o777 & ~process_umask()
+    if created & 0o022 == 0o022:
+        pytest.skip("this umask already lets the copier create a group/world writable root")
+    assert stat.S_IMODE(image.stat().st_mode) == created
+    image.chmod(created | 0o022)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX links")
 def test_a_file_swapped_for_a_link_during_the_walk_is_not_read_through(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
