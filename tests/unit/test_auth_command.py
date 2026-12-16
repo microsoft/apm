@@ -285,16 +285,11 @@ class TestAuthFlow:
         """#6757: a fine-grained GitLab PAT without User: Read passes --check with exit
         0 and one line saying what was not checked; it is never called rejected."""
         body = '{"error":"insufficient_granular_scope"}'
-        with (
-            patch(
-                "apm_cli.commands.auth.resolve_existing_token",
-                return_value=("glpat-x", "GITLAB_APM_PAT"),
-            ),
-            patch("requests.Session.get") as get,
-            patch("apm_cli.commands.auth.is_interactive", return_value=False),
-        ):
+        with patch("requests.Session.get") as get:  # the API boundary only
             get.return_value = MagicMock(status_code=403, text=body)
-            result = self.runner.invoke(auth, ["gitlab.com", "--check"])
+            result = self.runner.invoke(
+                auth, ["gitlab.com", "--check"], env={"GITLAB_APM_PAT": "glpat-x"}
+            )
         assert result.exit_code == 0, result.output
         assert "rejected" not in result.output
         assert "the token cannot read /user; repository access is not checked" in result.output
