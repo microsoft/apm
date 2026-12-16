@@ -28,13 +28,12 @@ def pin_local_skills(
 ) -> bool:
     """Commit one ``local_path`` row per new reference; return whether the lock changed.
 
-    Under a truthy ``CI`` an existing lockfile is frozen (req-lk-018, as for
-    ``apm install``): a pin that would change it raises before anything is
-    staged, so neither apm.lock.yaml nor the apm.yml written after it changes.
+    Under a truthy ``CI`` an existing lockfile is frozen (req-lk-018, decided in
+    ``install/ci_frozen.py`` as for ``apm install``): a pin that would change it
+    raises before anything is staged, so neither apm.lock.yaml nor the apm.yml
+    written after it changes.
     """
-    lock = LockFile.read(lock_path) if lock_path.exists() else None
-    frozen = lock is not None
-    lock = lock or LockFile()
+    lock = LockFile.read(lock_path) if lock_path.exists() else LockFile()
     rows: dict[str, LockedDependency] = {}
     for reference in references:
         key = reference.get_unique_key()
@@ -44,12 +43,12 @@ def pin_local_skills(
             )
     if not rows:
         return False
-    from apm_cli.install.service import ci_selects_frozen
+    from apm_cli.install.ci_frozen import ci_freezes_lockfile
 
-    if frozen and ci_selects_frozen():
+    if ci_freezes_lockfile(lock_path.parent):
         raise FrozenLockfileRefusal(
-            "CI is set and apm.lock.yaml exists: 'apm init --discover --apply' "
-            "would change it. Run it outside CI, then commit apm.yml and apm.lock.yaml."
+            "CI is set and apm.lock.yaml exists, so discovery leaves it unchanged. "
+            "Apply discovery outside CI, then commit apm.yml and apm.lock.yaml."
         )
     for row in rows.values():
         lock.add_dependency(row)

@@ -3423,6 +3423,7 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
+        "dependencies-not-installed",
         "lockfile-missing",
         "replacement-sources-unrecorded"
       ]
