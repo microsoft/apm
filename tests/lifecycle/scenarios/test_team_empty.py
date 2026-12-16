@@ -71,6 +71,24 @@ def test_an_empty_team_locks_the_graph_and_no_harness_output(tmp_path: Path) -> 
     assert not (ana.project / ".claude" / "skills").exists(), f"empty team set deployed: {args}"
 
 
+def test_an_empty_team_outside_git_locks_no_harness_output(tmp_path: Path) -> None:
+    """req-mf-030 (b) in a source archive: with no git there is no personal routing,
+    yet ``targets: []`` plus ``--target claude`` still locks no harness output."""
+    import shutil
+
+    ana = _team(TeamWorld(tmp_path), "[]")
+    shutil.rmtree(ana.project / ".git")
+
+    result = ana.apm("install", "--target", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, f"empty team outside git refused: {args}"
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "packages/review" in lock and "packages/lint" in lock, f"graph not locked: {args}"
+    recorded = [field for field in _HARNESS_OUTPUT if f"{field}:" in lock]
+    assert recorded == [], f"empty team outside git locks harness output {recorded}: {args}"
+
+
 def test_a_hand_edit_to_an_empty_team_changes_nothing_on_disk(tmp_path: Path) -> None:
     """req-mf-030 (c), negative control for the migration: editing apm.yml to []
     keeps every deployed file and the records the lockfile already holds."""
