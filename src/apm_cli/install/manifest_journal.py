@@ -37,7 +37,6 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from apm_cli.install.unfinished_marker import UnsupportedRecord, refused_record, set_aside
 from apm_cli.utils.path_security import (
     NotRegularFileError,
     folder_without_links,
@@ -633,6 +632,8 @@ def _load(path: Path, workspace: Path) -> dict[str, Any]:
         _FORMAT,
         _VERSION,
     ):
+        from apm_cli.install.unfinished_marker import UnsupportedRecord
+
         stamped = isinstance(record, dict) and ("format" in record or "version" in record)
         raise (UnsupportedRecord if stamped else ValueError)("unknown format or version")
     if record.get("workspace") != str(workspace):
@@ -746,9 +747,13 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     try:
         record = _load(path, workspace)
     except (json.JSONDecodeError, UnicodeDecodeError):  # a torn write, never a trust failure
+        from apm_cli.install.unfinished_marker import set_aside
+
         set_aside(path, logger)
         return
     except (OSError, ValueError, RecursionError) as exc:  # nested too deeply: refused too
+        from apm_cli.install.unfinished_marker import refused_record
+
         if logger is not None:
             logger.error(refused_record(path, exc))
         raise InstallFailureAlreadyRendered(f"unreadable manifest record {path}") from None
@@ -835,6 +840,8 @@ def unfinished_manifest_advice(
 
         return torn_advice(path, user_scope)
     except (OSError, ValueError, RecursionError) as exc:  # replay refuses it: the same words
+        from apm_cli.install.unfinished_marker import refused_record
+
         return refused_record(path, exc)
     from apm_cli.core.remediation import INTERRUPTED_ADD_RETRY, INTERRUPTED_UPDATE_RETRY
 
@@ -844,7 +851,7 @@ def unfinished_manifest_advice(
         if record["command"] == "update"
         else INTERRUPTED_ADD_RETRY.bind(packages=_retry(record))
     )
-    source = os.path.dirname(os.path.realpath(record["manifest"]))
+    source = os.path.realpath(os.path.dirname(record["manifest"]))  # never through apm.yml
     if "--global" not in record["options"] and os.path.realpath(os.getcwd()) != source:
         # The retry reads apm.yml where it runs: a reader below or beside the project
         # names the folder the interrupted command ran in (#6649).

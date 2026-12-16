@@ -586,6 +586,41 @@ def test_a_reader_of_a_linked_apm_yml_finds_the_record_after_the_link_moves(
     assert advice is not None and "./x" in advice, advice
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")
+def test_a_linked_apm_yml_s_retry_names_the_folder_the_install_ran_in(tmp_path: Path, monkeypatch):
+    """#6649 review (manifest_journal.py:847; red at c46b883c: it said "change to T"):
+    S/apm.yml links to T/apm.yml and an install in S died. Its retry runs in S, where the
+    package and the lockfile resolve, so a reader in S gets no folder step, and one
+    elsewhere is told to change to S, never to the folder the link names."""
+    from apm_cli.install.locking import release_record_owner
+    from apm_cli.install.manifest_journal import (
+        forget_invocation_state,
+        publish_staged_manifest,
+        unfinished_manifest_advice,
+    )
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source, target, elsewhere = tmp_path / "S", tmp_path / "T", tmp_path / "elsewhere"
+    for folder in (source, target, elsewhere):
+        folder.mkdir()
+    (target / "apm.yml").write_bytes(_PRIOR)
+    (source / "apm.yml").symlink_to(target / "apm.yml")
+    killed = ManifestJournal(source / "apm.yml", source, _PRIOR, ["./x"])
+    killed.publish(_PRIOR.decode() + "dependencies:\n  apm: [./x]\n")
+    publish_staged_manifest(killed)
+    forget_invocation_state()
+    release_record_owner(killed.path)
+
+    monkeypatch.chdir(source)
+    here = unfinished_manifest_advice(source)
+    monkeypatch.chdir(elsewhere)
+    away = unfinished_manifest_advice(source)
+
+    assert here is not None and "Change to" not in here, here
+    assert away is not None and f"Change to {os.path.realpath(source)}, then" in away, away
+    assert str(target) not in away, away
+
+
 def test_a_deeply_nested_root_record_stops_its_source_and_keeps_its_marker(
     tmp_path: Path, monkeypatch
 ):

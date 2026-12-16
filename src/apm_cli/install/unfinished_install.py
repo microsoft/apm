@@ -40,12 +40,11 @@ def unfinished_install_advice(
     from apm_cli.install.manifest_journal import (
         continue_remedy,
         manifest_record_path,
-        refused_record,
         unfinished_manifest_advice,
         workspaces_naming,
     )
     from apm_cli.install.transaction import _deploy_root_of
-    from apm_cli.install.unfinished_marker import TORN, listed_records
+    from apm_cli.install.unfinished_marker import TORN, listed_records, refused_record
 
     if workspace is None:
         modules = get_modules_dir(scope)
