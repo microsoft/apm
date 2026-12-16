@@ -96,14 +96,13 @@ def listed(workspace: Path) -> list[Path]:
 def listed_records(workspace: Path) -> list[tuple[Path, BaseException | None]]:
     """Each record *workspace*'s marker lists that still exists, with why it cannot be
     inspected (``None`` when it can): its install has not settled (#6649)."""
-    from apm_cli.install.manifest_journal import _FORMAT, _VERSION, _load
+    from apm_cli.install.manifest_journal import _load
     from apm_cli.utils.path_security import read_regular_file
 
     found: list[tuple[Path, BaseException | None]] = []
     for path in listed(workspace):
         if not os.path.lexists(path):
             continue  # proven absent: settled
-        record: Any = None
         try:
             record = json.loads(read_regular_file(path).decode("utf-8"))
             # The record validator replay uses: a schema it cannot use names no apm.yml.
@@ -112,11 +111,10 @@ def listed_records(workspace: Path) -> list[tuple[Path, BaseException | None]]:
             continue  # its install removed it after the existence check: settled
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:  # a torn write
             found.append((path, exc))
+        except UnsupportedRecord as exc:  # a newer APM's journal: refused and kept, never torn
+            found.append((path, exc))
         except (ValueError, KeyError, TypeError) as exc:  # parses, but no record replay uses
-            # A format or version this APM does not know: another APM's journal, refused and kept.
-            stamped = isinstance(record, dict) and ("format" in record or "version" in record)
-            newer = stamped and (record.get("format"), record.get("version")) != (_FORMAT, _VERSION)
-            found.append((path, (UnsupportedRecord if newer else InvalidRecord)(str(exc))))
+            found.append((path, InvalidRecord(str(exc))))
         except (OSError, RecursionError) as exc:  # a link, a FIFO, EACCES, nested too deep
             found.append((path, exc))
         else:
@@ -129,7 +127,8 @@ class InvalidRecord(ValueError):
 
 
 class UnsupportedRecord(ValueError):
-    """A listed record stamped with another format or version: never torn, always refused."""
+    """A record stamped with a format or version this APM does not read: a newer APM wrote
+    it, so it is never torn and always refused (#6649)."""
 
 
 # Why a listed record is torn: it names no apm.yml any more, so install sets it aside.
@@ -155,6 +154,12 @@ def record_kind(path: Path) -> str | None:
 def refused_record(path: Path, exc: BaseException) -> str:
     """What the reader and the installer both say of a record replay refuses (#6649): the
     record, what it is, and the way out."""
+    if isinstance(exc, UnsupportedRecord):  # plain words, no command (#6636)
+        return (
+            f"An interrupted install left a manifest record APM cannot read: {path}: it was "
+            "written by a newer version of APM; upgrade APM to a release that reads it, then "
+            "run the command again."
+        )
     return (
         "An interrupted install left a manifest record APM cannot read "
         f"({record_kind(path) or exc}): {path}. Check that apm.yml declares what you want, "

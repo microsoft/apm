@@ -37,7 +37,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from apm_cli.install.unfinished_marker import refused_record
+from apm_cli.install.unfinished_marker import UnsupportedRecord, refused_record
 
 _FORMAT = "apm-manifest-journal"
 _VERSION = 1
@@ -627,7 +627,8 @@ def _load(path: Path, workspace: Path) -> dict[str, Any]:
         _FORMAT,
         _VERSION,
     ):
-        raise ValueError("the record has an unknown format or version")
+        stamped = isinstance(record, dict) and ("format" in record or "version" in record)
+        raise (UnsupportedRecord if stamped else ValueError)("unknown format or version")
     if record.get("workspace") != str(workspace):
         raise ValueError("the record names another workspace")
     manifest = record.get("manifest")

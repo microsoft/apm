@@ -811,7 +811,7 @@ def test_a_root_record_a_newer_apm_wrote_is_refused_and_kept_by_its_source(
     with pytest.raises(InstallFailureAlreadyRendered):
         replay_abandoned_manifest(source, logger, source / "apm.yml")
 
-    assert advice is not None and f"delete {killed.path}" in advice, advice
+    assert advice is not None and f"{killed.path}: it was written by a newer" in advice, advice
     assert logger.error.call_count == 1 and logger.warning.call_count == 0
     assert killed.path.read_bytes() == before
     assert not killed.path.with_name(killed.path.name + ".unreadable").exists()
