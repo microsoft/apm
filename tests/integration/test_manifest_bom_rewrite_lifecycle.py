@@ -90,3 +90,24 @@ def test_install_and_uninstall_keep_the_manifest_bom(tmp_path: Path, apm_binary_
     # Control: a manifest without a BOM never gains one.
     assert not plain_installed.startswith(BOM) and plain_repeated == plain_installed
     assert not plain_uninstalled.startswith(BOM)
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_every_manifest_rewrite_writes_lf_so_commands_never_churn_it(
+    tmp_path: Path, apm_binary_path: Path, newline: bytes
+) -> None:
+    """#2624: install and uninstall write LF on every OS, so the bytes never flip."""
+    world = _World(tmp_path / "eol", apm_binary_path)
+    world.manifest.write_bytes(_MANIFEST.replace(b"\n", newline))
+    snapshots = []
+    for args in (("install", _PACKAGE), ("install", _PACKAGE), ("uninstall", _PACKAGE)):
+        result = world.apm(*args)
+        assert result.returncode == 0, _evidence(result)
+        snapshots.append(world.manifest.read_bytes())
+    installed, repeated, uninstalled = snapshots
+
+    assert b"\r" not in installed, installed
+    assert repeated == installed
+    assert _PACKAGE.encode() in installed
+    assert b"\r" not in uninstalled, uninstalled
+    assert _PACKAGE.encode() not in uninstalled

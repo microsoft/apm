@@ -24,7 +24,7 @@ from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.utils.apm_launcher import apm_command, guarded_env
 
 pytestmark = [
-    pytest.mark.component,
+    pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.promise("P-INV-I5"),
 ]
@@ -80,6 +80,19 @@ def test_a_fast_path_decision_never_migrates_a_legacy_approvals_file(world) -> N
     # decline (no lockfile, an error) would leave the files alone for another reason.
     assert decided.returncode == DECIDE_EXIT, decided.stdout + decided.stderr
     assert "install fast path: no-op (desired state already deployed)" in decided.stderr
+    _assert_consent(home, before)
+
+
+def test_a_no_op_install_keeps_a_legacy_approvals_file_byte_for_byte(world) -> None:
+    """#5428 on the user's command: the default fast path answers without migrating consent."""
+    install, home = world
+    (home / "approvals.yml").write_text(_LEGACY, encoding="utf-8")
+    before = _consent(home)
+
+    answered = install("")
+
+    assert answered.returncode == 0, answered.stdout + answered.stderr
+    assert (home / "approvals.yml").exists(), "the fast path migrated the legacy approvals file"
     _assert_consent(home, before)
 
 

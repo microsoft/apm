@@ -111,3 +111,25 @@ def test_deny_then_install_retires_every_bundle_executable(
     assert "To approve this exact local bundle's hooks" not in text, _evidence(again)
     assert "not approved for this exact bundle content" not in text, _evidence(again)
     assert _executables(world)["mcp"] == [], _evidence(again)
+
+
+def test_an_approve_another_store_still_denies_writes_nothing(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """#4933: a bundle approve that the user-store deny still blocks exits 1 before any write."""
+    world = lifecycle_world
+    first = _apm(world, "install", world.packages[_BUNDLE].spec)
+    key = re.search(r'"(p-exec#[^"]+@sha256:[0-9a-f]+)"', first.stdout)
+    assert key, _evidence(first)
+    _ok(world, "deny", "--user", key.group(1))
+    stores = [world.project / "apm.yml", world.apm_home / "config.json"]
+    before = {path: path.read_bytes() for path in stores}
+
+    refused = _apm(world, "approve", key.group(1))
+
+    assert refused.returncode == 1, _evidence(refused)
+    assert {path: path.read_bytes() for path in stores} == before, _evidence(refused)
+    text = " ".join(f"{refused.stdout} {refused.stderr}".split())
+    assert f"{key.group(1)} is still denied by another trust layer (user-deny)" in text
+    assert "Nothing written." in text, _evidence(refused)
+    assert "Approved local bundle" not in text, _evidence(refused)

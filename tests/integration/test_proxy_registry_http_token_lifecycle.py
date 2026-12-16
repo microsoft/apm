@@ -91,3 +91,36 @@ def test_private_or_opted_in_http_proxy_gets_the_token(
     assert reached, output
     assert receiving == {host}, output
     assert "PROXY_REGISTRY_ALLOW_HTTP=1" not in output, output
+
+
+@pytest.mark.parametrize(
+    "password",
+    ["p@ss-6566-canary", "pass word-6566-canary"],
+    ids=["at-sign", "space"],
+)
+def test_a_refused_proxy_package_never_prints_its_user_info(
+    tmp_path: Path, apm_binary_path: Path, password: str
+) -> None:
+    """#6566: a user-info part holding '@' or a space is masked whole in the refusal."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    project = isolated.work_root / "consumer"
+    (project / ".claude").mkdir(parents=True)
+    (project / "apm.yml").write_text("name: consumer\nversion: 1.0.0\n", encoding="utf-8")
+    package = f"https://user:{password}@{PUBLIC_HOST}/artifactory/github/org/group/repo"
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    with local_header_capture_proxy(tmp_path / "tls", (PUBLIC_HOST,)) as proxy:
+        env = proxy.child_environment(isolated.subprocess_env())
+        env["APM_NON_INTERACTIVE"] = "1"
+        env["PROXY_REGISTRY_URL"] = f"https://{PUBLIC_HOST}/artifactory/github"
+        env["PROXY_REGISTRY_ONLY"] = "1"
+        result = runner.run(
+            ("install", package, "--no-policy", "--parallel-downloads", "0"),
+            cwd=project,
+            env=env,
+            scenario_id=f"proxy-refusal-userinfo-{password}",
+        )
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "6566-canary" not in output, output
+    assert "user:" not in output, output
+    assert f"(package: https://***@{PUBLIC_HOST}/artifactory/github/org/group/repo)" in output

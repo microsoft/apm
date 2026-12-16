@@ -11,6 +11,8 @@
     "idempotency.byte_stable"
   ],
   "regression_tests": [
-    "tests/unit/test_yaml_io.py::TestLoadYamlRoundtrip::test_dump_roundtrip_writes_deterministic_lf"
-  ]
+    "tests/unit/test_yaml_io.py::TestLoadYamlRoundtrip::test_dump_roundtrip_writes_deterministic_lf",
+    "tests/integration/test_manifest_bom_rewrite_lifecycle.py::test_every_manifest_rewrite_writes_lf_so_commands_never_churn_it"
+  ],
+  "negative_control": "Mutation: in src/apm_cli/utils/atomic_io.py atomic_write_text, open the staged file with newline='\\r\\n', the platform-native write Windows did before the fix. Both the [lf] and [crlf] cases then fail at line 109: the installed apm install writes CRLF into apm.yml."
 }

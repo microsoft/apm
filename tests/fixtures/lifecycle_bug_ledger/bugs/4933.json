@@ -9,6 +9,8 @@
     "transaction.failed_command_preserves_state"
   ],
   "regression_tests": [
-    "tests/unit/commands/test_approve_deny.py::test_bundle_approve_refuses_before_any_write_when_another_layer_denies"
-  ]
+    "tests/unit/commands/test_approve_deny.py::test_bundle_approve_refuses_before_any_write_when_another_layer_denies",
+    "tests/integration/test_bundle_deny_retires_executables_lifecycle.py::test_an_approve_another_store_still_denies_writes_nothing"
+  ],
+  "negative_control": "Mutation: in src/apm_cli/commands/approve.py _approve_bundles, write the grant with _save_store inside the 'if blocked:' branch before exiting, which is the pre-fix save-then-refuse order. The installed-CLI cell (apm install of the bundle, apm deny --user <key>, then apm approve <key>) then fails at line 131, because apm.yml changed although the approve exits 1."
 }

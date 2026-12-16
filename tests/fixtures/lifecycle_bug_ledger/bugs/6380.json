@@ -13,5 +13,6 @@
   "regression_tests": [
     "tests/unit/utils/test_git_probe_diagnostic.py::test_diagnostic_over_redacts_a_trailing_email_rather_than_leak_a_password"
   ],
-  "negative_control": "tests/unit/utils/test_git_probe_diagnostic.py::test_diagnostic_over_redacts_a_trailing_email_rather_than_leak_a_password"
+  "negative_control": "tests/unit/utils/test_git_probe_diagnostic.py::test_diagnostic_over_redacts_a_trailing_email_rather_than_leak_a_password",
+  "component_only": "pure-function: redact_git_diagnostic is the one masker of git's stderr text, and no CLI command can put a whole user:p@ss@host URL into it. The installed apm strips user-info from a package URL before git runs, it refuses a url.insteadOf rule that carries credentials, and git anonymizes its own URLs. So the shape is pinned on the masker's corpus."
 }

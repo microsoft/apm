@@ -9,6 +9,8 @@
     "transaction.failed_command_preserves_state"
   ],
   "regression_tests": [
-    "tests/integration/test_fast_path_consent.py::test_a_fast_path_decision_never_migrates_a_legacy_approvals_file"
-  ]
+    "tests/integration/test_fast_path_consent.py::test_a_fast_path_decision_never_migrates_a_legacy_approvals_file",
+    "tests/integration/test_fast_path_consent.py::test_a_no_op_install_keeps_a_legacy_approvals_file_byte_for_byte"
+  ],
+  "negative_control": "Mutation: in src/apm_cli/install/fast_entry.py, drop speculative_consent() from the fast path's with-statement. The shipped apm install, run on the default fast path, then fails test_a_no_op_install_keeps_a_legacy_approvals_file_byte_for_byte at line 95 ('the fast path migrated the legacy approvals file')."
 }

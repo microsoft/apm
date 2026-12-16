@@ -13,7 +13,8 @@
   "why_missed": "no cell drove a user-info part holding '@' or a space through the proxy-registry error path, which kept its own masking copy",
   "note": "PR-keyed",
   "regression_tests": [
-    "tests/unit/test_github_host.py::test_sanitize_token_url_in_message_masks_a_whole_user_info_part"
+    "tests/unit/test_github_host.py::test_sanitize_token_url_in_message_masks_a_whole_user_info_part",
+    "tests/integration/test_proxy_registry_http_token_lifecycle.py::test_a_refused_proxy_package_never_prints_its_user_info"
   ],
-  "negative_control": "mutation: src/apm_cli/utils/github_host.py sanitize_token_url_in_message returns re.sub(r\"https://[^@\\s]+@\" + re.escape(host), f\"https://***@{host}\", message) -> tests/unit/test_github_host.py::test_sanitize_token_url_in_message_masks_a_whole_user_info_part fails on 'assert part not in sanitized'"
+  "negative_control": "mutation: src/apm_cli/utils/github_host.py sanitize_token_url_in_message returns re.sub(r\"https://[^@\\s]+@\" + re.escape(host), f\"https://***@{host}\", message) -> tests/unit/test_github_host.py::test_sanitize_token_url_in_message_masks_a_whole_user_info_part fails on 'assert part not in sanitized'. The CLI cell runs the shipped apm install of a proxy package whose user-info part holds '@' or a space against a local proxy that answers 404 for every candidate. With the same mutation, both cases fail on the '(package: https://***@art.example.test/...)' line. With _reject's redact_source_echo also returning its text, they fail 'user:' not in output, because the refusal prints https://user:********@art.example.test/..."
 }
