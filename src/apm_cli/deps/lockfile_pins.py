@@ -31,29 +31,33 @@ def is_pinnable_skill_folder(directory: Path) -> bool:
     return (directory / "SKILL.md").is_file() and not manifest_file(directory).exists()
 
 
-def is_init_pin(row: object) -> bool:
+def is_init_pin(row: object, lock: object) -> bool:
     """A row init pinned in place that no install has recorded yet (#6550).
 
     The pin carries init's fingerprint of the skill folder (``content_hash``, from
-    install's own hasher); an install stamps its package type and deployed files
-    beside its hash, and a bare declared row carries none of them.
+    install's own hasher) and is written only into a format-4 lock; an install stamps
+    its package type and deployed files beside its hash, and a bare declared row
+    carries none of them. A legacy-stream lock (v0.8.6-v0.31) holds no pin, so its
+    hash-only rows replay exactly as before.
     """
     return bool(
-        getattr(row, "local_path", None)
+        getattr(lock, "framed_content_hashes", False)
+        and getattr(row, "local_path", None)
         and getattr(row, "content_hash", None)
         and not getattr(row, "package_type", None)
         and not getattr(row, "deployed_files", None)
     )
 
 
-def _fingerprint(directory: Path, lock: LockFile | None) -> str:
-    """The pin-time content hash, in the stream an install would record for *lock*."""
+class LegacyLockfileRefusal(RuntimeError):
+    """apm.lock.yaml records legacy-stream hashes; a pin is written only in format 4."""
+
+
+def _fingerprint(directory: Path) -> str:
+    """The pin-time content hash: install's own hasher, in the format-4 stream."""
     from apm_cli.utils.content_hash import compute_package_digests
 
-    from .lockfile import records_framed_content_hashes
-
-    framed = records_framed_content_hashes(lock)
-    return compute_package_digests(directory, legacy=not framed).select(framed=framed)
+    return compute_package_digests(directory, legacy=False).select(framed=True)
 
 
 class FrozenLockfileRefusal(RuntimeError):
@@ -85,10 +89,21 @@ def pin_local_skills(
             row = LockedDependency.from_dependency_ref(
                 reference, resolved_commit=None, depth=1, resolved_by=None
             )
-            row.content_hash = _fingerprint(lock_path.parent / reference.local_path, existing)
+            row.content_hash = _fingerprint(lock_path.parent / reference.local_path)
             rows[key] = row
     if not rows:
         return False
+    if existing is not None and not existing.framed_content_hashes:
+        # A legacy stream holds no pin: upgrade it first (apm install promotes it), unless
+        # it records no hash at all, which the pin moves to format 4 by itself.
+        if any(dep.content_hash for dep in existing.dependencies.values()):
+            from apm_cli.core.remediation import LOCKFILE_PIN_FORMAT_UPGRADE
+
+            raise LegacyLockfileRefusal(
+                "apm.lock.yaml predates the format a pin needs. "
+                f"{LOCKFILE_PIN_FORMAT_UPGRADE.sentence()}"
+            )
+        lock.set_content_hash_stream(framed=True)
     from apm_cli.install.ci_frozen import ci_freezes_lockfile
 
     if ci_freezes_lockfile(lock_path.parent):

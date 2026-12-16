@@ -517,7 +517,7 @@ class TestLockfileSatisfiesManifest:
             assert satisfied is False
             expected = {
                 "missing-entry": "  - ./local is declared in apm.yml but missing from apm.lock.yaml",
-                "init-pin": "  - local dependency './local' is pinned by apm init, not installed",
+                "init-pin": "  - local dependency './local' is a pin init --discover --apply wrote, not installed",
             }.get(baseline, "  - local dependency './local' has no locked content hash")
             assert reasons == [expected]
 

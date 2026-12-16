@@ -685,8 +685,8 @@ def test_an_old_format_lock_with_a_hash_only_local_row_replays_as_before(
 
 
 _LEGACY_REMEDY = (
-    "[x] apm.lock.yaml predates content-hash format 4. Run 'apm install' once to "
-    "upgrade it, then run 'apm init --discover --apply' again."
+    "[x] apm.lock.yaml predates the format a pin needs. Run 'apm install' to upgrade "
+    "it to content-hash format 4, then apply discovery again."
 )
 
 
@@ -727,6 +727,34 @@ def test_apply_over_a_legacy_hashed_lock_names_a_remedy_that_converges(
     onboarding.run(apply, "apply-again")
     row = LockFile.read(lock_path).dependencies[_REFERENCE]
     assert row.content_hash and not row.package_type and not row.deployed_files, row
+
+
+def test_apply_moves_a_legacy_lock_without_hashes_to_format_4_itself(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6550, QL: a legacy lock that records no content hash has no stream to mix, and
+    apm install would not promote it, so apply writes the pin and the lock reads '4';
+    the other row keeps every field and nothing is refused."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    kept = "- repo_url: owner/kept\n  resolved_commit: " + "a" * 40 + "\n"
+    lock_path = onboarding.root / "apm.lock.yaml"
+    lock_path.write_text("lockfile_version: '1'\napm_version: 0.31.0\ndependencies:\n" + kept)
+    (kept_row,) = load_yaml(lock_path)["dependencies"]
+
+    applied = onboarding.runner.run(
+        ("init", "--discover", "--apply", "--yes"),
+        cwd=onboarding.root,
+        env=onboarding.isolated.subprocess_env(),
+    )
+
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert "[x]" not in applied.stdout + applied.stderr
+    data = load_yaml(lock_path)
+    assert data["lockfile_version"] == "4", lock_path.read_text("utf-8")
+    rows = {row["repo_url"]: row for row in data["dependencies"]}
+    assert rows["owner/kept"] == kept_row
+    pin = LockFile.read(lock_path).dependencies[_REFERENCE]
+    assert pin.content_hash and not pin.package_type and not pin.deployed_files, pin
 
 
 # SIGKILL right after the pin commits and before apm.yml is written (#6550, QL (A)).
@@ -825,7 +853,9 @@ def test_a_pin_is_declared_not_installed_until_a_plain_install(
         assert refused.returncode != 0, output
         assert "apm install" in output and "Traceback" not in output, output
         # The pin's fingerprint is never read as an install or integrity verdict (#6550).
-        assert "is pinned by apm init, not installed" in " ".join(output.split()), output
+        assert "is a pin init --discover --apply wrote, not installed" in " ".join(
+            output.split()
+        ), output
         assert "no locked content hash" not in output and "mismatch" not in output, output
 
     onboarding.run(("install", "--no-policy"), "first-install")

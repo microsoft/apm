@@ -112,7 +112,7 @@ def complete_partial_selection(
     # deployed nothing (a collision), carries its package type, so it stays claimed.
     from apm_cli.deps.lockfile_pins import is_init_pin
 
-    claimed = {key for key, row in locked.items() if not is_init_pin(row)}
+    claimed = {key for key, row in locked.items() if not is_init_pin(row, lockfile)}
     keep = {dep.get_identity() for dep in selected}
     implicit = [
         dep

@@ -691,8 +691,10 @@ def lockfile_satisfies_manifest(
         if getattr(dep, "is_local", False):
             from apm_cli.deps.lockfile_pins import is_init_pin
 
-            if is_init_pin(locked_dep):  # its hash is init's fingerprint, not an install
-                reasons.append(f"  - local dependency {key!r} is pinned by apm init, not installed")
+            if is_init_pin(locked_dep, lockfile):  # its hash is init's fingerprint, not an install
+                reasons.append(
+                    f"  - local dependency {key!r} is a pin init --discover --apply wrote, not installed"
+                )
                 continue
             if (
                 not locked_dep.is_local_source
