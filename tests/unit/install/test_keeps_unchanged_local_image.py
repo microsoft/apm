@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import stat
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -65,6 +66,14 @@ def _image(root: Path, source: Path) -> Path:
     image = root / "apm_modules" / "_local" / "noop-kit"
     _copy_tree_dereferencing_validated(source, image, source)
     return image
+
+
+def _age(image: Path) -> None:
+    """Every image file last written well before the keep (not racy)."""
+    old = time.time_ns() - 10_000_000_000
+    for path in image.rglob("*"):
+        if path.is_file():
+            os.utime(path, ns=(old, old))
 
 
 _FILES = {"apm.yml": "name: noop-kit\nversion: 1.0.0\n", "skills/a/SKILL.md": "use a\n"}
@@ -249,6 +258,7 @@ def test_an_unchanged_kept_member_is_served_without_hashing_it_again(
 
     source = _source(tmp_path, _FILES)
     image = _image(tmp_path, source)
+    _age(image)
     ctx = _ctx()
     assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
     made = []
@@ -264,3 +274,55 @@ def test_an_unchanged_kept_member_is_served_without_hashing_it_again(
     assert read_sealed(member) == member.read_bytes()
     assert read_sealed(image / "apm.yml") == (image / "apm.yml").read_bytes()
     assert made == []
+
+
+def test_a_same_size_edit_inside_one_mtime_tick_after_the_keep_is_refused(
+    tmp_path: Path,
+) -> None:
+    """Racy stamp: a file written within 2 s of the seal is hashed before it is served,
+    so an edit keeping size, inode and mtime (one coarse mtime tick) is still refused."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    member = image / "skills" / "a" / "SKILL.md"
+    before = os.stat(member)
+    original = member.read_bytes()
+    with open(member, "r+b") as handle:  # same inode, same size
+        handle.write(b"x" * len(original))
+    os.utime(member, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert os.stat(member).st_mtime_ns == before.st_mtime_ns
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_sealed(member)
+
+
+def test_an_in_place_rewrite_with_its_mtime_restored_is_refused(tmp_path: Path) -> None:
+    """An old (trusted) member rewritten in place with the same size and its mtime put
+    back with os.utime keeps inode, size and mtime; its ctime moves, so the stamp no
+    longer matches and read_sealed refuses it."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    _age(image)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    member = image / "skills" / "a" / "SKILL.md"
+    before = os.stat(member)
+    original = member.read_bytes()
+    time.sleep(0.01)  # a ctime tick apart from the keep's
+    with open(member, "r+b") as handle:  # same inode, same size
+        handle.write(b"x" * len(original))
+    os.utime(member, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = os.stat(member)
+    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
+        before.st_ino,
+        before.st_size,
+        before.st_mtime_ns,
+    )
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_sealed(member)
