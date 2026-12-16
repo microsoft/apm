@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 889,
+  "unmapped_ceiling": 888,
   "ceiling_history": [
     {
       "from": 848,
@@ -28,7 +28,9 @@
       "reason": "Final absorb at #6417's merge of main 254ce183 (QL ruling, one time): 15 remedy sites main shipped before this gate, each to be mapped by #6617: commands/_update_json.py::_resolve_scope (apm self-update, apm self-update --check, apm update --dry-run --format json; #6369); commands/profile.py::apply_cmd, ::delete_cmd (apm profile reset {name}) and ::save_cmd (apm profile apply {name} --dry-run; #6358); personal/apply.py::_refuse_changed (apm profile apply {name}), personal/plan.py::_fill (apm profile reset {name}) and ::team_lockfile (apm install), personal/store.py::load_profile (apm profile save {name}; #6358); install/manifest_journal.py::unfinished_manifest_advice (apm install, apm install {packages}, apm update; #6398); integration/protected_sources.py::_warn_unresolved (apm install; #6553); mcp_env_reference.py::argument_variable_notice (apm install -g; #6557). #6589 moves uninstall/cli.py::_cleanup_stale_lsp to cli_steps.py (no count change); 'produced' joins the prose words ('apm update produced no report' is not a remedy). No row from #6417, #6575 or #6588. 14/906 mapped, 892 unmapped."
     }
   ],
-  "unrendered_catalog": [],
+  "unrendered_catalog": [
+    "frozen-rendering-changed"
+  ],
   "rows": [
     {
       "id": "src/apm_cli/adapters/client/base.py::MCPClientAdapter._resolve_env_vars_with_prompting | apm install",
@@ -1376,6 +1378,20 @@
       "id": "src/apm_cli/commands/lifecycle.py::lifecycle_trust | apm lifecycle init",
       "command": "apm lifecycle init",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/commands/lifecycle.py::lifecycle_trust | apm lifecycle trust",
+      "command": "apm lifecycle trust",
+      "placeholders": [],
+      "step": "P04:7",
+      "outcome": "apm lifecycle trust run after the script ends records apm.yml in $APM_HOME/scripts-trust.json"
+    },
+    {
+      "id": "src/apm_cli/commands/lifecycle.py::lifecycle_untrust | apm lifecycle untrust",
+      "command": "apm lifecycle untrust",
+      "placeholders": [],
+      "step": "P04:8",
+      "outcome": "apm lifecycle untrust run after the script ends removes apm.yml from $APM_HOME/scripts-trust.json"
     },
     {
       "id": "src/apm_cli/commands/lifecycle.py::lifecycle_validate | apm lifecycle init",
@@ -3110,44 +3126,11 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm install --global {package}",
-      "command": "apm install --global {package}",
-      "placeholders": [
-        "{package}"
-      ],
-      "catalog": [
-        "claude-native-switch-loose-hooks"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm install {package}",
-      "command": "apm install {package}",
-      "placeholders": [
-        "{package}"
-      ],
-      "catalog": [
-        "claude-native-switch-loose-hooks-project"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm uninstall --global {package}",
-      "command": "apm uninstall --global {package}",
-      "placeholders": [
-        "{package}"
-      ],
-      "catalog": [
-        "claude-native-switch-loose-hooks"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/remediation.py::claude_native_switch_loose_hooks | apm uninstall {package}",
-      "command": "apm uninstall {package}",
-      "placeholders": [
-        "{package}"
-      ],
-      "catalog": [
-        "claude-native-switch-loose-hooks-project"
-      ]
+      "id": "src/apm_cli/core/remediation.py::<module> | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "step": "J10:11",
+      "outcome": "with the user released-source record unreadable (its roots list kept) and no deployment receipts, 'apm uninstall -g' refuses and keeps the skill; 'apm install -g' as printed rewrites the record readable (no longer '{not json') and ~/.claude/skills/p-skill/SKILL.md is kept"
     },
     {
       "id": "src/apm_cli/core/remediation.py::dependency_not_allowed_advice | apm uninstall {packages}",
@@ -3160,6 +3143,46 @@
       ],
       "step": "E01:4",
       "outcome": "apm.yml and apm.lock.yaml no longer name the denied dependency; apm audit --ci --policy org then exits 0"
+    },
+    {
+      "id": "src/apm_cli/core/remediation_install_policy.py::claude_native_switch_loose_hooks | apm install --global {package}",
+      "command": "apm install --global {package}",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "claude-native-switch-loose-hooks"
+      ]
+    },
+    {
+      "id": "src/apm_cli/core/remediation_install_policy.py::claude_native_switch_loose_hooks | apm install {package}",
+      "command": "apm install {package}",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "claude-native-switch-loose-hooks-project"
+      ]
+    },
+    {
+      "id": "src/apm_cli/core/remediation_install_policy.py::claude_native_switch_loose_hooks | apm uninstall --global {package}",
+      "command": "apm uninstall --global {package}",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "claude-native-switch-loose-hooks"
+      ]
+    },
+    {
+      "id": "src/apm_cli/core/remediation_install_policy.py::claude_native_switch_loose_hooks | apm uninstall {package}",
+      "command": "apm uninstall {package}",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "claude-native-switch-loose-hooks-project"
+      ]
     },
     {
       "id": "src/apm_cli/core/scope.py::<module> | apm lock -g",
@@ -3345,6 +3368,14 @@
       "id": "src/apm_cli/deps/registry/feature_gate.py::require_package_registry_enabled | apm experimental list",
       "command": "apm experimental list",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/deps/same_repo_pin.py::refusal_detail | apm update",
+      "command": "apm update",
+      "placeholders": [],
+      "catalog": [
+        "same-repo-child-unpinned"
+      ]
     },
     {
       "id": "src/apm_cli/deps/transport_selection.py::<module> | apm config set allow-protocol-fallback true",
@@ -3834,12 +3865,19 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/local_edits.py::frozen_deployed_tip | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "drift-restore-edited"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/local_edits.py::frozen_deployed_tip | apm install --no-frozen",
       "command": "apm install --no-frozen",
       "placeholders": [],
-      "catalog": [
-        "frozen-rendering-changed"
-      ]
+      "step": "J12:6",
+      "outcome": "under CI=true, with the listed file moved aside, 'apm install --no-frozen' as printed restores the locked bytes (.agents/skills/p-skill/SKILL.md reads \"Use p-skill.\" without the committed note) and 'apm install --frozen' then passes"
     },
     {
       "id": "src/apm_cli/install/local_edits.py::frozen_leftover_refusal | apm install",
@@ -3862,7 +3900,9 @@
     {
       "id": "src/apm_cli/install/local_edits.py::local_edit_hint | apm install",
       "command": "apm install",
-      "placeholders": []
+      "placeholders": [],
+      "step": "J12:1",
+      "outcome": "the next apm install overwrites the edited deployed skill, as the hint says: SKILL.md lacks the local note and has the locked 'Use p-skill.'"
     },
     {
       "id": "src/apm_cli/install/local_edits.py::merged_entry_remediation | apm install",
@@ -5591,12 +5631,23 @@
       ]
     },
     {
+      "id": "src/apm_cli/marketplace/shared_source.py::shared_source_message | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "step": "J07:11",
+      "outcome": "the user lockfile records the declaration kept: ~/.apm/apm.lock.yaml has discovered_via: lifecycle-mirror and no longer lifecycle-market"
+    },
+    {
       "id": "src/apm_cli/marketplace/shared_source.py::shared_source_message | apm update",
       "command": "apm update",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/marketplace/shared_source.py::shared_source_message | apm update -g",
+      "command": "apm update -g",
       "placeholders": [],
-      "catalog": [
-        "marketplace-shared-source"
-      ]
+      "step": "J07:12",
+      "outcome": "the refused user-scope update passes and keeps the recorded declaration: ~/.apm/apm.lock.yaml has discovered_via: lifecycle-mirror and no longer lifecycle-market"
     },
     {
       "id": "src/apm_cli/marketplace/source_identity.py::_reject_conflicting_host | apm marketplace add {source}",
@@ -5724,14 +5775,24 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/mcp_env_reference.py::argument_variable_notice | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
+      "id": "src/apm_cli/mcp_env_reference.py::user_scope_remedy | apm install -g --target {target}",
+      "command": "apm install -g --target {target}",
+      "placeholders": [
+        "{target}"
+      ],
+      "catalog": [
+        "mcp-user-scope-declared"
+      ]
     },
     {
-      "id": "src/apm_cli/mcp_env_reference.py::no_reference_notice | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
+      "id": "src/apm_cli/mcp_env_reference.py::user_scope_remedy | apm install -g {flags}",
+      "command": "apm install -g {flags}",
+      "placeholders": [
+        "{flags}"
+      ],
+      "catalog": [
+        "mcp-user-scope-install"
+      ]
     },
     {
       "id": "src/apm_cli/models/apm_package.py::_parse_registries_block | apm config set registry.{name}.token <value>",
@@ -5917,11 +5978,17 @@
       ]
     },
     {
-      "id": "src/apm_cli/personal/store.py::load_profile | apm profile save {name}",
-      "command": "apm profile save {name}",
+      "id": "src/apm_cli/personal/store.py::load_profile | apm profile save {name} <source>...",
+      "command": "apm profile save {name} <source>...",
       "placeholders": [
+        "<source>",
         "{name}"
-      ]
+      ],
+      "catalog": [
+        "profile-save-first"
+      ],
+      "step": "J12:8",
+      "outcome": "the profile is saved under $APM_HOME/profiles/mine.yml and the refused apply then previews it"
     },
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_config_consistency | apm approve --pending{policy_note}",
@@ -6223,9 +6290,14 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/registry/client.py::SimpleRegistryClient._refuse_direct_egress_when_proxy_only | apm config set mcp-registry-url",
-      "command": "apm config set mcp-registry-url",
-      "placeholders": []
+      "id": "src/apm_cli/registry/client.py::SimpleRegistryClient._refuse_direct_egress_when_proxy_only | apm config set mcp-registry-url <url>",
+      "command": "apm config set mcp-registry-url <url>",
+      "placeholders": [
+        "<url>"
+      ],
+      "catalog": [
+        "mcp-registry-url-set"
+      ]
     },
     {
       "id": "src/apm_cli/registry/client.py::mcp_registry_recovery_hint | apm config get mcp-registry-url",

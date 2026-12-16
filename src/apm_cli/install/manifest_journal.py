@@ -217,9 +217,9 @@ def publish_journaled_manifest(path: Path, data: Any) -> bool:
     journal = _ACTIVE
     if journal is None or Path(os.path.abspath(path)) != journal.manifest_path:
         return False
-    from apm_cli.utils.yaml_io import yaml_roundtrip_to_str
+    from apm_cli.utils.yaml_io import yaml_roundtrip_for
 
-    journal.publish(yaml_roundtrip_to_str(data))
+    journal.publish(yaml_roundtrip_for(path, data))
     return True
 
 

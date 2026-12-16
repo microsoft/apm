@@ -348,10 +348,9 @@ def lock_stat(workspace: Any) -> list[int] | None:
 
     A commit replaces the file (a new inode), so replay can tell it changed. On
     POSIX ``utime`` cannot set ctime, so an in-place rewrite that keeps size,
-    mtime and inode still changes the signature. Windows residual: there
-    ``st_ctime_ns`` is the creation time, so such a rewrite keeps it; the
-    racy guard still applies, and a commit that names its lockfile settles only
-    on those exact bytes.
+    mtime and inode still changes the signature. On Windows ``st_ctime_ns`` is
+    the creation time, so such a rewrite keeps it: there the journal also
+    records the lockfile's digest (:func:`opened_lock`).
     """
     from apm_cli.deps.lockfile import get_lockfile_path
 
@@ -360,6 +359,27 @@ def lock_stat(workspace: Any) -> list[int] | None:
     except (OSError, TypeError, ValueError):
         return None
     return [found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns]
+
+
+# Windows reports a file's creation time as st_ctime_ns, not the time it last changed.
+_CTIME_IS_CREATION = os.name == "nt"
+
+
+def opened_lock(workspace: Any, *, ctime_is_creation: bool = _CTIME_IS_CREATION) -> dict:
+    """The header fields by which replay knows the lockfile a deploy journal opened with.
+
+    Its stat signature (:func:`lock_stat`); where ctime is the creation time that
+    signature survives a same-size in-place rewrite with its mtime set back, so there
+    the sha256 of its bytes too: one hash per journal, only on that platform. An
+    unreadable lockfile records an empty digest, which never settles as unchanged.
+    """
+    fields: dict[str, Any] = {"lock_stat": lock_stat(workspace)}
+    if ctime_is_creation:
+        try:
+            fields["lock_digest"] = lock_digest(workspace)
+        except LockUnknown:
+            fields["lock_digest"] = ""
+    return fields
 
 
 class LockUnknown(Exception):
@@ -500,13 +520,18 @@ def _racy(now: list[int], opened: Any) -> bool:
 
 
 def settles(
-    header: Mapping[str, Any], marks: Mapping[str, Any], committed: Callable[[], str | None]
+    header: Mapping[str, Any],
+    marks: Mapping[str, Any],
+    committed: Callable[[], str | None],
+    *,
+    ctime_is_creation: bool = _CTIME_IS_CREATION,
 ) -> bool:
     """Whether a killed install's lockfile reached disk (#6383): settle, never roll back.
 
     ``True`` when the lockfile holds exactly the bytes the journal named before
     the write (``intent``) or after it (``commit``). ``False`` (roll back) only
-    while the lockfile is exactly the one the journal opened with. Anything
+    while the lockfile is exactly the one the journal opened with: its stat
+    signature, and where ctime is the creation time its digest as well. Anything
     else raises :class:`LockUnknown`: replay then puts nothing back.
     """
     commit, intent = marks.get("commit"), marks.get("intent")
@@ -521,6 +546,9 @@ def settles(
     if now == header["lock_stat"]:
         if now is not None and _racy(now, header.get("opened_ns")):
             raise LockUnknown("the lockfile may have changed as the interrupted install began")
+        if ctime_is_creation and "lock_digest" in header:
+            if lock_digest(header.get("workspace")) != header["lock_digest"]:
+                raise LockUnknown("the lockfile was rewritten in place after the install began")
         return False  # the lockfile the journal opened with: this install never committed
     raise LockUnknown(
         "the lockfile changed after the interrupted install began and is not the one it wrote"

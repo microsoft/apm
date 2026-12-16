@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import load_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -72,6 +72,30 @@ def _local_lock_entries(path: Path) -> list[dict[str, object]]:
         for entry in lockfile.get("dependencies", [])
         if isinstance(entry, dict) and entry.get("source") == "local"
     ]
+
+
+def _write_legacy_lock(lock_path: Path, rows: list[dict[str, object]]) -> None:
+    """Write *rows* as the one lock an older APM left for a shared ``_local`` slot.
+
+    Install refuses two local sources on one slot since #6544, so each source
+    is installed alone and its row kept; only the last one deployed (it won the
+    slot), so the others carry no deployed files.
+    """
+    for row in rows[:-1]:
+        row.pop("deployed_files", None)
+        row.pop("deployed_file_hashes", None)
+    lock = load_yaml(lock_path)
+    lock["dependencies"] = rows
+    dump_yaml(lock, lock_path)
+
+
+def _tree_files(root: Path, *bases: str) -> list[str]:
+    return sorted(
+        path.relative_to(root).as_posix()
+        for base in bases
+        for path in (root / base).rglob("*")
+        if path.is_file()
+    )
 
 
 def _assert_removed_state(
@@ -325,20 +349,39 @@ def test_duplicate_local_alias_fails_closed_and_exact_path_remains_accepted(
     first_path = Path(os.path.relpath(first.root, project.root)).as_posix()
     second_path = Path(os.path.relpath(second.root, project.root)).as_posix()
     third_path = Path(os.path.relpath(third.root, project.root)).as_posix()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    # The shared slot is the state an older APM left (#6544): rows in its order,
+    # the second declaration's content in the slot and deployed.
+    rows = []
+    for declared in (first_path, third_path, second_path):
+        project_factory.replace_apm_dependencies(project, (declared,))
+        install = _run(
+            runner,
+            ("install", "--target", "copilot", "--no-policy"),
+            scenario_id="ambiguous-install",
+            cwd=project.root,
+            env=env,
+        )
+        _assert_success(install)
+        rows.extend(load_yaml(project.root / "apm.lock.yaml")["dependencies"])
+    _write_legacy_lock(project.root / "apm.lock.yaml", rows)
     project_factory.replace_apm_dependencies(
         project,
         (first_path, second_path, third_path),
     )
-    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
-
-    install = _run(
-        runner,
-        ("install", "--target", "copilot", "--no-policy"),
-        scenario_id="ambiguous-install",
-        cwd=project.root,
-        env=env,
-    )
-    _assert_success(install)
+    # Precondition: the world the pre-#6544 three-declaration install produced.
+    legacy_rows = _local_lock_entries(project.root / "apm.lock.yaml")
+    assert [row["local_path"] for row in legacy_rows] == [first_path, third_path, second_path]
+    assert {row["repo_url"] for row in legacy_rows} == {"_local/Shared Package"}
+    assert not any("alias" in row for row in legacy_rows)
+    assert not any("deployed_files" in row for row in legacy_rows[:2])
+    assert legacy_rows[2]["deployed_files"] == [".github/instructions/second.instructions.md"]
+    assert _manifest_dependencies(project.manifest_path) == [first_path, second_path, third_path]
+    assert _tree_files(project.root, "apm_modules", ".github") == [
+        ".github/instructions/second.instructions.md",
+        "apm_modules/_local/Shared Package/.apm/instructions/second.instructions.md",
+        "apm_modules/_local/Shared Package/apm.yml",
+    ]
     listed = _run(
         runner,
         ("deps", "list"),
@@ -427,23 +470,50 @@ def test_global_duplicate_alias_preserves_exact_path_survivor(
         _instruction_text("Second global package."),
     )
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
-
+    # The shared global slot is the state an older APM left (#6544): both rows,
+    # the second declaration's content in the slot and deployed.
+    user_manifest = isolated.home / ".apm" / "apm.yml"
+    user_lock = isolated.home / ".apm" / "apm.lock.yaml"
     install = _run(
         runner,
-        (
-            "install",
-            "--global",
-            str(first.root),
-            str(second.root),
-            "--target",
-            "copilot",
-            "--no-policy",
-        ),
+        ("install", "--global", str(first.root), "--target", "copilot", "--no-policy"),
         scenario_id="global-ambiguous-install",
         cwd=isolated.work_root,
         env=env,
     )
     _assert_success(install)
+    rows = list(load_yaml(user_lock)["dependencies"])
+    manifest = load_yaml(user_manifest)
+    manifest["dependencies"]["apm"] = [str(second.root)]
+    dump_yaml(manifest, user_manifest)
+    install = _run(
+        runner,
+        ("install", "--global", "--target", "copilot", "--no-policy"),
+        scenario_id="global-ambiguous-install",
+        cwd=isolated.work_root,
+        env=env,
+    )
+    _assert_success(install)
+    rows.extend(load_yaml(user_lock)["dependencies"])
+    _write_legacy_lock(user_lock, rows)
+    manifest["dependencies"]["apm"] = [str(first.root), str(second.root)]
+    dump_yaml(manifest, user_manifest)
+    # Precondition: the world the pre-#6544 two-positional global install produced.
+    legacy_rows = _local_lock_entries(user_lock)
+    assert [row["local_path"] for row in legacy_rows] == [str(first.root), str(second.root)]
+    assert {row["repo_url"] for row in legacy_rows} == {"_local/Shared Package"}
+    assert not any("alias" in row for row in legacy_rows)
+    assert "deployed_files" not in legacy_rows[0]
+    assert legacy_rows[1]["deployed_files"] == [".copilot/instructions/second.instructions.md"]
+    assert load_yaml(user_manifest)["dependencies"] == {
+        "apm": [str(first.root), str(second.root)],
+        "mcp": [],
+    }
+    assert _tree_files(isolated.home, ".apm/apm_modules", ".copilot") == [
+        ".apm/apm_modules/_local/Shared Package/.apm/instructions/second.instructions.md",
+        ".apm/apm_modules/_local/Shared Package/apm.yml",
+        ".copilot/instructions/second.instructions.md",
+    ]
     listed = _run(
         runner,
         ("deps", "list", "--global"),
