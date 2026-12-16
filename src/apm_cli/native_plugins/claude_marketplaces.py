@@ -107,7 +107,7 @@ def _read_shared(path: Path) -> tuple[bytes | None, dict[str, Any]]:
     invocation scope and share this snapshot; each caller gets its own copy of the
     object. Outside a scope (direct API callers) every call reads the file. An
     unusable registry is never memoized; :func:`_merge` keeps its own reads for its
-    compare-and-swap and drops the snapshot once it publishes.
+    compare-and-swap and drops the snapshot whenever it returns, published or not.
     """
     from apm_cli.core.invocation_memo import invocation_memo
 
@@ -167,6 +167,21 @@ def _merge(
     replace; if another writer (Claude Code) changed it meanwhile, the merge is
     redone once on the new content, else skipped and the staged file removed.
     """
+    try:
+        return _merge_once_or_twice(path, change, root=root, mode=mode)
+    finally:
+        # It read the file afresh: later lookups in this invocation see that document,
+        # whether it published or found another writer's entry (#6431).
+        _forget_shared(path)
+
+
+def _merge_once_or_twice(
+    path: Path,
+    change: Callable[[dict[str, Any]], bool],
+    *,
+    root: Path,
+    mode: int | None,
+) -> bool:
     from apm_cli.utils.atomic_io import atomic_write_text, umask_file_mode
 
     for _attempt in range(2):
@@ -192,7 +207,6 @@ def _merge(
             temp_suffix=".tmp",
             before_publish=unchanged,
         ):
-            _forget_shared(path)  # later lookups in this invocation see what was published
             return True
     raise _Skip(f"{_text(path)} kept changing while APM updated it")
 

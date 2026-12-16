@@ -460,6 +460,26 @@ def test_a_conflicting_entry_added_mid_merge_is_named(
     assert len(warnings) == 1 and "another checkout of this project with different" in warnings[0]
 
 
+def test_a_conflicting_entry_added_mid_merge_is_named_within_one_invocation(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6431: with the invocation's registry snapshot on, a merge that finds another
+    writer's entry reports it from the fresh document, never the stale snapshot."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    registry = _registry(tmp_path)
+    other = tmp_path / "other-clone" / ".agents" / "plugins"
+    theirs = {_NAME: {"source": {"source": "directory", "path": str(other)}}}
+    _write_before_second_read(monkeypatch, registry, theirs)
+
+    with invocation_scope():
+        warnings = _sync(env)
+
+    assert json.loads(registry.read_text("utf-8")) == theirs
+    assert not _receipt(tmp_path).exists()
+    assert len(warnings) == 1 and "another checkout of this project with different" in warnings[0]
+
+
 # The name a team's committed lock records, derived from the team's own remote.
 _TEAM = "apm-p-" + hashlib.sha256(b"github.com/team/repo").hexdigest()[:8]
 
