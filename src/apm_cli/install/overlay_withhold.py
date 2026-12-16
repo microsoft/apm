@@ -765,7 +765,7 @@ def kept_render(ctx, conflict) -> str:
     return conflict.path
 
 
-def unteamed_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
+def unteamed_local(ctx, files: list, hashes: dict, ledger, prior_ledger, *, split=None):
     """The project's own .apm/ outputs under a declared-empty team (#6608 FRj1u).
 
     ``targets: []`` declares no team harness (req-mf-030): with no personal overlay to
@@ -775,9 +775,10 @@ def unteamed_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
     """
     if getattr(ctx, "personal_targets", ()) or ledger is None:
         return files, hashes, ledger
-    from apm_cli.install.harness_overlay import _run_split
+    if split is None:  # *split* is the run's target split, read from the manifest here
+        from apm_cli.install.harness_overlay import _run_split
 
-    split = _run_split(ctx)
+        split = _run_split(ctx)
     if split is None or split.mode != "declared" or split.declared != ():
         return files, hashes, ledger
     locked = {r.locator.value for r in prior_ledger.records.values()} if prior_ledger else set()
