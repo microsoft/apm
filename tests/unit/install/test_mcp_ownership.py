@@ -918,6 +918,8 @@ def test_only_an_unowned_entry_may_omit_claude_s_stdio_type(
     result = _compare_managed_claude(client, _ADOPTED, native, _ADOPTED, managed=managed)
 
     assert result is expected
+    written = json.loads(Path(client.get_config_path()).read_text(encoding="utf-8"))
+    assert written["mcpServers"]["managed"] == native
 
 
 @pytest.mark.parametrize(
@@ -948,3 +950,5 @@ def test_a_copilot_user_entry_omits_only_apm_s_id_and_an_empty_env(
     result = _compare_managed_claude(client, _ADOPTED, native, _ADOPTED, managed=False)
 
     assert result is expected
+    written = json.loads(Path(client.get_config_path()).read_text(encoding="utf-8"))
+    assert written["mcpServers"]["managed"] == native
