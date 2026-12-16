@@ -14,10 +14,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.team_world import Dev, TeamWorld
 from tests.lifecycle.world import World
+from tests.lifecycle.world.packages import INERT_COMMAND
 
 pytestmark = [
     pytest.mark.e2e,
@@ -27,6 +29,7 @@ pytestmark = [
 
 _SERVER = ("--", "apm-lifecycle-inert-server", "--stdio")
 _TRACEBACK = "Traceback (most recent call last)"
+_CLAUDE_LSP = ".claude/skills/apm-lsp/.claude-plugin/plugin.json"
 
 
 def _declared_team(world: TeamWorld) -> Dev:
@@ -79,6 +82,65 @@ def test_an_mcp_install_for_an_undeclared_target_is_personal_or_refused(tmp_path
             f"{sorted(_receipt(bob))}\n{output}"
         )
         assert b".cursor" not in lock_after, lock_after.decode("utf-8")
+
+
+def test_an_mcp_server_for_a_personal_harness_is_refused(tmp_path: Path) -> None:
+    """Pinned (#6608): an MCP server for a harness outside the team's targets is refused
+    with exit 2 and the fix named; apm.yml, the lock and every MCP config stay as they
+    were (the either-outcome cell above accepts both readings; this one pins it)."""
+    world = TeamWorld(tmp_path)
+    _declared_team(world)
+    bob = world.dev("bob", harness="cursor")
+    lock_before = world.lock_bytes(bob)
+    manifest_before = (bob.project / "apm.yml").read_bytes()
+    team_config = bob.project / ".mcp.json"
+    team_before = team_config.read_bytes() if team_config.is_file() else None
+
+    result = bob.apm("install", "--mcp", "p-inline", "--target", "cursor", *_SERVER)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 2, output
+    assert "--target cursor is not a team target of this project" in output, output
+    assert "nothing was written" in output, output
+    assert "apm targets add cursor" in output, output
+    assert world.lock_bytes(bob) == lock_before
+    assert (bob.project / "apm.yml").read_bytes() == manifest_before
+    assert not (bob.project / ".cursor" / "mcp.json").exists()
+    assert (team_config.read_bytes() if team_config.is_file() else None) == team_before
+    assert ".cursor/mcp.json" not in _receipt(bob)
+
+
+def test_an_lsp_server_for_a_personal_harness_writes_no_config(lifecycle_world: World) -> None:
+    """Pinned (#6608): an LSP server never lands in a config for a harness outside the
+    team's targets; the run falls back to the team set, so the personal harness's LSP
+    config is never written and nothing about it enters the lock or the receipt."""
+    world = lifecycle_world
+    subprocess.run(["git", "init", "--quiet", str(world.project)], check=True)
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    assert "claude" not in (data.get("targets") or ())
+    data.setdefault("dependencies", {})["lsp"] = [
+        {
+            "name": "root-lsp",
+            "command": INERT_COMMAND,
+            "args": ["--stdio"],
+            "extensionToLanguage": {".fixture": "fixture"},
+        }
+    ]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    result = driver.run(world, ("install", "--target", "claude"))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _TRACEBACK not in output, output
+    assert not (world.project / _CLAUDE_LSP).exists(), output
+    lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert _CLAUDE_LSP not in lock, lock
+    git_dir = world.project / ".git"
+    state = git_dir / "apm" / "harness-overlay.json"
+    receipt = json.loads(state.read_text(encoding="utf-8")) if state.is_file() else {}
+    assert _CLAUDE_LSP not in ((receipt.get("receipt") or {}).get("files") or {}), receipt
 
 
 def test_an_mcp_install_for_a_declared_target_keeps_the_team_behaviour(tmp_path: Path) -> None:

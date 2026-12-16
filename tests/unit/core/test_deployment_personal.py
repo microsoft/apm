@@ -21,7 +21,7 @@ from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 from apm_cli.core.deployment_personal import adopt_personal_receipts
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.content_hash import compute_file_hash
-from apm_cli.utils.stat_token import stamp_of
+from apm_cli.utils.stat_token import CTIME_IS_CHANGE_TIME, stamp_of
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I1")]
 
@@ -85,7 +85,8 @@ def test_an_unchanged_aged_personal_file_is_adopted_with_no_hash(
     adopted = adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]])
 
     assert adopted == frozenset({_RULE})
-    assert hashes == []
+    # Windows ctime is the creation time: the token is never trusted, the file is hashed.
+    assert len(hashes) == (0 if CTIME_IS_CHANGE_TIME else 1)
     assert session._claims[_RULE] == [record]
     assert session._bindings["k"] == [_OWNER, f"sig:{_RULE}"]
 
@@ -105,7 +106,11 @@ def test_a_token_inside_the_racy_window_hashes_once(
     assert len(hashes) == 1
 
 
-def test_a_same_size_edit_with_its_mtime_restored_is_caught_by_ctime(tmp_path: Path) -> None:
+def test_a_same_size_edit_with_its_mtime_restored_is_caught_by_ctime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POSIX: the moved ctime breaks the token. Windows (ctime is the creation time, so
+    the token may still match): the token is never trusted and the hash catches it."""
     root, path, record, digest = _world(tmp_path)
     before = os.stat(path)
     claims = _claim(path, digest, time.time_ns() + _LATER)
@@ -113,12 +118,14 @@ def test_a_same_size_edit_with_its_mtime_restored_is_caught_by_ctime(tmp_path: P
     path.write_bytes(b"RULE\n")  # same size, different bytes
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))  # mtime restored, ctime moves
     session = _session(root, path, record)
+    hashes = _counting_hashes(monkeypatch)
 
     adopted = adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]])
 
     assert adopted == frozenset()
     assert session._claims == {}
     assert path.read_bytes() == b"RULE\n"
+    assert hashes, "the edit was not caught by a hash"
 
 
 @pytest.mark.parametrize("flow", ["personal", "promoted"])
