@@ -140,6 +140,7 @@ _SWITCH_READERS = {
 }
 _REFUSERS = {
     "refuse_disabled_under_required_admin",
+    "admin_layer_for",  # discovery's admin entry: it asks the owner first
     "exit_if_policy_bypass_refused",
     "resolve_trust_policy",
 }
