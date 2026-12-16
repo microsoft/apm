@@ -721,6 +721,7 @@ install-deployment-manifest-snapshot
 install-deployment-manifest-text-read
 install-deployment-package-hash-writer
 install-deployment-sealed-registry-probe
+install-deployment-sealed-source-reader
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
@@ -881,6 +882,7 @@ registry_delegation.harness_user_root_resolution
 registry_delegation.host_backend_dispatch
 registry_delegation.install_layering
 registry_delegation.install_target_selection
+registry_delegation.intentional_stdout
 registry_delegation.json_error_source_free
 registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate

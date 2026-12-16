@@ -18,7 +18,8 @@
     "tests/unit/test_gitlab_token_masking.py::test_a_plain_gitlab_token_is_masked_and_the_sentence_keeps_its_bytes",
     "tests/unit/test_gitlab_token_masking.py::test_every_documented_gitlab_token_prefix_is_masked_in_full",
     "tests/unit/test_gitlab_token_masking.py::test_one_owner_names_every_documented_gitlab_token_prefix",
-    "tests/unit/test_gitlab_token_masking.py::test_each_output_that_renders_through_the_owner_masks_the_whole_token"
+    "tests/unit/test_gitlab_token_masking.py::test_each_output_that_renders_through_the_owner_masks_the_whole_token",
+    "tests/integration/test_config_credential_rendering_lifecycle.py::test_every_documented_gitlab_token_form_is_masked_in_mcp_output"
   ],
   "negative_control": "mutation: src/apm_cli/core/plugin_manifest.py _KNOWN_SECRET_TOKEN_RE restores r\"|glpat-[A-Za-z0-9_-]{20,}\" -> tests/unit/test_gitlab_token_masking.py::test_a_dotted_gitlab_token_is_masked_in_full fails with the tail after '.' unmasked, and rule transport-platform-gitlab-token-mask-owner reports the literal"
 }

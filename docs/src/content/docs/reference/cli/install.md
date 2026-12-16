@@ -188,6 +188,11 @@ still cleans up its managed files, subject to the usual user-edit protections.
 
 ## Behavior
 
+- **Changed config files are named.** A merged hook line names the config and
+  its `apm-hooks.json` sidecar (`1 hook integrated -> .claude/settings.json,
+  .claude/apm-hooks.json`), and each MCP server line names the config file it
+  wrote (`+- wrote: .cursor/mcp.json (Cursor)`). An install that changes
+  neither names neither.
 - **Unmanaged skill conflicts fail by default.** A differing user-owned file
   at any selected skill destination refuses the complete selected deployment
   plan before native writes, success-shaped manifest/lock updates, or cleanup.

@@ -4095,6 +4095,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A second probe site reads a registry another thread is still importing.",
     ),
     MutationCase(
+        guard_id="install-deployment-sealed-source-reader",
+        rule_id="install-deployment-sealed-source-reader",
+        path="src/apm_cli/integration/prompt_integrator.py",
+        old="        content = read_package_text(source)\n",
+        new='        content = source.read_text(encoding="utf-8")\n',
+        intent="A prompt deploy reads its package source from disk, past the seal.",
+    ),
+    MutationCase(
         guard_id="install-deployment-selection-merge",
         rule_id="install-deployment-selection-merge",
         path="src/apm_cli/deps/apm_resolver.py",
@@ -4996,6 +5004,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="        )\n        target_decision = resolve_effective_target_decision(\n",
         new="        )\n        target_decision = _resolve_effective_target_decision_REMOVED(\n",
         intent="Install pipeline stops resolving the shared EffectiveTargetDecision.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-intentional-stdout",
+        rule_id="registry_delegation.intentional_stdout",
+        path="src/apm_cli/commands/auth.py",
+        old="            emit_intentional_stdout(line)",
+        new="            click.echo(line)",
+        intent="apm auth --export echoes its line through a stream holding a stale console handle.",
     ),
     MutationCase(
         guard_id="registry-delegation-json-error-source-free",

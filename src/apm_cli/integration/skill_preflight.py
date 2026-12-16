@@ -348,10 +348,9 @@ def _matches_deployed_file(
     A sealed image member is compared in its verified bytes (#5838).
     """
 
-    from apm_cli.utils.sealed_probe import loaded_sealed_files
+    from apm_cli.utils.sealed_probe import verified_bytes
 
-    registry = loaded_sealed_files()  # loaded only by install
-    verified = None if registry is None else registry.read_sealed(source)
+    verified = verified_bytes(source)  # a sealed member's verified bytes, else None
     if source.suffix == ".md":
         content = (
             source.read_text(encoding="utf-8")
