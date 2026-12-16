@@ -565,6 +565,8 @@ def test_a_literal_credential_in_harness_settings_never_leaves_the_native_file(
         assert found[name]["status"] == "unsupported", found[name]
         assert field in found[name]["reason"] and found[name]["dependency"] is None
     assert found["kit"]["status"] == "unsupported", found["kit"]
+    # A ${VAR} reference is no credential: the report shows it exactly as apm.yml will.
+    assert found["refs"]["dependency"]["url"] == "https://mcp.example/mcp?key=${API_KEY}"
     recorded = {e["name"]: e for e in load_yaml(world.manifest())["dependencies"]["mcp"]}
     assert set(recorded) == {"envvalue", "refs"}, recorded
     assert recorded["envvalue"]["env"] == {"API_TOKEN": "${API_TOKEN}"}

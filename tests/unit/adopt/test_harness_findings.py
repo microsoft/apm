@@ -69,6 +69,7 @@ def test_a_manifest_marketplace_with_another_source_wins_nothing(tmp_path: Path)
 
     assert plugin["status"] == "unresolvable", plugin
     assert "different sources" in plugin["reason"]
+    assert "tools@acme" in (tmp_path / ".claude/settings.json").read_text(encoding="utf-8")
 
 
 def test_adopted_server_fields_round_trip_what_the_harness_runs(tmp_path: Path) -> None:
@@ -87,6 +88,7 @@ def test_adopted_server_fields_round_trip_what_the_harness_runs(tmp_path: Path) 
     assert found["scoped"]["dependency"]["tools"] == ["read_file"], found["scoped"]
     assert found["off"]["dependency"]["enabled"] is False, found["off"]
     assert all(f["status"] == "supported" for f in found.values()), found
+    assert '"/opt/My App/server"' in (tmp_path / ".mcp.json").read_text(encoding="utf-8")
 
 
 def test_a_server_the_manifest_would_reject_is_not_adopted(tmp_path: Path) -> None:
@@ -95,6 +97,7 @@ def test_a_server_the_manifest_would_reject_is_not_adopted(tmp_path: Path) -> No
     assert found["up"]["status"] == "unsupported", found["up"]
     assert found["up"]["dependency"] is None
     assert "not a valid apm.yml entry" in found["up"]["reason"]
+    assert "../bin/server" in (tmp_path / ".mcp.json").read_text(encoding="utf-8")
 
 
 def test_a_dev_dependency_counts_as_already_declared(tmp_path: Path) -> None:
@@ -103,6 +106,7 @@ def test_a_dev_dependency_counts_as_already_declared(tmp_path: Path) -> None:
     found = _servers(tmp_path, {"fs": {"command": "npx"}}, data)
 
     assert found["fs"]["status"] == "already-declared", found["fs"]
+    assert '"fs"' in (tmp_path / ".mcp.json").read_text(encoding="utf-8")
 
 
 def test_gemini_settings_servers_are_discovered(tmp_path: Path) -> None:
@@ -112,6 +116,7 @@ def test_gemini_settings_servers_are_discovered(tmp_path: Path) -> None:
 
     (gem,) = [f for f in findings if f["kind"] == "mcp" and f["name"] == "gem"]
     assert gem["harness"] == "gemini" and gem["status"] == "supported", gem
+    assert "gem" in (tmp_path / ".gemini/settings.json").read_text(encoding="utf-8")
 
 
 def test_apply_accepts_a_null_marketplaces_list(tmp_path: Path) -> None:
