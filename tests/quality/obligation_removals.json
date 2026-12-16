@@ -5,7 +5,6 @@
     "J|E03|2|O8a": "#6510: step 2 runs the configured-registry branch, which prints no advice; the refusal branch and its printed advice are step 7, witnessed as J|E03|7|O8a (known failing, #6745)",
     "J|E06|5|O8": "#4571: oracle O8 split into O8a (remediation hint) and O8b (diagnostic advice); this step is witnessed as J|E06|5|O8a (O8a, required)",
     "J|J01|3|O2": "#6511: quickstart.mdx shows no output block after 'apm init -y --target copilot,claude' (prose only), so O2 has nothing to compare",
-    "J|J01|4|O10": "#5510 close-out (QL ruling): O10 twin fidelity runs only in the nightly live node and no seeded fault turns it red on the PR tier, so J01 step 4 leaves the credited universe until #6512 credits it with a killing control",
     "J|J01|4|O2": "#6511: consumer/install-packages.md and producer/build-a-plugin.mdx show no output block after 'apm install microsoft/apm-sample-package#v1.0.0'",
     "J|J03|4|O8": "#4571: oracle O8 split into O8a (remediation hint) and O8b (diagnostic advice); this step is witnessed as J|J03|4|O8a (O8a, required)",
     "J|J03|5|O8": "#4571: oracle O8 split into O8a (remediation hint) and O8b (diagnostic advice); this step is witnessed as J|J03|5|O8a (O8a, required)",

@@ -59,8 +59,8 @@ oracles:
   O10:
     name: TWIN-FIDELITY
     invariant: '-'
-    check: hermetic content twins are byte-shape equal to the real upstream at the documented ref (nightly), and the first-run journey on the real upstream prints zero [!] lines
-    applies: J01, J04, J05, P01 (nightly real-network variant)
+    check: 'served hermetic content twins have the primitive layout recorded from the real upstream at the documented ref (PR tier, twins.twin_layouts.json; the nightly live node keeps the recording equal to the upstream), and, nightly only, the first-run journey on the real upstream prints zero [!] lines'
+    applies: J01 step 4 (recorded layout); J01, J04, J05, P01 first-run zero [!] lines (nightly real-network variant)
   O11:
     name: VENDOR-SHAPE
     invariant: '-'
@@ -190,6 +190,7 @@ journeys:
     - O5
     - O6
     - O9
+    - O10
   - n: 5
     cmd: git add apm.yml apm.lock.yaml .gitignore .gitattributes .github .claude .agents && git commit -m 'Add agent dependencies' && git status --porcelain
     kind: shell
