@@ -26,6 +26,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from ..native_plugins.scopes import CLAUDE
 from . import verdict
 from .apm_layers import ApmLayer, PluginClaim, ScopeContext, read_layer
 from .model import (
@@ -200,7 +201,11 @@ def join(
             items.append(replace(item, locations=locations))
     apm_mcp, claimed = mcp_items(layers, scan, (scan_ctx or {}).get("cwd"))
     items.extend(apm_mcp)
-    plugins = {(layer.scope, claim.plugin_id): claim for layer in layers for claim in layer.plugins}
+    plugins = {
+        (layer.scope, _CLAUDE_PLUGIN, claim.plugin_id): claim
+        for layer in layers
+        for claim in layer.plugins
+    }
     seen: set[tuple[str, str | None]] = {(_norm(path), entry) for path, entry in claimed}
     for native in scan.items:
         if native.source.layer in APM_LAYERS:
@@ -217,10 +222,17 @@ def join(
         item = replace(native, locations=tuple(kept), state="found")
         if native.scope in unreadable:
             item = _not_checked(item)
-        elif (claim := plugins.get((native.scope, native.source.plugin_id))) is not None:
+        elif (
+            claim := plugins.get((native.scope, native.source.record_kind, native.source.plugin_id))
+        ) is not None:
             item = _claimed_plugin(item, claim)
         items.append(item)
     return items
+
+
+# The lock's native_plugin records are Claude plugins: only Claude's settings entry is
+# claimed. Another harness's entry for the same id keeps its own row (#6764 scope).
+_CLAUDE_PLUGIN = f"{CLAUDE} plugin"
 
 
 def _claimed_plugin(item: Item, claim: PluginClaim) -> Item:

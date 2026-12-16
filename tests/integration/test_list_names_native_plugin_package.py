@@ -61,6 +61,11 @@ def _project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (project / ".claude" / "settings.json").write_text(
         json.dumps({"enabledPlugins": enabled}, indent=2), "utf-8"
     )
+    # Another harness's entry for the same id is out of scope: its row is unchanged.
+    (project / ".github" / "copilot").mkdir(parents=True)
+    (project / ".github" / "copilot" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {f"commit-commands@{_MARKETPLACE}": True}}), "utf-8"
+    )
     monkeypatch.chdir(project)
     return project
 
@@ -70,8 +75,12 @@ def _list(*args: str):
         return CliRunner().invoke(cli, ["list", *args], catch_exceptions=False)
 
 
-def _plugin(items: list[dict], name: str) -> dict:
-    (item,) = [item for item in items if item["kind"] == "plugin" and item["name"] == name]
+def _plugin(items: list[dict], name: str, where: str = ".claude/settings.json") -> dict:
+    (item,) = [
+        item
+        for item in items
+        if item["kind"] == "plugin" and item["name"] == name and item["source"]["where"] == where
+    ]
     return item
 
 
@@ -91,6 +100,11 @@ def test_list_names_the_package_of_a_plugin_apm_enabled(
     assert location["package"] == "commit-commands@aaaaaaa", tracked
     assert tracked["source"]["package"] == "acme/commit-commands", tracked
 
+    copilot = _plugin(items, "commit-commands", ".github/copilot/settings.json")
+    (copilot_location,) = copilot["locations"]
+    assert copilot_location["status"] == "untracked", copilot
+    assert copilot["source"]["layer"] == "harness-plugin", copilot
+
     hand = _plugin(items, "hand-made")
     (hand_location,) = hand["locations"]
     assert hand_location["status"] == "untracked", hand
@@ -99,8 +113,11 @@ def test_list_names_the_package_of_a_plugin_apm_enabled(
     shown = _list()
     assert shown.exit_code == 0, shown.output
     text = shown.stdout
-    (row,) = [line for line in text.splitlines() if line.split()[:1] == ["commit-commands"]]
-    assert "commit-commands@aaaaaaa" in row and "edits not tracked" in row, text
-    assert "untracked" not in row and "no APM package" not in row, text
+    claude_row, copilot_row = sorted(
+        (line for line in text.splitlines() if line.split()[:1] == ["commit-commands"]),
+        key=lambda line: "no APM package" in line,
+    )
+    assert "commit-commands@aaaaaaa" in claude_row and "edits not tracked" in claude_row, text
+    assert "untracked" in copilot_row and "no APM package" in copilot_row, text
     (hand_row,) = [line for line in text.splitlines() if line.split()[:1] == ["hand-made"]]
     assert "untracked" in hand_row and "no APM package" in hand_row, text
