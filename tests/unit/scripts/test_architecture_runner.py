@@ -772,6 +772,7 @@ install-deployment-target-file-contraction
 install-deployment-trust-fingerprint
 install-deployment-trust-policy-outcome
 install-deployment-trust-policy-skip-callers
+install-deployment-trust-policy-skip-wrappers
 install-deployment-local-bundle-hook-trust
 install-deployment-bundle-markdown-recheck-once
 install-deployment-unfinished-gate-liveness

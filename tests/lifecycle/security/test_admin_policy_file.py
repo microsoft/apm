@@ -662,3 +662,33 @@ def test_a_required_admin_layer_is_enforced_by_the_trust_reader_without_a_bypass
     assert result.returncode == 0, said
     assert "is refused" not in said and "Traceback" not in said, said
     assert _EXEC_WITHHELD.search(result.stdout + result.stderr), said
+
+
+_SKIP_SITE_COMMANDS = {
+    "prune": ["prune"],
+    "update": ["update", "--yes"],
+    "uninstall": ["uninstall"],
+}
+
+
+@pytest.mark.parametrize("command", sorted(_SKIP_SITE_COMMANDS))
+def test_a_literal_policy_skip_never_deploys_a_hook_the_admin_denied(
+    lifecycle_world: World, command: str
+) -> None:
+    """prune, update and uninstall reach the trust-reader wrappers with a literal
+    no_policy=True; under a required admin executables.deny_all none of them deploys
+    the denied package's hooks (#6724 QL ruling, one hop out)."""
+    world = lifecycle_world
+    _admin_file(world, {**policy_documents()["exec-deny-all"], "required": True})
+    assert _install(world, "project").returncode == 0
+    hooks = world.project / ".github" / "hooks"
+
+    argv = _SKIP_SITE_COMMANDS[command]
+    if command == "uninstall":
+        argv = [*argv, world.packages[DENIED_PACKAGE].spec]
+    result = driver.run(world, argv, scope="project")
+
+    said = _output(result)
+    assert result.returncode == 0, said
+    assert "is refused" not in said and "Traceback" not in said, said
+    assert not list(hooks.glob(f"{DENIED_PACKAGE}-*.json")), sorted(hooks.glob("*"))

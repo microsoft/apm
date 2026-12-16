@@ -273,3 +273,26 @@ def test_the_chain_entry_is_wrapped_by_the_admin_layer() -> None:
     )
 
     assert "with_admin_layer" in {ast.unparse(d) for d in entry.decorator_list}
+
+
+#: The literal no_policy=True sites the skip-wrappers guard allows: each binds the
+#: wrapper's allow map to ``_allow`` and never reads it, so no policy-governed decision
+#: is made there (#6724 QL ruling, one hop out).
+_REPORT_ONLY_SKIPS = (
+    ("commands/prune.py", "_prune_may_rewrite_hooks"),
+    ("commands/uninstall/local_bundle.py", "_resolve_scope"),
+    ("install/local_bundle_hook_trust.py", "installed_local_bundles"),
+)
+
+
+@pytest.mark.parametrize(("module", "function"), _REPORT_ONLY_SKIPS)
+def test_a_literal_policy_skip_never_reads_the_allow_map(module: str, function: str) -> None:
+    tree = ast.parse((_SRC / module).read_text(encoding="utf-8"))
+    node = next(
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == function
+    )
+    names = [n for n in ast.walk(node) if isinstance(n, ast.Name) and n.id == "_allow"]
+
+    assert names and all(isinstance(n.ctx, ast.Store) for n in names), (module, function)
