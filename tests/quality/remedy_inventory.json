@@ -5932,10 +5932,14 @@
       ]
     },
     {
-      "id": "src/apm_cli/personal/store.py::load_profile | apm profile save {name}",
-      "command": "apm profile save {name}",
+      "id": "src/apm_cli/personal/store.py::load_profile | apm profile save {name} <source>...",
+      "command": "apm profile save {name} <source>...",
       "placeholders": [
+        "<source>",
         "{name}"
+      ],
+      "catalog": [
+        "profile-save-first"
       ]
     },
     {
