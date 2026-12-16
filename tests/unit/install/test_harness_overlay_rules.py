@@ -317,3 +317,65 @@ def test_a_regular_clone_state_is_still_read(tmp_path: Path) -> None:
     (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     overlay.save_choice(tmp_path, ["cursor"])
     assert overlay.read_saved_choice(tmp_path) == ("cursor",)
+
+
+def _hand_checkout(root: Path) -> None:
+    # A git checkout written by hand: a unit module spawns no process.
+    for folder in (".git/objects", ".git/refs/heads"):
+        (root / folder).mkdir(parents=True, exist_ok=True)
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+
+def test_swapped_monorepo_projects_each_keep_their_own_receipt(tmp_path: Path) -> None:
+    """#6608 (overlay_state:316): a receipt is bound to its project's identity, not its path.
+
+    Two receipted projects that exchange folders each load only their own entries,
+    so retiring one never deletes the other's files.
+    """
+    from apm_cli.install.overlay_state import ReceiptEntry, load_receipt, save_receipt
+
+    _hand_checkout(tmp_path)
+    alpha, beta = tmp_path / "alpha", tmp_path / "beta"
+    alpha.mkdir()
+    beta.mkdir()
+    save_receipt(alpha, {".cursor/rules/a.mdc": ReceiptEntry("cursor", "a" * 64)})
+    save_receipt(beta, {".codex/rules/b.md": ReceiptEntry("codex", "b" * 64)})
+    swap = tmp_path / "swap"
+    alpha.rename(swap)
+    beta.rename(alpha)
+    swap.rename(beta)
+
+    assert load_receipt(beta) == {".cursor/rules/a.mdc": ReceiptEntry("cursor", "a" * 64)}
+    assert load_receipt(alpha) == {".codex/rules/b.md": ReceiptEntry("codex", "b" * 64)}
+
+
+def test_an_unmoved_project_reads_its_receipt_back(tmp_path: Path) -> None:
+    """Control: a project that never moved reads exactly what it saved."""
+    from apm_cli.install.overlay_state import ReceiptEntry, load_receipt, save_receipt
+
+    _hand_checkout(tmp_path)
+    alpha = tmp_path / "alpha"
+    alpha.mkdir()
+    save_receipt(alpha, {".cursor/rules/a.mdc": ReceiptEntry("cursor", "a" * 64)})
+    assert load_receipt(alpha) == {".cursor/rules/a.mdc": ReceiptEntry("cursor", "a" * 64)}
+    assert load_receipt(tmp_path) == {}
+
+
+def test_worktrees_differing_only_in_a_non_ascii_letter_keep_separate_blocks() -> None:
+    """#6608 (overlay_state:173): each worktree's exclude block key is collision-free ASCII."""
+    from apm_cli.install.overlay_state import render_exclude
+
+    e_acute, o_slash = Path("/w/caf\u00e9"), Path("/w/caf\u00f8")
+    both = render_exclude(render_exclude("", e_acute, [".cursor/a.mdc"]), o_slash, [".codex/b.md"])
+    assert both.isascii()
+    removed = render_exclude(both, e_acute, [])
+    assert "/.codex/b.md" in removed and "/.cursor/a.mdc" not in removed
+
+
+def test_an_ascii_worktree_keeps_its_block_key(tmp_path: Path) -> None:
+    """Control: an ASCII path's block is found and replaced, never duplicated."""
+    from apm_cli.install.overlay_state import render_exclude
+
+    first = render_exclude("", Path("/w/plain"), [".cursor/a.mdc"])
+    again = render_exclude(first, Path("/w/plain"), [".cursor/b.mdc"])
+    assert again.count("/.cursor/") == 1 and "/.cursor/b.mdc" in again
