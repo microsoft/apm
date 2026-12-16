@@ -608,6 +608,16 @@ def _block_on_explicit_source(
     """Fail closed on a named ``--policy`` source that did not load (#1925)."""
     source = unavailable.source or "unknown"
     error = unavailable.error or unavailable.fetch_error or unavailable.outcome
+    from .admin_source import admin_failure_line, is_admin_source
+
+    if is_admin_source(source):
+        # One [x] naming the admin file (#3703 slice 2): the raise, or the log line.
+        line = admin_failure_line(source, error)
+        if raise_blocking_errors:
+            raise PolicyViolationError(f"Install blocked: {line}", policy_source=source)
+        if logger is not None:
+            logger.error(line, symbol="error")
+        return
     if logger is not None:
         logger.policy_source_unavailable(source=source, error=error, blocking=True, explicit=True)
     if raise_blocking_errors:
