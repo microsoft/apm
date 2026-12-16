@@ -59,6 +59,13 @@ def reselection_state(resolver: Any, root_package: Any, reselect: tuple[dict, di
     }
 
 
+class _Restart:
+    """A pass that must re-select: the outermost ``ranges_hold`` runs the next pass."""
+
+    def __init__(self, reselect: tuple[dict, dict]) -> None:
+        self.reselect = reselect
+
+
 def ranges_hold(
     resolver: Any,
     tree: Any,
@@ -67,8 +74,9 @@ def ranges_hold(
     rerun: tuple[Path, Any, tuple[dict, dict] | None],
 ) -> Any:
     """``None`` when every selected release satisfies every range seen; else the
-    finished tree: a recorded conflict, or one more pass that selects the package a
-    later range excluded again, strictly lower each time (F1')."""
+    finished tree: a recorded conflict, or more passes that select a package a later
+    range excluded again, strictly lower each time (F1'). The passes run in a loop,
+    never nested, bounded by the candidate tag count (Copilot range_selection:86)."""
     root_apm_yml, root_package, reselect = rerun
     try:
         requirements.require_ranges(winner_ids)
@@ -80,13 +88,37 @@ def ranges_hold(
         resolver._repick_keys = set(forced)
         with resolver._download_lock:
             resolver._downloaded_packages.clear()
-        return resolver.build_dependency_tree(
-            root_apm_yml,
-            root_package=root_package,
-            _reselect=(forced, requirements.seen_ranges()),
-        )
+        restart = _Restart((forced, requirements.seen_ranges()))
+        if getattr(resolver, "_restarting", False):
+            return restart  # an inner pass: the outer loop runs the next one
+        return _restart_passes(resolver, tree, root_apm_yml, root_package, restart)
     except ImmutableRequirementError as exc:
         tree.resolution_errors.append(str(exc))
         return tree
     requirements.finalize()
     return None
+
+
+def _restart_passes(resolver: Any, tree: Any, root_apm_yml, root_package, restart) -> Any:
+    """Run re-selection passes until one settles. Each re-pick is strictly lower, except
+    one replay step-up per identity, so passes <= candidate tags + identities + 1."""
+    resolver._restarting = True
+    try:
+        passes = 0
+        while isinstance(restart, _Restart):
+            listed = getattr(resolver, "_range_releases", {}) or {}
+            bound = sum(len(tags) for tags in listed.values()) + len(listed) + 1
+            passes += 1
+            if passes > bound:
+                tree.resolution_errors.append(
+                    f"Cannot resolve version ranges: re-selection did not settle within "
+                    f"{bound} passes (candidate tags plus one per package)."
+                )
+                return tree
+            resolver.reselection_passes = passes
+            restart = resolver.build_dependency_tree(
+                root_apm_yml, root_package=root_package, _reselect=restart.reselect
+            )
+        return restart
+    finally:
+        resolver._restarting = False

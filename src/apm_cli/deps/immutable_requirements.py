@@ -380,17 +380,24 @@ class ImmutableRequirements:
         self._release_list(key, ranges[0].dependency)
         releases = self._tier(key, ranges)
         literals = self._live_literals(key)
-        admitted = [
-            (v, tag, sha)
-            for v, tag, sha in releases
-            if all(_admits(r, v) for r in ranges)
-            and all(self._literal_admits(literal, sha) for literal in literals)
-        ]
-        if not admitted:
+        # The highest admitted release, scanning from the top (req-rs-014: an equal-
+        # precedence build-metadata tie goes to the bytewise-highest full tag).
+        # The newest range is checked first: it is the one most likely to exclude, so a
+        # long re-selection history stays linear per pass (Copilot range_selection:86).
+        ordered = sorted(releases, key=lambda item: (item[0], item[1].encode("ascii")))
+        newest_first = ranges[::-1]
+        picked = next(
+            (
+                (v, tag, sha)
+                for v, tag, sha in reversed(ordered)
+                if all(_admits(r, v) for r in newest_first)
+                and all(self._literal_admits(literal, sha) for literal in literals)
+            ),
+            None,
+        )
+        if picked is None:
             self._no_release(key, [*ranges, *literals])
-        # req-rs-014: an equal-precedence (build-metadata) tie goes to the tag whose full
-        # name compares highest bytewise, whatever the listing order.
-        version, tag, sha = max(admitted, key=lambda item: (item[0], item[1].encode("ascii")))
+        version, tag, sha = picked
         higher = [v for v, *_ in releases if v > version and any(_admits(r, v) for r in ranges)]
         bounding = [r for r in ranges if higher and not _admits(r, min(higher))]
         forcing = (bounding or ranges)[0]
@@ -600,6 +607,12 @@ class ImmutableRequirements:
             # An exact version, or a range a download rewrote to a bare tag.
             return exact, reference
         if dep.ref_kind == "semver":
+            # A diamond pick names its release (tag and commit) whatever the range's
+            # spelling: an unknown selection would skip every check (#6797 step 4).
+            pick, tag = getattr(dep, "range_pick", None), getattr(dep, "range_tag", None)
+            picked = parse_semver(pick) if isinstance(pick, str) else None
+            if picked is not None and isinstance(tag, str):
+                return picked, tag
             # Not re-resolved this run: the lock replays the release it recorded.
             locked = self._lockfile.get_dependency(dep.get_unique_key()) if self._lockfile else None
             if locked is None or locked.constraint != reference:

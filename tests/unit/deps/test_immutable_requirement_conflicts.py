@@ -1166,3 +1166,29 @@ def test_a_carried_literal_still_binds_a_literal_only_identity(tmp_path) -> None
     assert f"org/a@v2.0.0 -> org/shared@{c}" in diagnostic, diagnostic
     assert f"org/a@v1.0.0 -> org/shared@{d}" in diagnostic, diagnostic
     assert not (tmp_path / "apm.lock.yaml").exists()
+
+
+def test_a_long_release_history_settles_in_a_loop_not_nested_passes(tmp_path) -> None:
+    """#6797 step 4 (Copilot range_selection:86): org/shared has 300 releases and each
+    v{k} requires an older release of itself (``<{k}.0.0``), so re-selection walks
+    down the history. The restart passes run in a loop, never nested: with the
+    recursion limit set to only 150 frames above this test's own stack, resolution
+    still settles on the dependency-free v1.0.0 within the pass bound (candidate tags
+    plus one per package). Nested passes overflow that limit."""
+    import inspect
+    import sys
+
+    count = 300
+    deps = {("org/shared", f"v{k}.0.0"): [f"org/shared#<{k}.0.0"] for k in range(2, count + 1)}
+    deps[("org/shared", "v1.0.0")] = []
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(len(inspect.stack(0)) + 150)
+    try:
+        graph, passes, final = _release_graph(tmp_path, ["org/shared#>=1.0.0"], deps)
+    finally:
+        sys.setrecursionlimit(limit)
+
+    assert graph.is_valid(), graph.resolution_errors
+    assert final["org/shared"] == "v1.0.0", final
+    assert 2 < passes <= count + 2, passes
+    assert (tmp_path / "apm_modules" / "org" / "shared" / "apm.yml").is_file()

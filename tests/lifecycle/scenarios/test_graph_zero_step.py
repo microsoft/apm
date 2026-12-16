@@ -260,12 +260,6 @@ def test_a_lock_row_without_its_commit_is_never_a_replay(lifecycle_world) -> Non
     assert f"resolved_commit: {commit}\n" in lock.read_text(encoding="utf-8")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#6803 step 4 (QL 23:55): a shipped gap (main ae70dd5a too) - the install replays "
-    "the locked commit C past the resolver's pick of D; fixed with the end-of-run commit "
-    "invariant at 01:25",
-)
 def test_a_same_version_pin_at_another_commit_fetches_that_commit(lifecycle_world) -> None:
     """#6797 step 3 (Copilot ref_reuse:578, integrity): the diamond locks g-tags v1.4.2 at
     commit C; upstream moves v1.4.2 to D and a new parent pins D. The reuse key is
