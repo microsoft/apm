@@ -147,5 +147,6 @@ def test_a_required_admin_file_refuses_the_switch_on_windows(monkeypatch) -> Non
 
         policy.write_text("name: admin\nversion: '1.0'\n", encoding="utf-8")
         assert policy_disabled_by_env() is True
+        assert policy.is_file() and "required" not in policy.read_text(encoding="utf-8")
     finally:
         shutil.rmtree(folder, ignore_errors=True)
