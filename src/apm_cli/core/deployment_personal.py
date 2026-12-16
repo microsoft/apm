@@ -253,14 +253,18 @@ def tracked_personal_refusal(
 
     memo = invocation_memo(_TRACKED_PERSONAL)
     key = rel_path.replace("\\", "/")
+    # A tracked file deleted from the tree is still marked: its pending deletion is kept.
+    present = target_path is None or target_path.exists()
     if managed and (memo is None or memo.get("unknown") is not None):
         return None  # APM's own record: only a path git now tracks is refused (8eXZ)
     if memo is None:
-        if not force or target_path is None or not _git_tracks(target_path):
+        if not force or target_path is None or not present or not _git_tracks(target_path):
             return None
     elif not (writer := _WRITER.get()) or not set(writer) <= memo.get("writers", set()):
         return None
     elif (reason := memo.get("unknown")) is not None:
+        if not present:
+            return None
         # An existing file that is not APM's own record reaches here only (QL).
         return (
             f"Not writing {key}: git could not report which files it tracks ({reason}), "

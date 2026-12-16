@@ -995,6 +995,12 @@ class SkillIntegrator(BaseIntegrator):
             )
             is_self_overwrite = False
             is_managed = False
+            # A tracked skill deleted from the tree stays deleted for a personal writer (F-E).
+            if not target_existed and BaseIntegrator.keeps_tracked(
+                target, rel_path, is_managed, force, diagnostics
+            ):
+                rewriter._skill_can_complete = False
+                continue
             if target_existed:
                 is_managed = (
                     managed_files is not None and rel_path.replace("\\", "/") in managed_files
@@ -1378,8 +1384,16 @@ class SkillIntegrator(BaseIntegrator):
             )
             collides = target_existed and not unchanged
             with writing_for(*sharers[self._target_skills_root(target, project_root).resolve()]):
-                kept = collides and self.check_collision(
-                    target_skill_dir, rel_path, owned, force, diagnostics=diagnostics
+                kept = (
+                    self.check_collision(
+                        target_skill_dir, rel_path, owned, force, diagnostics=diagnostics
+                    )
+                    if collides
+                    # A tracked skill deleted from the tree stays deleted (F-E).
+                    else not target_existed
+                    and self.keeps_tracked(
+                        target_skill_dir, rel_path, rel_path in owned, force, diagnostics
+                    )
                 )
             if kept:
                 self._skill_can_complete = False
