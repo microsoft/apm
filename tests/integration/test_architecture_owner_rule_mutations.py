@@ -3862,6 +3862,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Policy check 9 reads the raw declared transport instead of the effective one.",
     ),
     MutationCase(
+        guard_id="install-deployment-policy-opened-files",
+        rule_id="install-deployment-policy-opened-files",
+        path="src/apm_cli/policy/discovery.py",
+        old="    _opened_files.note_opened(path)  # the replay record keys it (#6475)\n",
+        new="",
+        intent="A local policy file the loader reads no longer keys the replay record.",
+    ),
+    MutationCase(
         guard_id="install-deployment-policy-outcome-routing",
         rule_id="install-deployment-policy-outcome-routing",
         path="src/apm_cli/commands/audit.py",
@@ -5552,6 +5560,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="        if rest_eligible:",
         new="        if True:  # bypass rest_eligible",
         intent="GitLab file downloads bypass the executed HTTPS plan gate before REST.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-gitlab-token-mask-owner",
+        rule_id="transport-platform-gitlab-token-mask-owner",
+        path="src/apm_cli/core/plugin_manifest.py",
+        old='    r"|" + gitlab_token_pattern() + r""\n',
+        new='    r"|glpat-[A-Za-z0-9_-]{20,}"\n',
+        intent="The .mcp.json value scrubber regrows its own GitLab mask that stops at '.'.",
     ),
     MutationCase(
         guard_id="transport-platform-held-directory-release",

@@ -1,0 +1,20 @@
+{
+  "issue": 6510,
+  "fixed_in": "Unreleased",
+  "summary": "The journey runner credits O8a wherever a step prints an 'apm ...' remedy, not only on failing steps: a warning step's advice must clear its warning on rerun, a later step that runs the printed advice must stop the warning, and a step that prints and runs the advice must leave a read-only rerun silent.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/unit/test_journey_o8a_advice.py::test_o8a_credits_the_remedy_a_warning_step_prints",
+    "tests/lifecycle/journeys/test_journeys.py::test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning",
+    "tests/unit/test_journey_o8a_advice.py::test_o8a_on_a_hint_step_requires_the_printed_advice_to_clear_the_warning",
+    "tests/unit/test_journey_o8a_advice.py::test_o8a_in_step_requires_a_read_only_rerun_without_the_advice"
+  ],
+  "why_missed": "O8a was scoped to red steps: _credited never credited it on an exit-0 step, and its rerun accepted output that still printed the warning, so advice printed by a warning step was never run, and six journey obligations stayed known_failing.",
+  "negative_control": "On main 55a5358b, test_o8a_credits_the_remedy_a_warning_step_prints and test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning[False-1] are red (red-first commit d3d1133d). A seeded world whose printed advice does not clear the warning fails O8a on the warning step, the hint step and the in-step rerun; a missing advice line fails the hint step. The warning-step cell also pins that the journey's own APM_HOME trust file stays byte-identical, so a probe that shares APM_HOME (af09b740) fails it. A rerun that still prints the remedy in a reworded or recounted warning ('Skipped 2' for 'Skipped 1') fails O8a on the warning step and the hint step.",
+  "pr": 6746
+}

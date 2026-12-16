@@ -30,7 +30,11 @@ from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from apm_cli.utils import executable_exclusion as _exclusion
 from apm_cli.utils import git_config_once as _config_once
-from apm_cli.utils.credential_rendering import FREE_TEXT_USERINFO, mask_scp_userinfo
+from apm_cli.utils.credential_rendering import (
+    FREE_TEXT_USERINFO,
+    gitlab_token_pattern,
+    mask_scp_userinfo,
+)
 from apm_cli.utils.credential_rendering import mask_resolved_values as _mask_resolved_values
 from apm_cli.utils.git_credential_origin import git_remote_refs as git_remote_refs
 from apm_cli.utils.path_security import filesystem_containment
@@ -127,8 +131,7 @@ _SECRET_ENV_ASSIGNMENT_RE = re.compile(
 )
 _BARE_PLATFORM_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:github_pat_[A-Za-z0-9_]{20,}|"
-    r"gh[oprsu]_[A-Za-z0-9_]{6,}|"
-    r"gl(?:agent|cbt|ft|pat|ptt|rt|soat)[-_][A-Za-z0-9_-]{6,}|"
+    r"gh[oprsu]_[A-Za-z0-9_]{6,}|" + gitlab_token_pattern(min_body=6, separator="[-_]") + r"|"
     r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}|"
     r"[A-Za-z0-9]{75}AZDO[A-Za-z0-9]{5}|"
     r"[A-Za-z0-9]{52}"
@@ -569,9 +572,8 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
 
 def redact_git_diagnostic(text: str) -> str:
     """Redact credentials and private key paths from Git diagnostics."""
-    text = _mask_resolved_values(text)  # every resolved credential value (#6768)
     without_url_secrets = _DIAGNOSTIC_GIT_URL_RE.sub(_redact_git_diagnostic_url, text)
-    without_userinfo = mask_scp_userinfo(without_url_secrets)
+    without_userinfo = mask_scp_userinfo(_mask_resolved_values(without_url_secrets))
     query_redacted = _URL_SECRET_QUERY_RE.sub(r"\1***", without_userinfo)
     without_headers = _AUTH_HEADER_RE.sub(r"\1******", query_redacted)
     without_env = _SECRET_ENV_ASSIGNMENT_RE.sub(r"\1=***", without_headers)
