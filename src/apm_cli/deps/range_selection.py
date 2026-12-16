@@ -38,6 +38,7 @@ def apply_range_picks(tree: Any, requirements: ImmutableRequirements, work_items
         unique = tuple({id(ref): ref for ref in targets}.values())
         for target in unique:
             target.range_pick = pick.version
+            target.range_tag, target.range_sha = pick.tag, pick.sha or None
             target.range_constraint = requirements.root_range(key) if root_row else pick.constraint
             target.range_parent = None if root_row else pick.parent
         requirements.pinned(key, unique, root_row)

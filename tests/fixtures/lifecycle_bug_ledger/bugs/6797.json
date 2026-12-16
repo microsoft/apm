@@ -9,7 +9,7 @@
   "properties": [
     "resolution.highest_release_satisfying_every_range"
   ],
-  "why_missed": "diamonds only covered agreeing ranges and the empty intersection",
+  "why_missed": "diamonds only covered agreeing ranges and the empty intersection; the outcome oracle checked the picked version, never the materialized commit against the lock's resolved_commit and any literal pin, nor the egress order (a policy-denied origin listed before its refusal), so an equal-version tag at another commit and a pre-policy tag listing both passed",
   "regression_tests": [
     "tests/lifecycle/scenarios/test_graph_version.py::test_a_diamond_one_release_satisfies_installs_the_highest_common_release",
     "tests/lifecycle/scenarios/test_graph_version.py::test_a_deeper_range_that_excludes_the_root_pick_selects_it_again_lower",
@@ -23,7 +23,15 @@
     "tests/lifecycle/scenarios/test_graph_version.py::test_disjoint_version_ranges_fail_closed_naming_both_chains",
     "tests/lifecycle/scenarios/test_graph_version.py::test_an_old_lock_whose_pair_names_two_chains_keeps_its_parent_and_repairs_the_range",
     "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_reselection_lists_tags_once_and_records_a_final_chain",
-    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_root_entry_with_several_root_edges_records_the_first_root_range"
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_root_entry_with_several_root_edges_records_the_first_root_range",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_a_reused_release_keeps_its_tag_so_a_new_range_still_checks_it",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_a_commit_pinned_pick_materializes_its_own_tag_among_equal_versions",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_reselection_never_moves_off_a_literal_tag",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_bare_tags_serve_a_diamond_no_prefixed_tag_satisfies",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_literal_queued_after_the_excluding_edge_is_discarded_unseen",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_a_policy_denied_diamond_lists_no_tags_before_the_refusal",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_literal_arriving_after_the_pick_is_checked_against_it",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_a_literal_selected_row_keeps_the_git_literal_lock_shape"
   ],
   "negative_control": "tests/lifecycle/scenarios/test_graph_version.py::test_compatible_version_ranges_still_resolve: a diamond whose selected release already satisfies every range keeps its versions and a byte-identical lockfile"
 }

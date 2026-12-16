@@ -343,15 +343,42 @@ def _prefetch_policy_refusal(ctx: InstallContext):
 
     state: dict = {}
 
-    def refuse(dep_ref) -> bool:
+    def denied(dep_ref) -> bool:
         if "policy" not in state:
             state["policy"] = prefetch_identity_policy(_policy_root(ctx), no_policy=ctx.no_policy)
-        if identity_policy_denial(dep_ref, state["policy"]) is None:
+        return identity_policy_denial(dep_ref, state["policy"]) is not None
+
+    def refuse(dep_ref) -> bool:
+        if not denied(dep_ref):
             return False
         ctx.prefetch_policy_denials.append(dep_ref)
         return True
 
+    refuse.denied = denied
     return refuse
+
+
+class PolicyGuardedResolver:
+    """The resolver's reference lookups, never for an identity org policy refuses: a
+    version-range pick or a literal-pin check lists no tags and runs no ls-remote on a
+    denied origin; its download refuses it with the policy message (#6803)."""
+
+    def __init__(self, resolver, refuse) -> None:
+        self._resolver = resolver
+        self._denied = refuse.denied
+
+    def list_remote_refs(self, dep_ref, *args, **kwargs):
+        if self._denied(dep_ref):
+            return []
+        return self._resolver.list_remote_refs(dep_ref, *args, **kwargs)
+
+    def resolve_git_reference(self, dep_ref, *args, **kwargs):
+        if self._denied(dep_ref):
+            raise ValueError("org policy refuses this dependency before any contact")
+        return self._resolver.resolve_git_reference(dep_ref, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._resolver, name)
 
 
 def _drop_policy_refused_replacement_errors(ctx: InstallContext, dependency_graph) -> None:

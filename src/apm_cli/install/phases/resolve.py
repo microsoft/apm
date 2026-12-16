@@ -452,16 +452,17 @@ def _resolve_dependencies(
         ctx.logger.verbose_detail("[*] --refresh: bypassing cached package content")
     logger = ctx.logger
     existing_lockfile = ctx.existing_lockfile
-    downloader = ctx.downloader
 
     from apm_cli.drift import (
         build_download_ref,
         detect_ref_change,
         should_force_ref_recheck,
     )
-    from apm_cli.install.phases.policy_gate import _prefetch_policy_refusal
+    from apm_cli.install.phases.policy_gate import PolicyGuardedResolver, _prefetch_policy_refusal
 
     refuse_before_fetch = _prefetch_policy_refusal(ctx)
+    # A denied identity is never listed or ls-remoted: not by a range pick, nor a fetch.
+    downloader = PolicyGuardedResolver(ctx.downloader, refuse_before_fetch)
 
     def download_callback(dep_ref, modules_dir, parent_chain="", parent_pkg=None):
         """Download a package during dependency resolution.

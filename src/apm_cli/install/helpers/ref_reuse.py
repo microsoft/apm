@@ -179,6 +179,7 @@ def replay_locked_git_semver(dep_ref: DependencyReference, existing_lockfile: An
         and locked.matches_replacement(dep_ref)
         and locked.constraint == (_range_pin(dep_ref, "range_constraint") or dep_ref.reference)
         and (_range_pin(dep_ref, "range_pick") in (None, locked.version))
+        and (_range_pin(dep_ref, "range_sha") in (None, locked.resolved_commit))
         and locked.resolved_tag
         and locked.resolved_commit
         and locked.version
@@ -218,6 +219,9 @@ def maybe_resolve_git_semver(
         locked_resolution = replay_locked_git_semver(dep_ref, existing_lockfile)
         if locked_resolution is not None:
             return locked_resolution
+    picked = _picked_release(dep_ref, constraint)
+    if picked is not None:
+        return picked
 
     # Registry-only mode: an exact version needs no tag listing. Decline
     # the semver route so the pipeline keeps the version as a literal ref
@@ -376,6 +380,26 @@ def maybe_resolve_git_semver(
     # A diamond pick (#6797): fetch the release every range admits, record the
     # forcing chain's range (constraint and resolved_by name the same chain).
     return _replace(resolution, constraint=_range_pin(dep_ref, "range_constraint") or constraint)
+
+
+def _picked_release(dep_ref: DependencyReference, constraint: str):
+    """A diamond pick's own tag and commit (#6797): materialization fetches exactly the
+    release selection chose, never a second lookup by version (an equal-version tag at
+    another commit would pass every range check)."""
+    tag, sha = _range_pin(dep_ref, "range_tag"), _range_pin(dep_ref, "range_sha")
+    version = _range_pin(dep_ref, "range_pick")
+    if not (tag and sha and version):
+        return None
+    from apm_cli.deps.git_semver_resolver import GitSemverResolution, utc_now_iso
+
+    return GitSemverResolution(
+        constraint=_range_pin(dep_ref, "range_constraint") or constraint,
+        resolved_version=version,
+        resolved_tag=tag,
+        resolved_sha=sha,
+        matched_pattern="",
+        resolved_at=utc_now_iso(),
+    )
 
 
 def _range_pin(dep_ref: DependencyReference, name: str) -> str | None:

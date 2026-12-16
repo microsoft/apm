@@ -116,6 +116,9 @@ class DependencyReference(ProviderCoordinateMixin):
     range_pick: str | None = field(default=None, repr=False, compare=False)
     range_constraint: str | None = field(default=None, repr=False, compare=False)
     range_parent: "DependencyReference | None" = field(default=None, repr=False, compare=False)
+    # The picked release's concrete tag and commit: materialization fetches exactly these.
+    range_tag: str | None = field(default=None, repr=False, compare=False)
+    range_sha: str | None = field(default=None, repr=False, compare=False)
 
     artifactory_prefix: str | None = None  # e.g., "artifactory/github" (repo key path)
 

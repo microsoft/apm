@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.deps.lockfile import LockFile
+from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import (
     Scenario,
     assert_changes,
@@ -957,4 +959,117 @@ def test_a_reused_release_keeps_its_tag_so_a_new_range_still_checks_it(lifecycle
     scenario.assert_deployed()
     again = scenario.run("install")
     assert_changes(again.changed, (), label="the chained re-selection repeats")
+    scenario.finish()
+
+
+@pytest.mark.parametrize("pinned", ["v1.4.2", "g-tags--v1.4.2"], ids=["bare-v", "scoped"])
+def test_a_commit_pinned_pick_materializes_its_own_tag_among_equal_versions(
+    lifecycle_world, pinned: str
+) -> None:
+    """#6797 round 4 (Copilot 4951397879, integrity): ``v1.4.2`` and
+    ``g-tags--v1.4.2`` name one version at two commits. g-one pins one commit, g-two
+    needs ``<1.5`` and the root ``^1.2.0``: the pick is the pinned tag, and the
+    install fetches exactly that tag's commit, never the other equal-version tag.
+    The lock's resolved_commit, the pin and the deployed skill all name it."""
+    commits = _publish_tags(lifecycle_world, "v1.4.2", "g-tags--v1.4.2", "v1.9.0")
+    factory = LocalPackageFactory(lifecycle_world.root / "graph")
+    refs = {"g-one": commits[pinned], "g-two": "<1.5"}
+    specs = {
+        name: str(skill_package(factory, name, dependencies=(f"lifecycle/g-tags#{ref}",)))
+        for name, ref in refs.items()
+    }
+    scenario = _scenario(
+        lifecycle_world,
+        {**specs, "g-tags": "lifecycle/g-tags#^1.2.0"},
+        kinds={name: ("skill",) for name in ("g-one", "g-two", "g-tags")},
+        requires={"g-one": ("g-tags",), "g-two": ("g-tags",)},
+    )
+
+    step = scenario.run("install g-one g-two g-tags")
+
+    (row,) = _tags_rows(scenario)
+    assert (row.resolved_ref, row.resolved_commit) == (pinned, commits[pinned]), step.output
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-tags" / "SKILL.md"
+    assert f"Use g-tags {pinned}." in deployed.read_text(encoding="ascii"), step.output
+    scenario.assert_deployed()
+    again = scenario.run("install")
+    assert_changes(again.changed, (), label="the pinned pick repeats")
+    scenario.finish()
+
+
+@pytest.mark.parametrize("variant", ["deny-range-tags", "allow"], ids=["denied", "allowed"])
+def test_a_policy_denied_diamond_lists_no_tags_before_the_refusal(
+    lifecycle_world, minor_tags, variant: str
+) -> None:
+    """#6797 round 4 (Copilot, policy): g-one needs ``lifecycle/g-tags#^1.2.0`` and g-two
+    ``#<1.5``, so the diamond pick lists g-tags' tags. Under an org policy that denies
+    g-tags, the install refuses it by identity before any contact: no request reaches
+    the g-tags repository and no lock is written. Control: an allowing policy lists
+    the tags and installs v1.4.2."""
+    factory = LocalPackageFactory(lifecycle_world.root / "graph")
+    specs = {
+        name: str(skill_package(factory, name, dependencies=(f"lifecycle/g-tags#{ref}",)))
+        for name, ref in (("g-one", "^1.2.0"), ("g-two", "<1.5"))
+    }
+    if variant == "allow":
+        use_policy(lifecycle_world, variant)
+        lifecycle_world.services.reset()
+        result = driver.run(lifecycle_world, ("install", specs["g-one"], specs["g-two"]))
+        output = result.stdout + result.stderr
+        assert result.returncode == 0, output
+        assert [e for e in lifecycle_world.services.egress_log() if "g-tags" in e["path"]]
+        lock = LockFile.read(lifecycle_world.project / "apm.lock.yaml")
+        (row,) = [r for r in lock.get_package_dependencies() if r.repo_url == "lifecycle/g-tags"]
+        assert row.resolved_commit == minor_tags["v1.4.2"], output
+        return
+    use_policy(lifecycle_world, variant)
+    lifecycle_world.services.reset()
+
+    result = driver.run(lifecycle_world, ("install", specs["g-one"], specs["g-two"]))
+
+    output = result.stdout + result.stderr
+    contacted = [e for e in lifecycle_world.services.egress_log() if "g-tags" in e["path"]]
+    assert contacted == [], f"a denied repository was contacted: {contacted}"
+    assert result.returncode == 1, output
+    assert "lifecycle/g-tags" in output and "denied" in output, output
+    assert not (lifecycle_world.project / "apm.lock.yaml").exists(), output
+    assert not (lifecycle_world.project / ".agents" / "skills" / "g-tags").exists(), output
+
+
+def test_a_literal_selected_row_keeps_the_git_literal_lock_shape(lifecycle_world) -> None:
+    """#6809 (0.1.101 literal requirements, QL): the root pins ``g-tags#v1.5.0`` and g-two
+    needs ``~1.5.0`` (v1.5.3 exists). The literal selects v1.5.0, which the range admits;
+    the lock row keeps the Section 5.6 git-literal shape (the ref, no constraint, no
+    resolved_by), and ``install --frozen`` checks the range against it and passes. A
+    later range that excludes v1.5.0 fails closed under clause 2, frozen or not."""
+    commits = _publish_tags(lifecycle_world, "v1.5.0", "v1.5.3")
+    factory = LocalPackageFactory(lifecycle_world.root / "graph")
+    two = str(skill_package(factory, "g-two", dependencies=("lifecycle/g-tags#~1.5.0",)))
+    scenario = _scenario(
+        lifecycle_world,
+        {"g-two": two, "g-tags": "lifecycle/g-tags#v1.5.0"},
+        kinds={"g-two": ("skill",), "g-tags": ("skill",)},
+        requires={"g-two": ("g-tags",)},
+    )
+
+    step = scenario.run("install g-tags g-two")
+
+    (row,) = _tags_rows(scenario)
+    assert (row.resolved_ref, row.resolved_commit) == ("v1.5.0", commits["v1.5.0"]), step.output
+    assert (row.constraint, row.resolved_by) == (None, None), step.output
+    frozen = scenario.run("install --frozen")
+    assert_changes(frozen.changed, (), label="frozen replays the literal row")
+    # A later range that excludes the literal's release fails closed (clause 2): the
+    # literal-selected release is never re-selected.
+    _set_range(two, "~1.5.0", ">=1.5.1")
+    _relock_local_content(scenario, two)
+    frozen_refused = scenario.run("install --frozen", exit=1)
+    assert_changes(frozen_refused.changed, (), label="frozen: a range excludes the literal")
+    assert "conflicting version ranges." in frozen_refused.output, frozen_refused.output
+    assert "which does not satisfy >=1.5.1" in frozen_refused.output, frozen_refused.output
+    scenario.source_moved()
+    refused = scenario.run("install g-tags g-two", exit=1)
+    assert_changes(refused.changed, (), label="a later range excludes the literal")
+    assert "Cannot resolve lifecycle/g-tags: conflicting version ranges." in refused.output
+    assert "which does not satisfy >=1.5.1" in refused.output, refused.output
     scenario.finish()

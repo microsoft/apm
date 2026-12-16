@@ -74,6 +74,7 @@ class RangePick:
     constraint: str
     parent: DependencyReference | None
     replayed: bool = False
+    sha: str = ""  # the tag's commit: materialization fetches it, never another tag
 
 
 @dataclass(frozen=True)
@@ -151,6 +152,10 @@ class ImmutableRequirements:
         self._frozen = frozen
         self._update_refs = update_refs
         self._first: dict[str, _Requirement] = {}
+        # Literal tag/commit requirements per package, each with its queue position.
+        self._literals: dict[str, list[tuple[int, _Requirement]]] = {}
+        # One queue position per range or literal edge (the FIFO schedule's cutoff).
+        self._seq: dict[int, int] = {}
         self._commits: dict[str, str | None] = {}
         self._remote_refs: dict[str, dict[tuple[str, GitReferenceType], list[RemoteRef]]] = {}
         self._ranges: dict[str, list[_Requirement]] = {}
@@ -178,10 +183,13 @@ class ImmutableRequirements:
             self._range_nodes.add(id(node))
             self._declared.append((dep, dep.reference))
             self._order.append((key, requirement))
+            self._seq[id(requirement)] = len(self._seq)
             self._ranges.setdefault(key, []).append(requirement)
             if self._frozen:
                 self._check_locked_range(key)
             return
+        self._seq[id(requirement)] = len(self._seq)
+        self._literals.setdefault(key, []).append((self._seq[id(requirement)], requirement))
         first = self._first.setdefault(key, requirement)
         if first.dependency.reference != dep.reference:
             first_commit = self._commit(first, requirement.chain)
@@ -225,22 +233,39 @@ class ImmutableRequirements:
                 ) or self._materialized_release(key)
             if selected is not None:
                 selections[key] = (node, selected)
-        # The first range in queue order that excludes its package's selection decides
-        # (the pinned FIFO schedule): edges queued after it are not seen yet.
-        for index, (key, requirement) in enumerate(self._order):
+        # The first edge in queue order, a range or a literal, that excludes its package's
+        # selection decides (the pinned FIFO schedule): edges after it are not seen yet.
+        edges = [(self._seq[id(r)], key, r) for key, r in self._order]
+        edges += [(at, key, r) for key, listed in self._literals.items() for at, r in listed]
+        for at, key, requirement in sorted(edges, key=lambda edge: edge[0]):
             node, selected = selections.get(key, (None, None))
-            if selected is None or _admits(requirement, selected[0]):
+            if selected is None or self._edge_admits(key, requirement, selected):
                 continue
             if self._frozen or id(node) not in self._range_nodes:
+                if requirement.dependency.ref_kind != "semver":
+                    continue  # two literals: the immutable-requirement check decides
                 # A literal pin is never re-selected (immutable); --frozen keeps the lock.
                 self._require_satisfied(key, *selected, from_lock=False)
-            self._reselect(key, selected[0], index)
+            self._reselect(key, selected[0], at)
         for key, (node, selected) in selections.items():
             # A range an earlier pass carried still holds the selection.
             if not self._satisfies_all(key, selected[0]):
                 if self._frozen or id(node) not in self._range_nodes:
                     self._require_satisfied(key, *selected, from_lock=False)
-                self._reselect(key, selected[0], len(self._order))
+                self._reselect(key, selected[0], len(self._seq))
+
+    def _edge_admits(self, key: str, requirement: _Requirement, selected: tuple) -> bool:
+        if requirement.dependency.ref_kind == "semver":
+            return _admits(requirement, selected[0])
+        sha = self._release_sha(key, selected[1])
+        return sha is None or self._literal_admits(requirement, sha)
+
+    def _release_sha(self, key: str, tag: str) -> str | None:
+        """The commit a selected release tag names, from this install's one listing."""
+        forced = self._forced.get(key)
+        if forced is not None and forced.tag == tag and forced.sha:
+            return forced.sha
+        return next((sha for _v, t, sha, _p in self._releases.get(key, []) if t == tag), None)
 
     def _satisfies_all(self, key: str, version: SemVer) -> bool:
         return all(_admits(r, version) for r in self._seen(key))
@@ -251,9 +276,12 @@ class ImmutableRequirements:
         upto = getattr(self, "_seen_upto", None)
         if upto is not None:
             # Only edges queued up to the conflict are seen (FIFO schedule).
-            admitted = {id(r) for _k, r in self._order[: upto + 1]}
-            current = [r for r in current if id(r) in admitted]
-        carried = [r for r in self._carried.get(key, []) if r not in current]
+            current = [r for r in current if self._seq.get(id(r), -1) <= upto]
+        carried = [
+            r
+            for r in self._carried.get(key, [])
+            if r.dependency.ref_kind == "semver" and r not in current
+        ]
         return [*carried, *current]
 
     def _reselect(self, key: str, selected: SemVer, upto: int) -> None:
@@ -312,15 +340,16 @@ class ImmutableRequirements:
             return locked
         self._release_list(key, ranges[0].dependency)
         releases = self._tier(key, ranges)
-        literal = self._first.get(key)
+        literals = self._live_literals(key)
         admitted = [
-            (v, tag)
+            (v, tag, sha)
             for v, tag, sha in releases
-            if all(_admits(r, v) for r in ranges) and self._literal_admits(literal, v, sha)
+            if all(_admits(r, v) for r in ranges)
+            and all(self._literal_admits(literal, sha) for literal in literals)
         ]
         if not admitted:
-            self._no_release(key, [*ranges, literal] if literal is not None else ranges)
-        version, tag = max(admitted, key=lambda item: item[0])
+            self._no_release(key, [*ranges, *literals])
+        version, tag, sha = max(admitted, key=lambda item: item[0])
         higher = [v for v, *_ in releases if v > version and any(_admits(r, v) for r in ranges)]
         bounding = [r for r in ranges if higher and not _admits(r, min(higher))]
         forcing = (bounding or ranges)[0]
@@ -331,6 +360,7 @@ class ImmutableRequirements:
             tag,
             forcing.dependency.reference,
             forcing.parent,
+            sha=sha,
         )
 
     def _no_release(self, key: str, ranges: list[_Requirement]) -> None:
@@ -350,8 +380,10 @@ class ImmutableRequirements:
         raise _ranges_conflict(key, chains, f"No release satisfies every range ({spelled}).")
 
     def seen_ranges(self) -> dict[str, list]:
-        """Every range seen per package, carried into a re-selection pass."""
-        return {key: self._seen(key) for key in {*self._ranges, *self._carried}}
+        """Every range and literal seen per package, carried into a re-selection pass:
+        once seen, a literal stays considered like a range (0.1.101 clause 1)."""
+        keys = {*self._ranges, *self._carried, *self._literals}
+        return {key: [*self._seen(key), *self._live_literals(key)] for key in keys}
 
     def _locked_choice(self, key: str, ranges: list[_Requirement]) -> RangePick | None:
         """The lock's release when every range admits it and a chain declares its range:
@@ -370,7 +402,12 @@ class ImmutableRequirements:
             (r for r in declaring if _names_parent(r.parent, locked.resolved_by)), declaring[0]
         )
         return RangePick(
-            locked.version, release[1], chain.dependency.reference, chain.parent, replayed=True
+            locked.version,
+            release[1],
+            chain.dependency.reference,
+            chain.parent,
+            replayed=True,
+            sha=locked.resolved_commit or "",
         )
 
     def restore_declared(self) -> None:
@@ -438,14 +475,22 @@ class ImmutableRequirements:
                 return tier
         return tiers[0]
 
-    def _literal_admits(self, literal: _Requirement | None, version: SemVer, sha: str) -> bool:
-        """A literal tag or commit on the same package admits only its own release: a
-        re-selection never moves off an immutable requirement (#6797 round 3)."""
-        if literal is None:
-            return True
-        release = _tag_release(literal.dependency.reference, literal.dependency)
-        if release is not None:
-            return release[0] == version
+    def _live_literals(self, key: str) -> list[_Requirement]:
+        """The literal requirements a selection must honour: under the FIFO cutoff only
+        those queued before the excluding edge; later ones are discarded unseen (F1')."""
+        upto = getattr(self, "_seen_upto", None)
+        listed = [r for at, r in self._literals.get(key, []) if upto is None or at <= upto]
+        chains = {r.chain for r in listed}
+        carried = [
+            r
+            for r in self._carried.get(key, [])
+            if r.dependency.ref_kind != "semver" and r.chain not in chains
+        ]
+        return [*carried, *listed]
+
+    def _literal_admits(self, literal: _Requirement, sha: str) -> bool:
+        """A literal tag or commit admits only the release at its own commit: never an
+        equal version at another commit (#6797 round 3). A mutable ref constrains nothing."""
         commit = self._commit(literal)
         return commit is None or (bool(sha) and (sha.startswith(commit) or commit.startswith(sha)))
 

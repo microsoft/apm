@@ -8,6 +8,7 @@ import yaml
 
 from apm_cli.deps.apm_resolver import APMDependencyResolver
 from apm_cli.deps.lockfile import LockedDependency, LockFile
+from apm_cli.models.apm_package import invalidate_apm_yml_cache_entry
 from apm_cli.models.dependency.types import GitReferenceType, RemoteRef, ResolvedReference
 
 pytestmark = pytest.mark.component
@@ -695,3 +696,70 @@ def test_bare_tags_serve_a_diamond_no_prefixed_tag_satisfies(tmp_path: Path) -> 
     assert listings == ["org/shared"]
     shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
     assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-1.4.2"
+
+
+def test_a_literal_queued_after_the_excluding_edge_is_discarded_unseen(tmp_path: Path) -> None:
+    """#6797 round 4 (Copilot 4951398014, F1' FIFO cutoff): roots org/parent then
+    org/shared ``^1.2.0``; org/parent needs ``<1.5`` and shared@v1.9.0 pins its own
+    commit. The ``<1.5`` edge excludes v1.9.0 first, so v1.9.0's later literal is
+    discarded unseen and the dependency-free v1.4.2 installs."""
+    _manifest(tmp_path / "apm_modules" / "org" / "parent", "parent", ["org/shared#<1.5"])
+    _manifest(tmp_path, "consumer", ["org/parent", "org/shared#^1.2.0"])
+    tags = (("v1.4.2", "c"), ("v1.9.0", "d"))
+
+    def download(dep_ref, modules_dir, parent_chain=""):
+        if dep_ref.ref_kind == "semver":
+            pick = getattr(dep_ref, "range_pick", None)
+            dep_ref.reference = next((t for t, _ in tags if t.lstrip("v") == pick), "v1.9.0")
+            own = ["org/shared#" + "d" * 40] if dep_ref.reference == "v1.9.0" else []
+            path = dep_ref.get_install_path(modules_dir)
+            _manifest(path, f"shared-{dep_ref.reference}", own)
+            # As the install's staging does when a re-selection rewrites a release in place.
+            invalidate_apm_yml_cache_entry(path / "apm.yml")
+        return dep_ref.get_install_path(modules_dir)
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=download,
+        reference_resolver=_tag_resolver(tags),
+    ).resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    assert graph.dependency_tree.get_node("org/shared").dependency_ref.reference == "v1.4.2"
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.2"
+
+
+@pytest.mark.parametrize(("pin", "valid"), [("d", False), ("c", True)], ids=["other", "equal"])
+def test_a_literal_arriving_after_the_pick_is_checked_against_it(
+    tmp_path: Path, pin: str, valid: bool
+) -> None:
+    """#6797 round 4 (Copilot, integrity): org/other's ``^1.2.0`` and org/parent's
+    ``<1.5`` reach org/shared at one depth, so the diamond picks v1.4.2 there;
+    org/deep -> org/mid then pins org/shared at a commit a level after the pick.
+    That late literal is checked against the selected release: v1.9.0's commit fails
+    closed naming both chains; the pick's own commit (control) leaves it unchanged."""
+    modules = tmp_path / "apm_modules" / "org"
+    _manifest(modules / "other", "other", ["org/shared#^1.2.0"])
+    _manifest(modules / "parent", "parent", ["org/shared#<1.5"])
+    _manifest(modules / "deep", "deep", ["org/mid"])
+    _manifest(modules / "mid", "mid", ["org/shared#" + pin * 40])
+    _manifest(tmp_path, "consumer", ["org/other", "org/parent", "org/deep"])
+    tags = (("v1.4.2", "c"), ("v1.9.0", "d"))
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=_tag_download("v1.9.0", tags),
+        reference_resolver=_tag_resolver(tags),
+    ).resolve_dependencies(tmp_path)
+
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    if valid:
+        assert graph.is_valid(), graph.resolution_errors
+        assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.2"
+        return
+    assert not graph.is_valid()
+    diagnostic = "\n".join(graph.resolution_errors)
+    assert "consumer -> org/parent@HEAD -> org/shared@<1.5" in diagnostic, diagnostic
+    assert f"org/mid@HEAD -> org/shared@{pin * 40}\n" in diagnostic, diagnostic
+    assert not (tmp_path / "apm.lock.yaml").exists(), diagnostic
