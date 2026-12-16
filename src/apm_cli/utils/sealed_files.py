@@ -23,6 +23,9 @@ from pathlib import Path
 _LOCK = threading.Lock()
 _FILES: dict[str, bytes] = {}
 _MEMBERS: dict[str, str] = {}
+# Member -> the (st_ino, st_size, st_mtime_ns) its seal was taken on: a read whose
+# open descriptor still shows it serves the bytes without hashing them again.
+_STAMPS: dict[str, tuple[int, int, int]] = {}
 _ROOTS: dict[str, str] = {}
 # Root -> (dependency key, the token its seal returned): integrate binds to that object.
 _SEALS: dict[str, tuple[str, object]] = {}
@@ -72,6 +75,7 @@ def reset() -> None:
     with _LOCK:
         _FILES.clear()
         _MEMBERS.clear()
+        _STAMPS.clear()
         _ROOTS.clear()
         _SEALS.clear()
         _ROOT_MEMBERS.clear()
@@ -86,11 +90,15 @@ def seal_image(
     *,
     owner: str = "",
     key: str = "",
+    stamps: dict[str, tuple[int, int, int]] | None = None,
 ) -> object:
     """Serve *files* (relative path -> bytes) and bind *members* (relative path -> sha256).
 
-    *owner* names the plugin in a refusal. Returns this seal's token: :func:`seal_of`
-    answers it for (*root*, *key*) until the image is unsealed or sealed again.
+    *owner* names the plugin in a refusal. *stamps* (relative path ->
+    ``(st_ino, st_size, st_mtime_ns)`` of the file the digest was taken from) lets
+    :func:`read_sealed` serve an unchanged member without hashing it again.
+    Returns this seal's token: :func:`seal_of` answers it for (*root*, *key*)
+    until the image is unsealed or sealed again.
     """
     token = object()
     with _LOCK:
@@ -103,6 +111,8 @@ def seal_image(
                 _key(os.path.join(base, relative)): digest for relative, digest in members.items()
             }
             _MEMBERS.update(bound)
+            for relative, stamp in (stamps or {}).items():
+                _STAMPS[_key(os.path.join(base, relative))] = stamp
             _ROOT_MEMBERS.setdefault(base, {}).update(bound)
             _index_directories(base, bound)
     return token
@@ -129,6 +139,7 @@ def unseal_image(root: str | Path) -> None:
             _SEALS.pop(base, None)
             for key in _ROOT_MEMBERS.pop(base, {}):
                 _MEMBERS.pop(key, None)
+                _STAMPS.pop(key, None)
             for directory in _ROOT_DIRS.pop(base, ()):
                 _DIR_MEMBERS.pop(directory, None)
             prefix = base + os.sep
@@ -225,16 +236,27 @@ def read_sealed(path: str | Path) -> bytes | None:
     if not digest:  # under a sealed image, but no member was verified there
         raise changed_error(path)
     try:
-        data = _read_regular_file(path)
+        data, status = _read_regular_file_status(path)
     except OSError as exc:
         raise changed_error(path) from exc
+    with _LOCK:
+        stamp = _STAMPS.get(_key(path))
+    # The open descriptor still shows the very file the digest was taken from.
+    if stamp is not None and (status.st_ino, status.st_size, status.st_mtime_ns) == stamp:
+        return data
     if hashlib.sha256(data).hexdigest() != digest:
         raise changed_error(path)
     return data
 
 
 def _read_regular_file(path: str | Path) -> bytes:
-    """*path*'s bytes in one read, never through a final link and never blocking.
+    """*path*'s bytes in one read, never through a final link and never blocking."""
+    return _read_regular_file_status(path)[0]
+
+
+def _read_regular_file_status(path: str | Path) -> tuple[bytes, os.stat_result]:
+    """*path*'s bytes and its open descriptor's status, never through a final link
+    and never blocking.
 
     A link swapped in for a member is refused at open (``O_NOFOLLOW``; an
     ``lstat`` where the platform lacks it); a FIFO or device opens without
@@ -246,11 +268,12 @@ def _read_regular_file(path: str | Path) -> bytes:
         raise OSError(f"not a regular file: {path}")
     fd = os.open(path, flags)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        status = os.fstat(fd)
+        if not stat.S_ISREG(status.st_mode):
             raise OSError(f"not a regular file: {path}")
         chunks = []
         while chunk := os.read(fd, 1 << 20):
             chunks.append(chunk)
     finally:
         os.close(fd)
-    return b"".join(chunks)
+    return b"".join(chunks), status
