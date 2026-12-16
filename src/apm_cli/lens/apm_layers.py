@@ -858,17 +858,24 @@ def _mcp_claims(
 def _plugin_claims(
     lockfile, ctx: ScopeContext, lock_path: str, declared_in: str
 ) -> tuple[PluginClaim, ...]:
-    """The native plugins the lock records, each owned by its locked dependency."""
-    from apm_cli.native_plugins.record import lock_native_plugins
+    """The Claude plugins the lock says APM enabled, each owned by its locked dependency.
+
+    Which harnesses APM enabled a record in is the native ownership owner's call
+    (``native_declared``, or an older row's targets): a record APM enabled only in
+    Copilot claims no Claude settings entry (#6764 review).
+    """
+    from apm_cli.claude_plugins.registrar import native_ownership
+    from apm_cli.native_plugins.scopes import CLAUDE
 
     claims = [
         PluginClaim(
-            plugin_id=_printable(f"{record.name}@{record.marketplace}"),
+            plugin_id=_printable(f"{own.record.name}@{own.record.marketplace}"),
             source=_apm_source(lockfile, key, ctx.scope, declared_in),
-            present="yes" if (ctx.deploy_root / record.root).is_dir() else "no",
+            present="yes" if (ctx.deploy_root / own.record.root).is_dir() else "no",
             evidence_source=lock_path,
         )
-        for key, record in lock_native_plugins(lockfile).items()
+        for key, own in native_ownership(lockfile).items()
+        if CLAUDE in own.activated
     ]
     return tuple(sorted(claims, key=lambda claim: claim.plugin_id))
 
