@@ -29,7 +29,7 @@ from tests.lifecycle.journeys.test_journeys import (
     journey_by_id,
     load_index,
 )
-from tests.lifecycle.oracles import MUTATING_COMMANDS, Observation
+from tests.lifecycle.oracles import Observation, mutates
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I4")]
 
@@ -65,8 +65,7 @@ def _params() -> list:
 def _mutating(line: str) -> bool:
     if line.split()[0] != "apm":
         return False
-    args = driver.command_args(line)
-    return args[0] in MUTATING_COMMANDS and not {"--help", "--version", "--dry-run"} & set(args)
+    return mutates(driver.command_args(line))
 
 
 class _ControlRun(JourneyRun):
