@@ -293,9 +293,13 @@ def test_the_remedy_registry_oracle_never_matches_a_printed_credential() -> None
         "https://mcp.example.com/v0?token=T",
         "https://mcp.example.com/v0#T",
         "https://mcp.example.com:8443/v0",
+        "https://mcp.example.com/v0;variant=other",
     ):
         url, _ = registry_flag(f"apm install -g --mcp a/b --target codex --registry {printed}")
         assert not same_registry(url, expected), printed
     url, argv = registry_flag(f"apm install -g --mcp a/b --target codex --registry {expected}/")
     assert same_registry(url, expected)
     assert argv == ["apm", "install", "-g", "--mcp", "a/b", "--target", "codex"]
+    # --registry is an install option: before the subcommand it is no remedy at all.
+    with pytest.raises(ValueError, match="apm install"):
+        registry_flag(f"apm --registry {expected} install -g --mcp a/b --target codex")

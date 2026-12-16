@@ -133,7 +133,9 @@ def test_a_dependency_registry_server_gets_no_token_in_ci(
         output = " ".join(f"{result.stdout}\n{result.stderr}".split())
         assert output.count(_SKIP_LINE) == 1, describe(result)
         [remedy] = printed_user_scope_remedies(result.stdout + result.stderr)
-        assert same_registry(registry_flag(remedy.command)[0], registry), remedy.command
+        printed, argv = registry_flag(remedy.command)
+        assert argv == ["apm", "install", "-g", "--mcp", _SERVER, "--target", target], argv
+        assert same_registry(printed, registry), remedy.command
         assert named == [], describe(result)
         config = scene.project / ".agents" / "mcp_config.json"
         written = config.read_text(encoding="utf-8") if config.is_file() else ""

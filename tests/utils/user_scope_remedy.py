@@ -52,16 +52,23 @@ def printed_user_scope_remedies(output: str) -> list[PrintedRemedy]:
 
 
 def registry_flag(command: str) -> tuple[ParseResult, list[str]]:
-    """The parsed ``--registry`` URL of a printed remedy and the rest of its argv."""
+    """The parsed ``--registry`` URL of a printed remedy and the rest of its argv.
+
+    ``--registry`` is an ``install`` option, so the remedy must start ``apm install``
+    and name it after the subcommand; anything else raises ``ValueError``.
+    """
     argv = shlex.split(command)
-    at = argv.index("--registry")
+    if argv[:2] != ["apm", "install"] or "--registry" not in argv[2:]:
+        raise ValueError(f"not an 'apm install ... --registry URL' remedy: {command!r}")
+    at = argv.index("--registry", 2)
     return urlparse(argv[at + 1]), argv[:at] + argv[at + 2 :]
 
 
 def same_registry(printed: ParseResult, expected: str) -> bool:
     """Whether *printed* names the registry *expected*, compared on parsed components.
 
-    Userinfo, query and fragment are compared too, so a printed credential never matches.
+    Userinfo, path parameters, query and fragment are compared too, so a printed
+    credential or a different endpoint never matches.
     """
 
     def parts(url: ParseResult) -> tuple:
@@ -72,6 +79,7 @@ def same_registry(printed: ParseResult, expected: str) -> bool:
             url.hostname,
             url.port,
             url.path.rstrip("/"),
+            url.params,
             url.query,
             url.fragment,
         )
