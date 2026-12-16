@@ -22,7 +22,7 @@ from apm_cli.integration.targets import (
 )
 
 pytestmark = [
-    pytest.mark.component,
+    pytest.mark.unit,
     pytest.mark.promise("P-INV-I5", "P-INV-I7"),
 ]
 

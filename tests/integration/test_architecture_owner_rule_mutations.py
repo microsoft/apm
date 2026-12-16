@@ -4894,6 +4894,18 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="LSP user config re-reads COPILOT_HOME outside the user-root owner.",
     ),
     MutationCase(
+        guard_id="registry-delegation-init-discovery-user-profiles",
+        rule_id="registry_delegation.init_discovery_user_profiles",
+        path="src/apm_cli/adopt/discovery.py",
+        old=(
+            "        resolve_targets(\n"
+            "            root, user_scope=True, explicit_target=list(KNOWN_TARGETS), create_config=False\n"
+            "        )"
+        ),
+        new='        active_targets_user_scope("all", create_config=False)',
+        intent="init --global expands raw user profiles again instead of install's scoped owner.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-install-layering",
         rule_id="registry_delegation.install_layering",
         path="src/apm_cli/install/summary.py",
