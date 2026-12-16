@@ -98,16 +98,15 @@ def test_an_untracked_harness_folder_is_still_probed(
     assert ana.snapshot() == before and (ana.project / ".cursor").is_dir()
 
 
-def test_outside_git_an_unrecorded_harness_folder_spawns_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Outside a git working copy nothing is untracked, so there are no personal
-    targets (0.1.94): a harness folder the lock does not record (a loose plugin's
-    .opencode/) is never asked about (old: one git ls-files per replay)."""
+def _opencode_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, in_git: bool):
+    """``detected_choice`` for a project holding an untracked .opencode/, no harness in
+    HOME: (git verbs spawned, the harnesses chosen)."""
     from apm_cli.install.harness_overlay import detected_choice
 
     project = tmp_path / "project"
     (project / ".opencode").mkdir(parents=True)
+    if in_git:
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -124,6 +123,29 @@ def test_outside_git_an_unrecorded_harness_folder_spawns_nothing(
         choice = detected_choice(project, env={}, home=home)
     finally:
         monkeypatch.setattr(subprocess, "run", real_run)
-
-    assert (spawned, choice.harnesses) == ([], ()), (spawned, choice)
     assert (project / ".opencode").is_dir()
+    return spawned, choice.harnesses
+
+
+def test_outside_git_an_opencode_folder_is_never_a_personal_harness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.1.94: outside a git working copy there are no personal targets, so the
+    untracked-folder rule picks nothing and asks git nothing.
+    OLD: ('opencode',) chosen, after one git ls-files outside any repository.
+    NEW: no harness chosen, no spawn."""
+    spawned, chosen = _opencode_choice(tmp_path, monkeypatch, in_git=False)
+
+    assert (spawned, chosen) == ([], ()), (spawned, chosen)
+    assert (tmp_path / "project" / ".opencode").is_dir()  # the probe writes nothing
+
+
+def test_in_git_an_untracked_opencode_folder_is_a_personal_harness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: in a git working copy the same untracked .opencode/ names opencode."""
+    spawned, chosen = _opencode_choice(tmp_path, monkeypatch, in_git=True)
+
+    assert chosen == ("opencode",), (spawned, chosen)
+    assert any("ls-files" in call for call in spawned), spawned
+    assert (tmp_path / "project" / ".opencode").is_dir()
