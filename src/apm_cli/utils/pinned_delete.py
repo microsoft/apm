@@ -115,7 +115,11 @@ def _retire_windows(path: Path, expected: str) -> str:
         return _MOVED
     if path.is_symlink() or not path.is_file():
         return _MISSING
-    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+    try:  # a denied read is kept and named, never dropped as missing (FSN04)
+        data = path.read_bytes()
+    except OSError:
+        return _EDITED
+    if hashlib.sha256(data).hexdigest() != expected:
         return _EDITED
     if folder_identity(path.parent) != pinned:
         return _MOVED
