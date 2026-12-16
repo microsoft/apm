@@ -11,6 +11,7 @@ import pytest
 
 from tests.quality import known_cell_closing
 from tests.quality.known_cell_closing import cells_closed_by, closed_issues, commit_messages
+from tests.quality.known_cell_issues import ROOT, known_cells, tree_known_cells
 
 RATCHET_TEST_SCOPE = "repository"
 
@@ -501,3 +502,120 @@ def test_the_lander_judges_only_a_clean_merge(tmp_path: Path) -> None:
     assert [line.split()[-1] for line in listed.stdout.splitlines()] == ["f.txt", "g.txt"]
     with pytest.raises(SystemExit, match=r"does not merge cleanly onto main"):
         known_cell_closing.merged_tree("main", "pr", cwd=tmp_path)
+
+
+# -- the lander reads a tree as data (#6777): no code from it runs ---------------
+
+# Code a hostile tree carries where an importing loader would run it.
+_HOSTILE = "import pathlib\npathlib.Path({marker!r}).write_text('ran')\nraise SystemExit('ran')\n"
+_TREE_FILES = {
+    "pyproject.toml": "[project]\nname = 'x'\n",
+    "scripts/README.md": "x\n",
+    "src/README.md": "x\n",
+    "tests/quality/generated_obligations.json": '{"known_failing": {"J|J05|4|O11": "#4703"}}',
+    "tests/lifecycle/journeys/consumer/J99-x.yaml": (
+        "id: J99\nknown_cells:\n  - id: J99|1|O2\n    tracking: '#4703'\n"
+    ),
+    "tests/lifecycle/machines/test_m_x.py": (
+        '_ISSUE = "#4703"\nKNOWN_CELLS = (KnownCell("x.fresh", "I1", _ISSUE, "m", None),)\n'
+    ),
+    "tests/lifecycle/generator/rules.py": "RULE_CELL_KNOWN = {'rule|U1|x': ('#4742', 'r')}\n",
+    "tests/utils/lifecycle_evidence.py": (
+        "KNOWN_OUTPUT_CELLS = (KnownOutputCell(id='o', law='I9', issue='#4742'),)\n"
+    ),
+    "tests/fixtures/lifecycle_bug_ledger.json": (
+        '{"property_catalog": [{"id": "list.x", "forward": "#4742"}]}'
+    ),
+    "tests/unit/test_x.py": (
+        "import pytest\n\n\n@pytest.mark.xfail(strict=True, reason='#4703 known')\n"
+        "def test_x():\n    pass\n"
+    ),
+}
+
+
+def _tree(repo: Path, files: dict[str, str]) -> str:
+    """A commit of *files* in a fresh repository at *repo*; return its sha."""
+    repo.mkdir()
+    (repo.parent / "gitconfig").write_text("", encoding="utf-8")
+    _git(repo, "init", "-q", "-b", "main")
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "tree")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_the_lander_judges_a_tree_as_data_and_runs_none_of_its_code(tmp_path, capsys) -> None:
+    """A tree whose loader, conftest and sitecustomize write a marker and exit still has
+    its known cells read (by this checkout's parser) and judged; none of its code ran."""
+    marker = tmp_path / "ran"
+    hostile = _HOSTILE.format(marker=str(marker))
+    files = {
+        **_TREE_FILES,
+        "tests/quality/known_cell_issues.py": hostile,
+        "tests/conftest.py": hostile,
+        "tests/sitecustomize.py": hostile,
+        "tests/__init__.py": hostile,
+    }
+    tree = _tree(tmp_path / "repo", files)
+
+    cells = known_cell_closing.tree_cells(tree, cwd=tmp_path / "repo")
+    verdict = known_cell_closing.judge_prs(
+        [6750], lambda: cells, lambda query: _pull_request(closing=[4703])
+    )
+
+    out = capsys.readouterr().out
+    assert not marker.exists()
+    assert cells == {
+        "generated:J|J05|4|O11": "#4703",
+        "journey:J99:J99|1|O2": "#4703",
+        "law:list.x": "#4742",
+        "machine:x.fresh": "#4703",
+        "output:o": "#4742",
+        "rule:rule|U1|x": "#4742",
+        "source:tests/lifecycle/machines/test_m_x.py:2": "#4703",
+        "source:tests/unit/test_x.py:4": "#4703",
+    }
+    assert verdict == 1
+    assert "[x] This PR closes #4703, but known cells still cite it: " in out
+
+
+def test_a_tree_whose_known_cells_are_not_data_fails_closed(tmp_path) -> None:
+    """Negative control: a KNOWN_CELLS only code could compute is not run, it fails H4."""
+    files = {
+        **_TREE_FILES,
+        "tests/lifecycle/machines/test_m_x.py": "KNOWN_CELLS = tuple(make_cells())\n",
+    }
+    tree = _tree(tmp_path / "repo", files)
+
+    with pytest.raises(SystemExit, match=r"could not read the known cells of .*failing closed"):
+        known_cell_closing.tree_cells(tree, cwd=tmp_path / "repo")
+
+
+def test_no_git_run_on_a_pr_tree_gets_the_landers_tokens(tmp_path, monkeypatch) -> None:
+    """The lander holds GH_TOKEN and GITHUB_TOKEN; the git commands that read PR content
+    (merge-tree, archive) run without them."""
+    tree = _tree(tmp_path / "repo", _TREE_FILES)
+    monkeypatch.setenv("GH_TOKEN", "lander-secret")
+    monkeypatch.setenv("GITHUB_TOKEN", "lander-secret")
+    seen: list[dict] = []
+    real_run = subprocess.run
+
+    def run(argv, *args, **kwargs):
+        if argv[0] == "git":
+            seen.append(kwargs.get("env") or dict(os.environ))
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    merged = known_cell_closing.merged_tree(tree, tree, cwd=tmp_path / "repo")
+    known_cell_closing.tree_cells(merged, cwd=tmp_path / "repo")
+
+    assert len(seen) == 3
+    assert all("lander-secret" not in env.values() for env in seen)
+
+
+def test_the_data_reader_lists_the_known_cells_the_loader_does() -> None:
+    """The lander's data-only reader and the importing loader agree on this checkout."""
+    assert tree_known_cells(ROOT) == known_cells()

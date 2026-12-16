@@ -31,9 +31,16 @@ import tempfile
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
+import yaml
 from markdown_it import MarkdownIt
 
-from tests.quality.known_cell_issues import REPO, Transport, _gh_graphql, known_cells
+from tests.quality.known_cell_issues import (
+    REPO,
+    Transport,
+    _gh_graphql,
+    known_cells,
+    tree_known_cells,
+)
 
 # GitHub's closing keywords, then "#N" or "<owner>/<repo>#N"; one issue per keyword.
 _CLOSING = re.compile(
@@ -126,12 +133,21 @@ _RERUN_AFTER_BASE_SYNC = (
 )
 
 
+# Credentials a lander holds; no subprocess that reads a PR's content gets them.
+_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_APM_PAT", "ADO_APM_PAT")
+
+
+def _tokenless_env() -> dict[str, str]:
+    return {name: value for name, value in os.environ.items() if name not in _TOKENS}
+
+
 def _git(*args: str, cwd: Path | None = None) -> str:
     """``git <args>``'s stdout; a failure fails H4 closed, naming the command."""
     try:
         result = subprocess.run(
             ["git", *args],
             cwd=cwd,
+            env=_tokenless_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -282,26 +298,23 @@ def pull_request_closings(
         commits = _pull_request(pr, transport, commits["pageInfo"]["endCursor"])["commits"]
 
 
-# What the known-cell loader of a tree reads (it parses pyproject.toml markers too).
-_TREE_PATHS = ("pyproject.toml", "scripts", "src", "tests")
-_TREE_CELLS = (
-    "import json, sys\n"
-    "from tests.quality.known_cell_issues import known_cells\n"
-    "json.dump(known_cells(), sys.stdout)\n"
-)
+# The data the known cells of a tree are read from (tree_known_cells parses it).
+_TREE_PATHS = ("tests",)
 
 
 def tree_cells(tree: str, cwd: Path | None = None) -> dict[str, str]:
-    """The strict known cells of *tree* (a tree or commit), read by its own loader.
+    """The strict known cells of *tree* (a tree or commit), read as data.
 
-    No checkout: ``git archive`` extracts the tree's ``_TREE_PATHS`` into scratch space, and that tree's ``known_cell_issues`` lists them,
-    so the lander judges the tree that would land (``--merge <main> <head>``
-    computes it and refuses a conflicted merge).
+    No checkout and no code from *tree* runs: ``git archive`` extracts its ``tests/``
+    into scratch space and this checkout's (trusted) ``tree_known_cells`` parses it, so
+    a lander holding credentials can judge a tree that has not landed (``--merge <main>
+    <head>`` computes it and refuses a conflicted merge).
     """
     _git("cat-file", "-e", f"{tree}^{{tree}}", cwd=cwd)
     archive = subprocess.run(
         ["git", "archive", "--format=tar", tree, *_TREE_PATHS],
         cwd=cwd,
+        env=_tokenless_env(),
         capture_output=True,
         check=False,
     )
@@ -311,21 +324,12 @@ def tree_cells(tree: str, cwd: Path | None = None) -> dict[str, str]:
     with tempfile.TemporaryDirectory(prefix="apm-h4-tree-") as scratch:
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
             tar.extractall(scratch, filter="data")
-        env = {**os.environ, "PYTHONPATH": os.pathsep.join([scratch, str(Path(scratch, "src"))])}
-        out = subprocess.run(
-            [sys.executable, "-c", _TREE_CELLS],
-            cwd=scratch,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    if out.returncode != 0:
-        detail = (out.stderr.strip().splitlines() or [""])[-1]
-        raise SystemExit(
-            f"[x] H4: could not list the known cells of {tree} ({detail}); failing closed"
-        )
-    return json.loads(out.stdout)
+        try:
+            return tree_known_cells(Path(scratch))
+        except (OSError, ValueError, KeyError, SyntaxError, yaml.YAMLError) as exc:
+            raise SystemExit(
+                f"[x] H4: could not read the known cells of {tree} ({exc}); failing closed"
+            ) from exc
 
 
 def merged_tree(base: str, head: str, cwd: Path | None = None) -> str:
@@ -337,6 +341,7 @@ def merged_tree(base: str, head: str, cwd: Path | None = None) -> str:
     out = subprocess.run(
         ["git", "merge-tree", "--write-tree", base, head],
         cwd=cwd,
+        env=_tokenless_env(),
         capture_output=True,
         text=True,
         check=False,

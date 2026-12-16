@@ -98,6 +98,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      # closingIssuesReferences resolves the issues a PR closes (GraphQL).
+      issues: read
       pull-requests: read
     steps:
     # Full history: a train or main push names its PRs in base..HEAD.

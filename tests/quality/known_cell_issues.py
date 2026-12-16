@@ -38,6 +38,8 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import yaml
+
 if TYPE_CHECKING:
     from tests.lifecycle.harness_ratchet import Ratchet
 
@@ -49,10 +51,7 @@ REPO = "microsoft/apm"
 Transport = Callable[[str], Mapping]
 # KnownFailure itself and the gate that exercises it declare no known cell.
 _NOT_CELLS = frozenset(
-    {
-        ROOT / "tests" / "lifecycle" / "known.py",
-        Path(__file__).with_name("test_known_cells_cite_open_issues.py"),
-    }
+    {"tests/lifecycle/known.py", "tests/quality/test_known_cells_cite_open_issues.py"}
 )
 
 
@@ -113,20 +112,20 @@ def _tracking(call: ast.Call, index: int, constants: dict[str, str]) -> str | No
     return _literal(node) if _literal(node) is not None else ""
 
 
-def static_cells(root: Path = ROOT / "tests") -> dict[str, str]:
-    """Strict known cells written in test source, by ``path:line``.
+def static_cells(root: Path | None = None, base: Path = ROOT) -> dict[str, str]:
+    """Strict known cells written in test source, by ``path:line`` (relative to *base*).
 
     Every constructor in ``_TRACKING_ARG`` and every raw strict xfail. A raw
     xfail's tracking is the ``#<n>`` its reason starts with; a tracking the scan
     cannot resolve to a literal is ``""``, which the gate rejects.
     """
     cells: dict[str, str] = {}
-    for path in sorted(root.rglob("*.py")):
-        if path in _NOT_CELLS:
+    for path in sorted((base / "tests" if root is None else root).rglob("*.py")):
+        where = path.relative_to(base).as_posix()
+        if where in _NOT_CELLS:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         constants = _constants(tree)
-        where = path.relative_to(ROOT).as_posix()
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -207,6 +206,95 @@ def harness_cells(harness: Ratchet) -> dict[str, str]:
         for section in (harness.known_failing, harness.required_known_failing)
         for key, tracking in section.items()
     }
+
+
+def _module_value(path: Path, name: str) -> tuple[ast.AST | None, dict[str, str]]:
+    """The value a module assigns to *name* at top level, and its string constants."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    value = None
+    for statement in tree.body:
+        targets = statement.targets if isinstance(statement, ast.Assign) else []
+        if isinstance(statement, ast.AnnAssign):
+            targets = [statement.target]
+        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+            value = statement.value
+    return value, _constants(tree)
+
+
+def _argument(call: ast.Call, index: int, name: str, constants: dict[str, str]) -> str:
+    node = call.args[index] if len(call.args) > index else _keyword(call, name)
+    if isinstance(node, ast.Name) and node.id in constants:
+        return constants[node.id]
+    if _literal(node) is None:
+        raise ValueError(f"{name} is not a string literal at line {call.lineno}")
+    return _literal(node)
+
+
+def _constructed(path: Path, name: str, kind: str, fields: tuple) -> list[tuple[str, str]]:
+    """``(id, issue)`` of each *kind* call in the tuple a module assigns to *name*; a form
+    data alone cannot read fails closed."""
+    value, constants = _module_value(path, name)
+    if value is None:
+        return []
+    if not isinstance(value, ast.Tuple | ast.List):
+        raise ValueError(f"{path.name}: {name} is not a literal tuple")
+    found = []
+    for item in value.elts:
+        func = getattr(item, "func", None)
+        called = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+        if not isinstance(item, ast.Call) or called != kind:
+            raise ValueError(f"{path.name}: {name} holds something other than {kind}(...)")
+        found.append(tuple(_argument(item, i, f, constants) for i, f in fields))
+    return found
+
+
+def tree_known_cells(base: Path) -> dict[str, str]:
+    """``known_cells()`` for the files under *base*, read as data: nothing in *base* runs.
+
+    The lander judges a tree that has not landed, with credentials, so this code (the
+    trusted checkout's) parses that tree's JSON, YAML and Python source (by AST) instead
+    of importing it. ``test_known_cell_closing`` holds it equal to
+    ``known_cells()`` on every checkout.
+    """
+    from scripts.lifecycle_ledger import read_ledger
+    from tests.lifecycle.harness_ratchet import load_ratchet
+    from tests.lifecycle.journeys.test_journeys import PERSONAS
+
+    tests = base / "tests"
+    generated = json.loads((tests / "quality" / GENERATED_PATH.name).read_text(encoding="ascii"))[
+        "known_failing"
+    ]
+    cells = {f"generated:{key}": tracking for key, tracking in generated.items()}
+    for persona in PERSONAS:
+        for path in sorted((tests / "lifecycle" / "journeys" / persona).glob("*.yaml")):
+            journey = yaml.safe_load(path.read_text(encoding="ascii"))
+            for cell in journey.get("known_cells") or ():
+                cells[f"journey:{journey['id']}:{cell['id']}"] = str(cell["tracking"])
+    for path in sorted((tests / "lifecycle" / "machines").glob("*.py")):
+        if path.name.startswith(("test_", "_")):
+            for cell_id, tracking in _constructed(
+                path, "KNOWN_CELLS", "KnownCell", ((0, "cell_id"), (2, "tracking"))
+            ):
+                cells[f"machine:{cell_id}"] = tracking
+    value, _ = _module_value(tests / "lifecycle" / "generator" / "rules.py", "RULE_CELL_KNOWN")
+    rules = ast.literal_eval(value) if value is not None else {}
+    cells.update({f"rule:{key}": tracking for key, (tracking, _) in rules.items()})
+    cells.update(static_cells(base=base))
+    rows = read_ledger(base)["property_catalog"]
+    cells.update({f"law:{row['id']}": str(row["forward"]) for row in rows if "forward" in row})
+    output = _constructed(
+        tests / "utils" / "lifecycle_evidence.py",
+        "KNOWN_OUTPUT_CELLS",
+        "KnownOutputCell",
+        ((0, "id"), (2, "issue")),
+    )
+    ids = [cell_id for cell_id, _ in output]
+    duplicates = sorted({cell_id for cell_id in ids if ids.count(cell_id) > 1})
+    if duplicates:
+        raise ValueError(f"known output cells repeat an id: {duplicates}")
+    cells.update({f"output:{cell_id}": issue for cell_id, issue in output})
+    cells.update(harness_cells(load_ratchet(tests / "quality" / "harness_conformance.json")))
+    return dict(sorted(cells.items()))
 
 
 def cited_issues(cells: dict[str, str] | None = None) -> list[int]:

@@ -22,7 +22,9 @@ integration suite runs only at merge time via GitHub Merge Queue
      `closingIssuesReferences`, body and commit keywords in one GraphQL query.
      Admin landings call the same owner first:
      `python -m tests.quality.known_cell_closing --pr N --merge <main> <pr-head>`
-     (it runs `git merge-tree` and fails closed when the merge conflicts).
+     (it runs `git merge-tree` and fails closed when the merge conflicts). Run it
+     from a main checkout: it reads the merge tree's known cells as data (JSON,
+     YAML, AST), runs none of the PR's code and gives git no tokens.
 2. **`ci-integration.yml`** - Tier 2, `merge_group`; also write-access `workflow_dispatch` (rehearse on a branch) and PRs labeled `full-integration` (merge-gate.yml then requires its checks at PR time)
    - **Linux-only**. Builds binary inline, then runs smoke + integration +
      release-validation against the tentative merge commit. Hermetic
