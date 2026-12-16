@@ -1232,6 +1232,7 @@ def _check_unmanaged_files(
     dependency_deny: tuple[str, ...] | None = None,
     mcp_deny: tuple[str, ...] | None = None,
     projected_writes: Iterable[str] = (),
+    personal_files: Iterable[str] = (),
 ) -> CheckResult:
     """Check 16: surface files in governance dirs not tracked in apm.lock.yaml.
 
@@ -1269,6 +1270,10 @@ def _check_unmanaged_files(
                 if f.endswith("/"):
                     deployed_dir_prefixes.append(cleaned + "/")
 
+    # A personal harness's files are tracked in this clone's overlay receipt (#6608).
+    from apm_cli.install.overlay_state import personal_outputs
+
+    deployed |= personal_outputs(project_root, personal_files)
     dir_prefix_tuple = tuple(deployed_dir_prefixes)
 
     scan = unmanaged_scan.scan_governed_files(project_root, policy.directories)

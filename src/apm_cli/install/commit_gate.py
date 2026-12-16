@@ -883,6 +883,7 @@ def check_before_release(ctx: InstallContext, lockfile: LockFile | None) -> None
         dry_run=ctx.dry_run,
         source=getattr(getattr(ctx, "policy_fetch", None), "source", None),
         projected_writes=_projected_config_writes(ctx, policy),
+        personal_files=tuple(getattr(ctx, "personal_outputs", ()) or ()),
     )
 
 
@@ -904,6 +905,7 @@ def refuse_unmanaged_files(
     dry_run: bool,
     source: str | None = None,
     projected_writes: Sequence[str] = (),
+    personal_files: Sequence[str] = (),
 ) -> Any:
     """Refuse a governed file no row of *lockfile* claims under ``unmanaged_files: deny``.
 
@@ -921,6 +923,7 @@ def refuse_unmanaged_files(
         lockfile,
         policy.unmanaged_files,
         projected_writes=projected_writes,
+        personal_files=personal_files,
     )
     _report_install_policy_checks(logger, policy, [check], dry_run=dry_run, source=source)
     _warn_unmanaged_files(logger, policy, check, source=source)

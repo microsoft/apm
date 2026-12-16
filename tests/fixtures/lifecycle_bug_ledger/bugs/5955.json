@@ -5,7 +5,7 @@
     6608
   ],
   "fixed_in": "Unreleased",
-  "summary": "With apm.yml declaring targets: [claude], a developer's one-off apm install --target cursor deployed Cursor files and recorded them in the shared apm.lock.yaml, so a personal harness entered the team lockfile and churned it for every teammate. A --target outside the declared team set is now refused before any write, naming apm targets add. A personal skill whose SKILL.md the developer set aside was skipped as not managed by APM and never restored; a receipted personal skill folder now counts as APM's while each receipted member in it is unedited or gone.",
+  "summary": "With apm.yml declaring targets: [claude], a developer's one-off apm install --target cursor deployed Cursor files and recorded them in the shared apm.lock.yaml, so a personal harness entered the team lockfile and churned it for every teammate. A --target outside the declared team set is now refused before any write, naming apm targets add. A personal skill whose SKILL.md the developer set aside was skipped as not managed by APM and never restored; a receipted personal skill folder now counts as APM's while each receipted member in it is unedited or gone. Under unmanaged_files: deny, an install refused its own personal deploy (a skill for a personal harness, tracked in the clone's overlay receipt) as a file apm.lock.yaml does not track; Check 16 now counts this clone's receipt and the personal files the install is writing.",
   "failure_modes": [
     "ownership"
   ],
@@ -34,6 +34,7 @@
     "tests/lifecycle/scenarios/test_ownership_siblings.py::test_an_unproven_harness_folder_never_becomes_personal",
     "tests/lifecycle/scenarios/test_ownership_siblings.py::test_a_target_change_keeps_the_users_skill",
     "tests/lifecycle/scenarios/test_list_conformance.py::test_hc_list_02",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_unmanaged_files_deny_skips_harness_owned_local_files",
     "tests/lifecycle/scenarios/test_ownership_siblings.py::test_a_users_enable_in_an_undeclared_harness_is_kept",
     "tests/lifecycle/scenarios/test_ownership_siblings.py::test_prune_retires_a_dropped_packages_personal_copy",
     "tests/lifecycle/scenarios/test_ownership_siblings.py::test_an_untracked_claude_keeps_the_users_skill",

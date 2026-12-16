@@ -353,6 +353,12 @@ def stamped_digest(path: Path) -> tuple[str | None, tuple[int, ...], int]:
     return digest, (stamp if digest is not None else ()), verified_at
 
 
+def personal_outputs(project_root: Path, extra: Iterable[str] = ()) -> set[str]:
+    """This clone's personal files APM wrote (its overlay receipt), plus *extra* ones
+    this run wrote and will receipt when it commits: APM's, never unmanaged (#6608)."""
+    return {*load_receipt(project_root), *extra}
+
+
 def personal_claims(project_root: Path, personal: Iterable[str]) -> dict[str, tuple]:
     """This clone's receipt entries a current personal harness uses, as
     path -> (owner, ``sha256:`` digest, stat token, verified_at): the claims the
