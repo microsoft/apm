@@ -924,6 +924,7 @@ transport-platform-github-credential-class
 transport-platform-github-host-env-owner
 transport-platform-github-throttle
 transport-platform-gitlab-sparse-plan
+transport-platform-gitlab-token-mask-owner
 transport-platform-held-directory-release
 transport-platform-held-root-registration
 transport-platform-hidden-forbidden-routing
