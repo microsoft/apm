@@ -518,6 +518,36 @@ def test_consumer_derives_local_destination_inside_dependency_directory(tmp_path
         unsafe.get_install_path(modules)
 
 
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
+def test_consumer_refuses_two_local_sources_on_one_destination(tmp_path):
+    """Clause (g) of proposed 0.1.93: two local entries whose source directories differ
+    never share a materialization destination; the refusal names both declared paths,
+    and an alias separates them."""
+    from apm_cli.models.dependency.materialization import MaterializationSlots
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    app = _local_package(tmp_path / "work" / "app", "app")
+    _local_package(tmp_path / "work" / "a" / "shared", "shared-a")
+    _local_package(tmp_path / "work" / "b" / "shared", "shared-b")
+    modules = app / "apm_modules"
+    slots = MaterializationSlots(modules, source_root=app)
+
+    first = DependencyReference.parse("../a/shared")
+    second = DependencyReference.parse("../b/shared")
+    assert first.get_install_path(modules) == second.get_install_path(modules)
+    assert slots.claim(first) is None
+    refusal = slots.claim(second)
+    assert refusal is not None
+    assert "../a/shared" in refusal and "../b/shared" in refusal, refusal
+    assert "alias:" in refusal, refusal
+
+    aliased = DependencyReference.parse("../b/shared")
+    aliased.alias = "shared-b"
+    assert slots.claim(aliased) is None
+    assert not modules.exists()
+
+
 @pytest.mark.req("req-mf-017")
 def test_producer_publishes_apm_yml_at_repo_root():
     assert_spec_contains("apm.yml")

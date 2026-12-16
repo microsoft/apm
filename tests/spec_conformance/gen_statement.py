@@ -98,8 +98,8 @@ PARTIAL_CONFORMANCE = {
         " filesystem locations (clause (e)); an absolute anchored_local_path is recorded "
         "without install-output disclosure (clause (h)); a refused entry is skipped and the "
         "install exits zero (clause (e)); no passing cell yet evidences marketplace "
-        "classification through marketplace resolution (clause (e)(3)), destination collisions "
-        "(clause (g)) or frozen anchor recompute (clause (h))"
+        "classification through marketplace resolution (clause (e)(3)) or frozen anchor "
+        "recompute (clause (h))"
     ),
     "req-pl-009": (
         "unknown keys warn and never fail parsing, except in a policy that sets "
