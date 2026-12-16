@@ -539,6 +539,13 @@ def test_a_literal_credential_in_harness_settings_never_leaves_the_native_file(
         "userinfo": {"type": "http", "url": f"https://user:{_TOKEN}@mcp.example/mcp"},
         "flag": {"command": "srv", "args": ["--token", _TOKEN]},
         "envvalue": {"command": "srv", "env": {"API_TOKEN": _TOKEN}},
+        "envdefault": {"command": "srv", "env": {"API_TOKEN": "${TOKEN:-" + _TOKEN + "}"}},
+        "querydefault": {"type": "http", "url": "https://mcp.example/mcp?key=${K:-" + _TOKEN + "}"},
+        "headerdefault": {
+            "type": "http",
+            "url": "https://mcp.example/mcp",
+            "headers": {"Authorization": "Bearer ${TOKEN-" + _TOKEN + "}"},
+        },
         "refs": {
             "type": "http",
             "url": "https://mcp.example/mcp?key=${API_KEY}",
@@ -568,7 +575,11 @@ def test_a_literal_credential_in_harness_settings_never_leaves_the_native_file(
     # A ${VAR} reference is no credential: the report shows it exactly as apm.yml will.
     assert found["refs"]["dependency"]["url"] == "https://mcp.example/mcp?key=${API_KEY}"
     recorded = {e["name"]: e for e in load_yaml(world.manifest())["dependencies"]["mcp"]}
-    assert set(recorded) == {"envvalue", "refs"}, recorded
+    assert set(recorded) == {"envvalue", "envdefault", "headerdefault", "refs"}, recorded
     assert recorded["envvalue"]["env"] == {"API_TOKEN": "${API_TOKEN}"}
+    # A ${VAR:-literal} default is a literal: recorded by name, never copied.
+    assert recorded["envdefault"]["env"] == {"API_TOKEN": "${API_TOKEN}"}
+    assert recorded["headerdefault"]["headers"] == {"Authorization": "${Authorization}"}
+    assert found["querydefault"]["status"] == "unsupported", found["querydefault"]
     assert recorded["refs"]["url"] == "https://mcp.example/mcp?key=${API_KEY}"
     assert recorded["refs"]["headers"] == {"Authorization": "Bearer ${TOKEN}"}

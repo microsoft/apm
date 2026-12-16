@@ -184,3 +184,21 @@ def test_a_mixed_reference_url_with_a_literal_signature_is_recorded_by_name(tmp_
     env = found["svc"]["dependency"]["env"]
     assert env == {"SERVICE_URL": "${SERVICE_URL}", "PLAIN_URL": kept}, env
     assert "adopt-sentinel-f73a" in (tmp_path / ".mcp.json").read_text(encoding="utf-8")
+
+
+def test_a_marketplace_selecting_a_catalog_path_is_not_adopted(tmp_path: Path) -> None:
+    source = {"source": "github", "repo": "acme/catalogs", "path": "team-a"}
+    _write(
+        tmp_path / ".claude/settings.json",
+        {
+            "enabledPlugins": {"tools@acme": True},
+            "extraKnownMarketplaces": {"acme": {"source": source}},
+        },
+    )
+
+    findings = harness_findings(tmp_path, {}, user_scope=False)
+    (plugin,) = [f for f in findings if f["kind"] == "plugin"]
+
+    assert plugin["status"] == "unsupported" and "team-a" in plugin["reason"], plugin
+    assert harness_additions(findings, {})["marketplaces"] == []
+    assert "team-a" in (tmp_path / ".claude/settings.json").read_text(encoding="utf-8")
