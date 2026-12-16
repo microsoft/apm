@@ -474,3 +474,37 @@ def test_an_extends_target_anyone_can_change_is_refused(lifecycle_world: World, 
     named = [line for line in said.splitlines() if "[x]" in line and admin.name in line]
     assert len(named) == 1, said
     assert not _deployed(world, "user")
+
+
+@_POSIX
+@pytest.mark.parametrize("hop", ["writable-by-others", "trusted"])
+def test_a_parent_link_is_trusted_only_when_every_hop_is(lifecycle_world: World, hop: str) -> None:
+    """Every link above the admin file is read from a directory that passed the check,
+    including a link reached through another link: links/dir -> ../hop/next, and
+    hop/next -> ../real. A writable hop could repoint next at another file."""
+    world = lifecycle_world
+    base = world.root / "admin"
+    real = base / "real"
+    real.mkdir(parents=True)
+    admin = real / "admin-policy.yml"
+    admin.write_text(yaml.safe_dump(_deny()), encoding="utf-8")
+    admin.chmod(0o644)
+    for name, target in (("links", "../hop/next"), ("hop", "../real")):
+        (base / name).mkdir()
+        link = base / name / ("dir" if name == "links" else "next")
+        link.symlink_to(target, target_is_directory=True)
+    (base / "hop").chmod(0o777 if hop == "writable-by-others" else 0o755)
+    world.env[ADMIN_ENV] = str(base / "links" / "dir" / "admin-policy.yml")
+    try:
+        result = _install(world, "user")
+    finally:
+        (base / "hop").chmod(0o755)
+
+    said = _output(result)
+    assert result.returncode == 1, said
+    if hop == "trusted":
+        assert "denied by pattern" in said, said
+    else:
+        refused = [line for line in said.splitlines() if "[x]" in line and "hop" in line]
+        assert len(refused) == 1 and "writable by users other than its owner" in said, said
+    assert not _deployed(world, "user")

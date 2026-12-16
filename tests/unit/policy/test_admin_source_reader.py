@@ -53,3 +53,45 @@ def test_the_admin_identity_changes_when_an_ancestor_changes(tmp_path, monkeypat
 
     after = admin_source.admin_identity()
     assert len(before) == 2 and before[0] == after[0] and before[1] != after[1], (before, after)
+
+
+_ADVICE = ("set APM_POLICY_DISABLE", "use --no-policy", "pass --no-policy", "to bypass")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+@pytest.mark.parametrize("bypass", ["flag", "env"])
+def test_the_bypass_refusal_refuses_and_never_advises_a_bypass(
+    tmp_path, monkeypatch, bypass: str
+) -> None:
+    """bypass_refusal is allowlisted to name the bypass it refuses; its text stays a
+    refusal naming the admin file, never advice (QL rule (e) on #6724)."""
+    admin = tmp_path / "admin-policy.yml"
+    admin.write_text("name: admin\nversion: '1.0'\nrequired: true\n", encoding="utf-8")
+    admin.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(admin))
+
+    line = admin_source.bypass_refusal(no_policy=bypass == "flag", disabled_by_env=bypass == "env")
+
+    assert line is not None and "is refused" in line, line
+    assert f"test seam: {admin}" in line and "Only an administrator" in line, line
+    assert not [advice for advice in _ADVICE if advice in line.lower()], line
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "expected"),
+    [
+        (("found", "found"), "found"),
+        (("cached_stale", "found"), "cached_stale"),
+        (("found", "cached_stale"), "cached_stale"),
+        (("empty", "empty"), "found"),
+    ],
+)
+def test_a_merged_outcome_is_stale_exactly_when_a_layer_is(outcomes, expected) -> None:
+    """The single merge owner: stale iff any layer is cached_stale (what _compose_one's
+    'stale is not None' tested); otherwise judged on the merged policy alone."""
+    from apm_cli.policy.discovery_support import merged_outcome
+    from apm_cli.policy.parser import load_policy
+
+    merged, _ = load_policy("name: m\nversion: '1.0'\ndependencies:\n  deny: ['x/y']\n")
+
+    assert merged_outcome(merged, outcomes) == expected
