@@ -18,12 +18,6 @@ from apm_cli.install.mcp.fingerprint import (
     proves_managed_fingerprint,
 )
 from apm_cli.install.mcp.fingerprint import mcp_native_hash as mcp_native_hash
-from apm_cli.install.mcp.pending_retirement import (
-    _pending_retirement,
-)
-from apm_cli.install.mcp.pending_retirement import (
-    judging_pending_rows as judging_pending_rows,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -303,6 +297,9 @@ def compare_native_mcp_connection(
                 logger.debug("Unusable locked declaration for %s", name)
         comparable = client.managed_server_config(native)
         matches_baseline = any(client.json_identical(comparable, render) for render in renders)
+    # The pending-row owner loads only when a comparison runs (install's import budget).
+    from apm_cli.install.mcp.pending_retirement import _pending_retirement
+
     if _pending_retirement(client, name, stored_config, native, native_hash, removal=removal):
         # A claim the declaration no longer targets (#4864): only the fingerprint of
         # what APM wrote there proves it, never a render of the current declaration.
