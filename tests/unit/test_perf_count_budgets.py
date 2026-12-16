@@ -205,8 +205,27 @@ def test_the_pinned_clock_hashes_one_width_for_any_reading() -> None:
 
 
 def _startup_bytes(root, inode: int | None, monkeypatch: pytest.MonkeyPatch) -> int:
-    """Bytes ``verdict_inputs.key_startup`` feeds for *root*, its inode read as *inode*."""
+    """Bytes ``verdict_inputs.key_startup`` feeds for *root*, its inode read as *inode*.
+
+    The machine policy-scripts folder it keys reads as an empty folder beside *root*
+    (redirected at the directory-listing boundary), never the host's policy folder.
+    """
+    from apm_cli.core.lifecycle_scripts import _get_policy_scripts_dir
     from apm_cli.install import verdict_inputs
+
+    machine = os.fspath(_get_policy_scripts_dir())
+    policy = root.parent / "policy.d"
+    policy.mkdir(exist_ok=True)
+    scanned = []
+    real_scandir = os.scandir
+
+    def scandir(path="."):  # the I/O boundary: the machine policy folder only
+        if os.fspath(path) == machine:
+            scanned.append(path)
+            return real_scandir(policy)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
 
     real = os.stat
 
@@ -222,9 +241,11 @@ def _startup_bytes(root, inode: int | None, monkeypatch: pytest.MonkeyPatch) -> 
     try:
         digest = _CountingDigest()
         verdict_inputs.key_startup(digest, root, "", [])
-        return digest.fed
     finally:
         monkeypatch.setattr(os, "stat", real)
+        monkeypatch.setattr(os, "scandir", real_scandir)
+    assert scanned == [machine], scanned  # its one listing read the isolated folder
+    return digest.fed
 
 
 def test_one_project_root_hashes_one_identity_width(tmp_path, monkeypatch) -> None:
