@@ -526,6 +526,26 @@ def test_policy_schema_cannot_gain_a_second_reader() -> None:
     assert (ROOT / path).read_text(encoding="utf-8") == original
 
 
+def test_the_policy_reader_cannot_spell_a_second_schema_id_grammar() -> None:
+    """policy/parser.py reads ``$schema`` through models/openapm_schema_id.py (#6299)."""
+    rule_id = "registry_delegation.openapm_schema_id_grammar"
+    path = "src/apm_cli/policy/parser.py"
+    original = _source(path)
+    owner_import = "from ..models.openapm_schema_id import"
+    assert owner_import in original
+    # A second reader spells the published base and parses versions itself.
+    mutation = (
+        original + '\n_POLICY_SCHEMA_BASE = "https://microsoft.github.io/apm/specs/schemas/"\n'
+    )
+    clean = run_selected_rules(ROOT, (rule_id,))
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutation})
+    assert not report.failures
+    assert {item.path for item in clean.violations} == set()
+    assert {item.rule_id for item in report.violations} == {rule_id}
+    assert {item.path for item in report.violations} == {path}
+    assert (ROOT / path).read_text(encoding="utf-8") == original
+
+
 @pytest.mark.parametrize("case", MUTATIONS, ids=CASE_IDS)
 def test_case_targets_a_registered_rule_that_owns_no_guard(case: MutationCase) -> None:
     """Each case must name a registered rule that declares no owner guard.
