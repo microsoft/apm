@@ -426,8 +426,10 @@ def test_a_target_made_personal_while_compile_waits_never_reaches_the_team_file(
     assert first.returncode == 0, _args(bob, first)
     new_rule = "Name every lock a compile takes."
     bob.write(".apm/instructions/lock.instructions.md", _INSTRUCTION.replace(_RULE, new_rule))
-    # apm.yml is the holder's own edit; every other team file must stay as it was.
-    tracked = {path: d for path, d in _tracked(bob).items() if path != "apm.yml"}
+    # apm.yml is the holder's own edit and CLAUDE.local.md the personal output; every
+    # other project file, tracked or new, must stay as it was.
+    personal = {"apm.yml", _LOCAL}
+    before = {path: d for path, d in bob.snapshot().items() if path not in personal}
     lock = FileLock(str(Path(bob.env["APM_HOME"]) / ".apm-lifecycle.lock"))
 
     with lock.acquire(timeout=5):
@@ -447,7 +449,7 @@ def test_a_target_made_personal_while_compile_waits_never_reaches_the_team_file(
 
     args = (run.returncode, stdout[-3000:], stderr[-3000:])
     assert run.returncode == 0, args
-    assert {path: d for path, d in _tracked(bob).items() if path != "apm.yml"} == tracked, args
+    assert {path: d for path, d in bob.snapshot().items() if path not in personal} == before, args
     assert new_rule in (bob.project / _LOCAL).read_text(encoding="utf-8"), args
 
 
