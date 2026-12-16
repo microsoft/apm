@@ -75,12 +75,11 @@ def _image(root: Path, source: Path) -> Path:
     return image
 
 
-def _age(image: Path) -> None:
-    """Every image file last written well before the keep (not racy)."""
-    old = time.time_ns() - 10_000_000_000
-    for path in image.rglob("*"):
-        if path.is_file():
-            os.utime(path, ns=(old, old))
+def _age(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The keep and its reads happen well after the image was written (not racy):
+    both mtime and ctime are old against the clock the seal reads."""
+    real_time_ns = time.time_ns
+    monkeypatch.setattr(time, "time_ns", lambda: real_time_ns() + 10_000_000_000)
 
 
 _FILES = {"apm.yml": "name: noop-kit\nversion: 1.0.0\n", "skills/a/SKILL.md": "use a\n"}
@@ -275,7 +274,7 @@ def test_an_unchanged_kept_member_is_served_without_hashing_it_again(
 
     source = _source(tmp_path, _FILES)
     image = _image(tmp_path, source)
-    _age(image)
+    _age(monkeypatch)
     ctx = _ctx()
     assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
     made = []
@@ -318,7 +317,9 @@ def test_a_same_size_edit_inside_one_mtime_tick_after_the_keep_is_refused(
 
 
 @_KEEPS
-def test_an_in_place_rewrite_with_its_mtime_restored_is_refused(tmp_path: Path) -> None:
+def test_an_in_place_rewrite_with_its_mtime_restored_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """An old (trusted) member rewritten in place with the same size and its mtime put
     back with os.utime keeps inode, size and mtime; its ctime moves, so the stamp no
     longer matches and read_sealed refuses it."""
@@ -326,7 +327,7 @@ def test_an_in_place_rewrite_with_its_mtime_restored_is_refused(tmp_path: Path) 
 
     source = _source(tmp_path, _FILES)
     image = _image(tmp_path, source)
-    _age(image)
+    _age(monkeypatch)
     ctx = _ctx()
     assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
     member = image / "skills" / "a" / "SKILL.md"
@@ -427,7 +428,7 @@ def test_a_member_edited_while_it_is_read_is_refused(
 
     source = _source(tmp_path, _FILES)
     image = _image(tmp_path, source)
-    _age(image)
+    _age(monkeypatch)
     ctx = _ctx()
     assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
     member = image / "skills" / "a" / "SKILL.md"
@@ -487,6 +488,35 @@ def test_a_racy_member_is_not_trusted_after_one_read_inside_its_tick(
     coarse = os.stat(member)
     original = member.read_bytes()
     with open(member, "r+b") as handle:  # same inode, same size, same tick
+        handle.write(b"x" * len(original))
+    real_fstat = os.fstat
+    monkeypatch.setattr(os, "fstat", lambda fd: coarse if fd >= 0 else real_fstat(fd))
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        read_sealed(member)
+
+
+@_KEEPS
+def test_an_old_mtime_with_a_recent_ctime_is_still_racy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """copy2 keeps an old mtime while the copy's ctime is recent: a member is trusted
+    only when both have aged out, so a same-size edit inside the ctime tick (coarse
+    filesystem, simulated at the os.fstat boundary) is still refused."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    old = time.time_ns() - 10_000_000_000
+    for path in image.rglob("*"):
+        if path.is_file():
+            os.utime(path, ns=(old, old))  # mtime old, ctime now
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    member = image / "skills" / "a" / "SKILL.md"
+    coarse = os.stat(member)
+    original = member.read_bytes()
+    with open(member, "r+b") as handle:  # same inode, same size, same ctime tick
         handle.write(b"x" * len(original))
     real_fstat = os.fstat
     monkeypatch.setattr(os, "fstat", lambda fd: coarse if fd >= 0 else real_fstat(fd))
