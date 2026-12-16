@@ -189,10 +189,10 @@ _SWITCH_READERS = {
     ("commands/_helpers.py", "refuse_no_policy_with_selected_source"): "refuses",
     ("install/phases/policy_gate.py", "_is_policy_disabled"): "refuses",
     ("personal/plan.py", "_project_policy"): "refuses",
-    ("policy/install_preflight.py", "enforced_entry_policy"): "refuses",
+    ("policy/install_preflight.py", "enforced_entry_policy"): "install refuses at entry",
     ("policy/admin_source.py", "refuse_disabled_under_required_admin"): "the owner",
     ("policy/discovery.py", "discover_policy_with_chain"): "wrapped by with_admin_layer",
-    ("policy/admin_source.py", "with_admin_layer"): "refuses",
+    ("policy/admin_source.py", "with_admin_layer"): "returns composed, which refuses",
     ("policy/admin_source.py", "composed"): "refuses",
     ("commands/audit.py", "_resolve_fail_on_drift"): "audit refuses at entry",
     ("install/noop_diff.py", "_policy_admits"): "install and update refuse at entry",
@@ -214,18 +214,40 @@ def test_every_reader_of_the_switch_names_a_refused_bypass() -> None:
             assert _calls_in(module, function) & _REFUSERS, (module, function)
 
 
+_NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
+def _own_calls(node: ast.AST) -> set[str]:
+    """Calls made by *node*'s own body: a call inside a nested function, lambda or
+    class does not run when the function does, so it never counts (#6724 L3)."""
+    found = set()
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, _NESTED):
+            continue
+        if isinstance(child, ast.Call):
+            func = child.func
+            found.add(func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", ""))
+        found |= _own_calls(child)
+    return found
+
+
 def _calls_in(module: str, function: str) -> set[str]:
     tree = ast.parse((_SRC / module).read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == function:
-            return {
-                call.func.attr
-                if isinstance(call.func, ast.Attribute)
-                else getattr(call.func, "id", "")
-                for call in ast.walk(node)
-                if isinstance(call, ast.Call)
-            }
+            return _own_calls(node)
     return set()
+
+
+def test_a_refuser_call_hidden_in_a_nested_function_does_not_count() -> None:
+    tree = ast.parse(
+        "def reader():\n"
+        "    def later():\n"
+        "        refuse_disabled_under_required_admin(no_policy=False)\n"
+        "    return policy_disabled_by_env()\n"
+    )
+
+    assert _own_calls(tree.body[0]) & _REFUSERS == set()
 
 
 def test_the_resolver_never_resolves_a_refused_switch_silently(monkeypatch, tmp_path) -> None:

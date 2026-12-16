@@ -125,3 +125,66 @@ def test_a_dangling_link_at_the_admin_path_is_refused_never_absent(tmp_path) -> 
         admin_source.read_trusted(tmp_path / "policy.yml", system=False)
 
     assert not isinstance(raised.value, admin_source.AdminFileAbsent)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX walk")
+def test_a_failing_anchor_reopen_is_refused_and_never_closes_twice(tmp_path, monkeypatch) -> None:
+    """An absolute link target restarts the walk at /: if that open fails, the reader
+    refuses (no traceback) and closes each descriptor once (#6724 R9)."""
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "policy.yml").write_text("name: admin\nversion: '1.0'\n", encoding="utf-8")
+    (tmp_path / "abs").symlink_to(real, target_is_directory=True)
+    real_open, real_close, live, twice, anchors = os.open, os.close, set(), [], []
+
+    def opening(path, flags, *args, **kwargs):
+        if str(path) == "/" and "dir_fd" not in kwargs:
+            anchors.append(path)
+            if len(anchors) == 2:
+                raise PermissionError(13, "denied", "/")
+        fd = real_open(path, flags, *args, **kwargs)
+        live.add(fd)
+        return fd
+
+    def closing(fd):
+        if fd not in live:
+            twice.append(fd)
+        live.discard(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(os, "open", opening)
+    monkeypatch.setattr(os, "close", closing)
+
+    with pytest.raises(admin_source.AdminPolicyRefused):
+        admin_source.read_trusted(tmp_path / "abs" / "policy.yml", system=False)
+
+    assert twice == [], twice
+
+
+_ROOT = pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() != 0, reason="only root can hand a link to another owner"
+)
+
+
+@_ROOT
+@pytest.mark.parametrize("link_owner", [0, 65534])
+def test_a_link_in_a_shared_sticky_directory_must_be_a_trusted_owners(
+    tmp_path, link_owner: int
+) -> None:
+    """Anyone may create a link in /tmp-like directories: there the link's own owner
+    must be trusted, or the reader refuses (#6724 R7)."""
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "policy.yml").write_text("name: admin\nversion: '1.0'\n", encoding="utf-8")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    link = shared / "dir"
+    link.symlink_to("../real", target_is_directory=True)
+    os.lchown(link, link_owner, link_owner)
+    shared.chmod(0o1777)
+
+    if link_owner == 0:
+        assert admin_source.read_trusted(link / "policy.yml", system=False)
+    else:
+        with pytest.raises(admin_source.AdminPolicyRefused, match="another user placed"):
+            admin_source.read_trusted(link / "policy.yml", system=False)
