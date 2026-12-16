@@ -1092,3 +1092,73 @@ def test_audit_checks_each_file_under_a_directory_only_claim(
     lines = [line for line in drifted.stderr.splitlines() if "generated-marking" in line]
     assert len(lines) == 1 and "has a stale APM block" in lines[0], _evidence(drifted)
     assert world.attributes.read_text(encoding="utf-8") == missing
+
+
+def test_the_decide_diagnostic_never_calls_a_stale_block_a_no_op(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6415: APM_INSTALL_FAST_PATH=decide counts block freshness. A current block is a
+    no-op; a stale one is reported as a change, and deciding writes nothing."""
+    from apm_cli.install.fast_entry import DECIDE_EXIT
+
+    tree = build_tree(TREE_RECIPES["tree-10"], tmp_path / "tree")
+    with serve_offline(tree, tmp_path / "world") as served:
+        project = tmp_path / "project"
+        shutil.copytree(tree.project, project)
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        env = {k: v for k, v in served.env.items() if k not in _NO_HIT}
+        runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=600)
+
+        def install(mode: str) -> CommandResult:
+            if mode != "decide":
+                return runner.run(
+                    ("install",), cwd=project, env={**env, "APM_INSTALL_FAST_PATH": mode}
+                )
+            from tests.utils.lifecycle_evidence import expect_output_violation
+
+            why = f"the decide seam exits DECIDE_EXIT={DECIDE_EXIT} by design; the cell asserts it"
+            with expect_output_violation("I8", reason=why):
+                return runner.run(
+                    ("install",), cwd=project, env={**env, "APM_INSTALL_FAST_PATH": mode}
+                )
+
+        assert install("verdict").returncode == 0
+        attributes = project / ".gitattributes"
+        block = attributes.read_bytes()
+        assert block.count(b" linguist-generated\n") >= 10, block
+
+        current = install("decide")
+        assert current.returncode == DECIDE_EXIT, _evidence(current)
+        assert "install fast path: no-op" in current.stderr, _evidence(current)
+
+        lines = block.splitlines(keepends=True)
+        stale = b"".join(line for line in lines if line != lines[1])
+        attributes.write_bytes(stale)
+        tree_before = _tree(project)
+
+        decided = install("decide")
+
+        assert decided.returncode == DECIDE_EXIT, _evidence(decided)
+        assert "install fast path:" in decided.stderr, _evidence(decided)
+        assert "no-op" not in decided.stderr, _evidence(decided)
+        assert attributes.read_bytes() == stale and _tree(project) == tree_before
+
+
+@pytest.mark.parametrize(("damaged", "named"), _DAMAGED)
+def test_a_damaged_file_refusal_line_carries_the_error_symbol(
+    tmp_path: Path, apm_binary_path: Path, damaged: bytes, named: str
+) -> None:
+    """#6415: the damaged-file refusal is one line that starts with [x]."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.attributes.write_bytes(damaged)
+
+    result = world.apm("install")
+
+    said = result.stdout + result.stderr
+    lines = [
+        line for line in said.splitlines() if ".gitattributes" in line and named in line.lower()
+    ]
+    assert result.returncode == 1 and len(lines) == 1, _evidence(result)
+    assert lines[0].startswith("[x] "), _evidence(result)
+    assert world.attributes.read_bytes() == damaged
