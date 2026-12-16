@@ -74,6 +74,7 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     _record_withheld,
     _withhold_imported_hooks,
     _write_hinted,
+    kept_render,
     local_remedy,
     merged_config_files,
     name_conflict_withholds,
@@ -794,11 +795,10 @@ def keep_edited_promoted(ctx, conflicts) -> list:
         if claim is None or current is None or claim[1] == f"sha256:{current}":
             remaining.append(conflict)
         elif conflict.path not in kept:
-            kept.append(conflict.path)
+            kept.append(kept_render(ctx, conflict))
             named.append((conflict.path, conflict.package))
-    # Each keeps its one "Kept ... edited" line here, as the lock records the team's
-    # render for it (F-C) and cleanup no longer sees it; the generic skipped-files
-    # count never names it again and the summary counts it (R8b).
+    # Each keeps its one "Kept ... edited" line here: the lock records the team's render
+    # (F-C), cleanup and the skipped-files count never name it; the summary does (R8b).
     ctx.promoted_kept = (*getattr(ctx, "promoted_kept", ()), *kept)
     if kept and ctx.diagnostics is not None:
         from apm_cli.integration.cleanup_verdict import kept_file_line
@@ -884,8 +884,9 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
     root = ctx.project_root
     local = set(getattr(ctx, "local_deployed_files", ()) or ())
     _note_exclude(ctx, produced)
-
-    reconciled = {record.active_owner for record in records.values()}
+    reconciled = {r.active_owner for r in records.values()} | set(
+        ctx.package_completed_reintegrations
+    )
 
     def publish() -> None:
         previous = load_receipt(root)
@@ -902,7 +903,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
         }
         # Local .apm/ outputs of this run are routed next (route_personal_local).
         retired = retire_personal(root, keep | local | set(produced))
-        name_kept_personal(ctx, retired.kept_edited)
+        name_kept_personal(ctx, retired)
         current = load_receipt(root)
         current.update(personal_entries(root, produced))
         save_receipt(root, current)

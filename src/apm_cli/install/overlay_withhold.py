@@ -293,8 +293,12 @@ def name_kept_personal(ctx, kept: Iterable[str]) -> None:
     Uninstall and ``apm targets remove --local`` name theirs; an install that
     stops deploying a file the developer changed says so the same way.
     """
-    if not kept or not getattr(ctx, "logger", None):
+    if not getattr(ctx, "logger", None):
         return
+    if hasattr(kept, "unknown_lines"):  # a RetireResult: name what unknown tracking kept
+        for line in kept.unknown_lines():
+            ctx.logger.warning(line)
+        kept = kept.kept_edited
     from apm_cli.core.remediation import kept_note
 
     for path in kept:
@@ -359,7 +363,7 @@ def retire_unstated(ctx, gone: set[str]) -> None:
             f"Removed {len(retired.deleted)} personal file(s) of {', '.join(sorted(gone))}: "
             "no --target names it now and it is not saved for this clone.",
         )
-    name_kept_personal(ctx, retired.kept_edited)
+    name_kept_personal(ctx, retired)
 
 
 def unstated_receipt(project_root: Path, manifest) -> set[str]:
@@ -421,6 +425,9 @@ def note_personal_changes(ctx, previous, current, deleted) -> None:
     record = getattr(getattr(ctx, "logger", None), "record_personal_changes", None)
     if record is not None and written + len(deleted):
         record(written + len(deleted))
+    from apm_cli.install.overlay_state import name_shared_exclusion
+
+    name_shared_exclusion(ctx, sorted(set(current) - set(previous)))
 
 
 def _read_hinted(project_root: Path) -> set[str]:
@@ -451,3 +458,18 @@ def new_harness_hints(
     if new:
         _write_hinted(project_root, hinted | set(new))
     return [f"Found {name} ({detected.source}); {local_remedy(name)}" for name in new]
+
+
+def kept_render(ctx, conflict) -> str:
+    """Record what this run renders at a promoted harness's kept edit, and return its
+    path: the lock records the package as it is now, never the receipt's older render,
+    so a teammate's --frozen replays it (#6608 8eW4)."""
+    if conflict.planned is not None:
+        import hashlib
+
+        try:
+            digest = hashlib.sha256(conflict.planned()).hexdigest()
+            ctx.promoted_render[conflict.path] = f"sha256:{digest}"
+        except OSError:
+            pass  # the receipt's digest stays; a teammate's --frozen names the mismatch
+    return conflict.path

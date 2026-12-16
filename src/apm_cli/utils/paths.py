@@ -189,10 +189,17 @@ def nearest_git_entry(resolved: Path) -> Path | None:
     entry of any kind, or ``None``: one lstat per folder, walked once per process.
 
     Callers that act on the entry lstat it again (it may be a link to refuse, or gone).
+    Only a missing entry is absent: a ``.git`` that cannot be examined stops the walk
+    here, so the caller's own lstat names why instead of reaching a parent checkout.
     """
     for candidate in (resolved, *resolved.parents):
-        if os.path.lexists(candidate / ".git"):
-            return candidate
+        try:
+            os.lstat(candidate / ".git")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            pass
+        return candidate
     return None
 
 

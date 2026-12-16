@@ -315,6 +315,8 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
             ),
             symbol="warning",
         )
+    for line in retired.unknown_lines() if retired is not None else ():
+        _rich_warning(line, symbol="warning")
     shown = ", ".join(harnesses) if harnesses else "none"
     _rich_success(f"Your harnesses in this clone: {shown} (not in apm.yml or apm.lock.yaml)")
     if action == "add":

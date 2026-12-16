@@ -304,15 +304,23 @@ def _shape_contains(old: Any, new: Any) -> bool:
     """Whether *new* keeps every key path of *old* with the same JSON type (rule (e),
     QL 07:20): an additive superset under one schema_version is compatible, while a
     removed or retyped key is not. List elements compare the same way: each element
-    shape of *old* is kept, possibly with keys added, by some element of *new*."""
+    shape of *old* is kept, possibly with keys added, by some element of *new*, and
+    every element of *new* extends some element shape of *old*."""
     if isinstance(old, dict):
         return isinstance(new, dict) and all(
             key in new and _shape_contains(shape, new[key]) for key, shape in old.items()
         )
     if isinstance(old, list):
-        kept = [json.loads(shape) for shape in new] if isinstance(new, list) else None
-        return kept is not None and all(
-            any(_shape_contains(json.loads(shape), other) for other in kept) for shape in old
+        if not isinstance(new, list):
+            return False
+        before = [json.loads(shape) for shape in old]
+        after = [json.loads(shape) for shape in new]
+        # Each old element shape is kept by some new element, and (#6608 8eXy) every new
+        # element extends some old shape: one unchanged element never masks a retyped or
+        # removed key in another. An empty old list constrains nothing.
+        return all(any(_shape_contains(shape, other) for other in after) for shape in before) and (
+            not before
+            or all(any(_shape_contains(shape, other) for shape in before) for other in after)
         )
     return old == new
 

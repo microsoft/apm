@@ -78,7 +78,7 @@ def adopt_personal_receipts(
             session._migrated[key], session._dirty = value, True
         if held:
             adopted.add(value)
-        elif locked and os.path.lexists(path):
+        elif locked and _not_absent(path):
             if kept is not None:
                 kept.add(value)
             elif refused is not None:
@@ -86,8 +86,19 @@ def adopt_personal_receipts(
         # A skill folder is APM's while each receipted member in it is unedited or gone
         # (a gone member is redeployed); one edited member keeps the folder the user's.
         for folder in skill_dir_entry(path, session.root, record.locator.target, targets):
-            folders[folder] = folders.get(folder, True) and (held or not os.path.lexists(path))
+            folders[folder] = folders.get(folder, True) and (held or not _not_absent(path))
     return frozenset(adopted | {folder for folder, apm in folders.items() if apm})
+
+
+def _not_absent(path: Path) -> bool:
+    """Only a missing entry is gone: one that cannot be examined is kept as the user's."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass
+    return True
 
 
 def _same_claim(entry: Any, owner: str, content_hash: str) -> bool:

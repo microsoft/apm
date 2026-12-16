@@ -70,6 +70,37 @@ def git_dir(project_root: Path) -> Path | None:
     return Path(done.stdout.decode("utf-8").strip())
 
 
+# Characters of paths per `git ls-files` call: far below Windows' 32767-char command
+# line, whatever the path lengths (`ls-files` reads no pathspec from stdin).
+_LS_FILES_ARGV_CHARS = 8000
+
+
+def _ls_files(project_root: Path, wanted: list[str]) -> set[str] | None:
+    """Every path ``git ls-files -z -- <wanted>`` lists, in argv-bounded batches.
+
+    ``None`` outside any repository; raises :class:`TrackingUnknownError` when any
+    batch fails, so a partial answer is never read as complete (FGRHM).
+    """
+    listed: set[str] = set()
+    batch: list[str] = []
+    size = 0
+    for index, path in enumerate(wanted):
+        batch.append(path)
+        size += len(path) + 1
+        if index + 1 < len(wanted) and size + len(wanted[index + 1]) < _LS_FILES_ARGV_CHARS:
+            continue
+        done = git_run(project_root, "ls-files", "-z", "--", *batch)
+        batch, size = [], 0
+        if done is None:
+            raise TrackingUnknownError("git could not run")
+        if done.returncode != 0:
+            if b"not a git repository" in done.stderr:
+                return None
+            raise TrackingUnknownError(f"git ls-files exited {done.returncode}")
+        listed |= {item for item in done.stdout.decode("utf-8").split("\0") if item}
+    return listed
+
+
 def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     """The subset of project-relative *paths* git tracks (one batched call).
 
@@ -81,14 +112,9 @@ def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
         return frozenset()
     # Paths relative to the project, not the repository root: a project in a
     # monorepo subfolder compares like for like.
-    done = git_run(project_root, "ls-files", "-z", "--", *wanted)
-    if done is None:
-        raise TrackingUnknownError("git could not run")
-    if done.returncode != 0:
-        if b"not a git repository" in done.stderr:
-            return frozenset()  # outside any repository nothing is tracked
-        raise TrackingUnknownError(f"git ls-files exited {done.returncode}")
-    listed = {path for path in done.stdout.decode("utf-8").split("\0") if path}
+    listed = _ls_files(project_root, wanted)
+    if listed is None:
+        return frozenset()  # outside any repository nothing is tracked
     return frozenset(
         path
         for path in wanted
@@ -108,12 +134,10 @@ def tracked_under(project_root: Path, roots: Iterable[str]) -> frozenset[str]:
     wanted = sorted({root.rstrip("/") for root in roots if root})
     if not wanted:
         return frozenset()
-    done = git_run(project_root, "ls-files", "-z", "--", *wanted)
-    if done is None:
-        raise TrackingUnknownError("git could not run")
-    if done.returncode != 0:
-        raise TrackingUnknownError(f"git ls-files exited {done.returncode}")
-    return frozenset(path for path in done.stdout.decode("utf-8").split("\0") if path)
+    listed = _ls_files(project_root, wanted)
+    if listed is None:
+        raise TrackingUnknownError("not a git repository")
+    return frozenset(listed)
 
 
 def state_path(project_root: Path, *, create: bool = False) -> Path | None:
@@ -330,6 +354,17 @@ class ReceiptEntry:
 class RetireResult:
     deleted: tuple[str, ...] = ()
     kept_edited: tuple[str, ...] = ()
+    kept_unknown: tuple[str, ...] = ()  # kept because git could not say what it tracks
+    unknown: str = ""
+
+    def unknown_lines(self) -> list[str]:
+        """One kept line per file retirement kept because tracking was unknown (#6608)."""
+        from apm_cli.core.remediation import kept_note
+
+        return [
+            kept_note(path, f"git could not say whether it is tracked ({self.unknown})")
+            for path in self.kept_unknown
+        ]
 
 
 def _root_identity(project_root: Path) -> list:
@@ -670,11 +705,10 @@ def _root_offset(project_root: Path, root: str) -> str | None:
 
 def _worktree_root(project_root: Path) -> Path:
     """The working tree holding *project_root*: the nearest folder with a ``.git``."""
+    from apm_cli.utils.paths import nearest_git_entry
+
     project = project_root.resolve()
-    for candidate in (project, *project.parents):
-        if os.path.lexists(candidate / ".git"):
-            return candidate
-    return project
+    return nearest_git_entry(project) or project  # unexaminable is not absent
 
 
 def _offset(project_root: Path) -> str:
@@ -784,8 +818,9 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     wanted = set(keep)
     try:
         tracked = tracked_paths(project_root, receipt) | lock_claims(project_root)
-    except TrackingUnknownError:
-        return RetireResult((), ())  # git cannot say what it tracks: delete nothing (E_n8W)
+    except TrackingUnknownError as unknown:  # git cannot say what it tracks: delete nothing
+        held = tuple(sorted(name for name in receipt if name not in wanted))
+        return RetireResult((), (), held, str(unknown))
     remaining: dict[str, ReceiptEntry] = {}
     deleted: list[str] = []
     edited: list[str] = []
@@ -872,7 +907,7 @@ def retire_uninstalled(project_root: Path, lockfile) -> list[str]:
             "Delete it yourself if you no longer need it.",
         )
         for path in result.kept_edited
-    ]
+    ] + result.unknown_lines()
 
 
 def _lock_roots(project_root: Path) -> frozenset[str]:
@@ -921,3 +956,20 @@ def promoted_harness(project_root: Path, path: str, team: Iterable[str]) -> str 
     stashed = (section.get("files") or {}).get(path) if isinstance(section, dict) else None
     harness = stashed.get("harness") if isinstance(stashed, dict) else None
     return harness if harness in current else None
+
+
+def name_shared_exclusion(ctx, added: list[str]) -> None:
+    """Linked worktrees share one exclude file, so a newly excluded personal path is
+    ignored in every other worktree too (#6608 FDbE3): never silent, one [!] line."""
+    if not added or not getattr(ctx, "logger", None):
+        return
+    done = git_run(ctx.project_root, "worktree", "list", "--porcelain")
+    if done is None or done.returncode != 0:
+        return
+    if done.stdout.decode("utf-8", "replace").count("worktree ") < 2:
+        return
+    verb = "is" if len(added) == 1 else "are"
+    ctx.logger.warning(
+        f"{', '.join(added)} {verb} also ignored in this repo's other worktrees "
+        f"(they share {EXCLUDE_DISPLAY})."
+    )
