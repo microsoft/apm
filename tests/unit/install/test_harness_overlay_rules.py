@@ -284,3 +284,36 @@ def test_no_hint_when_nothing_new_is_found(tmp_path: Path, home: Path) -> None:
     detected = PersonalChoice(("cursor",), overlay.SOURCE_HOME)
 
     assert overlay.new_harness_hints(project, ["cursor"], [], detected) == []
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "mkfifo"), reason="POSIX FIFO")
+def test_a_fifo_at_the_clone_state_path_never_blocks_the_read(tmp_path: Path) -> None:
+    """#6608 (#6628 review): the per-clone state is read only as a regular file."""
+    import os
+    import threading
+
+    from apm_cli.install import overlay_state
+
+    # A git checkout written by hand: a unit module spawns no process.
+    for folder in (".git/objects", ".git/refs/heads"):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    state = overlay_state.state_path(tmp_path, create=True)
+    os.mkfifo(state)
+    answers: list = []
+    reader = threading.Thread(
+        target=lambda: answers.append(overlay.read_saved_choice(tmp_path)), daemon=True
+    )
+    reader.start()
+    reader.join(timeout=5)
+    assert not reader.is_alive(), "reading the clone state blocked on a FIFO"
+    assert answers == [None]
+
+
+def test_a_regular_clone_state_is_still_read(tmp_path: Path) -> None:
+    """Control: a saved choice in a regular state file is read back."""
+    for folder in (".git/objects", ".git/refs/heads"):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    overlay.save_choice(tmp_path, ["cursor"])
+    assert overlay.read_saved_choice(tmp_path) == ("cursor",)
