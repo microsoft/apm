@@ -5,6 +5,11 @@
 # listed (Claude: the `claude -p` init event; Copilot: `copilot skill list`;
 # Pi: its RPC `get_commands` lists the skill and prompt template from its
 # standard dirs, with PI_CODING_AGENT_DIR as the user-scope sandbox, #2908).
+# Strict-mode cells (#5750, scripts/real_harness/strict_cells.py) repeat the
+# load check under a root-owned managed-settings policy, cold and warm; upgrade
+# cells (#5749, upgrade_cells.py, journey J29) follow a plugin v1 -> v2 -> rollback.
+# Every plugin cell also compares `apm list -f json` with what the harness
+# reported (#5751, list_agreement.py); a disagreement fails `probe.py check`.
 # See scripts/real_harness/probe.py.
 #
 # Red-first oracle: scripts/real_harness/expected.json holds the expected
@@ -61,6 +66,8 @@ on:
       - src/apm_cli/integration/hook_native_formats.py
       - src/apm_cli/install/local_bundle_hook_configs.py
       - src/apm_cli/install/local_bundle_hook_trust.py
+      # apm list -f json readers (#5751): compared with what each harness reports.
+      - src/apm_cli/lens/**
 
 permissions:
   contents: read
@@ -168,6 +175,17 @@ jobs:
             python3 scripts/real_harness/probe.py run --harness copilot --out "$RUNNER_TEMP/rh" \
               --scope project --env hooks
           fi
+          if [ "$HARNESS" != pi ]; then
+            # #5750: strict-mode cells write a root-owned managed-settings file under
+            # /etc on this throwaway runner (opt-in below) and remove it after each cell.
+            RH_WRITE_MANAGED_SETTINGS=1 python3 scripts/real_harness/probe.py run \
+              --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
+              --env strict-permissive-apm --env strict-remote-only-apm \
+              --env strict-remote-only-vendor --env strict-disabled-apm
+            # #5749 (journey J29): v1 -> update v2 -> edit -> rollback, a session per step.
+            python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
+              --scope project --env upgrade
+          fi
           if [ "$HARNESS" = claude ]; then
             python3 scripts/real_harness/probe.py run --harness claude --out "$RUNNER_TEMP/rh" \
               --scope project --env tui-untrusted --env headless-rerun --env headless-abspath \
@@ -218,7 +236,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/evidence"
           cd "$RUNNER_TEMP/rh"
           shopt -s nullglob
-          for path in */cell.json */logs */markers */home/.claude */home/.claude.json \
+          for path in */cell.json */*/cell.json */logs */markers */home/.claude */home/.claude.json \
               */home/.copilot/settings.json */pi-agent/skills */pi-agent/prompts */pi-agent/mcp.json \
               */work/*/.pi */work/*/.agents/skills */work/*/.claude */work/*/.github \
               */work/*/apm.yml */work/*/apm.lock.yaml; do
@@ -241,10 +259,15 @@ jobs:
 
       - name: Check verdicts against expected.json
         env:
+          HARNESS: ${{ matrix.harness }}
           SESSION: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
         run: |
           # A session run holds the token, so a BLOCKED cell fails instead of passing.
           if [ "$SESSION" = true ]; then set -- --fail-blocked; fi
+          # A strict-mode (#5750) or upgrade (#5749) cell that never ran fails as missing.
+          if [ "$HARNESS" != pi ]; then
+            set -- "$@" --require "$HARNESS-strict-" --require "$HARNESS-upgrade-"
+          fi
           python3 scripts/real_harness/probe.py check "$RUNNER_TEMP/rh" "$@"
 
   # Copilot pins without a token (pull requests, other branches): listing cells

@@ -685,7 +685,8 @@ class TestEnforceFrozenDeployedHashes:
         return _make_request(project_dir=tmp_path, manifest_deps=[])
 
     def test_drifted_deployed_file_names_the_rerender_remedy(self, tmp_path: Path):
-        """After deploy, drift is a rendering change: an edit is refused before deploy (#6377)."""
+        """After deploy, drift without a retired-renderer proof gets the restore remedy:
+        its lock hash may have been edited with it (RA-020; a proven retired render is kept)."""
         from apm_cli.utils.content_hash import compute_file_hash
 
         req = self._project(tmp_path, b"edited\n", recorded=None)
@@ -698,9 +699,9 @@ class TestEnforceFrozenDeployedHashes:
             f"  - {self._SKILL}: expected {_DEPLOYED_HASH}, observed {observed}"
         ]
         assert exc.value.tip == (
-            "Tip: apm.lock.yaml records 1 file(s) in a rendering this APM version no longer "
-            "writes; run 'apm install --no-frozen' to adopt the new rendering (keeping --root "
-            "DIR or --global if specified), then commit the result"
+            "Tip: 1 file(s) differ from what the locked packages render; move the listed "
+            "files aside, then run 'apm install --no-frozen' to restore the locked content, "
+            "then commit the result"
         )
         assert "apm export-patch" not in exc.value.tip
 
@@ -909,3 +910,103 @@ class TestResolveFrozen:
     def test_resolve_intent_stays_non_frozen_under_ci(self, tmp_path: Path, intent: object) -> None:
         root = self._root(tmp_path, locked=True)
         assert resolve_frozen(None, intent, False, root, environ={"CI": "true"}) is False
+
+
+def _printed_restore(tip: str) -> str:
+    """The command the frozen restore tip prints, exactly as printed, in the delimiter
+    Remediation.option chooses for it (single quotes, double when it holds one)."""
+    import re
+
+    from apm_cli.core.remediation import delimiter
+
+    match = re.search(r"then run (['\"])(.*)\1 to restore the locked content", tip)
+    assert match is not None, tip
+    assert match.group(1) == delimiter(match.group(2)), tip
+    return match.group(2)
+
+
+@pytest.mark.parametrize(
+    ("user_scope", "root", "argv"),
+    [
+        (False, None, ["apm", "install", "--no-frozen"]),
+        (True, None, ["apm", "install", "--no-frozen", "-g"]),
+        (False, "out dir", ["apm", "install", "--no-frozen", "--root", "out dir"]),
+    ],
+    ids=["project", "global", "root"],
+)
+def test_the_frozen_restore_tip_keeps_the_invocation_scope(user_scope, root, argv):
+    """RA-020: the printed restore names --no-frozen in the invocation's scope, so run as
+    printed it restores the deployment the frozen install judged (-g or --root DIR)."""
+    import shlex
+
+    from apm_cli.install.local_edits import frozen_deployed_tip
+
+    tip = frozen_deployed_tip(
+        [object()],
+        [],
+        repair="Tip: repair.",
+        user_scope=user_scope,
+        root=Path(root) if root else None,
+    )
+
+    assert shlex.split(_printed_restore(tip)) == argv
+    if user_scope:  # RA-049: the user scope has no project repo to commit to
+        assert tip.endswith("to restore the locked content") and "commit" not in tip
+    else:
+        assert tip.endswith("then commit the result")
+
+
+def test_the_frozen_tip_takes_its_scope_from_the_user_workspace_owner(tmp_path, monkeypatch):
+    """The frozen install's scope comes from core.scope.is_user_workspace, the one owner of
+    "is this folder the user metadata workspace": a lockfile there gets the -g restore."""
+    import shlex
+
+    from apm_cli.install.local_edits import frozen_deployed_tip
+
+    monkeypatch.setattr("apm_cli.core.scope.is_user_workspace", lambda root: root == tmp_path)
+
+    tip = frozen_deployed_tip([object()], [], tmp_path / "apm.lock.yaml", repair="Tip: repair.")
+
+    assert shlex.split(_printed_restore(tip)) == ["apm", "install", "--no-frozen", "-g"]
+
+
+@pytest.mark.parametrize(
+    ("root", "word"),
+    [
+        ("C:\\proj\\app", "C:\\proj\\app"),
+        ("C:\\my proj", "'C:\\my proj'"),
+        ("C:\\$NAME", "'C:\\$NAME'"),
+        ("C:\\a`b", "'C:\\a`b'"),
+        ("C:\\it's", "'C:\\it''s'"),
+    ],
+    ids=["plain", "space", "dollar", "backtick", "single-quote"],
+)
+def test_a_windows_root_word_is_a_powershell_literal(root: str, word: str):
+    """On Windows the word is the bare path when nothing in it is special, else a
+    PowerShell single-quoted literal with ' doubled; never double quotes, inside which
+    PowerShell expands '$NAME' and backtick escapes (#6713)."""
+    from apm_cli.install.local_edits import _root_word
+
+    assert _root_word(root, windows=True) == word
+
+
+@pytest.mark.parametrize(
+    ("command", "outer"),
+    [
+        ("apm install --root '/tmp/out dir'", '"'),
+        ("apm install --skill '.claude/skills/a/$(touch PWNED)'", "'"),
+        ("apm install --root '/tmp/a`b'", "'"),
+        ("apm install --root '/tmp/it'\\''s'", "'"),
+        ("apm install --root '/tmp/out\"dir'", "'"),
+        ("apm install --root '/tmp/apm!x'", "'"),
+        ("apm install --no-frozen", "'"),
+    ],
+    ids=["space", "substitution", "backtick", "single-quote", "double-quote", "history", "plain"],
+)
+def test_the_double_delimiter_never_wraps_text_a_shell_would_expand(command: str, outer: str):
+    """#6713: a printed command is wrapped in double quotes only when it holds a quoted word
+    and nothing a double-quoted string interprets ($, a backtick, a backslash, a double
+    quote, !), so pasting it together with its delimiters runs nothing it spells."""
+    from apm_cli.core.remediation import delimiter
+
+    assert delimiter(command) == outer

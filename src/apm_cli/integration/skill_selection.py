@@ -131,7 +131,10 @@ def _apm_layout_skills(root: Path) -> tuple[DiscoveredSkill, ...]:
                 folder / "SKILL.md", DEFAULT_LIMITS.max_frontmatter_bytes
             )
             metadata = loads_frontmatter(block).metadata if block else {}
-        except Exception:  # an unreadable SKILL.md answers only to its folder name
+        except Exception as exc:  # an unreadable SKILL.md answers only to its folder name
+            from apm_cli.utils.sealed_probe import reraise_integrity
+
+            reraise_integrity(exc)  # an edited sealed member is refused, never renamed
             metadata = {}
         title = metadata.get("name") if isinstance(metadata, dict) else None
         found.append(

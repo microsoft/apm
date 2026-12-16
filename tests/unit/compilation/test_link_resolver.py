@@ -1244,6 +1244,107 @@ class TestResolveLinksForCompilation:
         result = resolver.resolve_links_for_compilation("text", source_file, out_dir)
         assert result == "text"
 
+    def test_a_dependency_read_from_outside_the_project_is_bounded_by_its_own_package(
+        self, tmp_path: Path
+    ) -> None:
+        """#6035: a dependency beside the project (not under apm_modules) keeps its own
+        package bound: its sibling context link resolves, and a link reaching into the
+        consumer project is left as written and named."""
+        project = tmp_path / "project"
+        (project / ".apm" / "context").mkdir(parents=True)
+        (project / ".apm" / "context" / "secret.context.md").write_text("secret\n")
+        package = tmp_path / "pkg"
+        rule = package / ".apm" / "instructions" / "style.instructions.md"
+        rule.parent.mkdir(parents=True)
+        rule.write_text("rules\n")
+        (package / ".apm" / "context").mkdir()
+        (package / ".apm" / "context" / "notes.context.md").write_text("notes\n")
+        into_project = "../../../project/.apm/context/secret.context.md"
+        resolver = UnifiedLinkResolver(project)
+
+        result = resolver.resolve_instruction_links(
+            f"[notes](../context/notes.context.md) [secret]({into_project})",
+            rule,
+            project / "AGENTS.md",
+        )
+
+        assert "[notes](../pkg/.apm/context/notes.context.md)" in result
+        assert f"[secret]({into_project})" in result
+        assert [link for _, link in resolver.escaped_links] == [into_project]
+        assert (project / ".apm" / "context" / "secret.context.md").read_text() == "secret\n"
+
+    def test_a_missing_in_package_context_link_is_not_named_as_leaving_the_package(
+        self, tmp_path: Path
+    ) -> None:
+        """A local instruction's ../context link points inside the project; a missing target
+        is not an escape, even though its project-root reading would be. A link that leaves
+        the package from the instruction's own folder is still named."""
+        project = tmp_path / "project"
+        rule = project / ".apm" / "instructions" / "style.instructions.md"
+        rule.parent.mkdir(parents=True)
+        rule.write_text("rules\n")
+        outside = "../../../outside.context.md"
+        (tmp_path / "outside.context.md").write_text("outside\n")
+        resolver = UnifiedLinkResolver(project)
+
+        result = resolver.resolve_instruction_links(
+            f"[api](../context/api.context.md) [out]({outside})", rule, project / "AGENTS.md"
+        )
+
+        assert "[api](../context/api.context.md)" in result
+        assert f"[out]({outside})" in result
+        assert [link for _, link in resolver.escaped_links] == [outside]
+        # Resolving reads nothing outside and writes nothing: no file appears, none changes.
+        assert not (project / ".apm" / "context" / "api.context.md").exists()
+        assert (tmp_path / "outside.context.md").read_text() == "outside\n"
+
+    @pytest.mark.parametrize("inward", [False, True], ids=["outward", "inward"])
+    def test_a_project_root_symlink_out_of_the_project_is_named_not_skipped(
+        self, tmp_path: Path, inward: bool
+    ) -> None:
+        """A local link read from the project root through a symlink that leaves the
+        project is named and left as written; it never falls through to the package's
+        own registered copy. A symlink that stays inside the project is still followed."""
+        project = tmp_path / "project"
+        rule = project / ".apm" / "instructions" / "style.instructions.md"
+        rule.parent.mkdir(parents=True)
+        rule.write_text("rules\n")
+        registered = project / ".apm" / "context" / "api.context.md"
+        registered.parent.mkdir(parents=True)
+        registered.write_text("registered\n")
+        target = (project / "docs") if inward else (tmp_path / "outside")
+        target.mkdir()
+        (target / "api.context.md").write_text("target\n")
+        try:
+            (project / "context").symlink_to(target, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        primitives = PrimitiveCollection()
+        primitives.add_primitive(
+            Context(name="api", file_path=registered, content="registered\n", source="local")
+        )
+        resolver = UnifiedLinkResolver(project)
+        resolver.register_contexts(primitives)
+
+        result = resolver.resolve_instruction_links(
+            "[api](context/api.context.md)", rule, project / "AGENTS.md"
+        )
+
+        if inward:
+            assert result == "[api](docs/api.context.md)", "followed to the in-project target"
+            assert resolver.escaped_links == set()
+            assert resolver.ambiguous_link_warnings() == []
+        else:
+            assert result == "[api](context/api.context.md)", "never the registered copy"
+            assert [link for _, link in resolver.escaped_links] == ["context/api.context.md"]
+            assert resolver.ambiguous_link_warnings() == [
+                "Context link 'context/api.context.md' in .apm/instructions/style.instructions.md"
+                " leaves its package; left as written. Link a context file inside the package"
+                " that holds the instruction."
+            ]
+        assert registered.read_text() == "registered\n"
+        assert (target / "api.context.md").read_text() == "target\n"
+
 
 class TestGetReferencedContexts:
     def test_nonexistent_file_is_skipped(

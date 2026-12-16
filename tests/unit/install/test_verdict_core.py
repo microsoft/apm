@@ -113,3 +113,25 @@ def test_a_recording_digest_keeps_one_short_tag_per_input() -> None:
 
     assert [tag for tag, _ in digest.tags] == ["governed:big", "governed:small"]
     assert all(len(value) == 16 for _, value in digest.tags)
+
+
+def test_the_output_tee_records_text_and_forwards_every_write() -> None:
+    """Click's ``write(b"")`` probe never reaches the record; bytes are kept as text (#6802)."""
+
+    class _Stream:
+        def __init__(self) -> None:
+            self.writes: list[object] = []
+
+        def write(self, data: object) -> int:
+            self.writes.append(data)
+            return len(data)  # type: ignore[arg-type]
+
+    stream = _Stream()
+    tee = verdict_core.Tee(stream)
+
+    for data in (b"", b"x", "y"):
+        tee.write(data)
+
+    assert stream.writes == [b"", b"x", "y"]
+    assert tee.parts == ["x", "y"]
+    assert "".join(tee.parts) == "xy"

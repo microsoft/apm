@@ -1,0 +1,22 @@
+{
+  "issue": 6261,
+  "pr": 6629,
+  "fixed_in": "Unreleased",
+  "summary": "A package whose hook groups Copilot all skips got an empty Copilot hook file; Copilot now gets no file, an earlier one APM wrote and its lock row are retired, a user-edited one is kept with the scripts it runs, and an empty event array counts as no handler.",
+  "failure_modes": [
+    "cleanup"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "the #6061 cells covered packages with at least one translatable group, so none saw an all-skipped package's empty Copilot file; the first fix retired the file before the overwrite gate and counted an empty event array as a handler, and no cell edited the Copilot file or declared an empty event (#6629 review); and an integration world built from a perf generator encoded the pre-#6261 assumption that every package writes a Copilot hook file (tree-10-matcher, #6629 T-A)",
+  "regression_tests": [
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_a_package_whose_copilot_groups_are_all_skipped_gets_no_copilot_file",
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_an_earlier_copilot_file_is_retired_once_every_group_is_skipped",
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_a_partial_skip_that_becomes_all_skipped_retires_the_file_and_warns_once",
+    "tests/unit/integration/test_hook_integrator_defect_regression.py::test_a_package_with_only_copilot_skipped_groups_writes_no_copilot_file",
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_an_edited_copilot_file_keeps_its_script_once_every_group_is_skipped",
+    "tests/integration/test_copilot_flat_hook_lifecycle.py::test_an_empty_event_beside_skipped_groups_writes_no_copilot_file"
+  ],
+  "negative_control": "mutation: src/apm_cli/integration/hook_integrator.py drops the all-skipped 'continue' -> test_a_package_whose_copilot_groups_are_all_skipped_gets_no_copilot_file fails on 'assert not (root / _COPILOT).exists()'"
+}

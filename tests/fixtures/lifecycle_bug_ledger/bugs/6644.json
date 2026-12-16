@@ -1,0 +1,21 @@
+{
+  "issue": 6644,
+  "pr": 6688,
+  "fixed_in": "Unreleased",
+  "summary": "Gemini hooks for UserPromptSubmit and PreCompact were written under names Gemini CLI never runs, Stop landed on once-per-session SessionEnd instead of per-turn AfterAgent, and any other undocumented event was written as a dead key. APM now maps them as Gemini CLI's own migration does (BeforeAgent, PreCompress, AfterAgent) and skips an event with no Gemini equivalent with one warning.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "hooks.written_event_is_documented"
+  ],
+  "why_missed": "the Gemini event map was pinned only by tests asserting its current output; no oracle compared written events with the harness's documented list or its upstream mapping, event names were checked, never the lifecycle point, alias normalization was not covered, and the rule (e) sweep skipped tests/integration/test_gemini_integration.py, and Integration never ran before #6688 landed.",
+  "negative_control": "tests/unit/integration/test_hook_event_contract.py::test_the_mapping_follows_the_harness_upstream_mapping[gemini]",
+  "regression_tests": [
+    "tests/unit/integration/test_hook_integrator.py::TestGeminiHookIntegration::test_every_documented_stop_alias_runs_as_after_agent",
+    "tests/unit/integration/test_hook_integrator.py::TestGeminiHookIntegration::test_events_are_written_under_the_names_gemini_cli_runs",
+    "tests/unit/integration/test_hook_integrator.py::TestGeminiHookIntegration::test_a_stop_hook_an_older_apm_wrote_as_session_end_moves_to_after_agent",
+    "tests/unit/integration/test_hook_event_contract.py::test_every_mapped_event_is_one_the_harness_documents",
+    "tests/unit/integration/test_hook_event_contract.py::test_every_hook_target_has_a_pinned_cited_event_list"
+  ]
+}

@@ -70,12 +70,15 @@ def _pin_recorded_links(
 
 
 def _enter_manifest_host_scope(stack: contextlib.ExitStack, data: dict, logger) -> None:
-    """Resolve shorthand against the manifest's ``default_host`` (req-mf-019, #3843).
+    """Parse declarations under the manifest's host and contract, as ``apm install`` did.
 
-    Uninstall must parse declarations exactly as ``apm install`` recorded them,
-    so ``apm uninstall acme/x`` finds the ``gitlab.com/acme/x`` lock entry.
+    Shorthand resolves against the manifest's ``default_host`` (req-mf-019,
+    #3843), so ``apm uninstall acme/x`` finds the ``gitlab.com/acme/x`` lock
+    entry; and a manifest naming a newer OpenAPM minor keeps ignoring fields
+    this APM does not know (#6625), so its dependencies stay selectable.
     """
     from ...models.dependency.manifest_host import manifest_host_scope_for
+    from ...models.manifest_contract import interpreting_manifest
 
     try:
         scope = manifest_host_scope_for(data)
@@ -83,6 +86,7 @@ def _enter_manifest_host_scope(stack: contextlib.ExitStack, data: dict, logger) 
         logger.error(str(e))
         sys.exit(1)
     stack.enter_context(scope)
+    stack.enter_context(interpreting_manifest(data))
 
 
 def _refuse_unwritable_lockfile(lockfile, lockfile_path, removed_keys) -> None:
