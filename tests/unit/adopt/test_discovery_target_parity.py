@@ -281,3 +281,36 @@ def test_a_relative_cowork_override_is_read_where_install_resolves_it(
     found = {f["path"]: f["status"] for f in report["findings"]}
     assert found.get("cowork-skills/shared") == "supported", found
     assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
+
+
+@pytest.mark.parametrize("cowork", [True, False], ids=["cowork-on", "cowork-off"])
+def test_several_onedrive_tenants_never_abort_discovery_through_another_dynamic_root(
+    home: Path, monkeypatch: pytest.MonkeyPatch, cowork: bool
+) -> None:
+    """#6784 review: Copilot App's database root (data.db present) is a dynamic root with
+    no skills; with two OneDrive tenants it never asks Cowork's selection, so discovery
+    completes whether Cowork is on (named unresolved) or off (absent)."""
+    import json
+
+    from apm_cli import config
+
+    monkeypatch.delenv("APM_COPILOT_COWORK_SKILLS_DIR")
+    for tenant in ("OneDrive-Contoso", "OneDrive-Fabrikam"):
+        (home / "Library" / "CloudStorage" / tenant).mkdir(parents=True)
+    (home / ".copilot").mkdir(exist_ok=True)
+    (home / ".copilot" / "data.db").write_bytes(b"")
+    settings = home / ".apm" / "config.json"
+    data = json.loads(settings.read_text("utf-8"))
+    data["experimental"]["copilot_cowork"] = cowork
+    settings.write_text(json.dumps(data), "utf-8")
+    config._invalidate_config_cache()
+    skill = home / ".claude" / "skills" / "kept"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    found = {f["path"]: f["status"] for f in report["findings"]}
+    assert found.get("copilot-cowork") == ("unsupported" if cowork else None), found
+    assert found.get(".claude/skills/kept") == "supported", found
+    assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
