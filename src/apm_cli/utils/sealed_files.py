@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import stat
 import threading
+import time
 from pathlib import Path
 
 _LOCK = threading.Lock()
@@ -26,6 +27,11 @@ _MEMBERS: dict[str, str] = {}
 # Member -> the (st_ino, st_size, st_mtime_ns) its seal was taken on: a read whose
 # open descriptor still shows it serves the bytes without hashing them again.
 _STAMPS: dict[str, tuple[int, int, int]] = {}
+# A stamp is trusted only for a file last written at least this long before its
+# seal: inside one coarse mtime tick (FAT, SMB) a same-size edit keeps the stamp
+# (racy git). Such a member is hashed once at its first read, then trusted.
+_RACY_NS = 2_000_000_000
+_TRUSTED: set[str] = set()
 _ROOTS: dict[str, str] = {}
 # Root -> (dependency key, the token its seal returned): integrate binds to that object.
 _SEALS: dict[str, tuple[str, object]] = {}
@@ -76,6 +82,7 @@ def reset() -> None:
         _FILES.clear()
         _MEMBERS.clear()
         _STAMPS.clear()
+        _TRUSTED.clear()
         _ROOTS.clear()
         _SEALS.clear()
         _ROOT_MEMBERS.clear()
@@ -111,8 +118,14 @@ def seal_image(
                 _key(os.path.join(base, relative)): digest for relative, digest in members.items()
             }
             _MEMBERS.update(bound)
+            sealed_at = time.time_ns()
             for relative, stamp in (stamps or {}).items():
-                _STAMPS[_key(os.path.join(base, relative))] = stamp
+                member = _key(os.path.join(base, relative))
+                _STAMPS[member] = stamp
+                if stamp[2] <= sealed_at - _RACY_NS:
+                    _TRUSTED.add(member)
+                else:
+                    _TRUSTED.discard(member)
             _ROOT_MEMBERS.setdefault(base, {}).update(bound)
             _index_directories(base, bound)
     return token
@@ -140,6 +153,7 @@ def unseal_image(root: str | Path) -> None:
             for key in _ROOT_MEMBERS.pop(base, {}):
                 _MEMBERS.pop(key, None)
                 _STAMPS.pop(key, None)
+                _TRUSTED.discard(key)
             for directory in _ROOT_DIRS.pop(base, ()):
                 _DIR_MEMBERS.pop(directory, None)
             prefix = base + os.sep
@@ -239,13 +253,20 @@ def read_sealed(path: str | Path) -> bytes | None:
         data, status = _read_regular_file_status(path)
     except OSError as exc:
         raise changed_error(path) from exc
+    member = _key(path)
     with _LOCK:
-        stamp = _STAMPS.get(_key(path))
-    # The open descriptor still shows the very file the digest was taken from.
-    if stamp is not None and (status.st_ino, status.st_size, status.st_mtime_ns) == stamp:
+        stamp = _STAMPS.get(member)
+        trusted = member in _TRUSTED
+    # The open descriptor still shows the very file the digest was taken from, and
+    # that file was not written inside the seal's mtime tick.
+    matches = stamp is not None and (status.st_ino, status.st_size, status.st_mtime_ns) == stamp
+    if matches and trusted:
         return data
     if hashlib.sha256(data).hexdigest() != digest:
         raise changed_error(path)
+    if matches:
+        with _LOCK:
+            _TRUSTED.add(member)  # verified once: later reads of these bytes need no hash
     return data
 
 
