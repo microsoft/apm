@@ -1025,7 +1025,8 @@ def install_defers_pre_install(apm_package: Any) -> bool:
 
     The one decision: only root declarations whose refusal needs a catalog read
     defer: two or more marketplace declarations can share a Git source (#6406),
-    and one beside a direct Git root can resolve inside it (#3699). Only a
+    and one beside a direct Git root, or an aliased local root, can resolve inside
+    it (#3699). Only a
     catalog that exists before the script can be read before it. A local catalog
     a ``pre-install`` script generates is absent beforehand, so the script then
     fires first, as it always has.
@@ -1037,8 +1038,10 @@ def install_defers_pre_install(apm_package: Any) -> bool:
 
     roots = (*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies())
     declared = [ref for ref in roots if ref.is_marketplace]
-    git_root = any(not ref.is_marketplace and not ref.is_local for ref in roots)
-    if not declared or (len(declared) < 2 and not git_root):
+    # An aliased local root materializes at apm_modules/<alias>, so it can hold a
+    # catalog plugin's path just as a direct Git root can.
+    nesting_root = any(not ref.is_marketplace and (not ref.is_local or ref.alias) for ref in roots)
+    if not declared or (len(declared) < 2 and not nesting_root):
         return False
     for ref in declared:
         try:

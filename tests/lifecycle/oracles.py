@@ -1494,12 +1494,17 @@ def _link_targets(artifacts: ArtifactSnapshotSet) -> dict[tuple[str, str], list[
                 continue
             link = os.path.join(canonical(snapshot.root), *entry.relative_path.split("/"))
             target = canonical(os.path.join(os.path.dirname(link), canonical(entry.fingerprint)))
+            best: tuple[str, str, str] | None = None
             for other_id, base in roots:
                 if target == base or target.startswith(base + os.sep):
                     rel = os.path.relpath(target, base).replace(os.sep, "/")
-                    key = (other_id, "" if rel == "." else rel)
-                    targets.setdefault(key, []).append(f"{root_id}:{entry.relative_path}")
-                    break
+                    rel = "" if rel == "." else rel
+                    if best is None or len(base) > len(best[1]):
+                        best = (other_id, base, rel)
+            if best is not None:
+                # The most specific (longest) containing root names the target.
+                key = (best[0], best[2])
+                targets.setdefault(key, []).append(f"{root_id}:{entry.relative_path}")
     return targets
 
 
@@ -1538,17 +1543,21 @@ def removals_through_links(
                 continue
             if path in links:
                 continue  # unlinking, even a link another link targets, deletes nothing
-            hit = next((p for p in ("", *chain) if (root_id, _fold(p)) in targets), None)
-            if hit is None:
+            # Most specific link target first: a deeper link can prove a removal a
+            # shallower one (a link to an enclosing directory) cannot.
+            hits = [p for p in reversed(("", *chain)) if (root_id, _fold(p)) in targets]
+            if not hits:
                 continue
-            vias = targets[(root_id, _fold(hit))]
-            tail = path[len(hit) :]
             directory = path in directories
             if proven is not None and any(
-                _proven_through(via, tail, proven, directory) for via in vias
+                _proven_through(via, path[len(hit) :], proven, directory)
+                for hit in hits
+                for via in targets[(root_id, _fold(hit))]
             ):
                 continue
-            found.append(f"removed {root_id}:{path} through link {vias[0]}")
+            found.append(
+                f"removed {root_id}:{path} through link {targets[(root_id, _fold(hits[0]))][0]}"
+            )
     return found
 
 
