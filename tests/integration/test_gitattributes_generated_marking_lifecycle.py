@@ -19,6 +19,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.integration._install_audit_replay_kit import (
@@ -287,20 +288,28 @@ def test_fast_paths_keep_a_deleted_block_deleted_until_opted_in(
         assert "replace '# apm: generated-marking on' with" in hint, _evidence(restored)
 
 
-@pytest.mark.parametrize(
-    "installed_first", [False, True], ids=["pins-only-lock", "installed-row-lock"]
-)
+@pytest.mark.parametrize("before", ["pins-only", "installed-row", "mcp-only"])
 def test_the_first_install_after_an_init_pin_creates_the_block(
-    tmp_path: Path, apm_binary_path: Path, installed_first: bool
+    tmp_path: Path, apm_binary_path: Path, before: str
 ) -> None:
     """#6550 (QL ruling A): a lock holding only init pins has had no install, so the
-    first install creates the block. A lock with an installed row is an existing
-    locked project and is never given one unasked (#3207), a pin beside it or not."""
+    first install creates the block. A lock with an installed row, or installed MCP
+    state and no rows, is an existing locked project: never given one unasked (#3207)."""
     world = _World(tmp_path, apm_binary_path)
-    if installed_first:
+    if before == "installed-row":
         world.depend(world.alpha)
         world.ok("install")
         world.attributes.unlink()
+    elif before == "mcp-only":
+        manifest = world.root / "apm.yml"
+        data = yaml.safe_load(manifest.read_text("utf-8"))
+        server = {"name": "managed-stdio", "registry": False, "transport": "stdio"}
+        server.update(command="echo", args=["hello"])
+        data.setdefault("dependencies", {})["mcp"] = [server]
+        manifest.write_text(yaml.safe_dump(data, sort_keys=False), "utf-8")
+        world.ok("install")
+        assert "managed-stdio" in (world.root / "apm.lock.yaml").read_text("utf-8")
+        assert not world.attributes.exists()
     skill = world.root / ".claude" / "skills" / "review"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\nR\n", "ascii")
@@ -311,7 +320,7 @@ def test_the_first_install_after_an_init_pin_creates_the_block(
 
     installed = world.ok("install")
 
-    if installed_first:
+    if before != "pins-only":
         assert not world.attributes.exists(), _evidence(installed)
     else:
         text = world.attributes.read_text("utf-8")
