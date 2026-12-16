@@ -25,6 +25,7 @@ from apm_cli.install.overlay_state import (
     _write_state,
     contained_file,
     in_git_checkout,
+    load_receipt,
     lock_claims,
     sync_exclude,
     tracked_paths,
@@ -95,6 +96,8 @@ def compile_personal_instructions(
         warn=warn,
     )
     if not section:
+        # No instruction left to render: an old section must not stay active.
+        retire_personal_instructions(project_root, personal)
         return []
 
     written: list[str] = []
@@ -141,11 +144,14 @@ def retire_personal_instructions(project_root: Path, harnesses: Iterable[str]) -
         rest = parts[0] + parts[2]
         if row.get("created") and not rest.strip():
             path.unlink()
+            del rows[name]
         else:
             _write_file(project_root, path, rest)
+            # Your notes stay, so the file stays out of git; APM owns no section now.
+            rows[name] = {"exclude_only": True}
         removed.append(name)
-        del rows[name]
-    _save(project_root, rows)
+    _store(project_root, rows)
+    sync_exclude(project_root, list(load_receipt(project_root)))
     return RetireResult(tuple(removed), tuple(kept))
 
 
@@ -344,7 +350,8 @@ def _store(project_root: Path, rows: dict) -> None:
 
 
 def _save(project_root: Path, rows: dict) -> None:
-    from apm_cli.install.overlay_state import load_receipt
-
+    """Record *rows* and set git's exclude block; raise OSError when git cannot name
+    the exclude file, so nothing is published as "kept out of git" without it."""
     _store(project_root, rows)
-    sync_exclude(project_root, list(load_receipt(project_root)))
+    if sync_exclude(project_root, list(load_receipt(project_root))) is None:
+        raise OSError("git could not name this checkout's exclude file")

@@ -1088,6 +1088,7 @@ def _compile_personal_instructions(
     root = (source_root or Path(".")).resolve()
     if not manifest_file(root).exists():
         return
+    config = CompilationConfig.from_apm_yml(root)
     compile_personal_instructions(
         root,
         _manifest_target(root),
@@ -1097,8 +1098,8 @@ def _compile_personal_instructions(
         warn=lambda message: _rich_warning(message, symbol="warning"),
         redirected=redirected,
         local_only=local_only,
-        exclude=CompilationConfig.from_apm_yml(root).exclude or (),
-        resolve_links=not no_links,
+        exclude=config.exclude or (),
+        resolve_links=config.resolve_links and not no_links,
     )
 
 
