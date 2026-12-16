@@ -197,7 +197,7 @@ def protect_tracked_personal(
 
 
 def tracked_personal_refusal(
-    rel_path: str, target_path: Path | None = None, *, force: bool = False
+    rel_path: str, target_path: Path | None = None, *, force: bool = False, managed: bool = False
 ) -> str | None:
     """The one line for a tracked file a personal harness's write keeps, else ``None``.
 
@@ -208,6 +208,8 @@ def tracked_personal_refusal(
 
     memo = invocation_memo(_TRACKED_PERSONAL)
     key = rel_path.replace("\\", "/")
+    if managed and (memo is None or memo.get("unknown") is not None):
+        return None  # APM's own record: only a path git now tracks is refused (8eXZ)
     if memo is None:
         if not force or target_path is None or not _git_tracks(target_path):
             return None

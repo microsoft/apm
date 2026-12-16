@@ -51,6 +51,7 @@ from apm_cli.integration.skill_support import (
     _build_deployable_copy_ignore,
     build_skill_ownership_maps,
     skill_dir_has_content,
+    skill_root_target_names,
 )
 from apm_cli.integration.targets import TargetProfile
 from apm_cli.integration.write_seam import write_text_lf
@@ -1096,14 +1097,7 @@ class SkillIntegrator(BaseIntegrator):
         _, native_owners = SkillIntegrator._build_ownership_maps(lockfile_root)
         return {path.rsplit("/", 1)[-1]: owner for path, owner in native_owners.items()}
 
-    @staticmethod
-    def _skill_root_target_names(targets, skills_root) -> dict[Path, tuple[str, ...]]:
-        """Group skill-capable target names by the resolved skills root they share."""
-        grouped: dict[Path, list[str]] = {}
-        for target in targets:
-            if target.supports("skills"):
-                grouped.setdefault(skills_root(target).resolve(), []).append(target.name)
-        return {root: tuple(names) for root, names in grouped.items()}
+    _skill_root_target_names = staticmethod(skill_root_target_names)  # moved to skill_support
 
     def _distinct_skill_roots(
         self, package_info, project_root, targets, root_of, *, source_plan, skill_pairing, logger
@@ -1112,7 +1106,7 @@ class SkillIntegrator(BaseIntegrator):
 
         Links in each root name the copies this install deploys there (#5733).
         """
-        root_targets = self._skill_root_target_names(targets, root_of)
+        root_targets = skill_root_target_names(targets, root_of)
         seen: set[Path] = set()
         primary: set[Path] = set()
         for target in targets:
@@ -1326,6 +1320,9 @@ class SkillIntegrator(BaseIntegrator):
         current_key: str | None = dep_ref.get_unique_key() if dep_ref is not None else None
 
         seen_skill_dirs: set[Path] = set()
+        sharers = skill_root_target_names(
+            targets, lambda t: self._target_skills_root(t, project_root)
+        )
 
         for target in targets:
             if not target.supports("skills"):
@@ -1380,7 +1377,7 @@ class SkillIntegrator(BaseIntegrator):
                 self, package_path, target_skill_dir, native_ignore
             )
             collides = target_existed and not unchanged
-            with writing_for(target.name):  # the tracked-file keep is the writer's (F-E)
+            with writing_for(*sharers[self._target_skills_root(target, project_root).resolve()]):
                 kept = collides and self.check_collision(
                     target_skill_dir, rel_path, owned, force, diagnostics=diagnostics
                 )
@@ -1451,7 +1448,7 @@ class SkillIntegrator(BaseIntegrator):
             # durable unique key (current_key), not skill_name -- the folder
             # name collides across owners (see _build_ownership_maps).
             target_skills_root = self._target_skills_root(target, project_root)
-            with writing_for(target.name):
+            with writing_for(*sharers[target_skills_root.resolve()]):
                 _, sub_deployed = self._promote_sub_skills(
                     sub_skills_dir,
                     target_skills_root,

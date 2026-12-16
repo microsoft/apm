@@ -63,6 +63,8 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
     stamped_digest,
     state_path,
     sync_exclude,
+    tracked_if_known,
+    tracked_or_all,
     tracked_paths,
 )
 from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's public surface)
@@ -281,7 +283,7 @@ def detected_choice(
     }
     if not probe_untracked:
         return PersonalChoice((), NOT_CHECKED_IN_DRY_RUN if present else SOURCE_UNTRACKED)
-    tracked = tracked_paths(project_root, present.values())
+    tracked = tracked_or_all(project_root, present.values())
     # A folder APM itself deployed (the lock records it, or this installation's
     # receipts prove its unchanged bytes) is no developer's signal: a harness the team
     # dropped never turns personal through its own outputs, a lost lock included.
@@ -545,7 +547,7 @@ def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 
     files = {name: merged_config_files(ctx.project_root, name) for name in harnesses}
-    tracked = tracked_paths(ctx.project_root, [f for names in files.values() for f in names])
+    tracked = tracked_if_known(ctx.project_root, [f for names in files.values() for f in names])
     withheld: dict[str, frozenset[str]] = {}
     for name in harnesses:
         for path in sorted(f for f in files[name] if f in tracked):

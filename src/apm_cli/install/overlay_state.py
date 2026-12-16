@@ -43,6 +43,25 @@ def git_run(
         return None
 
 
+def tracked_or_all(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
+    """:func:`tracked_paths`, failing closed: when git cannot answer, every path counts
+    as tracked (the team's), so nothing is selected, written or adopted as personal."""
+    wanted = frozenset(paths)
+    try:
+        return tracked_paths(project_root, wanted)
+    except TrackingUnknownError:
+        return wanted
+
+
+def tracked_if_known(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
+    """:func:`tracked_paths`, or none when git cannot answer: for a merged file whose
+    withhold line names a tracked path, so an unknown state never claims it is tracked."""
+    try:
+        return tracked_paths(project_root, paths)
+    except TrackingUnknownError:
+        return frozenset()
+
+
 def git_dir(project_root: Path) -> Path | None:
     """This worktree's own git dir, or ``None`` outside git."""
     done = git_run(project_root, "rev-parse", "--absolute-git-dir")
@@ -52,15 +71,23 @@ def git_dir(project_root: Path) -> Path | None:
 
 
 def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
-    """The subset of project-relative *paths* git tracks (one batched call)."""
+    """The subset of project-relative *paths* git tracks (one batched call).
+
+    Raises :class:`TrackingUnknownError` when git cannot answer: "unknown" is never
+    "nothing tracked" (#6608 8eWO), so no caller deletes or adopts on a failure.
+    """
     wanted = sorted(set(paths))
     if not wanted:
         return frozenset()
     # Paths relative to the project, not the repository root: a project in a
     # monorepo subfolder compares like for like.
     done = git_run(project_root, "ls-files", "-z", "--", *wanted)
-    if done is None or done.returncode != 0:
-        return frozenset()
+    if done is None:
+        raise TrackingUnknownError("git could not run")
+    if done.returncode != 0:
+        if b"not a git repository" in done.stderr:
+            return frozenset()  # outside any repository nothing is tracked
+        raise TrackingUnknownError(f"git ls-files exited {done.returncode}")
     listed = {path for path in done.stdout.decode("utf-8").split("\0") if path}
     return frozenset(
         path
@@ -548,7 +575,7 @@ def lock_claims(project_root: Path) -> frozenset[str]:
 def personal_entries(project_root: Path, produced: Mapping[str, ReceiptEntry]) -> dict:
     """*produced* without the team's paths (git-tracked or recorded in the lock, e.g. a
     shared .agents/skills root) or one a link reaches: those are never personal."""
-    tracked = tracked_paths(project_root, produced) | lock_claims(project_root)
+    tracked = tracked_or_all(project_root, produced) | lock_claims(project_root)
     return {
         path: entry
         for path, entry in produced.items()
@@ -755,7 +782,10 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     """
     receipt = load_receipt(project_root)
     wanted = set(keep)
-    tracked = tracked_paths(project_root, receipt) | lock_claims(project_root)
+    try:
+        tracked = tracked_paths(project_root, receipt) | lock_claims(project_root)
+    except TrackingUnknownError:
+        return RetireResult((), ())  # git cannot say what it tracks: delete nothing (E_n8W)
     remaining: dict[str, ReceiptEntry] = {}
     deleted: list[str] = []
     edited: list[str] = []

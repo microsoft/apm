@@ -395,17 +395,20 @@ class BaseIntegrator:
             return False
         # managed_files is pre-normalized at the call site  -- O(1) lookup
         rel_key = rel_path.replace("\\", "/")
-        if rel_key in managed_files:
-            return False
         from apm_cli.core.deployment_personal import tracked_personal_refusal
 
-        # A personal deploy never writes over a file git tracks, even with --force (F-E).
-        if (tracked := tracked_personal_refusal(rel_key, target_path, force=force)) is not None:
+        managed = rel_key in managed_files
+        # A personal deploy never writes over a file git tracks, even with --force (F-E),
+        # nor over its own output once that was force-added to git (8eXZ).
+        tracked = tracked_personal_refusal(rel_key, target_path, force=force, managed=managed)
+        if tracked is not None:
             if diagnostics is not None:
                 diagnostics.warn(tracked)
             else:
                 _rich_warning(tracked)
             return True
+        if managed:
+            return False
         if force:
             from apm_cli.core.deployment_personal import personal_force_replaced
 

@@ -22,7 +22,7 @@ from apm_cli.integration.skill_adoption import (
     is_skill_dir_identical_to_source,
     skill_tree_baselines,
 )
-from apm_cli.integration.skill_support import skill_dir_has_content
+from apm_cli.integration.skill_support import skill_dir_has_content, skill_root_target_names
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens, skill_subset_selects_all
 from apm_cli.utils.diagnostics import DiagnosticCollector, printable_ascii_text
 from apm_cli.utils.paths import relative_to, resolve_path
@@ -160,7 +160,7 @@ def _plan_skill_files(
     if skill_pairing is not None and skill_targets:
         # Group targets by shared skills root, as skill deployment does. Only a
         # per-target pairing differs across them, so skip the resolves otherwise.
-        sharing = SkillIntegrator._skill_root_target_names(skill_targets, root_of).get(
+        sharing = skill_root_target_names(skill_targets, root_of).get(
             skills_root.resolve(), sharing
         )
     # The effective pairing deployment receives, not the raw dependency one.

@@ -786,6 +786,34 @@ def test_a_personal_target_names_the_mcp_servers_it_does_not_get(
     assert not [p for p in receipt["receipt"]["files"] if "mcp" in p.lower()], args
 
 
+def test_a_personal_mcp_only_target_never_enters_the_team_lock(tmp_path: Path) -> None:
+    # #6608 QL 8eVL (I1): --target intellij maps to the personal copilot profile; the
+    # MCP decision compares it through that profile, so no JetBrains service record
+    # enters the team lock (the team is claude) and the lock keeps its bytes.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+        "      command: /bin/true\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with an mcp server")
+    bob = world.dev("bob", harness="claude")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install", "--target", "intellij")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert world.lock_bytes(bob) == lock_before, args
+    assert "intellij" not in (world.lock_bytes(bob) or b"").decode("utf-8"), args
+
+
 _SESSION_HOOK = (
     '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo t"}]}]}}\n'
 )
@@ -1213,6 +1241,63 @@ def test_an_inherited_git_index_never_hides_a_tracked_file(tmp_path: Path) -> No
         if ".agents/skills/review" in line and "git tracks it" in line
     ]
     assert len(named) == 1, (named, args)
+
+
+@pytest.mark.parametrize("failure", ["no-git", "corrupt-index"])
+def test_retiring_a_personal_target_deletes_nothing_when_git_cannot_say(
+    tmp_path: Path, failure: str
+) -> None:
+    # #6608 QL 8eWO/E_n8W (data loss): a personal file later force-added to git is the
+    # team's; when git cannot report tracking, retirement must not read that as
+    # "untracked" and delete it. Nothing is deleted and the receipt keeps its rows.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("targets", "add", "cursor", "--local").returncode == 0
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    receipt = _receipt_digests(bob)
+    staged = next(p for p in receipt if p.endswith("SKILL.md"))
+    bob.git("add", "-f", staged)
+    files = {p: (bob.project / p).read_bytes() for p in receipt}
+
+    result = _apm_without_git_answers(
+        bob, failure, tmp_path, "targets", "remove", "cursor", "--local"
+    )
+
+    args = (_args(bob, first), _args(bob, result))
+    assert {
+        p: (bob.project / p).read_bytes() for p in receipt if (bob.project / p).is_file()
+    } == files, args
+
+
+@pytest.mark.parametrize("force", [True, False], ids=["force", "plain"])
+def test_a_personal_output_force_added_to_git_is_never_overwritten(
+    tmp_path: Path, force: bool
+) -> None:
+    # #6608 QL 8eXZ (data loss): Bob force-adds his personal copy to git, so it is the
+    # team's now. Its receipt still makes it "managed", yet a package update (with or
+    # without --force) keeps the tracked bytes and names the file once.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    staged = next(p for p in _receipt_digests(bob) if p.endswith("SKILL.md"))
+    bob.git("add", "-f", staged)
+    tracked = (bob.project / staged).read_bytes()
+    ana.write("packages/review/SKILL.md", _SKILL + "Also check the tests.\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the skill grows")
+    bob.pull()
+
+    result = bob.apm("install", *(["--force"] if force else []))
+
+    args = (_args(bob, first), _args(bob, result))
+    assert (bob.project / staged).read_bytes() == tracked, args
+    folder = staged.rsplit("/", 1)[0]
+    named = [ln for ln in (result.stdout + result.stderr).splitlines() if "git tracks it" in ln]
+    assert len(named) == 1 and folder in named[0], (named, args)
 
 
 def test_a_team_force_install_overwrites_when_git_cannot_say(tmp_path: Path) -> None:

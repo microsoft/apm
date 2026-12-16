@@ -40,9 +40,12 @@ def team_service_decision(ctx, decision, package):
         user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
     )
     outside = {*split.outside, *(getattr(ctx, "personal_targets", ()) or ())}
-    if split.mode == "legacy" or not outside & set(names):
+    # A service-only target (intellij) is judged through its primitive profile (copilot,
+    # #6608 8eVL): a personal profile never puts its service records in the team lock.
+    personal = {name for name in names if name in outside or _profile(name) in outside}
+    if split.mode == "legacy" or not personal:
         return decision
-    kept = [name for name in names if name not in outside]
+    kept = [name for name in names if name not in personal]
     if kept:
         return EffectiveTargetDecision(kept, decision.source)
     from apm_cli.core.target_detection import resolve_package_target_decision
@@ -53,6 +56,16 @@ def team_service_decision(ctx, decision, package):
         explicit_target=None,
         user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
     )
+
+
+def _profile(name: str) -> str:
+    """The primitive profile *name* deploys with (itself for a harness target)."""
+    from apm_cli.core.target_catalog import get_target_capability
+
+    try:
+        return get_target_capability(name).primitive_profile or name
+    except (KeyError, ValueError):
+        return name
 
 
 def policy_decision(ctx, decision):
