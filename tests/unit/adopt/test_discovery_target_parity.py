@@ -22,7 +22,7 @@ from apm_cli.integration.targets import (
 )
 
 pytestmark = [
-    pytest.mark.unit,
+    pytest.mark.component,
     pytest.mark.promise("P-INV-I5", "P-INV-I7"),
 ]
 
@@ -37,12 +37,14 @@ def _install_profile(base: Path, name: str, *, user_scope: bool):
     return profiles[0] if profiles else None
 
 
-def _exclusion(profile) -> str | None:
+def _exclusion(profile, *, user_scope: bool) -> str | None:
     """Why install's *profile* gives init no skill folder to pin, from registry facts."""
     if profile is None:
         return "install resolves no profile at this scope"
     if profile.primitives.get("skills") is None:
         return "no skills primitive"
+    if not user_scope and not profile.project_scope_supported:
+        return "a dynamic user-only root: install refuses it at project scope"
     return None  # a skills primitive is always a cell, whatever its folder is named
 
 
@@ -52,12 +54,30 @@ def _cells() -> list[tuple[str, str]]:
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An isolated HOME where every flag-gated target is opted in, as a user would."""
+    import json
+
+    from apm_cli import config
+
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("APM_HOME", raising=False)
     for variable in set(USER_ROOT_ENV_VARS.values()):
         monkeypatch.delenv(variable, raising=False)
+    # Copilot Cowork deploys to a dynamic root (a OneDrive skills folder under HOME).
+    cowork = home / "OneDrive" / "cowork-skills"
+    cowork.mkdir(parents=True)
+    monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", str(cowork))
+    flags = {
+        flag: True
+        for profile in KNOWN_TARGETS.values()
+        if (flag := profile.capability.experimental_flag) is not None
+    }
+    (home / ".apm").mkdir()
+    (home / ".apm" / "config.json").write_text(json.dumps({"experimental": flags}), "utf-8")
+    config._invalidate_config_cache()
     return home
 
 
@@ -71,20 +91,24 @@ def test_discovery_finds_a_skill_where_install_puts_it(
     # The harness is set up: its scoped root exists, as install's detection expects.
     scoped = scoped_profile_or_none(KNOWN_TARGETS[name], user_scope=user_scope)
     if scoped is not None and "skills" in scoped.primitives:
-        (base / scoped.skills_rel_root).mkdir(parents=True, exist_ok=True)
+        scoped.skills_deploy_path(base).mkdir(parents=True, exist_ok=True)
     profile = _install_profile(base, name, user_scope=user_scope)
-    if _exclusion(profile) is not None:
+    if _exclusion(profile, user_scope=user_scope) is not None:
         _assert_nothing_recorded(base, name, user_scope=user_scope)
         return
-    root = profile.skills_rel_root
-    skill = base / root / "demo"
+    # Where install actually writes the skill (a dynamic root included), not a label.
+    skills = profile.skills_deploy_path(base)
+    root = skills.relative_to(base).as_posix()
+    skill = skills / "demo"
     skill.mkdir(parents=True, exist_ok=True)
-    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: d\n---\nBody\n", "utf-8")
+    body = b"---\nname: demo\ndescription: d\n---\nBody\n"
+    (skill / "SKILL.md").write_bytes(body)
 
     report = discover(base, base / "apm.yml", user_scope=user_scope)
 
     found = {f["path"]: f["status"] for f in report["findings"]}
     assert found.get(f"{root}/demo") == "supported", (root, sorted(found))
+    assert (skill / "SKILL.md").read_bytes() == body  # discovery reads, never writes
 
 
 def _installed_roots(base: Path, *, user_scope: bool) -> set[str]:
@@ -92,8 +116,8 @@ def _installed_roots(base: Path, *, user_scope: bool) -> set[str]:
     roots = set()
     for name in KNOWN_TARGETS:
         profile = _install_profile(base, name, user_scope=user_scope)
-        if _exclusion(profile) is None:
-            roots.add(profile.skills_rel_root)
+        if _exclusion(profile, user_scope=user_scope) is None:
+            roots.add(profile.skills_deploy_path(base).relative_to(base).as_posix())
     return roots
 
 
@@ -120,18 +144,24 @@ def test_every_excluded_cell_names_a_registry_reason(home: Path, tmp_path: Path)
         (name, scope): _exclusion(
             _install_profile(
                 home if scope == "user" else tmp_path, name, user_scope=scope == "user"
-            )
+            ),
+            user_scope=scope == "user",
         )
         for name, scope in _cells()
     }
     excluded = {cell: why for cell, why in reasons.items() if why is not None}
     assert ("copilot-app", "user") in excluded
     assert ("grok-bot", "project") not in excluded and ("grok-bot", "user") not in excluded
+    assert ("copilot-cowork", "user") not in excluded, excluded
     # Control: a skills primitive under any folder name is never a reason to exclude.
     grok = KNOWN_TARGETS["grok-bot"]
     renamed = replace(grok.primitives["skills"], subdir="anything-but-skills")
-    assert _exclusion(replace(grok, primitives={**grok.primitives, "skills": renamed})) is None
+    renamed_grok = replace(grok, primitives={**grok.primitives, "skills": renamed})
+    assert _exclusion(renamed_grok, user_scope=False) is None
     assert set(excluded.values()) <= {
         "install resolves no profile at this scope",
         "no skills primitive",
+        "a dynamic user-only root: install refuses it at project scope",
     }, excluded
+    # Resolving every target's profile wrote nothing outside the isolated HOME.
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["home"]

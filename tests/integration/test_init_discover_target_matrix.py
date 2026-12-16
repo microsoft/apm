@@ -90,6 +90,36 @@ def test_discover_global_finds_the_user_skill_install_g_places(
     assert (env.home / root / "demo" / "SKILL.md").read_bytes() == _SKILL
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the cell needs a directory symlink")
+def test_discover_reports_a_linked_target_root_without_dropping_valid_skills(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6784 review: a linked target root (.cursor -> elsewhere) is reported as unsafe
+    beside the valid .claude/skills/demo finding; it never aborts the whole scan.
+    Install itself still refuses to deploy through the link (control)."""
+    env = _env(tmp_path)
+    cwd = env.work_root / "project"
+    cwd.mkdir()
+    _skill(cwd, ".claude/skills")
+    outside = env.work_root / "elsewhere"
+    outside.mkdir()
+    (cwd / ".cursor").symlink_to(outside, target_is_directory=True)
+
+    result = _discover(env, apm_binary_path, cwd)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    found = {f["path"]: f["status"] for f in report["findings"]}
+    assert found.get(".claude/skills/demo") == "supported", sorted(found)
+    assert any(path.startswith(".cursor") and why == "unsafe" for path, why in found.items()), found
+    (cwd / "apm.yml").write_text("name: c\nversion: 1.0.0\ntargets: [cursor]\n", "utf-8")
+    refused = ApmLifecycleRunner((str(apm_binary_path),)).run(
+        ("install", "--no-policy"), cwd=cwd, env=env.subprocess_env()
+    )
+    assert refused.returncode != 0, refused.stdout + refused.stderr
+    assert not any(outside.iterdir()), sorted(outside.iterdir())
+
+
 def test_discover_global_keeps_install_s_experimental_gate_for_openclaw(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
