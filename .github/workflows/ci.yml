@@ -413,6 +413,7 @@ jobs:
           tests/quality/test_list_oracle.py \
           tests/quality/test_cli_docs_surface.py \
           tests/quality/test_journey_index.py \
+          tests/quality/test_journey_gate.py \
           tests/quality/test_generated_obligations.py \
           tests/quality/test_known_cells_cite_open_issues.py \
           tests/quality/test_known_cell_closing.py \
@@ -429,7 +430,8 @@ jobs:
     runs-on: ubuntu-24.04
     # The job takes about 250 s at p50 and 296 s at p90 (2026-11-23), so a
     # 5-minute cap cancelled it on slow runners; 10 minutes is headroom only.
-    # It runs only the wall-clock ratio, alone and never in parallel (#5804):
+    # It runs only wall-clock ratios (the linter, and the Codex config round-trip
+    # of #6595), alone and never in parallel (#5804):
     # the equivalence proofs moved to test-architecture-equivalence.
     timeout-minutes: 10
     permissions:
@@ -459,6 +461,7 @@ jobs:
         uv run --frozen --extra dev pytest -p no:cacheprovider -q
         -m benchmark
         tests/perf/test_architecture_linter_scaling.py::test_ci_real_catalog_work_scales_below_fifteen_x_after_fixed_cost_subtraction
+        tests/perf/test_codex_config_scaling.py
 
   test-architecture-equivalence:
     name: Architecture Equivalence (Linux)
