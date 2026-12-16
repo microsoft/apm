@@ -67,6 +67,7 @@ def test_a_personal_file_whose_exclude_line_is_gone_is_unmanaged(tmp_path: Path)
 
     assert excluded_personal_files(project) == frozenset()
     assert _flagged(project)
+    assert (project / _SKILL).is_file()  # classified, never deleted
 
 
 def test_an_edited_personal_file_is_unmanaged(tmp_path: Path) -> None:
@@ -76,6 +77,7 @@ def test_an_edited_personal_file_is_unmanaged(tmp_path: Path) -> None:
 
     assert excluded_personal_files(project) == frozenset()
     assert _flagged(project)
+    assert path.read_bytes() == b"---\nname: my own skill\n---\n"  # the edit is kept
 
 
 def test_another_installations_receipt_proves_nothing(tmp_path: Path) -> None:
@@ -91,3 +93,4 @@ def test_another_installations_receipt_proves_nothing(tmp_path: Path) -> None:
 
     assert excluded_personal_files(second) == frozenset()
     assert _flagged(second)
+    assert (second / _SKILL).read_bytes() == (first / _SKILL).read_bytes()  # kept

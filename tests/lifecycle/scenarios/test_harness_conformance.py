@@ -677,6 +677,8 @@ def test_hc_all_01(lifecycle_world: World, target, scope) -> None:
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01", scope=harness_contract.PROJECT))
 def test_hc_all_01_with_home_harnesses(lifecycle_world: World, target, scope) -> None:
     """The same cell with the developer's harness homes present (personal targets)."""
+    homes = [lifecycle_world.home / name for name in (".claude", ".codex", ".copilot")]
+    assert all(home.is_dir() for home in homes), "the world keeps its harness homes"
     test_hc_all_01(lifecycle_world, target, scope)
 
 
