@@ -529,23 +529,50 @@ def test_audit_suppresses_a_personal_file_only_when_git_ignores_it(
     assert ("1 unmanaged file(s) found" in line) is (state != "plain-exclude"), (line, args)
 
 
-@pytest.mark.parametrize("negation", [True, False], ids=["negated", "control"])
+def _failing_check_ignore(dev: Dev, tmp_path: Path) -> None:
+    """Put a git on *dev*'s PATH whose ``check-ignore --stdin`` probe fails, as a broken
+    or timed-out git would; every other git command runs the real git."""
+    import shutil
+    import stat
+
+    real = shutil.which("git")
+    shim = tmp_path / "failing-git"
+    shim.mkdir()
+    git = shim / "git"
+    git.write_text(
+        "#!/bin/sh\n"
+        'for arg in "$@"; do [ "$arg" = check-ignore ] && exit 128; done\n'
+        f'exec "{real}" "$@"\n',
+        encoding="utf-8",
+    )
+    git.chmod(git.stat().st_mode | stat.S_IEXEC)
+    dev.env["PATH"] = f"{shim}{os.pathsep}{dev.env['PATH']}"
+
+
+@pytest.mark.parametrize("mode", ["negated", "unknown", "control"])
 def test_an_install_never_writes_the_personal_file_a_gitignore_negation_keeps_stageable(
-    tmp_path: Path, negation: bool
+    tmp_path: Path, mode: str
 ) -> None:
     # #6608 C3d clause (e) (privacy): a team .gitignore negation outranks
     # .git/info/exclude, so a personal copy of that path would stay stageable by
     # `git add -A`. The install never writes it and names the path and the negating
-    # rule on one [!] line; the other personal file is written and ignored. Control:
-    # without the negation every personal file is written and ignored.
+    # rule on one [!] line; the other personal file is written and ignored. C3f
+    # (#6613 thread): when git check-ignore cannot answer, the path may be negated, so
+    # every personal path is withheld and named, never written. Control: without the
+    # negation every personal file is written and ignored.
     world = TeamWorld(tmp_path)
     ana = _team_project(world)
     negated, other = ".agents/skills/review/SKILL.md", ".agents/skills/review/notes.md"
     ana.write("packages/review/notes.md", "Notes.\n")
-    ana.write(".gitignore", f"apm_modules/\n!/{negated}\n" if negation else "apm_modules/\n")
+    gitignore = f"apm_modules/\n!/{negated}\n" if mode == "negated" else "apm_modules/\n"
+    ana.write(".gitignore", gitignore)
     assert ana.apm("install").returncode == 0
     ana.commit_push("team ships skill notes")
     bob = world.dev("bob", harness="cursor")
+    if mode == "unknown":
+        if os.name == "nt":
+            pytest.skip("the failing git is a POSIX shell script")
+        _failing_check_ignore(bob, tmp_path)
 
     result = bob.apm("install")
 
@@ -554,7 +581,13 @@ def test_an_install_never_writes_the_personal_file_a_gitignore_negation_keeps_st
     lines = (result.stdout + result.stderr).splitlines()
     named = [ln for ln in lines if "[!]" in ln and negated in ln]
     written = [rel for rel in (negated, other) if (bob.project / rel).exists()]
-    if negation:
+    if mode == "unknown":
+        assert written == [], (written, args)
+        for rel in (negated, other):
+            said = [ln for ln in lines if "[!]" in ln and rel in ln]
+            assert len(said) == 1 and "could not" in said[0], (said, args)
+        return
+    if mode == "negated":
         assert written == [other], (written, args)
         assert len(named) == 1, (named, args)
         assert f".gitignore:2:!/{negated}" in named[0] and "Not writing" in named[0], args
