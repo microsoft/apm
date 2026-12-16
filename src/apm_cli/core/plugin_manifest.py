@@ -474,7 +474,7 @@ def project_manifest_ecosystems(targets: Iterable[str], bundle_format: Any) -> l
     """
     from ..bundle.formats import BundleFormat, coerce_bundle_format
 
-    claude = coerce_bundle_format(bundle_format) is BundleFormat.CLAUDE_PLUGIN
+    claude = coerce_bundle_format(bundle_format).lock_value == BundleFormat.CLAUDE_PLUGIN.lock_value
     seen: set[str] = set()
     ecosystems: list[str] = []
     for target in targets:

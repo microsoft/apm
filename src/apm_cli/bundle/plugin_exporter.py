@@ -1520,7 +1520,11 @@ def export_plugin_bundle(
     )
     write_text_lf(bundle_dir / "apm.lock.yaml", enriched_yaml)
 
-    result = PackResult(bundle_path=bundle_dir, files=output_files)
+    result = PackResult(
+        bundle_path=bundle_dir,
+        files=output_files,
+        source_paths={relative: source for relative, (source, _owner) in file_map.items()},
+    )
 
     # 15. Archive if requested
     if archive:

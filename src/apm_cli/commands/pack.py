@@ -197,7 +197,9 @@ def _parse_marketplace_filter(
         "Bundle format selector. 'agent-plugin' emits portable Agent Plugins v1; "
         "'plugin' is the compatibility alias for the legacy Claude plugin bundle; "
         "'claude' / 'claude-plugin' also emit that bundle; and 'apm' emits the "
-        "legacy APM bundle layout. The current no-flag default is 'claude-plugin'."
+        "legacy APM bundle layout. 'directory' writes the Claude bundle directly "
+        "into --output without replacing unrelated files. "
+        "The current no-flag default is 'claude-plugin'."
     ),
 )
 @click.option(
@@ -918,7 +920,7 @@ def _render_bundle_result(
                 "mcp.json, supported skills/, and an embedded apm.lock.yaml "
                 "for integrity verification."
             )
-        elif fmt == BundleFormat.CLAUDE_PLUGIN:
+        elif fmt in (BundleFormat.CLAUDE_PLUGIN, BundleFormat.DIRECTORY):
             logger.progress(
                 "Claude plugin bundle ready -- contains plugin.json, "
                 "plugin-native directories, and an embedded apm.lock.yaml "
@@ -932,7 +934,12 @@ def _render_bundle_result(
             share = Path(pack_result.bundle_path)
             share_arg = str(share) if share.is_absolute() else f"./{share.as_posix()}"
             # Only the Claude plugin layout installs imperatively (#3994).
-            if fmt == BundleFormat.CLAUDE_PLUGIN:
+            if fmt == BundleFormat.DIRECTORY:
+                logger.info(
+                    "Directory output is ready for your plugin host. "
+                    "Use --format plugin for a standalone bundle to share with 'apm install'."
+                )
+            elif fmt == BundleFormat.CLAUDE_PLUGIN:
                 logger.info(f"Share with: apm install {share_arg}")
             elif fmt == BundleFormat.AGENT_PLUGIN:
                 logger.info(f"Share: consumers {AGENT_PLUGIN_BUNDLE_CONSUMER.clause()}.")

@@ -12,11 +12,12 @@ class BundleFormat(str, enum.Enum):
     AGENT_PLUGIN = "agent-plugin"
     CLAUDE_PLUGIN = "claude-plugin"
     APM = "apm"
+    DIRECTORY = "directory"
 
     @property
     def lock_value(self) -> str:
         """Return the value written to ``pack.format``."""
-        return self.value
+        return self.CLAUDE_PLUGIN.value if self is self.DIRECTORY else self.value
 
     @property
     def display_name(self) -> str:
@@ -25,6 +26,7 @@ class BundleFormat(str, enum.Enum):
             BundleFormat.AGENT_PLUGIN: "Agent Plugin",
             BundleFormat.CLAUDE_PLUGIN: "Claude plugin",
             BundleFormat.APM: "APM",
+            BundleFormat.DIRECTORY: "Plugin directory",
         }[self]
 
 
@@ -35,7 +37,7 @@ PREFERRED_PLUGIN_FORMAT = BundleFormat.CLAUDE_PLUGIN
 # flip until a real client passes credential-free native-lifecycle
 # qualification; see Section 8.5.5 (req-tg-011) of openapm-v0.1.md.
 
-_CLI_CHOICES = ("plugin", "agent-plugin", "claude", "claude-plugin", "apm")
+_CLI_CHOICES = ("plugin", "agent-plugin", "claude", "claude-plugin", "apm", "directory")
 _SELECTOR_ALIASES: dict[str, BundleFormat] = {
     "plugin": BundleFormat.CLAUDE_PLUGIN,
     "agent-plugin": BundleFormat.AGENT_PLUGIN,
