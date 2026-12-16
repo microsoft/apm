@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 from pathlib import Path
 from typing import Any
 
@@ -37,9 +38,21 @@ def destination_tree_lines(phrase: str, paths: list[str], verbose: bool) -> list
 _HOOK_SIDECAR = "apm-hooks.json"
 
 
+def hooks_config_path(target: Any) -> str | None:
+    """Where the hook integrator merges *target*'s hooks, as the install line names it.
+
+    ``hooks_config_display`` is the project spelling; a user-scope profile's root
+    moves (``CLAUDE_CONFIG_DIR=$HOME/alt`` -> ``alt/settings.json``), as the writer's does.
+    """
+    display = getattr(target, "hooks_config_display", None)
+    if not display or getattr(target, "user_scope", False) is not True:
+        return display
+    return posixpath.normpath(posixpath.join(target.root_dir, posixpath.basename(display)))
+
+
 def _sidecar_beside(config: str) -> str:
     """The ownership sidecar shown beside a merged hook config (``.claude/apm-hooks.json``)."""
-    return f"{config.rsplit('/', 1)[0]}/{_HOOK_SIDECAR}"
+    return posixpath.normpath(posixpath.join(posixpath.dirname(config), _HOOK_SIDECAR))
 
 
 def _sidecar_changed(prim_name: str, config: str | None, result: Any) -> bool:
@@ -64,7 +77,7 @@ def written_paths(prim_name: str, deploy_dir: str, result: Any) -> list[str]:
 
 def hook_state_paths(prim_name: str, target: Any, result: Any) -> list[str]:
     """A merged hook's sidecar that changed while no hook was integrated (#6756)."""
-    config = getattr(target, "hooks_config_display", None)
+    config = hooks_config_path(target)
     if result.files_integrated <= 0 and _sidecar_changed(prim_name, config, result):
         return [_sidecar_beside(config)]
     return []

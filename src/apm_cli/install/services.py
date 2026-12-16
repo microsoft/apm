@@ -98,7 +98,7 @@ def _label_and_deploy_dir(prim_name: str, mapping, target, deploy_dir: str) -> t
         return "instruction(s)", deploy_dir
     if prim_name == "hooks":
         if target.hooks_config_display:
-            deploy_dir = target.hooks_config_display
+            deploy_dir = _paths.hooks_config_path(target)
         return "hook(s)", deploy_dir
     if prim_name == "canvas":
         return "canvas extension(s)", deploy_dir
