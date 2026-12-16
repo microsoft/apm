@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from apm_cli.core.scope import InstallScope
 
 EMPTY_TEAM_TARGETS = "none, the team commits no harness files"
@@ -65,8 +67,13 @@ def lock_only(project_root, target_decision, scope: InstallScope, logger) -> boo
     return True
 
 
-def retire_team_outputs(project_root, diagnostics, logger) -> tuple[list[str], list[str]]:
-    """Migrate a lockfile to the empty team (req-mf-030 (d)); return ``(deleted, kept)``.
+def retire_team_outputs(
+    project_root, diagnostics, logger
+) -> tuple[list[str], list[str], list[str]]:
+    """Migrate a lockfile to the empty team (req-mf-030 (d)); return ``(deleted, kept, hooks)``.
+
+    *hooks* names each harness setting or hook ownership file whose APM hooks
+    the migration disabled, so the command names every file it changed.
 
     Removing the last team harness is the explicit migration of the records a
     prior lockfile holds. Merge hooks APM wrote into harness settings are disabled
@@ -97,10 +104,16 @@ def retire_team_outputs(project_root, diagnostics, logger) -> tuple[list[str], l
             f"{hooks['errors']} merge hook setting(s) could not be disabled, so no team "
             "file was deleted and apm.lock.yaml is unchanged"
         )
+    from apm_cli.utils.paths import portable_relpath
+
+    hook_files = [
+        portable_relpath(Path(changed), project_root)
+        for changed in dict.fromkeys(hooks.get("changed_paths", ()))
+    ]
     path = get_lockfile_path(project_root)
     lock = LockFile.read(path)
     if lock is None:
-        return [], []
+        return [], [], hook_files
     ownership, lock_bytes = native_ownership(lock), read_lockfile_bytes(path)
     evidence = DeploymentEvidence.collect(
         project_root,
@@ -149,4 +162,4 @@ def retire_team_outputs(project_root, diagnostics, logger) -> tuple[list[str], l
             lock_bytes=lock_bytes,
             lockfile_path=path,
         )
-    return deleted, list(dict.fromkeys(kept))
+    return deleted, list(dict.fromkeys(kept)), hook_files

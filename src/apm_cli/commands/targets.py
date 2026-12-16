@@ -382,7 +382,7 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
 
     diagnostics = DiagnosticCollector()
     try:
-        deleted, kept = retire_team_outputs(
+        deleted, kept, hook_files = retire_team_outputs(
             Path.cwd(), diagnostics, CommandLogger("targets remove")
         )
     except HookRetirementError as exc:
@@ -397,6 +397,8 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
             symbol="error",
         )
         raise SystemExit(1) from exc
+    for path in hook_files:
+        _rich_info(f"Disabled APM's hooks in {path}: no team harness uses them now")
     for path in deleted:
         _rich_info(f"Removed {path}: no team harness uses it now")
     from apm_cli.core.remediation import kept_note
