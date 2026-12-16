@@ -694,9 +694,9 @@ Seed totals:
 
 | Disposition | Rows |
 |---|---:|
-| carried unchanged | 136 |
+| carried unchanged | 135 |
 | to settle | 0 |
-| revised | 7 |
+| revised | 8 |
 | revised; to settle | 0 |
 | carried; verdict note | 3 |
 | held for its Section 9.3 panel | 3 |
@@ -829,7 +829,7 @@ Seed totals:
 | [req-na-001](/apm/specs/openapm-v01/#req-na-001) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
 | [req-na-002](/apm/specs/openapm-v01/#req-na-002) | MUST | 8.5.11 | consumer | 0.1.89 pending registry entry (PR #6613): back-reference | 0.1.66 (adopted), 0.1.74 (adopted) | revised |
 | [req-na-003](/apm/specs/openapm-v01/#req-na-003) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
-| [req-na-004](/apm/specs/openapm-v01/#req-na-004) | MUST | 8.5.11 | consumer | - | 0.1.66 (adopted), 0.1.74 (adopted) | carried unchanged |
+| [req-na-004](/apm/specs/openapm-v01/#req-na-004) | MUST | 8.5.11 | consumer | 0.1.89 pending registry entry (PR #6613): back-reference (reconciliation, PR #6805) | 0.1.66 (adopted), 0.1.74 (adopted) | revised |
 | [req-na-005](/apm/specs/openapm-v01/#req-na-005) | MUST | 8.5.11 | consumer | - | 0.1.66 (adopted), 0.1.74 (adopted) | carried unchanged |
 | [req-na-006](/apm/specs/openapm-v01/#req-na-006) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
 | [req-na-007](/apm/specs/openapm-v01/#req-na-007) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
@@ -881,7 +881,7 @@ panel ran on PR #6613 for two rounds and recommended fold-and-ship at 7.5
 the signer's dispositions follow it
 (https://github.com/microsoft/apm/pull/6613#issuecomment-7742087918). So
 no ledger row is held for 0.1.89: req-mf-030 is new, and req-tg-008,
-req-lk-020, req-lk-021 and req-na-002 are revised.
+req-lk-020, req-lk-021, req-na-002 and req-na-004 are revised.
 
 **Still needed for adoption.**
 
@@ -903,13 +903,13 @@ editor fills the date):
 
 | Amendment | Issue | Class | Requirements affected | Status |
 |--------|-------|-------|--------------------------|--------|
-| 0.1.89 | #6615 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | req-mf-030 (new); [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (revised in place); back-references in [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), [req-lk-021](/apm/specs/openapm-v01/#req-lk-021), [req-na-002](/apm/specs/openapm-v01/#req-na-002) and Section 8.4 | Adopted by the editor at the rc.2 cut, YYYY-MM-DD; advisory panel PR #6613 |
+| 0.1.89 | #6615 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | req-mf-030 (new); [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (revised in place); back-references in [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), [req-lk-021](/apm/specs/openapm-v01/#req-lk-021), [req-na-002](/apm/specs/openapm-v01/#req-na-002), [req-na-004](/apm/specs/openapm-v01/#req-na-004) and Section 8.4 | Adopted by the editor at the rc.2 cut, YYYY-MM-DD; advisory panel PR #6613 |
 
 **Reconciliation, folded into the 0.1.89 text at adoption.** 0.1.89
 already revises the three places in v0.1 that reject an empty list: the
 Section 4.2 `targets` row ("non-empty list"), req-tg-008 ("a null or
 empty `targets:` value ... MUST be rejected") and the Appendix A manifest
-resources (`minItems: 1`). Two more passages conflict with
+resources (`minItems: 1`). Three more passages conflict with
 `targets: []`:
 
 1. Section 8.4, opening sentence: "When the user has not specified a
@@ -939,10 +939,22 @@ resources (`minItems: 1`). Two more passages conflict with
    file are personal output under clause (e), and the prohibition on
    adding them to a version-control ignore file does not apply to them."
    The req-na-002 requirements-manifest note ("project-scope output is
-   not ignored") is qualified the same way. APM conforms to either text,
-   because with an empty team it never natively activates at project
-   scope and deploys personal skills loose (PR #6613,
-   `src/apm_cli/install/empty_team.py`).
+   not ignored") is qualified the same way.
+3. req-na-004 computes the activation entries, deployed plugin roots and
+   generated marketplace entries a consumer owns "only from the previous
+   and the next lockfile", and forbids "a receipt, ledger, or other
+   ownership file for native activation". The local deployment record of
+   req-mf-030 clause (f) is such a record, and an empty team's lockfile
+   records no `native_plugin`. At adoption req-na-004 gains: "For a
+   project manifest that declares an empty `targets:` list, the local
+   deployment record of req-mf-030 clause (f) takes the place of the
+   previous and the next lockfile for the activations it records, and it
+   is the only ownership record this requirement then admits; every other
+   obligation of this requirement applies unchanged."
+
+APM conforms to the current and the reconciled text alike: with an empty
+team it never natively activates at project scope, and it deploys
+personal skills loose (PR #6613, `src/apm_cli/install/empty_team.py`).
 
 Checked and not in conflict:
 
