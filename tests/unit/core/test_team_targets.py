@@ -61,17 +61,21 @@ _COMMENTED = (
 )
 
 
-def test_add_then_remove_is_byte_identical_with_inline_comments(tmp_path: Path) -> None:
-    """A block list keeps every comment byte for byte (a flow list's comment column
-    may move; see the test above)."""
-    root = _project(tmp_path, _COMMENTED)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_add_then_remove_is_byte_identical_with_inline_comments(
+    tmp_path: Path, newline: str
+) -> None:
+    """A block list keeps every comment byte for byte, in the file's own line endings
+    (a flow list's comment column may move; see the test above)."""
+    (tmp_path / "apm.yml").write_bytes(_COMMENTED.replace("\n", newline).encode("utf-8"))
+    root = tmp_path
     original = (root / "apm.yml").read_bytes()
 
     add_team_target(root, ["cursor"])
-    added = (root / "apm.yml").read_text(encoding="utf-8")
+    added = (root / "apm.yml").read_bytes().decode("utf-8")
     remove_team_target(root, ["cursor"])
 
-    assert "  - claude  # Ana's harness\n" in added and "  - cursor\n" in added
+    assert f"  - claude  # Ana's harness{newline}" in added and f"  - cursor{newline}" in added
     assert (root / "apm.yml").read_bytes() == original
 
 
