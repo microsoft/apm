@@ -10,6 +10,7 @@ line and no file. Team files and ``apm.lock.yaml`` never change.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -780,3 +781,9 @@ def test_a_moved_project_keeps_only_its_new_path_out_of_git(tmp_path: Path) -> N
     assert exclude_pattern(f"moved/{_LOCAL}") in block, (block, args)
     assert exclude_pattern(f"sub/{_LOCAL}") not in block, (block, args)
     assert not [line for line in bob.status() if _LOCAL in line], (bob.status(), args)
+    # Every row this PR writes is bound to its project (the worktree-path fallback is
+    # for rows recorded before that rule only).
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    rows = state["instructions"]["files"]
+    assert set(rows) == {f"moved/{_LOCAL}"}, rows
+    assert all(isinstance(row.get("root"), list) and row["root"] for row in rows.values()), rows
