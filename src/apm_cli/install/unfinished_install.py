@@ -136,6 +136,28 @@ def candidate_workspaces(
     cwd: Path,
     discovered: Path | None = None,
 ) -> list[tuple[Any, Path | None, bool]]:
+    """:func:`_selected_workspaces`, plus the folder each project candidate's linked
+    apm.yml names: an install run there marked it, and this command reads its apm.yml
+    (#6649). Only that apm.yml is read there, so its deploy journals are not."""
+    from apm_cli.core.scope import InstallScope, manifest_referent_workspace
+
+    selected = _selected_workspaces(command, params, cwd, discovered)
+    referents = [
+        manifest_referent_workspace(cwd if workspace is None else workspace)
+        for scope, workspace, _deploys in selected
+        if scope == InstallScope.PROJECT
+    ]
+    named = {workspace for _scope, workspace, _deploys in selected}
+    extra = [(InstallScope.PROJECT, r, False) for r in dict.fromkeys(referents) if r]
+    return [*selected, *(entry for entry in extra if entry[1] not in named)]
+
+
+def _selected_workspaces(
+    command: tuple[str, ...],
+    params: Mapping[str, Any],
+    cwd: Path,
+    discovered: Path | None = None,
+) -> list[tuple[Any, Path | None, bool]]:
     """``(scope, workspace, deploys)`` for each workspace *command* reads with *params*,
     as Click parsed them (#6383), chosen by the command's own manifest selection.
     ``deploys`` is False where only ``apm.yml`` is read there.

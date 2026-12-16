@@ -458,6 +458,25 @@ def apm_modules_linked(workspace: Path) -> bool:
     return status is not None and is_link_stat(status)
 
 
+def manifest_referent_workspace(folder: Path) -> Path | None:
+    """The folder a linked ``apm.yml`` in *folder* names, else ``None`` (#6649).
+
+    An install run there marks that folder, not *folder*, so a reader through the link
+    checks it too. Cost: one lstat of the apm.yml; a realpath only for a link.
+    """
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
+
+    manifest = Path(os.path.abspath(folder)) / "apm.yml"
+    try:
+        status = status_or_none(manifest)
+    except OSError:
+        return None  # an apm.yml no command can read: the command reports it
+    if status is None or not is_link_stat(status):
+        return None
+    referent = Path(os.path.realpath(manifest)).parent
+    return None if referent == Path(os.path.realpath(manifest.parent)) else referent
+
+
 def reads_user_workspace(verb: str | None, raw_args: list[str]) -> bool:
     """Whether an invocation may read the user workspace, from its raw arguments (#6649).
 

@@ -681,17 +681,23 @@ def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
     """Whether a workspace this invocation may read is marked, before anything is parsed or
     the marker owners are imported (#6649): the current folder, the user workspace only
     when the command may read it (:func:`reads_user_workspace`), and any ``--root``,
-    resolved as Click resolves it (realpath). ``lock`` and ``update`` find their project
-    in an ancestor: the full check. Cost: one lstat per folder with no ``apm_modules``,
-    two with one: 1-2 for a project command, which never probes APM home, 2-4 with the
-    user workspace, one realpath and one or two lstats more per ``--root``. ``lock`` and
-    ``update --dry-run`` take the full check instead (one APM-home listing)."""
+    resolved as Click resolves it (realpath), and the folder each one's linked apm.yml
+    names. ``lock`` and ``update`` find their project in an ancestor: the full check.
+    Cost: per probed project folder, one lstat of its apm.yml (a realpath more only for
+    a link) and one lstat with no ``apm_modules``, two with one: 2-3 for a project
+    command, which never probes APM home, 1-2 more with the user workspace, one realpath
+    more per ``--root``. ``lock`` and ``update --dry-run`` take the full check instead."""
     if verb in ("lock", "update"):
         return True
     import os
     from pathlib import Path
 
-    from apm_cli.core.scope import get_apm_home, reads_user_workspace, workspace_marked
+    from apm_cli.core.scope import (
+        get_apm_home,
+        manifest_referent_workspace,
+        reads_user_workspace,
+        workspace_marked,
+    )
 
     roots = [Path(cwd)]
     if reads_user_workspace(verb, raw_args):
@@ -704,7 +710,8 @@ def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
             given = raw_args[at + 1]
         if given:  # where the command writes: a link resolved, as Click's resolve_path does
             roots.append(Path(os.path.realpath(os.path.join(cwd, given))))
-    return any(workspace_marked(root) for root in roots)
+    linked = [manifest_referent_workspace(root) for root in roots if root != get_apm_home()]
+    return any(workspace_marked(root) for root in [*roots, *filter(None, linked)])
 
 
 def _stops(invocation: _Invocation) -> bool | None:
