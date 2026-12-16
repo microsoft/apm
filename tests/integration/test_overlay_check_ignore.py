@@ -28,9 +28,20 @@ def test_many_candidates_are_judged_in_one_batch(tmp_path: Path) -> None:
     )
     names = [f"skills/s-{index:05d}/SKILL.md" for index in range(6000)]
     names.append("skills/keep-0/SKILL.md")  # re-included by the negation
+    (tmp_path / "skills" / "keep-0").mkdir(parents=True)
+    (tmp_path / "skills" / "keep-0" / "SKILL.md").write_text("keep\n", encoding="utf-8")
     assert sum(len(name) + 1 for name in names) > 32767  # past the Windows argv limit
 
     found = _effectively_ignored(tmp_path, names)
 
     assert len(found) == 6000
     assert "skills/keep-0/SKILL.md" not in found
+    # git's own view agrees: the re-included file is one git would stage.
+    status = subprocess.run(
+        ["git", "-C", str(tmp_path), "status", "--porcelain", "-uall", "--", "skills/keep-0"],
+        capture_output=True,
+        text=True,
+        env=_ENV,
+        check=False,
+    )
+    assert status.stdout.strip() == "?? skills/keep-0/SKILL.md"
