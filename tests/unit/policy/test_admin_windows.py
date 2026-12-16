@@ -107,7 +107,7 @@ def test_the_known_folder_is_the_real_programdata(monkeypatch, tmp_path) -> None
     assert program_data_dir() == real and real.is_dir() and str(tmp_path) not in str(real)
 
 
-@pytest.mark.parametrize("problem", ["is writable by S-1-1-0", None])
+@pytest.mark.parametrize("problem", ["not owned by an administrator", None])
 def test_the_trusted_reader_refuses_what_the_windows_check_refuses(
     monkeypatch, tmp_path, problem
 ) -> None:
@@ -118,10 +118,14 @@ def test_the_trusted_reader_refuses_what_the_windows_check_refuses(
     policy = tmp_path / "policy.yml"
     policy.write_bytes(b"dependencies: {}\n")
     asked = []
+    owner = ADMINS if problem is None else ALICE
 
-    def check(fd: int, *, system: bool) -> str | None:
-        asked.append((os.fstat(fd).st_ino, system))
-        return problem
+    def security_of(fd: int):
+        asked.append(os.fstat(fd).st_ino)
+        return owner, [admin_windows.Ace(*ace) for ace in _standard()]
+
+    # Only the security API read is replaced; the trust decision runs for real.
+    monkeypatch.setattr(admin_windows, "security_of_fd", security_of)
 
     class _WindowsOs(types.ModuleType):
         name = "nt"
@@ -129,12 +133,11 @@ def test_the_trusted_reader_refuses_what_the_windows_check_refuses(
         def __getattr__(self, attr: str):
             return getattr(os, attr)
 
-    monkeypatch.setattr(admin_windows, "trusted_file_problem", check)
     # Only the reader sees Windows; pathlib keeps building this host's paths.
     monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
     if problem is None:
         assert admin_source.read_trusted(policy, system=True) == b"dependencies: {}\n"
     else:
-        with pytest.raises(admin_source.AdminPolicyRefused, match="writable by S-1-1-0"):
+        with pytest.raises(admin_source.AdminPolicyRefused, match="not owned by an administrator"):
             admin_source.read_trusted(policy, system=True)
-    assert asked == [(policy.stat().st_ino, True)]
+    assert asked == [policy.stat().st_ino]

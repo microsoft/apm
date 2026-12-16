@@ -535,11 +535,14 @@ def test_a_required_admin_file_leaves_the_switch_requested_but_never_disabling(
     from apm_cli.policy import admin_source
     from apm_cli.policy.discovery import policy_disabled_by_env
 
-    required = admin_source.AdminPolicyFile(tmp_path / "policy.yml", "admin policy x", True)
+    seam = tmp_path / "admin" / "policy.yml"
+    seam.parent.mkdir()
+    seam.write_text("required: true\n", encoding="utf-8")
+    seam.chmod(0o644)
     monkeypatch.setenv("APM_POLICY_DISABLE", "1")
-    monkeypatch.setattr(admin_source, "required_admin_file", lambda: required)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(seam))
     assert policy_disabled_by_env() is False
     assert policy_disabled_by_env(requested=True) is True
 
-    monkeypatch.setattr(admin_source, "required_admin_file", lambda: None)
+    seam.write_text("dependencies:\n  deny: []\n", encoding="utf-8")
     assert policy_disabled_by_env() is True
