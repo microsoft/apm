@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 import pytest
 
+from apm_cli.lens.ci_scope import CI_ENV_VARS
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration.test_govern_core_contract import (
     _POLICY_SOURCE,
@@ -679,8 +680,8 @@ def test_remote_parent_cannot_adopt_local_file_or_erase_prior_ownership(
         )
         scenario.env = _child_environment(scenario.isolated, shim, proxy_url=server.proxy_url)
         scenario.env["APM_TEST_LOOPBACK_PORTS"] = str(urlparse(server.proxy_url).port)
-        # Existing containment handling omits the unsafe child, not the valid parent.
-        result = scenario.run("install", *_INSTALL, "--parallel-downloads", "0")
+        # #2818 G5: refusing the unsafe child fails the install; nothing is committed.
+        result = scenario.run("install", *_INSTALL, "--parallel-downloads", "0", expected=1)
         assert any(
             observation.accepted and observation.authorization_present
             for observation in server.observations
@@ -697,10 +698,7 @@ def test_remote_parent_cannot_adopt_local_file_or_erase_prior_ownership(
     assert token not in result.stdout + result.stderr
     assert scenario.project.manifest_path.read_bytes() == manifest_before
     current = load_yaml(root / "apm.lock.yaml")
-    assert {row["repo_url"] for row in current["dependencies"]} == {
-        f"_local/{source.name}",
-        remote,
-    }
+    assert {row["repo_url"] for row in current["dependencies"]} == {f"_local/{source.name}"}
     assert current["deployments"] == locked["deployments"]
     assert [row for row in current["dependencies"] if row.get("local_path") == reference] == locked[
         "dependencies"
@@ -714,6 +712,140 @@ def test_remote_parent_cannot_adopt_local_file_or_erase_prior_ownership(
     assert source.read_bytes() == _content()
     assert source.with_name("companion.txt").read_bytes() == b"Do not collect me."
     assert not (root / "apm_modules" / "_local" / outside.name).exists()
+
+
+def _install_remote_parent_declaring(
+    scenario: _Scenario, child: str, *, expected: int
+) -> CommandResult:
+    """Install a consumer whose only dependency is a remote package declaring *child*."""
+    root = scenario.project.root
+    parent = LocalPackageFactory(scenario.isolated.package_root).create(
+        "remote-parent", dependencies=({"path": child},), targets=("copilot",)
+    )
+    repositories = LocalGitRepositoryFactory(scenario.isolated.repository_root, env=scenario.env)
+    repository = repositories.create("remote-parent", source_tree=parent.root)
+    repositories.commit(repository, message="remote parent declaring a local path")
+    remote = "fixture-local-file/remote-parent"
+    scenario.factory.replace_apm_dependencies(scenario.project, (f"{remote}#main",))
+    git = shutil.which("git")
+    assert git is not None
+    subprocess.run(
+        (git, "init", "--quiet", str(root)),
+        env=scenario.env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    server_factory = LocalGitHttpServerFactory(
+        scenario.isolated.repository_root, real_git=Path(git), env=scenario.env
+    )
+    token = "fixture-remote-parent-token"
+    with server_factory.start(
+        (repository,), private_repositories=(repository,), password=token
+    ) as server:
+        shim = GitCredentialShimFactory(scenario.isolated.root / "shim").create(
+            base_env=scenario.env,
+            real_git=Path(git),
+            remote_map={remote: server.remote_url(repository)},
+            credential="must-not-reach-helper",
+            gh_credential=token,
+        )
+        scenario.env = _child_environment(scenario.isolated, shim, proxy_url=server.proxy_url)
+        scenario.env["APM_TEST_LOOPBACK_PORTS"] = str(urlparse(server.proxy_url).port)
+        return scenario.run("install", *_INSTALL, "--parallel-downloads", "0", expected=expected)
+
+
+def test_a_remote_parent_refusal_names_no_filesystem_location(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#2818 G3, proposed OpenAPM 0.1.93 clause (e): refusing a path a remote package
+    declares names the declared path, the declaring package and a fixed reason code,
+    and never a resolved location on the consumer's filesystem."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    outside = scenario.isolated.home / "private.md"
+    outside.write_bytes(_content("consumer-only bytes"))
+    child = f"../../../../../home/{outside.name}"
+
+    result = _install_remote_parent_declaring(scenario, child, expected=1)
+
+    diagnostic = " ".join((result.stdout + result.stderr).split())
+    assert f"Refusing to install local_path dependency '{child}'" in diagnostic, diagnostic
+    assert "declared by remote package 'remote-parent'" in diagnostic, diagnostic
+    for location in {str(tmp_path), str(tmp_path.resolve()), str(scenario.project.root)}:
+        assert location not in diagnostic, diagnostic
+    assert "(reason: outside-repository)" in diagnostic, diagnostic
+    assert outside.read_bytes() == _content("consumer-only bytes")
+
+
+def test_a_refused_remote_parent_path_fails_the_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#2818 G5, proposed OpenAPM 0.1.93 clause (e): refusing a local path a remote
+    package declares fails the install with a non-zero exit before the lockfile is
+    written, so no run that refused an entry exits 0."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    root = scenario.project.root
+    outside = scenario.isolated.home / "private.md"
+    outside.write_bytes(_content("consumer-only bytes"))
+    child = f"../../../../../home/{outside.name}"
+
+    result = _install_remote_parent_declaring(scenario, child, expected=1)
+
+    output = result.stdout + result.stderr
+    diagnostic = " ".join(output.split())
+    assert f"Refusing to install local_path dependency '{child}'" in diagnostic, output
+    assert result.returncode == 1, output
+    assert "Installation failed" in diagnostic, output
+    assert not (root / "apm.lock.yaml").exists(), output
+    assert outside.read_bytes() == _content("consumer-only bytes")
+
+
+def test_each_absolute_local_anchor_is_disclosed_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#2818 G4, proposed OpenAPM 0.1.93 clause (h): a local package outside the project's
+    repository and sharing only HOME's parent with it is locked by its absolute path, and
+    the install that writes that lock entry discloses it once; a no-op reinstall repeats
+    nothing, and in CI the line shows a label, never the path."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    packages = LocalPackageFactory(scenario.isolated.package_root)
+    packages.create("lib-b", targets=("copilot",))
+    packages.create("lib-a", dependencies=("../lib-b",), targets=("copilot",))
+    scenario.factory.replace_apm_dependencies(scenario.project, ("../../packages/lib-a",))
+    lock_path = scenario.project.root / "apm.lock.yaml"
+    # Outside CI first, whatever the runner sets: there the line names the path.
+    scenario.env = {key: value for key, value in scenario.env.items() if key not in CI_ENV_VARS}
+
+    result = scenario.run("install", *_INSTALL)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    rows = load_yaml(lock_path)["dependencies"]
+    absolute = sorted(
+        row["anchored_local_path"]
+        for row in rows
+        if Path(row.get("anchored_local_path") or "x").is_absolute()
+    )
+    assert absolute, rows
+    for anchor in absolute:
+        assert output.count(f"by its absolute path {anchor}:") == 1, output
+    assert output.count("by its absolute path") == len(absolute), output
+
+    noop = scenario.run("install", *_INSTALL)
+
+    assert "by its absolute path" not in " ".join((noop.stdout + noop.stderr).split())
+
+    lock_path.unlink()
+    ci = {**scenario.env, "CI": "true", "GITHUB_ACTIONS": "true"}
+    rerun = scenario.runner.run(
+        ("install", *_INSTALL), scenario_id="local-anchor-ci", cwd=scenario.project.root, env=ci
+    )
+
+    ci_output = " ".join((rerun.stdout + rerun.stderr).split())
+    assert rerun.returncode == 0, ci_output
+    assert ci_output.count("by its absolute path [local-path]") == len(absolute), ci_output
+    for anchor in absolute:
+        assert anchor not in ci_output, ci_output
 
 
 @pytest.mark.parametrize(("kind", "directory"), _KINDS)

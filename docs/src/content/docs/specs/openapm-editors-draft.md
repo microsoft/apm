@@ -603,12 +603,13 @@ requirement marker):
   `manifest-source-replacements-v1`
   ([req-rpl-001](/apm/specs/openapm-v01/#req-rpl-001)), which is not a
   version id. Its resource is published under `specs/schemas/`, and its
-  requirement sits in the experimental appendix. Two SHOULD gaps are
-  recorded here and close before the 1.0.0-rc.2 cut. The manifest
-  reader's newer-version notice (`announce_newer_manifest_contract`)
-  names no published pin, and its unknown-major refusal lists the contracts after the upgrade but
-  does not say that a pin is safe only if the manifest uses nothing
-  beyond that version.
+  requirement sits in the experimental appendix. Its unknown-major
+  refusal names the upgrade first and says a listed contract is safe only
+  if the manifest uses nothing beyond what that contract supports
+  (`tests/unit/models/test_openapm_schema_id.py::test_an_unknown_major_manifest_refusal_cautions_before_its_contract_list`).
+  One SHOULD gap is recorded here and closes before the 1.0.0-rc.2 cut:
+  the manifest reader's newer-version notice
+  (`announce_newer_manifest_contract`) names no published pin.
 
 Deferred to the next policy resource (PR #6769 panel follow-up F15): the
 next new policy schema resource (rc.3 or 1.0.0, never a published one)
@@ -954,7 +955,128 @@ OpenAPM 1.0.0 final carries no unexplained PARTIAL on a MUST, so before the
 final cut the text of req-rs-015 states the proxy-route exemption decided on
 #5021: commit-reachability verification applies to Git-origin dependencies,
 and an explicit or transparent proxy route trusts the proxy's upstream
-configuration.
+configuration. #6057 documents that behaviour in the reference pages but
+changes no spec text and no code, so it does not discharge the PARTIAL.
+The remaining deviation is that v0.1 exempts only a route the consumer's
+own proxy configuration selects, while APM also exempts a dependency
+reference that itself names a proxy route; the cells
+`tests/unit/deps/test_github_downloader_single_file_sha.py::TestProxyRouteResidual`
+pin it.
+
+**Final-cut deviation texts.** Four MUST rows are partial in the APM
+conformance statement because APM ships an amendment before its adoption
+(ruling R-AHEAD). Each partial ends at the cut that adopts its amendment,
+provided APM then meets the adopted text. If OpenAPM 1.0.0 final is cut
+without that amendment, or APM still falls short of it, the conformance
+statement carries the deviation text below in place of its amendment-ahead
+note. A partial is explained when the conformance statement carries, in
+place of its note, a deviation text stated here or a revision of the
+requirement's own text, as for req-rs-015 above. No amendment-ahead
+partial on a MUST then stays unexplained. Other partial MUST rows, such as
+req-rs-001, are outside this paragraph and need their own text before the
+cut. If a withdrawn amendment turns a passing MUST row partial, as
+withdrawing 0.1.87 would for req-tg-001, that row takes a deviation text
+under the same rule. A deviation text describes what APM does; it does not
+permit any implementation to deviate. This paragraph is the canonical copy
+of each text, and the conformance generator copies it verbatim at the cut.
+A text names an amendment the cut did not adopt as "amendment 0.1.NN, not
+adopted in 1.0.0".
+
+- [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) (0.1.87). The partial
+  ends when 0.1.87 adds `kiro`, `grok-build` and `pi` to the Section 4.2.1
+  canonical set. Deviation: "APM does not reject `kiro`, `grok-build` and
+  `pi` under `target:`, which OpenAPM 1.0.0 does not register (amendment
+  0.1.87, not adopted in 1.0.0); it rejects every other value outside the
+  canonical set, its recognised aliases and the `x-<vendor>-<name>` form,
+  except an experimental target, which it accepts only while that target's
+  experimental feature flag is enabled."
+- [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (0.1.87, and 0.1.89
+  (pending registry entry, PR #6613)). The partial ends when both are
+  adopted. The deviation is the clause for each amendment not adopted, in
+  amendment order, followed by the closing sentence:
+  - 0.1.87: "APM accepts `kiro`, `grok-build` and `pi` as canonical
+    `targets:` tokens, which OpenAPM 1.0.0 does not register (amendment
+    0.1.87, not adopted in 1.0.0)."
+  - 0.1.89: "APM accepts an empty `targets:` list in a project manifest,
+    as a declared empty team, and in a dependency package's manifest, as
+    no package-side restriction, which OpenAPM 1.0.0 rejects (amendment
+    0.1.89, not adopted in 1.0.0)."
+  - Closing sentence: "APM rejects every other token outside the canonical
+    set, its recognised aliases and the `x-<vendor>-<name>` form, except
+    an experimental target, which it accepts only while that target's
+    experimental feature flag is enabled; it also rejects a null or
+    empty-string `targets:`, an empty singular `target:` and an empty
+    `targets:` list in a user-scope manifest."
+
+  The 0.1.89 clause lands with PR #6613; until then the conformance
+  statement note covers 0.1.87 only.
+- [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) (0.1.92 and 0.1.100).
+  The partial ends when 0.1.92 replaces the req-pl-009 text and 0.1.100
+  adds req-sid-001 to req-sid-003. The deviation is the clause for each
+  amendment not adopted, in amendment order, followed by the closing
+  sentence:
+  - 0.1.92: "In a policy that sets `schema_required: true` with an
+    accepted `$schema` pin, APM fails closed on any unknown top-level key,
+    where OpenAPM 1.0.0 requires a warning, and on any unknown nested key;
+    vendor-extension keys are excepted from both. It also refuses that
+    policy when `$schema` names a newer policy schema version than APM
+    reads, and fails closed on `schema_required` set without `$schema`
+    (amendment 0.1.92, not adopted in 1.0.0)."
+  - 0.1.100: "APM fails closed on a malformed, foreign-kind, unknown-major
+    or null `$schema`; on a major-1 identity with a `v` prefix or without
+    PATCH, whatever its order (req-sid-002 (a)); and on a major-1 identity
+    in the published form that is not published and orders at or below the
+    newest version APM reads (req-sid-002 (b)); in each case whether or
+    not the policy sets `schema_required`. It accepts any other
+    well-formed pin, including a major-0 identity and a later major-1
+    identity in the published form, except that under `schema_required` it
+    refuses a pin newer than it reads, as the 0.1.92 clause states
+    (amendment 0.1.100, not adopted in 1.0.0)."
+  - Closing sentence: "Otherwise, unknown keys warn and never fail
+    parsing."
+- [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (0.1.93, held for panel
+  #4660). OpenAPM 1.0.0 is not cut until that panel adopts or withdraws
+  0.1.93. If it is withdrawn, the deviation reads: "APM admits a local
+  path anchored on its declaring manifest even when the path escapes the
+  project root through `..`, which OpenAPM 1.0.0 refuses (amendment
+  0.1.93, not adopted in 1.0.0). Unanchored user-scope input,
+  registry-declared paths and remote, symlink and destination escapes are
+  refused." If it is adopted, the partial ends only when APM meets every
+  clause (a) to (h) and a passing cell evidences each one. Each
+  conformance gap still open at the cut is listed as: "APM does not yet
+  meet req-mf-016 as amended by 0.1.93:" followed by the open items among
+  these:
+  - a same-repository child falls back to the declarer's symbolic ref when
+    no full commit is available, including after a ref-refresh error
+    (clause (e)(2));
+  - the refusal diagnostic can include resolved filesystem locations
+    (clause (e));
+  - an absolute `anchored_local_path` is recorded without install-output
+    disclosure (clause (h));
+  - it classifies a declarer by a source-string heuristic that treats an
+    unrecognised source as local, not by its Section 7.1 kind (clause
+    (e)(4)), until PR #6781 lands;
+  - a refused entry is skipped and the install exits zero (clause (e)),
+    until PR #6781 lands.
+
+  The last two items carry no deviation text once PR #6781 (signed, not
+  yet landed) lands: it makes a refused local path fail the install with a
+  non-zero exit, and a declarer whose Section 7.1 kind is unknown fail
+  closed instead of being treated as local. Per the Regent's ruling, the
+  non-zero exit closes before the final cut in any case.
+
+  Each evidence gap still open at the cut is listed as: "No passing cell
+  yet evidences req-mf-016 as amended by 0.1.93 for:" followed by the open
+  items among these:
+  - marketplace classification through marketplace resolution (clause
+    (e)(3));
+  - frozen anchor recompute (clause (h)).
+
+If the 0.1.99 removal amendment lands at the 1.0.0 cut, the editor
+recomputes the req-mf-005 and req-tg-008 texts against the revised rows
+and drops every clause about singular `target:`. A req-mf-005 text that
+then states nothing APM does differently is dropped, and the row carries
+no deviation.
 
 Dispositions assume every amendment listed in a row is adopted at the
 cut. If one is withdrawn, the editor recomputes that row as if the
@@ -1072,7 +1194,7 @@ Seed totals:
 | [req-rs-012](/apm/specs/openapm-v01/#req-rs-012) | MUST | 7.7 | consumer | - | - | carried unchanged |
 | [req-rs-013](/apm/specs/openapm-v01/#req-rs-013) | MUST | 7.2 | consumer | - | - | carried unchanged |
 | [req-rs-014](/apm/specs/openapm-v01/#req-rs-014) | MUST | 7.3.1 | consumer | - | - | carried unchanged |
-| [req-rs-015](/apm/specs/openapm-v01/#req-rs-015) | MUST | 7.5 | consumer | - | 0.1.79 (adopted; PARTIAL in rc.2; before 1.0.0 final the text states the proxy-route exemption, #5021) | carried; verdict note |
+| [req-rs-015](/apm/specs/openapm-v01/#req-rs-015) | MUST | 7.5 | consumer | - | 0.1.79 (adopted; PARTIAL in rc.2: an explicit proxy route is exempt from reachability verification, decided on #5021 and documented by #6057; the 1.0.0 final text states it) | carried; verdict note |
 | [req-rs-016](/apm/specs/openapm-v01/#req-rs-016) | MUST | 7.2 | consumer | - | - | carried unchanged |
 | [req-rs-017](/apm/specs/openapm-v01/#req-rs-017) | MUST | 7.7 | consumer | - | - | carried unchanged |
 | [req-rs-018](/apm/specs/openapm-v01/#req-rs-018) | MUST | 7.4.1 | consumer | - | 0.1.60 (adopted) | carried unchanged |

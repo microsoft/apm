@@ -48,6 +48,9 @@ _RANGE_CONFLICT = (
 )
 
 COMPONENT_ONLY: dict[str, str] = {
+    "same-repo-child-unpinned": "needs a remote package whose fetch records no full commit and "
+    "no lock row; every git fetch the installed CLI makes records one; covered by "
+    "tests/unit/deps/test_same_repo_pin.py::test_a_same_repo_file_with_no_knowable_commit_is_refused",
     "frozen-lockfile-stale": "needs a lockfile row hand-edited away from the resolved graph; "
     "covered by the immutable requirements unit tests",
     "immutable-requirements-conflict": _LOCK_CONFLICT,
