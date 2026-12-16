@@ -14,7 +14,7 @@ from apm_cli.core.scope import manifest_file
 from ..constants import DEFAULT_SKIP_DIRS
 from ..utils import perf_stats
 from ..utils.exclude import should_exclude, validate_exclude_patterns
-from ..utils.path_security import ensure_path_within
+from ..utils.path_security import PathTraversalError, ensure_path_within
 from ..utils.paths import portable_relpath, relative_to
 from .models import PrimitiveCollection
 from .parser import parse_primitive_file, parse_skill_file
@@ -355,7 +355,7 @@ def scan_dependency_primitives(
 
 
 def get_dependency_declaration_order(
-    base_dir: str, *, installation_root: Path | None = None
+    base_dir: str, *, installation_root: Path | None = None, skip_refused: bool = False
 ) -> list[str]:
     """Get APM dependency installed paths in their declaration order.
 
@@ -372,6 +372,8 @@ def get_dependency_declaration_order(
         base_dir (str): Base directory containing apm.yml.
         installation_root: Root containing the installed modules and lockfile.
             Defaults to base_dir; may differ after ``apm install --root``.
+        skip_refused: Leave out an entry whose install path is refused as a
+            traversal instead of raising, and keep every other entry.
 
     Returns:
         List[str]: List of dependency installed paths in declaration order.
@@ -389,19 +391,28 @@ def get_dependency_declaration_order(
             # Marketplace references acquire their source coordinates at install;
             # their resolved roots come from the lockfile below.
             if not dep.is_marketplace:
-                dependency_names.append(
-                    portable_relpath(dep.get_install_path(modules_root), modules_root)
-                )
+                try:
+                    install_path = dep.get_install_path(modules_root)
+                except PathTraversalError:
+                    if not skip_refused:
+                        raise
+                    continue
+                dependency_names.append(portable_relpath(install_path, modules_root))
 
     lockfile_path = resolve_lockfile_path_for_read(installed_root, read_only=True)
     ensure_path_within(lockfile_path, installed_root)
     lock = LockFile.read(lockfile_path)
     if lock is not None:
-        dependency_names.extend(lock.get_installed_paths(modules_root))
+        dependency_names.extend(lock.get_installed_paths(modules_root, skip_refused=skip_refused))
         # Local bundles stage primitives without adding a manifest dependency.
         # Only lockfile-proven staging roots count, never arbitrary directories.
         for slug in lock.local_staging_slugs():
-            ensure_path_within(modules_root / slug, modules_root)
+            try:
+                ensure_path_within(modules_root / slug, modules_root)
+            except PathTraversalError:
+                if not skip_refused:
+                    raise
+                continue
             dependency_names.append(slug)
 
     return list(dict.fromkeys(dependency_names))

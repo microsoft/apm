@@ -1273,6 +1273,232 @@ class TestResolveLinksForCompilation:
         assert [link for _, link in resolver.escaped_links] == [into_project]
         assert (project / ".apm" / "context" / "secret.context.md").read_text() == "secret\n"
 
+    def test_an_apm_modules_dependency_without_a_primitive_folder_is_bounded_at_its_own_root(
+        self, tmp_path: Path
+    ) -> None:
+        """#6035: a dependency under apm_modules whose file has no .apm/.github ancestor
+        (a flat package root) is bounded by its install path, not the project: its own
+        context link resolves, while links into the consumer project or a sibling package
+        are left as written and named."""
+        project = tmp_path / "project"
+        (project / ".apm" / "context").mkdir(parents=True)
+        (project / ".apm" / "context" / "secret.context.md").write_text("secret\n")
+        (project / "apm.yml").write_text(
+            "name: app\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/flat\n    - acme/other\n"
+        )
+        sibling = project / "apm_modules" / "acme" / "other" / ".apm" / "context"
+        sibling.mkdir(parents=True)
+        (sibling / "theirs.context.md").write_text("theirs\n")
+        package = project / "apm_modules" / "acme" / "flat"
+        package.mkdir(parents=True)
+        (package / "apm.yml").write_text("name: flat\nversion: 1.0.0\n")
+        rule = package / "style.instructions.md"
+        rule.write_text("rules\n")
+        (package / "notes.context.md").write_text("notes\n")
+        into_project = "../../../.apm/context/secret.context.md"
+        into_sibling = "../other/.apm/context/theirs.context.md"
+        resolver = UnifiedLinkResolver(project)
+
+        result = resolver.resolve_instruction_links(
+            f"[notes](notes.context.md) [secret]({into_project}) [theirs]({into_sibling})",
+            rule,
+            project / "AGENTS.md",
+        )
+
+        assert "[notes](apm_modules/acme/flat/notes.context.md)" in result
+        assert f"[secret]({into_project})" in result
+        assert f"[theirs]({into_sibling})" in result
+        assert sorted(link for _, link in resolver.escaped_links) == sorted(
+            [into_project, into_sibling]
+        )
+        assert (project / ".apm" / "context" / "secret.context.md").read_text() == "secret\n"
+
+    def test_a_nested_marker_folder_does_not_narrow_a_flat_dependency_bound(
+        self, tmp_path: Path
+    ) -> None:
+        """A flat dependency holding a nested SKILL.md folder is bounded at its install
+        path, never at the SKILL.md folder: a link across that folder to the package's
+        own docs still resolves, and a link out of the package is left as written and
+        named."""
+        project = tmp_path / "project"
+        (project / ".apm" / "context").mkdir(parents=True)
+        (project / ".apm" / "context" / "secret.context.md").write_text("secret\n")
+        (project / "apm.yml").write_text(
+            "name: app\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/multi\n"
+        )
+        package = project / "apm_modules" / "acme" / "multi"
+        (package / "docs").mkdir(parents=True)
+        (package / "apm.yml").write_text("name: multi\nversion: 1.0.0\n")
+        (package / "docs" / "guide.context.md").write_text("guide\n")
+        skill_dir = package / "skills" / "a"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text("---\nname: a\ndescription: a\n---\nDo a.\n")
+        rule = skill_dir / "style.instructions.md"
+        rule.write_text("rules\n")
+        out = "../../../../../.apm/context/secret.context.md"
+        resolver = UnifiedLinkResolver(project)
+
+        result = resolver.resolve_instruction_links(
+            f"[guide](../../docs/guide.context.md) [out]({out})", rule, project / "AGENTS.md"
+        )
+
+        assert "[guide](apm_modules/acme/multi/docs/guide.context.md)" in result
+        assert f"[out]({out})" in result
+        assert [link for _, link in resolver.escaped_links] == [out]
+
+    def test_a_symlink_inside_a_flat_dependency_cannot_reach_the_project(
+        self, tmp_path: Path
+    ) -> None:
+        """Containment compares resolved paths: a link to a file inside the flat
+        dependency that is a symlink to the consumer's own context is left as written
+        and named, never followed."""
+        project = tmp_path / "project"
+        (project / ".apm" / "context").mkdir(parents=True)
+        secret = project / ".apm" / "context" / "secret.context.md"
+        secret.write_text("secret\n")
+        (project / "apm.yml").write_text(
+            "name: app\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/flat\n"
+        )
+        package = project / "apm_modules" / "acme" / "flat"
+        package.mkdir(parents=True)
+        (package / "apm.yml").write_text("name: flat\nversion: 1.0.0\n")
+        rule = package / "style.instructions.md"
+        rule.write_text("rules\n")
+        try:
+            (package / "inside.context.md").symlink_to(secret)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        resolver = UnifiedLinkResolver(project)
+
+        result = resolver.resolve_instruction_links(
+            "[inside](inside.context.md)", rule, project / "AGENTS.md"
+        )
+
+        assert "[inside](inside.context.md)" in result
+        assert "secret" not in result
+        assert [link for _, link in resolver.escaped_links] == ["inside.context.md"]
+        assert secret.read_text() == "secret\n"
+
+    def test_a_virtual_subpath_dependency_is_bounded_at_its_subpath(self, tmp_path: Path) -> None:
+        """A virtual-subpath dependency (owner/repo/packages/sub) is bounded at its own
+        subpath: its own link resolves, and a link into the rest of the repository
+        folder, which is not part of that dependency, is left as written and named."""
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "apm.yml").write_text(
+            "name: app\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/mono/packages/sub\n"
+        )
+        repo = project / "apm_modules" / "acme" / "mono"
+        (repo / "docs").mkdir(parents=True)
+        (repo / "docs" / "repo.context.md").write_text("repo\n")
+        package = repo / "packages" / "sub"
+        package.mkdir(parents=True)
+        rule = package / "style.instructions.md"
+        rule.write_text("rules\n")
+        (package / "own.context.md").write_text("own\n")
+        out = "../../docs/repo.context.md"
+        resolver = UnifiedLinkResolver(project)
+
+        result = resolver.resolve_instruction_links(
+            f"[own](own.context.md) [repo]({out})", rule, project / "AGENTS.md"
+        )
+
+        assert "[own](apm_modules/acme/mono/packages/sub/own.context.md)" in result
+        assert f"[repo]({out})" in result
+        assert [link for _, link in resolver.escaped_links] == [out]
+
+    def test_only_install_roots_strictly_inside_apm_modules_bound_a_dependency(
+        self, tmp_path: Path
+    ) -> None:
+        """An install path that is absolute and outside apm_modules (as a lockfile entry
+        off apm_modules is reported), apm_modules itself, or a linked folder resolving to
+        an ancestor of apm_modules is no install root; a real install root is kept."""
+        from apm_cli.compilation.link_resolver import _contained_install_roots
+
+        project = tmp_path / "project"
+        modules = project / "apm_modules"
+        (modules / "acme" / "flat").mkdir(parents=True)
+        try:
+            (modules / "acme" / "linked").symlink_to(project, target_is_directory=True)
+            linked = ["acme/linked"]
+        except OSError:
+            linked = []
+        names = [str(project), str(tmp_path / "elsewhere"), ".", *linked, "acme/flat"]
+
+        roots = _contained_install_roots(names, modules)
+
+        assert roots == ((modules / "acme" / "flat").resolve(),)
+
+    def test_one_refused_install_entry_keeps_every_other_install_root(self, tmp_path: Path) -> None:
+        """A dependency entry whose install path is refused (a folder linked outside the
+        project) is left out on its own: the good flat package keeps its install root, so
+        its link across its own folders resolves, and its link to the consumer is left as
+        written and named."""
+        project = tmp_path / "project"
+        (project / ".apm" / "context").mkdir(parents=True)
+        (project / ".apm" / "context" / "secret.context.md").write_text("secret\n")
+        (project / "apm.yml").write_text(
+            "name: app\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/linked\n    - acme/flat\n"
+        )
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (project / "apm_modules" / "acme").mkdir(parents=True)
+        try:
+            (project / "apm_modules" / "acme" / "linked").symlink_to(
+                outside, target_is_directory=True
+            )
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        package = project / "apm_modules" / "acme" / "flat"
+        (package / "docs").mkdir(parents=True)
+        (package / "docs" / "guide.context.md").write_text("guide\n")
+        rule = package / "sub" / "style.instructions.md"
+        rule.parent.mkdir()
+        rule.write_text("rules\n")
+        out = "../../../../.apm/context/secret.context.md"
+        resolver = UnifiedLinkResolver(project)
+
+        result = resolver.resolve_instruction_links(
+            f"[guide](../docs/guide.context.md) [out]({out})", rule, project / "AGENTS.md"
+        )
+
+        assert "[guide](apm_modules/acme/flat/docs/guide.context.md)" in result
+        assert f"[out]({out})" in result
+        assert [link for _, link in resolver.escaped_links] == [out]
+
+    def test_an_install_root_resolving_outside_apm_modules_never_widens_the_bound(
+        self, tmp_path: Path
+    ) -> None:
+        """A declared dependency folder that resolves outside apm_modules (here a link to
+        the project itself) is dropped as an install root: a file of another flat package
+        falls back to its own folder, and its link to the consumer is left as written and
+        named."""
+        project = tmp_path / "project"
+        (project / ".apm" / "context").mkdir(parents=True)
+        (project / ".apm" / "context" / "secret.context.md").write_text("secret\n")
+        (project / "apm.yml").write_text(
+            "name: app\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/linked\n"
+        )
+        (project / "apm_modules" / "acme").mkdir(parents=True)
+        try:
+            (project / "apm_modules" / "acme" / "linked").symlink_to(
+                project, target_is_directory=True
+            )
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        package = project / "apm_modules" / "acme" / "flat"
+        package.mkdir()
+        rule = package / "style.instructions.md"
+        rule.write_text("rules\n")
+        out = "../../../.apm/context/secret.context.md"
+        resolver = UnifiedLinkResolver(project)
+
+        result = resolver.resolve_instruction_links(f"[out]({out})", rule, project / "AGENTS.md")
+
+        assert f"[out]({out})" in result
+        assert [link for _, link in resolver.escaped_links] == [out]
+        assert (project / ".apm" / "context" / "secret.context.md").read_text() == "secret\n"
+
     def test_a_missing_in_package_context_link_is_not_named_as_leaving_the_package(
         self, tmp_path: Path
     ) -> None:

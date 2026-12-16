@@ -11,7 +11,7 @@ Following KISS principle - simple, pragmatic implementation.
 import builtins
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -78,6 +78,21 @@ def is_external_url(path: str) -> bool:
     except Exception:
         return False
     return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def _contained_install_roots(names: Iterable[str], modules: Path) -> tuple[Path, ...]:
+    """Install roots strictly inside the resolved *modules* folder (#6035 link bound).
+
+    A name that is absolute, or resolves to ``apm_modules`` itself or outside it
+    (a linked folder, a lockfile path off ``apm_modules``), is no install root.
+    """
+    base = modules.resolve()
+    roots = []
+    for name in names:
+        root = (base / name).resolve()
+        if root != base and root.is_relative_to(base):
+            roots.append(root)
+    return tuple(roots)
 
 
 class UnifiedLinkResolver:
@@ -529,21 +544,43 @@ class UnifiedLinkResolver:
 
         A local instruction (inside the project, outside ``apm_modules``) is
         bounded by the project root, however deep its ``.apm`` folder sits. A
-        dependency, under ``apm_modules`` or read from elsewhere, is bounded by
-        the folder above its ``.apm``/``.github`` primitive folder.
+        dependency read from outside the project is bounded by the folder above
+        its ``.apm``/``.github`` primitive folder. A dependency under
+        ``apm_modules`` is bounded by its install path, from the placement owner
+        install uses (``apm_modules/<owner>/<repo>[/<virtual subpath>]``), a flat
+        package root with no primitive folder included. A file that no installed
+        dependency contains falls back to the primitive-folder rule, then to its
+        own folder; never to the project.
         """
         project = self.base_dir.resolve()
+        modules = (project / "apm_modules").resolve()
         resolved = source_dir.resolve()
-        if resolved.is_relative_to(project) and not resolved.is_relative_to(
-            project / "apm_modules"
-        ):
+        if resolved.is_relative_to(project) and not resolved.is_relative_to(modules):
             return project
+        if resolved.is_relative_to(modules):
+            installed = [root for root in self._install_roots() if resolved.is_relative_to(root)]
+            if installed:
+                return max(installed, key=lambda root: len(root.parts))
         for folder in (resolved, *resolved.parents):
             if folder.name in {".apm", ".github"}:
                 return folder.parent
-            if folder == project:
+            if folder in (project, modules):
                 break
-        return project
+        return resolved if resolved.is_relative_to(modules) else project
+
+    def _install_roots(self) -> tuple[Path, ...]:
+        """Realpaths of every installed dependency, read once from install's placement owner."""
+        roots = getattr(self, "_install_roots_cache", None)
+        if roots is None:
+            from apm_cli.primitives.discovery import get_dependency_declaration_order
+
+            try:
+                names = get_dependency_declaration_order(str(self.base_dir), skip_refused=True)
+            except Exception:  # an unreadable manifest or lockfile bounds nothing wider
+                names = []
+            roots = _contained_install_roots(names, self.base_dir / "apm_modules")
+            self._install_roots_cache = roots
+        return roots
 
     def _resolve_to_actual_file(self, link_path: str, source_file: Path) -> Path | None:
         """Resolve a link path to the actual file on disk.

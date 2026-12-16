@@ -1873,7 +1873,9 @@ class LockFile:
 
         return lock
 
-    def get_installed_paths(self, apm_modules_dir: Path) -> list[str]:
+    def get_installed_paths(
+        self, apm_modules_dir: Path, *, skip_refused: bool = False
+    ) -> list[str]:
         """Get relative installed paths for all dependencies in this lockfile.
 
         Computes expected installed paths for all dependencies, including
@@ -1883,18 +1885,27 @@ class LockFile:
 
         Args:
             apm_modules_dir: Path to the apm_modules directory.
+            skip_refused: Leave out an entry whose install path is refused as a
+                traversal instead of raising, and keep every other entry.
 
         Returns:
             List[str]: POSIX-style relative installed paths (e.g., ['owner/repo']),
                        ordered by depth then repo_url (no duplicates).
         """
+        from ..utils.path_security import PathTraversalError
+
         seen: set = set()
         paths: list[str] = []
         for dep in self.get_all_dependencies():
             if dep.local_path == _SELF_KEY:
                 continue
             dep_ref = dep.to_dependency_ref()
-            install_path = dep_ref.get_install_path(apm_modules_dir)
+            try:
+                install_path = dep_ref.get_install_path(apm_modules_dir)
+            except PathTraversalError:
+                if not skip_refused:  # *skip_refused* leaves out only that entry
+                    raise
+                continue
             try:
                 rel_path = install_path.relative_to(apm_modules_dir).as_posix()
             except ValueError:
