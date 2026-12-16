@@ -2271,3 +2271,48 @@ def test_an_admin_policy_file_change_misses_the_replay(
     assert verdict_record.replay(["install"]) is (change == "none")
     replayed = capsys.readouterr().out
     assert ("Installing" in replayed) is (change == "none"), replayed
+
+
+@pytest.mark.parametrize("edited", [True, False])
+def test_a_record_is_written_only_against_the_admin_bytes_the_run_enforced(
+    project: Path, monkeypatch: pytest.MonkeyPatch, edited: bool
+) -> None:
+    """#6724 T1: the writer settles after the invocation scope closes; an admin edit
+    between enforcement and settlement never gets the earlier success recorded
+    against the new bytes. An unedited admin file still records."""
+    from apm_cli.policy import admin_source
+
+    admin = project.parent / "admin" / "policy.yml"
+    admin.parent.mkdir()
+    admin.write_text("dependencies:\n  deny: []\n", encoding="utf-8")
+    admin.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(admin))
+
+    with verdict_record.recording(["install"]):
+        admin_source.discover_admin_layer(project, no_cache=False, cache_only=False)
+        if edited:
+            admin.write_text("dependencies:\n  deny: [o/p]\n", encoding="utf-8")
+        sys.stdout.write(_OUTPUT)
+        verdict_record.note_verified_noop()
+
+    assert (_home(project) / "verdicts").exists() is not edited
+
+
+def test_an_admin_layer_governing_unmanaged_dirs_outside_the_targets_never_records(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6724 T2: the record keys only the target roots, so an admin policy that denies
+    unmanaged files in another directory (custom/) is never replayed."""
+    from apm_cli.policy import admin_source
+
+    admin = project.parent / "admin" / "policy.yml"
+    admin.parent.mkdir()
+    admin.write_text(
+        "unmanaged_files:\n  action: deny\n  directories: [custom]\n", encoding="utf-8"
+    )
+    admin.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(admin))
+
+    _record()
+
+    assert not (_home(project) / "verdicts").exists()

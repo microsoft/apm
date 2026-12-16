@@ -516,7 +516,11 @@ def test_an_admin_extends_outside_a_plain_local_path_is_refused_at_parse(tmp_pat
         # A root-relative path is drive-relative on Windows, so refused there (L2).
         pytest.param(
             "/etc/apm/base.yml",
-            marks=pytest.mark.skipif(sys.platform == "win32", reason="drive-relative"),
+            marks=pytest.mark.skipif(
+                sys.platform == "win32",
+                reason="drive-relative on Windows, refused there by design (L2); covered by "
+                "test_an_admin_extends_outside_a_plain_local_path_is_refused_at_parse",
+            ),
         ),
     ],
 )

@@ -41,3 +41,11 @@ def test_a_call_nested_three_deep_is_still_seen() -> None:
     )
 
     assert _flagged(_PRUNE, source) == [("reader", "resolve_project_exec_allow_map", "mine")]
+
+
+def test_a_dict_unpacked_keyword_is_flagged() -> None:
+    source = "def reader():\n    scope_bundle_hook_inputs(scope, pkg, **{'no_policy': True})\n"
+
+    assert _flagged(_PRUNE, source) == [
+        ("reader", "scope_bundle_hook_inputs", "**{'no_policy': True}")
+    ]

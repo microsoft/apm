@@ -118,3 +118,34 @@ def test_the_real_programdata_root_is_admin_only() -> None:
 
     assert root.is_dir(), root
     assert trust_problem(owner, aces, system=True, user=None, directory=True) is None
+
+
+@pytest.mark.windows_compat
+@_WINDOWS
+def test_a_required_admin_file_refuses_the_switch_on_windows(monkeypatch) -> None:
+    """#6724 QL ruling: end to end on Windows, a trusted admin file under the real
+    ProgramData that sets required: true refuses APM_POLICY_DISABLE=1 (naming the file);
+    without required the switch works. Its POSIX twin is in test_chain_discovery_shared."""
+    import shutil
+    import uuid
+
+    from apm_cli.policy import admin_source
+    from apm_cli.policy.admin_windows import program_data_dir
+    from apm_cli.policy.discovery import policy_disabled_by_env
+
+    folder = program_data_dir() / f"apm-test-{uuid.uuid4().hex[:8]}"
+    folder.mkdir()
+    try:
+        policy = _owned_by_me(folder)
+        policy.write_text("name: admin\nversion: '1.0'\nrequired: true\n", encoding="utf-8")
+        monkeypatch.setenv(admin_source.SEAM_ENV, str(policy))
+        monkeypatch.setenv("APM_POLICY_DISABLE", "1")
+
+        assert policy_disabled_by_env() is False
+        refusal = admin_source.refuse_disabled_under_required_admin(no_policy=False)
+        assert refusal is not None and "APM_POLICY_DISABLE=1 is refused" in refusal, refusal
+
+        policy.write_text("name: admin\nversion: '1.0'\n", encoding="utf-8")
+        assert policy_disabled_by_env() is True
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)

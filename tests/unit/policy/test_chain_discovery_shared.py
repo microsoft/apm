@@ -529,7 +529,9 @@ def test_policy_disabled_by_env_accepts_only_the_documented_value(
 
 
 @pytest.mark.skipif(
-    sys.platform == "win32", reason="a tmp seam fails the Windows ACL check (POSIX modes)"
+    sys.platform == "win32",
+    reason="POSIX modes; the Windows twin is test_admin_policy_windows_acl::"
+    "test_a_required_admin_file_refuses_the_switch_on_windows",
 )
 def test_a_required_admin_file_leaves_the_switch_requested_but_never_disabling(
     monkeypatch, tmp_path
