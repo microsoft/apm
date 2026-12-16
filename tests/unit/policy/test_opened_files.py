@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import base64
+import json
+
 import pytest
 
 from apm_cli.policy import opened_files
 from apm_cli.policy._cache_verify import MAX_CACHE_FILE_BYTES
+from tests.utils.local_scripted_https_proxy import (
+    ScriptedRequest,
+    ScriptedResponse,
+    local_scripted_https_proxy,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-replay.equals_full_run")]
 
@@ -131,20 +139,26 @@ def test_a_deleted_file_leaf_never_enforces_as_its_remote_namesake(monkeypatch, 
     local_x = "name: local\nversion: 1.0.0\nenforcement: block\nextends: base.yml\n"
     leaf.write_text(local_x, encoding="utf-8")
     remote_y = "name: remote\nversion: 1.0.0\nenforcement: warn\n"
-    fetched: list[str] = []
+    route = f"/repos/{ref}/contents/apm-policy.yml"
+    body = json.dumps(
+        {"encoding": "base64", "content": base64.b64encode(remote_y.encode()).decode()}
+    ).encode()
 
-    def remote(repo_ref, path):
-        fetched.append(repo_ref)
-        return remote_y, None
+    def contents(request: ScriptedRequest) -> ScriptedResponse:
+        if request.path != route:
+            return ScriptedResponse(404)
+        return ScriptedResponse(200, {"Content-Type": "application/json"}, body)
 
-    monkeypatch.setattr(discovery, "_fetch_github_contents", remote)
-
-    cold = discovery.discover_policy_with_chain(project, policy_override=ref)
-    leaf.unlink()
-    warm = discovery.discover_policy_with_chain(project, policy_override=ref)
-    leaf.write_text(local_x, encoding="utf-8")
-    restored = discovery.discover_policy_with_chain(project, policy_override=ref)
+    with local_scripted_https_proxy(tmp_path / "tls", {"api.github.com": contents}) as proxy:
+        for name, value in proxy.child_environment({}).items():
+            monkeypatch.setenv(name, value)
+        cold = discovery.discover_policy_with_chain(project, policy_override=ref)
+        leaf.unlink()
+        warm = discovery.discover_policy_with_chain(project, policy_override=ref)
+        fetched = [request.path for request in proxy.requests_to("api.github.com")]
+        leaf.write_text(local_x, encoding="utf-8")
+        restored = discovery.discover_policy_with_chain(project, policy_override=ref)
 
     assert cold.policy.enforcement == "block"
-    assert (warm.policy.enforcement, warm.cached, fetched) == ("warn", False, [ref])
+    assert (warm.policy.enforcement, warm.cached, fetched) == ("warn", False, [route])
     assert restored.policy.enforcement == "block"
