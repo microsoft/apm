@@ -6729,6 +6729,17 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         new="",
         intent="The migration deletion owner stops keeping declared local sources (#6553).",
     ),
+    MutationCase(
+        guard_id="registry-delegation-checkout-state-owner",
+        rule_id="registry_delegation.checkout_state_owner",
+        path="src/apm_cli/core/released_sources.py",
+        old='                return checkout_state_file(checkout, "released-sources", key=key)',
+        new='                return checkout.git_dir / "apm" / "released-sources" / f"{key}.json"',
+        intent=(
+            "The released-sources record builds its <git-dir>/apm path itself instead of "
+            "through the store's checkout_state_file (#6571)."
+        ),
+    ),
 )
 
 EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS

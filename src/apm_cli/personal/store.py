@@ -329,19 +329,31 @@ def _parse_profile(raw: Any) -> AppliedProfile:
 
 # Other per-clone state kept next to the personal record, one file per concern.
 CHECKOUT_STATE_NAMES = frozenset({"harness-overlay", "notices"})
+# Per-clone state kept as one file per key in its own subfolder (#6571: the released
+# local sources, one record per project folder of the work tree).
+CHECKOUT_STATE_FOLDERS = frozenset({"released-sources"})
+_STATE_KEY = re.compile(r"[0-9a-f]{8,64}")
 
 
-def checkout_state_file(checkout: Checkout, name: str, *, create: bool = False) -> Path:
-    """This checkout's ``<git-dir>/apm/<name>.json``: the single owner of that folder.
+def checkout_state_file(
+    checkout: Checkout, name: str, *, create: bool = False, key: str | None = None
+) -> Path:
+    """This checkout's ``<git-dir>/apm/<name>.json`` (or ``<name>/<key>.json`` for a
+    folder of keyed records): the single owner of that folder.
 
-    *name* is one of :data:`CHECKOUT_STATE_NAMES`. With *create*, the folder is
-    made through the private-folder owner (0700). A link on the path is refused.
+    *name* is one of :data:`CHECKOUT_STATE_NAMES`, or with a hex *key* one of
+    :data:`CHECKOUT_STATE_FOLDERS`. *checkout* needs only its ``git_dir``. With
+    *create*, the folder is made through the private-folder owner (0700). A link on
+    the path is refused.
     """
     from ..utils.path_security import has_symlink_component
 
-    if name not in CHECKOUT_STATE_NAMES:
+    if key is None and name in CHECKOUT_STATE_NAMES:
+        path = checkout.git_dir / RECORD_DIRNAME / f"{name}.json"
+    elif key is not None and name in CHECKOUT_STATE_FOLDERS and _STATE_KEY.fullmatch(key):
+        path = checkout.git_dir / RECORD_DIRNAME / name / f"{key}.json"
+    else:
         raise ValueError(f"unknown per-clone state {name!r}")
-    path = checkout.git_dir / RECORD_DIRNAME / f"{name}.json"
     if has_symlink_component(checkout.git_dir, path):
         raise ProfileError(f"A link sits on the per-clone state path {path}; it is not followed.")
     if create:

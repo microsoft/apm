@@ -39,14 +39,19 @@ def record_writes() -> int:
 def _record_path(project_root: Path, user_scope: bool) -> Path:
     """Where the record is written; raises ``CheckoutError`` for a checkout marker not followed."""
     if not user_scope:
-        from apm_cli.core.git_checkout import find_git_checkout
+        from apm_cli.core.git_checkout import CheckoutError, find_git_checkout
         from apm_cli.utils.paths import portable_relpath, spelling_key
 
         checkout = find_git_checkout(project_root)
         if checkout is not None:
+            from apm_cli.personal.store import ProfileError, checkout_state_file
+
             folder = spelling_key(portable_relpath(checkout.project, checkout.worktree))
             key = hashlib.sha256(folder.encode("utf-8")).hexdigest()[:24]
-            return checkout.git_dir / "apm" / "released-sources" / f"{key}.json"
+            try:  # the per-clone state folder's one owner; a link on its path fails closed
+                return checkout_state_file(checkout, "released-sources", key=key)
+            except ProfileError as exc:
+                raise CheckoutError(str(exc)) from exc
     return _state_record(project_root, user_scope)
 
 

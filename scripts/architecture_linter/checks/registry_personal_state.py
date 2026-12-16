@@ -14,9 +14,9 @@ The per-clone state folder ``<git-dir>/apm/`` has one owner,
 ``personal/store.py``: other per-clone state (the personal harness overlay,
 once-per-clone notices) is a file there reached only through
 ``checkout_state_file``. So no other module builds a ``<git-dir>/apm`` path,
-and the overlay may import only that accessor and ``find_checkout``. The one
-named exception is the released-sources record (``core/released_sources.py``,
-#6571), which keeps its own ``released-sources/`` subfolder there.
+and its users (the overlay, and the released-sources record of #6571, which keeps
+one keyed file per project folder in ``released-sources/``) may import only that
+accessor, ``ProfileError`` and ``find_checkout``.
 """
 
 from __future__ import annotations
@@ -44,14 +44,16 @@ _PERSONAL_READERS = frozenset(
 _LAYER_READERS = frozenset({"src/apm_cli/lens/inventory.py"})
 # Modules that keep their own per-clone state file through the store's accessor,
 # and the only store names they may import (never the personal skill record).
-_STATE_FILE_USERS = frozenset({"src/apm_cli/install/overlay_state.py"})
+_STATE_FILE_USERS = frozenset(
+    {"src/apm_cli/install/overlay_state.py", "src/apm_cli/core/released_sources.py"}
+)
 _STATE_FILE_NAMES = frozenset({"ProfileError", "checkout_state_file", "find_checkout"})
 _STATE_RULE_ID = "registry_delegation.checkout_state_owner"
 _STORE = "src/apm_cli/personal/store.py"
-# Closed world: personal/store.py owns the files in <git-dir>/apm/; the released-
-# sources record (#6571) keeps its own subfolder, released-sources/, reached
-# through the core checkout owner. No other module builds a path there.
-_STATE_DIR_BUILDERS = frozenset({_STORE, "src/apm_cli/core/released_sources.py"})
+# Closed world: personal/store.py owns the files in <git-dir>/apm/; every other
+# module (the released-sources record of #6571 included) reaches one through
+# checkout_state_file. No other module builds a path there.
+_STATE_DIR_BUILDERS = frozenset({_STORE})
 _STATE_IMPORT = re.compile(r"^\s*from\s+apm_cli\.personal\.store\s+import\s+([\w\s,]+)$")
 
 _PERSONAL_IMPORT = re.compile(
@@ -134,8 +136,7 @@ def _builds_checkout_state(node: ast.AST) -> bool:
 
 
 def _check_checkout_state_owner(provider: FactsProvider) -> Iterable[Violation]:
-    """Only personal/store.py (and #6571's released-sources record) builds a path
-    under ``<git-dir>/apm/``."""
+    """Only personal/store.py builds a path under ``<git-dir>/apm/``."""
     findings: list[Violation] = []
     for path in _python_paths(provider, under=_SRC):
         if path in _STATE_DIR_BUILDERS:
