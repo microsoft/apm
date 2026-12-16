@@ -400,7 +400,7 @@ class BaseIntegrator:
         from apm_cli.core.deployment_personal import tracked_personal_refusal
 
         # A personal deploy never writes over a file git tracks, even with --force (F-E).
-        if (tracked := tracked_personal_refusal(rel_key)) is not None:
+        if (tracked := tracked_personal_refusal(rel_key, target_path, force=force)) is not None:
             if diagnostics is not None:
                 diagnostics.warn(tracked)
             else:

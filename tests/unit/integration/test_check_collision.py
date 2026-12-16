@@ -15,6 +15,7 @@ Scenarios:
        when managed_files=None and the file already exists on disk.
 """
 
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -328,3 +329,55 @@ def test_an_absolute_key_is_probed_without_indexing_past_its_parents(tmp_path: P
     managed = {(target_dir / "Helper.md").as_posix()}
     asked = target_dir / "helper.md"
     assert BaseIntegrator.check_collision(asked, asked.as_posix(), managed, force=False) is False
+
+
+def _git_repo_with(tmp_path: Path, rel: str, *, tracked: bool) -> Path:
+    import subprocess
+
+    env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": os.environ["PATH"]}
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=env)
+    path = tmp_path / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# The team's own rule.\n", encoding="utf-8")
+    if tracked:
+        subprocess.run(["git", "-C", str(tmp_path), "add", rel], check=True, env=env)
+    return path
+
+
+@pytest.mark.parametrize("tracked", [True, False], ids=["tracked", "untracked"])
+def test_with_no_invocation_scope_force_never_overwrites_a_tracked_file(
+    tmp_path: Path, tracked: bool
+) -> None:
+    # #6608 QL F-E (1): the personal tracked-file marks live in the invocation memo, so
+    # with no scope the guard fails closed: under --force it asks git, keeps a tracked
+    # file and names it once. An untracked file is still overwritten (the control).
+    from apm_cli.core.invocation_memo import invocation_active
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    rel = ".cursor/rules/p.mdc"
+    path = _git_repo_with(tmp_path, rel, tracked=tracked)
+    diagnostics = DiagnosticCollector()
+    assert not invocation_active()
+
+    kept = BaseIntegrator.check_collision(path, rel, set(), True, diagnostics=diagnostics)
+
+    lines = [d.message for d in diagnostics._diagnostics]
+    if tracked:
+        assert kept is True
+        assert len(lines) == 1 and rel in lines[0] and "even with --force" in lines[0]
+    else:
+        assert kept is False and lines == []
+
+
+def test_in_a_scope_with_no_personal_marks_force_still_overwrites_a_tracked_file(
+    tmp_path: Path,
+) -> None:
+    # Inside a command the marks are exact: a team --force over a tracked file APM does
+    # not manage is unchanged by the personal guard (no probe runs).
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    rel = ".cursor/rules/p.mdc"
+    path = _git_repo_with(tmp_path, rel, tracked=True)
+    with invocation_scope():
+        kept = BaseIntegrator.check_collision(path, rel, set(), True)
+    assert kept is False

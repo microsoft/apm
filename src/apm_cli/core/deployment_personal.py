@@ -158,15 +158,44 @@ def protect_tracked_personal(paths: Iterable[str]) -> None:
         memo.update(dict.fromkeys(paths, True))
 
 
-def tracked_personal_refusal(rel_path: str) -> str | None:
-    """The one line for a tracked file a personal deploy keeps, else ``None``."""
+def tracked_personal_refusal(
+    rel_path: str, target_path: Path | None = None, *, force: bool = False
+) -> str | None:
+    """The one line for a tracked file a personal deploy keeps, else ``None``.
+
+    With no invocation scope the marks cannot exist, so the guard fails closed (QL):
+    under --force it asks git directly and keeps any tracked file.
+    """
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo(_TRACKED_PERSONAL)
     key = rel_path.replace("\\", "/")
-    if not memo or key not in memo:
+    if memo is None:
+        if not force or target_path is None or not _git_tracks(target_path):
+            return None
+    elif key not in memo:
         return None
     return (
         f"Not writing {key} for you: git tracks it, and a personal harness never "
         "writes over a tracked file, even with --force."
     )
+
+
+def _git_tracks(path: Path) -> bool:
+    """Whether git tracks *path* (one unmemoised probe; any doubt keeps the file)."""
+    import subprocess
+
+    from apm_cli.cache.cached_repo import inert_git_args
+    from apm_cli.utils.git_env import get_git_executable
+
+    command = [get_git_executable(), *inert_git_args(), "-C", str(path.parent)]
+    try:
+        done = subprocess.run(
+            [*command, "ls-files", "--error-unmatch", "--", path.name],
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return done.returncode == 0
