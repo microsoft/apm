@@ -3539,6 +3539,27 @@ def test_a_corrupt_journal_is_kept_and_refused(tmp_path: Path, apm_home: Path, s
     assert (project / "a.md").read_bytes() == b"killed\n"
 
 
+def test_a_torn_tail_never_forgives_a_malformed_write_event_before_it(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#6649 review (journal_modes.py:523): a torn last line is set aside only once every
+    complete line before it is a write event replay would apply. A seal escaping the
+    unit (``sub: "../escape"``) ahead of a torn tail is refused and kept, never set aside."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    project = tmp_path / "project"
+    store = _killed_journal(apm_home, project, project / "a.md")
+    journal = store / "journal.jsonl"
+    escape = b'{"sealed": 0, "sub": "../escape", "state": {"kind": "absent"}}'
+    journal.write_bytes(journal.read_bytes().rstrip(b"\n") + b"\n" + escape + b'\n{"pending":')
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+
+    assert "malformed write event" in " ".join(reason for _path, reason in kept.value.issues)
+    assert (project / "a.md").read_bytes() == b"killed\n"
+
+
 def test_a_journal_header_naming_no_root_is_refused_however_its_last_line_ends(
     tmp_path: Path, apm_home: Path
 ) -> None:

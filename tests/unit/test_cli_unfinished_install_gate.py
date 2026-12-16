@@ -773,3 +773,30 @@ def test_a_reader_sharing_a_linked_apm_yml_not_named_apm_yml_stops_on_the_other_
     assert result.exit_code == 1, result.output
     assert "An interrupted" in result.output, result.output
     assert not (second / "AGENTS.md").exists()
+
+
+@pytest.mark.parametrize(
+    ("argv", "stops"),
+    [(["config"], True), (["config", "list"], False)],
+    ids=["bare-config-reads-apm-yml", "config-list-reads-global-settings"],
+)
+def test_bare_config_stops_on_an_unfinished_install_and_its_subcommands_do_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], stops: bool
+) -> None:
+    """#6649 review (cli.py:617): bare ``apm config`` prints the project's apm.yml, so it
+    stops on an install that died there. ``apm config list`` and the other subcommands
+    read APM's global settings, never the project, so they run."""
+    from apm_cli.cli import cli
+    from apm_cli.install.unfinished_marker import marker_path
+
+    workspace, _record = _unreadable_record(tmp_path, monkeypatch)
+    monkeypatch.setenv("CI", "true")
+    (workspace / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    marker_path(workspace).parent.mkdir(parents=True)
+    marker_path(workspace).touch()
+    monkeypatch.chdir(workspace)
+
+    result = CliRunner().invoke(cli, argv)
+
+    assert ("An interrupted" in result.output) is stops, result.output
+    assert (result.exit_code == 1) is stops, result.output

@@ -1368,3 +1368,32 @@ def test_a_save_made_while_a_rollback_stages_its_restore_is_kept_and_named(
     assert manifest.read_bytes() == _USERS
     warned = " ".join(str(call.args[0]) for call in logger.warning.call_args_list)
     assert str(manifest) in warned and "kept" in warned, warned
+
+
+def test_a_save_made_after_a_rollbacks_ownership_check_is_kept_and_named(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (manifest_journal.py:880): the user saves apm.yml after rollback's
+    ownership check, before its restore starts. The publish re-checks the identity that
+    check proved, not one sampled after the save, so the user's bytes stay and are named."""
+    from apm_cli.install.manifest_journal import rollback_manifest
+
+    manifest = workspace / "apm.yml"
+    manifest.write_bytes(_NEW)  # what the failed install wrote
+    real_open, saved = os.open, []
+
+    def save_before_the_first_read(path, flags, *args, **kwargs):
+        reading = not flags & (os.O_WRONLY | os.O_RDWR)
+        if not saved and reading and os.fspath(path) == str(manifest):
+            saved.append(path)
+            manifest.write_bytes(_USERS)  # the editor saves now
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", save_before_the_first_read)
+    logger = MagicMock()
+
+    rollback_manifest(manifest, _PRIOR, logger, True)
+
+    assert manifest.read_bytes() == _USERS
+    warned = " ".join(str(call.args[0]) for call in logger.warning.call_args_list)
+    assert str(manifest) in warned and "kept" in warned, warned

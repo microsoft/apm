@@ -260,6 +260,7 @@ def test_a_torn_marker_tail_never_hides_the_next_record_from_its_readers(
     assert stopped is not None and str(killed.path) in stopped, stopped
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no directory handle to flush")
 def test_every_folder_the_marker_creates_is_flushed_in_its_parent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
