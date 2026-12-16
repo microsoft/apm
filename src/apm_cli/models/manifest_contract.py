@@ -18,7 +18,7 @@ from enum import Enum
 from pathlib import Path
 
 from .openapm_schema_id import SCHEMA_BASE as _SCHEMAS
-from .openapm_schema_id import SchemaVersion, parse_schema_id, parse_version
+from .openapm_schema_id import SchemaVersion, is_newer, parse_schema_id, parse_version
 
 OPENAPM_V01_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.schema.json"
 OPENAPM_V0141_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.41.schema.json"
@@ -104,7 +104,7 @@ def choose_manifest_contract(data: dict) -> ManifestContractChoice:
         )
     understood, contract = known
     understood_version = parse_version(understood)
-    if understood_version is None or named.sort_key() <= understood_version.sort_key():
+    if understood_version is None or not is_newer(named, understood_version):
         raise _unsupported(schema_uri)
     return ManifestContractChoice(contract, newer_version=version, understood_version=understood)
 

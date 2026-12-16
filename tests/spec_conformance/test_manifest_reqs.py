@@ -360,17 +360,432 @@ def test_producer_rejects_unknown_registries_keys():
         validate_against("manifest-v0.1.41.schema.json", doc)
 
 
+def _local_package(path: Path, name: str) -> Path:
+    path.mkdir(parents=True)
+    (path / "apm.yml").write_text(f"name: {name}\nversion: 1.0.0\n", encoding="utf-8")
+    return path
+
+
 @pytest.mark.req("req-mf-016")
-def test_consumer_rejects_absolute_paths_in_apm_source():
-    """Spec restricts apm-source `path:` to relative form."""
-    assert_spec_contains("path")
-    waive(
-        "Path-shape negative test requires apm_cli's path-policy loader "
-        "to be invokable from the test harness; the JSON Schema currently "
-        "models `path` as a free-form string. Tracked as a follow-up: "
-        "tighten the schema to forbid leading `/` and document the "
-        "absolute-path rejection in the schema additionalProperties."
+def test_consumer_recognises_local_path_entries(tmp_path):
+    """Clause (a): the seven prefixes and `path:`-only objects are local."""
+    from apm_cli.install.phases.local_content import copy_local_dependency
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    for entry in ("./a", "../a", "/abs/a", "~/a", ".\\a", "..\\a", "~\\a"):
+        assert DependencyReference.is_local_path(entry), entry
+    for entry in ("owner/repo", "github.com/owner/repo", "https://h/o/r"):
+        assert not DependencyReference.is_local_path(entry), entry
+    project = _local_package(tmp_path / "work" / "app", "app")
+    _local_package(project / "shared", "shared")
+    package = APMPackage.from_mapping(
+        {"name": "p", "version": "1.0.0", "dependencies": {"apm": [{"path": "./shared"}]}},
+        package_path=project,
     )
+    (dependency,) = package.get_apm_dependencies()
+    assert dependency.is_local and dependency.local_path == "./shared"
+
+    # A recognised entry is materialized as a local copy, never fetched as a repository.
+    target = dependency.get_install_path(project / "apm_modules")
+    copy_local_dependency(
+        dependency, target, declaring_dir=None, source_root=project, user_scope=False
+    )
+    assert (target / "apm.yml").exists()
+    assert not (target / ".git").exists()
+
+
+_AHEAD_0193 = pytest.mark.promise("P-SPEC-amendment-0193-local-path-trust")
+
+
+# Amendment-ahead pin (ruling R-AHEAD): the one cell that asserts what v0.1 refuses
+# and proposed 0.1.93 (#2818) admits, so it carries no OpenAPM v0.1 @req marker.
+@_AHEAD_0193
+def test_consumer_local_path_behaviour_pinned_ahead_of_amendment(tmp_path):
+    """req-mf-016 is partial, amendment-ahead of proposed 0.1.93 (#2818): a `path:`
+    entry anchored on the root manifest that leaves the project root (`../shared`),
+    which the v0.1 text refuses, is admitted and materialized as a local copy."""
+    from apm_cli.install.phases.local_content import copy_local_dependency
+
+    project = _local_package(tmp_path / "work" / "app", "app")
+    _local_package(tmp_path / "work" / "shared", "shared")
+    package = APMPackage.from_mapping(
+        {"name": "p", "version": "1.0.0", "dependencies": {"apm": [{"path": "../shared"}]}},
+        package_path=project,
+    )
+    (dependency,) = package.get_apm_dependencies()
+    assert dependency.is_local and dependency.local_path == "../shared"
+
+    target = dependency.get_install_path(project / "apm_modules")
+    copy_local_dependency(
+        dependency, target, declaring_dir=None, source_root=project, user_scope=False
+    )
+    assert (target / "apm.yml").read_text(encoding="utf-8").startswith("name: shared")
+    assert not (target / ".git").exists()
+
+
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
+def test_consumer_admits_anchored_sibling_outside_project_root(tmp_path):
+    """Clauses (b) and (c): anchors are the declaring manifest, not the root."""
+    from apm_cli.install.phases.local_content import copy_local_dependency
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    app = _local_package(tmp_path / "work" / "app", "app")
+    _local_package(tmp_path / "work" / "shared-skills", "shared-skills")
+    libs_a = _local_package(tmp_path / "libs" / "a", "a")
+    _local_package(tmp_path / "libs" / "b", "b")
+    modules = app / "apm_modules"
+
+    direct = DependencyReference.parse("../shared-skills")
+    target = direct.get_install_path(modules)
+    assert (
+        copy_local_dependency(direct, target, declaring_dir=None, source_root=app, user_scope=False)
+        is None
+    )
+    assert (target / "apm.yml").read_text(encoding="utf-8").startswith("name: shared-skills")
+
+    # A transitive `../b` anchors on its declaring package at every scope (#4153),
+    # never on the project root, where `../b` does not exist.
+    for user_scope in (False, True):
+        transitive = DependencyReference.parse("../b")
+        target = modules / f"transitive-{user_scope}"
+        assert (
+            copy_local_dependency(
+                transitive,
+                target,
+                declaring_dir=libs_a,
+                source_root=app,
+                user_scope=user_scope,
+            )
+            is None
+        )
+        assert (target / "apm.yml").read_text(encoding="utf-8").startswith("name: b")
+
+    missing = DependencyReference.parse("../missing")
+    failure = copy_local_dependency(
+        missing,
+        modules / "missing",
+        declaring_dir=None,
+        source_root=app,
+        user_scope=False,
+    )
+    assert failure is not None and "../missing" in failure
+
+
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
+def test_consumer_refuses_unanchored_relative_entry_at_user_scope(tmp_path, monkeypatch):
+    """Clause (d): no implicit anchor at user scope; absolute stays admitted."""
+    from apm_cli.deps.path_anchoring import USER_SCOPE_RELATIVE_PATH_ERROR
+    from apm_cli.install.phases.local_content import copy_local_dependency
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    user_dir = tmp_path / "home" / ".apm"
+    user_dir.mkdir(parents=True)
+    _local_package(tmp_path / "home" / "child", "child")
+    monkeypatch.chdir(user_dir)
+    relative = DependencyReference.parse("../child")
+    target = user_dir / "apm_modules" / "child"
+    failure = copy_local_dependency(
+        relative, target, declaring_dir=None, source_root=user_dir, user_scope=True
+    )
+    assert failure == f"../child -- {USER_SCOPE_RELATIVE_PATH_ERROR}"
+    assert not target.exists()
+
+    absolute = DependencyReference.parse((tmp_path / "home" / "child").as_posix())
+    assert (
+        copy_local_dependency(
+            absolute, target, declaring_dir=None, source_root=user_dir, user_scope=True
+        )
+        is None
+    )
+
+
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
+def test_consumer_contains_remote_declared_paths_in_repository(tmp_path, capsys):
+    """Clause (e)(2): a git declarer's in-repository path becomes a same-repository
+    dependency at its ref; absolute, home-relative and escaping paths are refused."""
+    from apm_cli.deps.apm_resolver import APMDependencyResolver
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    modules = tmp_path / "apm_modules"
+    parent = DependencyReference.parse("microsoft/mono/packages/frontend#feature")
+    commit = "a" * 40
+    parent.resolved_reference = SimpleNamespace(resolved_commit=commit)
+    source = parent.get_install_path(modules)
+    source.mkdir(parents=True)
+    package = APMPackage(name="frontend", version="1.0.0")
+    package.source = "microsoft/mono"
+    package.source_path = source
+    resolver = APMDependencyResolver(apm_modules_dir=modules)
+
+    sibling = resolver.expand_transitive_declaration(
+        parent, package, DependencyReference.parse("../shared")
+    )
+    assert sibling is not None and not sibling.is_local
+    assert (sibling.repo_url, sibling.virtual_path) == ("microsoft/mono", "packages/shared")
+    # Fetched at the declarer's resolved commit, never its symbolic selector.
+    assert sibling.reference == commit and sibling.reference != parent.reference
+    for escaping in ("../../../outside", "/etc/outside", "~/outside"):
+        child = DependencyReference.parse(escaping)
+        assert resolver.expand_transitive_declaration(parent, package, child) is None
+        assert resolver._try_load_dependency_package(child, parent_pkg=package) is None
+        assert child.get_unique_key() in resolver._rejected_remote_local_keys
+        # The refusal names the declared path and the declaring package.
+        captured = capsys.readouterr()
+        diagnostic = " ".join((captured.out + captured.err).split())
+        assert f"'{escaping}'" in diagnostic and "'frontend'" in diagnostic, diagnostic
+
+
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
+def test_consumer_refuses_every_local_path_a_registry_declarer_names(tmp_path, capsys):
+    """Clause (e)(1): a registry declarer's local-path entries are all refused, the
+    in-repository sibling as much as an escape; each refusal names the declared path
+    and the declaring package, and nothing is read from the consumer filesystem."""
+    from apm_cli.deps.apm_resolver import APMDependencyResolver
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    modules = tmp_path / "apm_modules"
+    parent = DependencyReference(
+        repo_url="acme/frontend", reference="1.0.0", source="registry", registry_name="r"
+    )
+    parent.get_install_path(modules).mkdir(parents=True)
+    package = APMPackage(name="frontend", version="1.0.0")
+    package.source = "acme/frontend"
+    package.source_path = parent.get_install_path(modules)
+    _local_package(tmp_path / "shared", "shared")
+    resolver = APMDependencyResolver(apm_modules_dir=modules)
+
+    for declared in ("../shared", "./sub", "/etc/outside"):
+        child = DependencyReference.parse(declared)
+        assert resolver.expand_transitive_declaration(parent, package, child) is None
+        assert resolver._try_load_dependency_package(child, parent_pkg=package) is None
+        assert child.get_unique_key() in resolver._rejected_remote_local_keys
+        captured = capsys.readouterr()
+        diagnostic = " ".join((captured.out + captured.err).split())
+        assert f"'{declared}'" in diagnostic and "'frontend'" in diagnostic, diagnostic
+    assert not (modules / "_local").exists()
+
+
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
+def test_consumer_resolves_marketplace_declared_paths_inside_its_git_source(tmp_path, capsys):
+    """Clause (e)(2): a marketplace entry that resolves to a git source is a git
+    declarer. Resolution hands the resolver the canonical git reference
+    (resolve_marketplace_plugin's dependency_reference), so an in-repository relative
+    path becomes a same-repository dependency at the declarer's ref (#5525), and an
+    escaping path is refused, naming the path and the declaring package."""
+    from apm_cli.deps.apm_resolver import APMDependencyResolver
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    modules = tmp_path / "apm_modules"
+    resolved = DependencyReference.parse("microsoft/mono/packages/frontend#feature")
+    parent = DependencyReference.parse(resolved.to_canonical())
+    assert not parent.is_marketplace and not parent.is_local
+    commit = "b" * 40
+    parent.resolved_reference = SimpleNamespace(resolved_commit=commit)
+    source = parent.get_install_path(modules)
+    source.mkdir(parents=True)
+    package = APMPackage(name="frontend", version="1.0.0")
+    package.source = "microsoft/mono"
+    package.source_path = source
+    resolver = APMDependencyResolver(apm_modules_dir=modules)
+
+    sibling = resolver.expand_transitive_declaration(
+        parent, package, DependencyReference.parse("../shared")
+    )
+    assert sibling is not None and not sibling.is_local
+    assert (sibling.repo_url, sibling.virtual_path) == ("microsoft/mono", "packages/shared")
+    assert sibling.reference == commit and sibling.reference != parent.reference
+    child = DependencyReference.parse("../../../outside")
+    assert resolver.expand_transitive_declaration(parent, package, child) is None
+    assert resolver._try_load_dependency_package(child, parent_pkg=package) is None
+    captured = capsys.readouterr()
+    diagnostic = " ".join((captured.out + captured.err).split())
+    assert "'../../../outside'" in diagnostic and "'frontend'" in diagnostic, diagnostic
+
+
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
+def test_consumer_contains_symlinks_within_local_package(tmp_path):
+    """Clause (f): in-package links copy as content; escaping links fail clean."""
+    import os
+
+    from apm_cli.install.phases.local_content import LocalPackageError, materialize_local_package
+    from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.utils.path_security import PathTraversalError
+
+    package = _local_package(tmp_path / "pkg", "pkg")
+    (package / "real.md").write_text("inside\n", encoding="utf-8")
+    (tmp_path / "secret.md").write_text("outside\n", encoding="utf-8")
+    try:
+        os.symlink(package / "real.md", package / "alias.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("platform cannot create symbolic links")
+    dependency = DependencyReference.parse((tmp_path / "pkg").as_posix())
+    destination = tmp_path / "apm_modules" / "_local" / "pkg"
+
+    materialize_local_package(dependency, destination, tmp_path)
+    assert not (destination / "alias.md").is_symlink()
+    assert (destination / "alias.md").read_text(encoding="utf-8") == "inside\n"
+
+    os.symlink(tmp_path / "secret.md", package / "leak.md")
+    with pytest.raises(PathTraversalError, match="escapes"):
+        materialize_local_package(dependency, destination, tmp_path)
+    assert not destination.exists()
+
+    (package / "leak.md").unlink()
+    os.symlink(tmp_path / "missing.md", package / "broken.md")
+    with pytest.raises(PathTraversalError, match="broken"):
+        materialize_local_package(dependency, destination, tmp_path)
+    assert not destination.exists()
+
+    (tmp_path / "agent.agent.md").write_text("---\nname: a\n---\nbody\n", encoding="utf-8")
+    os.symlink(tmp_path / "agent.agent.md", tmp_path / "linked.agent.md")
+    single = DependencyReference.parse((tmp_path / "linked.agent.md").as_posix())
+    with pytest.raises(LocalPackageError, match="symlink"):
+        materialize_local_package(single, tmp_path / "apm_modules" / "single", tmp_path)
+
+
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
+def test_consumer_derives_local_destination_inside_dependency_directory(tmp_path):
+    """Clause (g): the destination ignores the source location and stays contained."""
+    from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.utils.path_security import PathTraversalError
+
+    modules = tmp_path / "app" / "apm_modules"
+    for entry in ("../../far/away/shared", "/abs/elsewhere/shared"):
+        destination = DependencyReference.parse(entry).get_install_path(modules)
+        assert destination == modules / "_local" / "shared"
+    unsafe = DependencyReference(repo_url="_local/x", local_path="pkg/..", is_local=True)
+    with pytest.raises(PathTraversalError):
+        unsafe.get_install_path(modules)
+
+
+# Proposed amendment 0.1.93 (#2818): no OpenAPM v0.1 requirement marker (R-AHEAD).
+@_AHEAD_0193
+def test_consumer_refuses_two_local_sources_on_one_destination(tmp_path):
+    """Clause (g) of proposed 0.1.93: two local entries whose source directories differ
+    never share a materialization destination; the refusal names both declared paths,
+    and an alias separates them."""
+    from apm_cli.models.dependency.materialization import MaterializationSlots
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    app = _local_package(tmp_path / "work" / "app", "app")
+    _local_package(tmp_path / "work" / "a" / "shared", "shared-a")
+    _local_package(tmp_path / "work" / "b" / "shared", "shared-b")
+    modules = app / "apm_modules"
+    slots = MaterializationSlots(modules, source_root=app)
+
+    first = DependencyReference.parse("../a/shared")
+    second = DependencyReference.parse("../b/shared")
+    assert first.get_install_path(modules) == second.get_install_path(modules)
+    assert slots.claim(first) is None
+    refusal = slots.claim(second)
+    assert refusal is not None
+    assert "../a/shared" in refusal and "../b/shared" in refusal, refusal
+    assert "alias:" in refusal, refusal
+
+    aliased = DependencyReference.parse("../b/shared")
+    aliased.alias = "shared-b"
+    assert slots.claim(aliased) is None
+    assert not modules.exists()
+
+
+def _remote_declarer(tmp_path, source, *, commit=None):
+    from apm_cli.deps.apm_resolver import APMDependencyResolver
+    from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.models.dependency.types import GitReferenceType, ResolvedReference
+
+    modules = tmp_path / "apm_modules"
+    parent = DependencyReference.parse("microsoft/mono/packages/frontend#feature")
+    parent.get_install_path(modules).mkdir(parents=True)
+    if commit is not None:
+        parent.resolved_reference = ResolvedReference(
+            "feature", GitReferenceType.BRANCH, commit, "feature"
+        )
+    package = APMPackage(name="frontend", version="1.0.0")
+    package.source = source
+    package.source_path = parent.get_install_path(modules)
+    return APMDependencyResolver(apm_modules_dir=modules), parent, package
+
+
+# Known gaps of the CLI against proposed 0.1.93 (#2818): strict, so each goes green
+# only when the implementation conforms, and the fix flips it in the same commit.
+@_AHEAD_0193
+@pytest.mark.xfail(
+    reason="#2818 (e)(4): the declarer is classified by a source-string heuristic, "
+    "not by the kind of reference it was fetched through, so a declarer of unknown "
+    "kind has its local path expanded instead of refused",
+    strict=True,
+)
+def test_consumer_refuses_local_paths_from_a_declarer_of_unknown_kind(tmp_path, capsys):
+    """Clause (e)(4) of proposed 0.1.93: a declarer of any kind other than registry,
+    git or a registered local catalog refuses every local-path entry it declares,
+    naming the entry. The declarer here resolved a full commit, so only its kind can
+    refuse it, and the diagnostic says that kind refused it."""
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    resolver, parent, package = _remote_declarer(tmp_path, "microsoft/mono", commit="c" * 40)
+    parent.source = "mystery-kind"
+    child = DependencyReference.parse("../shared")
+
+    assert resolver._expand_or_reject_remote_parent_local_path(parent, package, child) is None
+    captured = capsys.readouterr()
+    diagnostic = " ".join((captured.out + captured.err).split())
+    assert "'../shared'" in diagnostic, diagnostic
+    assert "(reason: unknown-declarer)" in diagnostic, diagnostic
+
+
+@_AHEAD_0193
+@pytest.mark.xfail(
+    reason="#2818 (e)(2): with no full resolved commit the same-repository child "
+    "keeps the declarer's symbolic selector",
+    strict=True,
+)
+def test_consumer_never_fetches_a_same_repo_child_at_a_moving_selector(tmp_path, capsys):
+    """Clause (e)(2) of proposed 0.1.93: with no full resolved commit for the
+    declarer, the same-repository child is refused, naming the entry, or pinned to a
+    full commit; it is never fetched at the declarer's symbolic ref."""
+    from apm_cli.deps.revision_pins import is_full_revision_pin
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    resolver, parent, package = _remote_declarer(tmp_path, "microsoft/mono")
+    sibling = resolver._expand_or_reject_remote_parent_local_path(
+        parent, package, DependencyReference.parse("../shared")
+    )
+
+    captured = capsys.readouterr()
+    diagnostic = " ".join((captured.out + captured.err).split())
+    if sibling is None:
+        assert "'../shared'" in diagnostic, diagnostic
+    else:
+        assert is_full_revision_pin(sibling.reference), sibling.reference
+
+
+@_AHEAD_0193
+@pytest.mark.xfail(
+    reason="#2818 (e): the refusal diagnostic interpolates the path guard's message, "
+    "which carries resolved filesystem locations",
+    strict=True,
+)
+def test_consumer_refusal_diagnostic_names_no_filesystem_location(tmp_path, capsys):
+    """Clause (e) of proposed 0.1.93: a refusal names the declared path and the
+    declaring package and never includes a resolved filesystem location."""
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    resolver, parent, package = _remote_declarer(tmp_path, "microsoft/mono")
+    child = DependencyReference.parse("../../../outside")
+
+    assert resolver._expand_or_reject_remote_parent_local_path(parent, package, child) is None
+    captured = capsys.readouterr()
+    diagnostic = " ".join((captured.out + captured.err).split())
+    assert "'../../../outside'" in diagnostic and "'frontend'" in diagnostic, diagnostic
+    for location in {str(tmp_path), str(tmp_path.resolve())}:
+        assert location not in diagnostic, diagnostic
 
 
 @pytest.mark.req("req-mf-017")

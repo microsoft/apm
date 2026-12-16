@@ -9,8 +9,10 @@ tag the old gate classified as a bare branch after resolution rewrote the
 in-memory reference.
 
 Policy reaches ``install`` the way the Govern contract does: the project
-carries an ADO-shaped origin, the strict policy lives behind a leaf whose
-path doubles as auto-discovery's cache key, and ``apm policy status`` warms
+carries an ADO-shaped origin, the strict policy lives behind a leaf served
+at that origin's policy repository by a scripted HTTPS proxy (auto-discovery
+derives the same reference, so it is also the cache key), and ``apm policy
+status`` warms
 the cache so the offline install, frozen replay, update and audit all
 enforce the same policy. Every governed command asserts the cached-policy
 diagnostic, so a pass can never come from the policy silently not loading.
@@ -27,15 +29,16 @@ import json
 import os
 import subprocess
 from collections.abc import Callable
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml, yaml_to_str
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
+from tests.utils.remote_policy_leaf import remote_policy_leaf
 
 pytestmark = [
     pytest.mark.e2e,
@@ -143,11 +146,12 @@ def _consumer(
     )
     _git(("git", "init", "--initial-branch=main"), cwd=project.root, env=env)
     _git(("git", "remote", "add", "origin", _POLICY_REMOTE), cwd=project.root, env=env)
-    # The strict policy is a separate file and the leaf extends it: only a
-    # leaf with ``extends`` goes through chain resolution, which is what
-    # persists the merged policy under the leaf's path. That path is also
-    # the cache key auto-discovery derives from the ADO origin, so the
-    # offline install/update/frozen runs below enforce it as ``cached``.
+    # The strict policy is a separate file and the remote leaf extends it:
+    # only a leaf with ``extends`` goes through chain resolution, which is
+    # what persists the merged policy under the leaf's reference. That
+    # reference is also the cache key auto-discovery derives from the ADO
+    # origin, so the offline install/update/frozen runs below enforce it as
+    # ``cached``. No local file exists at the reference (#6475).
     strict = project.root / ".apm-policy" / "strict.yml"
     strict.parent.mkdir()
     dump_yaml(
@@ -159,12 +163,6 @@ def _consumer(
             "dependencies": {"require_pinned_constraint": True},
         },
         strict,
-    )
-    leaf = project.root.joinpath(*PurePosixPath(_POLICY_SOURCE).parts)
-    leaf.parent.mkdir(parents=True)
-    dump_yaml(
-        {"name": "pinned-declared-leaf", "extends": strict.relative_to(project.root).as_posix()},
-        leaf,
     )
     return project.root
 
@@ -226,7 +224,9 @@ def scenario(tmp_path_factory):
     root = tmp_path_factory.mktemp("pinned-declared")
     isolated = IsolatedApmEnvironment.create(root / "isolated", base_env=dict(os.environ))
     env, publish_next = _publish_monorepo(isolated, isolated.subprocess_env())
-    return isolated, env, publish_next
+    leaf = yaml_to_str({"name": "pinned-declared-leaf", "extends": ".apm-policy/strict.yml"})
+    with remote_policy_leaf(_POLICY_SOURCE, leaf, root / "remote-tls", env) as (remote_env, _):
+        yield isolated, remote_env, publish_next
 
 
 def test_declared_range_passes_across_install_replay_update_and_audit(scenario, apm_binary_path):

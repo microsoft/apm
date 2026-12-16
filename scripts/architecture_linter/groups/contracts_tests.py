@@ -61,6 +61,9 @@ from scripts.architecture_linter.checks.contracts_update_plan_ref import (
     RULES as UPDATE_PLAN_REF_RULES,
 )
 from scripts.architecture_linter.checks.contracts_vcs_metadata import RULES as VCS_METADATA_RULES
+from scripts.architecture_linter.checks.contracts_yaml_roundtrip_bom import (
+    RULES as YAML_ROUNDTRIP_BOM_RULES,
+)
 from scripts.architecture_linter.checks.install_approve_command import (
     RULES as APPROVE_COMMAND_RULES,
 )
@@ -89,6 +92,7 @@ RULES = (
     *LOCK_COMMIT_BACKSTOP_RULES,
     *SHIPPED_ENTRYPOINT_LAUNCH_RULES,
     *JOURNAL_KILL_POINT_RULES,
+    *YAML_ROUNDTRIP_BOM_RULES,
 )
 
 __all__ = ["COLLECTORS", "RULES"]
