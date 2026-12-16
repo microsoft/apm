@@ -44,7 +44,9 @@ pytestmark = [
 # its depth must follow that parent (#6421).
 # 90305835: apm.yml promotes p4; install records p6 under it, spelled
 # ../../vendor/p6, so prune must draw p6 there too, not keep ../p6 (#6435).
-_FIXED_SEEDS = (*range(200), 1057546234, 628739199, 262487527, 90305835)
+# 1423614487: prune keeps alias p2 (its resolved_by parent stays, record v4) and
+# redraws p3 under it; install --no-frozen re-records p2 and p3 follows it.
+_FIXED_SEEDS = (*range(200), 1057546234, 628739199, 262487527, 90305835, 1423614487)
 _CHUNK = 25
 _CHUNKS = len(_FIXED_SEEDS) // _CHUNK
 _PATCH_UPDATES = "apm_cli.commands._helpers.check_for_updates"
@@ -759,6 +761,55 @@ def test_prune_promotes_a_declared_survivor_whose_recorded_parent_it_keeps(
             if entry.get("name") == tally["edited"]:
                 entry.pop("content_hash", None)
     assert after == before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_row_prune_redraws_under_a_kept_alias_follows_it_when_install_re_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seed 1423614487: prune drops p1, which spelled p2 as ../p2-link; p2's
+    recorded parent p0 stays, so p2 keeps its alias row (#5435 v4, parent_kept).
+    Prune redraws p3, whose parent p1 went, under that row. The pruned lock is
+    stable: install --frozen and audit --ci change nothing. The first
+    install --no-frozen re-records p2 and p3's resolved_by follows it; a second
+    one is byte-identical. Negative control: every other row keeps its bytes."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    frozen_root, converged_root = tmp_path / "frozen", tmp_path / "converged"
+    frozen_root.mkdir()
+    converged_root.mkdir()
+
+    frozen_tally: dict = {}
+    _check_seed(1423614487, frozen_root, tally=frozen_tally, until_prune=True)
+    project = frozen_root / "proj"
+    pruned_bytes = (project / "apm.lock.yaml").read_bytes()
+    frozen = _run(project, "install", "--frozen")
+    audited = _run(project, "audit", "--ci")
+    frozen_after = (project / "apm.lock.yaml").read_bytes()
+
+    tally: dict = {}
+    verdict, _ = _check_seed(1423614487, converged_root, tally=tally)
+    project = converged_root / "proj"
+    first = (project / "apm.lock.yaml").read_bytes()
+    clear_apm_yml_cache()
+    again = _run(project, "install", "--no-frozen")
+    second = (project / "apm.lock.yaml").read_bytes()
+    monkeypatch.chdir(tmp_path)
+
+    assert frozen.exit_code == 0, frozen.output
+    assert frozen_after == pruned_bytes
+    assert audited.exit_code == 0, audited.output
+    pruned, after = (_graph_rows_of(tally[key]) for key in ("lock_before", "lock_after"))
+    assert pruned["p2"]["repo_url"] == "_local/p2-link", pruned["p2"]
+    assert pruned["p3"]["resolved_by"] == pruned["p2"]["repo_url"], pruned["p3"]
+    assert after["p2"]["repo_url"] == "_local/p2", after["p2"]
+    assert after["p3"]["resolved_by"] == after["p2"]["repo_url"], after["p3"]
+    assert {name: row for name, row in pruned.items() if name not in {"p2", "p3"}} == {
+        name: row for name, row in after.items() if name not in {"p2", "p3"}
+    }
+    assert verdict == "converged", verdict
+    assert again.exit_code == 0, again.output
+    assert second == first
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
