@@ -701,6 +701,7 @@ install-deployment-locked-source-cache
 install-deployment-package-content-hash
 install-deployment-project-manifest-discovery
 install-deployment-reanchor-receipt-history
+install-deployment-stat-token-racy
 install-deployment-reanchor-writer-prediction
 install-deployment-receipt-collection
 install-deployment-skill-layout
@@ -870,6 +871,7 @@ registry_delegation.compile_inventory_authority
 registry_delegation.compiled_output_writes
 registry_delegation.console_construction
 registry_delegation.console_streams
+registry_delegation.deny_refusal_owner
 registry_delegation.deprecation_catalog
 registry_delegation.diagnostic_ascii_owner
 registry_delegation.experimental_flags
@@ -902,6 +904,7 @@ registry_delegation.runtime_descriptors
 registry_delegation.runtime_setup_runnable
 registry_delegation.scope_manifest_path
 registry_delegation.sigterm_termination_request
+registry_delegation.skill_copy_collision
 registry_delegation.target_vocabulary
 registry_delegation.user_invocable_resolution
 registry_delegation.version_rendering

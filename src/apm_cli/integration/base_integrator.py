@@ -395,9 +395,25 @@ class BaseIntegrator:
             return False
         # managed_files is pre-normalized at the call site  -- O(1) lookup
         rel_key = rel_path.replace("\\", "/")
-        if rel_key in managed_files:
+        from apm_cli.core.deployment_personal import tracked_personal_refusal
+
+        managed = rel_key in managed_files
+        # A personal deploy never writes over a file git tracks, even with --force (F-E),
+        # nor over its own output once that was force-added to git (8eXZ).
+        tracked = tracked_personal_refusal(rel_key, target_path, force=force, managed=managed)
+        if tracked is not None:
+            if diagnostics is not None:
+                diagnostics.warn(tracked)
+            else:
+                _rich_warning(tracked)
+            return True
+        if managed:
             return False
         if force:
+            from apm_cli.core.deployment_personal import personal_force_replaced
+
+            if (replaced := personal_force_replaced(rel_key, target_path)) is not None:
+                diagnostics.warn(replaced) if diagnostics is not None else _rich_warning(replaced)
             return False
         rel_parts = PurePosixPath(rel_key).parts
         # Native flavour: "/" on POSIX, "C:\\" for a "C:/..." key on Windows.
@@ -1108,8 +1124,13 @@ class BaseIntegrator:
             # The claim stays with its prior lock entry; finalize names the file.
             target_paths.append(target_path)
         else:
-            # A proven edit no session can keep still names the true reason (RA-012).
-            message = kept_edit_message(
+            # A proven edit no session can keep still names the true reason (RA-012);
+            # a personal edit deny refused names the policy (#6608).
+            from apm_cli.core.deployment_personal import personal_edit_refusal
+
+            message = personal_edit_refusal(
+                gate.session if gate else None, rel_path
+            ) or kept_edit_message(
                 rel_path, user_scope=bool(gate and gate.user_scope), proven_edit=edit is not None
             )
             if diagnostics is not None:

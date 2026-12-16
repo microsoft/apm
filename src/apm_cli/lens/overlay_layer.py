@@ -43,7 +43,7 @@ def _rows(receipt) -> list[_ReceiptRow]:
                 runtime=None,
                 scope="project",
             ),
-            active_owner=_OWNER,
+            active_owner=entry.owner or _OWNER,
             content_hash=f"sha256:{entry.sha256}",
         )
         for path, entry in sorted(receipt.items())
@@ -63,7 +63,13 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
     items = tuple(
         _with_source(
             item,
-            source=Source(layer="apm-project", owner="you", tier="knows", package=None),
+            source=Source(
+                layer="apm-project",
+                owner="you",
+                tier="knows",
+                package=item.source.package,
+                personal=True,
+            ),
         )
         for item in build_items(entries, None, "project", RECEIPT_SOURCE)
     )

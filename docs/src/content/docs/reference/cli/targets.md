@@ -66,13 +66,13 @@ apm targets remove copilot       # remove from apm.yml targets:
 
 `targets:` in `apm.yml` is the team set: every developer's install deploys
 it and `apm.lock.yaml` records only it. In a git checkout, a `--target`
-naming a harness outside that set deploys it for you only, as a personal
-harness (below): its files stay out of git and out of `apm.lock.yaml`.
-Outside a git checkout there are no personal harnesses, and `--target`
-behaves as it did before team targets. CI and `--frozen` installs deploy
-the team set only and refuse an outside `--target` before any write, and so
-does `apm install --mcp` with an outside `--target`; the refusal names
-`apm targets add <name>`.
+naming a harness outside that set deploys it as a personal harness (see
+below): it never enters the shared lockfile. Outside a git checkout there
+are no personal harnesses, and `--target` behaves as it did before team
+targets. CI and `--frozen` installs detect no personal harness: only a
+harness named with `--target` deploys for you, `apm.yml` and
+`apm.lock.yaml` stay unchanged, and the next install without that
+`--target` removes its files.
 
 ### Personal harnesses (`--local`)
 
@@ -93,6 +93,11 @@ apm targets remove cursor --local   # removes its deployed files
   home folder, or an untracked harness folder in the project.
 - `remove --local` deletes the files APM deployed for that harness. A file
   you edited is kept and named.
+- A personal harness never fails the team install. If its copy would replace
+  a team file at the same path (for example in `.agents/skills/`), that
+  harness is not deployed and one `[!]` line names the path and
+  `apm targets add <harness>`. Under `unmanaged_files: deny` the install
+  fails instead; the team file is never changed.
 - Outside a git checkout there are no personal harnesses, and
   `--dry-run` previews never save a choice.
 

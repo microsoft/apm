@@ -46,6 +46,7 @@ from tests.lifecycle.harness_ratchet import load_ratchet
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.oracles import Evidence, check_obligation
 from tests.lifecycle.world import World, use_policy
+from tests.lifecycle.world.builder import HOME_HARNESSES
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.local_package import LocalPackageFactory
@@ -165,10 +166,18 @@ def test_outside_git_a_declared_project_deploys_and_locks_any_target(
     declared targets do not name deploys and locks as on main, and no personal state
     exists anywhere (cell (b), inside git, is the declared skill row above)."""
     world = lifecycle_world
-    expected = _skill_path(KNOWN_TARGETS["claude"])
+    declared = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))["targets"]
+    target = next(
+        param.values[0]
+        for param in _cells("HC-DEPLOY-01.skills", harness_contract.PROJECT)
+        if param.values[0] not in declared
+    )
+    profile = KNOWN_TARGETS[target]
+    _enable_flag(world, profile)
+    expected = _skill_path(profile)
 
     result = driver.run(
-        world, ("install", world.packages[f"{_SKILL}:git"].spec, "--target", "claude")
+        world, ("install", world.packages[f"{_SKILL}:git"].spec, "--target", target)
     )
 
     output = result.stdout + result.stderr
@@ -664,6 +673,15 @@ def test_hc_all_01(lifecycle_world: World, target, scope) -> None:
         locked = [p for p in receipt if p in team_lock.decode("utf-8")]
         assert not locked, f"personal files are in the lock: {locked}"
     scene.witness("HC-ALL-01", before, result, Evidence(exit=0, present={scene.root_id: [skill]}))
+
+
+@pytest.mark.home_harnesses  # QL (#6608): home detection stays covered beside the default
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01", scope=harness_contract.PROJECT))
+def test_hc_all_01_with_home_harnesses(lifecycle_world: World, target, scope) -> None:
+    """The same cell with the developer's harness homes present (personal targets)."""
+    homes = [lifecycle_world.home / name for name in HOME_HARNESSES]
+    assert all(home.is_dir() for home in homes), "the world keeps its harness homes"
+    test_hc_all_01(lifecycle_world, target, scope)
 
 
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01", scope=harness_contract.PROJECT))

@@ -377,9 +377,6 @@ def test_a_denied_personal_target_is_refused_like_a_team_target(
 
     args = _args(bob, result)
     text = " ".join((result.stdout + result.stderr).split())
-    violations = []
-    if (bob.project / _PERSONAL_SKILL).exists():
-        violations.append("POLICY a denied personal cursor target deployed")
-    if "cursor" not in text:
-        violations.append("POLICY the refusal does not name the denied cursor target")
-    assert not violations, "\n".join([*violations, repr(args)])
+    deployed = (bob.project / _PERSONAL_SKILL).exists()
+    assert not deployed, ("POLICY a denied personal cursor target deployed", args)
+    assert "cursor" in text, ("POLICY the refusal does not name the denied cursor target", args)

@@ -17,6 +17,27 @@ def share_remedy(name: str, lead: str = "To share {name} with the team") -> str:
     return f"{lead.format(name=name)}, run: apm targets add {name}"
 
 
+def name_conflict_withholds(logger, kept: dict, collided: dict) -> None:
+    """Name each personal harness withheld for a preflight conflict, once.
+
+    *kept* maps a harness to files APM did not write; *collided* to team-owned
+    files its personal copy would replace. Both are warnings: the team install
+    still succeeds.
+    """
+    if not logger:
+        return
+    for name, paths in sorted(kept.items()):
+        logger.warning(
+            f"Not deploying your {name}: {', '.join(sorted(set(paths)))} already "
+            f"exists and APM did not write it, so it is kept. {share_remedy(name)}"
+        )
+    for name, paths in sorted(collided.items()):
+        logger.warning(
+            f"Not deploying your {name}: a team file owns {', '.join(sorted(set(paths)))}, "
+            f"so your personal copy was not deployed. {share_remedy(name)}"
+        )
+
+
 def local_remedy(name: str) -> str:
     """The one way to add a harness for yourself (this clone only)."""
     return f"to deploy to it too, run: apm targets add {name} --local"
@@ -79,6 +100,127 @@ def _withhold_imported_hooks(ctx, team: Iterable[str], harnesses: tuple[str, ...
             **(getattr(ctx, "personal_hook_clash", None) or {}),
             name: clash[0],
         }
+
+
+def name_personal_mcp(ctx, harnesses) -> None:
+    """Say once that the run's MCP servers are not configured for its personal harnesses
+    (#6608 R9): MCP config is written for the team's targets only, never silently."""
+    package = getattr(ctx, "apm_package", None)
+    servers = package.get_mcp_dependencies() if package is not None else ()
+    if not harnesses or not servers or not getattr(ctx, "logger", None):
+        return
+    if not getattr(ctx, "install_mcp", True):
+        return
+    names = ", ".join(harnesses)
+    _record_hint(
+        ctx,
+        f"MCP servers are not configured for {names}: a personal target gets the "
+        "package's files, and APM writes MCP config only for the team's targets.",
+    )
+
+
+def _primitive_roots(harnesses) -> set[str]:
+    """Every project-relative primitive folder the *harnesses* deploy into."""
+    import posixpath
+
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    roots: set[str] = set()
+    for name in harnesses:
+        target = KNOWN_TARGETS.get(getattr(name, "name", name))
+        if target is None or not target.root_dir:
+            continue
+        for mapping in target.primitives.values():
+            root = getattr(mapping, "deploy_root", None) or target.root_dir
+            if not posixpath.isabs(root) and not root.startswith("~"):
+                roots.add(posixpath.join(root, mapping.subdir) if mapping.subdir else root)
+    return roots
+
+
+def personal_writes(ctx, entries) -> list[str]:
+    """The personal files a package wrote this run, from its deployed *entries* (#6608
+    R5): the receipt's own rule (not recorded, or recorded with other bytes), on the
+    folders only a personal harness writes, so the tree names what the summary counts."""
+    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
+    if not personal or not entries:
+        return []
+    import os
+
+    from apm_cli.core.deployment_personal import tracked_mark
+    from apm_cli.install.overlay_state import file_digest, load_receipt
+    from apm_cli.integration.write_seam import is_previewing
+
+    if is_previewing():
+        return []
+    team = [t for t in getattr(ctx, "targets", ()) or () if getattr(t, "name", t) not in personal]
+    roots = _primitive_roots(personal) - _primitive_roots(team)
+    receipt, root, written = load_receipt(ctx.project_root), ctx.project_root, set()
+    for entry in {str(e).replace("\\", "/") for e in entries}:
+        if not any(entry == r or entry.startswith(f"{r}/") for r in roots):
+            continue
+        base = root / entry
+        files = (
+            [base] if base.is_file() else [Path(d) / f for d, _, fs in os.walk(base) for f in fs]
+        )
+        for path in files:
+            rel = path.relative_to(root).as_posix()
+            digest = file_digest(path)  # a link or non-regular file is never APM's write
+            prior = receipt.get(rel)
+            if tracked_mark(rel):  # git tracks it: the team's file, never a personal write
+                continue
+            if digest is not None and (prior is None or prior.sha256 != digest):
+                written.add(rel)
+    return sorted(written)
+
+
+def personal_target(ctx, target) -> bool:
+    """Whether *target* is one of this run's personal harnesses: its writes are named on
+    the package's personal line only, never counted in a team "integrated" line (R5)."""
+    return getattr(target, "name", target) in (getattr(ctx, "personal_targets", ()) or ())
+
+
+def team_paths(ctx, paths, project_root: Path) -> list:
+    """*paths* without those on folders only a personal harness writes (R5): the team's
+    "Skill integrated -> ..." line never names a personal copy twice."""
+    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
+    if not personal:
+        return list(paths)
+    team = [t for t in getattr(ctx, "targets", ()) or () if getattr(t, "name", t) not in personal]
+    roots = _primitive_roots(personal) - _primitive_roots(team)
+
+    def own(path) -> bool:
+        try:
+            rel = Path(path).relative_to(project_root).as_posix()
+        except ValueError:
+            rel = Path(path).as_posix()
+        return any(rel == r or rel.startswith(f"{r}/") for r in roots)
+
+    return [path for path in paths if not own(path)]
+
+
+def log_package_tail(ctx, deployed, changed, log_integration) -> None:
+    """Name the personal files this package wrote (as the receipt and the summary count
+    them, #6608 R5); say "(files unchanged)" only when it wrote nothing at all."""
+    personal = personal_writes(ctx, deployed) if ctx is not None else []
+    if personal:
+        noun = "file" if len(personal) == 1 else "files"
+        log_integration(f"  |-- {len(personal)} personal {noun} -> {', '.join(personal)}")
+    elif not changed:
+        log_integration("  |-- (files unchanged)")
+
+
+def protect_tracked_outputs(ctx, harnesses) -> None:
+    """A personal harness never writes over a file git tracks where it deploys (#6608
+    F-E): every primitive folder of each harness, --force or not. The collision check
+    keeps each such file and names it once."""
+    from apm_cli.core.deployment_personal import protect_tracked_personal
+    from apm_cli.install.overlay_state import TrackingUnknownError, tracked_under
+
+    roots = _primitive_roots(harnesses)
+    try:
+        protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
+    except TrackingUnknownError as unknown:  # fail closed: keep every existing file
+        protect_tracked_personal((), harnesses, unknown=str(unknown))
 
 
 def _record_withheld(ctx, name: str, path: str, kind: str) -> None:
@@ -186,5 +328,126 @@ def unserved_personal(project_root: Path, manifest) -> list[str]:
     if split.mode == "legacy":
         return []
     team = {*split.team, *(split.declared or ())}
-    served = {entry.harness for entry in load_receipt(project_root).values()}
+    # A shared destination serves every harness that reads it (#6608 FERkR).
+    served = {name for entry in load_receipt(project_root).values() for name in entry.consumers}
     return [name for name in saved if name not in team and name not in served]
+
+
+def unstated_personal(project_root: Path, personal: Iterable[str], team: Iterable[str]) -> set[str]:
+    """Receipted harnesses this run does not deploy, the clone never saved and the
+    team does not own: a --target override (#6608 :634), retired once not stated."""
+    from apm_cli.install.harness_overlay import read_saved_choice
+    from apm_cli.install.overlay_state import load_receipt
+
+    receipted = {name for entry in load_receipt(project_root).values() for name in entry.consumers}
+    saved = set(read_saved_choice(project_root) or ())
+    return receipted - set(personal) - saved - set(team)
+
+
+def retire_unstated(ctx, gone: set[str]) -> None:
+    """Retire the personal files only *gone* harnesses use; edited ones are kept and named."""
+    from apm_cli.install.overlay_state import load_receipt, retire_personal
+
+    root = ctx.project_root
+    keep = {path for path, entry in load_receipt(root).items() if not entry.consumers <= gone}
+    local = set(getattr(ctx, "local_deployed_files", ()) or ())
+    retired = retire_personal(root, keep | local)
+    note_personal_changes(ctx, {}, {}, retired.deleted)
+    if retired.deleted and getattr(ctx, "logger", None):
+        _record_hint(
+            ctx,
+            f"Removed {len(retired.deleted)} personal file(s) of {', '.join(sorted(gone))}: "
+            "no --target names it now and it is not saved for this clone.",
+        )
+    name_kept_personal(ctx, retired.kept_edited)
+
+
+def unstated_receipt(project_root: Path, manifest) -> set[str]:
+    """For a replay (no --target): receipted harnesses a full run would retire."""
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.models.apm_package import package_target_selection
+
+    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    if split.mode == "legacy":
+        return set()
+    return unstated_personal(project_root, (), {*split.team, *(split.declared or ())})
+
+
+def name_native_withheld(ctx) -> None:
+    """Name once each native plugin a personal harness does not receive (QL P2).
+
+    A native plugin is turned on in its harness's shared settings file, which a
+    personal harness never edits, so the package reaches only the team's
+    harnesses; saying so keeps the omission from passing as a deploy.
+    """
+    personal = set(getattr(ctx, "personal_targets", ()) or ())
+    plugins = getattr(ctx, "claude_native_plugins", None) or {}
+    if not personal or not plugins or not getattr(ctx, "logger", None):
+        return
+    for key, plugin in sorted(plugins.items()):
+        name = getattr(plugin, "name", None) or key
+        for harness in sorted(personal & set(getattr(plugin, "harnesses", ()) or ())):
+            _record_hint(
+                ctx,
+                f"Not deploying {name} to your {harness}: it is a native plugin, "
+                f"turned on in {harness}'s shared settings file, which APM never edits "
+                f"for one developer. Add {harness} to targets: in apm.yml to deploy it "
+                f"for the team.",
+            )
+
+
+def name_stated_override(ctx, harnesses) -> None:
+    """Name once a harness --target deploys outside the team set (T6): for this
+    developer only, the flag never written to apm.yml or apm.lock.yaml (#6608 :634,
+    QL F3). The clause is about the flag: a package argument still adds the package
+    to both files (QL F-D)."""
+    if harnesses and getattr(ctx, "logger", None):
+        flag = f"--target {', '.join(harnesses)}"
+        _record_hint(
+            ctx,
+            f"{flag} is outside this project's team targets: deployed for you only; "
+            f"{flag} is not written to apm.yml or apm.lock.yaml.",
+        )
+
+
+def note_personal_changes(ctx, previous, current, deleted) -> None:
+    """Count the personal files this run wrote (new or changed receipt bytes) or
+    retired, so the install summary never calls such a run unchanged (QL F2)."""
+    written = sum(
+        1
+        for path, entry in current.items()
+        if path not in previous or previous[path].sha256 != entry.sha256
+    )
+    record = getattr(getattr(ctx, "logger", None), "record_personal_changes", None)
+    if record is not None and written + len(deleted):
+        record(written + len(deleted))
+
+
+def _read_hinted(project_root: Path) -> set[str]:
+    from apm_cli.install.overlay_state import _read_state
+
+    names = _read_state(project_root).get("hinted")
+    return set(names) if isinstance(names, list) else set()
+
+
+def _write_hinted(project_root: Path, names: set[str]) -> None:
+    from apm_cli.install.overlay_state import _write_state
+
+    _write_state(project_root, "hinted", sorted(names))
+
+
+def new_harness_hints(
+    project_root: Path, saved: Iterable[str], team: Iterable[str], detected
+) -> list[str]:
+    """One line per harness found here that is neither saved for this clone nor the team's.
+
+    Each harness is named once per clone (recorded in the clone's state dir);
+    it is never deployed until the developer adds it.
+    """
+
+    hinted = _read_hinted(project_root)
+    known = {*saved, *team, *hinted}
+    new = [name for name in detected.harnesses if name not in known]
+    if new:
+        _write_hinted(project_root, hinted | set(new))
+    return [f"Found {name} ({detected.source}); {local_remedy(name)}" for name in new]

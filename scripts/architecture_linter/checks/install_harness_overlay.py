@@ -6,8 +6,9 @@
 * (a) no code names git's ``info/exclude`` file, the one APM keeps personal
   files out of git with, so a second writer cannot rewrite the managed block
   or another worktree's lines;
-* (d) no code but the per-clone state store (``personal/store.py``) names the
-  overlay's state file, so no other path can treat personal files as team
+* (d) no code but the per-clone state folder's path owner
+  (``core/git_checkout.py``) and the store's accessor (``personal/store.py``)
+  names the overlay's state file, so no other path can treat personal files as team
   files or delete them.
 
 The owner must still name both, so gutting it is caught too.
@@ -26,7 +27,8 @@ GUARD_HARNESS_OVERLAY = "install-deployment-harness-overlay-owner"
 # The overlay decides in install/harness_overlay.py; its files live here.
 _OWNER = "src/apm_cli/install/overlay_state.py"
 _STATE_FILES = frozenset({"'harness-overlay'"})
-_STATE_STORE = "src/apm_cli/personal/store.py"
+# The folder's one path builder and the store accessor list the file names.
+_STATE_LISTERS = frozenset({"src/apm_cli/personal/store.py", "src/apm_cli/core/git_checkout.py"})
 
 
 def _exclude_scopes(facts) -> dict[str, int]:
@@ -51,11 +53,10 @@ def check_harness_overlay_owner(provider: FactsProvider) -> tuple[Violation, ...
     for path in _python_paths(provider, "src/apm_cli/"):
         facts = provider.file_facts(path)
         exclude = _exclude_scopes(facts)
-        # personal/store.py owns the per-clone state folder and lists its file names.
         state = [
             literal
             for literal in getattr(facts, "literals", ())
-            if literal.value_repr in _STATE_FILES and path != _STATE_STORE
+            if literal.value_repr in _STATE_FILES and path not in _STATE_LISTERS
         ]
         if path == _OWNER:
             owner_names_exclude = bool(exclude)

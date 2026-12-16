@@ -584,7 +584,7 @@ def _refuse_target_switch(project_root: Path, targets: Any) -> tuple[Any, Any]:
 
     from apm_cli.core.scope import manifest_file
     from apm_cli.install.fast_output import install_targets
-    from apm_cli.install.overlay_withhold import unserved_personal
+    from apm_cli.install.overlay_withhold import unserved_personal, unstated_receipt
     from apm_cli.models.apm_package import APMPackage
 
     try:
@@ -594,8 +594,9 @@ def _refuse_target_switch(project_root: Path, targets: Any) -> tuple[Any, Any]:
         raise Decline("target set") from None  # the full run reports it
     if set(resolved.targets) != {t.name for t in targets}:
         raise Decline("target set")
-    if unserved_personal(project_root, manifest):  # saved by ``apm targets add NAME --local``
-        raise Decline("personal harness not deployed yet")
+    # A harness saved since the last run, or a --target override to retire (#6608).
+    if unserved_personal(project_root, manifest) or unstated_receipt(project_root, manifest):
+        raise Decline("personal harness set changed")
     return manifest, resolved
 
 
