@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -496,7 +497,7 @@ def _present_without_links(
     for index, part in enumerate(parts):
         entries = _folder_entries(root, folder, listings)
         entry = None if entries is None else entries.get(part)
-        if entry is None or entry.is_symlink():
+        if entry is None or entry.is_symlink() or _is_reparse_link(entry):
             return False
         if index == len(parts) - 1:
             return entry.is_file(follow_symlinks=False)
@@ -504,6 +505,18 @@ def _present_without_links(
             return False
         folder = f"{folder}/{part}" if folder else part
     return False
+
+
+def _is_reparse_link(entry: os.DirEntry) -> bool:
+    """A Windows junction or other name-surrogate reparse point, which
+    ``is_symlink`` misses (``path_security.is_link_stat``, the one owner). Windows
+    serves ``DirEntry.stat`` from the listing, so it costs no syscall; elsewhere
+    there are none and it is not asked."""
+    if sys.platform != "win32":
+        return False
+    from apm_cli.utils.path_security import is_link_stat
+
+    return is_link_stat(entry.stat(follow_symlinks=False))
 
 
 def _folder_entries(
