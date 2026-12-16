@@ -31,7 +31,7 @@ from apm_cli.install.overlay_state import (
 
 MARK_START = "<!-- >>> APM-managed team instructions (apm compile); edits here are replaced -->"
 MARK_END = "<!-- <<< APM-managed team instructions (apm compile) -->"
-DOCS = "https://microsoft.github.io/apm/consumer/personal-harness/#personal-instructions"
+DOCS = "https://microsoft.github.io/apm/reference/cli/targets/#personal-instructions"
 _STATE_KEY = PERSONAL_INSTRUCTIONS_KEY
 # Claude Code stops reading AGENTS.md once a CLAUDE.local.md exists unless the
 # repository tracks a CLAUDE.md (its claude-md-and-agents-md setting aside).

@@ -97,6 +97,26 @@ apm targets remove cursor --local   # removes its deployed files
 - Outside a git checkout there are no personal harnesses, and
   `--dry-run` previews never save a choice.
 
+### Personal instructions
+
+`apm compile` also gives a personal harness the team's instructions, but
+only in a file that harness documents as personal and uncommitted. For now
+that is Claude Code's `CLAUDE.local.md`:
+
+- APM writes between its own markers; your lines outside them are kept. A
+  `CLAUDE.local.md` without APM's markers is never overwritten: it is kept
+  and named.
+- The path is kept out of git by the same `.git/info/exclude` block.
+  `apm.lock.yaml` and every team file stay byte-identical.
+- It is not written when git tracks `CLAUDE.local.md`, or when the
+  repository has an `AGENTS.md` but tracks no `CLAUDE.md` (Claude Code
+  stops reading `AGENTS.md` once `CLAUDE.local.md` exists). One `[i]` line
+  says why.
+- Any other personal harness has no such file. Compile prints one `[i]`
+  line and writes nothing. CI and `--dry-run` write nothing.
+- `apm targets remove claude --local` removes only APM's section. A section
+  you edited is kept and named.
+
 ## Options
 
 | Flag | Description |
