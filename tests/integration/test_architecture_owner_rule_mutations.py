@@ -5614,6 +5614,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The MCP registry client builds an ad hoc session outside the credential-origin owner.",
     ),
     MutationCase(
+        guard_id="transport-platform-inherited-stdio-children",
+        rule_id="transport-platform-inherited-stdio-children",
+        path="src/apm_cli/core/token_manager.py",
+        old='                [get_gh_executable(), "auth", "token", "--hostname", host],\n                capture_output=True,\n',
+        new='                [get_gh_executable(), "auth", "token", "--hostname", host],\n',
+        intent="gh auth token's child inherits stdout, so the token it prints reaches the terminal.",
+    ),
+    MutationCase(
         guard_id="transport-platform-link-copy-release",
         rule_id="transport-platform-link-copy-release",
         path="src/apm_cli/utils/file_ops.py",

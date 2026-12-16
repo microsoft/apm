@@ -316,7 +316,8 @@
         "transport-platform-userinfo-redaction-owner",
         "transport-platform-resolved-value-sinks",
         "transport-platform-resolved-value-registration",
-        "transport-platform-direct-output-sites"
+        "transport-platform-direct-output-sites",
+        "transport-platform-inherited-stdio-children"
       ]
     },
     {

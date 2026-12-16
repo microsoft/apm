@@ -10,6 +10,16 @@ filter, and the process output stream that ``cli.main`` installs on
 ``transport-platform-resolved-value-registration``: every credential
 resolution point calls ``register_secret`` with the value it resolved.
 
+``transport-platform-inherited-stdio-children``: a child process whose stdout
+or stderr is inherited writes past the process output stream. Closed world over
+``src/apm_cli``: every ``subprocess.run``/``Popen``/``call``/``check_call``
+captures both streams (``capture_output=True`` or ``stdout=`` and ``stderr=``),
+and so does every ``run_git_text`` caller, except the interactive children
+listed in ``_INHERITED_STDIO`` (the self-update installer, ``apm run`` scripts
+and runtimes, runtime setup scripts). Those receive credentials only through
+the user's environment and send them as headers; they never take one in argv
+or a URL from APM.
+
 ``transport-platform-direct-output-sites``: a direct ``print``,
 ``click.echo``/``click.secho`` or ``sys.stdout``/``sys.stderr`` write outside
 ``utils/console.py`` bypasses the console helpers. A shrink-only, per-file
@@ -40,6 +50,7 @@ from scripts.architecture_linter.models import Rule, Violation
 SINK_RULE_ID = "transport-platform-resolved-value-sinks"
 REGISTRATION_RULE_ID = "transport-platform-resolved-value-registration"
 DIRECT_OUTPUT_RULE_ID = "transport-platform-direct-output-sites"
+INHERITED_STDIO_RULE_ID = "transport-platform-inherited-stdio-children"
 _OWNER = "src/apm_cli/utils/credential_rendering.py"
 _REGISTRY = "src/apm_cli/utils/secret_registry.py"
 _CONSOLE = "src/apm_cli/utils/console.py"
@@ -58,6 +69,18 @@ _SINKS = (
     (_OWNER, "_MaskingStream._mask", "mask_resolved_values"),
     (_OWNER, "mask_resolved_values", "mask_registered"),
 )
+# Interactive children that keep the terminal (path, function qualname).
+_INHERITED_STDIO = frozenset(
+    {
+        ("src/apm_cli/commands/self_update.py", "self_update"),
+        ("src/apm_cli/core/script_runner.py", "ScriptRunner._execute_script_command"),
+        ("src/apm_cli/core/script_runner.py", "ScriptRunner._execute_runtime_command"),
+        ("src/apm_cli/runtime/manager.py", "RuntimeManager.run_embedded_script"),
+        # The text-mode Git wrapper: its callers are checked instead.
+        ("src/apm_cli/utils/git_env.py", "run_git_text"),
+    }
+)
+_SPAWNS = frozenset({"run", "Popen", "call", "check_call"})
 _REGISTRATIONS = (
     ("src/apm_cli/core/token_manager.py", "GitHubTokenManager.get_token_for_purpose"),
     ("src/apm_cli/core/token_manager.py", "GitHubTokenManager._get_available_tokens"),
@@ -168,6 +191,69 @@ def _check_registration(provider: FactsProvider) -> tuple[Violation, ...]:
     )
 
 
+def _captures(call: ast.Call) -> bool:
+    words = {k.arg: k.value for k in call.keywords if k.arg}
+    capture = words.get("capture_output")
+    if isinstance(capture, ast.Constant) and capture.value is True:
+        return True
+    return "stdout" in words and "stderr" in words
+
+
+def _inherited_stdio_calls(tree: ast.AST) -> list[tuple[str, int]]:
+    """(enclosing function qualname, line) of each spawn that inherits a stream."""
+    found: list[tuple[str, int]] = []
+    for qualname, function in _functions(tree).items():
+        for node in ast.walk(function):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            spawn = (
+                isinstance(func, ast.Attribute)
+                and isinstance(func.value, ast.Name)
+                and func.value.id == "subprocess"
+                and func.attr in _SPAWNS
+            )
+            git_text = getattr(func, "attr", getattr(func, "id", None)) == "run_git_text"
+            if (spawn or git_text) and not _captures(node):
+                found.append((qualname, node.lineno))
+    return found
+
+
+def _check_inherited_stdio(provider: FactsProvider) -> tuple[Violation, ...]:
+    findings: list[Violation] = []
+    for path in python_paths(provider, under="src/apm_cli/"):
+        facts, failures = checked_facts(
+            provider, path, INHERITED_STDIO_RULE_ID, require_python=True
+        )
+        findings.extend(failures)
+        if failures:
+            continue
+        text = source_text(facts)
+        if "subprocess" not in text and "run_git_text" not in text:
+            continue
+        enclosing: dict[int, list[str]] = {}
+        for qualname, line in _inherited_stdio_calls(ast.parse(text, filename=path)):
+            enclosing.setdefault(line, []).append(qualname)
+        for line, qualnames in sorted(enclosing.items()):
+            if any((path, q) in _INHERITED_STDIO for name in qualnames for q in _prefixes(name)):
+                continue
+            findings.append(
+                violation(
+                    INHERITED_STDIO_RULE_ID,
+                    path,
+                    f"{max(qualnames, key=len)} spawns a child that inherits stdout/stderr, "
+                    "past the output sink owner; capture both streams (capture_output=True)",
+                    line=line,
+                )
+            )
+    return tuple(findings)
+
+
+def _prefixes(qualname: str) -> list[str]:
+    parts = qualname.split(".")
+    return [".".join(parts[:i]) for i in range(len(parts), 0, -1)]
+
+
 def direct_output_lines(tree: ast.AST) -> list[int]:
     """Lines of direct ``print``, ``click.echo``/``secho`` and ``sys.std*.write`` calls."""
     lines: list[int] = []
@@ -273,6 +359,16 @@ RULES: tuple[Rule, ...] = (
             "utils/secret_registry.register_secret."
         ),
         check=_check_registration,
+    ),
+    Rule(
+        id=INHERITED_STDIO_RULE_ID,
+        group=GROUP,
+        guard_ids=(INHERITED_STDIO_RULE_ID,),
+        description=(
+            "Every child process captures stdout and stderr, except the listed interactive "
+            "children (self-update installer, apm run scripts and runtimes, runtime setup)."
+        ),
+        check=_check_inherited_stdio,
     ),
     Rule(
         id=DIRECT_OUTPUT_RULE_ID,
