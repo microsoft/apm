@@ -74,6 +74,11 @@ ADMIN_FILE_LABEL = "admin policy file"
 _ADMIN_PREFIXES = ("admin policy ", "test seam: ")
 
 
+def refused_label(label: str) -> str:
+    """The label a refused layer prints: only the set test seam names itself."""
+    return label if label.startswith("test seam: ") else ADMIN_FILE_LABEL
+
+
 def is_admin_source(source: str) -> bool:
     """Whether *source* names an admin layer (the system file or the test seam)."""
     return source.startswith(_ADMIN_PREFIXES) or source == ADMIN_FILE_LABEL
@@ -134,7 +139,7 @@ def admin_policy_files() -> list[AdminPolicyFile]:
         try:
             layer = _admin_layer(path, label, yaml)
         except AdminPolicyRefused as exc:
-            raise AdminPolicyRefused(str(exc), label=label) from exc
+            raise AdminPolicyRefused(str(exc), label=refused_label(label)) from exc
         if layer is not None:
             layers.append(layer)
     return layers
