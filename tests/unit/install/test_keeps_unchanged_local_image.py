@@ -236,3 +236,31 @@ def test_an_image_edited_after_the_keep_is_refused_where_it_is_deployed(
         read_sealed(edited)
     # Control: an unchanged member is served as verified.
     assert read_sealed(unchanged) == unchanged.read_bytes()
+
+
+def test_an_unchanged_kept_member_is_served_without_hashing_it_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The keep hashed each image file once; deploy reads of an unchanged member take
+    its seal stamp and make no new hash (0 hashlib.sha256 calls)."""
+    import hashlib
+
+    from apm_cli.utils.sealed_files import read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    made = []
+    real_sha256 = hashlib.sha256
+
+    def _counted(*args, **kwargs):
+        made.append(args)
+        return real_sha256(*args, **kwargs)
+
+    monkeypatch.setattr(hashlib, "sha256", _counted)
+    member = image / "skills" / "a" / "SKILL.md"
+
+    assert read_sealed(member) == member.read_bytes()
+    assert read_sealed(image / "apm.yml") == (image / "apm.yml").read_bytes()
+    assert made == []
