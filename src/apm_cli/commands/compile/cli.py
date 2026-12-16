@@ -1049,10 +1049,14 @@ def _manifest_target(root: Path):
 
 
 def _team_compile_target(target, root: Path) -> tuple[object, bool]:
-    """``(target for the shared compiler, personal only)``: a ``--target`` beyond the
-    team's ``targets:`` is deployed for you only, so it never reaches the team files."""
+    """``(target for the shared compiler, personal only)``: where compile has personal
+    harnesses, a ``--target`` beyond the team's ``targets:`` is deployed for you only,
+    so it never reaches the team files."""
+    from ...compilation.personal_instructions import personal_compile_applies
     from ...core.target_detection import split_declared_targets
 
+    if not personal_compile_applies(root):
+        return target, False
     split = split_declared_targets(_manifest_target(root), target)
     if split.mode == "legacy" or not split.outside:
         return target, False

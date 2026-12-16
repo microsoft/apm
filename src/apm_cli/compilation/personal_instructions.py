@@ -44,6 +44,16 @@ def instruction_paths(project_root: Path) -> list[str]:
     return sorted(_rows(project_root))
 
 
+def personal_compile_applies(project_root: Path) -> bool:
+    """Whether compile has personal harnesses here: a git checkout, outside CI.
+
+    Elsewhere every ``--target`` is a team target, as before the team model.
+    """
+    from apm_cli.lens.ci_scope import is_ci
+
+    return not is_ci() and in_git_checkout(project_root)
+
+
 def compile_personal_instructions(
     project_root: Path,
     manifest_target,
@@ -62,9 +72,7 @@ def compile_personal_instructions(
     to this clone, not to the output folder. *local_only* and *exclude* select the
     same instructions the team compile renders.
     """
-    from apm_cli.lens.ci_scope import is_ci
-
-    if dry_run or is_ci() or not in_git_checkout(project_root):
+    if dry_run or not personal_compile_applies(project_root):
         return []
     personal = _personal_harnesses(project_root, manifest_target, explicit_target)
     if not personal:
