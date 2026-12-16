@@ -13,11 +13,11 @@ from urllib.parse import urlparse
 
 import pytest
 
-from apm_cli.utils.yaml_io import load_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration.test_govern_core_contract import (
+    _POLICY_SOURCE,
     _initialize_policy_remote,
     _policy_status_args,
-    _write_policy_leaf,
 )
 from tests.integration.test_public_github_anonymous_lifecycle_e2e import _child_environment
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
@@ -28,6 +28,7 @@ from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_http_server import LocalGitHttpServerFactory
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackage, LocalPackageFactory
+from tests.utils.remote_policy_leaf import remote_policy_leaf
 
 pytestmark = [pytest.mark.e2e, pytest.mark.requires_apm_binary]
 
@@ -442,56 +443,63 @@ def test_local_file_policy_denial_preserves_owned_state(
     root = scenario.project.root
     scenario.factory.replace_apm_dependencies(scenario.project, (reference,))
     _initialize_policy_remote(root, env=scenario.env)
+    # The leaf is R's remote, never a local file at R (#6475); every policy
+    # read and install below runs against the served remote.
+    leaf = scenario.isolated.work_root / "remote-policy-leaf.yml"
+    tls = tmp_path / "remote-tls"
+    with remote_policy_leaf(_POLICY_SOURCE, leaf, tls, scenario.env) as (remote_env, _proxy):
+        scenario.env = remote_env
 
-    def prime_policy(*, denied: bool) -> None:
-        policy = scenario.factory.write_policy(
-            scenario.project,
-            {
-                "name": "local-file-policy",
-                "version": "1",
-                "enforcement": "block",
-                "fetch_failure": "block",
-                "dependencies": {
-                    "allow": [reference],
-                    "deny": [reference] if denied else [],
+        def prime_policy(*, denied: bool) -> None:
+            policy = scenario.factory.write_policy(
+                scenario.project,
+                {
+                    "name": "local-file-policy",
+                    "version": "1",
+                    "enforcement": "block",
+                    "fetch_failure": "block",
+                    "dependencies": {
+                        "allow": [reference],
+                        "deny": [reference] if denied else [],
+                    },
                 },
-            },
-        )
-        leaf = _write_policy_leaf(root, policy)
-        for cold in (True, False):
-            if not cold:
-                leaf.unlink()
-            status = json.loads(scenario.run(*_policy_status_args(cold=cold)).stdout)
-            assert status["outcome"] == "found"
-            assert status["enforcement"] == "block"
-            assert status["cached"] is (not cold)
+            )
+            dump_yaml(
+                {"name": "local-file-policy-leaf", "extends": policy.relative_to(root).as_posix()},
+                leaf,
+            )
+            for cold in (True, False):
+                status = json.loads(scenario.run(*_policy_status_args(cold=cold)).stdout)
+                assert status["outcome"] == "found"
+                assert status["enforcement"] == "block"
+                assert status["cached"] is (not cold)
 
-    prime_policy(denied=False)
-    installed = scenario.run("install", "--target", "copilot")
-    assert "Policy:" in installed.stdout
-    assert "cached" in installed.stdout
-    first = _assert_state(root, root / ".github", source, reference, directory, user=False)
-    user_file = root / ".github" / directory / "personal.md"
-    user_file.write_bytes(b"User-owned content.\n")
-    prime_policy(denied=True)
-    source.write_bytes(_content("policy-blocked"))
-    manifest_before = scenario.project.manifest_path.read_bytes()
-    lock_before = (root / "apm.lock.yaml").read_bytes()
-    target_before = ArtifactSnapshot.capture(root / ".github")
+        prime_policy(denied=False)
+        installed = scenario.run("install", "--target", "copilot")
+        assert "Policy:" in installed.stdout
+        assert "cached" in installed.stdout
+        first = _assert_state(root, root / ".github", source, reference, directory, user=False)
+        user_file = root / ".github" / directory / "personal.md"
+        user_file.write_bytes(b"User-owned content.\n")
+        prime_policy(denied=True)
+        source.write_bytes(_content("policy-blocked"))
+        manifest_before = scenario.project.manifest_path.read_bytes()
+        lock_before = (root / "apm.lock.yaml").read_bytes()
+        target_before = ArtifactSnapshot.capture(root / ".github")
 
-    result = scenario.run("install", "--target", "copilot", expected=1)
+        result = scenario.run("install", "--target", "copilot", expected=1)
 
-    output = " ".join((result.stdout + result.stderr).split())
-    assert "Install blocked by org policy" in output
-    assert "denied by pattern" in output
-    assert reference in output
-    assert scenario.project.manifest_path.read_bytes() == manifest_before
-    assert (root / "apm.lock.yaml").read_bytes() == lock_before
-    assert load_yaml(root / "apm.lock.yaml") == first
-    assert_unchanged(target_before, ArtifactSnapshot.capture(root / ".github"))
-    assert (root / ".github" / directory / source.name).read_bytes() == _content()
-    assert user_file.read_bytes() == b"User-owned content.\n"
-    assert source.read_bytes() == _content("policy-blocked")
+        output = " ".join((result.stdout + result.stderr).split())
+        assert "Install blocked by org policy" in output
+        assert "denied by pattern" in output
+        assert reference in output
+        assert scenario.project.manifest_path.read_bytes() == manifest_before
+        assert (root / "apm.lock.yaml").read_bytes() == lock_before
+        assert load_yaml(root / "apm.lock.yaml") == first
+        assert_unchanged(target_before, ArtifactSnapshot.capture(root / ".github"))
+        assert (root / ".github" / directory / source.name).read_bytes() == _content()
+        assert user_file.read_bytes() == b"User-owned content.\n"
+        assert source.read_bytes() == _content("policy-blocked")
 
 
 @pytest.mark.parametrize(("kind", "directory"), _KINDS)

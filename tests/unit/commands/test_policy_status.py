@@ -460,7 +460,7 @@ class TestStatusPolicySourceOverride:
         assert "Schema pin" not in runner.invoke(policy_group, args).output
 
     def test_an_unknown_major_is_reported_and_fails_check(self, runner, tmp_path):
-        pin = "https://microsoft.github.io/apm/specs/schemas/policy-1.0.0.schema.json"
+        pin = "https://microsoft.github.io/apm/specs/schemas/policy-2.0.0.schema.json"
         policy_file = tmp_path / "apm-policy.yml"
         policy_file.write_text(f"$schema: '{pin}'\nname: future\n", encoding="utf-8")
         result = runner.invoke(
