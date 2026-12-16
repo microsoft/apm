@@ -693,11 +693,7 @@ def _warn_claude_marketplace_policy(project_root: Path) -> None:
         owned = native_ownership(lockfile) if lockfile is not None else {}
     except Exception:
         return  # the lockfile checks own every read failure and its remedy
-    plugins = [
-        own.record.name
-        for own in owned.values()
-        if CLAUDE in (own.harnesses if own.declared is None else own.declared)
-    ]
+    plugins = [own.record.name for own in owned.values() if CLAUDE in own.activated]
     marketplace_dir = plugins_root(get_workspace_deploy_root(project_root))
     for line in marketplace_policy_warnings(
         marketplace_dir, plugins, user_scope=is_user_workspace(project_root)

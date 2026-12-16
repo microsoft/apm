@@ -131,7 +131,7 @@ recorded hashes. See
 | Flag | Default | Description |
 |---|---|---|
 | `--no-policy` | off | Skip org policy enforcement for this invocation. Loudly logged. Does not bypass `apm audit --ci`. Env: `APM_POLICY_DISABLE=1`. With `APM_POLICY_SOURCE` set, a usage error (exit 2). |
-| `--policy SOURCE` | none | Also enforce this policy: a local path, `owner/repo`, or `https://` URL (same forms as `apm audit --policy`). It combines with any auto-discovered org policy and can only add constraints. Use it on remotes auto-discovery cannot reach (plain git) and in air-gapped installs (a local path needs no network). A source that cannot be loaded (unreachable, missing, malformed, or publishing no policy) fails the command before anything is written, whatever `policy.fetch_failure_default` says; a cached copy within the stale-cache window counts as loaded. Not valid with `--global` or `--no-policy`. See [Enforce a policy discovery cannot reach](../../../enterprise/apm-policy/#enforce-a-policy-discovery-cannot-reach). |
+| `--policy SOURCE` | none | Also enforce this policy: a local path, `owner/repo`, or `https://` URL (same forms as `apm audit --policy`). A local policy file is passed as `./path`; a bare `owner/repo` or `host/path` is a repository reference. It combines with any auto-discovered org policy and can only add constraints. Use it on remotes auto-discovery cannot reach (plain git) and in air-gapped installs (a local path needs no network). A source that cannot be loaded (unreachable, missing, malformed, or publishing no policy) fails the command before anything is written, whatever `policy.fetch_failure_default` says; a cached copy within the stale-cache window counts as loaded. Not valid with `--global` or `--no-policy`. See [Enforce a policy discovery cannot reach](../../../enterprise/apm-policy/#enforce-a-policy-discovery-cannot-reach). |
 | `--audit <off\|warn\|block>` | (config/policy) | Run a content audit over the files this install deploys. `warn` records findings in the summary; `block` halts the install on critical findings and restores the files it deployed to their previous bytes. Overrides your `audit-on-install` config but cannot relax an org policy floor. Requires the `external-scanners` experimental flag. |
 | `--no-audit` | off | Disable the install-time audit for this invocation (equivalent to `--audit off`). Cannot relax an org policy `block` floor. |
 | `--trust-transitive-mcp` | off | Deploy, for this run only, MCP servers from transitive packages that are self-defined or set their own `registry:` URL or `env`, `headers`, `args`, `url`, `command`, `cwd` or extra keys, including a pinned one whose definition changed. Install warns that consent is not saved: the next install without the flag removes them. To keep one, run [`apm approve`](../approve/#pinned-approvals) on its package and commit `apm.yml`. The flag never writes `apm.yml` and does not bypass the executables gate or org policy. |
@@ -188,6 +188,11 @@ still cleans up its managed files, subject to the usual user-edit protections.
 
 ## Behavior
 
+- **Changed config files are named.** A merged hook line names the config and
+  its `apm-hooks.json` sidecar (`1 hook integrated -> .claude/settings.json,
+  .claude/apm-hooks.json`), and each MCP server line names the config file it
+  wrote (`+- wrote: .cursor/mcp.json (Cursor)`). An install that changes
+  neither names neither.
 - **Unmanaged skill conflicts fail by default.** A differing user-owned file
   at any selected skill destination refuses the complete selected deployment
   plan before native writes, success-shaped manifest/lock updates, or cleanup.
@@ -403,10 +408,15 @@ still cleans up its managed files, subject to the usual user-edit protections.
   with the same name, the shallower declaration wins: a package you declare in
   `apm.yml` is deployed in every skill folder over a transitive one, and the
   deeper copy is not written (one warning names both). When dependencies at the
-  same depth deploy the same skill directory,
-  matching managed files still use last-writer behavior (one warning names both
-  packages and notes that this rule may change in a future release), but reinstalling one
-  package preserves the other's unique assets. This applies to project and
+  same depth ship a skill with the same name, the first declared one wins
+  (manifest order, direct dependencies first, transitive ones in lockfile
+  order, which sorts by depth and then repository URL, so a marketplace
+  dependency keeps its manifest position): it owns the skill's `SKILL.md` and
+  every file both ship, in every skill folder, and the others still deploy
+  their own unique files. The first install that changes a
+  project's winner prints one line naming the skill, the new winner and the
+  replaced package; a repeat install prints none. Reinstalling one package
+  preserves the other's unique assets. This applies to project and
   global installs, including shared `.agents/skills/` destinations. Ownership
   and hashes record successfully deployed files, not unrelated destination files.
   Overwrite warnings name the previous owner when known and suggest removing
@@ -417,6 +427,11 @@ still cleans up its managed files, subject to the usual user-edit protections.
   of overlapping files instead of restoring a relinquished claim.
   An unreadable or missing expected source directory fails installation rather
   than treating an incomplete scan as a successful replacement.
+- **Same-name agents, prompts and instructions.** When two dependencies ship
+  one that deploys to the same file, the same rule decides on every install:
+  the shallower declaration wins, and at the same depth the first declared
+  one wins. The other package's copy is not written, one warning names both,
+  and `apm.lock.yaml` records the file under the winner only.
 - **User-scope root context hint.** Compilation stays explicit. After `apm install -g`, targets with native user-scope instruction files pick up global instructions during install. Targets whose user-scope instruction surface is a root context file require [`apm compile --global`](../compile/#global-compilation); install prints a one-line `[i]` hint and writes no root context file.
 - **OpenCode user scope.** `apm install -g --target opencode` deploys skills to
   `~/.agents/skills/`, which OpenCode reads. Run `apm compile -g` to refresh
@@ -524,8 +539,8 @@ under `Would retire N hook entries that <package> no longer ships:`, with the
 real run's lines, for every package whose source is on disk (a local path, or
 a locked release already in `apm_modules/`). A package whose new release is
 not in `apm_modules/` yet is named once with `Run 'apm install' ...`; the
-preview fetches no package content for it. Stale-file integration cleanup is
-not previewed.
+preview fetches no package content for it. Stale-file integration cleanup and
+same-name skill winners are not previewed.
 
 ### Redirect writes to a scratch directory
 
@@ -604,7 +619,7 @@ apm install owner/skill-bundle --skill '*'         # reset to all skills
 | Code | Meaning |
 |---|---|
 | `0` | Successful install or `--dry-run` preview. A preview does not certify real install success. For Agent Plugins v1 packages, a mixed install still succeeds when target exclusion skips one package but at least one other package deploys. |
-| `1` | Install failure: security scan blocked a critical finding, auth error, manifest or required MCP/LSP config write error, dependency resolution error, Agent Plugins v1 target exclusion left no package deployed on a non-dry-run install, `--frozen` with a missing lockfile, a direct dependency absent from `apm.lock.yaml`, or an install that deploys files `apm.lock.yaml` does not record, any reported install error (the diagnostic summary closes with `Installation failed with N error(s)`), or unhandled exception. `--force` does **not** suppress general install errors. The diagnostic summary names the cause. |
+| `1` | Install failure: security scan blocked a critical finding, auth error, manifest or required MCP/LSP config write error, dependency resolution error, Agent Plugins v1 target exclusion left no package deployed on a non-dry-run install, `--frozen` with a missing lockfile, a direct dependency absent from `apm.lock.yaml`, a refused `path:` that a remote package declares (nothing is committed), or an install that deploys files `apm.lock.yaml` does not record, any reported install error (the diagnostic summary closes with `Installation failed with N error(s)`), or unhandled exception. `--force` does **not** suppress general install errors. The diagnostic summary names the cause. |
 | `2` | Usage error: no deployment target detectable (no `--target`, no `target(s):` in `apm.yml`, no default target configured via `apm config set target <value>`, and no harness signal in the project), `--ssh` and `--https` both passed, `--frozen` and `--update` both passed, `--root` combined with `--global`, or a Click flag conflict. |
 
 ## Notes

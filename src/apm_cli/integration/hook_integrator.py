@@ -1567,8 +1567,10 @@ class HookIntegrator(BaseIntegrator):
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 
-        if config.schema_strict:  # An edited entry keeps its claim (R134).
-            edits.write_sidecar(json_config[container], sidecar_path, project_root, user_scope)
+        # An edited entry keeps its claim (R134); a changed sidecar is named (#6756).
+        sidecar_changed = config.schema_strict and edits.write_sidecar(
+            json_config[container], sidecar_path, project_root, user_scope
+        )
         edits.warn(diagnostics, self, package_info, project_root, target, json_path)
 
         # Display only finalized, schema-clean native entries.
@@ -1604,6 +1606,7 @@ class HookIntegrator(BaseIntegrator):
         result.retired_hook_entries = retired_since(  # an event the package dropped (#5541)
             owned_before, owned_after, json_path, bool(changed)
         )
+        result.sidecar_changed = sidecar_changed is True
         return result
 
     def integrate_package_hooks_claude(

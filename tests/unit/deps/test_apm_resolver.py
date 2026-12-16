@@ -20,8 +20,11 @@ from src.apm_cli.deps.dependency_graph import (
     FlatDependencyMap,
 )
 from src.apm_cli.models.apm_package import APMPackage, DependencyReference
+from src.apm_cli.models.dependency.types import GitReferenceType, ResolvedReference
 
 pytestmark = pytest.mark.component
+
+SIBLING_COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
 class TestAPMDependencyResolver(unittest.TestCase):
@@ -485,7 +488,8 @@ if __name__ == "__main__":
 
 
 class TestIsRemoteParentHeuristic(unittest.TestCase):
-    """_is_remote_parent must NOT misclassify _local/<name> as remote (#940)."""
+    """_is_remote_parent classifies the declarer by its reference, never by the
+    package's ``source`` string (req-mf-016 (e), #2818; #940 for ``_local/``)."""
 
     def setUp(self):
         from apm_cli.deps.apm_resolver import APMDependencyResolver
@@ -493,24 +497,27 @@ class TestIsRemoteParentHeuristic(unittest.TestCase):
         self.resolver = APMDependencyResolver()
 
     def test_local_underscore_prefix_is_local(self):
-        from apm_cli.models.apm_package import APMPackage
+        from apm_cli.models.apm_package import APMPackage, DependencyReference
 
         pkg = APMPackage(name="specialized", version="1.0.0")
         pkg.source = "_local/specialized"
-        self.assertFalse(self.resolver._is_remote_parent(pkg))
+        local = DependencyReference.parse("./specialized")
+        self.assertFalse(self.resolver._is_remote_parent(local, pkg))
 
     def test_owner_repo_slash_is_remote(self):
-        from apm_cli.models.apm_package import APMPackage
+        from apm_cli.models.apm_package import APMPackage, DependencyReference
 
         pkg = APMPackage(name="thing", version="1.0.0")
-        pkg.source = "microsoft/apm-sample-package"
-        self.assertTrue(self.resolver._is_remote_parent(pkg))
+        pkg.source = "_local/thing"
+        remote = DependencyReference.parse("microsoft/apm-sample-package")
+        self.assertTrue(self.resolver._is_remote_parent(remote, pkg))
 
     def test_no_source_is_local(self):
         from apm_cli.models.apm_package import APMPackage
 
         pkg = APMPackage(name="root", version="1.0.0")
-        self.assertFalse(self.resolver._is_remote_parent(pkg))
+        self.assertFalse(self.resolver._is_remote_parent(None, None))
+        self.assertTrue(self.resolver._is_remote_parent(None, pkg))
 
 
 class TestSignatureFallback(unittest.TestCase):
@@ -609,6 +616,7 @@ class TestRemoteParentLocalPathFailClosed(unittest.TestCase):
                 local_dep,
                 parent_chain="root > specialized",
                 parent_pkg=local_parent,
+                parent_dep=DependencyReference.parse("./specialized"),
             )
             self.assertNotIn(
                 local_dep.get_unique_key(),
@@ -644,6 +652,10 @@ dependencies:
                 install_path = dep_ref.get_install_path(apm_modules_dir)
                 install_path.mkdir(parents=True, exist_ok=True)
                 if dep_ref.virtual_path == "packages/frontend":
+                    # The fetch records the commit the sibling is pinned to (#2818 G2).
+                    dep_ref.resolved_reference = ResolvedReference(
+                        "feature", GitReferenceType.BRANCH, SIBLING_COMMIT, "feature"
+                    )
                     (install_path / "apm.yml").write_text(
                         """
 name: frontend
@@ -672,13 +684,15 @@ version: 1.0.0
 
             graph = resolver.resolve_dependencies(project_root)
 
-            shared = graph.dependency_tree.get_node("microsoft/mono/packages/shared#feature")
+            shared = graph.dependency_tree.get_node(
+                f"microsoft/mono/packages/shared#{SIBLING_COMMIT}"
+            )
             self.assertIsNotNone(shared)
             self.assertEqual(shared.dependency_ref.repo_url, "microsoft/mono")
             self.assertEqual(shared.dependency_ref.virtual_path, "packages/shared")
             self.assertFalse(Path(shared.dependency_ref.virtual_path).is_absolute())
             self.assertFalse(PureWindowsPath(shared.dependency_ref.virtual_path).is_absolute())
-            self.assertEqual(shared.dependency_ref.reference, "feature")
+            self.assertEqual(shared.dependency_ref.reference, SIBLING_COMMIT)
             self.assertEqual(shared.dependency_ref.host, callback_refs[0].host)
             self.assertEqual(shared.dependency_ref.port, callback_refs[0].port)
             self.assertFalse(shared.dependency_ref.is_local)
