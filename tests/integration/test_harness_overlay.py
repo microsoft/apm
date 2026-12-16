@@ -484,7 +484,7 @@ def test_a_linked_worktree_keeps_overlay_and_profile_state_side_by_side(
     store.write_record(checkout, store.Record())  # reset: the record goes, overlay state stays
 
     assert saved == store.checkout_state_file(checkout, "harness-overlay")
-    assert saved.parent == checkout.git_dir / store.RECORD_DIRNAME
+    assert saved.parent == checkout.git_dir / "apm"
     assert "worktrees" in saved.parts and not record.exists()
     assert overlay.read_saved_choice(linked) == ("cursor",)
     assert overlay.read_saved_choice(project) is None  # the main worktree has its own
