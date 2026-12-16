@@ -2631,6 +2631,42 @@ def test_a_personal_file_name_with_a_newline_is_withheld_never_split_into_exclud
     assert [line for line in said if "[!]" in line and "line break" in line], args
 
 
+def test_a_personal_skill_asset_with_a_newline_is_withheld_never_written(tmp_path: Path) -> None:
+    # #6608 C3d :1384: the skill bundle copy ran outside the personal-writer context,
+    # so a standalone skill's asset named with a line break was copied for a personal
+    # harness. It is withheld with the same [!] line; the rest of the skill deploys.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n.agents/\n.claude/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write("packages/review/a\nb.md", "asset\n")
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    outside = ("packages", "apm_modules", ".git")
+    broken = [
+        path.relative_to(bob.project).as_posix()
+        for path in bob.project.rglob("*")
+        if ("\n" in path.name or "\r" in path.name)
+        and path.relative_to(bob.project).parts[0] not in outside
+    ]
+    assert broken == [], (broken, args)
+    skills = [p for p in bob.project.rglob("SKILL.md") if "review" in p.parent.name]
+    assert [p for p in skills if p.relative_to(bob.project).parts[0] not in outside], args
+    said = (result.stdout + result.stderr).splitlines()
+    assert [line for line in said if "[!]" in line and "line break" in line], args
+
+
 def _replay_refusal(dev: Dev, *, policy_constrains: bool) -> str | None:
     from apm_cli.install.overlay_withhold import personal_replay_refusal
     from apm_cli.models.apm_package import APMPackage
