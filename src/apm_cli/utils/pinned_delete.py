@@ -8,8 +8,12 @@ that held folder, so no later swap of any folder on the way can redirect it.
 Windows re-reads the folder's final path just before the delete; the window
 left between the two is a named residual.
 
+The file is opened non-blocking and read only when it is a regular file (#6397),
+and just before the delete the name must still be that file: a file swapped in
+after the hash is kept and named.
+
 Cost (POSIX): one open and one close per path component, one open, fstat and
-hashed read of the file, and one unlinkat, per retired file.
+hashed read of the file, one fstatat and one unlinkat, per retired file.
 """
 
 from __future__ import annotations
@@ -33,8 +37,8 @@ def retire_file(project_root: Path, relative: str, expected: str) -> str:
     """Delete *relative* when it still holds the *expected* sha256.
 
     Returns ``"deleted"``, ``"missing"`` (no such regular file), ``"edited"``
-    (other bytes; kept) or ``"moved"`` (a folder on the way is a link or changed
-    while it was checked; kept).
+    (other bytes, or not a regular file; kept) or ``"moved"`` (a folder on the way
+    is a link, or the name changed while it was checked; kept).
     """
     if os.name == "nt":
         return _retire_windows(project_root / relative, expected)
@@ -43,11 +47,18 @@ def retire_file(project_root: Path, relative: str, expected: str) -> str:
         return parent
     name = Path(relative).name
     try:
-        current = _held_digest(parent, name)
-        if current is None:
-            return _MISSING
+        held = _held_file(parent, name)
+        if isinstance(held, str):
+            return held
+        current, identity = held
         if current != expected:
             return _EDITED
+        try:
+            named = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return _MISSING
+        if (named.st_dev, named.st_ino) != identity:
+            return _MOVED  # another file took the name after the hash
         os.unlink(name, dir_fd=parent)
         return _DELETED
     finally:
@@ -76,21 +87,24 @@ def _held_parent(project_root: Path, relative: str) -> int | str:
     return descriptor
 
 
-def _held_digest(parent: int, name: str) -> str | None:
-    """sha256 of the regular file *name* in the held folder, read without following a link."""
+def _held_file(parent: int, name: str) -> tuple[str, tuple[int, int]] | str:
+    """``(sha256, (st_dev, st_ino))`` of the regular file *name* in the held folder, opened
+    non-blocking without following a link; ``"missing"``, or ``"edited"`` for anything a
+    retirement must not read or delete (a FIFO, socket, device or link)."""
     try:
-        # Non-blocking: a FIFO here opens at once and fails the regular-file check (L1).
-        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
-        descriptor = os.open(name, flags, dir_fd=parent)
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    except FileNotFoundError:
+        return _MISSING
     except OSError:
-        return None
+        return _EDITED
     try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            return None
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            return _EDITED
         digest = hashlib.sha256()
         while chunk := os.read(descriptor, 1 << 20):
             digest.update(chunk)
-        return digest.hexdigest()
+        return digest.hexdigest(), (info.st_dev, info.st_ino)
     finally:
         os.close(descriptor)
 
