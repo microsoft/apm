@@ -28,7 +28,8 @@ import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.world import World, routes
-from tests.lifecycle.world.services import DENIED_PACKAGE, policy_documents
+from tests.lifecycle.world.scopes import use_policy
+from tests.lifecycle.world.services import ALLOWED_PACKAGE, DENIED_PACKAGE, policy_documents
 from tests.utils.apm_lifecycle_runner import CommandResult
 
 pytestmark = [
@@ -66,10 +67,10 @@ def _install(world: World, scope: str, *flags: str) -> CommandResult:
     return driver.run(world, ["install", *flags, world.packages[DENIED_PACKAGE].spec], scope=scope)
 
 
-def _deployed(world: World, scope: str) -> bool:
+def _deployed(world: World, scope: str, package: str = DENIED_PACKAGE) -> bool:
     root = world.apm_home if scope == "user" else world.project
     lock = root / "apm.lock.yaml"
-    return lock.is_file() and DENIED_PACKAGE in lock.read_text(encoding="utf-8")
+    return lock.is_file() and package in lock.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("scope", ["user", "project"])
@@ -84,6 +85,94 @@ def test_an_admin_file_that_denies_the_package_refuses_it(
     assert result.returncode == 1, _output(result)
     assert admin.name in _output(result), _output(result)
     assert not _deployed(world, scope)
+
+
+def _policy_file(world: World, name: str, document: dict) -> Path:
+    path = world.root / name
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    return path
+
+
+def _deny_beside_allow_only(world: World, merge: str) -> tuple[tuple[str, ...], str]:
+    """One deny layer beside an allow-only layer at merge point *merge*: the install
+    flags, and the file the Policy: line must name."""
+    allow = dict(policy_documents()["allow"])
+    if merge.startswith("admin"):
+        named = _admin_file(world, _deny()).name
+        if merge == "admin+discovery":
+            use_policy(world, "allow")
+            return (), named
+        return ("--policy", str(_policy_file(world, "allow-policy.yml", allow))), named
+    if merge == "extends":
+        parent = _policy_file(world, "deny-parent.yml", _deny())
+        leaf = _policy_file(world, "allow-leaf.yml", {**allow, "extends": str(parent)})
+        return ("--policy", str(leaf)), leaf.name
+    if merge == "policy-flag+discovery":
+        use_policy(world, "allow")
+    else:  # source-env+policy-flag
+        world.env["APM_POLICY_SOURCE"] = str(_policy_file(world, "allow-policy.yml", allow))
+    deny = _policy_file(world, "deny-policy.yml", _deny())
+    return ("--policy", str(deny)), deny.name
+
+
+@pytest.mark.parametrize(
+    "merge",
+    [
+        "admin+discovery",
+        "admin+policy-flag",
+        "policy-flag+discovery",
+        "source-env+policy-flag",
+        "extends",
+    ],
+)
+def test_every_policy_merge_keeps_a_deny_beside_an_allow_only_layer(
+    lifecycle_world: World, merge: str
+) -> None:
+    """Strictest wins at every merge point (admin layer, explicit compose, extends
+    chain): an allow-only layer never turns a merged deny into "present but empty"."""
+    world = lifecycle_world
+    flags, named = _deny_beside_allow_only(world, merge)
+
+    result = _install(world, "project", *flags)
+
+    said = _output(result)
+    assert result.returncode == 1, said
+    lines = said.splitlines()
+    violations = [line for line in lines if "[x] Policy violation" in line]
+    assert len(violations) == 1 and DENIED_PACKAGE in violations[0], said
+    assert [line for line in lines if "Policy:" in line and named in line], said
+    assert "present but empty" not in said, said
+    assert not _deployed(world, "project")
+
+
+def test_an_admin_deny_and_an_org_deny_are_both_enforced(lifecycle_world: World) -> None:
+    """Deny lists union across layers: the admin file denies one package, the
+    discovered org policy another, and each is refused at project scope."""
+    world = lifecycle_world
+    admin_deny = {"deny": [f"**/{ALLOWED_PACKAGE}"]}
+    admin = _admin_file(world, {"name": "admin", "version": "1.0", "dependencies": admin_deny})
+    use_policy(world, "deny-pkg")
+
+    for package in (ALLOWED_PACKAGE, DENIED_PACKAGE):
+        result = driver.run(world, ["install", world.packages[package].spec], scope="project")
+        assert result.returncode == 1, (package, _output(result))
+        assert admin.name in _output(result), _output(result)
+        assert not _deployed(world, "project", package)
+
+
+def test_an_allow_only_org_policy_without_an_admin_file_is_unchanged(
+    lifecycle_world: World,
+) -> None:
+    """Negative control: with no admin file, an allow-only org policy is reported as
+    present but empty and the package installs, as before."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+
+    result = _install(world, "project")
+
+    assert result.returncode == 0, _output(result)
+    assert "present but empty" in _output(result), _output(result)
+    assert _deployed(world, "project")
 
 
 @_POSIX
