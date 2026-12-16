@@ -757,6 +757,35 @@ def test_apply_moves_a_legacy_lock_without_hashes_to_format_4_itself(
     assert pin.content_hash and not pin.package_type and not pin.deployed_files, pin
 
 
+def test_a_pin_edited_before_install_is_never_trusted_by_its_stale_hash(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6550, req-lk-016 (a consumer verifies every content_hash): the user edits the
+    pinned skill before the first install. --frozen refuses the pin with the pin reason;
+    a plain install deploys the edited bytes and records their hash, not the pin's."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    onboarding.run(_APPLY, "pin")
+    lock_path = onboarding.root / "apm.lock.yaml"
+    pinned = LockFile.read(lock_path).dependencies[_REFERENCE].content_hash
+    edited = _SKILL.replace(b"Review", b"Reviewed", 1)
+    assert edited != _SKILL
+    (onboarding.source / "SKILL.md").write_bytes(edited)
+    env = onboarding.isolated.subprocess_env()
+
+    frozen = onboarding.runner.run(
+        ("install", "--frozen", "--no-policy"), cwd=onboarding.root, env=env
+    )
+
+    output = " ".join((frozen.stdout + frozen.stderr).split())
+    assert frozen.returncode != 0, output
+    assert "is a pin init --discover --apply wrote, not installed" in output, output
+    onboarding.run(("install", "--no-policy"), "install-edited")
+    row = LockFile.read(lock_path).dependencies[_REFERENCE]
+    assert row.content_hash and row.content_hash != pinned, (pinned, row.content_hash)
+    deployed = [onboarding.root / path for path in row.deployed_files if path.endswith("SKILL.md")]
+    assert deployed and all(path.read_bytes() == edited for path in deployed), row
+
+
 # SIGKILL right after the pin commits and before apm.yml is written (#6550, QL (A)).
 _KILL_AFTER_PIN = """
 import os
