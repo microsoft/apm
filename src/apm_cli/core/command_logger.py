@@ -480,6 +480,7 @@ class InstallLogger(CommandLogger):
     def _render_notices(self) -> None:
         """The withheld and exclude notices, each said once with its fix."""
         from apm_cli.adapters.client._remote_shapes import harness_label
+        from apm_cli.install.overlay_withhold import share_remedy
 
         for harness, path, kind, count in self._withheld:
             label = harness_label(harness)
@@ -490,10 +491,11 @@ class InstallLogger(CommandLogger):
                 what, where = f"your {harness} hooks ({count}) not added", "hook"
             else:
                 what, where = f"your {harness} hooks not added", "hook"
+            # The share remedy ends the line so it runs as printed (overlay owner words it).
+            remedy = share_remedy(harness, "to share {name} with the team")
             _rich_warning(
                 f"{path} is committed by the team; {what}\n"
-                f"Fix: ask the team to add {harness} (apm targets add {harness}), "
-                f"or use {label}'s user {where} settings",
+                f"Fix: use {label}'s user {where} settings, or {remedy}",
                 symbol="warning",
             )
         if self._exclude_notice:

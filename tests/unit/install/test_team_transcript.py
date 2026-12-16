@@ -239,3 +239,34 @@ def test_the_fast_path_decides_flag_selection_by_the_decision_not_its_label(
     assert logger.release_transcript.called is flagged
     rows = logger.record_harness_rows.call_args.args[0]
     assert [row.harness for row in rows] == ([] if flagged else ["claude"])
+
+
+def test_a_logger_without_the_transcript_prints_the_withhold_line_itself(capsys) -> None:
+    """S4's fallback (no ``record_withheld``): one [!] line ending in the runnable remedy."""
+    from apm_cli.core.command_logger import CommandLogger
+    from apm_cli.install.overlay_withhold import _record_withheld
+
+    ctx = SimpleNamespace(logger=CommandLogger("install"), apm_package=None)
+
+    _record_withheld(ctx, "cursor", ".cursor/mcp.json", "mcp")
+
+    printed = " ".join(capsys.readouterr().out.split())
+    assert (
+        "Not writing your cursor MCP servers: git tracks .cursor/mcp.json, and APM never "
+        "writes your entries into a shared file. To share cursor with the team, run: "
+        "apm targets add cursor"
+    ) in printed
+
+
+def test_the_transcript_withhold_fix_ends_in_the_runnable_share_remedy(capsys) -> None:
+    logger = InstallLogger(verbose=False, dry_run=False, partial=False)
+    logger.record_withheld("cursor", ".cursor/mcp.json", "mcp", 1)
+
+    logger._render_notices()
+
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert "[!] .cursor/mcp.json is committed by the team; 1 MCP server not added for you" in lines
+    assert lines[-1] == (
+        "Fix: use Cursor's user MCP settings, or to share cursor with the team, "
+        "run: apm targets add cursor"
+    )
