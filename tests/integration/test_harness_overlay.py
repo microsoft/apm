@@ -551,6 +551,37 @@ def test_a_reused_inode_with_another_project_retires_nothing(
     assert _recorded_files(project) == [".cursor/a.mdc"]
 
 
+def test_an_empty_save_by_another_identity_never_drops_a_receipt(
+    tmp_path: Path, home: Path, monkeypatch
+) -> None:
+    """QL (#6608): another identity at the same folder (same common git dir) that
+    saves an EMPTY receipt must not overwrite this project's root: its receipt
+    stays recorded and is applied again once its identity is back."""
+    project = _repo(tmp_path / "p")
+    overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
+    state, exclude = overlay.state_path(project), _exclude(project)
+    before = (state.read_bytes(), exclude.read_bytes())
+    with monkeypatch.context() as patched:
+        _reuse_inode_of(patched, project / ".git")
+        overlay.save_receipt(project, {})  # the other identity, nothing to record
+
+    assert (state.read_bytes(), exclude.read_bytes()) == before
+    assert "/.cursor/a.mdc" in exclude.read_text(encoding="utf-8")
+    assert set(overlay.load_receipt(project)) == {".cursor/a.mdc"}
+    result = overlay.retire_personal(project, keep=[])
+    assert result.deleted == (".cursor/a.mdc",) and not (project / ".cursor/a.mdc").exists()
+
+
+def test_a_non_empty_save_replaces_its_own_entries(tmp_path: Path, home: Path) -> None:
+    """Control: a project's non-empty save still replaces its own earlier entries."""
+    project = _repo(tmp_path / "p")
+    overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
+    overlay.save_receipt(project, {".cursor/b.mdc": _written(project, ".cursor/b.mdc")})
+
+    assert set(overlay.load_receipt(project)) == {".cursor/b.mdc"}
+    assert _recorded_files(project) == [".cursor/b.mdc"]
+
+
 def test_a_real_move_keeps_the_receipt_under_the_full_identity(tmp_path: Path, home: Path) -> None:
     """Control: the same clone moved (folder and git dirs keep their inodes) keeps
     its receipt, so its stale personal file is retired."""
