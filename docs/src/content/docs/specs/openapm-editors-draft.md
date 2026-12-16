@@ -751,26 +751,26 @@ amendment the cut did not adopt as "amendment 0.1.NN, not adopted in
   panel #4660). OpenAPM 1.0.0 is not cut until that panel adopts or
   withdraws 0.1.93. If it is withdrawn, the deviation reads: "APM admits a
   local path anchored on its declaring manifest even when the path
-  escapes the project root through `..`, which OpenAPM 1.0.0 refuses. It
-  decides whether a declarer is local by a source-string heuristic that
-  treats an unrecognised source as local (amendment 0.1.93, not adopted in
-  1.0.0). Unanchored user-scope input, registry-declared paths and remote,
-  symlink and destination escapes are refused." If it is adopted, the
-  partial ends only when APM meets every clause (a) to (h) and a passing
+  escapes the project root through `..`, which OpenAPM 1.0.0 refuses
+  (amendment 0.1.93, not adopted in 1.0.0). Unanchored user-scope input,
+  registry-declared paths and remote, symlink and destination escapes are
+  refused." If it is adopted, the partial ends only when APM meets every clause (a) to (h) and a passing
   cell evidences each one. Each conformance gap still open at the cut is
   listed as: "APM does not yet meet req-mf-016 as amended by 0.1.93:"
   followed by the open items among these:
-  - it classifies a declarer by a source-string heuristic that treats an
-    unrecognised source as local, not by its Section 7.1 kind (clause
-    (e)(4));
   - a same-repository child falls back to the declarer's symbolic ref
     when no full commit is available,
     including after a ref-refresh error (clause (e)(2));
   - the refusal diagnostic can include resolved filesystem locations
     (clause (e));
   - an absolute `anchored_local_path` is recorded without install-output
-    disclosure (clause (h));
-  - a refused entry is skipped and the install exits zero (clause (e)).
+    disclosure (clause (h)).
+
+  Two clause (e) gaps carry no deviation text, because PR #6781 closes
+  them: a refused local path now fails the install with a non-zero exit,
+  and a declarer whose Section 7.1 kind is unknown now fails closed
+  instead of being treated as local (clause (e)(4)). Per the Regent's
+  ruling, the non-zero exit closes before the final cut in any case.
 
   Each evidence gap still open at the cut is listed as:
   "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for:"
