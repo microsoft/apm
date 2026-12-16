@@ -64,3 +64,36 @@ def test_install_summary_with_errors_includes_elapsed(mock_warning):
     msg = mock_warning.call_args[0][0]
     assert "in 3.4s" in msg
     assert "with 1 error" in msg
+
+
+def test_a_usage_error_before_any_work_prints_no_interruption_banner(tmp_path, monkeypatch):
+    """A rejected argv is not an interrupted install: Click's usage error is the whole output."""
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    (tmp_path / "apm.yml").write_text("name: demo\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("apm_cli.cli._check_and_notify_updates", lambda: None)
+
+    result = CliRunner().invoke(
+        cli, ["install", "--mcp", "x", "--url", "http://a", "--transport", "stdio"]
+    )
+
+    assert result.exit_code == 2
+    assert "stdio transport doesn't accept --url" in result.output
+    assert "Install interrupted" not in result.output
+    assert (tmp_path / "apm.yml").read_text(encoding="utf-8") == "name: demo\n"
+
+
+def test_a_usage_error_after_the_install_started_keeps_the_elapsed_line():
+    """Negative control: once argv is checked the install has started, so F5 still times it."""
+    import click
+
+    from apm_cli.install.finalization import owes_elapsed_line
+
+    try:
+        raise click.UsageError("Multiple harnesses detected")
+    except click.UsageError:
+        assert owes_elapsed_line(False, object(), argv_checked=True) is True
+        assert owes_elapsed_line(False, object(), argv_checked=False) is False

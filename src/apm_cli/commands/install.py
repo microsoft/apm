@@ -1192,6 +1192,7 @@ def install(  # noqa: PLR0913
     # even if logger init itself raised.
     install_started_at = time.perf_counter()
     summary_rendered = False
+    argv_checked = False  # a usage error before this point owes no elapsed line
     logger = dry_run_manifest_tmp = None
     command_result: InstallResult | None = None
     transaction: InstallTransaction | None = None
@@ -1430,6 +1431,7 @@ def install(  # noqa: PLR0913
         if skill_names and mcp_name is not None:
             raise click.UsageError("--skill cannot be combined with --mcp.")
         _skill_subset = cli_skill_subset(skill_names)
+        argv_checked = True
 
         if mcp_name is not None:
             _handle_mcp_install(
@@ -1737,7 +1739,7 @@ def install(  # noqa: PLR0913
             dry_run_manifest_tmp.cleanup()
         # F5 (#1116): an exit path without the full summary renders the elapsed
         # time. Best-effort: a render failure never masks the original exit.
-        if owes_elapsed_line(summary_rendered, logger):
+        if owes_elapsed_line(summary_rendered, logger, argv_checked=argv_checked):
             with contextlib.suppress(Exception):
                 elapsed = time.perf_counter() - install_started_at
                 if (
