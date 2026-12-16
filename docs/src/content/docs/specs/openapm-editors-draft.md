@@ -644,28 +644,40 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    [req-rs-014](/apm/specs/openapm-v01/#req-rs-014)).
 >
 >    **Re-selection.** When an edge seen after an identity was selected
->    carries a range that excludes the selected release, the consumer
->    MUST re-select that identity alone: it selects the highest release
->    satisfying every considered constraint, discards the edges the
->    previous release's manifest declared without discarding their
->    ranges, and re-expands the new release's manifest. Because the
->    considered constraints only grow and the previous release is now
->    excluded, each re-selection selects a strictly lower release, so the
->    install terminates and never loops. Re-selection does not search
+>    under this clause carries a range that excludes the selected
+>    release, the consumer MUST re-select that identity alone: it selects
+>    the highest release satisfying every considered constraint, discards
+>    the edges the previous release's manifest declared without
+>    discarding their ranges, and re-expands the new release's manifest.
+>    Because the considered constraints only grow and the previous
+>    release is now excluded, each re-selection selects a strictly lower
+>    release. A release replayed from the lockfile
+>    ([req-lk-009](/apm/specs/openapm-v01/#req-lk-009)) is not selected
+>    under this clause: when a considered range excludes it, its replay
+>    ends and the identity is selected under this clause, which can
+>    select a higher release. That happens at most once per identity, and
+>    every later re-selection is strictly lower, so the install
+>    terminates and never loops. Re-selection does not search
 >    another identity's releases; another identity is re-selected only
 >    when, by this same rule, a range on an edge seen later excludes its
 >    selected release. For a given set of considered constraints and
 >    candidate tags, the selected release MUST NOT depend on declaration
 >    order, fetch order or the spelling of equivalent ranges.
 >
->    **Forcing chain.** Chain order is the order in which the
->    breadth-first traversal above reaches each chain's final edge, and
->    "shallowest, then first" names the earliest chain in that order.
+>    **Forcing chain.** The **final chains** of an identity are its
+>    chains whose every edge is declared by the root manifest or by a
+>    release in the final resolution. A range seen only on a discarded
+>    edge steers the selection but is never recorded, and an identity
+>    that no final chain reaches is not part of the final resolution.
+>    Chain order is the order in which the breadth-first traversal above
+>    reaches each final chain's final edge, and "shallowest, then first"
+>    names the earliest final chain in that order.
 >    Let N be the lowest-precedence release above the selected release
->    that satisfies at least one considered constraint. The **forcing
->    chain** is the shallowest, then first, chain whose final-edge range
->    excludes N; when no such N exists, or no considered range excludes
->    it, it is the shallowest, then first, of all considered chains. Only
+>    that satisfies at least one final chain's final-edge range. The
+>    **forcing chain** is the shallowest, then first, final chain whose
+>    final-edge range excludes N; when no such N exists, or no final
+>    chain's range excludes it, it is the shallowest, then first, of all
+>    final chains. Only
 >    the forcing chain, never the selected release, depends on chain
 >    order. For a transitive entry the consumer MUST record the forcing
 >    chain's parent `repo_url` as `resolved_by` (Section 5.2) and the
@@ -680,7 +692,7 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    [req-rs-004](/apm/specs/openapm-v01/#req-rs-004)): for an identity
 >    reached by more than one chain, the locked `constraint` equals the
 >    current constraint when it is character-equal to the final-edge
->    range of some considered chain and the locked `resolved_tag`
+>    range of some final chain and the locked `resolved_tag`
 >    satisfies every considered constraint. A consumer MUST NOT
 >    re-resolve against the remote, and a frozen install
 >    ([req-lk-006](/apm/specs/openapm-v01/#req-lk-006))
@@ -690,12 +702,12 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    non-frozen install that writes the lockfile MUST keep its
 >    `resolved_tag`, `resolved_commit` and `resolved_at` unchanged and
 >    MUST repair its other fields from the lockfile and manifests alone,
->    without the candidate tag list: a pair that already names one
->    considered chain is kept, even if another chain would also qualify
->    as the forcing chain; a transitive pair naming two different chains
->    takes `constraint` from the considered chain whose parent is the
->    locked `resolved_by`, or, when no considered chain has that parent,
->    is rewritten to the shallowest, then first, considered chain; a
+>    without the candidate tag list: a pair that already names one final
+>    chain is kept, even if another chain would also qualify as the
+>    forcing chain; a transitive pair naming two different chains takes
+>    `constraint` from the shallowest, then first, final chain whose
+>    parent is the locked `resolved_by`, or, when no final chain has that
+>    parent, is rewritten to the shallowest, then first, final chain; a
 >    root-declared row drops `resolved_by` and takes the root's declared
 >    range; `depth` becomes the shallowest reach. N-based attribution
 >    applies when the identity is resolved, not when it is replayed. A
@@ -752,7 +764,7 @@ deployments. Their lockfiles are byte-identical, except that a row whose
 row that records a deeper range or a `resolved_by`, or a row whose
 `depth` is not the identity's shallowest reach is repaired by the next
 non-frozen install that writes the lockfile; a pair that already names
-one considered chain is kept. Clause 1 fixes replay, repair and frozen
+one final chain is kept. Clause 1 fixes replay, repair and frozen
 behavior for such a row normatively. Installs that fail today may now
 succeed when a release satisfies every range seen in the install,
 including after a re-selection. Out of scope: re-picking releases for
@@ -767,7 +779,8 @@ of declaration order, fetch order and range spelling; a range seen later
 that excludes the selected release re-selects that identity alone, to a
 strictly lower release, and re-expands it, so the install terminates;
 for a transitive entry it records the forcing chain (the shallowest,
-then first, chain excluding the next higher release any range admits) as
+then first, final chain excluding the next higher release any final
+chain admits; a range seen only on a discarded edge is never recorded) as
 `resolved_by` and `constraint`, and for a root-declared entry no
 `resolved_by` and its own range, with `depth` as the shallowest reach; a
 replayed row keeps its release and is repaired from local data, never
