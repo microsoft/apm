@@ -478,3 +478,34 @@ def test_a_linked_worktree_keeps_overlay_and_profile_state_side_by_side(
     assert "worktrees" in saved.parts and not record.exists()
     assert overlay.read_saved_choice(linked) == ("cursor",)
     assert overlay.read_saved_choice(project) is None  # the main worktree has its own
+
+
+def test_a_reused_inode_with_another_project_never_inherits_a_receipt(
+    tmp_path: Path, home: Path
+) -> None:
+    """QL (#6608): (st_dev, st_ino) alone could match a new project that reuses a
+    deleted one's inode. The manifest name is part of the identity, and a partial
+    match loads nothing, so nothing is retired (fail closed)."""
+    project = _repo(tmp_path / "p")
+    (project / "apm.yml").write_text("name: first\nversion: 1.0.0\n", encoding="utf-8")
+    overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
+    # The same directory (same inode) now holds another project.
+    (project / "apm.yml").write_text("name: second\nversion: 1.0.0\n", encoding="utf-8")
+
+    result = overlay.retire_personal(project, keep=[])
+
+    assert overlay.load_receipt(project) == {}
+    assert result.deleted == () and (project / ".cursor/a.mdc").is_file()
+
+
+def test_a_real_move_keeps_the_receipt_under_the_full_identity(tmp_path: Path, home: Path) -> None:
+    """Control: the same project moved (same inode, same manifest name) keeps its receipt."""
+    project = _repo(tmp_path / "p")
+    (project / "apm.yml").write_text("name: first\nversion: 1.0.0\n", encoding="utf-8")
+    overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
+    moved = tmp_path / "moved"
+    project.rename(moved)
+
+    result = overlay.retire_personal(moved, keep=[])
+
+    assert result.deleted == (".cursor/a.mdc",) and not (moved / ".cursor/a.mdc").exists()

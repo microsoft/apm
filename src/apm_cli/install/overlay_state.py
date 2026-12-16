@@ -265,9 +265,26 @@ class RetireResult:
     kept_edited: tuple[str, ...] = ()
 
 
-def _root_identity(project_root: Path) -> list[int]:
+def _root_identity(project_root: Path) -> list:
+    """(st_dev, st_ino) plus the project's manifest name. A new project that reuses
+    a deleted one's inode differs by name, so it never inherits that receipt: an
+    identity that does not match in full loads nothing, and nothing is retired."""
     stat = project_root.resolve().stat()
-    return [stat.st_dev, stat.st_ino]
+    return [stat.st_dev, stat.st_ino, _manifest_name(project_root)]
+
+
+def _manifest_name(project_root: Path) -> str:
+    """The ``name:`` of the project's apm.yml (read as text, a small regular file)."""
+    from apm_cli.utils.path_security import read_regular_file
+
+    try:
+        text = read_regular_file(project_root / "apm.yml").decode("utf-8", errors="replace")
+    except (OSError, ValueError):
+        return ""
+    for line in text.splitlines():
+        if line.startswith("name:"):
+            return line[len("name:") :].strip().strip("'\"")
+    return ""
 
 
 def file_digest(path: Path) -> str | None:
