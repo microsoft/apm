@@ -18,6 +18,12 @@ from apm_cli.install.mcp.fingerprint import (
     proves_managed_fingerprint,
 )
 from apm_cli.install.mcp.fingerprint import mcp_native_hash as mcp_native_hash
+from apm_cli.install.mcp.pending_retirement import (
+    _pending_retirement,
+)
+from apm_cli.install.mcp.pending_retirement import (
+    judging_pending_rows as judging_pending_rows,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -453,48 +459,6 @@ def compare_native_mcp_connection(
     if not declaration_changed and not client.refreshes_render(native, requested):
         return NativeMcpConnectionState.MATCHING_MANAGED
     return NativeMcpConnectionState.UPDATE_MANAGED
-
-
-# The lockfile's pending-retirement rows a removal or audit is judging, as
-# (runtime, server): each is proven by its recorded fingerprint only (#4864).
-_PENDING_ROWS: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
-    "apm_pending_mcp_rows", default=frozenset()
-)
-
-
-@contextmanager
-def judging_pending_rows(rows: Mapping[str, Iterable[str]]) -> Iterator[None]:
-    """Judge the lockfile's pending rows *rows* (runtime -> servers) by fingerprint alone."""
-    token = _PENDING_ROWS.set(
-        frozenset((runtime, name) for runtime, names in rows.items() for name in names)
-    )
-    try:
-        yield
-    finally:
-        _PENDING_ROWS.reset(token)
-
-
-def _pending_retirement(
-    client: Any,
-    name: str,
-    stored_config: Any,
-    native: object,
-    native_hash: str | None,
-    *,
-    removal: bool,
-) -> bool:
-    """Whether a removal judges a pending retirement: a lock row marked pending, or a
-    claim its declaration no longer targets on *client*. Only the fingerprint proves it;
-    without one nothing does, so the entry is kept."""
-    if not removal or not isinstance(native, dict):
-        return False
-    if (client.target_name, name) in _PENDING_ROWS.get():
-        return True
-    if native_hash is None or not isinstance(stored_config, dict):
-        return False
-    # architecture-authority-exempt: dependency-target-subset
-    targets = stored_config.get("targets")
-    return isinstance(targets, list) and client.target_name not in targets
 
 
 def managed_unsupported_connection(

@@ -14,11 +14,56 @@ declaration (``compare_native_mcp_connection``'s pending-retirement branch).
 from __future__ import annotations
 
 import builtins
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
+
+
+# The lockfile's pending-retirement rows a removal or audit is judging, as
+# (runtime, server): each is proven by its recorded fingerprint only (#4864).
+_PENDING_ROWS: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
+    "apm_pending_mcp_rows", default=frozenset()
+)
+
+
+@contextmanager
+def judging_pending_rows(rows: Mapping[str, Iterable[str]]) -> Iterator[None]:
+    """Judge the lockfile's pending rows *rows* (runtime -> servers) by fingerprint alone."""
+    token = _PENDING_ROWS.set(
+        frozenset((runtime, name) for runtime, names in rows.items() for name in names)
+    )
+    try:
+        yield
+    finally:
+        _PENDING_ROWS.reset(token)
+
+
+def _pending_retirement(
+    client: Any,
+    name: str,
+    stored_config: Any,
+    native: object,
+    native_hash: str | None,
+    *,
+    removal: bool,
+) -> bool:
+    """Whether a removal judges a pending retirement: a lock row marked pending, or a
+    claim its declaration no longer targets on *client*. Only the fingerprint proves it;
+    without one nothing does, so the entry is kept."""
+    if not removal or not isinstance(native, dict):
+        return False
+    if (client.target_name, name) in _PENDING_ROWS.get():
+        return True
+    if native_hash is None or not isinstance(stored_config, dict):
+        return False
+    # architecture-authority-exempt: dependency-target-subset
+    targets = stored_config.get("targets")
+    return isinstance(targets, list) and client.target_name not in targets
 
 
 def retire_pending_mcp_rows(
@@ -65,7 +110,7 @@ def pending_mcp_verdicts(
     """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.factory import ClientFactory
-    from apm_cli.install.mcp.ownership import _native_config_key, judging_pending_rows
+    from apm_cli.install.mcp.ownership import _native_config_key
     from apm_cli.install.mcp.removal_proof import _existing_servers, mcp_removal_conflicts
 
     hashes = DeploymentLedgerCodec.mcp_native_hashes(lock)
@@ -103,7 +148,6 @@ def _retire(
     """Remove *name*'s entry on *runtime* when its fingerprint proves it; False when kept."""
     from apm_cli.core.scope import InstallScope
     from apm_cli.install.errors import RequiredIntegrationError
-    from apm_cli.install.mcp.ownership import judging_pending_rows
     from apm_cli.integration.mcp_integrator import MCPIntegrator
 
     kept: builtins.set = set()
