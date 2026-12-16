@@ -138,7 +138,7 @@ def test_the_trusted_reader_refuses_what_the_windows_check_refuses(
             return getattr(os, attr)
 
     # Only the reader sees Windows; pathlib keeps building this host's paths.
-    monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
+    _as_windows(monkeypatch)
     if problem is None:
         assert admin_source.read_trusted(policy, system=True) == b"dependencies: {}\n"
     else:
@@ -226,7 +226,7 @@ def test_a_squatted_folder_without_a_policy_file_warns_once_and_reads_absent(
     """QL refinement: no working admin policy can live in a squatted folder, so with no
     file there one [!] names it and the layer is absent (no cross-user denial of service)."""
     policy = _programdata(monkeypatch, tmp_path, "user-squatted")
-    monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
+    _as_windows(monkeypatch)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delenv(admin_source.SEAM_ENV, raising=False)
 
@@ -249,7 +249,7 @@ def test_a_policy_file_in_a_squatted_folder_is_refused(monkeypatch, tmp_path) ->
     policy = _programdata(monkeypatch, tmp_path, "user-squatted")
     policy.write_bytes(b"dependencies: {}\n")
     _admin_file_security(monkeypatch)
-    monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
+    _as_windows(monkeypatch)
 
     with pytest.raises(admin_source.AdminPolicyRefused, match="not owned"):
         admin_source.read_trusted(policy, system=True)
@@ -259,14 +259,14 @@ def test_a_policy_file_in_admin_folders_is_read(monkeypatch, tmp_path) -> None:
     policy = _programdata(monkeypatch, tmp_path, "admin-owned")
     policy.write_bytes(b"dependencies: {}\n")
     _admin_file_security(monkeypatch)
-    monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
+    _as_windows(monkeypatch)
 
     assert admin_source.read_trusted(policy, system=True) == b"dependencies: {}\n"
 
 
 def test_an_absent_system_file_under_admin_folders_stays_absent(monkeypatch, tmp_path) -> None:
     policy = _programdata(monkeypatch, tmp_path, "admin-owned")
-    monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
+    _as_windows(monkeypatch)
 
     with pytest.raises(admin_source.AdminFileAbsent):
         admin_source.read_trusted(policy, system=True)
@@ -299,7 +299,7 @@ def test_an_existing_folder_whose_security_cannot_be_read_is_refused(monkeypatch
     policy.parent.mkdir()
     policy.write_bytes(b"dependencies: {}\n")
     _admin_file_security(monkeypatch)
-    monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
+    _as_windows(monkeypatch)
 
     with pytest.raises(admin_source.AdminPolicyRefused, match="cannot have its owner"):
         admin_source.read_trusted(policy, system=True)
@@ -320,7 +320,7 @@ def test_a_link_in_the_folder_chain_is_refused(monkeypatch, tmp_path) -> None:
     (elsewhere / "policy.yml").write_bytes(b"dependencies: {}\n")
     policy.parent.symlink_to(elsewhere, target_is_directory=True)
     _admin_file_security(monkeypatch)
-    monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
+    _as_windows(monkeypatch)
 
     with pytest.raises(admin_source.AdminPolicyRefused, match="a link or junction"):
         admin_source.read_trusted(policy, system=True)
@@ -336,9 +336,133 @@ def test_a_dangling_link_in_the_folder_chain_is_named_not_skipped(
 
     policy = _admin_root(monkeypatch, tmp_path, _win_security.security_of_path)
     policy.parent.symlink_to(tmp_path / "gone", target_is_directory=True)
-    monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
+    _as_windows(monkeypatch)
 
     with pytest.raises(admin_source.AdminFileAbsent):
         admin_source.read_trusted(policy, system=True)
     said = capsys.readouterr().out
     assert said.count("is not admin-controlled") == 1 and "a link or junction" in said, said
+
+
+def _as_windows(monkeypatch) -> None:
+    """The reader sees Windows; only the OS leaf open is this host's plain open."""
+    from apm_cli.policy import admin_windows
+
+    monkeypatch.setattr(admin_source, "os", _WindowsOs("os"))
+    monkeypatch.setattr(admin_windows, "open_no_reparse", lambda path: os.open(path, os.O_RDONLY))
+
+
+# M2 (#6724 supply-chain review, QL owner rule): a policy file a non-administrator owns
+# is never an admin policy, wherever it is: one [!] names it and its owner, and the
+# layer is absent, so one user can never deny everyone else.
+_INHERITED_PROGRAMDATA = _standard(_ace(USERS, 0x6), _ace("S-1-3-0", FULL, inherit_only=True))
+
+
+def _user_file_security(monkeypatch) -> None:
+    from apm_cli.policy import admin_windows
+
+    facts = (ALICE, [admin_windows.Ace(*ace) for ace in _standard(_ace(ALICE, FULL))])
+    monkeypatch.setattr(admin_windows, "security_of_fd", lambda fd: facts)
+
+
+@pytest.mark.parametrize("folder", ["admin-inherited-users-add-file", "user-squatted"])
+def test_a_policy_file_a_user_owns_warns_once_and_reads_absent(
+    monkeypatch, tmp_path, capsys, folder
+) -> None:
+    case = "admin-owned" if folder.startswith("admin") else folder
+    policy = _programdata(monkeypatch, tmp_path, case)
+    policy.write_bytes(b"dependencies: {}\n")
+    _user_file_security(monkeypatch)
+    _as_windows(monkeypatch)
+
+    for _ in range(2):
+        with pytest.raises(admin_source.AdminFileAbsent):
+            admin_source.read_trusted(policy, system=True)
+
+    said = capsys.readouterr().out
+    named = [line for line in said.splitlines() if "is owned by" in line]
+    assert len(named) == 1, said
+    assert "[!]" in named[0] and str(policy) in named[0] and ALICE in named[0], named
+
+
+def test_an_admin_folder_with_the_inherited_programdata_acl_is_trusted() -> None:
+    from apm_cli.policy.admin_windows import Ace, trust_problem
+
+    entries = [Ace(*ace) for ace in _INHERITED_PROGRAMDATA]
+    assert trust_problem(ADMINS, entries, system=True, user=None, directory=True) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file owners")
+def test_a_posix_system_file_a_user_owns_warns_once_and_reads_absent(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    """The owner rule on POSIX: a system admin file root does not own is ignored, named."""
+    policy = tmp_path / "policy.yml"
+    policy.write_bytes(b"dependencies: {}\n")
+    policy.chmod(0o644)
+    os.chown(policy, 4242, -1) if os.geteuid() == 0 else None
+    if os.lstat(policy).st_uid == 0:
+        pytest.skip("needs a file root does not own")
+
+    with pytest.raises(admin_source.AdminFileAbsent):
+        admin_source.read_trusted(policy, system=True)
+    said = capsys.readouterr().out
+    assert said.count("is owned by") == 1 and str(policy) in said, said
+
+
+# R8: the Windows leaf is opened without following a reparse point, checked on the handle.
+def test_a_reparse_point_leaf_is_refused(monkeypatch, tmp_path) -> None:
+    import errno
+
+    from apm_cli.policy import admin_windows
+
+    policy = _programdata(monkeypatch, tmp_path, "admin-owned")
+    policy.write_bytes(b"dependencies: {}\n")
+    _admin_file_security(monkeypatch)
+    _as_windows(monkeypatch)
+
+    def reparse(path):
+        raise OSError(errno.ELOOP, "a reparse point", str(path))
+
+    monkeypatch.setattr(admin_windows, "open_no_reparse", reparse)
+    with pytest.raises(admin_source.AdminPolicyRefused, match="is a link"):
+        admin_source.read_trusted(policy, system=True)
+
+
+# L4: no apm folder under ProgramData costs no security read.
+def test_an_absent_apm_folder_reads_absent_without_a_security_read(monkeypatch, tmp_path) -> None:
+    from apm_cli.policy import admin_windows
+
+    root = tmp_path / "ProgramData"
+    root.mkdir()
+    reads = []
+    monkeypatch.setattr(admin_windows, "known_program_data", lambda: str(root))
+    monkeypatch.setattr(admin_windows, "security_of_path", lambda path: reads.append(path))
+    _as_windows(monkeypatch)
+
+    with pytest.raises(admin_source.AdminFileAbsent):
+        admin_source.read_trusted(root / "apm" / "policy.yml", system=True)
+    assert reads == []
+
+
+# L2: an admin file extends only an absolute local path or a ./ ../ relative one.
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "~/policy.yml",
+        "~admin/policy.yml",
+        "\\\\server\\share\\policy.yml",
+        "//server/share/policy.yml",
+        "\\\\?\\C:\\policy.yml",
+        "\\\\.\\C:\\policy.yml",
+        "C:policy.yml",
+    ],
+)
+def test_an_admin_extends_outside_a_plain_local_path_is_refused_at_parse(tmp_path, ref) -> None:
+    with pytest.raises(admin_source.AdminPolicyRefused):
+        admin_source._refuse_host_qualified_extends(tmp_path / "policy.yml", {"extends": ref})
+
+
+@pytest.mark.parametrize("ref", ["./base.yml", "../base.yml", ".\\base.yml", "/etc/apm/base.yml"])
+def test_a_plain_local_admin_extends_is_accepted(tmp_path, ref) -> None:
+    assert admin_source._refuse_host_qualified_extends(tmp_path / "p.yml", {"extends": ref}) is None
