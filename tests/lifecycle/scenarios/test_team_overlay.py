@@ -1096,6 +1096,47 @@ def test_a_personal_harness_on_the_shared_skills_root_never_takes_the_teams_file
     assert not [p for p in files if p.startswith(".agents/skills/")], (files, args)
 
 
+def test_a_personal_only_skill_on_the_teams_shared_root_stays_the_personal_harness(
+    tmp_path: Path,
+) -> None:
+    # #6608 C3d (#6613 review, harness_overlay:882): team [copilot]; a dependency
+    # restricted to [codex] deploys a skill into the shared .agents/skills root only
+    # for Bob's personal codex. The team plan has no such output, so it is codex's
+    # (receipt), never copilot's in the team lock, and retiring copilot keeps it.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/solo/SKILL.md", _SKILL.replace("review", "solo"))
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/solo\n      targets: [codex]\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup with a codex-only dependency")
+    bob = world.dev("bob", harness="codex")
+    lock_before = world.lock_bytes(bob)
+    rel = ".agents/skills/solo/SKILL.md"
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / rel).is_file(), args
+    assert rel not in (world.lock_bytes(bob) or b"").decode("utf-8"), args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    files = json.loads(state.read_text("utf-8"))["receipt"]["files"] if state.is_file() else {}
+    assert files.get(rel, {}).get("harness") == "codex", (files, args)
+    widen = bob.apm("targets", "add", "claude")
+    retire = (bob.apm("targets", "remove", "copilot"), bob.apm("install"))
+    after = (args, _args(bob, widen), *(_args(bob, r) for r in retire))
+    assert widen.returncode == 0 and all(r.returncode == 0 for r in retire), after
+    assert (bob.project / rel).is_file(), after
+    assert rel not in (world.lock_bytes(bob) or b"").decode("utf-8"), after
+
+
 def test_a_personal_output_equal_to_the_teams_file_stays_the_teams(tmp_path: Path) -> None:
     # #6608 R11 (#5955 (c) as reachable): a personal agent-skills deploy under
     # copilot's team root renders the team's own path and bytes, so the file is the
