@@ -391,8 +391,10 @@ def _same_root_pair() -> tuple[str, str]:
         if a != b and {a, b} <= listed and first.root_dir and first.root_dir == second.root_dir
         if a in SIGNAL_SCAN_ORDER and b not in SIGNAL_SCAN_ORDER
     )
-    if not pairs:
-        pytest.skip("the registry has no detected/opt-in pair sharing a root folder")
+    assert pairs, (
+        "the T13 left_team precision cells need a detected/opt-in harness pair sharing a "
+        "root folder; the registry has none, so re-derive the cells, never drop them"
+    )
     return pairs[0]
 
 
