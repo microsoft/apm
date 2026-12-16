@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import verdict
-from .apm_layers import ApmLayer, ScopeContext, read_layer
+from .apm_layers import ApmLayer, PluginClaim, ScopeContext, read_layer
 from .model import (
     APM_LAYERS,
     CoverageCell,
@@ -200,6 +200,7 @@ def join(
             items.append(replace(item, locations=locations))
     apm_mcp, claimed = mcp_items(layers, scan, (scan_ctx or {}).get("cwd"))
     items.extend(apm_mcp)
+    plugins = {(layer.scope, claim.plugin_id): claim for layer in layers for claim in layer.plugins}
     seen: set[tuple[str, str | None]] = {(_norm(path), entry) for path, entry in claimed}
     for native in scan.items:
         if native.source.layer in APM_LAYERS:
@@ -216,8 +217,36 @@ def join(
         item = replace(native, locations=tuple(kept), state="found")
         if native.scope in unreadable:
             item = _not_checked(item)
+        elif (claim := plugins.get((native.scope, native.source.plugin_id))) is not None:
+            item = _claimed_plugin(item, claim)
         items.append(item)
     return items
+
+
+def _claimed_plugin(item: Item, claim: PluginClaim) -> Item:
+    """A plugin entry the lock says APM enabled: its package, judged as APM's (#6764).
+
+    The harness reader saw the entry; the lock names the package and whether the
+    deployed plugin root is there. Its bytes are not compared here.
+    """
+    native = item.source
+    source = replace(
+        claim.source, plugin_id=native.plugin_id, record_kind=native.record_kind, where=native.where
+    )
+    locations = tuple(
+        replace(
+            location,
+            evidence=replace(
+                location.evidence,
+                declared="yes",
+                present=claim.present,
+                evidence_source=claim.evidence_source,
+            ),
+        )
+        for location in item.locations
+    )
+    state = verdict.item_state(verdict.state(location.evidence) for location in locations)
+    return replace(item, source=source, locations=locations, state=state)
 
 
 # -- MCP entries APM recorded --------------------------------------------------

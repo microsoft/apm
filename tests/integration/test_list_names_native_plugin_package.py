@@ -65,11 +65,9 @@ def _project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return project
 
 
-def _list(*args: str) -> str:
+def _list(*args: str):
     with patch(_PATCH_UPDATES, return_value=None):
-        result = CliRunner().invoke(cli, ["list", *args], catch_exceptions=False)
-    assert result.exit_code == 0, result.output
-    return result.output
+        return CliRunner().invoke(cli, ["list", *args], catch_exceptions=False)
 
 
 def _plugin(items: list[dict], name: str) -> dict:
@@ -82,7 +80,9 @@ def test_list_names_the_package_of_a_plugin_apm_enabled(
 ) -> None:
     _project(tmp_path, monkeypatch)
 
-    items = json.loads(_list("-f", "json"))["items"]
+    listed = _list("-f", "json")
+    assert listed.exit_code == 0, listed.output
+    items = json.loads(listed.stdout)["items"]
     tracked = _plugin(items, "commit-commands")
     (location,) = tracked["locations"]
     # APM recorded the entry but cannot byte-verify it: the word every claimed
@@ -96,7 +96,9 @@ def test_list_names_the_package_of_a_plugin_apm_enabled(
     assert hand_location["status"] == "untracked", hand
     assert hand_location["package"] is None, hand
 
-    text = _list()
+    shown = _list()
+    assert shown.exit_code == 0, shown.output
+    text = shown.stdout
     (row,) = [line for line in text.splitlines() if line.split()[:1] == ["commit-commands"]]
     assert "commit-commands@aaaaaaa" in row and "edits not tracked" in row, text
     assert "untracked" not in row and "no APM package" not in row, text
