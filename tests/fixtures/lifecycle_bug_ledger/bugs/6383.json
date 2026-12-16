@@ -1,5 +1,6 @@
 {
   "issue": 6383,
+  "pr": 6739,
   "summary": "A kill at the journal commit marks or before the rollback of a failed mark left deployed files with no lockfile, and a kill after apm.yml changed let audit read the half-applied project.",
   "failure_modes": ["transaction"],
   "properties": ["transaction.failed_command_preserves_state"],
