@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from scripts.real_harness import evidence_record as er
+from scripts.real_harness import packed_cells
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-ci-validation-topology")]
 
@@ -147,12 +148,17 @@ def _verified(**certificate: str) -> dict:
         "buildSignerURI": SIGNER,
         **certificate,
     }
-    statement = {"predicateType": er.PREDICATE_TYPE, "predicate": _record()}
+    predicate = {"schema": 1, "records": [_record()]}
+    statement = {"predicateType": er.PREDICATE_TYPE, "predicate": predicate}
     return {"verificationResult": {"statement": statement, "signature": {"certificate": cert}}}
 
 
 def test_only_this_repositorys_workflow_on_main_attests_evidence() -> None:
-    assert er.accepted_attestation(_verified()) == _record()
+    records = er.accepted_attestation(_verified())
+
+    assert records == [_record()]
+    assert er.records_for(records, "a" * 64) == [_record()]
+    assert er.records_for(records, "c" * 64) == []
 
 
 @pytest.mark.parametrize(
@@ -186,9 +192,21 @@ _TOKEN = "ghs_" + "Z" * 36
         ("blob " + base64.b64encode(_TOKEN.encode()).decode(), "token"),
         ("read /home/runner/work/apm/x", "home directory"),
         ("read /Users/dev/project", "home directory"),
+        ("failed at C:\\Users\\runneradmin\\x", "home directory"),
+        ("failed at c:/users/runneradmin/x", "home directory"),
+        ("copied from \\\\server\\home\\x", "home directory"),
         ("env PATH=/usr/bin HOME=/tmp", "environment dump"),
     ],
-    ids=["raw-token", "base64-token", "linux-home", "mac-home", "env-dump"],
+    ids=[
+        "raw-token",
+        "base64-token",
+        "linux-home",
+        "mac-home",
+        "windows-home",
+        "windows-home-forward",
+        "unc-home",
+        "env-dump",
+    ],
 )
 def test_a_record_that_leaks_is_never_published(reason: str, refused: str) -> None:
     record = _record()
@@ -199,6 +217,11 @@ def test_a_record_that_leaks_is_never_published(reason: str, refused: str) -> No
 
 
 def test_a_clean_record_publishes_as_sorted_json() -> None:
+    record = _record()
+    record["reason"] = "see https://code.claude.com/docs/en/users/plugins and C:/tmp/x"
+    text = er.public_text(record, _TOKEN)
+
+    assert json.loads(text) == record
     text = er.public_text(_record(), _TOKEN)
 
     assert json.loads(text) == _record()
@@ -220,3 +243,219 @@ def test_an_artifact_without_a_digest_and_plugin_format_is_refused(artifact: dic
         er.build_record(
             _cell("LOADS"), artifact=artifact, run=RUN, pin="2.1.326", session=True, now=NOW
         )
+
+
+def _packed_cell(out: Path, cell_id: str, digest: str, token: str = "", pad: int = 0) -> None:
+    harness, env, scope = cell_id.split("-")
+    cell = {**_cell("LOADS", env=env, harness=harness), "cell": cell_id, "scope": scope}
+    cell["reason"] = (f"hook_fired {'x' * pad}{token}").strip()
+    cell["evidence"] = {
+        "artifact": {"name": "rh-probe", "sha256": digest, "format": "claude-plugin"}
+    }
+    (out / cell_id).mkdir(parents=True)
+    (out / cell_id / "cell.json").write_text(json.dumps(cell), encoding="utf-8")
+
+
+def _expected(tmp_path: Path) -> Path:
+    path = tmp_path / "expected.json"
+    cells = {"claude-packed-user": {}, "claude-packed-project": {}, "claude-normal-user": {}}
+    path.write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    return path
+
+
+def test_a_run_writes_one_predicate_and_the_packed_digests_it_attests(tmp_path: Path) -> None:
+    out, dest = tmp_path / "rh", tmp_path / "records"
+    _packed_cell(out, "claude-packed-project", "d" * 64)
+    (out / "claude-normal-user").mkdir(parents=True)
+    (out / "claude-normal-user" / "cell.json").write_text(json.dumps(_cell("LOADS")), "utf-8")
+
+    records = er.write_bundle(
+        out,
+        dest,
+        harness="claude",
+        pin="2.1.326",
+        session=True,
+        expected=_expected(tmp_path),
+        token=_TOKEN,
+        now=NOW,
+    )
+
+    assert {r["cell"]: r["status"] for r in records} == {
+        "claude-packed-project": "loads",
+        "claude-packed-user": "missing",
+    }
+    predicate = json.loads((dest / "records.json").read_text(encoding="utf-8"))
+    assert predicate == {"schema": 1, "records": records}
+    assert (dest / "subjects.txt").read_text(
+        encoding="utf-8"
+    ) == f"{'d' * 64}  claude-packed-project\n"
+
+
+def test_a_run_whose_records_carry_the_token_writes_nothing(tmp_path: Path) -> None:
+    out, dest = tmp_path / "rh", tmp_path / "records"
+    _packed_cell(out, "claude-packed-project", "d" * 64, token=_TOKEN)
+
+    with pytest.raises(er.EvidenceError, match="token"):
+        er.write_bundle(
+            out,
+            dest,
+            harness="claude",
+            pin="2.1.326",
+            session=True,
+            expected=_expected(tmp_path),
+            token=_TOKEN,
+            now=NOW,
+        )
+    assert not dest.exists()
+
+
+def test_only_an_allowlisted_packed_artifact_is_ever_built() -> None:
+    assert packed_cells.selected_artifact(None) == "rh-probe"
+    assert packed_cells.selected_artifact("rh-probe") == "rh-probe"
+    for name in ("../evil", "https://example.com/x.zip", "rh-probe "):
+        with pytest.raises(ValueError, match=r"not in packed_artifacts\.json"):
+            packed_cells.selected_artifact(name)
+
+
+def test_the_bundle_digest_names_every_path_and_byte(tmp_path: Path) -> None:
+    (tmp_path / "skills").mkdir()
+    (tmp_path / "skills" / "SKILL.md").write_text("a", "utf-8")
+    first = packed_cells.tree_digest(tmp_path)
+
+    (tmp_path / "skills" / "SKILL.md").write_text("b", "utf-8")
+    changed = packed_cells.tree_digest(tmp_path)
+    (tmp_path / "skills" / "SKILL.md").rename(tmp_path / "skills" / "OTHER.md")
+    (tmp_path / "skills" / "OTHER.md").write_text("a", "utf-8")
+    renamed = packed_cells.tree_digest(tmp_path)
+
+    assert len({first, changed, renamed}) == 3
+    assert packed_cells.tree_digest(tmp_path) == renamed
+
+
+def test_a_bundle_changed_after_packing_is_never_installed(tmp_path: Path) -> None:
+    cell = packed_cells.PackedCell(tmp_path / "rh", "claude", "packed", "project")
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "plugin.json").write_text("{}", "utf-8")
+    cell.evidence["artifact"] = {"name": "rh-probe", "sha256": packed_cells.tree_digest(bundle)}
+    (bundle / "plugin.json").write_text('{"swapped": true}', "utf-8")
+
+    assert cell.apm_install(bundle) is False
+    assert cell.evidence["apm_error"] == "the packed bundle changed before install"
+
+
+def test_a_token_past_the_reason_cut_still_writes_nothing(tmp_path: Path) -> None:
+    """The scan reads the whole reason before it is cut, so a token straddling the cut is caught."""
+    out, dest = tmp_path / "rh", tmp_path / "records"
+    _packed_cell(out, "claude-packed-project", "d" * 64, token=_TOKEN, pad=290)
+
+    with pytest.raises(er.EvidenceError, match="token"):
+        er.write_bundle(
+            out,
+            dest,
+            harness="claude",
+            pin="2.1.326",
+            session=True,
+            expected=_expected(tmp_path),
+            token=_TOKEN,
+            now=NOW,
+        )
+    assert not dest.exists()
+
+
+def test_the_attest_job_merges_every_jobs_records_into_one_predicate(tmp_path: Path) -> None:
+    jobs = []
+    for harness, digest in (("claude", "d" * 64), ("copilot", "e" * 64)):
+        out, dest = tmp_path / harness / "rh", tmp_path / harness / "records"
+        _packed_cell(out, f"{harness}-packed-project", digest)
+        er.write_bundle(
+            out,
+            dest,
+            harness=harness,
+            pin="2.1.326" if harness == "claude" else "1.0.122",
+            session=True,
+            expected=_expected(tmp_path),
+            token=_TOKEN,
+            now=NOW,
+        )
+        jobs.append(dest)
+
+    count = er.merge_bundles(jobs, tmp_path / "merged")
+
+    merged = json.loads((tmp_path / "merged" / "records.json").read_text(encoding="utf-8"))
+    assert count == 2
+    assert sorted(r["cell"] for r in merged["records"]) == [
+        "claude-packed-project",
+        "claude-packed-user",
+        "copilot-packed-project",
+    ]
+    assert (tmp_path / "merged" / "subjects.txt").read_text(encoding="utf-8").splitlines() == [
+        f"{'d' * 64}  claude-packed-project",
+        f"{'e' * 64}  copilot-packed-project",
+    ]
+
+
+def test_a_records_file_of_another_schema_is_never_attested(tmp_path: Path) -> None:
+    (tmp_path / "job").mkdir()
+    (tmp_path / "job" / "records.json").write_text('{"schema": 2, "records": []}', "utf-8")
+
+    with pytest.raises(er.EvidenceError, match="schema 1"):
+        er.merge_bundles([tmp_path / "job"], tmp_path / "merged")
+
+
+WORKFLOW = Path(__file__).parents[3] / ".github" / "workflows" / "real-harness.yml"
+
+
+def _workflow() -> dict:
+    import yaml
+
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+
+def test_the_attest_job_holds_only_what_signing_needs() -> None:
+    """QL criteria 2-3: a main-only environment, least privilege, no Copilot token."""
+    job = _workflow()["jobs"]["attest"]
+
+    assert job["permissions"] == {
+        "contents": "read",
+        "id-token": "write",
+        "attestations": "write",
+    }
+    assert job["environment"] == "real-harness"
+    assert "github.ref == 'refs/heads/main'" in job["if"]
+    assert "github.event_name != 'pull_request'" in job["if"]
+    text = json.dumps(job)
+    assert "COPILOT" not in text and "github.token" not in text and "secrets." not in text
+    (attest,) = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/attest@")]
+    assert attest["with"]["predicate-type"] == er.PREDICATE_TYPE
+
+
+def test_no_job_can_run_a_pull_request_target_or_an_unpinned_action() -> None:
+    """QL criteria 1 and 5: no pull_request_target, every action pinned by commit SHA."""
+    import re
+
+    text = WORKFLOW.read_text(encoding="utf-8")
+    triggers = _workflow()[True]  # YAML 1.1 reads the `on:` key as True
+
+    assert "pull_request_target" not in triggers
+    uses = re.findall(r"uses:\s*([^\s#]+)", text)
+    assert uses
+    assert [u for u in uses if not re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", u)] == []
+
+
+def test_the_dispatch_input_selects_only_an_allowlisted_packed_artifact() -> None:
+    """QL criterion 1: a choice from packed_artifacts.json, never free text."""
+    spec = _workflow()[True]["workflow_dispatch"]["inputs"]["packed_artifact"]
+
+    assert spec["type"] == "choice"
+    assert set(spec["options"]) <= set(packed_cells.allowed_artifacts())
+    assert spec["default"] in packed_cells.allowed_artifacts()
+
+
+def test_the_records_are_scanned_with_the_token_the_probe_step_holds() -> None:
+    """QL criteria 3-4: the records step scans with the same token expression as the probe."""
+    steps = {s.get("name"): s for s in _workflow()["jobs"]["probe"]["steps"]}
+
+    probe_token = steps["Probe every cell"]["env"]["COPILOT_TOKEN"]
+    assert steps["Write evidence records"]["env"]["COPILOT_TOKEN"] == probe_token
+    assert "evidence_record.py records" in steps["Write evidence records"]["run"]

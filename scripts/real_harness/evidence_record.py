@@ -53,7 +53,12 @@ _VERDICT_STATUS = {
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _EXACT = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
 # What a public record may never carry (it lands in a public transparency log).
-_HOME_PATH = re.compile(r"(/home/|/Users/|[A-Za-z]:\\Users\\|/root/|~/)")
+_HOME_PATH = re.compile(
+    r"(/home/|/Users/|/root/|~/"  # POSIX homes (case as written)
+    r"|(?i:[A-Z]:[\\/]+Users[\\/])"  # Windows drive homes, either slash
+    r"|(?<!:)[\\/]{2}[^\\/\s]+[\\/]+(?i:home|users)[\\/])"  # UNC homes, not a URL
+)
+_REASON_LIMIT = 300
 _ENV_DUMP = re.compile(r"\b(?:PATH|HOME|GITHUB_TOKEN|RUNNER_\w+|COPILOT_GITHUB_TOKEN)=")
 
 
@@ -90,7 +95,8 @@ def build_record(
 
     *pin* is the workflow matrix's harness version for the job.
     """
-    _check_artifact(artifact)
+    if cell.get("verdict") is not None or artifact.get("sha256") is not None:
+        _check_artifact(artifact)
     env = str(cell.get("env", ""))
     return {
         "schema": SCHEMA,
@@ -108,7 +114,7 @@ def build_record(
         "recorded_at": now.astimezone(UTC).isoformat(timespec="seconds"),
         "status": status_of(cell.get("verdict"), session=session),
         "verdict": cell.get("verdict"),
-        "reason": str(cell.get("reason", ""))[:300],
+        "reason": str(cell.get("reason", "")),
         "signals": {k: v for k, v in (cell.get("signals") or {}).items() if isinstance(v, bool)},
     }
 
@@ -119,7 +125,7 @@ def missing_record(cell_id: str, *, artifact: dict, run: dict, pin: str, now: da
     env, _, scope = rest.rpartition("-")
     record = build_record(
         {"cell": cell_id, "harness": harness, "env": env, "scope": scope, "verdict": None},
-        artifact=artifact,
+        artifact={**artifact, "sha256": None},
         run=run,
         pin=pin,
         session=True,
@@ -193,8 +199,8 @@ def is_full_load(record: dict, *, now: datetime, pinned: set[tuple[str, str]]) -
     return evidence_status(record, now=now, pinned=pinned) == LOADS
 
 
-def accepted_attestation(verified: dict) -> dict | None:
-    """The record of one ``gh attestation verify --format json`` entry, or None.
+def accepted_attestation(verified: dict) -> list[dict] | None:
+    """The records of one ``gh attestation verify --format json`` entry, or None.
 
     Only a statement of ``PREDICATE_TYPE`` signed by this repository's
     real-harness workflow on main is accepted: a record another repository or
@@ -212,31 +218,68 @@ def accepted_attestation(verified: dict) -> dict | None:
         return None
     if certificate.get("sourceRepositoryRef") != SIGNER_REF:
         return None
-    record = statement.get("predicate")
-    return record if isinstance(record, dict) else None
+    predicate = statement.get("predicate") or {}
+    records = predicate.get("records") if predicate.get("schema") == SCHEMA else None
+    if not isinstance(records, list):
+        return None
+    return [record for record in records if isinstance(record, dict)]
+
+
+def records_for(records: list[dict], sha256: str) -> list[dict]:
+    """The records of the artifact with digest *sha256*."""
+    return [r for r in records if (r.get("artifact") or {}).get("sha256") == sha256]
 
 
 def public_text(record: dict, token: str) -> str:
     """The record as the JSON a public attestation may carry; raises when it leaks.
 
-    Refused: the token in any form the probe scan matches, a home directory
-    path, and an environment dump.
+    Every decoded string value is checked before anything is cut or encoded, so
+    neither JSON escaping (a Windows path's backslashes) nor truncation hides a
+    leak. Refused: the token in any form the probe scan matches, a home
+    directory path, and an environment dump. Reasons are then cut to
+    ``_REASON_LIMIT`` characters.
     """
     try:
         from probe import secret_needles
     except ImportError:  # imported as scripts.real_harness.evidence_record
         from .probe import secret_needles
 
-    text = json.dumps(record, indent=2, sort_keys=True) + "\n"
-    data = text.encode("utf-8")
     raw, encoded = secret_needles(token)
-    if any(n in data for n in raw) or any(n in data for n in encoded):
-        raise EvidenceError("the record carries the Copilot token")
-    if _HOME_PATH.search(text):
-        raise EvidenceError("the record carries a home directory path")
-    if _ENV_DUMP.search(text):
-        raise EvidenceError("the record carries an environment dump")
-    return text
+    for value in _strings(record):
+        data = value.encode("utf-8")
+        if any(n in data for n in raw) or any(n in data for n in encoded):
+            raise EvidenceError("the record carries the Copilot token")
+        if _HOME_PATH.search(value):
+            raise EvidenceError("the record carries a home directory path")
+        if _ENV_DUMP.search(value):
+            raise EvidenceError("the record carries an environment dump")
+    return json.dumps(_cut_reasons(record), indent=2, sort_keys=True) + "\n"
+
+
+def _strings(value: object):
+    """Every string in a decoded JSON value, keys included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield str(key)
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _cut_reasons(value: object) -> object:
+    if isinstance(value, dict):
+        return {
+            key: item[:_REASON_LIMIT]
+            if key == "reason" and isinstance(item, str)
+            else _cut_reasons(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_cut_reasons(item) for item in value]
+    return value
 
 
 def _check_artifact(artifact: dict) -> None:
@@ -254,5 +297,138 @@ def _version(text: object) -> str:
     return match.group(0) if match else ""
 
 
-if __name__ == "__main__":  # pragma: no cover - the workflow's entry point (step 2)
-    raise SystemExit(os.EX_USAGE)
+def write_bundle(
+    out: Path,
+    dest: Path,
+    *,
+    harness: str,
+    pin: str,
+    session: bool,
+    expected: Path,
+    token: str,
+    now: datetime,
+) -> list[dict]:
+    """Write ``records.json`` (the attested predicate) and ``subjects.txt`` for a probe run.
+
+    Records cover the packed cells only (those that carry an ``artifact``); every
+    expected packed cell of *harness* that wrote no result is recorded ``missing``.
+    The whole predicate passes :func:`public_text` first, or nothing is written.
+    """
+    run = {
+        "id": int(os.environ.get("GITHUB_RUN_ID", "0") or 0),
+        "attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", "0") or 0),
+        "sha": os.environ.get("GITHUB_SHA", ""),
+        "event": os.environ.get("GITHUB_EVENT_NAME", ""),
+        "job": os.environ.get("GITHUB_JOB", ""),
+    }
+    cells = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted([*out.glob("*/cell.json"), *out.glob("*/*/cell.json")])
+    ]
+    records = [
+        build_record(
+            cell, artifact=cell["evidence"]["artifact"], run=run, pin=pin, session=session, now=now
+        )
+        for cell in cells
+        if isinstance((cell.get("evidence") or {}).get("artifact"), dict)
+    ]
+    seen = {record["cell"] for record in records}
+    wanted = json.loads(expected.read_text(encoding="utf-8"))["cells"]
+    name = os.environ.get("RH_PACKED_ARTIFACT") or "rh-probe"
+    for cell_id in sorted(wanted):
+        if cell_id.startswith(f"{harness}-packed-") and cell_id not in seen:
+            fmt = (
+                "agent-plugin"
+                if (harness, cell_id.rsplit("-", 1)[1]) == ("copilot", "user")
+                else "claude-plugin"
+            )
+            records.append(
+                missing_record(
+                    cell_id, artifact={"name": name, "format": fmt}, run=run, pin=pin, now=now
+                )
+            )
+    text = public_text({"schema": SCHEMA, "records": records}, token)
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "records.json").write_text(text, encoding="utf-8")
+    subjects = sorted(
+        {(r["artifact"]["sha256"], r["cell"]) for r in records if r["artifact"]["sha256"]}
+    )
+    (dest / "subjects.txt").write_text(
+        "".join(f"{digest}  {cell}\n" for digest, cell in subjects), encoding="utf-8"
+    )
+    return records
+
+
+def merge_bundles(sources: list[Path], dest: Path) -> int:
+    """Merge every job's ``records.json`` into one predicate and one ``subjects.txt``.
+
+    The attesting job holds no Copilot token: the per-job scan already ran with
+    it, and the merged predicate is scanned again for home paths and env dumps.
+    Returns the number of subjects (packed artifact digests) to attest.
+    """
+    records: list[dict] = []
+    for source in sorted(sources):
+        data = json.loads((source / "records.json").read_text(encoding="utf-8"))
+        if data.get("schema") != SCHEMA or not isinstance(data.get("records"), list):
+            raise EvidenceError(f"{source.name}: not a schema {SCHEMA} records file")
+        records += data["records"]
+    text = public_text({"schema": SCHEMA, "records": records}, "")
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "records.json").write_text(text, encoding="utf-8")
+    subjects = sorted(
+        {(r["artifact"]["sha256"], r["cell"]) for r in records if r["artifact"].get("sha256")}
+    )
+    for digest, _cell in subjects:
+        if not _SHA256.match(str(digest)):
+            raise EvidenceError("a subject digest is not 64 lowercase hex digits")
+    (dest / "subjects.txt").write_text(
+        "".join(f"{digest}  {cell}\n" for digest, cell in subjects), encoding="utf-8"
+    )
+    return len(subjects)
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Real-harness evidence records (#5752)")
+    sub = parser.add_subparsers(dest="command", required=True)
+    rec = sub.add_parser("records", help="write records.json and subjects.txt for a probe run")
+    rec.add_argument("out", type=Path)
+    rec.add_argument("--dest", type=Path, required=True)
+    rec.add_argument("--harness", required=True)
+    rec.add_argument("--pin", required=True)
+    rec.add_argument("--session", choices=("true", "false"), required=True)
+    rec.add_argument("--expected", type=Path, default=Path(__file__).with_name("expected.json"))
+    mrg = sub.add_parser("merge", help="merge job records into one predicate to attest")
+    mrg.add_argument("sources", type=Path, nargs="+")
+    mrg.add_argument("--dest", type=Path, required=True)
+    args = parser.parse_args(argv)
+    if args.command == "merge":
+        try:
+            count = merge_bundles(args.sources, args.dest)
+        except EvidenceError as exc:
+            print(f"[x] nothing to attest: {exc}")
+            return 1
+        print(f"[i] {count} packed artifact digest(s) to attest")
+        return 0
+    try:
+        records = write_bundle(
+            args.out,
+            args.dest,
+            harness=args.harness,
+            pin=args.pin,
+            session=args.session == "true",
+            expected=args.expected,
+            token=os.environ.get("COPILOT_TOKEN", ""),
+            now=datetime.now(UTC),
+        )
+    except EvidenceError as exc:
+        print(f"[x] no evidence record written: {exc}")
+        return 1
+    for record in records:
+        print(f"[i] {record['cell']}: {record['status']}")
+    return 0
+
+
+if __name__ == "__main__":  # the workflow's entry point
+    raise SystemExit(main())
