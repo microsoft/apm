@@ -1647,20 +1647,20 @@ def test_a_personal_install_never_writes_a_path_git_cannot_prove_untracked(
         assert len(named) == 1, (named, args)
 
 
-@pytest.mark.parametrize("info", ["linked", "real"])
+@pytest.mark.parametrize("info", ["linked", "real", "linked-team-only"])
 def test_a_linked_git_info_never_redirects_the_personal_exclude(tmp_path: Path, info: str) -> None:
     # #6608 QL FN7M0 (security): a .git/info linked outside the common git dir would
     # make the exclude read and its atomic replace edit a foreign file. The install
     # refuses the link with one [!], writes no personal file and leaves it untouched.
     world = TeamWorld(tmp_path / "team")
     _team_project(world)
-    bob = world.dev("bob", harness="cursor")
+    bob = world.dev("bob", harness="claude" if info == "linked-team-only" else "cursor")
     foreign = tmp_path / "foreign"
     foreign.mkdir()
     (foreign / "exclude").write_text("# a foreign exclude file\n", encoding="utf-8")
     before = (foreign / "exclude").read_bytes()
     common = bob.project / bob.git("rev-parse", "--git-common-dir").stdout.strip()
-    if info == "linked":
+    if info != "real":
         shutil.rmtree(common / "info", ignore_errors=True)
         try:
             (common / "info").symlink_to(foreign, target_is_directory=True)
@@ -1679,6 +1679,8 @@ def test_a_linked_git_info_never_redirects_the_personal_exclude(tmp_path: Path, 
     if info == "linked":
         assert len(refused) == 1, (refused, args)
         assert _receipt_digests(bob) == {}, args
+    elif info == "linked-team-only":  # nothing personal: the team install is unaffected
+        assert result.returncode == 0 and refused == [], args
     else:
         assert result.returncode == 0 and refused == [], args
         assert _receipt_digests(bob), args
@@ -1865,11 +1867,20 @@ def test_a_personal_force_install_keeps_a_tracked_sub_skill(
 
     args = _args(bob, result)
     assert skill.read_bytes() == team_bytes, args
-    named = [
-        line
-        for line in (result.stdout + result.stderr).splitlines()
-        if ".agents/skills/foo-skill" in line and "[!]" in line
-    ]
+    lines = (result.stdout + result.stderr).splitlines()
+    if route == "parent" and git_state != "healthy":
+        # Rule (e), QL: with tracking unknown the package's own skill folder is withheld
+        # first, so the sub-skill is never reached; nothing claims it was written.
+        named = [
+            line
+            for line in lines
+            if "[!]" in line and ".agents/skills/foo:" in line and "git could not report" in line
+        ]
+        assert len(named) == 1, (named, args)
+        assert "personal file -> .agents/skills/foo-skill" not in result.stdout, args
+        assert _summary_personal(result.stdout) == 0, args
+        return
+    named = [line for line in lines if ".agents/skills/foo-skill" in line and "[!]" in line]
     assert len(named) == 1, (named, args)
 
 
