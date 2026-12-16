@@ -573,6 +573,46 @@ def test_apply_keeps_every_row_of_a_legacy_apm_lock(tmp_path: Path, apm_binary_p
     assert rows[_REFERENCE].deployed_files == []
 
 
+@pytest.mark.parametrize(
+    ("name", "key"),
+    [
+        ("apm.lock", "apm_version"),
+        ("apm.lock", "lockfile_version"),
+        ("apm.lock.yaml", "apm_version"),
+    ],
+    ids=["legacy-apm-version", "legacy-lockfile-version", "canonical-apm-version"],
+)
+def test_apply_refuses_a_lock_that_declares_a_format_key_twice(
+    tmp_path: Path, apm_binary_path: Path, name: str, key: str
+) -> None:
+    """#6550 thread: a lock declaring apm_version or lockfile_version twice has no
+    verifiable format; a loader would silently keep one. Apply refuses it with one
+    [x] naming the key, before it writes a lock or apm.yml."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    legacy = LockFile()
+    legacy.add_dependency(LockedDependency(repo_url="owner/kept", resolved_commit="a" * 40))
+    text = legacy.to_yaml()
+    value = {"apm_version": "0.37.0", "lockfile_version": "'1'"}[key]
+    lock_text = text + f"{key}: {value}\n" * (2 - text.count(f"\n{key}:"))
+    (onboarding.root / name).write_text(lock_text, encoding="utf-8")
+    before = onboarding.artifacts()
+
+    refused = onboarding.runner.run(
+        ("init", "--discover", "--apply", "--yes"),
+        cwd=onboarding.root,
+        env=onboarding.isolated.subprocess_env(),
+    )
+
+    said = refused.stdout + refused.stderr
+    assert refused.returncode == 1, said
+    assert [line for line in said.splitlines() if line.startswith("[x]")] == [
+        line for line in said.splitlines() if key in line and line.startswith("[x]")
+    ] and said.count("[x]") == 1, said
+    assert (onboarding.root / name).read_text(encoding="utf-8") == lock_text
+    assert not (onboarding.root / "apm.yml").exists(), said
+    assert_snapshot_set_unchanged(before, onboarding.artifacts())
+
+
 # SIGKILL right after the pin commits and before apm.yml is written (#6550, QL (A)).
 _KILL_AFTER_PIN = """
 import os
