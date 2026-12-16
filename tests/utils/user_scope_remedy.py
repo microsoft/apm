@@ -59,11 +59,21 @@ def registry_flag(command: str) -> tuple[ParseResult, list[str]]:
 
 
 def same_registry(printed: ParseResult, expected: str) -> bool:
-    """Whether *printed* names the registry *expected*, compared on parsed components."""
-    want = urlparse(expected)
-    return (printed.scheme, printed.hostname, printed.port, printed.path.rstrip("/")) == (
-        want.scheme,
-        want.hostname,
-        want.port,
-        want.path.rstrip("/"),
-    )
+    """Whether *printed* names the registry *expected*, compared on parsed components.
+
+    Userinfo, query and fragment are compared too, so a printed credential never matches.
+    """
+
+    def parts(url: ParseResult) -> tuple:
+        return (
+            url.scheme,
+            url.username,
+            url.password,
+            url.hostname,
+            url.port,
+            url.path.rstrip("/"),
+            url.query,
+            url.fragment,
+        )
+
+    return parts(printed) == parts(urlparse(expected))
