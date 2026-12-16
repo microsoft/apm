@@ -1,0 +1,92 @@
+"""The one APM-managed ``.git/info/exclude`` block per worktree, as text (#6608 T5).
+
+Pure rendering: which lines a worktree's block holds, keyed by its path. Sibling
+worktrees' blocks and lines APM did not write keep every byte. A moved checkout's
+previous block is re-keyed only by the caller's verified receipt identity (FQ6YE).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from pathlib import Path
+
+BLOCK_START = "# >>> APM-managed personal harness files: "
+BLOCK_END = "# <<< APM-managed personal harness files: "
+_PATTERN_SPECIALS = frozenset("*?[\\")
+
+
+def exclude_pattern(relative: str) -> str:
+    """An exact, anchored gitignore pattern for one repository-relative file.
+
+    A name holding CR or LF has no single-line pattern: it is refused, never split
+    (#6608 FK1qS), so publication fails closed and no receipt is written.
+    """
+    if "\n" in relative or "\r" in relative:
+        raise ValueError(f"cannot exclude a file whose name holds a line break: {relative!r}")
+    escaped = "".join(f"\\{char}" if char in _PATTERN_SPECIALS else char for char in relative)
+    if escaped.endswith(" "):
+        escaped = escaped[:-1] + "\\ "
+    return "/" + escaped
+
+
+def block_key(worktree: Path) -> str:
+    """*worktree* as printable ASCII, collision-free: other characters and ``\\`` escape.
+
+    An ASCII path keeps its key, so an existing block is still found.
+    """
+    return "".join(
+        char
+        if " " <= char <= "~" and char != "\\"
+        else (f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}")
+        for char in worktree.as_posix()
+    )
+
+
+def _span(stripped: list[str], key: str) -> tuple[int, int] | None:
+    """The ``(start, end)`` line indexes of the complete block keyed *key*, else ``None``."""
+    start, end = BLOCK_START + key, BLOCK_END + key
+    first = next((i for i, line in enumerate(stripped) if line == start), None)
+    if first is None:
+        return None
+    last = next((i for i in range(first, len(stripped)) if stripped[i] == end), None)
+    return None if last is None else (first, last)
+
+
+def render_exclude(
+    existing: str, worktree: Path, files: Iterable[str], previous: Iterable[Path] = ()
+) -> str:
+    """*existing* with this worktree's block set to *files*; every other byte kept.
+
+    An empty *files* removes the block. *previous* are the worktree paths this same
+    checkout's verified receipt was saved under before a move (FQ6YE): their blocks
+    are replaced by this one, in place. Sibling worktrees' blocks and lines APM did
+    not write are never rewritten.
+    """
+    key = block_key(worktree)
+    lines = existing.splitlines(keepends=True)
+    stripped = [line.rstrip("\r\n") for line in lines]
+    patterns = sorted({exclude_pattern(path) for path in files})
+    block = (
+        [f"{BLOCK_START}{key}\n", *(f"{p}\n" for p in patterns), f"{BLOCK_END}{key}\n"]
+        if patterns
+        else []
+    )
+    spans = [_span(stripped, key), *(_span(stripped, block_key(old)) for old in previous)]
+    spans = sorted({span for span in spans if span is not None})
+    if not spans:
+        if not block:
+            return existing
+        prefix = existing if not existing or existing.endswith("\n") else existing + "\n"
+        return prefix + "".join(block)
+    kept, cursor = [], 0
+    for index, (first, last) in enumerate(spans):
+        kept += lines[cursor:first] + (block if index == 0 else [])
+        cursor = last + 1
+    return "".join(kept + lines[cursor:])
+
+
+def block_keys(existing: str) -> list[str]:
+    """The key of every complete APM-managed block in *existing*, in file order."""
+    stripped = [line.rstrip("\r\n") for line in existing.splitlines()]
+    keys = [line[len(BLOCK_START) :] for line in stripped if line.startswith(BLOCK_START)]
+    return [key for key in keys if _span(stripped, key) is not None]
