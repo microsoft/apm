@@ -22,7 +22,14 @@ pytestmark = [
 ]
 
 
-def _opened_under(home: Path, monkeypatch: pytest.MonkeyPatch, *, user_scope: bool) -> list[str]:
+_PAIR_AND_KEPT = frozenset(
+    {"apm.yml", "apm.lock.yaml", "previous", ".previous.staging", ".previous.retired"}
+)
+
+
+def _opened_under(
+    home: Path, monkeypatch: pytest.MonkeyPatch, *, user_scope: bool, lifecycle: bool = False
+) -> list[str]:
     (home / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
     (home / "apm.yml").write_text("name: user\nversion: 1.0.0\n", encoding="utf-8")
     monkeypatch.setenv("APM_HOME", str(home))
@@ -46,8 +53,17 @@ def _opened_under(home: Path, monkeypatch: pytest.MonkeyPatch, *, user_scope: bo
     monkeypatch.setattr(io, "open", counting_io)
     context = click.Context(click.Command("install"))
     context.params = {"global_": user_scope}
-    with context, lockfile_write_scope(LockfileWriter.INSTALL):
-        pass
+    with context:
+        if lifecycle:
+            from apm_cli.install.locking import lifecycle_operation
+
+            with lifecycle_operation(), lockfile_write_scope(LockfileWriter.INSTALL):
+                pass
+        else:
+            with lockfile_write_scope(LockfileWriter.INSTALL):
+                pass
+    if lifecycle:  # the lock owner opens its own lock files and APM_HOME; only the pair counts
+        return [name for name in opened if name in _PAIR_AND_KEPT]
     return opened
 
 
@@ -69,3 +85,16 @@ def test_a_user_scope_writer_scope_reads_the_pair_once(
         "apm.lock.yaml",
         "apm.yml",
     ]
+
+
+@pytest.mark.parametrize(
+    ("user_scope", "expected"), [(False, []), (True, ["apm.lock.yaml", "apm.yml"])]
+)
+def test_the_lifecycle_lock_reads_the_user_pair_only_for_user_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, user_scope: bool, expected: list[str]
+) -> None:
+    """The capture runs where the command takes the lifecycle lock, before any state edit."""
+    home = tmp_path / "apm-home"
+    home.mkdir()
+    opened = _opened_under(home, monkeypatch, user_scope=user_scope, lifecycle=True)
+    assert sorted(opened) == expected
