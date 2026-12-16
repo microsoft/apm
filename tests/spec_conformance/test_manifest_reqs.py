@@ -364,6 +364,8 @@ def test_consumer_contains_remote_declared_paths_in_repository(tmp_path, capsys)
 
     modules = tmp_path / "apm_modules"
     parent = DependencyReference.parse("microsoft/mono/packages/frontend#feature")
+    commit = "a" * 40
+    parent.resolved_reference = SimpleNamespace(resolved_commit=commit)
     source = parent.get_install_path(modules)
     source.mkdir(parents=True)
     package = APMPackage(name="frontend", version="1.0.0")
@@ -375,11 +377,9 @@ def test_consumer_contains_remote_declared_paths_in_repository(tmp_path, capsys)
         parent, package, DependencyReference.parse("../shared")
     )
     assert sibling is not None and not sibling.is_local
-    assert (sibling.repo_url, sibling.virtual_path, sibling.reference) == (
-        "microsoft/mono",
-        "packages/shared",
-        "feature",
-    )
+    assert (sibling.repo_url, sibling.virtual_path) == ("microsoft/mono", "packages/shared")
+    # Fetched at the declarer's resolved commit, never its symbolic selector.
+    assert sibling.reference == commit and sibling.reference != parent.reference
     for escaping in ("../../../outside", "/etc/outside", "~/outside"):
         child = DependencyReference.parse(escaping)
         assert resolver.expand_transitive_declaration(parent, package, child) is None
@@ -437,6 +437,8 @@ def test_consumer_resolves_marketplace_declared_paths_inside_its_git_source(tmp_
     resolved = DependencyReference.parse("microsoft/mono/packages/frontend#feature")
     parent = DependencyReference.parse(resolved.to_canonical())
     assert not parent.is_marketplace and not parent.is_local
+    commit = "b" * 40
+    parent.resolved_reference = SimpleNamespace(resolved_commit=commit)
     source = parent.get_install_path(modules)
     source.mkdir(parents=True)
     package = APMPackage(name="frontend", version="1.0.0")
@@ -448,11 +450,8 @@ def test_consumer_resolves_marketplace_declared_paths_inside_its_git_source(tmp_
         parent, package, DependencyReference.parse("../shared")
     )
     assert sibling is not None and not sibling.is_local
-    assert (sibling.repo_url, sibling.virtual_path, sibling.reference) == (
-        "microsoft/mono",
-        "packages/shared",
-        "feature",
-    )
+    assert (sibling.repo_url, sibling.virtual_path) == ("microsoft/mono", "packages/shared")
+    assert sibling.reference == commit and sibling.reference != parent.reference
     child = DependencyReference.parse("../../../outside")
     assert resolver.expand_transitive_declaration(parent, package, child) is None
     assert resolver._try_load_dependency_package(child, parent_pkg=package) is None

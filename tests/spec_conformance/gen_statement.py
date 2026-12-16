@@ -88,9 +88,18 @@ PARTIAL_CONFORMANCE = {
     # R-AHEAD: the shipped trusted-local behaviour runs ahead of the v0.1 text (#2818).
     "req-mf-016": (
         "amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path "
-        "anchored on its declaring manifest is admitted even outside the project root, where the "
-        "v0.1 text refuses it; unanchored user-scope input and remote, symlink and destination "
-        "escapes are still refused"
+        "anchored on its declaring manifest is admitted even outside the project root, where "
+        "the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and "
+        "remote, symlink and destination escapes are refused. Not yet conforming to 0.1.93: the"
+        " declarer is classified by a source-string heuristic that treats an unrecognised "
+        "source as local, not by its Section 7.1 kind (clause (e)(4)); a same-repository child "
+        "falls back to the declarer's symbolic ref when no full commit is available, including "
+        "after a ref-refresh error (clause (e)(2)); the refusal diagnostic can include resolved"
+        " filesystem locations (clause (e)); an absolute anchored_local_path is recorded "
+        "without install-output disclosure (clause (h)); a refused entry is skipped and the "
+        "install exits zero (clause (e)); no passing cell yet evidences marketplace "
+        "classification through marketplace resolution (clause (e)(3)), destination collisions "
+        "(clause (g)) or frozen anchor recompute (clause (h))"
     ),
     "req-pl-009": (
         "unknown keys warn and never fail parsing, except in a policy that sets "
