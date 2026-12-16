@@ -69,8 +69,9 @@ COMMIT_SITES = frozenset(
         ("src/apm_cli/install/local_bundle_hook_trust.py", "_drop_lock_rows"),
         ("src/apm_cli/install/mcp/integration.py", "run_owned_mcp_integration"),
         ("src/apm_cli/install/lsp/integration.py", "run_owned_lsp_integration"),
-        # apm targets remove of the last team harness: the req-mf-030 (d) migration.
-        ("src/apm_cli/install/empty_team.py", "retire_team_outputs"),
+        # apm targets remove of the last team harness: the req-mf-030 (d) migration,
+        # inside its journal (retire_team_outputs).
+        ("src/apm_cli/install/empty_team.py", "_retire_journaled"),
     }
 )
 _ROUTES = (
