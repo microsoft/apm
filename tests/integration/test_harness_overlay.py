@@ -421,12 +421,6 @@ def test_a_dry_run_previews_the_home_harness_as_personal_and_spawns_nothing(
 ) -> None:
     from types import SimpleNamespace
 
-    from apm_cli.lens.ci_scope import CI_ENV_VARS
-
-    # A developer's machine: the runner's GITHUB_ACTIONS would make this a CI run (T7).
-    for variable in CI_ENV_VARS:
-        monkeypatch.delenv(variable, raising=False)
-
     from apm_cli.core.scope import InstallScope
     from apm_cli.integration.write_seam import previewing
     from apm_cli.lens.ci_scope import CI_ENV_VARS
