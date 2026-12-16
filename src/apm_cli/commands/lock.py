@@ -245,13 +245,12 @@ def _run_lock(
 
     try:
         from apm_cli.commands.install import _install_apm_dependencies
+        from apm_cli.install.pipeline_entry import enforce_explicit_policy_without_deps
         from apm_cli.install.service import InstallService
 
-        if not no_policy and not global_:
-            from apm_cli.install.pipeline_entry import enforce_explicit_policy_without_deps
-
-            # A named source still loads (and fails closed) with no APM dependencies.
-            enforce_explicit_policy_without_deps(project_root, apm_package, logger)
+        # A named source or admin layer still loads (and fails closed) with no APM
+        # dependencies, at either scope, exactly as install routes it (#6724 T3).
+        enforce_explicit_policy_without_deps(project_root, apm_package, logger, no_policy=no_policy)
         # `apm lock --update` re-resolves like `apm update`: revalidate catalogs (#3961).
         with InstallService.catalog_freshness(update_refs=update_refs, refresh=False):
             result = _install_apm_dependencies(
