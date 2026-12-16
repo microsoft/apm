@@ -81,16 +81,18 @@ already trusts the layout.
 Remote-cloned packages may declare a relative `path:` only when it resolves
 inside the same authenticated remote repo root. APM expands that path to the
 parent's remote host/repo and fetches the sibling from the same origin at the
-commit the parent resolved at; the lockfile pins it to that commit. When the
-parent's fetch recorded no full commit, APM resolves the parent's ref once and
-pins the sibling to that commit; if no commit can be known, the sibling is
-refused rather than fetched at a moving branch.
+commit the parent resolved at; the lockfile pins it to that commit. When
+neither the parent's fetch nor its lock row records a full commit, the sibling
+is refused rather than fetched at a moving branch (`apm update` resolves the
+parent's ref and pins both). If that resolution fails on authentication, the
+auth error is reported; if the origin is unreachable, the refusal says so.
 Absolute paths, paths that escape the repo root, and cross-repo local paths
 are rejected, as is every `path:` a registry package declares. Whether a
 package may name local paths is decided by how it was fetched (the root
 project and local packages may; git packages only inside their repo), never
 by its metadata. A refusal names the path, the package and a reason code such
-as `(reason: outside-repository)`, never a location on your machine.
+as `(reason: outside-repository)`, never a location on your machine, and the
+refusal fails the install with exit 1 before anything is committed.
 
 Individual-file dependencies, including inherited `git: parent` references,
 can recover from confirmed GitHub API throttling through sparse Git. A separate

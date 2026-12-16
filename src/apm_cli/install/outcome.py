@@ -237,9 +237,23 @@ def result_from_install_context(ctx: InstallContext) -> InstallResult:
             claude_native_keys=frozenset(getattr(ctx, "claude_native_keys", ())),
             mcp_policy_enforced=bool(getattr(ctx, "mcp_policy_enforced", False)),
             legacy_adopted=int(getattr(ctx, "legacy_adopted", 0)),
+            disposition=(
+                InstallDisposition.FAILED
+                if remote_local_path_refused(ctx)
+                else InstallDisposition.SUCCESS
+            ),
         ),
         force=bool(getattr(ctx, "force", False)),
     )
+
+
+def remote_local_path_refused(ctx: InstallContext) -> bool:
+    """Whether resolution refused a local path for its declarer (req-mf-016 (e), #2818).
+
+    The refusal was already reported; it fails the install before the lockfile is
+    written, so a refused entry never leaves a run that exits 0.
+    """
+    return bool(getattr(ctx, "refused_remote_local_keys", None))
 
 
 def finalize_install_result(

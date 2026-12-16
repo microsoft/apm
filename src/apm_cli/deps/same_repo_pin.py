@@ -6,7 +6,7 @@ That child must come from the same snapshot as its parent: it is fetched at the
 commit the parent resolved at, so the commit its lock row records is the commit
 its bytes came from. :func:`same_repo_child_reference` names that commit, or the
 parent's selector where only the child's identity is needed; an install fetches
-through :func:`pin_same_repo_child`, which refuses a child it cannot pin.
+through :func:`pin_same_repo_child`, which refuses a child without a full commit.
 
 Which declarer may name a local path at all is decided here too (req-mf-016,
 proposed OpenAPM 0.1.93 clause (e), #2818): by the kind of reference the
@@ -89,6 +89,11 @@ NO_RESOLVED_COMMIT = (
     "from the same snapshot",
     "no-resolved-commit",
 )
+ORIGIN_UNREACHABLE = (
+    "the declaring package's origin could not be reached to resolve its ref to a "
+    "commit, so the path cannot be fetched from the same snapshot",
+    "origin-unreachable",
+)
 
 
 def refusal_detail(exc: Exception) -> str:
@@ -167,7 +172,8 @@ def same_repo_child_reference(
             return parent_dep.reference.strip().lower()
         try:
             resolved = refresh(parent_dep)
-        except Exception:
+        except Exception as exc:
+            _raise_unless_unresolved(exc)
             return parent_dep.reference
         commit = _full_commit(resolved)
         if commit:
@@ -193,28 +199,31 @@ def same_repo_child_reference(
     return parent_dep.reference
 
 
-def pin_same_repo_child(
-    parent_dep: DependencyReference,
-    child: DependencyReference,
-    *,
-    resolve: Callable[[DependencyReference], Any] | None,
-) -> DependencyReference:
-    """Return *child* fetched at a full commit of *parent_dep*, or refuse it.
+def pin_same_repo_child(child: DependencyReference) -> DependencyReference:
+    """Return *child* when it is fetched at a full commit of its declarer, or refuse it.
 
-    A child still at the parent's selector is pinned to the commit that
-    selector resolves to now, recorded on the parent so its own fetch uses it.
-    When no full commit can be known the child is refused: it is never fetched
-    at a moving selector.
+    The declarer's manifest was read at the commit its fetch or its lock row
+    records; a commit resolved only now could differ from that snapshot, so a
+    child without one is refused rather than fetched at a moving selector.
     """
     if is_full_revision_pin(child.reference):
         return child
-    try:
-        resolved = resolve(parent_dep) if resolve is not None else None
-    except Exception:
-        resolved = None
-    commit = _full_commit(resolved)
-    if commit is None:
-        raise RemotePathRefusal(*NO_RESOLVED_COMMIT)
-    parent_dep.resolved_reference = resolved
-    parent_dep.fetch_commit = commit
-    return replace(child, reference=commit, pinned_by_parent=True)
+    raise RemotePathRefusal(*NO_RESOLVED_COMMIT)
+
+
+def _raise_unless_unresolved(exc: Exception) -> None:
+    """Re-raise an update's ref-resolution failure that is not a plain miss.
+
+    An authentication failure re-raises as the auth resolver reported it, so it is
+    never hidden behind an unknown commit; a transport failure (offline, TLS,
+    throttled) refuses the child naming the origin as unreachable. Anything else,
+    such as a ref the origin does not list, returns so the child stays unpinned
+    and is refused. The cause's text, which can name URLs, is never shown.
+    """
+    from ..core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+
+    outcome = classify_auth_outcome(error=exc)
+    if outcome.is_auth_failure:
+        raise exc
+    if outcome.kind in (AuthOutcomeKind.NETWORK, AuthOutcomeKind.TLS, AuthOutcomeKind.THROTTLED):
+        raise RemotePathRefusal(*ORIGIN_UNREACHABLE) from exc

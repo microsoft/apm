@@ -385,6 +385,12 @@ unreadable, unsupported, or invalid sources fail without authorizing removal of
 prior owned output. Global installs require absolute or `~/...` references;
 file symlinks and arbitrary Markdown are unsupported.
 
+A `path:` that a remote package declares and APM refuses (it leaves the
+package's repository, is absolute, is declared by a registry package, or has no
+knowable commit) fails `apm install`, `apm update` and `--frozen` with exit `1`
+before the lockfile is written; nothing is committed. An authentication failure
+while resolving the declaring package's ref is reported as that auth error.
+
 ### Install validation chain (virtual subdirectory packages)
 
 Marketplace installation supports versioned directories produced by `apm pack`,

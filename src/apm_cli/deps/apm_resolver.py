@@ -630,8 +630,7 @@ class APMDependencyResolver:
             return child_dep
         try:
             expanded = self._expand_remote_parent_local_path(parent_dep, parent_pkg, child_dep)
-            resolve = getattr(self._reference_resolver, "resolve_git_reference", None)
-            return pin_policy.pin_same_repo_child(parent_dep, expanded, resolve=resolve)
+            return pin_policy.pin_same_repo_child(expanded)
         except PathTraversalError as exc:
             self._reject_remote_parent_local_path(
                 child_dep, parent_pkg, pin_policy.refusal_detail(exc)

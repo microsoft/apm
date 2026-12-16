@@ -136,6 +136,7 @@ def _resolve_with(
     *,
     parent_commit: str | None = COMMIT,
     reference_resolver=None,
+    update_refs: bool = False,
 ):
     """Resolve as :func:`_resolve`, the plugin fetched at *parent_commit*; return the resolver too."""
     project_root = tmp_path / "consumer"
@@ -164,6 +165,7 @@ def _resolve_with(
         download_callback=download_callback,
         max_parallel=1,
         reference_resolver=reference_resolver,
+        update_refs=update_refs,
     )
     return resolver.resolve_dependencies(project_root), fetched, resolver
 
@@ -171,14 +173,15 @@ def _resolve_with(
 class _Origin:
     """A reference resolver: the parent's selector resolves to *commit*, or fails."""
 
-    def __init__(self, commit: str | None) -> None:
+    def __init__(self, commit: str | None, failure: Exception | None = None) -> None:
         self.commit = commit
+        self.failure = failure or ConnectionError("Connection refused")
         self.calls: list[str | None] = []
 
     def resolve_git_reference(self, dep: DependencyReference) -> ResolvedReference:
         self.calls.append(dep.reference)
         if self.commit is None:
-            raise RuntimeError("origin unreachable")
+            raise self.failure
         return ResolvedReference("default", GitReferenceType.BRANCH, self.commit, "default")
 
 
@@ -211,32 +214,74 @@ def test_the_inherited_marker_survives_nested_same_repo_children(tmp_path: Path)
         assert node.dependency_ref.pinned_by_parent, path
 
 
-def test_a_same_repo_file_with_no_knowable_commit_is_refused(tmp_path: Path) -> None:
-    """#2818 G2, proposed OpenAPM 0.1.93 clause (e)(2): when the plugin's commit is not
-    known and its selector cannot be resolved, the file is refused, never fetched at the
-    moving selector."""
-    manifests = {"plugins/guild": "dependencies:\n  apm:\n    - ./prompts/review.prompt.md\n"}
-    origin = _Origin(commit=None)
+def _reason(capsys) -> str:
+    captured = capsys.readouterr()
+    return " ".join((captured.out + captured.err).split())
+
+
+REVIEW = {"plugins/guild": "dependencies:\n  apm:\n    - ./prompts/review.prompt.md\n"}
+REVIEW_KEY = PREFIX + "guild/prompts/review.prompt.md"
+
+
+def test_a_same_repo_file_with_no_knowable_commit_is_refused(tmp_path: Path, capsys) -> None:
+    """#2818 G2, proposed OpenAPM 0.1.93 clause (e)(2): when neither the plugin's fetch nor
+    its lock row records a full commit, the file is refused, never fetched at the moving
+    selector; a commit resolved only now could differ from the manifest's snapshot, so the
+    origin is not asked."""
+    origin = _Origin(commit=REFRESHED)
     graph, fetched, resolver = _resolve_with(
-        tmp_path, manifests, parent_commit=None, reference_resolver=origin
+        tmp_path, REVIEW, parent_commit=None, reference_resolver=origin
     )
 
-    assert graph.dependency_tree.get_node(PREFIX + "guild/prompts/review.prompt.md") is None
+    assert graph.dependency_tree.get_node(REVIEW_KEY) is None
     assert fetched == [None]
     assert resolver._rejected_remote_local_keys == {"./prompts/review.prompt.md"}
-    assert origin.calls == [None]
+    assert origin.calls == []
+    assert "(reason: no-resolved-commit)" in _reason(capsys)
 
 
-def test_a_same_repo_file_is_pinned_when_the_selector_resolves_now(tmp_path: Path) -> None:
-    """Negative control for G2: with no commit from the fetch, the plugin's selector
-    resolved now pins the file to that full commit."""
-    manifests = {"plugins/guild": "dependencies:\n  apm:\n    - ./prompts/review.prompt.md\n"}
+def test_an_update_pins_a_same_repo_file_to_the_commit_it_resolves(tmp_path: Path) -> None:
+    """Negative control for G2: an update that resolves the plugin's selector records the
+    commit on the plugin and pins the file to it."""
+    origin = _Origin(commit=REFRESHED)
     graph, fetched, _ = _resolve_with(
-        tmp_path, manifests, parent_commit=None, reference_resolver=_Origin(commit=REFRESHED)
+        tmp_path, REVIEW, parent_commit=None, reference_resolver=origin, update_refs=True
     )
 
-    child = graph.dependency_tree.get_node(PREFIX + "guild/prompts/review.prompt.md")
+    child = graph.dependency_tree.get_node(REVIEW_KEY)
     assert child is not None
     assert child.dependency_ref.reference == REFRESHED
     assert child.dependency_ref.pinned_by_parent
-    assert fetched == [None, REFRESHED]
+    assert fetched[-1] == REFRESHED
+
+
+def test_an_offline_update_refuses_a_same_repo_file_naming_the_origin(
+    tmp_path: Path, capsys
+) -> None:
+    """#2818 G2: when an update cannot reach the plugin's origin, the file is refused and
+    the refusal names the unreachable origin."""
+    origin = _Origin(commit=None)
+    graph, _, resolver = _resolve_with(
+        tmp_path, REVIEW, parent_commit=None, reference_resolver=origin, update_refs=True
+    )
+
+    assert graph.dependency_tree.get_node(REVIEW_KEY) is None
+    assert resolver._rejected_remote_local_keys == {"./prompts/review.prompt.md"}
+    assert "(reason: origin-unreachable)" in _reason(capsys)
+
+
+def test_an_auth_failure_resolving_the_plugin_ref_is_reported_as_auth(tmp_path: Path) -> None:
+    """#2818 G2 (L1/PGM): when an update's resolution of the plugin's ref fails on
+    authentication, that failure surfaces as the auth resolver reported it, never as an
+    unknown commit."""
+    denied = RuntimeError(
+        "Failed to list remote refs for acme/agents-marketplace. Authentication failed"
+    )
+    origin = _Origin(commit=None, failure=denied)
+
+    with pytest.raises(RuntimeError, match="Authentication failed") as raised:
+        _resolve_with(
+            tmp_path, REVIEW, parent_commit=None, reference_resolver=origin, update_refs=True
+        )
+
+    assert raised.value is denied

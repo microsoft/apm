@@ -89,7 +89,8 @@ A package installed from git may list paths inside its own repository. APM
 fetches them at the commit that package resolved at, and refuses one it
 cannot pin to a commit, one that leaves the repository, an absolute path, and
 any path a registry package lists. The refusal names the path, the package
-and a reason code, never a location on your machine.
+and a reason code, never a location on your machine, and fails the install
+before anything is committed.
 
 A **bundle** is a `.zip` (or legacy `.tar.gz`) or folder that `apm pack`
 produced, with `plugin.json` at its root:
