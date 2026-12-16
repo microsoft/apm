@@ -200,7 +200,6 @@ from ._helpers import (
     explicit_policy_option,
     trust_transitive_mcp_option,
 )
-from .install_argv import check_install_argv
 
 # CRITICAL: Shadow Python builtins that share names with Click commands
 set = builtins.set
@@ -1233,6 +1232,8 @@ def install(  # noqa: PLR0913
     )
     # Pure argv checks, before the first write (#6736). The post-`--` argv is
     # computed BEFORE Click's silent handling: see _split_argv_at_double_dash().
+    from .install_argv import check_install_argv
+
     _, command_argv = _split_argv_at_double_dash(_get_invocation_argv())
     validated_registry_url = check_install_argv(
         packages=packages,
