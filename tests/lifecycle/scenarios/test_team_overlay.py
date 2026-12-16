@@ -257,6 +257,60 @@ def test_personal_writes_are_named_in_the_tree_and_the_summary(tmp_path: Path) -
     assert "No changes" in again.stdout, args
 
 
+_CX_SKILL = _SKILL.replace("name: review", "name: cx")
+
+
+@pytest.mark.parametrize("source", ["local", "git"])
+def test_a_personal_only_dependency_names_its_personal_file_in_the_tree(
+    tmp_path: Path, lifecycle_world, source: str
+) -> None:
+    # #6608 C3e (J v2 point 9, QL R5 false credit): team [copilot] and a dependency
+    # whose own apm.yml says targets: [codex]; Bob (with ~/.codex) gets the codex copy on
+    # the shared .agents/skills root, yet its tree block printed "(files unchanged)". The
+    # block names the personal file; apm.yml and the lock stay byte-identical. Control:
+    # the team-only package in the same run still prints "(files unchanged)".
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    cx_manifest = "name: cx\nversion: 1.0.0\ntargets: [codex]\n"
+    if source == "local":
+        ana.write("packages/cx/apm.yml", cx_manifest)
+        ana.write("packages/cx/SKILL.md", _CX_SKILL)
+        cx_dep, cx_header = "    - path: ./packages/cx\n", "[+] ./packages/cx"
+    else:
+        tree = tmp_path / "cx-source"
+        tree.mkdir()
+        (tree / "apm.yml").write_text(cx_manifest, encoding="utf-8")
+        (tree / "SKILL.md").write_text(_CX_SKILL, encoding="utf-8")
+        world.base.services.publish("org/cx", tree, tag=None)
+        cx_dep, cx_header = "    - org/cx\n", "[+] org/cx"
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n" + cx_dep,
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with a codex-only dependency")
+    bob = world.dev("bob", harness=("copilot", "codex"))
+    manifest, lock_before = (bob.project / "apm.yml").read_bytes(), world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    personal = bob.project / ".agents" / "skills" / "cx" / "SKILL.md"
+    assert personal.is_file(), args
+    lines = result.stdout.splitlines()
+    cx = lines.index(next(line for line in lines if cx_header in line))
+    assert "(files unchanged)" not in lines[cx + 1], args
+    assert "1 personal file -> .agents/skills/cx/SKILL.md" in lines[cx + 1], args
+    review = lines.index(next(line for line in lines if "[+] ./packages/review" in line))
+    assert lines[review + 1].strip() == "|-- (files unchanged)", args
+    assert (bob.project / "apm.yml").read_bytes() == manifest, args
+    assert world.lock_bytes(bob) == lock_before, args
+
+
 def test_a_restored_personal_file_is_named_never_reported_unchanged(tmp_path: Path) -> None:
     # #6608 C3d 2(b) (Seat J, red at 2d478699): a deleted personal skill came back on the
     # next install, yet its receipt bytes matched, so the run said "(files unchanged)"
