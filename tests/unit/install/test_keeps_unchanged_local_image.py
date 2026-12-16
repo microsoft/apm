@@ -768,3 +768,102 @@ def test_a_network_or_unknown_filesystem_keeps_the_full_window(
 
     assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
     assert hashes == [1]
+
+
+def test_a_reseal_without_stamps_drops_the_old_seals_trust(tmp_path: Path) -> None:
+    """A member trusted under an earlier seal is judged afresh when the same root is
+    sealed again: resealed with a new digest and no stamps, the read hashes and
+    refuses bytes that no longer match, never serving them on the old trust."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed, seal_image
+
+    member = _sealed_member(tmp_path, ctime_is_change_time=True)
+    assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
+
+    rel = "skills/a/SKILL.md"
+    seal_image(tmp_path / "image", {}, {rel: "0" * 64}, owner="probe")
+
+    with pytest.raises(SealedImageChangedError):
+        read_sealed(member, ctime_is_change_time=True)
+
+
+def _trusted_image(tmp_path: Path, names: tuple[str, ...]) -> tuple[Path, dict[str, Path]]:
+    """An image whose members are sealed with aged stamps, so every read trusts them."""
+    import hashlib
+
+    from apm_cli.utils.sealed_files import seal_image
+    from apm_cli.utils.stat_token import stamp_of
+
+    image = tmp_path / "image"
+    members = {f"skills/{n}/SKILL.md": image / "skills" / n / "SKILL.md" for n in names}
+    for rel, path in members.items():
+        path.parent.mkdir(parents=True)
+        path.write_bytes(f"---\nname: {rel}\n---\n".encode())
+    seal_image(
+        image,
+        {},
+        {rel: hashlib.sha256(p.read_bytes()).hexdigest() for rel, p in members.items()},
+        owner="probe",
+        stamps={rel: stamp_of(os.stat(p)) for rel, p in members.items()},
+        verified_at={rel: time.time_ns() + 10_000_000_000 for rel in members},
+        ctime_is_change_time=True,
+    )
+    return image, members
+
+
+def test_a_reseal_with_fewer_stamps_reverifies_the_members_it_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resealed with a stamp for one member only, the other is hashed on its next
+    read: its trust belonged to the earlier seal."""
+    import hashlib
+
+    from apm_cli.utils.sealed_files import read_sealed, seal_image
+    from apm_cli.utils.stat_token import stamp_of
+
+    image, members = _trusted_image(tmp_path, ("a", "b"))
+    a, b = members["skills/a/SKILL.md"], members["skills/b/SKILL.md"]
+    seal_image(
+        image,
+        {},
+        {rel: hashlib.sha256(p.read_bytes()).hexdigest() for rel, p in members.items()},
+        owner="probe",
+        stamps={"skills/a/SKILL.md": stamp_of(os.stat(a))},
+        verified_at={"skills/a/SKILL.md": time.time_ns() + 10_000_000_000},
+        ctime_is_change_time=True,
+    )
+    hashes: list[int] = []
+    real_sha256 = hashlib.sha256
+    monkeypatch.setattr(hashlib, "sha256", lambda *x: hashes.append(1) or real_sha256(*x))
+
+    assert read_sealed(a, ctime_is_change_time=True) == a.read_bytes()
+    assert hashes == []
+    assert read_sealed(b, ctime_is_change_time=True) == b.read_bytes()
+    assert hashes == [1]
+
+
+def test_a_member_tampered_after_a_stampless_reseal_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a reseal with no stamps, a same-size edit that keeps the old stamp (a
+    coarse filesystem, simulated at os.fstat) is hashed and refused."""
+    import hashlib
+
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed, seal_image
+
+    image, members = _trusted_image(tmp_path, ("a",))
+    member = members["skills/a/SKILL.md"]
+    seal_image(
+        image,
+        {},
+        {"skills/a/SKILL.md": hashlib.sha256(member.read_bytes()).hexdigest()},
+        owner="probe",
+    )
+    coarse = os.stat(member)
+    original = member.read_bytes()
+    with open(member, "r+b") as handle:
+        handle.write(b"x" * len(original))
+    real_fstat = os.fstat
+    monkeypatch.setattr(os, "fstat", lambda fd: coarse if fd >= 0 else real_fstat(fd))
+
+    with pytest.raises(SealedImageChangedError):
+        read_sealed(member, ctime_is_change_time=True)
