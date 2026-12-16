@@ -350,7 +350,11 @@ def test_no_personal_copy_is_retired_before_the_install_verdict(
     argv = {"frozen-refused": ["install", "--frozen"], "dry-run": ["install", "--dry-run"]}
     if path == "policy-refused":
         _unmanaged_policy(scene.world, "personal-verdict", action="deny")
-        unmanaged = scene.world.project / ".github" / "instructions" / "hand.instructions.md"
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        manifest = yaml.safe_load((scene.world.project / "apm.yml").read_text(encoding="utf-8"))
+        team_root = KNOWN_TARGETS[manifest["targets"][0]].root_dir  # from the registry
+        unmanaged = scene.world.project / team_root / "instructions" / "hand.instructions.md"
         unmanaged.parent.mkdir(parents=True, exist_ok=True)
         unmanaged.write_text('---\napplyTo: "**"\n---\n\nBy hand.\n', encoding="utf-8")
 
