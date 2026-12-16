@@ -43,6 +43,7 @@ from tests.integration._target_compile_kit import write_package, write_project
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_github_https_fixture import openssl_executable
 from tests.utils.local_gitlab_policy_https_fixture import local_gitlab_policy_fixture
+from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
     pytest.mark.e2e,
@@ -350,6 +351,8 @@ LIST = {
                 {"transport": str},
             ),
             "source": _LIST_SOURCE,
+            # A personal harness's receipt-only copy (#6608 F1): pinned to true, else absent.
+            "personal?": True,
             "state": str,
             "locations": [
                 {
@@ -1067,6 +1070,49 @@ def test_list_json_keeps_its_document_shape(tmp_path: Path, apm_binary_path: Pat
     assert _seeded_breaks(payload, LIST)
     _assert_nested_breaks(payload, LIST, "duplicates", 0)
     assert _mismatches({**payload, "different_files": [False]}, LIST)
+
+
+def test_list_json_pins_the_personal_harness_additions(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6608 F1: a personal harness's copy adds three schema-1 fields, all pinned:
+    the "personal" location status, item "personal": true and summary.copies.personal."""
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    cli = _Cli(tmp_path, apm_binary_path)
+    # A developer's clone, never CI (which deploys the team only): no runner marker.
+    env = {k: v for k, v in cli.env.subprocess_env().items() if k not in CI_ENV_VARS}
+    subprocess.run(["git", "init", "-q", str(cli.project)], env=env, check=True)
+    factory = LocalPackageFactory(cli.project / "vendor")
+    kit = factory.create("kit", version="1.0.0")
+    factory.add_skill(
+        kit, "kit-skill", "---\nname: kit-skill\ndescription: Kit.\n---\n\nUse kit.\n"
+    )
+    cli.write(
+        "apm.yml",
+        "name: demo\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n  apm: [./vendor/kit]\n",
+    )
+    (cli.project / ".claude").mkdir()  # an untracked project folder: this developer's claude
+
+    installed = cli.run("install", env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    result = cli.run("list", "--format", "json", env=env)
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["schema_version"] == 1
+    mine = [i for i, item in enumerate(payload["items"]) if "personal" in item]
+    assert mine, result.stdout
+    assert all(payload["items"][i]["personal"] is True for i in mine)
+    statuses = {loc["status"] for i in mine for loc in payload["items"][i]["locations"]}
+    assert "personal" in statuses, statuses
+    assert payload["summary"]["copies"]["personal"] >= 1, payload["summary"]
+    assert _mismatches(payload, LIST) == []
+    assert _seeded_breaks(payload, LIST)
+    _assert_nested_breaks(payload, LIST, "items", mine[0])
+    flipped = deepcopy(payload)
+    flipped["items"][mine[0]]["personal"] = False
+    assert _mismatches(flipped, LIST), "item personal is pinned to true"
 
 
 def test_list_json_managed_and_self_reported_sources(tmp_path: Path, apm_binary_path: Path) -> None:
