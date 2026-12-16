@@ -72,6 +72,7 @@
       "guards": [
         "registry-delegation-console-construction",
         "registry-delegation-console-streams",
+        "registry-delegation-interactive-questions",
         "registry-delegation-intentional-stdout",
         "registry-delegation-json-error-source-free"
       ]

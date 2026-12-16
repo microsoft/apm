@@ -4958,6 +4958,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="apm auth --export echoes its line through a stream holding a stale console handle.",
     ),
     MutationCase(
+        guard_id="registry-delegation-interactive-questions",
+        rule_id="registry_delegation.interactive_questions",
+        path="src/apm_cli/commands/cache.py",
+        old='interactive.confirm(f"Remove all cache content in {root}?", default=False)',
+        new='click.confirm(f"Remove all cache content in {root}?", default=False)',
+        intent="A command asks a question directly, under a live display that keeps painting.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-json-error-source-free",
         rule_id="registry_delegation.json_error_source_free",
         path="src/apm_cli/commands/deps/cli.py",

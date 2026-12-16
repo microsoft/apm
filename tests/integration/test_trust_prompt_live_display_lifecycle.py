@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import select
 import subprocess
 import time
@@ -39,7 +40,10 @@ pty = pytest.importorskip("pty")  # no pseudo-terminals on Windows
 _HOOK = '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo guard"}]}]}}\n'
 _QUESTION = b"[y/N]"
 _HOLD_S = 3.0  # the question stays up this long before it is answered
-_CURSOR_UP = b"\x1b[1A"  # a live-display repaint moves the cursor up over the question
+_CURSOR_UP = b"\x1b[1A"
+_ANSI = re.compile(
+    rb"\x1b\[[0-9;?]*[ -/]*[@-~]"
+)  # a live-display repaint moves the cursor up over the question
 
 
 @dataclass(frozen=True)
@@ -53,7 +57,9 @@ def _world(tmp_path: Path) -> tuple[Path, dict[str, str], bytes]:
     """A project depending on ``acme/hooky#v1.0.0``, a git package with one hook."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
     env = isolated.subprocess_env()
-    for name in ("CI", "APM_NON_INTERACTIVE", "APM_PROGRESS", "GITHUB_ACTIONS"):
+    # As for a user: no CI marker and no CA directory, so the shipped entrypoint
+    # records the install verdict around the question.
+    for name in ("CI", "APM_NON_INTERACTIVE", "APM_PROGRESS", "GITHUB_ACTIONS", "SSL_CERT_DIR"):
         env.pop(name, None)
     env.update({"TERM": "xterm-256color", "COLUMNS": "120", "LINES": "40"})
 
@@ -86,10 +92,23 @@ def _world(tmp_path: Path) -> tuple[Path, dict[str, str], bytes]:
 
 def _install_answering(binary: Path, project: Path, env: dict[str, str], answer: bytes) -> _Run:
     """``apm install`` on a pseudo-terminal; answer the trust question after a hold."""
+    return _answering(binary, ("install",), project, env, answer, (_QUESTION,), _HOLD_S)
+
+
+def _answering(
+    binary: Path,
+    args: tuple[str, ...],
+    cwd: Path,
+    env: dict[str, str],
+    answer: bytes,
+    questions: tuple[bytes, ...],
+    hold: float,
+) -> _Run:
+    """Run the CLI on a pseudo-terminal; send *answer* *hold* seconds after a question."""
     controller, worker = pty.openpty()
     proc = subprocess.Popen(
-        (str(binary), "install"),
-        cwd=project,
+        (str(binary), *args),
+        cwd=cwd,
         env=env,
         stdin=worker,
         stdout=worker,
@@ -110,9 +129,10 @@ def _install_answering(binary: Path, project: Path, env: dict[str, str], answer:
             if not chunk:
                 break
             output += chunk
-        if asked_at is None and _QUESTION in output:
-            asked_at, start = time.monotonic(), output.index(_QUESTION) + len(_QUESTION)
-        if asked_at is not None and answered_at is None and time.monotonic() - asked_at >= _HOLD_S:
+        seen = next((question for question in questions if question in output), None)
+        if asked_at is None and seen is not None:
+            asked_at, start = time.monotonic(), output.index(seen) + len(seen)
+        if asked_at is not None and answered_at is None and time.monotonic() - asked_at >= hold:
             held = bytes(output[start:])
             os.write(controller, answer)
             answered_at = time.monotonic()
@@ -191,8 +211,63 @@ def test_a_non_interactive_install_parks_without_a_question(
         check=False,
     )
 
-    output = result.stdout + result.stderr
-    assert result.returncode == 0, output.decode("utf-8", "replace")
-    assert _QUESTION not in output
-    assert b"parked pending approval; install completed without deploying them." in output
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    assert result.stderr == b""
+    # Byte-identical to main (paths, the fixture commit and the duration masked).
+    shown = result.stdout.decode("utf-8").replace(str(tmp_path), "<TMP>")
+    shown = re.sub(r"@[0-9a-f]{8}\b", "@<SHA>", re.sub(r"in \d+\.\d+s", "in <T>s", shown))
+    assert shown == _CI_INSTALL_OUTPUT
     assert _deployed_hook_commands(project) == []
+
+
+_CI_INSTALL_OUTPUT = (
+    "[>] Installing dependencies from apm.yml...\n"
+    "[>] Resolving acme/hooky...\n"
+    "[i] Targets: claude  (source: apm.yml)\n"
+    "  [+] acme/hooky #v1.0.0 @<SHA>\n"
+    "[!] acme/hooky: hooks skipped (not approved in executables.allow). "
+    "Run 'apm approve acme/hooky' to approve its hooks.\n"
+    "  |-- (files unchanged)\n"
+    "[!] 1 package(s) have executable primitives parked pending approval; "
+    "install completed without deploying them.\n"
+    "[i] Trust one: apm approve acme/hooky  |  Inspect: apm policy explain acme/hooky\n"
+    "[i] Added apm_modules/ to .gitignore\n"
+    "\n"
+    "[*] Installed 1 APM dependency in <T>s.\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("args", "golden"),
+    [
+        (
+            ("cache", "clean"),
+            b"Remove all cache content in <TMP>/isolated/cache? [y/N]: n\r\n[i] Aborted.\r\n",
+        ),
+        (
+            ("deps", "clean"),
+            b"[!] This will remove the entire apm_modules/ directory (0 package(s))\r\n"
+            b"Continue? [y/n]: n\r\n[i] Operation cancelled\r\n",
+        ),
+    ],
+    ids=["click-confirm", "rich-confirm"],
+)
+def test_a_migrated_question_prints_byte_for_byte_as_on_main(
+    tmp_path: Path, apm_binary_path: Path, args: tuple[str, ...], golden: bytes
+) -> None:
+    """Control: moving a question behind the owner changes no prompt text or default."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    for name in ("CI", "APM_NON_INTERACTIVE", "APM_PROGRESS", "GITHUB_ACTIONS"):
+        env.pop(name, None)
+    env.update({"TERM": "xterm-256color", "COLUMNS": "120", "LINES": "40"})
+    project = isolated.work_root / "project"
+    (project / "apm_modules" / "acme" / "x").mkdir(parents=True)
+    (project / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="ascii")
+
+    run = _answering(apm_binary_path, args, project, env, b"n\n", (b"[y/N]", b"[y/n]"), 0.3)
+
+    assert run.code == 0, run.output
+    # Every prompt character and default as on main; ANSI styling follows the terminal.
+    shown = _ANSI.sub(b"", run.output).replace(str(tmp_path).encode(), b"<TMP>")
+    assert shown == golden

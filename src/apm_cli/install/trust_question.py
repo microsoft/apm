@@ -22,6 +22,15 @@ def _interactive() -> bool:
     return hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
 
 
+def not_yet_asked(ctx: Any) -> list[Any]:
+    """Blocked executables whose package was not already asked at its gate.
+
+    InstallContext always carries ``trust_asked``; getattr only spares test doubles.
+    """
+    asked = getattr(ctx, "trust_asked", ())
+    return [d for d in ctx.blocked_executables if d.package_name not in asked]
+
+
 def ask_trust_before_deploying(
     ctx: Any, package_name: str, package_info: Any, allow_executables: Any, *, read_only: bool
 ) -> Any:
