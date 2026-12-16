@@ -904,3 +904,53 @@ def test_an_unreadable_marker_is_refusal_evidence_not_an_empty_one(tmp_path: Pat
     assert advice is not None and str(marker) in advice, advice
     assert killed.path.read_bytes() == b"{"
     assert marker.is_symlink()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")
+def test_a_marker_line_that_climbs_out_through_a_link_is_never_read_or_set_aside(
+    tmp_path: Path, monkeypatch
+):
+    """#6649 review (manifest_journal.py:94): a listed name is accepted only in its canonical
+    spelling, so `store/link/../manifest-<key>.json` (lexically in the store, really outside
+    it) is never read, set aside or renamed."""
+    from unittest.mock import MagicMock
+
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest
+
+    source, _deploy, killed = _killed_root_add(tmp_path, monkeypatch)
+    store = killed.path.parent
+    inner = tmp_path / "elsewhere" / "inner"
+    inner.mkdir(parents=True)
+    (store / "link").symlink_to(inner)
+    victim = tmp_path / "elsewhere" / f"manifest-{'c' * 32}.json"
+    victim.write_bytes(b"{")
+    with open(_marker(source), "a", encoding="utf-8") as handle:
+        handle.write(f"{store}/link/../{victim.name}\n")
+
+    replay_abandoned_manifest(source, MagicMock(), source / "apm.yml")
+
+    assert victim.read_bytes() == b"{"
+    assert not victim.with_name(victim.name + ".unreadable").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")
+def test_settling_a_folder_never_unlinks_another_folders_marker_through_a_link(
+    tmp_path: Path, monkeypatch
+):
+    """#6649 review (unfinished_marker.py:209): when S/apm_modules links to T/apm_modules,
+    settling S leaves T's marker in place; only a marker reached without a link is removed."""
+    from apm_cli.install.unfinished_marker import clear
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source, other = tmp_path / "S", tmp_path / "T"
+    (other / "apm_modules").mkdir(parents=True)
+    source.mkdir()
+    _marker(other).write_text("", encoding="utf-8")
+    (source / "apm_modules").symlink_to(other / "apm_modules")
+
+    clear(source, lambda: False)
+    kept = _marker(other).exists()
+    clear(other, lambda: False)
+
+    assert kept
+    assert not _marker(other).exists()
