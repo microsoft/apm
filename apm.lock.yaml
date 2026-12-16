@@ -1,5 +1,5 @@
 lockfile_version: '4'
-apm_version: 0.42.0
+apm_version: 0.40.4
 manifest_targets:
 - copilot
 dependencies:
