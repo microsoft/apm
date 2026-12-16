@@ -408,3 +408,30 @@ def test_a_file_with_no_known_commit_locks_through_ls_remote(tmp_path: Path) -> 
     _assert_pinned_to(world, world.head())
     loose = world.rows()["acme/loose-prompts/prompts/loose.prompt.md"]
     assert loose.get("resolved_commit") == loose_head
+
+
+def test_frozen_refuses_a_file_locked_at_another_commit_than_its_plugin(tmp_path: Path) -> None:
+    """#2818, proposed OpenAPM 0.1.93 req-mf-016 clause (e)(2): a file the plugin lists from
+    its own repository comes from the plugin's snapshot. When apm.lock.yaml records the plugin
+    at commit A and that file at commit B, `apm install --frozen` refuses, naming both commits,
+    and changes nothing."""
+    world = _world(tmp_path)
+    assert world.run("apm install").returncode == 0
+    plugin_commit = world.head()
+    other_commit = world.publish("v2")
+    lock_path = world.project / "apm.lock.yaml"
+    data = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    for row in data["dependencies"]:
+        if row.get("virtual_path") == PROMPT:
+            row["resolved_commit"] = other_commit
+    lock_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    lock_bytes = lock_path.read_bytes()
+    deployed = (world.project / DEPLOYED_PROMPT).read_bytes()
+
+    result = world.run("apm install --frozen")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode != 0, output
+    assert plugin_commit in output and other_commit in output, output
+    assert lock_path.read_bytes() == lock_bytes
+    assert (world.project / DEPLOYED_PROMPT).read_bytes() == deployed

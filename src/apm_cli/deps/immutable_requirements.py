@@ -105,6 +105,8 @@ class ImmutableRequirements:
         """Validate one declared edge before its ref or materialization changes."""
         dep = node.dependency_ref
         self._admitted.setdefault(node.get_id(), node)
+        if dep.pinned_by_parent and self._frozen:
+            self._check_inherited_commit(dep, node)
         if (
             dep.is_local
             or dep.source == "registry"
@@ -132,12 +134,35 @@ class ImmutableRequirements:
         if self._frozen:
             self._check_locked(requirement)
 
+    def _check_inherited_commit(self, dep: DependencyReference, node: DependencyNode) -> None:
+        """--frozen: a child fetched at its parent's commit must be locked at that commit.
+
+        Proposed OpenAPM 0.1.93 req-mf-016 clause (e)(2) (#2818): a same-repository
+        child comes from its declarer's snapshot, so a lock row recording another
+        commit for it is the immutable-requirement conflict, naming both commits.
+        """
+        if not is_full_revision_pin(dep.reference) or self._lockfile is None:
+            return
+        locked = self._lockfile.get_dependency(dep.get_unique_key())
+        recorded = getattr(locked, "resolved_commit", None)
+        if not is_full_revision_pin(recorded):
+            return
+        key = dep.get_unique_key()
+        locked_chain = f"apm.lock.yaml -> {key}@{display_ref(locked.resolved_ref) or 'HEAD'}"
+        self._require_equal(
+            locked_chain,
+            recorded.strip().lower(),
+            self._chain(node),
+            dep.reference.strip().lower(),
+            key,
+        )
+
     def _chain(self, node: DependencyNode) -> str:
         parts = []
         current: DependencyNode | None = node
         while current is not None:
             edge = current.dependency_ref
-            parts.append(f"{edge.get_unique_key()}@{edge.reference or 'HEAD'}")
+            parts.append(f"{edge.get_unique_key()}@{display_ref(edge.reference) or 'HEAD'}")
             current = current.parent
         return " -> ".join([self._root_name, *reversed(parts)])
 
