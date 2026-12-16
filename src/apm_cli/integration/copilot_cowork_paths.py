@@ -90,6 +90,19 @@ def cowork_skills_dir() -> Path | None:
     return root
 
 
+def configured_cowork_skills_dir() -> Path | None:
+    """The skills folder a user chose, as written: the env override, else the config value.
+
+    Unlike :func:`resolve_copilot_cowork_skills_dir` the path is not resolved, so a
+    caller that must refuse a linked location (init's discovery, #6784) sees the link.
+    ``None`` when neither is set (auto-detection applies).
+    """
+    from apm_cli.config import get_copilot_cowork_skills_dir
+
+    chosen = os.environ.get("APM_COPILOT_COWORK_SKILLS_DIR") or get_copilot_cowork_skills_dir()
+    return Path(chosen).expanduser() if chosen else None
+
+
 def resolve_copilot_cowork_skills_dir() -> Path | None:
     """Locate the Cowork skills directory on the current machine.
 

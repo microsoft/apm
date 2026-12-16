@@ -16,7 +16,10 @@ from apm_cli.core.deployment_state import LocatorKind
 from apm_cli.core.scope import manifest_file
 from apm_cli.core.target_detection import SIGNAL_WHITELIST
 from apm_cli.deps.lockfile import LockFile, resolve_lockfile_path_for_read
-from apm_cli.integration.copilot_cowork_paths import CoworkResolutionError
+from apm_cli.integration.copilot_cowork_paths import (
+    CoworkResolutionError,
+    configured_cowork_skills_dir,
+)
 from apm_cli.integration.skill_layout import resolve_skill_layout
 from apm_cli.integration.targets import (
     KNOWN_TARGETS,
@@ -139,12 +142,16 @@ def _as_configured(profile: Any, root: Path, *, user_scope: bool) -> tuple[Path 
     lexical path instead, so a configured root that is a link stays a link (unsafe) and
     one outside the scan root is named, whatever it resolves to.
     """
-    configured = None
+    configured, base = None, root / profile.root_dir
     if user_scope and profile.name in USER_ROOT_VARIABLES:
         configured = configured_user_root(profile.name)
+    elif (dynamic := profile.resolved_deploy_root) is not None:
+        # A chosen Cowork folder is resolved by its resolver; check it as written.
+        chosen = configured_cowork_skills_dir()
+        if chosen is not None and chosen.resolve() == dynamic:
+            configured, base = chosen, dynamic
     if configured is None:
         return None, lambda path: path
-    base = root / profile.root_dir
 
     def lexical(path: Path) -> Path:
         return configured / path.relative_to(base) if path.is_relative_to(base) else path
