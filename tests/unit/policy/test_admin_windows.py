@@ -148,6 +148,30 @@ def test_the_trusted_reader_refuses_what_the_windows_check_refuses(
     assert asked == [policy.stat().st_ino]
 
 
+@pytest.mark.parametrize(
+    ("owner", "trusted"),
+    [
+        pytest.param("S-1-5-21-1326781838-1725453237-3268527573-500", True, id="builtin-admin"),
+        pytest.param("S-1-5-21-1-2-3-500", True, id="domain-admin"),
+        pytest.param(ALICE, False, id="standard-user"),
+        pytest.param("S-1-5-21-1-2-500", False, id="malformed-rid-500"),
+        pytest.param("S-1-5-32-500", False, id="not-an-account-domain"),
+    ],
+)
+def test_the_builtin_administrator_account_counts_as_an_administrator(owner, trusted) -> None:
+    """#6724 Q2: a CI runner's runneradmin is the built-in Administrator (RID 500) and owns
+    the folders it creates; it was refused as "writable by S-1-5-21-...-500", a false
+    refusal on any machine where that account works with admin approval mode off. The
+    one admin-SID owner counts it, as owner and in an access entry; a standard user, or a
+    malformed RID-500 SID, is still refused."""
+    from apm_cli.policy.admin_windows import Ace, trust_problem
+
+    aces = [Ace(*ace) for ace in _standard(_ace(owner, FULL))]
+    problem = trust_problem(owner, aces, system=True, user=None, directory=True)
+
+    assert (problem is None) is trusted, problem
+
+
 # The folders above the system file (#6724 QL fold 2): a user who squats
 # %ProgramData%\apm, or may delete in it, could remove the admin's file.
 _DIR_CASES = {
