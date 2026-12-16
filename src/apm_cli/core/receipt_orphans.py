@@ -274,14 +274,17 @@ def held_orphan_paths(
     """The leftovers ``audit --ci`` reports orphaned and ``install --frozen`` refuses on (I3).
 
     The one predicate both gates share: unedited receipted files under the
-    project-relative *targets* that *lockfile* no longer claims.
+    project-relative *targets* that *lockfile* no longer claims. This clone's
+    proven personal files are its own, never leftovers (#5955 (c)).
     """
     from apm_cli.core.scope import InstallScope
+    from apm_cli.install.overlay_state import excluded_personal_files
 
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     project = [target for target in targets if target.managed_deploy_root is None]
     orphans = receipt_orphans(deploy_root, scope, lockfile, targets=project)
-    return [orphan.path for orphan in orphans if orphan.held]
+    personal = frozenset() if user_scope else excluded_personal_files(deploy_root)
+    return [orphan.path for orphan in orphans if orphan.held and orphan.path not in personal]
 
 
 def lockless_leftovers(
