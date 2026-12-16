@@ -688,8 +688,12 @@ def block_would_change(project_root: Path) -> bool:
 
 
 def decided_noop(project_root: Path, noop: str) -> str:
-    """The fast path's decide-seam no-op, unless the block would change (#6415)."""
-    if block_would_change(project_root):
+    """The fast path's decide-seam no-op, unless the block would change (#6415).
+
+    A frozen run (explicit or CI-implied; ``note_frozen_run`` has already heard the
+    disposition) never writes the block, so for it a stale block is still a no-op.
+    """
+    if not _FROZEN_RUN and block_would_change(project_root):
         return "a change (the .gitattributes block would change)"
     return noop
 
