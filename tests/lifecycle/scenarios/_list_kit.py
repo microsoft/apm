@@ -163,10 +163,11 @@ class Scene:
         declared = (manifest or {}).get("targets")
         return declared is not None and self.target not in declared
 
-    def recorded(self) -> list[str]:
+    def recorded(self, personal: bool | None = None) -> list[str]:
         """The deploy-root-relative paths the install recorded for the package: the lock
-        row's, or for a personal harness the clone's overlay receipt (never the lock)."""
-        if self.personal:
+        row's, or for a personal harness the clone's overlay receipt (never the lock).
+        *personal* overrides the reading (a harness that left the team is neither)."""
+        if self.personal if personal is None else personal:
             files = receipt_files(self.world)
             mine = listed_paths(
                 rel for rel, entry in files.items() if entry.get("harness") == self.target
@@ -181,9 +182,18 @@ class Scene:
         assert recorded, f"[{self.target}/{self.scope}] the lock row records no path"
         return recorded
 
-    def expected_paths(self, state: str = "ok", changed: dict[str, str] | None = None) -> dict:
+    def expected_paths(
+        self,
+        state: str = "ok",
+        changed: dict[str, str] | None = None,
+        *,
+        personal: bool | None = None,
+    ) -> dict:
         changed = changed or {}
-        return {_real(self.deploy_root / rel): changed.get(rel, state) for rel in self.recorded()}
+        return {
+            _real(self.deploy_root / rel): changed.get(rel, state)
+            for rel in self.recorded(personal)
+        }
 
     def list_json(self, *extra: str) -> tuple[ArtifactSnapshotSet, CommandResult]:
         before = self.snapshot()

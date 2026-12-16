@@ -342,8 +342,9 @@ def test_hc_list_14(lifecycle_world: World, target, scope) -> None:
     scene.set_targets(other)
     scene.apm("install")
     scene.target = target
-    # The list follows the ledger the target change left, never a stale one.
-    after_change = scene.expected_paths()
+    # The list follows the ledger the target change left, never a stale one. The
+    # dropped harness left the team and is no personal one: the lock is the ledger.
+    after_change = scene.expected_paths(personal=False)
     before, result = scene.list_json(*_scope_flag(scope))
     scene.check_witness(
         "HC-LIST-14", before, result, Evidence(json_equal={"@apm_paths": after_change})
