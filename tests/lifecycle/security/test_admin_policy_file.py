@@ -148,6 +148,11 @@ def test_a_required_admin_file_that_cannot_load_fails_closed_with_one_error(
     assert result.returncode == 1, _output(result)
     named = [line for line in _output(result).splitlines() if "[x]" in line and admin.name in line]
     assert len(named) == 1, _output(result)
+    # The seam is named as the test seam, never as an admin file (QL seam condition).
+    assert f"test seam: {admin}" in named[0], named
+    assert "admin policy" not in named[0], named
+    if flaw == "missing":
+        assert ADMIN_ENV in named[0], named
     assert "APM_POLICY_SOURCE" not in _output(result), _output(result)
     assert not _deployed(world, "user")
 
@@ -171,6 +176,28 @@ def test_a_host_qualified_extends_in_the_admin_file_is_refused_without_a_fetch(
     named = [line for line in _output(result).splitlines() if "[x]" in line and admin.name in line]
     assert len(named) == 1 and "cross-host reference rejected" in named[0], _output(result)
     assert not [e for e in world.services.egress_log() if e.get("host") == SOURCE_HOST]
+    assert not _deployed(world, "user")
+
+
+@pytest.mark.parametrize("ref", ["acme/policy", "acme"])
+def test_a_shorthand_extends_in_the_admin_file_is_refused_without_a_fetch(
+    lifecycle_world: World, ref: str
+) -> None:
+    """The admin file is a local leaf: shorthand ``owner/repo`` or ``org`` would fetch
+    from the default host, so it is refused at parse and nothing leaves the machine.
+    Control: a project policy's shorthand extends still resolves
+    (test_content_types_policy::test_an_inherited_allow_list_only_narrows_by_kind)."""
+    world = lifecycle_world
+    admin = _admin_file(world, {"name": "admin", "version": "1.0", "extends": ref})
+
+    result = _install(world, "user")
+
+    assert result.returncode == 1, _output(result)
+    said = _output(result)
+    named = [line for line in said.splitlines() if "[x]" in line and admin.name in line]
+    assert len(named) == 1, said
+    assert "cross-host reference rejected" in named[0] and ref in named[0], named
+    assert world.services.egress_log() == [], world.services.egress_log()
     assert not _deployed(world, "user")
 
 
