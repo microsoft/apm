@@ -3370,6 +3370,14 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/deps/same_repo_pin.py::refusal_detail | apm update",
+      "command": "apm update",
+      "placeholders": [],
+      "catalog": [
+        "same-repo-child-unpinned"
+      ]
+    },
+    {
       "id": "src/apm_cli/deps/transport_selection.py::<module> | apm config set allow-protocol-fallback true",
       "command": "apm config set allow-protocol-fallback true",
       "placeholders": [],
@@ -3892,7 +3900,9 @@
     {
       "id": "src/apm_cli/install/local_edits.py::local_edit_hint | apm install",
       "command": "apm install",
-      "placeholders": []
+      "placeholders": [],
+      "step": "J12:1",
+      "outcome": "the next apm install overwrites the edited deployed skill, as the hint says: SKILL.md lacks the local note and has the locked 'Use p-skill.'"
     },
     {
       "id": "src/apm_cli/install/local_edits.py::merged_entry_remediation | apm install",
@@ -5613,12 +5623,23 @@
       ]
     },
     {
+      "id": "src/apm_cli/marketplace/shared_source.py::shared_source_message | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "step": "J07:11",
+      "outcome": "the user lockfile records the declaration kept: ~/.apm/apm.lock.yaml has discovered_via: lifecycle-mirror and no longer lifecycle-market"
+    },
+    {
       "id": "src/apm_cli/marketplace/shared_source.py::shared_source_message | apm update",
       "command": "apm update",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/marketplace/shared_source.py::shared_source_message | apm update -g",
+      "command": "apm update -g",
       "placeholders": [],
-      "catalog": [
-        "marketplace-shared-source"
-      ]
+      "step": "J07:12",
+      "outcome": "the refused user-scope update passes and keeps the recorded declaration: ~/.apm/apm.lock.yaml has discovered_via: lifecycle-mirror and no longer lifecycle-market"
     },
     {
       "id": "src/apm_cli/marketplace/source_identity.py::_reject_conflicting_host | apm marketplace add {source}",
@@ -6271,9 +6292,14 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/registry/client.py::SimpleRegistryClient._refuse_direct_egress_when_proxy_only | apm config set mcp-registry-url",
-      "command": "apm config set mcp-registry-url",
-      "placeholders": []
+      "id": "src/apm_cli/registry/client.py::SimpleRegistryClient._refuse_direct_egress_when_proxy_only | apm config set mcp-registry-url <url>",
+      "command": "apm config set mcp-registry-url <url>",
+      "placeholders": [
+        "<url>"
+      ],
+      "catalog": [
+        "mcp-registry-url-set"
+      ]
     },
     {
       "id": "src/apm_cli/registry/client.py::mcp_registry_recovery_hint | apm config get mcp-registry-url",

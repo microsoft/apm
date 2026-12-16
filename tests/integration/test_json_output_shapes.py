@@ -40,6 +40,7 @@ from apm_cli.core.deployment_state import (
 from apm_cli.deps.lockfile import LOCKFILE_NAME, LockedDependency, LockFile
 from apm_cli.utils.content_hash import compute_file_hash
 from tests.integration._target_compile_kit import write_package, write_project
+from tests.utils.audit_ci_schema import audit_ci_schema_errors
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_github_https_fixture import openssl_executable
 from tests.utils.local_gitlab_policy_https_fixture import local_gitlab_policy_fixture
@@ -850,6 +851,7 @@ def test_audit_json_keeps_its_scan_report_shape(
     payload = json.loads(result.stdout)
     assert bool(payload["findings"]) is hidden
     assert _mismatches(payload, AUDIT_SCAN) == []
+    assert audit_ci_schema_errors(payload)
     assert _seeded_breaks(payload, AUDIT_SCAN)
     if hidden:
         (finding,) = payload["findings"]
@@ -887,7 +889,9 @@ def test_audit_json_structured_prompt(tmp_path: Path, apm_binary_path: Path, ci:
         assert check["primitive_coverage"]
         (finding,) = check["content_findings"]
         spec = AUDIT_CI
+        assert audit_ci_schema_errors(payload) == []
     else:
+        assert audit_ci_schema_errors(payload)
         assert payload["coverage"]["primitives"]
         (finding,) = payload["findings"]
         spec = AUDIT_SCAN
@@ -907,6 +911,7 @@ def test_audit_ci_json_keeps_its_check_report_shape(tmp_path: Path, apm_binary_p
     assert result.returncode == 0, result.stdout + result.stderr
     payload = json.loads(result.stdout)
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
 
 
@@ -923,6 +928,7 @@ def test_audit_ci_json_drift_findings(tmp_path: Path, apm_binary_path: Path) -> 
     payload = json.loads(result.stdout)
     assert payload["drift"]["drift"], result.stdout
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
     _assert_nested_breaks(payload, AUDIT_CI, "drift", "drift", 0)
 
@@ -939,6 +945,7 @@ def test_audit_ci_json_lockfile_remedies(tmp_path: Path, apm_binary_path: Path) 
     assert failed["passed"] is False and failed["details"]
     assert failed["remediation"] == failed["remediations"][0]
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
     _assert_nested_breaks(payload, AUDIT_CI, "checks", index, "remediation")
     _assert_nested_breaks(payload, AUDIT_CI, "checks", index, "remediations", 0)
@@ -967,6 +974,7 @@ def test_audit_ci_json_policy_chain(tmp_path: Path, apm_binary_path: Path) -> No
     payload = json.loads(result.stdout)
     assert len(payload["policy"]["chain"]) == 2
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
     payload["policy"]["chain"] = [False]
     assert _mismatches(payload, AUDIT_CI)
@@ -989,6 +997,7 @@ def test_audit_ci_json_policy_attribution(tmp_path: Path, apm_binary_path: Path)
         {"detail_index": 0, "rule": "dependencies.deny", "basis": "direct", "sources": [0]}
     ]
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
     _assert_nested_breaks(payload, AUDIT_CI, "checks", index, "policy_attribution", 0)
     checks[index]["policy_attribution"][0]["sources"] = ["0"]
@@ -1008,6 +1017,7 @@ def test_audit_ci_json_uncertifiable_lock(tmp_path: Path, apm_binary_path: Path)
     assert payload["passed"] is False and "policy" not in payload
     assert payload["summary"]["warned"] == 0 and "warned" not in check
     assert _mismatches(payload, AUDIT_CI_REFUSAL) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI_REFUSAL)
     _assert_nested_breaks(payload, AUDIT_CI_REFUSAL, "summary")
     assert _mismatches(payload, AUDIT_CI)
@@ -1026,6 +1036,7 @@ def test_audit_json_unexpected_error_keeps_its_error_envelope_shape(
     payload = json.loads(result.stdout)
     assert payload["ok"] is False
     assert _mismatches(payload, AUDIT_ERROR) == []
+    assert audit_ci_schema_errors(payload)
     assert _seeded_breaks(payload, AUDIT_ERROR)
 
 
@@ -1045,6 +1056,7 @@ def test_audit_json_click_and_exit_errors_keep_the_error_envelope_shape(
     payload = json.loads(result.stdout)
     assert payload["ok"] is False
     assert _mismatches(payload, AUDIT_ERROR) == []
+    assert audit_ci_schema_errors(payload)
     assert _seeded_breaks(payload, AUDIT_ERROR)
 
 
