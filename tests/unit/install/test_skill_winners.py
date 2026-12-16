@@ -830,3 +830,23 @@ def test_an_external_root_target_ranks_members_under_its_encoded_root(tmp_path) 
     decision = member_writers(_tie("a", "b"), listings, plans)["review"]
 
     assert decision.writer("SKILL.md", "cowork://skills") == "a"
+
+
+def test_a_withheld_external_root_member_is_not_kept_by_the_tie_loser(tmp_path) -> None:
+    """#6662 review: a cowork member withheld as ``cowork://skills/...`` is matched from
+    its absolute path, so the loser never keeps (re-claims) the writer's file."""
+    from apm_cli.install.skill_winners import keeps_skipped_member
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+
+    cowork_root = tmp_path / "cowork" / "skills"
+    target = SimpleNamespace(name="copilot-cowork", managed_deploy_root=cowork_root)
+    integrator = SkillIntegrator()
+    integrator._materialization_session = SimpleNamespace(root=tmp_path / "project")
+    integrator._skill_targets = [target]
+    member = cowork_root / "review" / "SKILL.md"
+    withheld = integrator._skill_path_entry(member, tmp_path / "project")
+    assert withheld.startswith("cowork://")
+    integrator.skill_tie_withheld = {withheld}
+
+    assert not keeps_skipped_member(integrator, member)
+    assert keeps_skipped_member(integrator, cowork_root / "review" / "own.md")
