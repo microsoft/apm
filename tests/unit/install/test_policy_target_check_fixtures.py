@@ -244,3 +244,19 @@ class TestWithFixtures:
 # =====================================================================
 # Test: no logger (defensive)
 # =====================================================================
+
+
+def test_a_personal_harness_is_judged_by_the_target_policy_like_a_team_one() -> None:
+    # #6608 review: a home-detected personal cursor must not slip past allow=[claude].
+    policy = ApmPolicy(
+        name="p",
+        version="1",
+        enforcement="block",
+        compilation=CompilationPolicy(target=CompilationTargetPolicy(allow=("claude",))),
+    )
+    ctx = _make_ctx(manifest_target="claude", policy_fetch=_FakePolicyFetch(policy=policy))
+    run(ctx)  # the team set alone is allowed
+
+    ctx.personal_targets = ("cursor",)
+    with pytest.raises(PolicyViolationError):
+        run(ctx)

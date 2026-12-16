@@ -3195,8 +3195,9 @@
       "conformance_class": "consumer",
       "id": "req-tg-001",
       "keyword": "MUST",
+      "partial": "amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile; team targets still activate only by registered predicates",
       "section": "8.4",
-      "status": "active",
+      "status": "partial",
       "test_count": 12,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_target_detection_predicate_binding",
@@ -3217,34 +3218,38 @@
       "behavioral_tests": [
         "tests/spec_conformance/test_claude_cleanup_roots.py::test_claude_cleanup_writes_only_to_selected_registered_root",
         "tests/spec_conformance/test_manifest_reqs.py::test_kiro_prompt_uses_registered_root_and_filename[InstallScope.PROJECT]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_kiro_prompt_uses_registered_root_and_filename[InstallScope.USER]"
+        "tests/spec_conformance/test_manifest_reqs.py::test_kiro_prompt_uses_registered_root_and_filename[InstallScope.USER]",
+        "tests/spec_conformance/test_team_targets_overlay_reqs.py::test_a_personal_harness_deploys_only_under_its_registered_roots"
       ],
       "conformance_class": "consumer",
       "id": "req-tg-002",
       "keyword": "MUST",
       "section": "8.5",
       "status": "active",
-      "test_count": 4,
+      "test_count": 5,
       "tests": [
         "tests/spec_conformance/test_claude_cleanup_roots.py::test_claude_cleanup_writes_only_to_selected_registered_root",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_deploys_only_under_registered_roots",
         "tests/spec_conformance/test_manifest_reqs.py::test_kiro_prompt_uses_registered_root_and_filename[InstallScope.PROJECT]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_kiro_prompt_uses_registered_root_and_filename[InstallScope.USER]"
+        "tests/spec_conformance/test_manifest_reqs.py::test_kiro_prompt_uses_registered_root_and_filename[InstallScope.USER]",
+        "tests/spec_conformance/test_team_targets_overlay_reqs.py::test_a_personal_harness_deploys_only_under_its_registered_roots"
       ]
     },
     {
       "behavioral_tests": [
-        "tests/integration/test_skill_integration.py::TestSkillInstallIntegration::test_install_creates_correct_structure"
+        "tests/integration/test_skill_integration.py::TestSkillInstallIntegration::test_install_creates_correct_structure",
+        "tests/spec_conformance/test_team_targets_overlay_reqs.py::test_a_team_harness_with_skills_gets_the_converged_skill_root"
       ],
       "conformance_class": "consumer",
       "id": "req-tg-003",
       "keyword": "MUST",
       "section": "8.5",
       "status": "active",
-      "test_count": 2,
+      "test_count": 3,
       "tests": [
         "tests/integration/test_skill_integration.py::TestSkillInstallIntegration::test_install_creates_correct_structure",
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_deploys_skills_to_agents_skills"
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_deploys_skills_to_agents_skills",
+        "tests/spec_conformance/test_team_targets_overlay_reqs.py::test_a_team_harness_with_skills_gets_the_converged_skill_root"
       ]
     },
     {
@@ -3604,8 +3609,8 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 110,
-      "partial": 3,
+      "active": 109,
+      "partial": 4,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,

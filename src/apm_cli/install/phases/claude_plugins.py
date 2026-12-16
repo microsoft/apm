@@ -27,6 +27,14 @@ if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
 
 
+def _team_targets(ctx: InstallContext) -> list:
+    """The run's targets minus its personal ones (#6608): a personal target never
+    gets a native plugin or a merged-settings declaration."""
+    from apm_cli.install.harness_overlay import is_personal_target
+
+    return [t for t in ctx.targets or () if not is_personal_target(ctx, t.name)]
+
+
 def _refuse_retained_loose_claude_files(ctx: InstallContext) -> None:
     """Refuse native activation beside package-owned loose files of its harnesses.
 
@@ -42,7 +50,7 @@ def _refuse_retained_loose_claude_files(ctx: InstallContext) -> None:
     if not plugins or not retained:
         return
     for key in sorted(plugins):
-        native = [t for t in ctx.targets or () if t.name in plugins[key].harnesses]
+        native = [t for t in _team_targets(ctx) if t.name in plugins[key].harnesses]
         if not native:
             continue
         prefixes, schemes = install_governance(native)
@@ -97,7 +105,7 @@ def run(ctx: InstallContext) -> None:
             lockfile=committed,
             prepared=ctx.claude_native_plugins,
             deploy_root=ctx.project_root,
-            run_targets=frozenset(target.name for target in ctx.targets or ()),
+            run_targets=frozenset(target.name for target in _team_targets(ctx)),
             logger=ctx.logger,
             dry_run=ctx.dry_run,
             rejected=frozenset(ctx.native_rejected_names),
@@ -202,7 +210,7 @@ def _planned_declarations(
         lockfile=staged,
         prepared=ctx.claude_native_plugins,
         deploy_root=ctx.project_root,
-        run_targets=frozenset(target.name for target in ctx.targets or ()),
+        run_targets=frozenset(target.name for target in _team_targets(ctx)),
         retired_harnesses=retired,
     )
     return _record_declared(staged, planned)
