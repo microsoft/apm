@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -37,7 +38,7 @@ from ...core.target_catalog import (
 )
 from ...core.target_detection import TargetParamType, should_compile_agents_md
 from ...deps.lockfile_write_authority import LockfileWriter, lockfile_writer
-from ...install.locking import serialized_lifecycle_unless
+from ...install.locking import lifecycle_operation, serialized_lifecycle_unless
 from ...primitives.discovery import clear_discovery_cache, discover_primitives
 from ...utils import perf_stats
 from ...utils.console import (
@@ -1804,40 +1805,43 @@ def compile(  # noqa: PLR0913 -- Click handler
             )
             return
 
-        team_target, personal_only = _team_compile_target(target, source_root)
-        if not personal_only:
-            _run_compilation(
-                logger,
-                team_target,
-                output,
+        # One lifecycle lock spans the split and both phases (the inner phases
+        # re-enter it), so a concurrent `targets` change cannot land between them.
+        with nullcontext() if dry_run else lifecycle_operation():
+            team_target, personal_only = _team_compile_target(target, source_root)
+            if not personal_only:
+                _run_compilation(
+                    logger,
+                    team_target,
+                    output,
+                    dry_run,
+                    no_links,
+                    chatmode,
+                    with_constitution,
+                    single_agents,
+                    verbose,
+                    local_only,
+                    clean,
+                    no_dedup,
+                    source_root=source_root,
+                    run_scripts=run_scripts,
+                )
+            prepare = None
+            if personal_only and run_scripts:
+
+                def prepare() -> None:
+                    _pre_compile_then_validate(logger, verbose, source_root, clean=clean, run=True)
+
+            _compile_personal_instructions(
+                target,
                 dry_run,
-                no_links,
-                chatmode,
-                with_constitution,
-                single_agents,
-                verbose,
-                local_only,
-                clean,
-                no_dedup,
-                source_root=source_root,
-                run_scripts=run_scripts,
+                source_root,
+                redirected=bool(root),
+                local_only=local_only,
+                no_links=no_links,
+                with_constitution=with_constitution,
+                prepare=prepare,
             )
-        prepare = None
-        if personal_only and run_scripts:
-
-            def prepare() -> None:
-                _pre_compile_then_validate(logger, verbose, source_root, clean=clean, run=True)
-
-        _compile_personal_instructions(
-            target,
-            dry_run,
-            source_root,
-            redirected=bool(root),
-            local_only=local_only,
-            no_links=no_links,
-            with_constitution=with_constitution,
-            prepare=prepare,
-        )
 
     except ImportError as e:
         logger.error(f"Compilation module not available: {e}")
