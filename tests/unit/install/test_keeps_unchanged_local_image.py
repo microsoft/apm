@@ -130,6 +130,31 @@ def test_a_legacy_lock_still_compares_the_unambiguous_digest(tmp_path: Path) -> 
     assert ctx.kept_local_images == {}
 
 
+@_KEEPS
+def test_a_legacy_lock_digest_comes_from_the_bytes_the_keep_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A v1-3 lock records the legacy stream, which reads the image once more: a
+    manifest edited between the keep's verified read and that pass would be recorded
+    under the edited digest while the seal serves the verified bytes, so the image
+    is recopied instead."""
+    from apm_cli.utils import content_hash
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    real = content_hash.compute_package_digests
+
+    def edit_then_hash(path, *args, **kwargs):
+        (image / "apm.yml").write_text("name: noop-kit\nversion: 9.9.9\n", encoding="utf-8")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(content_hash, "compute_package_digests", edit_then_hash)
+    ctx = _ctx(framed=False)
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 def test_a_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
     """chmod +x on a source file changes what the copier writes, so the image is recopied."""
