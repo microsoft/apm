@@ -129,7 +129,8 @@ def seal_image(
     where ctime is the creation time no token is trusted and every read hashes.
     *host_clock* says whether this host's clock stamps *root*'s filesystem
     (default: one :func:`apm_cli.utils.stat_token.clock_is_host` per seal); only
-    then may a fine-grained stamp age out in the short window.
+    then is a stamp trusted (a fine-grained one after the short window), so a
+    member on a filesystem stamped by another clock is hashed on every read.
     *owner* names the plugin in a refusal. *stamps* (relative path ->
     ``(st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns)`` of the file the digest
     was taken from) lets

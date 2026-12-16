@@ -64,6 +64,7 @@ from apm_cli.utils.path_security import (
     resolve_for_containment,
     safe_rmtree,
 )
+from apm_cli.utils.stat_token import stamp_of
 from apm_cli.utils.yaml_io import load_frontmatter
 
 # ---------------------------------------------------------------------------
@@ -814,22 +815,12 @@ def _paired_files(written, image, manifest_name: str) -> dict[str, tuple] | None
                 digest, kept = _hash_if_equal(source_file, image_file, keep_bytes=keep_bytes)
                 # The stamp must describe the bytes hashed: an edit landing during
                 # the read moves the descriptor's stamp, so the image is recopied.
-                if _stamp(os.fstat(image_file.fileno())) != _stamp(status):
+                if stamp_of(os.fstat(image_file.fileno())) != stamp_of(status):
                     return None
         if digest is None:
             return None
-        proven[rel] = (digest, _stamp(status), kept, read_at)
+        proven[rel] = (digest, stamp_of(status), kept, read_at)
     return proven
-
-
-def _stamp(status: os.stat_result) -> tuple[int, int, int, int, int]:
-    """The seal stamp of an image file: (st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns).
-
-    ctime cannot be set from user space, so a same-size rewrite whose mtime is put
-    back still changes the stamp. Residual: on a coarse-timestamp filesystem a
-    same-size write inside one tick is unseen (the racy guard hashes such files).
-    """
-    return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
 
 
 def _hash_if_equal(source_file, image_file, *, keep_bytes: bool = False):

@@ -14,6 +14,7 @@ from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
 from apm_cli.utils.paths import portable_relpath
+from apm_cli.utils.sealed_probe import read_package_text
 from apm_cli.utils.yaml_io import load_frontmatter, loads_frontmatter
 
 if TYPE_CHECKING:
@@ -45,7 +46,7 @@ class PromptIntegrator(BaseIntegrator):
         try:
             if source.is_symlink():
                 raise ValueError("symlink source")
-            post = loads_frontmatter(source.read_text(encoding="utf-8"), preserve_body=True)
+            post = loads_frontmatter(read_package_text(source), preserve_body=True)
         except (OSError, UnicodeError, ValueError, yaml.YAMLError) as exc:
             warn(f"Skipping Kiro prompt {source.name}: {exc}. Fix the source prompt and reinstall.")
             return None
@@ -96,7 +97,7 @@ class PromptIntegrator(BaseIntegrator):
         """
         if source.is_symlink():
             raise ValueError(f"Refusing to read symlink source: {source}")
-        content = source.read_text(encoding="utf-8")
+        content = read_package_text(source)
         content, links_resolved = self.resolve_links(content, source, target)
         write_text_lf(target, content)
         return links_resolved

@@ -37,6 +37,7 @@ from apm_cli.primitives.models import resolve_user_invocable
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
 from apm_cli.utils.paths import portable_relpath
+from apm_cli.utils.sealed_probe import read_package_text
 from apm_cli.utils.yaml_io import (
     frontmatter_scalar_texts,
     load_yaml_str,
@@ -640,7 +641,7 @@ class AgentIntegrator(BaseIntegrator):
         """
         if source.is_symlink():
             raise ValueError(f"Refusing to read symlink source: {source}")
-        content = source.read_text(encoding="utf-8")
+        content = read_package_text(source)
         if plugin_mode:
             content = with_plugin_agent_mode(content)
         return self.resolve_links(content, source, target)
@@ -724,7 +725,7 @@ class AgentIntegrator(BaseIntegrator):
         if source.is_symlink():
             return
         try:
-            content = source.read_text(encoding="utf-8")
+            content = read_package_text(source)
         except OSError:
             return
         fm_match = AgentIntegrator._FRONTMATTER_RE.match(content)
@@ -759,7 +760,7 @@ class AgentIntegrator(BaseIntegrator):
         if diagnostics is None or source.is_symlink():
             return
         try:
-            content = source.read_text(encoding="utf-8")
+            content = read_package_text(source)
         except OSError:
             return
         fm_match = AgentIntegrator._FRONTMATTER_RE.match(content)
@@ -1044,7 +1045,7 @@ class AgentIntegrator(BaseIntegrator):
         import toml as _toml
 
         if content is None:
-            content = source.read_text(encoding="utf-8")
+            content = read_package_text(source)
 
         name = source.stem
         if name.endswith(".agent"):
@@ -1227,7 +1228,7 @@ class AgentIntegrator(BaseIntegrator):
         if source.is_symlink():
             raise ValueError(f"Refusing to read symlink source: {source}")
 
-        content = source.read_text(encoding="utf-8")
+        content = read_package_text(source)
         body = content
         out_fm: dict = {}
 
@@ -1513,7 +1514,7 @@ class AgentIntegrator(BaseIntegrator):
         problem = None
         try:
             # The shared parser also strips a leading BOM, which Gemini accepts.
-            post = loads_frontmatter(source.read_text(encoding="utf-8"), preserve_body=True)
+            post = loads_frontmatter(read_package_text(source), preserve_body=True)
             fm, body = post.metadata, post.content
         except yaml.YAMLError:
             problem = "frontmatter is not valid YAML"
