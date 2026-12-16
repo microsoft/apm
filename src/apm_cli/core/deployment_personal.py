@@ -61,6 +61,8 @@ def adopt_personal_receipts(
         owner, content_hash, stamp, verified_at = claim
         if record.active_owner != owner or record.content_hash != content_hash:
             continue
+        if locked and not any(_same_claim(entry, owner, content_hash) for entry in locked):
+            continue  # the lock claims the path for another owner or other bytes: it wins
         path = Path(physical)
         held = _token_holds(path, stamp, verified_at) or session._holds(path, record)
         if held or locked:
@@ -78,6 +80,11 @@ def adopt_personal_receipts(
         for folder in skill_dir_entry(path, session.root, record.locator.target, targets):
             folders[folder] = folders.get(folder, True) and (held or not os.path.lexists(path))
     return frozenset(adopted | {folder for folder, apm in folders.items() if apm})
+
+
+def _same_claim(entry: Any, owner: str, content_hash: str) -> bool:
+    recorded = getattr(entry, "content_hash", None)
+    return getattr(entry, "active_owner", None) == owner and recorded in (None, content_hash)
 
 
 def _token_holds(path: Path, stamp: tuple[int, ...], verified_at: int) -> bool:

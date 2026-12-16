@@ -156,6 +156,30 @@ def test_a_lock_claim_wins_over_the_overlay(tmp_path: Path) -> None:
     assert session._bindings == {}
 
 
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_pulled_lock_claim_of_the_same_bytes_binds_this_clones_copy(
+    tmp_path: Path, edited: bool
+) -> None:
+    # #6608 P3: a teammate's lock claims the path for the same owner and bytes, and
+    # this installation holds only a stale binding. The receipt proves the clone
+    # wrote it: bound (an edited copy too, kept by the deploy), never unprovable.
+    root, path, record, digest = _world(tmp_path)
+    session = _session(root, path, record)
+    session._claims[_RULE] = [record]
+    session._bindings["k"] = [_OWNER, "[]"]
+    claims = _claim(path, digest, time.time_ns() + _LATER)
+    if edited:
+        path.write_bytes(b"rule\nmy edit\n")
+    kept: set[str] = set()
+
+    adopted = adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]], kept)
+
+    assert session._bindings["k"] == [_OWNER, f"sig:{_RULE}"]
+    assert session._claims[_RULE] == [record]
+    assert (_RULE in adopted) is not edited
+    assert kept == ({_RULE} if edited else set())
+
+
 def _git_project(path: Path) -> Path:
     """A checkout as APM reads it without running git: its own ``.git`` folder."""
     (path / ".git").mkdir(parents=True)
