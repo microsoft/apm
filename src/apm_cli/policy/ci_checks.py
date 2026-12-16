@@ -1416,6 +1416,7 @@ def _check_drift(
         diff_scratch_against_project,
         run_replay,
     )
+    from ..install.drift_records import ServedDestinationChangedError as ServedChanged
     from ..install.errors import PolicyViolationError
     from ..install.phases.local_content import LocalPackageError
     from ..integration.targets import resolve_audit_targets
@@ -1437,7 +1438,7 @@ def _check_drift(
 
         try:
             scratch = run_replay(config, logger)
-        except (AgentPluginDeploymentBoundaryError, CodexNativeError) as exc:
+        except (AgentPluginDeploymentBoundaryError, CodexNativeError, ServedChanged) as exc:
             return (
                 CheckResult(
                     name="drift",

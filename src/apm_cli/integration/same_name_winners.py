@@ -21,8 +21,8 @@ from pathlib import Path
 from typing import Any
 from weakref import WeakKeyDictionary
 
-_UNRANKED = 1 << 30
-Rank = tuple[int, int]
+# A package's place in install/skill_winners.PrecedenceIndex: (depth, declared index, key).
+Rank = tuple[int, int, str]
 # Claimed path -> (owning dependency key, its rank, retained), per run (the run's
 # materialization session); a retained claim is a lock owner this run does not integrate.
 _CLAIMS: WeakKeyDictionary[Any, dict[str, tuple[str, Rank | None, bool]]] = WeakKeyDictionary()
@@ -69,7 +69,7 @@ def integration_order(ctx: Any, deps: Sequence[Any]) -> list[Any]:
     The run's ranks are recorded for its claims, and every package of the current
     graph this run does not integrate claims the paths its lock entry records.
     """
-    from apm_cli.install.skill_winners import _graph_entries, declaration_order
+    from apm_cli.install.skill_winners import PrecedenceIndex, _graph_entries, declaration_order
 
     graph = getattr(ctx, "dependency_graph", None)
     tree = getattr(graph, "dependency_tree", None)
@@ -82,7 +82,8 @@ def integration_order(ctx: Any, deps: Sequence[Any]) -> list[Any]:
     declared = declaration_order(
         package.get_all_apm_dependencies() if package else (), lockfile, _graph_entries(graph)
     )
-    ranks = {key: (level, declared.get(key, _UNRANKED)) for key, level in depth.items()}
+    index = PrecedenceIndex(depth, declared)
+    ranks = {key: index.rank(key) for key in depth}
     skill = getattr(ctx, "integrators", {}).get("skill")
     session = getattr(skill, "_materialization_session", None)
     if session is not None:
@@ -91,14 +92,9 @@ def integration_order(ctx: Any, deps: Sequence[Any]) -> list[Any]:
         root = getattr(ctx, "project_root", None)
         if root is not None and _frozen(ctx):
             # A frozen install reproduces the lock: its recorded owners hold their paths.
-            _seed_recorded(session, lockfile, Path(root).resolve(), ranks)
+            _seed_recorded(session, lockfile, Path(root).resolve(), index)
         _seed_retained(session, ranks, integrated, lockfile, root)
-
-    def rank(item: tuple[int, Any]) -> tuple[int, int, int]:
-        index, dep_ref = item
-        return (*ranks.get(dep_ref.get_unique_key(), (_UNRANKED, _UNRANKED)), index)
-
-    return [dep_ref for _, dep_ref in sorted(enumerate(deps), key=rank)]
+    return sorted(deps, key=lambda dep_ref: index.rank(dep_ref.get_unique_key()))
 
 
 def _frozen(ctx: Any) -> bool:
@@ -117,21 +113,12 @@ def locked_integration_order(lockfile: Any, package: Any) -> list[Any]:
     :func:`integration_order` ranks a resolved graph. A replay prints in this order
     so its output matches the full pipeline's.
     """
-    from apm_cli.install.skill_winners import declaration_order
+    from apm_cli.install.skill_winners import PrecedenceIndex, declaration_order
 
     rows = [row for row in lockfile.get_all_dependencies() if row.get_unique_key() != "."]
     declared = declaration_order(package.get_all_apm_dependencies() if package else (), lockfile)
-
-    def rank(item: tuple[int, Any]) -> tuple[int, int, int]:
-        index, row = item
-        key = row.get_unique_key()
-        return (
-            row.depth if row.depth is not None else _UNRANKED,
-            declared.get(key, _UNRANKED),
-            index,
-        )
-
-    return [row for _, row in sorted(enumerate(rows), key=rank)]
+    index = PrecedenceIndex.from_lock(lockfile, declared)
+    return sorted(rows, key=lambda row: index.rank(row.get_unique_key()))
 
 
 def _seed_retained(session, ranks, integrated, lockfile, project_root) -> None:
@@ -163,14 +150,11 @@ def _seed_retained(session, ranks, integrated, lockfile, project_root) -> None:
 
 def rebuild_rank(lockfile: Any, declared: dict[str, int]):
     """The sort key that puts an uninstall's ``(dep_ref, ...)`` survivor rebuild plan in
-    declaration rank (locked depth, then ``declaration_order``); ``sort`` keeps ties."""
-    depths = {key: row.depth for key, row in (lockfile.dependencies.items() if lockfile else ())}
+    install's precedence (``PrecedenceIndex`` over the locked depths)."""
+    from apm_cli.install.skill_winners import PrecedenceIndex
 
-    def key(entry: tuple) -> tuple[int, int]:
-        dep_key = entry[0].get_unique_key()
-        return (depths.get(dep_key, _UNRANKED), declared.get(dep_key, _UNRANKED))
-
-    return key
+    index = PrecedenceIndex.from_lock(lockfile, declared)
+    return lambda entry: index.rank(entry[0].get_unique_key())
 
 
 def replay_in_rank(
@@ -186,18 +170,20 @@ def replay_in_rank(
     them, so the replay renders the winner install deployed and reports no drift.
     """
 
-    def rank(item: tuple[int, tuple]) -> tuple[int, int, int]:
-        index, entry = item
-        lock_dep = entry[0]
-        key = lock_dep.get_unique_key()
-        depth = getattr(lock_dep, "depth", None)
-        return (depth if isinstance(depth, int) else _UNRANKED, declared.get(key, _UNRANKED), index)
+    from apm_cli.install.skill_winners import PrecedenceIndex
 
+    # The lock is the graph: its locked depths, the root's own entry included.
+    depths = {
+        entry[0].get_unique_key(): entry[0].depth
+        for entry in prepared
+        if isinstance(getattr(entry[0], "depth", None), int)
+    }
+    index = PrecedenceIndex(depths, declared)
     token = _REPLAY.set(_ReplayRun())
     try:
         if render_root is not None:
             seed_recorded_owners(lockfile, render_root)
-        yield from (entry for _, entry in sorted(enumerate(prepared), key=rank))
+        yield from sorted(prepared, key=lambda entry: index.rank(entry[0].get_unique_key()))
     finally:
         _REPLAY.reset(token)
 
@@ -211,20 +197,20 @@ def seed_recorded_owners(lockfile: Any, render_root: Path) -> None:
         _seed_recorded(scope, lockfile, Path(render_root))
 
 
-def _seed_recorded(scope: Any, lockfile: Any, root: Path, ranks=None) -> None:
+def _seed_recorded(scope: Any, lockfile: Any, root: Path, index: Any = None) -> None:
     """Every path *lockfile* records holds its recorded owner in *scope*'s run (replay,
     and a frozen install that must reproduce the lock), the higher-ranked owner first."""
     if lockfile is None:
         return
     claims = _CLAIMS.setdefault(scope, {})
     rows = lockfile.get_all_dependencies()
-    if ranks:
-        rows = sorted(rows, key=lambda row: ranks.get(row.get_unique_key(), (_UNRANKED, _UNRANKED)))
+    if index is not None:
+        rows = sorted(rows, key=lambda row: index.rank(row.get_unique_key()))
     for row in rows:
         owner = row.get_unique_key()
+        rank = index.rank(owner) if index is not None and index.ranks(owner) else None
         for path in row.deployed_files or ():
             if not path.endswith(("/", "\\")):
-                rank = (ranks or {}).get(owner)
                 claims.setdefault(_claim_key(scope, root / path), (owner, rank, False))
 
 

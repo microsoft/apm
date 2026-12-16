@@ -32,7 +32,7 @@ from __future__ import annotations
 import atexit
 import tempfile
 import tracemalloc
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from shutil import rmtree
 from typing import TYPE_CHECKING, Any
@@ -56,7 +56,7 @@ from apm_cli.install.audit_target_roots import (
     governed_root_dirs as _governed_root_dirs,
 )
 from apm_cli.install.deployment_plan import finish_replayed_package
-from apm_cli.install.drift_records import ReplayRecords, replay_all_live
+from apm_cli.install.drift_records import ReplayRecords
 from apm_cli.install.drift_render import (
     _INLINE_DIFF_BYTE_CAP as _INLINE_DIFF_BYTE_CAP,
 )
@@ -789,9 +789,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
             except RuntimeError:
                 pass
 
-    if not served.finish(logger, replayed_count):
-        # A live package rendered onto a served destination: replay all live.
-        return replay_all_live(replace(config, records=False), logger, scratch_root, run_replay)
+    served.finish(logger, replayed_count)
     return scratch_root
 
 

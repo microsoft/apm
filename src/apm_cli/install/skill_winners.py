@@ -749,11 +749,9 @@ def keeps_skipped_member(integrator, path) -> bool:
         return False
     session = integrator._materialization_session
     withheld = getattr(integrator, "skill_tie_withheld", ())
-    # The same locator codec as the withheld entries (cowork://skills/... for external roots).
-    if integrator._skill_path_entry(Path(path), session.root) in withheld:
-        return False
-    posix = Path(path).as_posix()
-    return not any(posix == entry or posix.endswith(f"/{entry}") for entry in withheld)
+    # The same locator codec as the withheld entries (cowork://skills/... for external
+    # roots): one O(1) set lookup per member, never a scan of the withheld set (#6693).
+    return integrator._skill_path_entry(Path(path), session.root) not in withheld
 
 
 def note_member_owners(integrator, entries, owner: str) -> None:
