@@ -344,7 +344,9 @@ def _recorded_offset(project_root: Path, roots: Mapping, identity: list[int]) ->
     """The worktree offset this project's identity last saved its receipt at, or None."""
     for root, ident in roots.items():
         if ident == identity:
-            return _root_offset(project_root, root)
+            # The same directory (inode) under a moved clone: its current offset.
+            recorded = _root_offset(project_root, root)
+            return recorded if recorded is not None else _offset(project_root)
     return None
 
 
