@@ -2480,14 +2480,16 @@
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-exact-pin]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-excluded-default]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-in-range-allows-same-tuple]",
-        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[tilde-1_2]"
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[tilde-1_2]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_reads_partial_and_union_ranges_as_node_semver[or-union]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_reads_partial_and_union_ranges_as_node_semver[tilde-0_x]"
       ],
       "conformance_class": "consumer",
       "id": "req-rs-007",
       "keyword": "MUST",
       "section": "7.3",
       "status": "active",
-      "test_count": 12,
+      "test_count": 14,
       "tests": [
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-ignored]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-tiebreak-ascii-highest]",
@@ -2500,6 +2502,8 @@
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-excluded-default]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-in-range-allows-same-tuple]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[tilde-1_2]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_reads_partial_and_union_ranges_as_node_semver[or-union]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_reads_partial_and_union_ranges_as_node_semver[tilde-0_x]",
         "tests/spec_conformance/test_resolution_reqs.py::test_semver_dialect_oracle_present_and_well_formed"
       ]
     },
