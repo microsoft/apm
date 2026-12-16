@@ -20,6 +20,7 @@ under required, and without it.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -359,6 +360,30 @@ def test_an_explicit_policy_that_cannot_load_fails_the_audit_under_an_admin_file
     assert result.returncode != 0, said
     assert "could not be loaded" in said and "fails closed" in said, said
     assert control.returncode == 0, _output(control)
+
+
+@pytest.mark.parametrize("bypass", ["--no-policy", "APM_POLICY_DISABLE"])
+def test_a_refused_bypass_in_json_audit_still_prints_the_json_error_document(
+    lifecycle_world: World, bypass: str
+) -> None:
+    """#6724 U1: under a required admin file ``audit --ci --format json`` with a bypass
+    exited with an empty stdout; JSON consumers get ``{"ok": false, ...}`` like every
+    other audit error, the refusal line stays on stderr and the exit code stays 1."""
+    world = lifecycle_world
+    assert _install(world, "project").returncode == 0
+    admin = _admin_file(world, _deny(required=True))
+    argv = ["audit", "--ci", "--format", "json"]
+    if bypass == "--no-policy":
+        argv.append("--no-policy")
+    else:
+        world.env["APM_POLICY_DISABLE"] = "1"
+
+    result = driver.run(world, argv, scope="project")
+
+    document = json.loads(result.stdout)
+    assert result.returncode == 1, _output(result)
+    assert document["ok"] is False, document
+    assert admin.name in result.stderr and "is refused" in result.stderr, result.stderr
 
 
 #: Every command that honours APM_POLICY_DISABLE=1 (#6724 review): the deprecated

@@ -310,13 +310,16 @@ _POSIX_LINK = pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands
 
 
 @_POSIX_LINK
+@pytest.mark.parametrize("layer", ["system", "required"])
 def test_a_folder_link_is_never_followed_and_nothing_below_it_is_opened(
-    monkeypatch, tmp_path, capsys
+    monkeypatch, tmp_path, capsys, layer
 ) -> None:
     """#6724 S2: a ProgramData\\apm link (to a share, or here a local folder holding a
     policy.yml) is found before the leaf opens, so nothing below it is ever opened: no
     outbound connection. No admin policy can live behind a link a user may have planted,
     so the layer is absent and the link named once (no cross-user denial of service).
+    A file named on purpose (the seam, where absence refuses: [required]) is refused
+    the same way, still opening nothing below the link (QL).
     Cost: one lstat per folder and no security read below the link; no leaf open."""
     from apm_cli.policy import _win_security, admin_windows
 
@@ -332,12 +335,18 @@ def test_a_folder_link_is_never_followed_and_nothing_below_it_is_opened(
         admin_windows, "open_no_reparse", lambda path: opened.append(path) or os.open(path, 0)
     )
 
-    with pytest.raises(admin_source.AdminFileAbsent):
-        admin_source.read_trusted(policy, system=True)
+    if layer == "required":
+        with pytest.raises(admin_source.AdminPolicyRefused, match="a link or junction"):
+            admin_source.read_trusted(policy, system=False)
+    else:
+        with pytest.raises(admin_source.AdminFileAbsent):
+            admin_source.read_trusted(policy, system=True)
 
     assert opened == []
     said = capsys.readouterr().out
-    assert said.count("is not admin-controlled") == 1 and "a link or junction" in said, said
+    named = 1 if layer == "system" else 0
+    assert said.count("is not admin-controlled") == named, said
+    assert ("a link or junction" in said) is (layer == "system"), said
 
 
 @_POSIX_LINK

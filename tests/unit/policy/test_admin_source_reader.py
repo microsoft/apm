@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import sys
 
 import pytest
 
@@ -317,3 +318,105 @@ def test_a_failing_lower_discovery_never_discards_the_admin_layer(tmp_path, monk
     blocks = result.policy is None and result.outcome == "cache_miss_fetch_fail"
     denies = result.policy is not None and "acme/x" in result.policy.dependencies.effective_deny
     assert blocks or denies, result
+
+
+class _FakeAclLibc:
+    """The macOS ACL calls, answered per inode; every decision in _mac_acl runs for
+    real (errno mapping, entry walk, tag check), only the OS calls are replaced."""
+
+    def __init__(self, acls: dict[int, object]) -> None:
+        self.acls, self.asked = acls, []
+
+    def acl_get_fd_np(self, fd: int, kind: int):
+        import ctypes
+
+        inode = os.fstat(fd).st_ino
+        self.asked.append(inode)
+        found = self.acls.get(inode, errno.ENOENT)
+        if isinstance(found, int):
+            ctypes.set_errno(found)
+            return None
+        return inode
+
+    def acl_get_entry(self, acl, which, entry) -> int:
+        tags = self.acls[acl]
+        # The entry handle is index + 1: a NULL c_void_p reads back as None.
+        index = 0 if which == 0 else entry.contents.value
+        if index >= len(tags):
+            return -1
+        entry.contents.value = index + 1
+        self._current = (acl, index)
+        return 0
+
+    def acl_get_tag_type(self, entry, tag) -> int:
+        acl, index = self._current
+        tag.contents.value = self.acls[acl][index]
+        return 0
+
+    def acl_free(self, acl) -> int:
+        return 0
+
+
+_ALLOW, _DENY = 1, 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+@pytest.mark.parametrize(
+    ("where", "acl", "refused"),
+    [
+        pytest.param("file", [_ALLOW], "extended access control list", id="file-allow"),
+        pytest.param("folder", [_DENY, _ALLOW], "extended access control list", id="folder-allow"),
+        pytest.param("file", [_DENY], None, id="deny-only"),
+        pytest.param("file", errno.ENOENT, None, id="no-acl"),
+        pytest.param("file", errno.EOPNOTSUPP, None, id="no-acl-support"),
+        pytest.param("file", errno.EIO, "cannot have its access control list", id="eio"),
+    ],
+)
+def test_a_macos_extended_acl_that_grants_access_is_refused(
+    tmp_path, monkeypatch, where, acl, refused
+) -> None:
+    """#6724 S1: on macOS a 0644 file an administrator owns can still let a user write
+    it through an extended ACL. An ALLOW entry on the file or any folder above it
+    refuses; DENY entries, no ACL and a volume without ACL support (ENOTSUP) are
+    accepted; any other failure refuses. Cost: one acl_get_fd_np per checked descriptor."""
+    import sys
+
+    from apm_cli.policy import _mac_acl
+
+    policy = tmp_path / "policy.yml"
+    policy.write_bytes(b"name: admin\nversion: '1.0'\n")
+    policy.chmod(0o644)
+    target = policy if where == "file" else tmp_path
+    libc = _FakeAclLibc({target.stat().st_ino: acl})
+    monkeypatch.setattr(_mac_acl, "_libc", lambda: libc)
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    if refused is None:
+        assert admin_source.read_trusted(policy, system=False) == policy.read_bytes()
+    else:
+        with pytest.raises(admin_source.AdminPolicyRefused, match=refused) as caught:
+            admin_source.read_trusted(policy, system=False)
+        assert str(target) in str(caught.value), caught.value
+    # Every checked descriptor is asked: each folder from / down, then the file.
+    assert policy.stat().st_ino in libc.asked or refused is not None
+    assert tmp_path.stat().st_ino in libc.asked, libc.asked
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a real macOS extended ACL")
+@pytest.mark.parametrize("granted", [True, False], ids=["user-write-acl", "plain-0644"])
+def test_a_real_macos_acl_granting_write_is_refused(tmp_path, granted: bool) -> None:
+    """#6724 S1 on the real OS: ``chmod +a`` granting everyone write refuses the file;
+    the plain 0644 control is read."""
+    import subprocess
+
+    policy = tmp_path / "policy.yml"
+    policy.write_bytes(b"name: admin\nversion: '1.0'\n")
+    policy.chmod(0o644)
+    if granted:
+        subprocess.run(["chmod", "+a", "everyone allow write", str(policy)], check=True)
+
+    if granted:
+        with pytest.raises(admin_source.AdminPolicyRefused, match="extended access control"):
+            admin_source.read_trusted(policy.resolve(), system=False)
+    else:
+        assert admin_source.read_trusted(policy.resolve(), system=False) == policy.read_bytes()

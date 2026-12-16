@@ -2298,6 +2298,38 @@ def test_a_record_is_written_only_against_the_admin_bytes_the_run_enforced(
     assert (_home(project) / "verdicts").exists() is not edited
 
 
+def test_the_seam_notice_prints_once_per_install_with_the_recorder_armed(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """#6724 U2: replay verification and record settlement run outside the invocation
+    scope and keyed the admin layer through reads that each printed the seam notice.
+    They read one silent snapshot now: each command prints the notice exactly once,
+    a miss from the command's own read, a hit from the recorded output it replays."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.policy import admin_source
+
+    admin = project.parent / "admin" / "policy.yml"
+    admin.parent.mkdir()
+    admin.write_text("dependencies:\n  deny: []\n", encoding="utf-8")
+    admin.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(admin))
+    notice = f"{admin_source.SEAM_ENV} adds a test-only policy layer"
+
+    assert verdict_record.replay(["install"]) is False
+    with verdict_record.recording(["install"]):
+        with invocation_scope():  # the command's own scope, as cli.main opens it
+            admin_source.discover_admin_layer(project, no_cache=False, cache_only=False)
+        sys.stdout.write(_OUTPUT)
+        verdict_record.note_verified_noop()
+    missed = capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True
+    hit = capsys.readouterr()
+
+    assert (_home(project) / "verdicts").exists()
+    assert (missed.out + missed.err).count(notice) == 1, missed.err
+    assert (hit.out + hit.err).count(notice) == 1, hit.err
+
+
 def test_an_admin_layer_governing_unmanaged_dirs_outside_the_targets_never_records(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
