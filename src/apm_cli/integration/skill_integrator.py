@@ -445,8 +445,8 @@ class SkillIntegrator(BaseIntegrator):
 
     def _skill_member_skipped(self, path: Path) -> None:
         self._skill_can_complete = False
-        # A declared member left on disk is kept, never cleaned as stale.
-        if self._materialization_session is not None and self._skill_targets:
+        # A declared member left on disk is kept, never stale; a tied writer's member is not.
+        if _winners.keeps_skipped_member(self, path):
             self._materialization_session.keep(path, self._skill_targets)
 
     def _skill_materialization_complete(self, project_root: Path) -> bool:

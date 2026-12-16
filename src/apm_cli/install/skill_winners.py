@@ -435,15 +435,11 @@ def install_skill_winners(
     skill_integrator.skill_member_owners = (
         dict(DeploymentLedgerCodec.active_file_owners(lockfile)) if lockfile is not None else {}
     )
-    skill_integrator.skill_winner_members = _winner_members(winners, listings)
-    if frozen:
-        return winners
-    announce_winner_changes(
-        winners,
-        lockfile,
-        getattr(ctx, "diagnostics", None),
-        dry_run=bool(getattr(ctx, "dry_run", False)),
+    skill_integrator.skill_tie_withheld = set()  # this run's tie-withheld members only
+    skill_integrator.skill_member_writers = member_writers(
+        winners, listings, deployment_plans, lockfile
     )
+    # The winner-change notice waits for the committed lock (announce_committed_winners).
     return winners
 
 
@@ -452,11 +448,16 @@ def _deploys_skill(value: str, name: str) -> bool:
 
     A preserved asset inside the folder (``review/beta.md``) is no ownership of the skill.
     """
-    parts = value.rstrip("/").split("/")
-    return any(
-        parts[i] == "skills" and parts[i + 1] == name and parts[i + 2 :] in ([], ["SKILL.md"])
-        for i in range(len(parts) - 1)
-    )
+    folder = value.rstrip("/")
+    if folder.endswith("/SKILL.md"):
+        folder = folder[: -len("/SKILL.md")]
+    parent, _, last = folder.rpartition("/")
+    if last != name:
+        return False
+    from apm_cli.integration.targets import skills_root_prefixes
+
+    # A registered skill root (e.g. agent-data/workflows) or a legacy .../skills/ parent.
+    return parent in skills_root_prefixes() or parent.rsplit("/", 1)[-1] == "skills"
 
 
 def _prior_owners(lockfile, name: str) -> list[str]:
@@ -491,16 +492,23 @@ def honor_recorded_winners(winners: SkillWinners, lockfile) -> SkillWinners:
     return SkillWinners(winners=won, shadowed=shadowed, tied=tied)
 
 
-def announce_winner_changes(winners: SkillWinners, lockfile, diagnostics, *, dry_run=False):
+def announce_winner_changes(
+    winners: SkillWinners, lockfile, diagnostics, *, dry_run=False, committed=None
+):
     """One line per equal-depth skill whose winner differs from the prior lock's (#6300).
 
     "Once" comes from the lock transition: the prior lock records the replaced
-    owner, the new lock the winner, so a repeat install has nothing to say.
+    owner, the new lock the winner, so a repeat install has nothing to say. With a
+    *committed* lock the winner is the owner it records, so a kept user edit or a
+    failed write announces nothing.
     """
     if diagnostics is None or lockfile is None:
         return
     for name in sorted(winners.tied):
         winner = winners.winners.get(name)
+        if committed is not None:
+            now = _prior_owners(committed, name)
+            winner = now[0] if len(now) == 1 else None
         prior = [key for key in _prior_owners(lockfile, name) if key != winner]
         if winner is None or len(prior) != 1:
             continue
@@ -525,17 +533,95 @@ def _skill_source(info, listing, name: str):
     return None
 
 
-def _winner_members(winners: SkillWinners, listings) -> dict[str, frozenset[str]]:
-    """For each tied skill, the member paths (relative to the folder) its winner ships."""
-    members: dict[str, frozenset[str]] = {}
+def _source_members(info, listing, plan, name: str) -> frozenset[str] | None:
+    """The member paths (relative to the folder) the copy deploys for skill *name*."""
+    import os
+
+    from apm_cli.integration.skill_support import _build_deployable_copy_ignore
+
+    source = _skill_source(info, listing, name) if listing is not None else None
+    if source is None or not source.is_dir():
+        return None
+    native = getattr(listing, "route", None) == "native"
+    ignore = _build_deployable_copy_ignore(
+        source_plan=getattr(plan, "source_plan", None), exclude_apm=native
+    )
+    members = set()
+    for directory, dirs, files in os.walk(source):
+        skipped = set(ignore(directory, [*dirs, *files]))
+        dirs[:] = [entry for entry in dirs if entry not in skipped]
+        base = Path(directory).relative_to(source)
+        members.update((base / entry).as_posix() for entry in files if entry not in skipped)
+    return frozenset(members)
+
+
+@dataclass(frozen=True)
+class MemberWriters:
+    """One tied skill's member decision: providers in rank order, each with what it ships."""
+
+    # (key, member paths relative to the skill folder, skill roots it deploys to)
+    providers: tuple[tuple[str, frozenset[str], frozenset[str]], ...] = ()
+    listed: frozenset[str] = frozenset()  # providers whose current sources were read
+
+    def writer(self, member: str, root: str) -> str | None:
+        """The first provider in rank that ships *member* into skill root *root*."""
+        for key, members, roots in self.providers:
+            if member in members and root in roots:
+                return key
+        return None
+
+
+def _recorded_members(lockfile, key: str, name: str):
+    """``(members, roots)`` of skill *name* the lock records for *key* (a package not read now)."""
+    from apm_cli.integration.targets import skills_root_prefixes
+
+    row = lockfile.get_dependency(key) if lockfile is not None else None
+    if row is None:
+        return None
+    prefixes, members, roots = skills_root_prefixes(), set(), set()
+    for value in row.deployed_files or ():
+        parts = value.rstrip("/").split("/")
+        for i in range(1, len(parts) - 1):
+            root = "/".join(parts[:i])
+            if parts[i] == name and (root in prefixes or parts[i - 1] == "skills"):
+                members.add("/".join(parts[i + 1 :]))
+                roots.add(root)
+    return (frozenset(members), frozenset(roots)) if members else None
+
+
+def _plan_roots(plan) -> frozenset[str]:
+    """The skill roots (``.claude/skills``) a deployment *plan* writes skills into."""
+    targets = getattr(plan, "projection_targets", None) or ()
+    return frozenset(target.skills_rel_root for target in targets if target.supports("skills"))
+
+
+def member_writers(winners: SkillWinners, listings, plans=None, lockfile=None):
+    """Each tied skill's :class:`MemberWriters` (ruling A rank, one writer per member).
+
+    Install uses it, and re-anchor predicts the same writer. A tied provider this
+    run does not read keeps its place with the members and roots the lock records.
+    """
+    decided = {}
     for name, top in winners.tied.items():
-        info, listing = listings.get(top[0], (None, None))
-        source = _skill_source(info, listing, name) if listing is not None else None
-        if source is not None and source.is_dir():
-            members[name] = frozenset(
-                path.relative_to(source).as_posix() for path in source.rglob("*") if path.is_file()
-            )
-    return members
+        providers, listed = [], set()
+        for key in top:
+            info, listing = listings.get(key, (None, None))
+            plan = (plans or {}).get(key)
+            members = _source_members(info, listing, plan, name)
+            if members is not None:
+                roots = _plan_roots(plan) if plan is not None else frozenset(skills_roots())
+                providers.append((key, members, roots))
+                listed.add(key)
+            elif (recorded := _recorded_members(lockfile, key, name)) is not None:
+                providers.append((key, *recorded))
+        decided[name] = MemberWriters(tuple(providers), frozenset(listed))
+    return decided
+
+
+def skills_roots() -> frozenset[str]:
+    from apm_cli.integration.targets import skills_root_prefixes
+
+    return skills_root_prefixes()
 
 
 def member_write_allowed(
@@ -543,22 +629,46 @@ def member_write_allowed(
 ) -> bool:
     """Whether *owner* may write the skill member *entry* (one lock value).
 
-    A replay writes only what the lock records for *owner*. At equal depth a tie
-    loser never writes a path the first-declared winner owns, written this run or
-    recorded in the lock, so the winner keeps SKILL.md and every shared file while
-    the loser's unique members still deploy (#3288, #6300).
+    A replay writes only what the lock records for *owner*. At equal depth each
+    member has one writer, the first tied provider (ruling A rank) that ships it
+    (:func:`member_writers`), so the first declared keeps SKILL.md and every file
+    it ships while the others' unique members still deploy (#3288, #6300).
     """
     replay = getattr(integrator, "_replay_owners", None)
     if replay is not None and replay.get(entry, owner) != owner:
         return False
     winners = getattr(integrator, "skill_winners", None) or NO_COLLISIONS
-    if not winners.tie_loser(owner, skill_name):
+    tied = winners.tied.get(skill_name, ())
+    if owner not in tied:
         return True
-    shipped = (getattr(integrator, "skill_winner_members", None) or {}).get(skill_name, ())
-    if folder and entry.startswith(f"{folder}/") and entry[len(folder) + 1 :] in shipped:
-        return False  # the winner ships this path, whichever package writes first
-    owners = getattr(integrator, "skill_member_owners", None) or {}
-    return owners.get(entry) != winners.winner_of(skill_name)
+    decision = (getattr(integrator, "skill_member_writers", None) or {}).get(skill_name)
+    member = entry[len(folder) + 1 :] if folder and entry.startswith(f"{folder}/") else None
+    if decision is not None and member is not None:
+        writer = decision.writer(member, folder.rpartition("/")[0])
+        if writer is not None and writer != owner:
+            # Another tied provider writes it: never a member this package keeps.
+            integrator.skill_tie_withheld = {*getattr(integrator, "skill_tie_withheld", ()), entry}
+        if writer is not None:
+            return writer == owner  # one writer per member and root, whatever the order
+    # Only a provider whose current sources were not read keeps its recorded member.
+    listed = decision.listed if decision is not None else frozenset()
+    recorded = (getattr(integrator, "skill_member_owners", None) or {}).get(entry)
+    return recorded is None or recorded == owner or recorded not in tied or recorded in listed
+
+
+def keeps_skipped_member(integrator, path) -> bool:
+    """Whether a member the copy left unwritten stays its package's (kept, never stale).
+
+    Not when another tied provider writes it (:func:`member_write_allowed`): that
+    member belongs to its writer, so keeping it would re-claim the writer's file.
+    """
+    if getattr(integrator, "_materialization_session", None) is None:
+        return False
+    if not getattr(integrator, "_skill_targets", None):
+        return False
+    posix = Path(path).as_posix()
+    withheld = getattr(integrator, "skill_tie_withheld", ())
+    return not any(posix == entry or posix.endswith(f"/{entry}") for entry in withheld)
 
 
 def note_member_owners(integrator, entries, owner: str) -> None:
@@ -567,6 +677,16 @@ def note_member_owners(integrator, entries, owner: str) -> None:
     if owners is None:
         owners = integrator.skill_member_owners = {}
     owners.update(dict.fromkeys(entries, owner))
+
+
+def announce_committed_winners(ctx, committed) -> None:
+    """After the lock commits, name each equal-depth skill whose recorded owner changed."""
+    integrators = getattr(ctx, "integrators", None)
+    skill = integrators.get("skill") if isinstance(integrators, dict) else None
+    winners = getattr(skill, "skill_winners", None)
+    if winners is not None and winners.tied:
+        prior, diagnostics = getattr(ctx, "existing_lockfile", None), ctx.diagnostics
+        announce_winner_changes(winners, prior, diagnostics, committed=committed)
 
 
 def keep_won_skills(skill_integrator, package_info, selection, diagnostics):
