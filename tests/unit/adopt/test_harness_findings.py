@@ -172,3 +172,15 @@ def test_an_empty_tools_restriction_is_not_silently_widened(tmp_path: Path) -> N
 
     assert found["none"]["status"] == "unsupported", found["none"]
     assert '"tools": []' in (tmp_path / ".mcp.json").read_text(encoding="utf-8")
+
+
+def test_a_mixed_reference_url_with_a_literal_signature_is_recorded_by_name(tmp_path: Path) -> None:
+    signed = "https://service.example/api?sig=adopt-sentinel-f73a&region=${REGION}"
+    kept = "https://service.example/api?region=${REGION}"
+    found = _servers(
+        tmp_path, {"svc": {"command": "srv", "env": {"SERVICE_URL": signed, "PLAIN_URL": kept}}}
+    )
+
+    env = found["svc"]["dependency"]["env"]
+    assert env == {"SERVICE_URL": "${SERVICE_URL}", "PLAIN_URL": kept}, env
+    assert "adopt-sentinel-f73a" in (tmp_path / ".mcp.json").read_text(encoding="utf-8")
