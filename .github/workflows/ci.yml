@@ -85,6 +85,43 @@ jobs:
       with:
         base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha }}
 
+  # Rule H4 on the tree that lands (#6750): Lint's H4 step judges a PR against the
+  # main it ran on, so a known cell another PR added later escapes it. This job
+  # judges the checked-out merged tree (refs/pull/N/merge, the merge-queue commit,
+  # or a train or main-push head) for the PRs it carries, read from GitHub in one
+  # GraphQL query per PR (closingIssuesReferences plus the body and commit
+  # keywords). A tree without PRs passes with no query. Admin merges call the
+  # same owner first: python -m tests.quality.known_cell_closing --pr N --tree T.
+  known-cells-closing:
+    name: Known Cells Closing (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+    # Full history: a train or main push names its PRs in base..HEAD.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
+    - name: Known cells cite no issue the landing tree closes
+      env:
+        GH_TOKEN: ${{ github.token }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+        BASE_SHA: ${{ inputs.base_sha }}
+      run: |
+        case "$EVENT_NAME" in
+          pull_request) set -- --pr "$PR_NUMBER" ;;
+          merge_group) set -- --queue-ref "$QUEUE_REF" ;;
+          *) set -- --range "${BASE_SHA:-$(git rev-parse HEAD^1)}..HEAD" ;;
+        esac
+        uv run --frozen --extra dev python -m tests.quality.known_cell_closing "$@"
+
   # Windows compatibility gate -- runs at PR time (not just post-merge
   # in build-release.yml) so Windows-only path, encoding, process, and
   # junction regressions are caught before merge (#4115). Each shard runs:

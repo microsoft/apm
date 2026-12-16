@@ -20,15 +20,20 @@ prepared list.
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import os
 import re
 import subprocess
 import sys
+import tarfile
+import tempfile
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
 from markdown_it import MarkdownIt
 
-from tests.quality.known_cell_issues import REPO, known_cells
+from tests.quality.known_cell_issues import REPO, Transport, _gh_graphql, known_cells
 
 # GitHub's closing keywords, then "#N" or "<owner>/<repo>#N"; one issue per keyword.
 _CLOSING = re.compile(
@@ -71,13 +76,27 @@ def cells_closed_by(closed: set[int], cells: dict[str, str]) -> dict[str, str]:
     }
 
 
-def report(texts: list[str]) -> int:
-    """Print the H4 verdict over *texts* (PR body, commit messages); 1 on a violation."""
-    closed = set().union(*map(closed_issues, texts))
-    offenders = cells_closed_by(closed, known_cells()) if closed else {}
+def report(
+    texts: list[str],
+    closing: Iterable[int] = (),
+    cells: Callable[[], dict[str, str]] | None = None,
+) -> int:
+    """Print the H4 verdict over *texts* (PR body, commit messages); 1 on a violation.
+
+    *closing* adds the issues GitHub links as closed by the PR
+    (``closingIssuesReferences``); *cells* reads the known cells of the tree
+    being judged (default: this checkout).
+    """
+    closed = set().union(*map(closed_issues, texts)) | set(closing)
+    offenders = cells_closed_by(closed, (cells or known_cells)()) if closed else {}
     if not offenders:
         print(f"[+] H4: no strict known cell cites an issue this PR closes {sorted(closed)}")
         return 0
+    for issue in sorted({int(tracking[1:]) for tracking in offenders.values()}):
+        citing = ", ".join(label for label, t in offenders.items() if t == f"#{issue}")
+        print(
+            f"[x] This PR closes #{issue}, but known cells still cite it: {citing}. Flip them in this PR."
+        )
     print("[x] H4: this PR closes issues that strict known cells still cite:")
     for label, tracking in offenders.items():
         print(f"    {label} -> {tracking}")
@@ -170,6 +189,141 @@ def git_commit_messages(
     return messages
 
 
+# -- the merged tree: merge queue, merge train, main push and the lander -------
+# A PR judged only at PR time is judged against the main it was tested on; one
+# that lands later (an admin merge, a train) may meet a known cell another PR
+# added since. These modes judge the tree that lands, for the PRs it carries.
+
+_QUEUE_REF = re.compile(r"^(?:refs/heads/)?gh-readonly-queue/[^/]+/pr-(?P<pr>\d+)-[0-9a-f]{7,64}$")
+# A train member's trailer (scripts/merge_queue/train.py) and a merged PR's subject.
+_TRAIN_PR = re.compile(r"^Apm-Train: \S+ k=\d+ pr=#(?P<pr>\d+)\b", re.MULTILINE)
+_MERGE_PR = re.compile(r"^Merge #(?P<pr>\d+):")
+_COMMITS_LISTED = 250
+
+
+def pr_from_queue_ref(ref: str) -> int:
+    """The PR a merge-queue ref (``gh-readonly-queue/<base>/pr-<N>-<sha>``) carries."""
+    match = _QUEUE_REF.match(ref)
+    if match is None:
+        raise SystemExit(f"[x] H4: {ref!r} is not a merge-queue ref; failing closed")
+    return int(match["pr"])
+
+
+def prs_in_range(base: str, head: str, cwd: Path | None = None) -> list[int]:
+    """The PRs *base*..*head* lands: train trailers and ``Merge #N:`` subjects (first parents)."""
+    log = _git("log", "--first-parent", "-z", "--format=%B", f"{base}..{head}", cwd=cwd)
+    prs: set[int] = set()
+    for message in log.split("\0"):
+        prs.update(int(m["pr"]) for m in _TRAIN_PR.finditer(message))
+        subject = _MERGE_PR.match(message)
+        if subject:
+            prs.add(int(subject["pr"]))
+    return sorted(prs)
+
+
+def pull_request_query(pr: int, repo: str = REPO) -> str:
+    """One GraphQL query: the PR's body, closing references and commit messages."""
+    owner, name = repo.split("/", 1)
+    return (
+        f'{{ repository(owner: "{owner}", name: "{name}") {{ pullRequest(number: {pr}) {{ '
+        "body closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } } "
+        f"commits(first: {_COMMITS_LISTED}) {{ totalCount nodes {{ commit {{ message }} }} }} }} }} }}"
+    )
+
+
+def pull_request_closings(
+    pr: int, transport: Transport = _gh_graphql
+) -> tuple[set[int], list[str]]:
+    """``(closing issue numbers, [body, *commit messages])`` of *pr*, read in one query.
+
+    GitHub's ``closingIssuesReferences`` (keywords in the body and issues linked
+    in the UI) for this repository; the texts let the keyword scan add what a
+    commit message closes when it lands. Fails closed on an error or a commit
+    list GitHub truncates.
+    """
+    try:
+        payload: Mapping = transport(pull_request_query(pr))
+    except (RuntimeError, OSError) as error:
+        raise SystemExit(f"[x] H4: could not read PR #{pr} ({error}); failing closed") from error
+    found = ((payload.get("data") or {}).get("repository") or {}).get("pullRequest")
+    if payload.get("errors") or not isinstance(found, dict):
+        detail = payload.get("errors") or "no pull request in the reply"
+        raise SystemExit(f"[x] H4: could not read PR #{pr} ({detail}); failing closed")
+    commits = found["commits"]
+    if commits["totalCount"] > len(commits["nodes"]):
+        raise SystemExit(
+            f"[x] H4: PR #{pr} has {commits['totalCount']} commits, more than the "
+            f"{_COMMITS_LISTED} GitHub lists; judge it with --head-sha. Failing closed"
+        )
+    closing = {
+        node["number"]
+        for node in found["closingIssuesReferences"]["nodes"]
+        if str(node["repository"]["nameWithOwner"]).lower() == REPO
+    }
+    texts = [found.get("body") or "", *(node["commit"]["message"] for node in commits["nodes"])]
+    return closing, texts
+
+
+# What the known-cell loader of a tree reads (it parses pyproject.toml markers too).
+_TREE_PATHS = ("pyproject.toml", "scripts", "src", "tests")
+_TREE_CELLS = (
+    "import json, sys\n"
+    "from tests.quality.known_cell_issues import known_cells\n"
+    "json.dump(known_cells(), sys.stdout)\n"
+)
+
+
+def tree_cells(tree: str, cwd: Path | None = None) -> dict[str, str]:
+    """The strict known cells of *tree* (a tree or commit), read by its own loader.
+
+    No checkout: ``git archive`` extracts the tree's ``_TREE_PATHS`` into scratch space, and that tree's ``known_cell_issues`` lists them,
+    so the lander judges ``git merge-tree --write-tree <main> <head>`` as is.
+    """
+    _git("cat-file", "-e", f"{tree}^{{tree}}", cwd=cwd)
+    archive = subprocess.run(
+        ["git", "archive", "--format=tar", tree, *_TREE_PATHS],
+        cwd=cwd,
+        capture_output=True,
+        check=False,
+    )
+    if archive.returncode != 0:
+        detail = archive.stderr.decode("utf-8", "replace").strip()
+        raise SystemExit(f"[x] H4: could not read tree {tree} ({detail}); failing closed")
+    with tempfile.TemporaryDirectory(prefix="apm-h4-tree-") as scratch:
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+            tar.extractall(scratch, filter="data")
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join([scratch, str(Path(scratch, "src"))])}
+        out = subprocess.run(
+            [sys.executable, "-c", _TREE_CELLS],
+            cwd=scratch,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if out.returncode != 0:
+        detail = (out.stderr.strip().splitlines() or [""])[-1]
+        raise SystemExit(
+            f"[x] H4: could not list the known cells of {tree} ({detail}); failing closed"
+        )
+    return json.loads(out.stdout)
+
+
+def judge_prs(
+    prs: Iterable[int],
+    cells: Callable[[], dict[str, str]] | None = None,
+    transport: Transport = _gh_graphql,
+) -> int:
+    """The H4 verdict for the tree that lands *prs*: one query per PR, none without one."""
+    closing: set[int] = set()
+    texts: list[str] = []
+    for pr in sorted(set(prs)):
+        found, pr_texts = pull_request_closings(pr, transport)
+        closing |= found
+        texts += pr_texts
+    return report(texts, closing, cells)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="python -m tests.quality.known_cell_closing")
     parser.add_argument("texts", nargs="*", help="Markdown files (PR body); stdin if none")
@@ -177,7 +331,29 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--commit-count", type=int, help="the PR's commit count")
     parser.add_argument("--head-sha", help="read the PR's commits from git: its head commit")
     parser.add_argument("--base-tip", help="with --head-sha: the freshly fetched base tip")
+    merged = parser.add_argument_group("the merged tree (merge queue, train, main push, lander)")
+    merged.add_argument("--pr", type=int, action="append", help="judge the tree for this PR")
+    merged.add_argument("--queue-ref", help="a merge-queue ref: judge the PR it carries")
+    merged.add_argument("--range", help="BASE..HEAD: judge the PRs a train or push lands")
+    merged.add_argument("--tree", help="judge this tree or commit (no checkout), e.g. merge-tree")
     args = parser.parse_args(argv)
+    modes = [args.pr, args.queue_ref, args.range]
+    if any(modes):
+        if args.texts or args.commits is not None or args.head_sha is not None:
+            parser.error("--pr, --queue-ref and --range read the PR from GitHub, not files")
+        if sum(1 for mode in modes if mode) != 1:
+            parser.error("--pr, --queue-ref and --range are alternatives")
+        if args.range:
+            base, sep, head = args.range.partition("..")
+            if not (sep and base and head):
+                parser.error("--range takes BASE..HEAD")
+            prs = prs_in_range(base, head)
+        else:
+            prs = args.pr or [pr_from_queue_ref(args.queue_ref)]
+        cells = (lambda: tree_cells(args.tree)) if args.tree else None
+        return judge_prs(prs, cells)
+    if args.tree:
+        parser.error("--tree goes with --pr, --queue-ref or --range")
     if args.commits is not None and args.head_sha is not None:
         parser.error("--commits and --head-sha are alternatives")
     if args.commits is not None and args.commit_count is None:

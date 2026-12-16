@@ -15,6 +15,13 @@ integration suite runs only at merge time via GitHub Merge Queue
    - Uploads Linux x86_64 binary artifact for downstream integration testing.
    - Runs in both PR context (fast feedback for contributors) and merge_group
      context (against the tentative merge commit before queue auto-merges).
+   - `Known Cells Closing (Linux)` (required) judges rule H4 on the tree that lands:
+     the checked-out merge commit for the PR (`pull_request`), the queue's PR
+     (`merge_group`) or every PR a train or main push carries (`Apm-Train:`
+     trailers and `Merge #N:` subjects in base..HEAD). It reads each PR's
+     `closingIssuesReferences`, body and commit keywords in one GraphQL query.
+     Admin landings call the same owner first:
+     `python -m tests.quality.known_cell_closing --pr N --tree <merge-tree>`.
 2. **`ci-integration.yml`** - Tier 2, `merge_group`; also write-access `workflow_dispatch` (rehearse on a branch) and PRs labeled `full-integration` (merge-gate.yml then requires its checks at PR time)
    - **Linux-only**. Builds binary inline, then runs smoke + integration +
      release-validation against the tentative merge commit. Hermetic
