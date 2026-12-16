@@ -510,14 +510,22 @@ def _key_admin_policy(digest: _Digest) -> None:
     """The admin policy files are live inputs (#3703 slice 2, #6724 review): adding,
     removing, tightening or replacing one never replays a verdict recorded without it.
 
-    The admin owner computes the identity; one it cannot compute never replays.
+    The admin owner computes the identity; one it cannot compute never replays. A
+    writer records only against the bytes its run enforced (T1), and an admin layer
+    that governs unmanaged files outside the keyed target roots never records (T2).
     """
-    from apm_cli.policy.admin_source import admin_identity
+    from apm_cli.policy import admin_source
 
     try:
-        identity = admin_identity()
+        identity = admin_source.admin_identity()
+        governed = admin_source.admin_governed_directories()
     except Exception as exc:
         raise ValueError("admin policy identity") from exc
+    enforced = admin_source.enforced_admin_identity()
+    if enforced is not None and enforced != identity:
+        raise ValueError("admin policy changed after the run enforced it")
+    if any(str(d).strip("/").split("/")[0] not in _GOVERNED_DIRS for d in governed):
+        raise ValueError("admin policy governs unmanaged files outside the target roots")
     digest.put("admin-policy", repr(identity).encode("utf-8", "surrogateescape"))
 
 
@@ -778,6 +786,7 @@ def note_frozen(replay: bool) -> bool:
 def replay(argv: list[str]) -> bool:
     """Print the recorded no-op and return True, or return False to run the CLI."""
     started = time.perf_counter()
+    _forget_enforced_admin()
     if not _served(argv) or not _hits_allowed():
         return False
     try:
@@ -829,6 +838,12 @@ def unknown(reason: str) -> None:
         _UNKNOWN.append(reason)
 
 
+def _forget_enforced_admin() -> None:
+    """A new run enforces its own admin bytes (T1); never imported here if unloaded."""
+    if (admin := sys.modules.get("apm_cli.policy.admin_source")) is not None:
+        admin.forget_enforced_admin_identity()
+
+
 @contextmanager
 def recording(argv: list[str]) -> Iterator[None]:
     """Run the CLI; after a verified engine no-op with exit 0, record its output.
@@ -850,6 +865,7 @@ def recording(argv: list[str]) -> Iterator[None]:
     ):
         state.clear()
     _ENV_READS.clear()
+    _forget_enforced_admin()
     entry = (_env_snapshot(), _presentation())
     _RUN_ENTRY.append(entry)
     _ENTRY_FILES[:] = [_entry_bytes("apm.yml"), _entry_bytes("apm.lock.yaml")]

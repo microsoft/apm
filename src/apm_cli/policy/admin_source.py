@@ -594,6 +594,7 @@ def discover_admin_layer(
     from .selected_source import is_usable, selected_source_failure
 
     del project_root, no_cache, cache_only  # a local leaf: no discovery, no cache
+    _ENFORCED.append(admin_identity())  # the same snapshot the layer is built from
     composed: PolicyFetchResult | None = None
     for read in _read_layers():
         if read.refused is not None:
@@ -706,6 +707,32 @@ def _admin_chain(layer: AdminPolicyFile, raw: bytes) -> PolicyFetchResult:
         outcome=merged_outcome(merged, ()),
         warnings=warnings,
     )
+
+
+#: The identity each admin-layer discovery of this run enforced (#6724 T1): the
+#: verdict writer, which runs after the invocation scope closes, records only
+#: against these bytes. Cleared by the verdict recorder at each run's entry.
+_ENFORCED: list[tuple[str, ...]] = []
+
+
+def enforced_admin_identity() -> tuple[str, ...] | None:
+    """The admin identity this run's discovery enforced, or ``None`` if it read none."""
+    return _ENFORCED[-1] if _ENFORCED else None
+
+
+def forget_enforced_admin_identity() -> None:
+    _ENFORCED.clear()
+
+
+def admin_governed_directories() -> tuple[str, ...]:
+    """Every ``unmanaged_files.directories`` entry of the admin layers' chains (T2)."""
+    found: list[str] = []
+    for read in _read_layers():
+        if read.layer is None:
+            continue
+        for _path, _raw, policy, _warnings in _chain_of(read.layer, read.raw).files:
+            found.extend(str(d) for d in (policy.unmanaged_files.directories or ()))
+    return tuple(found)
 
 
 def admin_identity() -> tuple[str, ...]:

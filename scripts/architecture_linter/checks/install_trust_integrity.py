@@ -153,9 +153,12 @@ def _wrapper_skip_calls(source: str) -> list[tuple[str, str, str]]:
                 name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
                 if name in _SKIP_WRAPPERS:
                     found.extend(
+                        # A **mapping can carry no_policy unseen: it is never allowlisted.
                         (".".join(scope), name, ast.unparse(keyword.value))
-                        for keyword in child.keywords
                         if keyword.arg == "no_policy"
+                        else (".".join(scope), name, f"**{ast.unparse(keyword.value)}")
+                        for keyword in child.keywords
+                        if keyword.arg in ("no_policy", None)
                     )
             visit(child, scope)
 
