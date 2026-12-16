@@ -723,16 +723,15 @@ def _unfinished_advice(invocation: _Invocation, cwd: str, *, stops: bool) -> str
 
     from apm_cli.install.unfinished_install import (
         candidate_workspaces,
+        scope_and_root,
         unfinished_install_advice,
         workspace_marked,
     )
 
-    candidates = candidate_workspaces(
-        invocation.path,
-        invocation.params,
-        Path(cwd),
-        _discovered_project(invocation.path[0], Path(cwd)),
-    )
+    # -g reads only the user workspace: no project walk, so no "Not using" warning.
+    walk = not scope_and_root(invocation.params)[0]
+    discovered = _discovered_project(invocation.path[0], Path(cwd)) if walk else None
+    candidates = candidate_workspaces(invocation.path, invocation.params, Path(cwd), discovered)
     # One stat per workspace: APM home is read only where an install left its marker.
     candidates = [c for c in candidates if workspace_marked(c[0], c[1])]
     return next(
