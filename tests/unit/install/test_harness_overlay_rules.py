@@ -286,6 +286,28 @@ def test_no_hint_when_nothing_new_is_found(tmp_path: Path, home: Path) -> None:
     assert overlay.new_harness_hints(project, ["cursor"], [], detected) == []
 
 
+def test_outside_git_a_home_harness_never_declines_the_replay(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #6608: outside git the full run selects no personal harness, so the replay
+    # owner finds none either; in a checkout the same home harness declines it.
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+    from apm_cli.models.apm_package import APMPackage
+
+    (home / ".claude").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    outside, inside = tmp_path / "outside", _plain(tmp_path / "inside")
+    refusals = []
+    for project in (outside, inside):
+        project.mkdir(exist_ok=True)
+        (project / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [copilot]\n", "utf-8")
+        manifest = APMPackage.from_apm_yml(project / "apm.yml")
+        refusals.append(personal_replay_refusal(project, manifest, policy_constrains=False))
+
+    assert refusals == [None, "personal harness detected"]
+
+
 @pytest.mark.skipif(not hasattr(__import__("os"), "mkfifo"), reason="POSIX FIFO")
 def test_a_fifo_at_the_clone_state_path_never_blocks_the_read(tmp_path: Path) -> None:
     """#6608 (#6628 review): the per-clone state is read only as a regular file."""
