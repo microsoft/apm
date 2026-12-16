@@ -21,6 +21,6 @@
     "tests/unit/marketplace/test_registry_integration.py::TestRegistryFieldParsing::test_registry_routing_still_refuses_a_malformed_range",
     "tests/unit/models/test_dependency_reference_semver_routing.py::test_a_range_table_ref_is_classified_semver_and_picks_its_tag",
     "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_reads_partial_and_union_ranges_as_node_semver",
-    "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_reads_a_comma_as_and"
+    "tests/unit/registry/test_semver.py::test_registry_picker_reads_a_comma_as_and"
   ]
 }
