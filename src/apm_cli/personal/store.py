@@ -327,6 +327,28 @@ def _parse_profile(raw: Any) -> AppliedProfile:
     return AppliedProfile(state=state, skills=skills, files=files, previous=previous)
 
 
+# Other per-clone state kept next to the personal record, one file per concern.
+CHECKOUT_STATE_NAMES = frozenset({"harness-overlay", "notices"})
+
+
+def checkout_state_file(checkout: Checkout, name: str, *, create: bool = False) -> Path:
+    """This checkout's ``<git-dir>/apm/<name>.json``: the single owner of that folder.
+
+    *name* is one of :data:`CHECKOUT_STATE_NAMES`. With *create*, the folder is
+    made through the private-folder owner (0700). A link on the path is refused.
+    """
+    from ..utils.path_security import has_symlink_component
+
+    if name not in CHECKOUT_STATE_NAMES:
+        raise ValueError(f"unknown per-clone state {name!r}")
+    path = checkout.git_dir / RECORD_DIRNAME / f"{name}.json"
+    if has_symlink_component(checkout.git_dir, path):
+        raise ProfileError(f"A link sits on the per-clone state path {path}; it is not followed.")
+    if create:
+        _private_folder(path.parent)
+    return path
+
+
 def _record_linked(checkout: Checkout) -> bool:
     """Whether a link (any name-surrogate reparse point included) sits on the record path."""
     from ..utils.path_security import has_symlink_component
@@ -401,6 +423,7 @@ def write_record(checkout: Checkout, record: Record) -> None:
 
 
 __all__ = [
+    "CHECKOUT_STATE_NAMES",
     "STATE_APPLIED",
     "STATE_APPLYING",
     "AppliedProfile",
@@ -409,6 +432,7 @@ __all__ = [
     "ProfileError",
     "Record",
     "SavedProfile",
+    "checkout_state_file",
     "claim_key",
     "delete_profile",
     "display_source",

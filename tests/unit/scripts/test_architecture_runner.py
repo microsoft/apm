@@ -753,6 +753,7 @@ install-deployment-link-creation-sites
 install-deployment-install-commit-order
 install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam
+install-deployment-harness-overlay-owner
 install-deployment-provenance-state
 install-deployment-ref-recheck-ownership
 install-deployment-immutable-requirements
@@ -857,6 +858,7 @@ registry_delegation.apm_home_resolution
 registry_delegation.audit_target_selection
 registry_delegation.bootstrap_project_name
 registry_delegation.build_id_verification
+registry_delegation.checkout_state_owner
 registry_delegation.cli_startup_imports
 registry_delegation.command_machine_output
 registry_delegation.compile_inventory_authority

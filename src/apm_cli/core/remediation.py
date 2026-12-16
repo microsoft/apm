@@ -218,6 +218,9 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
+    "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
+)
 # A locked local dependency whose parent is missing, so cleanup fails closed (#6553).
 LOCKFILE_LOCAL_UNRESOLVED = _entry(
     "lockfile-local-unresolved", "apm install", "re-resolve the lockfile's local dependencies"

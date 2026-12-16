@@ -1,0 +1,101 @@
+"""The team's harnesses: apm.yml ``targets:`` edited by ``apm targets add/remove`` (#5955).
+
+apm.yml ``targets:`` is the team set: every developer's install deploys it and
+the lockfile records it. These bodies edit it comment-preserving and atomic;
+a singular ``target:`` is folded into the list on the first edit. An edit that
+would leave the list empty is refused: ``targets: []`` is not yet a valid team
+set (the OpenAPM spec requires a non-empty list; #6609 amends it).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from pathlib import Path
+
+from apm_cli.core.scope import manifest_file
+from apm_cli.core.target_catalog import canonical_target_token
+from apm_cli.models.manifest_targets import ManifestTargetDeclaration
+
+
+class LastTeamTargetError(ValueError):
+    """Removing *names* would leave apm.yml ``targets:`` empty."""
+
+    def __init__(self, names: list[str]) -> None:
+        super().__init__(", ".join(names))
+        self.names = names
+
+
+def _declared(declaration: ManifestTargetDeclaration) -> list[str]:
+    """The team set apm.yml declares, read and validated by the declaration owner."""
+    if declaration.legacy_all:
+        raise ValueError(
+            "apm.yml declares the legacy 'all' target; list the team's harnesses "
+            "in targets: instead"
+        )
+    return [*declaration.canonical, *declaration.vendor_targets]
+
+
+def _validated(names: Iterable[str]) -> list[str]:
+    """*names* validated as a manifest ``targets:`` list (enabled experimental included)."""
+    tokens = [str(name).strip().lower() for name in names if str(name).strip()]
+    return _declared(ManifestTargetDeclaration.from_mapping({"targets": tokens}))
+
+
+def _edit_in_place(declared: list, targets: list[str]) -> None:
+    """Drop and append single items so every kept item keeps its style and comments."""
+    for index in reversed(range(len(declared))):
+        if canonical_target_token(str(declared[index]).strip().lower()) not in targets:
+            del declared[index]
+    kept = {canonical_target_token(str(item).strip().lower()) for item in declared}
+    declared.extend(name for name in targets if name not in kept)
+
+
+def _write(project_root: Path, update) -> tuple[list[str], list[str]]:
+    """Apply *update* to the declared list; return ``(team set, names left unchanged)``."""
+    from apm_cli.models.manifest_io import load_manifest_roundtrip
+    from apm_cli.utils.yaml_io import write_yaml_text_atomic, yaml_roundtrip_to_str
+
+    path = manifest_file(project_root)
+    data = load_manifest_roundtrip(path)
+    if data is None:
+        raise FileNotFoundError(f"{path} not found")
+    declaration = ManifestTargetDeclaration.from_mapping(data, path)
+    current = list(dict.fromkeys(_declared(declaration)))
+    targets, unchanged = update(current)
+    if not targets:
+        raise LastTeamTargetError(current)
+    if targets != current or declaration.spelling != "targets":
+        data.pop("target", None)  # architecture-authority-exempt: team-set-writer
+        declared = data.get("targets")  # architecture-authority-exempt: team-set-writer
+        if isinstance(declared, list):
+            _edit_in_place(declared, targets)
+        else:
+            data["targets"] = targets  # architecture-authority-exempt: team-set-writer
+        write_yaml_text_atomic(path, yaml_roundtrip_to_str(data))
+    return targets, unchanged
+
+
+def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Add *names* to apm.yml ``targets:``; return the team set and names already in it."""
+    added = list(dict.fromkeys(_validated(names)))
+
+    def update(current: list[str]) -> tuple[list[str], list[str]]:
+        return [*current, *(n for n in added if n not in current)], [
+            n for n in added if n in current
+        ]
+
+    result = _write(project_root, update)
+    from apm_cli.install.harness_overlay import promote_personal
+
+    promote_personal(project_root, added)  # R6: a promoted harness leaves the overlay
+    return result
+
+
+def remove_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Remove *names* from apm.yml ``targets:``; return the team set and names not in it."""
+    removed = _validated(names)
+
+    def update(current: list[str]) -> tuple[list[str], list[str]]:
+        return [n for n in current if n not in removed], [n for n in removed if n not in current]
+
+    return _write(project_root, update)
