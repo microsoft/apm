@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -35,8 +36,23 @@ def test_every_row_is_in_the_baseline():
 """
 
 
+# A fake clock for commit dates: every commit or merge is one minute after the last.
+_NOW = [0]
+_EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def _now() -> str:
+    return (_EPOCH + timedelta(minutes=_NOW[0])).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True)
+    env = None
+    if args[0] in ("commit", "merge"):
+        _NOW[0] += 1
+        env = {**os.environ, "GIT_AUTHOR_DATE": _now(), "GIT_COMMITTER_DATE": _now()}
+    out = subprocess.run(
+        ["git", *args], cwd=repo, env=env, capture_output=True, text=True, check=True
+    )
     return out.stdout.strip()
 
 
@@ -48,6 +64,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for role in ("AUTHOR", "COMMITTER"):
         monkeypatch.setenv(f"GIT_{role}_NAME", "Test")
         monkeypatch.setenv(f"GIT_{role}_EMAIL", "test@example.com")
+    _NOW[0] = 0
     root = tmp_path / "repo"
     root.mkdir()
     _git(root, "init", "-q", "-b", "main")
@@ -90,6 +107,7 @@ def _land(repo: Path, branch: str) -> str:
 def _check(repo: Path, head: str, **kwargs: object) -> lander.Result:
     kwargs.setdefault("steps", [GATE])
     kwargs.setdefault("main_green", True)
+    kwargs.setdefault("ci_started", lambda sha: "2030-01-01T00:00:00Z")
     return lander.check(repo, "main", head, scratch_dir=repo.parent, **kwargs)
 
 
@@ -214,3 +232,75 @@ def test_the_gate_python_imports_the_composed_tree_without_pythonpath(tmp_path: 
 
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "composed tree"
+
+
+def _ci_started_now() -> object:
+    when = _now()
+    return lambda sha: when
+
+
+@pytest.mark.parametrize(
+    ("moved", "exit_code"),
+    [
+        ({"tests/fixtures/lifecycle_bug_ledger/bugs/1.json": "{}\n"}, 4),
+        ({"tests/quality/test_new_gate.py": "def test_x():\n    pass\n"}, 4),
+        ({"docs/x.md": "theirs\n"}, 4),  # the PR's own file
+        ({"docs/unrelated.md": "u\n"}, 0),
+    ],
+)
+def test_main_moving_under_its_inputs_since_the_pr_ci_ran_needs_fresh_ci(
+    repo: Path, moved: dict[str, str], exit_code: int
+) -> None:
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    ci_started = _ci_started_now()
+    _pr(repo, "other", moved)
+    _land(repo, "other")
+    recorder = _Recorder()
+
+    result = _check(repo, head, steps=STUBBED, runner=recorder, ci_started=ci_started)
+
+    assert result.exit_code == exit_code
+    assert bool(result.stale) is (exit_code == 4)
+    assert bool(recorder.calls) is (exit_code == 0)  # a stale landing builds no tree
+    if exit_code == 4:
+        assert result.summary(5).startswith(f"compose #5 main={result.main[:8]}")
+        assert f" {lander.FRESH_CI_NEEDED}: main moved since " in result.summary(5)
+
+
+def test_a_head_without_a_green_ci_run_needs_fresh_ci(repo: Path) -> None:
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    recorder = _Recorder()
+
+    result = _check(repo, head, steps=STUBBED, runner=recorder, ci_started=lambda sha: None)
+
+    assert result.exit_code == 4
+    assert result.stale == f"no green CI pull_request run on {head[:8]}"
+    assert recorder.calls == []
+
+
+def test_the_real_plan_runs_the_registry_gates_and_only_the_quality_modules_touched(
+    repo: Path,
+) -> None:
+    quality = {
+        "tests/quality/helper.py": "VALUE = 1\n",
+        "tests/quality/test_uses_helper.py": "from tests.quality import helper\n",
+        "tests/quality/test_unrelated.py": "def test_u():\n    pass\n",
+        "tests/quality/test_lifecycle_bug_ledger.py": "import helper\n",
+    }
+    _commit(repo, "quality layout", quality)
+    head = _pr(repo, "pr", {"tests/quality/helper.py": "VALUE = 2\n"})
+    calls: list[tuple[str, ...]] = []
+
+    def runner(argv: Sequence[str], cwd: Path, env: Mapping[str, str]) -> int:
+        calls.append(tuple(argv[1:]))
+        return 0
+
+    result = _check(repo, head, steps=None, runner=runner)
+
+    assert result.exit_code == 0
+    assert result.rcs == {"registry": 0, "taxonomy": 0, "quality": 0, "arch": 0}
+    assert calls == [
+        ("-m", "pytest", *lander.PYTEST_FLAGS, *lander.REGISTRY_GATES),
+        ("-m", "tests.quality.taxonomy", "--changed"),
+        ("-m", "pytest", *lander.PYTEST_FLAGS, "tests/quality/test_uses_helper.py"),
+    ]

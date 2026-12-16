@@ -2,7 +2,7 @@
   "issue": 6821,
   "pr": 6821,
   "fixed_in": "Unreleased",
-  "summary": "Two PRs green alone composed red on main: #6786 added the ledger modelling gate and #6766 added bug row 6764, which that gate rejects, and both landed by admin merge, which skips the merge_group run on the composed tree. scripts/lander_compose_check.py now judges the exact landing tree first: git merge-tree MAIN HEAD (a conflict refuses), a temporary detached worktree of the composed commit, then tests/quality and, when the PR touches an architecture input or main's tier1 / Lint is not green, the architecture linter, with no lander credentials.",
+  "summary": "Two PRs green alone composed red on main: #6786 added the ledger modelling gate and #6766 added bug row 6764, which that gate rejects, and both landed by admin merge, which skips the merge_group run on the composed tree. scripts/lander_compose_check.py now judges the exact landing tree first: it needs a green PR CI run that main has not outdated (exit 4), refuses a git merge-tree conflict, and on a temporary worktree of the composed commit runs the registry gates, taxonomy --changed, the tests/quality modules the PR touches and, when needed, the architecture linter, with no lander credentials.",
   "failure_modes": [
     "observation"
   ],
@@ -13,12 +13,17 @@
     "tests/integration/test_lander_compose_check.py::test_the_second_of_two_composing_landings_is_refused_in_either_order",
     "tests/integration/test_lander_compose_check.py::test_two_independent_landings_both_land",
     "tests/integration/test_lander_compose_check.py::test_a_landing_that_conflicts_with_main_is_refused",
+    "tests/integration/test_lander_compose_check.py::test_main_moving_under_its_inputs_since_the_pr_ci_ran_needs_fresh_ci",
+    "tests/integration/test_lander_compose_check.py::test_a_head_without_a_green_ci_run_needs_fresh_ci",
+    "tests/integration/test_lander_compose_check.py::test_the_real_plan_runs_the_registry_gates_and_only_the_quality_modules_touched",
     "tests/integration/test_lander_compose_check.py::test_the_arch_linter_is_skipped_only_for_an_untouched_input_on_a_green_main",
+    "tests/unit/scripts/test_lander_compose_check.py::test_every_registry_gate_is_a_quality_module_of_this_checkout",
+    "tests/unit/scripts/test_lander_compose_check.py::test_only_the_quality_modules_whose_inputs_changed_run",
     "tests/unit/scripts/test_lander_compose_check.py::test_only_an_architecture_input_requires_the_arch_linter",
     "tests/unit/scripts/test_lander_compose_check.py::test_main_is_arch_green_only_when_its_lint_job_succeeded",
     "tests/unit/scripts/test_lander_compose_check.py::test_the_pr_code_never_sees_lander_credentials"
   ],
   "why_missed": "admin landings bypass the merge_group run on the composed tree",
-  "negative_control": "mutation: check() judges the PR head's own tree (git rev-parse HEAD^{tree}) instead of git merge-tree MAIN HEAD -> both orders of tests/integration/test_lander_compose_check.py::test_the_second_of_two_composing_landings_is_refused_in_either_order fail on 'assert 0 == 1' (the second landing passes alone, the blind spot) and test_a_landing_that_conflicts_with_main_is_refused fails; the two independent landings still pass.",
+  "negative_control": "mutation: check() judges the PR head's own tree (git rev-parse HEAD^{tree}) instead of git merge-tree MAIN HEAD -> both orders of tests/integration/test_lander_compose_check.py::test_the_second_of_two_composing_landings_is_refused_in_either_order fail on 'assert 0 == 1' (the second landing passes alone, the blind spot) and test_a_landing_that_conflicts_with_main_is_refused fails; the two independent landings still pass. Mutation: check() skips the fresh-CI rule (stale left empty) -> the bugs/, tests/quality/ and own-file cells of test_main_moving_under_its_inputs_since_the_pr_ci_ran_needs_fresh_ci and test_a_head_without_a_green_ci_run_needs_fresh_ci fail; the unrelated-docs cell still proceeds.",
   "component_only": "ci-gate: the lander's pre-merge check runs the quality gates on the composed landing tree; no CLI behaviour to model"
 }

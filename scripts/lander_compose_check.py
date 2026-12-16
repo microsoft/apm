@@ -8,15 +8,22 @@ red together. The lander runs this first, on the exact tree that would land::
     python scripts/lander_compose_check.py 6766
     python scripts/lander_compose_check.py --main <sha> --head <sha>
 
-It writes ``git merge-tree --write-tree MAIN HEAD`` (a conflict exits 1), commits
-that tree with parents MAIN and HEAD, checks it out as a temporary detached
-worktree and runs, serially, ``pytest tests/quality`` and the architecture linter
-in it. The linter runs only when the PR's own diff touches an architecture input
-(``arch_affected``) or main's last ``tier1 / Lint`` job is not green. The PR's
-code runs with a minimal environment that carries no lander credentials.
+It waits while the 5-minute load is above 16, then:
 
-Exit 0 when every step passes, 1 on a conflict or a failing step, 2 when the
-check could not decide (fetch, GitHub or git failure).
+1. fresh CI: the PR head needs a green ``CI`` pull_request run, and main must not
+   have moved since that run started in a way that touches the PR's own files,
+   ``tests/quality/``, ``.apm/architecture/`` or the bug ledger's rows (exit 4);
+2. writes ``git merge-tree --write-tree MAIN HEAD`` (a conflict exits 1), commits
+   it with parents MAIN and HEAD and checks it out as a temporary detached
+   worktree;
+3. runs there, serially and with no lander credentials: the registry gates (one
+   pytest run) and ``python -m tests.quality.taxonomy --changed``; the other
+   ``tests/quality`` modules whose inputs the PR touches (``quality_modules``);
+   the architecture linter when the PR touches an architecture input
+   (``arch_affected``) or main's last ``tier1 / Lint`` job is not green.
+
+It never runs a whole suite. Exit 0 land, 1 red (a conflict or a failing step),
+2 undecided (fetch, GitHub or git failure), 4 fresh CI on the merge ref needed.
 """
 
 from __future__ import annotations
@@ -24,6 +31,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import site
 import subprocess
@@ -35,8 +43,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO = "microsoft/apm"
+CI_WORKFLOW = "CI"
 MAIN_LINT_JOB = "tier1 / Lint"
 ARCH_SKIPPED = "arch: unchanged by landing, main's last result stands"
+FRESH_CI_NEEDED = "fresh CI on merge ref needed"
+# Registry gates: add any new gate that judges a set of files here. They are static,
+# take seconds and always run, whatever the PR's diff.
+REGISTRY_GATES = (
+    "tests/quality/test_lifecycle_bug_ledger.py",
+    "tests/quality/test_quality_baselines.py",
+    "tests/quality/test_known_cell_closing.py",
+    "tests/quality/test_known_cells_cite_open_issues.py",
+    "tests/quality/test_generated_obligations.py",
+    "tests/quality/test_ci_topology.py",
+)
+STEP_NAMES = ("registry", "taxonomy", "quality", "arch")
+PYTEST_FLAGS = ("-q", "-p", "no:cacheprovider", "-p", "no:xdist")
 # A PR touching any of these can change the architecture linter's verdict.
 ARCH_INPUTS = (
     "src/",
@@ -45,6 +67,14 @@ ARCH_INPUTS = (
     "scripts/lint_architecture_boundaries.py",
     "tests/fixtures/architecture",
 )
+# A main move touching any of these since the PR's CI run started needs fresh CI.
+FRESH_CI_INPUTS = (
+    "tests/quality/",
+    ".apm/architecture/",
+    "tests/fixtures/lifecycle_bug_ledger/bugs/",
+)
+QUALITY_DIR = "tests/quality/"
+LOAD_LIMIT = 16.0
 # The only lander variables the PR's code sees; tokens never pass.
 _PASSED_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT")
 _TOKENS = ("GH_TOKEN", "GITHUB_TOKEN")
@@ -78,13 +108,16 @@ class Result:
     head: str
     tree: str = ""
     conflict: bool = False
+    stale: str = ""
     rcs: dict[str, int] = field(default_factory=dict)
     ran: list[str] = field(default_factory=list)
     wall: float = 0.0
 
     @property
     def exit_code(self) -> int:
-        """0 when the landing composes green, else 1."""
+        """0 land, 1 red, 4 fresh CI needed."""
+        if self.stale:
+            return 4
         if self.conflict or any(self.rcs.values()):
             return 1
         return 0
@@ -93,6 +126,8 @@ class Result:
         """The one summary line the lander reads."""
         label = f"compose #{pr if pr is not None else '-'}"
         refs = f"main={self.main[:8]} head={self.head[:8]}"
+        if self.stale:
+            return f"{label} {refs} {FRESH_CI_NEEDED}: {self.stale} wall={self.wall:.1f}s"
         if self.conflict:
             return f"{label} {refs} conflict wall={self.wall:.1f}s"
         steps = " ".join(f"{name}={rc}" for name, rc in self.rcs.items())
@@ -102,6 +137,41 @@ class Result:
 def arch_affected(paths: Iterable[str]) -> bool:
     """Whether a diff touching *paths* can change the architecture linter's verdict."""
     return any(path.startswith(ARCH_INPUTS) for path in paths)
+
+
+def _is_quality_test(path: str) -> bool:
+    return (
+        path.startswith(QUALITY_DIR)
+        and re.fullmatch(r"test_[^/]*\.py", path[len(QUALITY_DIR) :]) is not None
+    )
+
+
+def quality_modules(changed: Iterable[str], modules: Mapping[str, str]) -> list[str]:
+    """The tests/quality modules (*modules*: path -> source) whose inputs *changed* touches.
+
+    A changed test module runs, and so does every test module that names a changed
+    non-test tests/quality file: its basename, or for a Python module its import name.
+    The registry gates always run, so they are never repeated here.
+    """
+    changed = list(changed)
+    selected = {path for path in changed if _is_quality_test(path) and path in modules}
+    for path in changed:
+        if not path.startswith(QUALITY_DIR) or _is_quality_test(path):
+            continue
+        name = path.rsplit("/", 1)[-1]
+        names = [re.escape(name)]
+        if name.endswith(".py"):
+            names.append(rf"\b{re.escape(name[:-3])}\b")
+        pattern = re.compile("|".join(names))
+        selected.update(test for test, text in modules.items() if pattern.search(text))
+    return sorted(selected - set(REGISTRY_GATES))
+
+
+def _tree_quality_modules(tree: Path) -> dict[str, str]:
+    return {
+        f"{QUALITY_DIR}{path.name}": path.read_text(encoding="utf-8", errors="replace")
+        for path in sorted((tree / QUALITY_DIR).glob("test_*.py"))
+    }
 
 
 def arch_workers(load5: float | None = None) -> int:
@@ -114,35 +184,34 @@ def arch_workers(load5: float | None = None) -> int:
     return 4 if load5 <= 8 else 1
 
 
-def default_steps(python: str, workers: int) -> list[Step]:
-    """The real gates: tests/quality, then the architecture linter."""
-    return [
-        Step(
-            "quality",
-            (
-                python,
-                "-m",
-                "pytest",
-                "tests/quality",
-                "-q",
-                "-p",
-                "no:cacheprovider",
-                "-p",
-                "no:xdist",
-            ),
-        ),
-        Step(
-            "arch",
-            (
-                python,
-                "scripts/lint_architecture_boundaries.py",
-                "--root",
-                ".",
-                "--workers",
-                str(workers),
-            ),
-        ),
+def wait_for_load(
+    load: Callable[[], Sequence[float]] = os.getloadavg,
+    sleep: Callable[[float], None] = time.sleep,
+    limit: float = LOAD_LIMIT,
+) -> None:
+    """Wait, 30 seconds at a time, while the 5-minute load average is above *limit*."""
+    while (load5 := load()[1]) > limit:
+        print(f"[i] waiting: 5-minute load {load5:.1f} > {limit:.0f}, sleeping 30s", flush=True)
+        sleep(30)
+
+
+def default_steps(python: str, workers: int, quality: Sequence[str]) -> list[Step]:
+    """The real gates: registry gates, taxonomy, the PR's quality modules, the arch linter."""
+    steps = [
+        Step("registry", (python, "-m", "pytest", *PYTEST_FLAGS, *REGISTRY_GATES)),
+        Step("taxonomy", (python, "-m", "tests.quality.taxonomy", "--changed")),
     ]
+    if quality:
+        steps.append(Step("quality", (python, "-m", "pytest", *PYTEST_FLAGS, *quality)))
+    arch = (
+        python,
+        "scripts/lint_architecture_boundaries.py",
+        "--root",
+        ".",
+        "--workers",
+        str(workers),
+    )
+    return [*steps, Step("arch", arch)]
 
 
 def pr_env(tree: Path, environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -238,16 +307,48 @@ def main_arch_green(main_sha: str, fetch: Callable[[str], object] = _gh_json) ->
     return bool(conclusions) and all(c == "success" for c in conclusions)
 
 
-def _steps_to_run(
-    steps: Sequence[Step], paths: list[str], main: str, green: Callable[[str], bool] | bool
-) -> list[Step]:
+def green_ci_started(head_sha: str, fetch: Callable[[str], object] = _gh_json) -> str | None:
+    """``run_started_at`` of the head's latest successful pull_request CI run, else None."""
+    path = f"repos/{REPO}/actions/runs?head_sha={head_sha}&event=pull_request&status=success&per_page=100"
+    try:
+        runs = fetch(path)["workflow_runs"]
+        starts = [
+            run["run_started_at"]
+            for run in runs
+            if run["name"] == CI_WORKFLOW and run["conclusion"] == "success"
+        ]
+    except (KeyError, TypeError) as exc:
+        raise Undecidable(f"unreadable workflow runs for {head_sha} ({exc})") from exc
+    return max(starts, default=None)
+
+
+def stale_ci(
+    repo: Path, main: str, head: str, paths: list[str], started: Callable[[str], str | None]
+) -> str:
+    """Why the head's green CI no longer vouches for landing on *main*, else ''."""
+    when = started(head)
+    if when is None:
+        return f"no green {CI_WORKFLOW} pull_request run on {head[:8]}"
+    main_then = git(repo, "log", "-1", "--first-parent", "--format=%H", f"--before={when}", main)
+    if main_then == main:
+        return ""
+    if not main_then:
+        return f"main has no commit before the CI run started at {when}"
+    moved = set(git(repo, "diff", "--name-only", main_then, main).splitlines())
+    touched = sorted(path for path in moved if path in paths or path.startswith(FRESH_CI_INPUTS))
+    if touched:
+        return f"main moved since {main_then[:8]} ({when}) touching {', '.join(touched[:5])}"
+    return ""
+
+
+def _arch_needed(paths: list[str], main: str, green: Callable[[str], bool] | bool) -> bool:
     if arch_affected(paths):
-        return list(steps)
+        return True
     if not (green(main) if callable(green) else green):
         print("arch: main's last tier1 / Lint is not green; running the architecture linter")
-        return list(steps)
+        return True
     print(ARCH_SKIPPED)
-    return [step for step in steps if step.name != "arch"]
+    return False
 
 
 def tree_python(scratch: Path, tree: Path) -> str:
@@ -283,6 +384,30 @@ def _composed_worktree(repo: Path, tree: str, main: str, head: str, scratch: Pat
     return path
 
 
+def _run_gates(
+    worktree: Path,
+    scratch: Path,
+    paths: list[str],
+    steps: Sequence[Step] | None,
+    run_arch: bool,
+    runner: Runner,
+    result: Result,
+) -> list[str]:
+    if steps is None:
+        quality = quality_modules(paths, _tree_quality_modules(worktree))
+        steps = default_steps(tree_python(scratch, worktree), arch_workers(), quality)
+        names = list(STEP_NAMES)
+    else:
+        names = [step.name for step in steps]
+    env = pr_env(worktree)
+    for step in steps:
+        if step.name == "arch" and not run_arch:
+            continue
+        result.ran.append(step.name)
+        result.rcs[step.name] = runner(step.argv, worktree, env)
+    return names
+
+
 def check(
     repo: Path,
     main: str,
@@ -291,6 +416,7 @@ def check(
     steps: Sequence[Step] | None = None,
     runner: Runner = run_step,
     main_green: Callable[[str], bool] | bool = main_arch_green,
+    ci_started: Callable[[str], str | None] = green_ci_started,
     scratch_dir: Path | None = None,
 ) -> Result:
     """Judge the landing of *head* onto *main* on its composed tree."""
@@ -299,30 +425,25 @@ def check(
         main=git(repo, "rev-parse", f"{main}^{{commit}}"),
         head=git(repo, "rev-parse", f"{head}^{{commit}}"),
     )
-    tree = merged_tree(repo, result.main, result.head)
+    paths = landing_paths(repo, result.main, result.head)
+    result.stale = stale_ci(repo, result.main, result.head, paths, ci_started)
+    tree = None if result.stale else merged_tree(repo, result.main, result.head)
     if tree is None:
-        result.conflict = True
+        result.conflict = not result.stale
         result.wall = time.monotonic() - started
         return result
     result.tree = tree
-    paths = landing_paths(repo, result.main, result.head)
-    gates = default_steps(sys.executable, arch_workers()) if steps is None else steps
-    to_run = [step.name for step in _steps_to_run(gates, paths, result.main, main_green)]
+    run_arch = _arch_needed(paths, result.main, main_green)
     scratch = Path(tempfile.mkdtemp(prefix="apm-lander-", dir=scratch_dir))
     try:
         worktree = _composed_worktree(repo, tree, result.main, result.head, scratch)
         try:
-            env = pr_env(worktree)
-            if steps is None:
-                gates = default_steps(tree_python(scratch, worktree), arch_workers())
-            for step in (step for step in gates if step.name in to_run):
-                result.ran.append(step.name)
-                result.rcs[step.name] = runner(step.argv, worktree, env)
+            names = _run_gates(worktree, scratch, paths, steps, run_arch, runner, result)
         finally:
             _run(["git", "worktree", "remove", "--force", str(worktree)], repo)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    result.rcs = {step.name: result.rcs.get(step.name, 0) for step in gates}
+    result.rcs = {name: result.rcs.get(name, 0) for name in names}
     result.wall = time.monotonic() - started
     return result
 
@@ -358,9 +479,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Print the summary line; exit 0 green, 1 refused, 2 undecidable."""
+    """Print the summary line; exit 0 land, 1 red, 2 undecided, 4 fresh CI needed."""
     args = _parse_args(argv)
     repo = args.repo_root.resolve()
+    wait_for_load()
     try:
         main_sha, head_sha = resolve(repo, args.pr, args.main, args.head)
         result = check(repo, main_sha, head_sha, scratch_dir=args.scratch_dir)
