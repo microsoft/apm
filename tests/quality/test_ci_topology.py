@@ -4749,6 +4749,19 @@ def test_lint_chain_has_one_owner() -> None:
     _assert_lint_chain_single_owner(workflows["ci.yml"], workflows[MERGE_TRAIN_WORKFLOW])
 
 
+def test_the_known_cells_closing_job_reads_closing_issues_in_every_tier() -> None:
+    """H4's closingIssuesReferences query needs ``issues: read``; ci.yml's job asks for it
+    and each tier1 caller of ci.yml (train, main push) grants it (#6777)."""
+    workflows = _train_workflows()
+    job = workflow_job(workflows["ci.yml"], "known-cells-closing")
+
+    assert job["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
+    for name in (MERGE_TRAIN_WORKFLOW, "main-push-gate.yml"):
+        tier = workflows[name]["jobs"]["tier1"]
+        assert tier["uses"] == "./.github/workflows/ci.yml", name
+        assert tier["permissions"].get("issues") == "read", name
+
+
 @pytest.mark.parametrize("mutation", ["inline-lint", "inline-guard", "drop-action", "base"])
 def test_lint_chain_owner_drift_fails(mutation: str) -> None:
     workflows = _train_workflows()

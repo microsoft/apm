@@ -90,16 +90,12 @@ PARTIAL_CONFORMANCE = {
         "amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path "
         "anchored on its declaring manifest is admitted even outside the project root, where "
         "the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and "
-        "remote, symlink and destination escapes are refused. Not yet conforming to 0.1.93: the"
-        " declarer is classified by a source-string heuristic that treats an unrecognised "
-        "source as local, not by its Section 7.1 kind (clause (e)(4)); a same-repository child "
-        "falls back to the declarer's symbolic ref when no full commit is available, including "
-        "after a ref-refresh error (clause (e)(2)); the refusal diagnostic can include resolved"
-        " filesystem locations (clause (e)); an absolute anchored_local_path is recorded "
-        "without install-output disclosure (clause (h)); a refused entry is skipped and the "
-        "install exits zero (clause (e)); no passing cell yet evidences marketplace "
-        "classification through marketplace resolution (clause (e)(3)) or frozen anchor "
-        "recompute (clause (h))"
+        "remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clause "
+        "(e)(4), the clause (e) diagnostic and exit, and the clause (h) disclosure (#6781), and "
+        "clause (e)(2) except that --frozen does not compare a parent-pinned same-repository "
+        "child's locked commit with its parent's (a strict known cell, #2818); no passing cell "
+        "yet evidences marketplace classification through marketplace resolution (clause "
+        "(e)(3)) or frozen anchor recompute (clause (h))"
     ),
     "req-pl-009": (
         "unknown keys warn and never fail parsing, except in a policy that sets "
@@ -108,8 +104,12 @@ PARTIAL_CONFORMANCE = {
         "tests/unit/policy/test_policy_schema_pin.py::test_a_required_policy_refuses_an_unknown_key)"
     ),
     "req-rs-015": (
-        "an entry whose dependency reference names a registry proxy host is exempt from the "
-        "reachability verification even without a consumer proxy configuration; tracked in #5021"
+        "deviation, held for the 1.0.0 final text (amendment 0.1.79): an entry whose dependency "
+        "reference itself names a registry proxy route (an explicit Artifactory reference) is "
+        "exempt from the reachability verification even without a consumer proxy configuration, "
+        "where v0.1 exempts only consumer-configured proxy routes; decided on #5021 and "
+        "documented by #6057, and pinned by tests/unit/deps/"
+        "test_github_downloader_single_file_sha.py::TestProxyRouteResidual"
     ),
     # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.87 before adoption.
     "req-mf-005": (

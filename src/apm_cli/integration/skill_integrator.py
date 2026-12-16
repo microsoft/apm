@@ -2008,7 +2008,9 @@ class SkillIntegrator(BaseIntegrator):
         """
         skip_copy = False
         if dest_file.exists() and not force:
-            src_hash = hashlib.sha256(src_file.read_bytes()).hexdigest()
+            from apm_cli.utils.sealed_probe import read_package_bytes
+
+            src_hash = hashlib.sha256(read_package_bytes(src_file)).hexdigest()
             dst_hash = hashlib.sha256(dest_file.read_bytes()).hexdigest()
             skip_copy = src_hash == dst_hash
         if not skip_copy:

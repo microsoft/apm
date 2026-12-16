@@ -13,6 +13,9 @@ Opens made by the import system itself (module sources, ``__pycache__``
 bytecode) are not counted. Those wrappers cost CPU, so timings taken with
 them are not comparable.
 
+``APM_PERF_COUNT_OPENED=<basename>[,...]`` (with the fs counters) also counts reads
+of files with those basenames as ``fs["opened.<basename>"]``, for a cell's own oracle.
+
 ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
 ``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery),
 ``planned_skill_files``, ``package_payload_paths``, ``package_digests`` and ``discover_skills``
@@ -227,6 +230,9 @@ if _LOG:
     if os.environ.get("APM_PERF_COUNT_FS") == "1":
         import hashlib
 
+        # Opt-in per-file read counts (``opened.<basename>``), never a budget row.
+        _OPENED = frozenset(filter(None, os.environ.get("APM_PERF_COUNT_OPENED", "").split(",")))
+
         _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
         _HOOK_FILE = __file__
@@ -260,8 +266,11 @@ if _LOG:
                 _bump(_fs, "files_written")
                 return
             _bump(_fs, "open_reads")
-            if os.path.basename(str(path)) == "apm.lock.yaml":
+            base = os.path.basename(str(path))
+            if base == "apm.lock.yaml":
                 _bump(_fs, "lockfile_reads")
+            if base in _OPENED:
+                _bump(_fs, f"opened.{base}")
 
         sys.addaudithook(_fs_hook)
 
