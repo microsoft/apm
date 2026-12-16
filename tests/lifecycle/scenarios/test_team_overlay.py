@@ -539,6 +539,25 @@ def test_a_personal_output_equal_to_the_teams_file_stays_the_teams(tmp_path: Pat
     assert not [line for line in _exclude_block(bob) or [] if ".agents/" in line], args
     assert audit.returncode == 0, args
 
+    def review(view) -> tuple[dict, dict]:
+        assert view.returncode == 0, (view.stdout[-2000:], view.stderr[-2000:])
+        data = json.loads(view.stdout)
+        item = next(i for i in data["items"] if i["kind"] == "skill" and i["name"] == "review")
+        return item, data["summary"]["copies"]
+
+    item, copies = review(bob.apm("list", "-f", "json"))
+    assert (item["source"]["owner"], item["state"], item.get("personal")) == ("team", "ok", None)
+    assert (copies["locked"], copies["personal"]) == (1, 0), copies
+
+    team_skill.write_bytes(skill_before + b"\nmy own edit\n")
+    item, copies = review(bob.apm("list", "-f", "json"))
+    assert (item["source"]["owner"], item["state"], item.get("personal")) == (
+        "team",
+        "modified",
+        None,
+    )
+    assert (copies["modified"], copies["personal"]) == (1, 0), copies
+
 
 @pytest.mark.parametrize("policy", ["none", "warn", "deny"])
 def test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named(
