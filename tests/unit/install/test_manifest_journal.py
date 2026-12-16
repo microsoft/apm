@@ -1370,6 +1370,51 @@ def test_a_save_made_while_a_rollback_stages_its_restore_is_kept_and_named(
     assert str(manifest) in warned and "kept" in warned, warned
 
 
+@pytest.mark.parametrize("site", ["rollback", "replay"])
+def test_a_same_bytes_save_after_the_ownership_read_keeps_a_created_apm_yml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, site: str
+) -> None:
+    """#6649 review (manifest_journal.py:900 and :807): the install created apm.yml, then
+    the editor saves it again (the same bytes, a new file) after the ownership read. Its
+    removal re-checks the identity taken before that read, so the save stays and is named,
+    and the record stays as recovery evidence."""
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest, rollback_manifest
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    manifest = workspace / "apm.yml"
+    text = b"name: project\nversion: 1.0.0\n"
+    journal = ManifestJournal(manifest, workspace, None, ["./x"])
+    journal.publish(text.decode())  # a bootstrap writes it at once
+    real_open, saved = os.open, []
+
+    def save_at_the_ownership_read(path, flags, *args, **kwargs):
+        reading = not flags & (os.O_WRONLY | os.O_RDWR)
+        if not saved and reading and os.fspath(path) == str(manifest):
+            saved.append(path)
+            fresh = workspace / ".apm.yml.saving"
+            fresh.write_bytes(text)
+            os.replace(fresh, manifest)  # an editor's atomic save
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", save_at_the_ownership_read)
+    logger = MagicMock()
+
+    if site == "rollback":
+        rollback_manifest(manifest, None, logger, False, journal=journal)
+        said = " ".join(str(call.args[0]) for call in logger.warning.call_args_list)
+    else:
+        with pytest.raises(InstallFailureAlreadyRendered):
+            replay_abandoned_manifest(workspace, logger, manifest)
+        said = " ".join(str(call.args[0]) for call in logger.error.call_args_list)
+
+    assert saved, "the save was never injected"
+    assert manifest.read_bytes() == text
+    assert str(manifest) in said and "kept" in said, said
+    assert journal.path.exists(), "the record was retired with the file kept"
+
+
 def test_a_save_made_after_a_rollbacks_ownership_check_is_kept_and_named(
     workspace: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
