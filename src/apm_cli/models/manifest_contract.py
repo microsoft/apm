@@ -98,7 +98,7 @@ def choose_manifest_contract(data: dict) -> ManifestContractChoice:
             f" It names OpenAPM {version}, major {major}; this APM reads OpenAPM major "
             f"{majors} ({_NEWEST_KNOWN[min(_NEWEST_KNOWN)][0]} or a later version of that "
             "major). Upgrade APM to read this manifest. A contract below is safe only if "
-            "the manifest uses nothing beyond that version.",
+            "the manifest uses nothing beyond what that contract supports.",
         )
     understood, contract = known
     understood_version = parse_version(understood)

@@ -89,4 +89,4 @@ def test_an_unknown_major_manifest_refusal_cautions_before_its_contract_list() -
     listed = message.index("Use a supported explicit contract:")
 
     assert -1 < message.find("Upgrade APM") < listed, message
-    assert -1 < message.find("safe only if the manifest uses nothing beyond") < listed, message
+    assert -1 < message.find("safe only if the manifest uses nothing beyond what") < listed, message

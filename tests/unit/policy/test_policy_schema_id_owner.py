@@ -181,16 +181,20 @@ def test_a_not_published_refusal_names_the_published_pins() -> None:
     with pytest.raises(UnsupportedPolicySchemaError) as caught:
         _load(f"{_SCHEMAS}policy-1.0.0-rc.1.schema.json")
     message = str(caught.value)
-    parsed = [urlparse(word.strip("',.")) for word in message.split()]
-    named = [url.path for url in parsed if url.scheme == "https"]
-    caution = message.index("safe only if the policy uses nothing beyond")
+    remedy, other_major = message.split("A pin of another major", 1)
+
+    def pins(text: str) -> list[tuple[str | None, str]]:
+        parsed = [urlparse(word.strip("',.:")) for word in text.split()]
+        return [(url.hostname, url.path) for url in parsed if url.scheme == "https"]
 
     assert "Upgrade APM" not in message
-    assert named[1:] == [
-        "/apm/specs/schemas/policy-1.0.0-rc.2.schema.json",
-        "/apm/specs/schemas/policy-v0.1.schema.json",
+    assert pins(remedy)[1:] == [
+        ("microsoft.github.io", "/apm/specs/schemas/policy-1.0.0-rc.2.schema.json")
     ], message
-    assert message.index("policy-v0.1.schema.json") > caution, message
+    assert "if the policy uses nothing beyond that version" in remedy, message
+    assert pins(other_major) == [
+        ("microsoft.github.io", "/apm/specs/schemas/policy-v0.1.schema.json")
+    ], message
 
 
 def test_a_major_1_newer_notice_names_the_major_1_pin() -> None:

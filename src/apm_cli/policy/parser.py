@@ -203,11 +203,14 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
     pins = _published_pins()
     version = parse_schema_id(pin, "policy")
     if version is not None and version.major in _NEWEST_KNOWN and _unpublished(version):
-        raise UnsupportedPolicySchemaError(
+        remedy = (
             f"apm-policy.yml $schema {printable_ascii_text(pin)!r} is not a published OpenAPM "
             f"policy schema; this APM supports policy {majors}. Set $schema to "
             f"{_published_pin(version.major)}, the published policy schema this APM reads "
-            f"for major {version.major}. {_other_major_pins(version.major)}"
+            f"for major {version.major}, if the policy uses nothing beyond that version."
+        )
+        raise UnsupportedPolicySchemaError(
+            " ".join(part for part in (remedy, _other_major_pins(version.major)) if part)
         )
     if version is None:
         shown = printable_ascii_text(pin if isinstance(pin, str) else _type_name(pin))

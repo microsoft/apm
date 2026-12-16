@@ -604,7 +604,7 @@ requirement marker):
   version id. Its resource is published under `specs/schemas/`, and its
   requirement sits in the experimental appendix. Its unknown-major
   refusal names the upgrade first and says a listed contract is safe only
-  if the manifest uses nothing beyond that version
+  if the manifest uses nothing beyond what that contract supports
   (`tests/unit/models/test_openapm_schema_id.py::test_an_unknown_major_manifest_refusal_cautions_before_its_contract_list`).
   One SHOULD gap is recorded here and closes before the 1.0.0-rc.2 cut:
   the manifest reader's newer-version notice
