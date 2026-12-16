@@ -169,6 +169,9 @@ def split_verdict(own: str, hooks_from: str, seen: dict) -> tuple[str, str]:
     detail = f"hook={seen.get('hook')}; plugin_versions={seen.get('versions')}"
     if seen.get("versions") != [VERSIONS[own]] or paths_outside(seen) is not None:
         return "PARTIAL", f"plugin files not this checkout's {own}; {detail}"
+    if not any(UP_SKILL in skill for skill in seen.get("skills") or ()):
+        # VL: files and skills load per checkout; no skill observed proves no load.
+        return "PARTIAL", f"no {UP_SKILL} skill observed from this checkout; {detail}"
     if loaded_version(seen.get("hook", [])) != hooks_from:
         return "DOES NOT LOAD", f"hooks not from the last-session checkout ({hooks_from}); {detail}"
     return "LOADS", f"files {own} from this checkout, hooks {hooks_from} from the last session's"

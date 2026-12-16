@@ -499,6 +499,7 @@ def test_a_frozen_refusal_that_writes_under_home_is_not_refused(tmp_path: Path) 
     assert roots == {
         "project": cell.project,
         "home": cell.home,
+        "home-shared": cell.shared_home,
         "home-clone": cell.clone_homes["clone"],
         "home-fork": cell.clone_homes["fork"],
     }
@@ -596,9 +597,14 @@ def test_a_split_session_loads_own_files_and_the_last_sessions_hooks(tmp_path: P
         "cwd": str(own),
         "versions": ["1.0.0"],
         "paths": [str(own / ".agents" / "plugins" / "rh-up")],
+        "skills": ["rh-up:rh-up-skill"],
         "hook": ["RH_UP_V2"],
     }
     assert upgrade_cells.split_verdict("v1", "v2", seen)[0] == "LOADS"
+    # VL: no skill observed from this checkout is never a pass.
+    assert upgrade_cells.split_verdict("v1", "v2", {**seen, "skills": []})[0] == "PARTIAL"
+    no_skills = {k: v for k, v in seen.items() if k != "skills"}
+    assert upgrade_cells.split_verdict("v1", "v2", no_skills)[0] == "PARTIAL"
     assert upgrade_cells.split_verdict("v1", "v1", seen)[0] == "DOES NOT LOAD"
     assert upgrade_cells.split_verdict("v2", "v2", seen)[0] == "PARTIAL"
     elsewhere = {**seen, "paths": [str(tmp_path / "first" / ".agents" / "plugins" / "rh-up")]}
