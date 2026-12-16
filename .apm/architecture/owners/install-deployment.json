@@ -490,7 +490,8 @@
       "selectors": ["src/apm_cli/install/locking.py"],
       "guards": [
         "install-deployment-lifecycle-serialization",
-        "install-deployment-lifecycle-serialization-closed-world"
+        "install-deployment-lifecycle-serialization-closed-world",
+        "install-deployment-lifecycle-lock-holder-marker"
       ]
     },
     {
@@ -633,7 +634,8 @@
       ],
       "guards": [
         "install-deployment-local-bundle-hook-trust",
-        "install-deployment-local-bundle-hook-retirement"
+        "install-deployment-local-bundle-hook-retirement",
+        "install-deployment-bundle-markdown-recheck-once"
       ]
     },
     {

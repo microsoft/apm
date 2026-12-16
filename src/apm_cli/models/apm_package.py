@@ -1192,6 +1192,9 @@ class PackageInfo:
     # without ``skill_paths`` (the legacy lookup), else the recorded
     # ``{name: subpath}`` map replayed without walking.
     locked_skill_paths: dict[str, str] | None = None
+    # Whether the content equals this dependency's apm.lock.yaml row (#6261):
+    # ``None`` when unknown (the root project), set by the install template.
+    matches_lock_row: bool | None = None
 
     def get_canonical_dependency_string(self) -> str:
         """Get the canonical dependency string for this package.
