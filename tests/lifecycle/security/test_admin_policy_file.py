@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -197,6 +198,29 @@ def test_an_admin_file_anyone_can_change_is_refused_never_honoured(
 
     assert result.returncode == 1, _output(result)
     assert "[x]" in _output(result) and named in _output(result), _output(result)
+    assert not _deployed(world, "user")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a real macOS extended ACL")
+@pytest.mark.parametrize("granted", [True, False], ids=["everyone-write-acl", "plain-0644"])
+def test_a_macos_acl_granting_write_refuses_the_admin_file(
+    lifecycle_world: World, granted: bool
+) -> None:
+    """#6724 S1 on the real OS: a 0644 admin file whose extended ACL lets everyone write
+    it is refused and the install fails closed, naming it; the plain 0644 control is
+    honoured (its deny refuses the package, which is the admin rule applying)."""
+    import subprocess
+
+    world = lifecycle_world
+    admin = _admin_file(world, _deny())
+    if granted:
+        subprocess.run(["chmod", "+a", "everyone allow write", str(admin)], check=True)
+
+    result = _install(world, "user")
+
+    said = _output(result)
+    assert result.returncode == 1, said
+    assert ("extended access control list" in said) is granted, said
     assert not _deployed(world, "user")
 
 

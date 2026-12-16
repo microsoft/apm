@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import errno
 import os
-import sys
 
 import pytest
 
@@ -400,23 +399,3 @@ def test_a_macos_extended_acl_that_grants_access_is_refused(
     # Every checked descriptor is asked: each folder from / down, then the file.
     assert policy.stat().st_ino in libc.asked or refused is not None
     assert tmp_path.stat().st_ino in libc.asked, libc.asked
-
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="a real macOS extended ACL")
-@pytest.mark.parametrize("granted", [True, False], ids=["user-write-acl", "plain-0644"])
-def test_a_real_macos_acl_granting_write_is_refused(tmp_path, granted: bool) -> None:
-    """#6724 S1 on the real OS: ``chmod +a`` granting everyone write refuses the file;
-    the plain 0644 control is read."""
-    import subprocess
-
-    policy = tmp_path / "policy.yml"
-    policy.write_bytes(b"name: admin\nversion: '1.0'\n")
-    policy.chmod(0o644)
-    if granted:
-        subprocess.run(["chmod", "+a", "everyone allow write", str(policy)], check=True)
-
-    if granted:
-        with pytest.raises(admin_source.AdminPolicyRefused, match="extended access control"):
-            admin_source.read_trusted(policy.resolve(), system=False)
-    else:
-        assert admin_source.read_trusted(policy.resolve(), system=False) == policy.read_bytes()
