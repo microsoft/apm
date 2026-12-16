@@ -102,8 +102,8 @@ def _env(tmp_path: Path) -> dict[str, str]:
 
 def _on_native_console(
     binary: Path, args: tuple[str, ...], tmp_path: Path, env: dict[str, str]
-) -> tuple[int, str, str]:
-    """Run the CLI on a native console; return its exit code, stderr and console text."""
+) -> tuple[subprocess.CompletedProcess, Path, Path]:
+    """Run the CLI on a native console; return the run, its stderr file and console text file."""
     run = len(list(tmp_path.glob("stderr-*")))
     err, screen = tmp_path / f"stderr-{run}.txt", tmp_path / f"console-{run}.txt"
     proc = subprocess.run(
@@ -114,11 +114,7 @@ def _on_native_console(
         timeout=120,
         check=False,
     )
-    return (
-        proc.returncode,
-        err.read_text(encoding="utf-8", errors="replace"),
-        screen.read_text(encoding="utf-8") if screen.exists() else "",
-    )
+    return proc, err, screen
 
 
 def test_export_writes_only_the_export_line_to_a_pipe(tmp_path: Path, apm_binary_path: Path):
@@ -221,16 +217,18 @@ def test_export_prints_its_line_on_a_native_windows_console(tmp_path: Path, apm_
     env = _env(tmp_path)
 
     # Control: the same resolution without --export never re-points fd 1.
-    control_code, control_err, _ = _on_native_console(
+    control, control_err, _ = _on_native_console(
         apm_binary_path, ("auth", "gitlab.com"), tmp_path, env
     )
-    assert control_code == 0, control_err
+    assert control.returncode == 0, control_err.read_text(encoding="utf-8", errors="replace")
 
-    code, err, console = _on_native_console(
+    proc, err_file, screen_file = _on_native_console(
         apm_binary_path, ("auth", "gitlab.com", "--export"), tmp_path, env
     )
 
+    err = err_file.read_text(encoding="utf-8", errors="replace")
     assert "Windows error" not in err, err
-    assert code == 0, err
+    assert proc.returncode == 0, err
     assert "using credential from GITLAB_APM_PAT" in err
+    console = screen_file.read_text(encoding="utf-8")
     assert _EXPORT_LINE in console.splitlines(), console

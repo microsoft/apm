@@ -29,9 +29,9 @@ _OWNER_DECISION = "data = data[os.write(1, data) :]"
 
 def _owner_findings(provider: FactsProvider, rule_id: str) -> list[Violation]:
     facts, failures = checked_facts(provider, _CONSOLE, rule_id, require_python=True)
-    findings = list(failures)
-    if facts is None:
-        return findings
+    if failures or facts is None:
+        return list(failures)
+    findings: list[Violation] = []
     definitions = [
         item
         for item in facts.definitions
@@ -61,8 +61,9 @@ def _caller_findings(provider: FactsProvider, rule_id: str) -> list[Violation]:
     seen: set[tuple[str, str]] = set()
     for path in _python_paths(provider, under="src/apm_cli/"):
         facts, failures = checked_facts(provider, path, rule_id, require_python=True)
-        findings.extend(failures)
-        if facts is None:
+        if failures or facts is None:
+            if path != _CONSOLE:  # the owner check already reports an unreadable owner
+                findings.extend(failures)
             continue
         for call in facts.calls:
             if call.qualname.rsplit(".", 1)[-1] != _WRITER:
