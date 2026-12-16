@@ -20,7 +20,7 @@ replays, so the replay cell fails on that driver.
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 import yaml
@@ -326,3 +326,74 @@ def test_a_local_source_edit_still_recopies_its_image(lifecycle_world: World) ->
     written = project_writes(before, project_stamps(world.project))
     assert any(line.startswith(f"{rel}: ") for line in written), written
     assert image_alpha.read_text(encoding="utf-8") == _local_skill("alpha", "Use it, edited.")
+
+
+_HOOKED = "hooked-kit"
+_PIN_HOOK = {
+    "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "node ./pin/run.js"}]}]}
+}
+
+
+def _with_a_local_module_hook(world: World) -> None:
+    """./packages/hooked-kit: a hook script governed by a package.json "type": "module"."""
+    use_policy(world, "allow")
+    factory = LocalPackageFactory(world.project / "packages")
+    package = factory.create(_HOOKED, version="1.0.0")
+    factory.add_hook(package, "pin", _PIN_HOOK)
+    factory.add_hook_asset(package, "pin", PurePosixPath("run.js"), "console.log('pin');\n")
+    (package.root / "package.json").write_text('{"type": "module"}\n', encoding="utf-8")
+    _ok(world, "install", f"./packages/{_HOOKED}")
+    _ok(world, "approve", _HOOKED)
+    _ok(world, "install")
+
+
+# Just before integrate, the kept image's sealed package.json is edited, replaced
+# by a link to another JSON, deleted, or left as a dangling link (#6817).
+_TAMPER_KEPT_PACKAGE_JSON = (
+    "import os, pathlib\n"
+    "import apm_cli.install.phases.integrate as phase\n"
+    "_run = phase.run\n"
+    "def run(ctx):\n"
+    f"    p = pathlib.Path.cwd() / 'apm_modules' / '_local' / '{_HOOKED}' / 'package.json'\n"
+    "    how = {how!r}\n"
+    "    if how == 'edit':\n"
+    "        p.write_text('{{\"type\": \"commonjs\"}}\\n', encoding='utf-8')\n"
+    "    else:\n"
+    "        other = p.with_name('other.json')\n"
+    "        other.write_text('{{\"type\": \"commonjs\"}}\\n', encoding='utf-8')\n"
+    "        p.unlink()\n"
+    "        if how == 'link':\n"
+    "            os.symlink(other, p)\n"
+    "        elif how == 'dangling':\n"
+    "            os.symlink(p.with_name('missing.json'), p)\n"
+    "    return _run(ctx)\n"
+    "phase.run = run\n"
+)
+
+
+@pytest.mark.skipif(
+    not descriptor_walk_supported(), reason="no dir_fd; keep fails closed to recopy"
+)
+@pytest.mark.parametrize("how", ["edit", "link", "delete", "dangling"])
+def test_a_kept_hook_package_json_tampered_before_integrate_is_refused(
+    lifecycle_world: World, how: str
+) -> None:
+    """PROMISE: P-LAW-integrity.deployed_bytes_verified -- the package.json that sets a
+    kept hook's module type is a sealed member: edited, linked, deleted or dangling
+    after the seal, the install is refused by name and no deployed byte changes (#6817).
+    The plan's presence listing (#6704) refuses link, delete and dangling first; the
+    hook owner's own refusal of those is pinned in test_integrators_read_sealed_members."""
+    world = lifecycle_world
+    _with_a_local_module_hook(world)
+    before = capture_stamps(world.project, _DURABLE)
+    deployed = [p for p in before if p.endswith("run.js")]
+    assert deployed, f"precondition: the approved hook deployed run.js: {sorted(before)}"
+
+    result = driver.run(world, ("install",), preload=_TAMPER_KEPT_PACKAGE_JSON.format(how=how))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    said = " ".join(output.split())
+    assert f"cached copy of ./packages/{_HOOKED} changed" in said and "package.json" in said, output
+    assert "nothing was recorded" in said, output
+    assert capture_stamps(world.project, _DURABLE) == before, output
