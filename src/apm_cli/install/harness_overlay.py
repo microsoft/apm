@@ -730,11 +730,13 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
     team install never fails for a personal harness, and a file the team
     commits (or the user wrote) is never overwritten. A personal output that
     would replace a team harness's file at the same path is refused the same
-    way, named once as an error (#5955 INT (c)). Returns whether any
+    way and named once (#5955 INT (c)); under ``unmanaged_files: deny`` it refuses. Returns whether any
     harness was withheld, so the caller re-plans without it.
     """
     personal = set(getattr(ctx, "personal_targets", ()) or ())
-    owners = _team_root_owners(ctx) if personal else {}
+    policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
+    denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
+    owners = _team_root_owners(ctx) if personal and not denied else {}
     dropped: dict[str, list[str]] = {}
     collided: dict[str, list[str]] = {}
     for conflict in conflicts:

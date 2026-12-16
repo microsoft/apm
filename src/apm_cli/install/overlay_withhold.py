@@ -20,8 +20,9 @@ def share_remedy(name: str, lead: str = "To share {name} with the team") -> str:
 def name_conflict_withholds(logger, kept: dict, collided: dict) -> None:
     """Name each personal harness withheld for a preflight conflict, once.
 
-    *kept* maps a harness to files APM did not write (kept, a warning);
-    *collided* to team-owned files it would replace (refused, an error).
+    *kept* maps a harness to files APM did not write; *collided* to team-owned
+    files its personal copy would replace. Both are warnings: the team install
+    still succeeds.
     """
     if not logger:
         return
@@ -31,9 +32,9 @@ def name_conflict_withholds(logger, kept: dict, collided: dict) -> None:
             f"exists and APM did not write it, so it is kept. {share_remedy(name)}"
         )
     for name, paths in sorted(collided.items()):
-        logger.error(
-            f"Not deploying your {name}: {', '.join(sorted(set(paths)))} is the "
-            f"team's file, and your {name} would replace it. {share_remedy(name)}"
+        logger.warning(
+            f"Not deploying your {name}: a team file owns {', '.join(sorted(set(paths)))}, "
+            f"so your personal copy was not deployed. {share_remedy(name)}"
         )
 
 

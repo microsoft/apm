@@ -89,6 +89,11 @@ apm targets remove cursor --local   # removes its deployed files
   home folder, or an untracked harness folder in the project.
 - `remove --local` deletes the files APM deployed for that harness. A file
   you edited is kept and named.
+- A personal harness never fails the team install. If its copy would replace
+  a team file at the same path (for example in `.agents/skills/`), that
+  harness is not deployed and one `[!]` line names the path and
+  `apm targets add <harness>`. Under `unmanaged_files: deny` the install
+  fails instead; the team file is never changed.
 - Outside a git checkout there are no personal harnesses, and
   `--dry-run` previews never save a choice.
 
