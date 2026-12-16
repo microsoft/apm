@@ -163,12 +163,31 @@ def writing_for(*targets: str) -> Iterator[None]:
         _WRITER.reset(token)
 
 
-def personal_force_replaced(rel_path: str) -> str | None:
+def personal_force_replaced(rel_path: str, target_path: Path | None = None) -> str | None:
     """The one line naming a file a personal harness's --force write replaces (#6608 J
-    note 1): --force may overwrite an untracked file the developer wrote, never silently."""
+    note 1): --force may overwrite an untracked file the developer wrote, never silently.
+    Named once per file: a skill folder is named by its SKILL.md."""
     if not personal_writer(*_WRITER.get()):
         return None
-    return f"Replaced your {rel_path.replace(chr(92), '/')} (--force)."
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    key = rel_path.replace(chr(92), "/")
+    if target_path is not None and target_path.is_dir() and (target_path / "SKILL.md").is_file():
+        key = f"{key}/SKILL.md"
+    named = invocation_memo("personal-force-replaced")
+    if named is not None:
+        if key in named:
+            return None
+        named[key] = True
+    return f"Replaced your {key} (--force)."
+
+
+def tracked_mark(rel_path: str) -> bool:
+    """Whether git tracks *rel_path* under this run's personal roots (the F-E marks)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_TRACKED_PERSONAL)
+    return memo is not None and rel_path in memo.get("paths", ())
 
 
 def personal_writer(*targets: str) -> bool:

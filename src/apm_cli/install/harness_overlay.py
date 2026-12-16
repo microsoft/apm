@@ -642,8 +642,8 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
             _record_hint(ctx, hint)
     if not personal.harnesses:
         return ()
-    if saved is None and personal.source != SOURCE_FLAG:
-        save_choice(ctx.project_root, personal.harnesses)
+    if saved is None and personal.source != SOURCE_FLAG:  # kept only if the install commits
+        _after_commit(ctx, lambda h=personal.harnesses: save_choice(ctx.project_root, h))
     harnesses = _withhold_tracked_merges(ctx, personal.harnesses)
     if not harnesses:
         return ()

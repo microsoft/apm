@@ -146,6 +146,7 @@ def personal_writes(ctx, entries) -> list[str]:
         return []
     import os
 
+    from apm_cli.core.deployment_personal import tracked_mark
     from apm_cli.install.overlay_state import file_digest, load_receipt
     from apm_cli.integration.write_seam import is_previewing
 
@@ -165,6 +166,8 @@ def personal_writes(ctx, entries) -> list[str]:
             rel = path.relative_to(root).as_posix()
             digest = file_digest(path)  # a link or non-regular file is never APM's write
             prior = receipt.get(rel)
+            if tracked_mark(rel):  # git tracks it: the team's file, never a personal write
+                continue
             if digest is not None and (prior is None or prior.sha256 != digest):
                 written.add(rel)
     return sorted(written)
@@ -325,7 +328,8 @@ def unserved_personal(project_root: Path, manifest) -> list[str]:
     if split.mode == "legacy":
         return []
     team = {*split.team, *(split.declared or ())}
-    served = {entry.harness for entry in load_receipt(project_root).values()}
+    # A shared destination serves every harness that reads it (#6608 FERkR).
+    served = {name for entry in load_receipt(project_root).values() for name in entry.consumers}
     return [name for name in saved if name not in team and name not in served]
 
 

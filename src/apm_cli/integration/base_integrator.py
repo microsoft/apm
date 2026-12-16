@@ -412,7 +412,7 @@ class BaseIntegrator:
         if force:
             from apm_cli.core.deployment_personal import personal_force_replaced
 
-            if (replaced := personal_force_replaced(rel_key)) is not None:
+            if (replaced := personal_force_replaced(rel_key, target_path)) is not None:
                 diagnostics.warn(replaced) if diagnostics is not None else _rich_warning(replaced)
             return False
         rel_parts = PurePosixPath(rel_key).parts

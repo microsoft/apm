@@ -66,7 +66,11 @@ def _exclude_block(dev: Dev) -> list[str] | None:
     """The lines inside the APM-managed block of .git/info/exclude, or None."""
     common = dev.git("rev-parse", "--git-common-dir").stdout.strip()
     exclude = (dev.project / common / "info" / "exclude").resolve()
-    lines = exclude.read_text(encoding="utf-8").splitlines() if exclude.is_file() else []
+    lines = (
+        exclude.read_bytes().decode("utf-8", "surrogateescape").splitlines()
+        if exclude.is_file()
+        else []
+    )
     starts = [i for i, line in enumerate(lines) if line.startswith(_BLOCK_START)]
     if not starts:
         return None
@@ -488,6 +492,97 @@ def test_every_integrated_line_names_a_root_the_run_wrote(
     assert written and sorted(named) == written, args
     for path in written:
         assert sum(path in ln for ln in tree) == 1, (path, args)
+
+
+def test_saved_harnesses_sharing_a_destination_keep_the_fast_replay(tmp_path: Path) -> None:
+    # #6608 QL FERkR (perf): saved codex and cursor share .agents/skills, so one receipt
+    # row serves both. The fast-replay check counts every consumer, so after a full
+    # install neither harness is "unserved" and an unchanged install may replay.
+    from apm_cli.install.overlay_withhold import unserved_personal
+    from apm_cli.models.apm_package import APMPackage
+
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    for harness in ("codex", "cursor"):
+        added = bob.apm("targets", "add", harness, "--local")
+        assert added.returncode == 0, _args(bob, added)
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    consumers = {
+        tuple(sorted({e["harness"], *e.get("shared", [])}))
+        for e in state["receipt"]["files"].values()
+    }
+    assert ("codex", "cursor") in consumers, (consumers, _args(bob, first))
+
+    unserved = unserved_personal(bob.project, APMPackage.from_apm_yml(bob.project / "apm.yml"))
+
+    assert unserved == [], (unserved, _args(bob, first))
+
+
+def test_a_refused_first_install_never_saves_the_detected_choice(tmp_path: Path) -> None:
+    # #6608 QL FDbGS (I7): a claude-only policy refuses the first install that detected
+    # cursor (installed in Bob's home); the detected choice is saved only when an
+    # install commits, so a refused run leaves no saved choice behind.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    policy = tmp_path / "claude-only.yml"
+    policy.write_text(
+        'name: claude-only\nversion: "1.0"\nenforcement: block\n'
+        "compilation:\n  target:\n    allow:\n      - claude\n",
+        encoding="utf-8",
+    )
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode != 0, args
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    saved = json.loads(state.read_text("utf-8")).get("choice") if state.is_file() else None
+    assert not saved, (saved, args)
+
+
+def test_a_non_utf8_exclude_file_keeps_its_bytes_and_gets_the_block(tmp_path: Path) -> None:
+    # #6608 QL FERjR (privacy): a CP1252 comment in .git/info/exclude is kept byte for
+    # byte, and APM's block is still written there, so the personal files stay ignored.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    exclude = bob.project / ".git" / "info" / "exclude"
+    foreign = b"# caf\xe9 notes (cp1252)\n"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_bytes(foreign)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert exclude.read_bytes().startswith(foreign), args
+    personal = [p for p in _receipt_digests(bob) if p.endswith("SKILL.md")]
+    assert personal and f"/{personal[0]}" in (_exclude_block(bob) or []), args
+    assert not [ln for ln in bob.status() if personal[0] in ln], (bob.status(), args)
+
+
+def test_a_failed_exclude_write_publishes_no_receipt(tmp_path: Path) -> None:
+    # #6608 QL FERjR: the ignore block is written before the receipt; when the exclude
+    # write fails (here .git/info is a file), no receipt is published and nothing of
+    # Bob's personal output is in git's index.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    info = bob.project / ".git" / "info"
+    if info.is_dir():
+        shutil.rmtree(info)
+    info.write_text("not a folder\n", encoding="utf-8")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert _receipt_digests(bob) == {}, args
+    assert ".agents/" not in bob.git("ls-files").stdout, args
 
 
 def test_an_install_that_only_writes_personal_files_says_so(tmp_path: Path) -> None:
@@ -1298,6 +1393,8 @@ def test_a_personal_output_force_added_to_git_is_never_overwritten(
     folder = staged.rsplit("/", 1)[0]
     named = [ln for ln in (result.stdout + result.stderr).splitlines() if "git tracks it" in ln]
     assert len(named) == 1 and folder in named[0], (named, args)
+    # The team's file now: the tree never names it as a personal write (Seat J v2 (a)).
+    assert staged not in " ".join(_tree_personal(result.stdout)), args
 
 
 def test_a_team_force_install_overwrites_when_git_cannot_say(tmp_path: Path) -> None:
@@ -1439,6 +1536,26 @@ def test_a_personal_force_names_the_untracked_file_it_replaces(tmp_path: Path, f
     else:
         assert rule.read_text(encoding="utf-8") == "# my own cursor rule\n", args
         assert named == [], args
+
+
+def test_a_personal_force_names_a_replaced_skill_file_once(tmp_path: Path) -> None:
+    # #6608 QL (Seat J v2): replacing an untracked hand-written personal skill under
+    # --force names that ONE file once, never also its folder.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    mine = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("# my own review skill\n", encoding="utf-8")
+
+    result = bob.apm("install", "--force", "--target", "cursor")
+
+    args = _args(bob, result)
+    named = [ln for ln in (result.stdout + result.stderr).splitlines() if "Replaced your" in ln]
+    assert len(named) == 1 and ".agents/skills/review/SKILL.md (--force)." in named[0], (
+        named,
+        args,
+    )
 
 
 def test_force_still_refreshes_an_untracked_personal_rule_apm_wrote(tmp_path: Path) -> None:
@@ -1661,7 +1778,8 @@ def test_a_promotion_with_a_kept_edit_still_locks_the_teams_render(tmp_path: Pat
     personal = sorted(json.loads(state.read_text("utf-8"))["receipt"]["files"])
     edited_rel = next(p for p in personal if p.endswith("SKILL.md"))
     render = (bob.project / edited_rel).read_bytes()
-    (bob.project / edited_rel).write_bytes(render + b"my edit\n")
+    mine = render + b"my edit\n"
+    (bob.project / edited_rel).write_bytes(mine)
     assert bob.apm("targets", "add", "cursor").returncode == 0
     promoted = bob.apm("install")
     assert promoted.returncode == 0, _args(bob, promoted)
@@ -1685,7 +1803,7 @@ def test_a_promotion_with_a_kept_edit_still_locks_the_teams_render(tmp_path: Pat
     assert (carol.project / edited_rel).read_bytes() == render, args
     assert audit.returncode == 0, args
     # Bob's kept edit is his own drift, never the team's render.
-    assert (bob.project / edited_rel).read_bytes() == render + b"my edit\n", args
+    assert (bob.project / edited_rel).read_bytes() == mine, args
 
 
 def test_widening_the_team_under_unmanaged_deny_refuses_an_edited_personal_file(

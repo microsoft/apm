@@ -291,8 +291,8 @@ def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
         if not _owned_by(entry, identity, offset)
     ]
     rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
-    try:  # no newline translation: foreign lines and sibling blocks keep every byte
-        existing = exclude.read_bytes().decode("utf-8")
+    try:  # no newline translation, no decode loss: foreign bytes keep every byte (FERjR)
+        existing = exclude.read_bytes().decode("utf-8", errors="surrogateescape")
     except FileNotFoundError:
         existing = ""
     updated = render_exclude(existing, worktree, rooted)
@@ -300,7 +300,7 @@ def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
         from apm_cli.utils.atomic_io import atomic_write_text
 
         exclude.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(exclude, updated, normalize_line_endings=False)
+        atomic_write_text(exclude, updated, normalize_line_endings=False, errors="surrogateescape")
     return exclude
 
 
@@ -416,7 +416,7 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
         return frozenset()
     exclude, worktree = located
     try:
-        listed = _block_patterns(exclude.read_bytes().decode("utf-8"), worktree)
+        listed = _block_patterns(exclude.read_bytes().decode("utf-8", "surrogateescape"), worktree)
         offset = project_root.resolve().relative_to(worktree).as_posix()
     except (OSError, UnicodeDecodeError, ValueError):
         return frozenset()
@@ -765,10 +765,10 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
         },
         "files": dict(sorted(merged.items())),
     }
-    path = _write_state(project_root, "receipt", payload)
-    if path is not None:
-        sync_exclude(project_root, files)
-    return path
+    # The ignore block first: a receipt is never published beside personal files git
+    # could stage; if the exclude write fails, nothing is published (FERjR).
+    sync_exclude(project_root, files)
+    return _write_state(project_root, "receipt", payload)
 
 
 def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
