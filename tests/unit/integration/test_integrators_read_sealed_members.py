@@ -558,10 +558,10 @@ def test_plan_builds_of_an_unchanged_sealed_image_list_each_folder_once(
     assert len(seen["lstat"]) == 10 and len(set(seen["lstat"])) == 5, seen
 
 
-@_TRUSTS_STAMPS
 def test_a_member_removed_between_plan_builds_is_refused(tmp_path: Path) -> None:
     """Not an APM write: a member deleted between two builds moves its folder's stamp,
-    so the cached listing is not reused and the plan refuses."""
+    so the cached listing is not reused and the plan refuses. It holds on every
+    platform: where no stamp is trusted (Windows) every build lists again."""
     from apm_cli.install.deployable_source_plan import _require_sealed_members_present
     from apm_cli.utils.sealed_files import SealedImageChangedError
 
