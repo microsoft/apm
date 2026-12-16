@@ -545,6 +545,8 @@ def test_a_users_enable_in_an_undeclared_harness_is_kept(lifecycle_world, clone)
         assert_changes(step.changed, (), label="install beside the user's enable")
         assert withheld not in text, step.output
     else:
+        # The only write is the clone-local overlay state saving the personal choice.
+        assert_changes(step.changed, (_OVERLAY_STATE,), label="install beside the user's enable")
         # A personal claude gets no native-plugin enable (QL P2); the run says so once.
         assert text.count(withheld) == 1, step.output
     lock_after = lock_path.read_bytes()
@@ -573,10 +575,18 @@ def test_frozen_refuses_a_narrowed_native_harness(lifecycle_world) -> None:
     scenario.finish()
 
 
-def test_frozen_replays_a_native_harness_its_target_flag_still_names(lifecycle_world) -> None:
-    """#4874 control: apm.yml declares copilot and a --target run also declared the plugin
-    to claude; repeating that run with --frozen keeps Claude's entry and changes nothing."""
-    scenario = _deployed_native(lifecycle_world, ("copilot",))
+_CI_MODES = pytest.mark.parametrize("ci", [False, True], ids=["local", "ci"])
+
+
+@_CI_MODES
+def test_frozen_replays_a_native_harness_its_target_flag_still_names(lifecycle_world, ci) -> None:
+    """#4874 control: apm.yml declares claude and copilot and a --target run declared the
+    plugin to claude; repeating that run with --frozen keeps Claude's entry and changes
+    nothing. (#6608 T13/T1: claude must be the team's for APM to own its enable, so the
+    world declares it; QL rule (e), a world input.)"""
+    scenario = _deployed_native(lifecycle_world, ("copilot", "claude"))
+    if ci:
+        lifecycle_world.env["CI"] = "true"
     scenario.source_moved()  # The model has no --target override; this run widens.
     scenario.run("install --target claude,copilot")
     enabled = _settings(scenario, "claude").get("enabledPlugins", {})
@@ -584,6 +594,41 @@ def test_frozen_replays_a_native_harness_its_target_flag_still_names(lifecycle_w
     step = scenario.run("install --frozen --target claude,copilot", exit=0)
     assert_changes(step.changed, (), label="frozen replay")
     assert _settings(scenario, "claude").get("enabledPlugins") == enabled
+    scenario.finish()
+
+
+@_CI_MODES
+def test_a_personal_target_flag_gets_no_native_enable_and_replays_unchanged(
+    lifecycle_world, ci
+) -> None:
+    """#6608 P2/T1 (QL rule (e)): with team [copilot], --target claude is the developer's
+    personal harness. It gets no native-plugin enable (the enable lives in a shared
+    settings file), the run says so once, the team lock keeps native_declared
+    ["copilot"], and a --frozen replay of the same command changes nothing."""
+    scenario = _deployed_native(lifecycle_world, ("copilot",))
+    if ci:
+        lifecycle_world.env["CI"] = "true"
+    settings = scenario.deploy_root / _NATIVE_SETTINGS["claude"]
+    withheld = f"Not deploying {_NATIVE} to your claude: it is a native plugin"
+    override = "--target claude is outside this project's team targets"
+    scenario.source_moved()  # The model has no --target override; this run widens.
+
+    step = scenario.run("install --target claude,copilot")
+
+    text = " ".join(step.output.split())
+    assert step.result.returncode == 0, step.output
+    enabled = _settings(scenario, "claude").get("enabledPlugins", {})
+    assert not [key for key in enabled if key.startswith(f"{_NATIVE}@")], enabled
+    assert text.count(withheld) == 1, step.output
+    (row,) = [dep for dep in scenario.lock().dependencies.values() if dep.native_plugin]
+    assert row.native_declared == ["copilot"], row.native_declared
+    before = settings.read_bytes() if settings.is_file() else None
+
+    frozen = scenario.run("install --frozen --target claude,copilot", exit=0)
+
+    assert " ".join(frozen.output.split()).count(override) == 1, frozen.output
+    assert_changes(frozen.changed, (), label="frozen replay of a personal --target")
+    assert (settings.read_bytes() if settings.is_file() else None) == before
     scenario.finish()
 
 
