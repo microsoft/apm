@@ -494,9 +494,9 @@ def _inputs(
                 else:
                     digest.file(f"governed:{here}/{entry.name}", entry.path)
     if b"native_plugin" in lock_text:
-        from apm_cli.install import verdict_claude
+        from apm_cli.install import verdict_native
 
-        verdict_claude.key_claude_rows(digest, lock_text, str(root))  # #6332
+        verdict_native.key_native_rows(digest, lock_text, str(root))  # #6332
 
 
 # native_plugins/record.PLUGINS_RELATIVE (asserted equal in the cells): importing the

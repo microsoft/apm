@@ -42,7 +42,7 @@ def refusal(project_root: Path, lock: Any, targets: Any, policy: Any = None) -> 
 
     # The verified-state record keys each native root's bytes and file modes, both
     # settings files, and Claude's registry entries for a row Claude loads
-    # (install/verdict_claude.py); a row whose harnesses the lock does not record
+    # (install/verdict_native.py); a row whose harnesses the lock does not record
     # never records, so each run re-checks here (#6361, #6332).
     if any(own.declared is None for own in native_ownership(lock).values()):
         verdict_record.unknown("native plugin harnesses unknown")

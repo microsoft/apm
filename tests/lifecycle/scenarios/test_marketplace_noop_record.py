@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -159,7 +160,15 @@ DOUBTS = {
 }
 
 
-@pytest.mark.parametrize("doubt", sorted(DOUBTS))
+_POSIX_MODES = pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX permission bits: Windows reports one writable mode"
+)
+
+
+@pytest.mark.parametrize(
+    "doubt",
+    [pytest.param(d, marks=_POSIX_MODES) if "mode" in d else d for d in sorted(DOUBTS)],
+)
 def test_a_changed_native_deployment_is_never_replayed(lifecycle_world: World, doubt: str) -> None:
     """QL (b), (d), (f): the change misses the record; the full run restores the
     deployment (bytes, the owner-only mode, the settings entry), which then replays."""
@@ -175,6 +184,22 @@ def test_a_changed_native_deployment_is_never_replayed(lifecycle_world: World, d
     assert _HIT not in output, output
     after = (skill.read_bytes(), stat.S_IMODE(skill.stat().st_mode), settings.read_bytes())
     assert after == before, f"{doubt}: the full run left {after!r}, expected {before!r}"
+
+
+@_POSIX_MODES
+def test_a_source_exec_bit_change_redeploys_the_native_root(lifecycle_world: World) -> None:
+    """Copilot review on 13c6a5dc (red at 13c6a5dc): a chmod +x on the source copy only
+    misses the record, and the full run redeploys the native root with that bit."""
+    world = lifecycle_world
+    _converge(world)
+    assert _HIT in _run(world, "install"), "precondition: a recorded hit"
+    source = next((world.project / "apm_modules").rglob(f"skills/{_PLUGIN}/SKILL.md"))
+    source.chmod(source.stat().st_mode | stat.S_IXUSR)
+
+    output = _run(world, "install")
+
+    assert _HIT not in output, output
+    assert _native_skill(world).stat().st_mode & stat.S_IXUSR, "the native root kept the old mode"
 
 
 def _move_entry(world: World) -> None:
@@ -248,6 +273,15 @@ def test_a_policy_that_denies_the_source_refuses_the_repeat(
     assert "p-skill" in output, output
 
 
+def _trust_in_claude(world: World) -> None:
+    """Claude Code's folder trust, where its owner reads it (claude_marketplaces._claude_trust_file)."""
+    configured = world.env.get("CLAUDE_CONFIG_DIR")
+    config = Path(configured) if configured else world.home
+    config.mkdir(parents=True, exist_ok=True)
+    trusted = {"projects": {str(world.project.resolve()): {"hasTrustDialogAccepted": True}}}
+    (config / ".claude.json").write_text(json.dumps(trusted), encoding="utf-8")
+
+
 def _claude_plugins(world: World) -> Path:
     configured = world.env.get("CLAUDE_CONFIG_DIR")
     return (Path(configured) if configured else world.home / ".claude") / "plugins"
@@ -270,6 +304,23 @@ def _claude_session_installed(world: World) -> None:
     (plugins / "installed_plugins.json").write_text(json.dumps(installed), encoding="utf-8")
 
 
+def test_a_claude_only_catalog_plugin_replays_before_any_claude_session(
+    lifecycle_world: World,
+) -> None:
+    """Seat J's real layout (#6332 comment 7788205483; red at 862ec42f): a trusted
+    Claude-only project that APM registered, where Claude itself never ran, so
+    ``installed_plugins.json`` does not exist. The repeat is served by the record."""
+    world = lifecycle_world
+    _trust_in_claude(world)
+    _converge(world, "claude")
+    assert (_claude_plugins(world) / "known_marketplaces.json").is_file(), "APM registered it"
+    assert not (_claude_plugins(world) / "installed_plugins.json").exists(), "no Claude session"
+
+    output = _run(world, "install")
+
+    assert _HIT in output, output
+
+
 def test_a_claude_loaded_catalog_plugin_replays_until_its_registration_changes(
     lifecycle_world: World,
 ) -> None:
@@ -277,8 +328,7 @@ def test_a_claude_loaded_catalog_plugin_replays_until_its_registration_changes(
     Claude + Copilot catalog row is served by the record; removing its registry entry
     out of band misses, and the full run registers it again (#6361's check)."""
     world = lifecycle_world
-    trusted = {"projects": {str(world.project.resolve()): {"hasTrustDialogAccepted": True}}}
-    (world.home / ".claude.json").write_text(json.dumps(trusted), encoding="utf-8")
+    _trust_in_claude(world)
     _converge(world, "claude", "copilot", before_record=_claude_session_installed)
     known = _claude_plugins(world) / "known_marketplaces.json"
     marketplace = _marketplace(world)
@@ -291,7 +341,11 @@ def test_a_claude_loaded_catalog_plugin_replays_until_its_registration_changes(
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert _HIT not in result.stderr, result.stderr
-    assert json.loads(known.read_text(encoding="utf-8"))[marketplace] == entry
+    registered = json.loads(known.read_text(encoding="utf-8"))[marketplace]
+    # The full run writes the entry anew; only its stamp (lastUpdated) moves.
+    assert {k: v for k, v in registered.items() if k != "lastUpdated"} == {
+        k: v for k, v in entry.items() if k != "lastUpdated"
+    }
 
 
 def _durable(world: World) -> dict[str, bytes]:

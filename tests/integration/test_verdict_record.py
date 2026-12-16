@@ -762,6 +762,12 @@ def test_a_catalog_plugin_hit_reads_its_own_folder_never_the_catalog(project: Pa
     assert second == first, f"catalog growth reached the hit: {first} -> {second}"
 
 
+_POSIX_MODES = pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX permission bits: Windows reports one writable mode"
+)
+
+
+@_POSIX_MODES
 def test_a_native_root_mode_change_misses(project: Path, capsys) -> None:
     """#6332 item 5 (red at main: modes were no verdict input): the full run narrows
     a native root file wider than owner-only, so a chmod is never replayed."""
@@ -778,6 +784,26 @@ def test_a_native_root_mode_change_misses(project: Path, capsys) -> None:
     capsys.readouterr()
 
     skill.chmod(0o666)
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+@_POSIX_MODES
+def test_a_native_source_exec_bit_change_misses(project: Path, capsys) -> None:
+    """Copilot review on 13c6a5dc (red at main and at 13c6a5dc): the full run compares a
+    native source copy with its deployed root by a digest that includes the exec bit
+    (registrar._replay_root_settled), so a chmod +x on the source only misses."""
+    with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+        handle.write(_CLAUDE_ROW.replace("- claude", "- copilot"))
+    source = project / "apm_modules" / "o" / "p" / "apm.yml"
+    source.chmod(0o644)
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    source.chmod(0o755)
 
     assert verdict_record.replay(["install"]) is False
     assert capsys.readouterr().out == ""
@@ -844,6 +870,11 @@ _CLAUDE_MISSES: dict[str, Callable[[Path], None]] = {
     ).chmod(0o666),
     "install tree deleted": lambda p: shutil.rmtree(p / "cache" / "m" / "x"),
     "registry not json": lambda p: (p / "installed_plugins.json").write_text("{", "utf-8"),
+    "plugins dir unreadable": lambda p: p.chmod(0o000),
+    "plugins dir a link": lambda p: (
+        p.rename(p.with_name("plugins.real")),
+        p.symlink_to(p.with_name("plugins.real")),
+    ),
     "registry a link": lambda p: (
         (p / "known.real").write_bytes((p / "known_marketplaces.json").read_bytes()),
         (p / "known_marketplaces.json").unlink(),
@@ -852,7 +883,13 @@ _CLAUDE_MISSES: dict[str, Callable[[Path], None]] = {
 }
 
 
-@pytest.mark.parametrize("change", sorted(_CLAUDE_MISSES))
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(name, marks=_POSIX_MODES) if "mode" in name or "unreadable" in name else name
+        for name in sorted(_CLAUDE_MISSES)
+    ],
+)
 def test_a_claude_registry_change_misses(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys, change: str
 ) -> None:
@@ -872,32 +909,82 @@ def test_a_claude_registry_change_misses(
     assert capsys.readouterr().out == ""
 
 
+def test_a_claude_row_records_before_any_claude_session(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Seat J's real layout (#6332 comment 7788205483; red at 862ec42f): APM registered
+    the marketplace but Claude never ran, so there is no install registry. The row
+    records and hits; Claude installing the plugin afterwards misses."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    plugins = _claude_registered(project)
+    installed = (plugins / "installed_plugins.json").read_bytes()
+    (plugins / "installed_plugins.json").unlink()
+    _record()
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+    (plugins / "installed_plugins.json").write_bytes(installed)
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+def test_revoked_claude_trust_under_claude_config_dir_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Found running the lifecycle cells (red at 862ec42f): with CLAUDE_CONFIG_DIR set,
+    Claude's folder trust lives in $CLAUDE_CONFIG_DIR/.claude.json, which no user
+    surface keyed, so revoking it after a hit replayed a registration check it gates."""
+    config = project.parent / "user" / ".claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    _claude_registered(project)
+    trust = config / ".claude.json"
+    trust.write_text(json.dumps({"projects": {str(project): {"hasTrustDialogAccepted": True}}}))
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    trust.write_text(json.dumps({"projects": {}}), encoding="utf-8")
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
 def test_claude_rewriting_an_unrelated_entry_keeps_the_hit(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    """Only this row's entries are keyed, never the whole registry file, and each
-    registry file is opened once per hit (the count trap of the Claude key)."""
+    """Only this row's entries are keyed, never the whole registry file: an unrelated
+    entry edited, or the same plugin installed in ANOTHER checkout, still hits. Count
+    trap: each registry file is stat'ed at most once and opened (read) once, and
+    each installPath file is opened once."""
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     plugins = _claude_registered(project)
     _record()
     capsys.readouterr()
     _edit_json(plugins / "known_marketplaces.json", lambda d: _set_key(d, ("o", "a"), 2))
     _edit_json(plugins / "installed_plugins.json", lambda d: d["plugins"].pop("y@o"))
-    opened: list[str] = []
-    real_open = os.open
-
-    def counted(path, *args, **kwargs):
-        opened.append(os.fspath(path))
-        return real_open(path, *args, **kwargs)
-
+    elsewhere = {"scope": "project", "projectPath": str(project.parent / "clone")}
+    _edit_json(plugins / "installed_plugins.json", lambda d: d["plugins"]["x@m"].append(elsewhere))
+    calls: dict[str, list[str]] = {"open": [], "stat": [], "lstat": []}
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(os, "open", counted)
+        for name, seen in calls.items():
+            real = getattr(os, name)
+
+            def counted(path, *args, _real=real, _seen=seen, **kwargs):
+                _seen.append(os.fspath(path) if isinstance(path, (str, os.PathLike)) else "")
+                return _real(path, *args, **kwargs)
+
+            patch.setattr(os, name, counted)
         hit = verdict_record.replay(["install"])
 
     assert hit is True
     assert "up to date in " in capsys.readouterr().out
+    tree = str(plugins / "cache" / "m" / "x" / "1.0.0")
     for name in ("known_marketplaces.json", "installed_plugins.json"):
-        assert sum(path.endswith(name) for path in opened) == 1, opened
+        assert sum(path.endswith(name) for path in calls["open"]) == 1, calls["open"]
+        assert sum(p.endswith(name) for p in calls["stat"] + calls["lstat"]) <= 1, calls
+    assert sum(path.startswith(tree) for path in calls["open"]) == 1, calls["open"]
 
 
 _PENDING_NATIVE_WORK = {
