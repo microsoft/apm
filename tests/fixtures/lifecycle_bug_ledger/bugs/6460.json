@@ -1,0 +1,19 @@
+{
+  "issue": 6460,
+  "pr": 6629,
+  "fixed_in": "Unreleased",
+  "summary": "apm lifecycle trust or untrust run from a lifecycle script waited for the lifecycle lock its own runner held until the script timed out; it now fails at once with a named error and changes nothing.",
+  "failure_modes": [
+    "transaction",
+    "observation"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "why_missed": "the trust serialization cells only raced an unrelated lock holder, where waiting is correct; none ran a trust change from a script of the command that holds the lock; the first fix set the marker only where the lock is held, and no cell ran the trust change two hops down through an unlocked apm lifecycle test --execute (#6629 review)",
+  "regression_tests": [
+    "tests/integration/test_lifecycle_trust_serialization_lifecycle.py::test_lifecycle_trust_change_inside_a_running_script_fails_fast",
+    "tests/integration/test_lifecycle_trust_serialization_lifecycle.py::test_a_trust_change_two_hops_below_the_lock_holder_fails_fast"
+  ],
+  "negative_control": "mutation: src/apm_cli/core/script_executors.py _build_script_env drops env.update(lifecycle_script_environment()) -> the regression test fails on 'the nested command never returned' and the install-deployment-lifecycle-lock-holder-marker guard fails; return {} from lifecycle_script_environment when unlocked -> test_a_trust_change_two_hops_below_the_lock_holder_fails_fast times out (no nested-rc.txt)"
+}

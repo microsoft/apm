@@ -186,12 +186,8 @@ from ..install.mcp.command import run_mcp_install as _run_mcp_install
 from ..install.mcp.command import (
     run_mcp_policy_preflight as _run_mcp_policy_preflight,
 )
-from ..install.mcp.conflicts import (
-    validate_mcp_conflicts as _validate_mcp_conflicts,
-)
 from ..install.mcp.registry import resolve_registry_url as _resolve_registry_url
 from ..install.mcp.registry import validate_mcp_dry_run_entry as _validate_mcp_dry_run_entry
-from ..install.mcp.registry import validate_registry_url as _validate_registry_url
 from ..marketplace.reconcile import reconcile_user_marketplaces_or_exit
 from ..utils.console import (  # noqa: F401 -- _rich_success re-exported; tests patch commands.install._rich_success
     _rich_echo,
@@ -710,8 +706,7 @@ def _handle_mcp_install(  # noqa: PLR0913
     """Resolve and execute the direct ``--mcp`` install path."""
     from ..core.scope import get_apm_dir, get_deploy_root, get_manifest_path, is_user_scope
 
-    # Apply CLI > env > apm config > default precedence. Only dry runs announce
-    # here; real installs announce the endpoint they query in the integrator.
+    # CLI > env > apm config > default; dry runs announce here, real installs in the integrator.
     resolved_registry_url, registry_source = _resolve_registry_url(
         validated_registry_url,
         logger=logger,
@@ -777,6 +772,8 @@ def _handle_mcp_install(  # noqa: PLR0913
         logger=logger,
         target_decision=target_decision,
         registry=(resolved_registry_url, registry_source),
+        mcp_version=mcp_version,
+        dev=dev,
     )
     from ..install.commit_gate import judge_mcp_install_files
 
@@ -1228,6 +1225,28 @@ def install(  # noqa: PLR0913
         InstallService.reject_missing_frozen_root(frozen, root)
     except FrozenInstallError as exc:
         raise click.ClickException(str(exc)) from exc
+    # Pure argv checks, before the first write (#6736). The post-`--` argv is
+    # computed BEFORE Click's silent handling: see _split_argv_at_double_dash().
+    from .install_argv import check_install_argv
+
+    _, command_argv = _split_argv_at_double_dash(_get_invocation_argv())
+    validated_registry_url = check_install_argv(
+        packages=packages,
+        command_argv=command_argv,
+        mcp_name=mcp_name,
+        skill_names=skill_names,
+        registry_url=registry_url,
+        mcp_flags={
+            "transport": transport,
+            "url": url,
+            "env": env_pairs,
+            "headers": header_pairs,
+            "mcp_version": mcp_version,
+        },
+        only=only,
+        update=update,
+        any_transport_flag=use_ssh or use_https or allow_protocol_fallback,
+    )
     # Refuse a --target apm.yml cannot record before any write (#3878).
     manifest_targets = preflight_bootstrap_targets(
         packages, target, mcp_name=mcp_name, global_=global_
@@ -1390,43 +1409,10 @@ def install(  # noqa: PLR0913
         if verbose:
             os.environ["APM_VERBOSE"] = "1"
 
-        # --mcp branch (W3): when --mcp is set, route to the dedicated
-        # MCP-add path.  We compute the post-`--` argv here BEFORE Click's
-        # silent handling: see _split_argv_at_double_dash().
-        _, command_argv = _split_argv_at_double_dash(_get_invocation_argv())
-        # `packages` from Click already includes the post-`--` items; the
-        # pre-`--` portion is what the user typed as positional packages.
-        if command_argv:
-            split_idx = len(packages) - len(command_argv)
-            split_idx = max(split_idx, 0)
-            pre_dash_packages = builtins.tuple(packages[:split_idx])
-        else:
-            pre_dash_packages = builtins.tuple(packages)
-
-        # Validate --registry (raises UsageError on a bad URL).
-        validated_registry_url = _validate_registry_url(registry_url)
         from ..core.scope import InstallScope
 
         scope = InstallScope.USER if global_ else InstallScope.PROJECT
-
-        _validate_mcp_conflicts(
-            mcp_name=mcp_name,
-            packages=packages,
-            pre_dash_packages=pre_dash_packages,
-            transport=transport,
-            url=url,
-            env=env_pairs,
-            headers=header_pairs,
-            mcp_version=mcp_version,
-            command_argv=command_argv,
-            only=only,
-            update=update,
-            any_transport_flag=use_ssh or use_https or allow_protocol_fallback,
-            registry_url=validated_registry_url,
-        )
-        # Normalize --skill: '*' means all (same as absent). Reject with --mcp.
-        if skill_names and mcp_name is not None:
-            raise click.UsageError("--skill cannot be combined with --mcp.")
+        # Normalize --skill: '*' means all (same as absent).
         _skill_subset = cli_skill_subset(skill_names)
 
         if mcp_name is not None:
@@ -1887,7 +1873,7 @@ def _install_apm_packages(ctx, outcome):
         if preview is None:
             from apm_cli.install.pipeline_entry import preview_declared_policy
 
-            preview_declared_policy(ctx, prospective_plan, logger)
+            preview_declared_policy(ctx, prospective_plan, logger, apm_package)
 
         from apm_cli.install.presentation.dry_run import render_and_exit
 
@@ -2062,7 +2048,6 @@ def _install_apm_packages(ctx, outcome):
 # ---------------------------------------------------------------------------
 # Pipeline entry point -- thin re-export preserving the patch path
 # ``apm_cli.commands.install._install_apm_dependencies`` used by tests.
-#
 # The real implementation lives in ``apm_cli.install.pipeline`` (F2).
 # ---------------------------------------------------------------------------
 def _install_apm_dependencies(

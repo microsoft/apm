@@ -333,10 +333,21 @@ def build_template(base: Path) -> World:
 HOME_HARNESSES = (".copilot", ".claude", ".codex")
 
 
+_SEEDED_HOMES: set[str] = set()  # worlds whose harness homes were seeded once
+
+
 def seed_home_harnesses(home: Path) -> None:
     """Create the harness home folders (a developer who has these harnesses)."""
     for user_root in HOME_HARNESSES:
         (home / user_root).mkdir(exist_ok=True)
+    _SEEDED_HOMES.add(os.fspath(home))
+
+
+def seed_home_harnesses_once(home: Path) -> None:
+    """Seed a world's harness homes at most once: a home APM later removed (an
+    emptied harness root it pruned) is never recreated behind the cell's back."""
+    if os.fspath(home) not in _SEEDED_HOMES:
+        seed_home_harnesses(home)
 
 
 def unseed_home_harnesses(home: Path) -> None:
@@ -345,3 +356,4 @@ def unseed_home_harnesses(home: Path) -> None:
     for user_root in HOME_HARNESSES:
         with contextlib.suppress(OSError):
             (home / user_root).rmdir()
+    _SEEDED_HOMES.discard(os.fspath(home))

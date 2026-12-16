@@ -99,6 +99,7 @@ def _apm_copies(scenario: Scenario) -> set[str]:
     return {p for p in paths if not any(p.startswith(f"{o}/") for o in paths)}
 
 
+@pytest.mark.home_harnesses  # list detection reads the developer's harness homes
 def test_list_reflects_the_lifecycle_state(scenario: Scenario) -> None:
     planted = plant(scenario.world.home)
     (untracked,) = (os.path.realpath(path.parent) for path in planted)
@@ -204,6 +205,7 @@ def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root + os.sep)
 
 
+@pytest.mark.home_harnesses  # list detection reads the developer's harness homes
 def test_target_is_a_filter_over_the_unfiltered_list(scenario: Scenario) -> None:
     plant(scenario.world.home)
     target = _target()

@@ -34,8 +34,10 @@ from tests.lifecycle.journeys.test_journeys import (
     _StepFacts,
     journey_witnesses,
 )
+from tests.lifecycle.journeys.twins import TWINS, publish_twin
 from tests.lifecycle.world.clone import clone
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 pytestmark = [
     pytest.mark.e2e,
@@ -101,6 +103,21 @@ def _write(world, files: Mapping[str, str | None]) -> None:
             path.write_text(text, encoding="utf-8")
 
 
+def _serve_twins(world, edits: Mapping[str, Mapping[str, str | None]]) -> dict[str, Path]:
+    """Publish each named content twin, its authored files edited, as the world would serve it."""
+    if not edits:
+        return {}
+    root = world.root / "control-twins"
+    factory = LocalGitRepositoryFactory(root / "repositories", env=world.env)
+    served = {}
+    for slug, changes in edits.items():
+        twin = TWINS[slug]
+        files = {**twin.files, **changes}
+        files = {path: text for path, text in files.items() if text is not None}
+        served[slug] = publish_twin(factory, replace(twin, files=files), root)
+    return served
+
+
 def violations(world, scenario: controls.Scenario, oracle: str) -> list[str]:
     """The *oracle* violations of *scenario* replayed as one journey step in *world*."""
     _write(world, scenario.seed_files)
@@ -113,6 +130,7 @@ def violations(world, scenario: controls.Scenario, oracle: str) -> list[str]:
     run = _ScriptedRun(world, journey, {}, None)
     run.replies = {line: list(answers) for line, answers in scenario.replies.items()}
     run.pending_writes = {}
+    run.twin_origins = _serve_twins(world, scenario.twins)
     before = run._roots()
     commands = [
         _command(line, scripted, world.project, run._stream)

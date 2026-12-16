@@ -57,6 +57,7 @@ from apm_cli.utils.path_security import (
     SymlinkedDeployError,
     ensure_path_within,
     has_symlink_component,
+    linked_component_rel,
 )
 
 if TYPE_CHECKING:
@@ -613,6 +614,11 @@ class TargetProfile:
         if user_scope and self.user_root_dir:
             return self.user_root_dir
         return self.root_dir
+
+    @property
+    def project_scope_supported(self) -> bool:
+        """False for a dynamic user-only root (Cowork): install refuses it at project scope."""
+        return self.user_root_resolver is None or self.scope_invariant_resolver
 
     @property
     def managed_deploy_root(self) -> Path | None:
@@ -1375,7 +1381,9 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     # their content to deploy to windsurf must declare it under
     # ``.apm/skills/<name>/SKILL.md`` (not under ``.apm/agents/``).
     # Workflows (~= commands) are markdown files under .windsurf/workflows/.
-    # Hooks are configured in .windsurf/hooks.json.
+    # No hooks: Windsurf is now Devin Local, which reads project hooks only from
+    # .devin/hooks.v1.json (docs.devin.ai/cli/extensibility/hooks/overview.md); it never
+    # read the .windsurf/hooks.json APM used to write, so APM writes none (#6694).
     # At user scope, ~/.codeium/windsurf/ is used.  Global rules use a single
     # file (~/.codeium/windsurf/memories/global_rules.md) with a different
     # format, so "instructions" is excluded from user scope.
@@ -1399,7 +1407,6 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
                 deploy_root=".agents",
             ),
             "commands": PrimitiveMapping("workflows", ".md", "windsurf_workflow"),
-            "hooks": PrimitiveMapping("", "hooks.json", "windsurf_hooks"),
         },
         auto_create=False,
         detect_by_dir=True,
@@ -1407,7 +1414,6 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_root_dir=".codeium/windsurf",
         unsupported_user_primitives=("instructions",),
         pack_prefixes=(".windsurf/", ".agents/"),
-        hooks_config_display=".windsurf/hooks.json",
         pack_cross_map=(
             (".github/skills/", ".agents/skills/"),
             (".github/agents/", ".windsurf/skills/"),
@@ -1559,14 +1565,14 @@ def should_use_legacy_skill_paths() -> bool:
 
 
 def _resolve_copilot_cowork_root() -> Path | None:
-    """Thin wrapper around ``copilot_cowork_paths.resolve_copilot_cowork_skills_dir()``.
+    """Thin wrapper around ``copilot_cowork_paths.cowork_skills_dir()`` (once per command).
 
     Used as the ``user_root_resolver`` callable for the cowork target.
     Exceptions propagate to the caller (``for_scope`` / install pipeline).
     """
-    from apm_cli.integration.copilot_cowork_paths import resolve_copilot_cowork_skills_dir
+    from apm_cli.integration.copilot_cowork_paths import cowork_skills_dir
 
-    return resolve_copilot_cowork_skills_dir()
+    return cowork_skills_dir()
 
 
 def _resolve_copilot_app_root() -> Path | None:
@@ -1931,7 +1937,9 @@ def _validate_project_target_root(project_root: Path, profile: TargetProfile) ->
     if profile.resolved_deploy_root is not None:
         return deploy_path
     if has_symlink_component(project_root, deploy_path):
-        raise SymlinkedDeployError(Path(profile.root_dir).as_posix(), project_root)
+        raise SymlinkedDeployError(
+            linked_component_rel(project_root, Path(profile.root_dir)), project_root
+        )
     for mapping in profile.primitives.values():
         primitive_rel = Path(mapping.deploy_root or profile.root_dir, mapping.subdir)
         try:
@@ -1943,7 +1951,9 @@ def _validate_project_target_root(project_root: Path, profile: TargetProfile) ->
             # root) is reported by the obstructed-path diagnostics instead.
             continue
         if linked:
-            raise SymlinkedDeployError(primitive_rel.as_posix(), project_root)
+            raise SymlinkedDeployError(
+                linked_component_rel(project_root, primitive_rel), project_root
+            )
     return ensure_path_within(deploy_path, project_root)
 
 
@@ -1953,6 +1963,7 @@ def resolve_targets(
     explicit_target: str | list[str] | None = None,
     *,
     create_config: bool = True,
+    validate_project_roots: bool = True,  # False: a scan reports a linked root itself
 ) -> list:
     """Return scope-resolved ``TargetProfile`` instances.
 
@@ -1978,7 +1989,7 @@ def resolve_targets(
     for t in raw:
         scoped = t.for_scope(user_scope=user_scope)
         if scoped is not None:
-            if not user_scope:
+            if not user_scope and validate_project_roots:
                 _validate_project_target_root(Path(project_root), scoped)
             resolved.append(scoped)
     return resolved

@@ -10,19 +10,21 @@ well as the origins written in ``apm.yml``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import subprocess
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml, yaml_to_str
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
+from tests.utils.remote_policy_leaf import remote_policy_leaf
 
 pytestmark = [
     pytest.mark.integration,
@@ -105,7 +107,20 @@ def _output(result) -> str:
     return " ".join(f"{result.stdout}\n{result.stderr}".split())
 
 
-def _write_policy(project: Path, env: dict[str, str]) -> None:
+_REMOTE_SEEDS: list[contextlib.ExitStack] = []
+
+
+@pytest.fixture(autouse=True)
+def _remote_policy_lifetime():
+    """Keep each project's remote policy served until its test ends."""
+    with contextlib.ExitStack() as stack:
+        _REMOTE_SEEDS.append(stack)
+        yield
+        _REMOTE_SEEDS.pop()
+
+
+def _write_policy(project: Path, env: dict[str, str]) -> dict[str, str]:
+    """Write the strict policy and serve its leaf at R's remote; return that env."""
     for args in (
         ("git", "init", "--initial-branch=main"),
         ("git", "remote", "add", "origin", _POLICY_REMOTE),
@@ -123,9 +138,13 @@ def _write_policy(project: Path, env: dict[str, str]) -> None:
         },
         strict,
     )
-    leaf = project.joinpath(*PurePosixPath(_POLICY_SOURCE).parts)
-    leaf.parent.mkdir(parents=True)
-    dump_yaml({"name": "marketplace-allow-leaf", "extends": ".apm-policy/strict.yml"}, leaf)
+    # The leaf is R's remote, never a local file at R (#6475).
+    leaf = yaml_to_str({"name": "marketplace-allow-leaf", "extends": ".apm-policy/strict.yml"})
+    tls = project.parent / f"{project.name}-remote-tls"
+    remote_env, _proxy = _REMOTE_SEEDS[-1].enter_context(
+        remote_policy_leaf(_POLICY_SOURCE, leaf, tls, env)
+    )
+    return remote_env
 
 
 @pytest.fixture
@@ -248,7 +267,7 @@ def test_marketplace_allow_judges_locked_and_declared_origins(scenario, apm_bina
     _set_marketplaces(
         project / "apm.yml", [{"name": "approved", "source": _REMOTE_B, "ref": "main"}]
     )
-    _write_policy(project, env)
+    env = _write_policy(project, env)
     audit_args = (
         "audit",
         "--ci",
@@ -364,7 +383,7 @@ def test_enterprise_host_add_path_is_judged_by_marketplace_allow(tmp_path, apm_b
     assert locked["discovered_via"] == "ghecat"
     assert locked["source_url"] == catalog_remote
 
-    _write_policy(project, env)
+    env = _write_policy(project, env)
     _warm, install, audit = runner.run_sequence(
         (
             (

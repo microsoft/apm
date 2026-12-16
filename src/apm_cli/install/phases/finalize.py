@@ -21,7 +21,7 @@ from apm_cli.core.remediation import (
     USER_ROOT_CONTEXT_COMPILE,
     USER_ROOT_CONTEXT_DECLARE,
 )
-from apm_cli.utils.console import _rich_success
+from apm_cli.utils.console import _rich_info, _rich_success
 
 if TYPE_CHECKING:
     from apm_cli.core.command_logger import CommandLogger
@@ -530,10 +530,29 @@ def run(ctx: InstallContext) -> InstallResult:
         _hint_project_trust(ctx)
 
     _report_kept_overwrites(ctx)
+    _disclose_absolute_anchors(ctx)
 
     from apm_cli.install.outcome import result_from_install_context
 
     return result_from_install_context(ctx)
+
+
+def _disclose_absolute_anchors(ctx: InstallContext) -> None:
+    """One [i] line per absolute anchored_local_path this run writes to the lockfile (#2818 G4)."""
+    refs = getattr(ctx, "deps_to_install", None) or ()
+    if not refs:
+        return
+    from apm_cli.install.service import InstallService
+
+    if InstallService.frozen_disposition(ctx).withhold_lockfile_writes:
+        return  # a --frozen replay writes no lock entry
+    from apm_cli.deps.local_identity import absolute_anchor_disclosures
+
+    for line in absolute_anchor_disclosures(refs, getattr(ctx, "existing_lockfile", None)):
+        if ctx.logger is not None:
+            ctx.logger.info(line, symbol="info")
+        else:
+            _rich_info(line, symbol="info")
 
 
 def kept_overwrites_fail_install(ctx: InstallContext) -> bool:
@@ -550,6 +569,7 @@ def _report_kept_overwrites(ctx: InstallContext) -> None:
     """
     if not ctx.kept_overwrites:
         return
+    from apm_cli.core.deployment_personal import personal_edit_refusal
     from apm_cli.core.scope import InstallScope
     from apm_cli.integration.base_integrator import kept_edit_message
 
@@ -558,7 +578,10 @@ def _report_kept_overwrites(ctx: InstallContext) -> None:
     blocking = 0
     for owner, entry in ctx.kept_overwrites:
         kind = kinds.get(entry)
-        message = kept_edit_message(entry, user_scope=user_scope, proven_edit=kind is not None)
+        # Under deny, the one refusal line names the policy (#6608 R17c, E2 7e001634).
+        message = personal_edit_refusal(None, entry) or kept_edit_message(
+            entry, user_scope=user_scope, proven_edit=kind is not None
+        )
         if kind == "drift":
             # A user edit with nothing new to deploy: kept and reported, not a failure.
             ctx.diagnostics.warn(message, package=owner)

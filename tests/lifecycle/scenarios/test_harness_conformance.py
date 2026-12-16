@@ -37,7 +37,8 @@ import yaml
 
 from apm_cli.core import target_detection
 from apm_cli.deps.lockfile import LockFile
-from apm_cli.install.target_warnings import UNSUPPORTED_PRIMITIVES_WARNING
+from apm_cli.install.target_warnings import RETIRED_HOOKS_WARNING, UNSUPPORTED_PRIMITIVES_WARNING
+from apm_cli.integration.hook_native_formats import retired_hook_target
 from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_VARIABLES
 from tests.lifecycle import driver, harness_contract
 from tests.lifecycle.harness_contract import PROJECT, USER
@@ -45,6 +46,7 @@ from tests.lifecycle.harness_ratchet import load_ratchet
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.oracles import Evidence, check_obligation
 from tests.lifecycle.world import World, use_policy
+from tests.lifecycle.world.builder import HOME_HARNESSES
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.local_package import LocalPackageFactory
@@ -164,10 +166,18 @@ def test_outside_git_a_declared_project_deploys_and_locks_any_target(
     declared targets do not name deploys and locks as on main, and no personal state
     exists anywhere (cell (b), inside git, is the declared skill row above)."""
     world = lifecycle_world
-    expected = _skill_path(KNOWN_TARGETS["claude"])
+    declared = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))["targets"]
+    target = next(
+        param.values[0]
+        for param in _cells("HC-DEPLOY-01.skills", harness_contract.PROJECT)
+        if param.values[0] not in declared
+    )
+    profile = KNOWN_TARGETS[target]
+    _enable_flag(world, profile)
+    expected = _skill_path(profile)
 
     result = driver.run(
-        world, ("install", world.packages[f"{_SKILL}:git"].spec, "--target", "claude")
+        world, ("install", world.packages[f"{_SKILL}:git"].spec, "--target", target)
     )
 
     output = result.stdout + result.stderr
@@ -665,6 +675,15 @@ def test_hc_all_01(lifecycle_world: World, target, scope) -> None:
     scene.witness("HC-ALL-01", before, result, Evidence(exit=0, present={scene.root_id: [skill]}))
 
 
+@pytest.mark.home_harnesses  # QL (#6608): home detection stays covered beside the default
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01", scope=harness_contract.PROJECT))
+def test_hc_all_01_with_home_harnesses(lifecycle_world: World, target, scope) -> None:
+    """The same cell with the developer's harness homes present (personal targets)."""
+    homes = [lifecycle_world.home / name for name in HOME_HARNESSES]
+    assert all(home.is_dir() for home in homes), "the world keeps its harness homes"
+    test_hc_all_01(lifecycle_world, target, scope)
+
+
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01", scope=harness_contract.PROJECT))
 def test_hc_all_01_with_no_declared_targets(lifecycle_world: World, target, scope) -> None:
     """Negative control (#6608, rule (e)): no ``targets:`` key, the old row verbatim."""
@@ -1013,26 +1032,38 @@ _KIND_MARKERS = {
 }
 
 
-def _unsupported_warning(target: str, package: str, kinds: tuple[str, ...]) -> str:
-    """The exact install-summary line naming *kinds* (DiagnosticCollector._render_warning_group).
+def _unsupported_warnings(target: str, package: str, kinds: tuple[str, ...]) -> list[str]:
+    """The exact install-summary lines naming *kinds* (DiagnosticCollector._render_warning_group).
 
-    Built from the owner's template; *package* is the dependency as installed.
+    Built from the owner's templates; *package* is the dependency as installed. A
+    target APM no longer writes hooks for names them in its one grouped line (#6694).
     """
-    text = UNSUPPORTED_PRIMITIVES_WARNING.format(
-        target=target, package=package, types=", ".join(kinds)
-    )
-    return f"  [!] {text}"
+    lines = []
+    if "hooks" in kinds and retired_hook_target(target):
+        kinds = tuple(kind for kind in kinds if kind != "hooks")
+        lines.append(RETIRED_HOOKS_WARNING.format(target=target, packages=package))
+    if kinds:
+        lines.insert(
+            0,
+            UNSUPPORTED_PRIMITIVES_WARNING.format(
+                target=target, package=package, types=", ".join(kinds)
+            ),
+        )
+    return [f"  [!] {text}" for text in lines]
 
 
-def _assert_reported_once(scene: Scene, result: CommandResult, kinds: tuple[str, ...]) -> str:
-    """The owner's line is printed, and its message appears on exactly one line (I9)."""
-    warning = _unsupported_warning(scene.target, scene.spec, kinds)
+def _assert_reported_once(scene: Scene, result: CommandResult, kinds: tuple[str, ...]) -> list[str]:
+    """The owner's lines are printed, each message on exactly one line (I9)."""
+    warnings = _unsupported_warnings(scene.target, scene.spec, kinds)
     lines = result.stdout.replace("\r\n", "\n").splitlines()
-    context = f"[{scene.target}/{scene.scope}] {warning!r}:\n{result.stdout}{result.stderr}"
-    assert warning in lines, f"no unsupported-primitive line {context}"
     stripped = [line.strip() for line in lines]
-    assert stripped.count(warning.strip()) == 1, f"repeated unsupported-primitive line {context}"
-    return warning
+    for warning in warnings:
+        context = f"[{scene.target}/{scene.scope}] {warning!r}:\n{result.stdout}{result.stderr}"
+        assert warning in lines, f"no unsupported-primitive line {context}"
+        assert stripped.count(warning.strip()) == 1, (
+            f"repeated unsupported-primitive line {context}"
+        )
+    return warnings
 
 
 def _uncarried_written(scene: Scene, kinds: tuple[str, ...]) -> list[str]:
@@ -1056,14 +1087,14 @@ def test_hc_unsup_01(lifecycle_world: World, target, scope) -> None:
 
     result = scene.apm("install", scene.spec)
 
-    warning = _assert_reported_once(scene, result, kinds)
+    warnings = _assert_reported_once(scene, result, kinds)
     written = _uncarried_written(scene, kinds)
     assert not written, f"[{target}/{scope}] uncarried primitives were written: {written}"
     scene.witness(
         "HC-UNSUP-01",
         before,
         result,
-        Evidence(exit=0, output_matches=[_line(re.escape(warning))]),
+        Evidence(exit=0, output_matches=[_line(re.escape(warning)) for warning in warnings]),
     )
 
 

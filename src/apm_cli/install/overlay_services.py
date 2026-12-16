@@ -1,0 +1,116 @@
+"""The personal overlay's view of the service and policy target decisions (#6608).
+
+MCP and LSP never write a shared file for a personal harness, and policy judges
+the team's targets plus this run's personal harnesses. Split from
+harness_overlay.py (its 1000-line cap); harness_overlay re-exports these names.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from apm_cli.install.overlay_state import in_git_checkout
+
+
+def team_service_decision(ctx, decision, package):
+    """The MCP/LSP target decision without harnesses outside the team set.
+
+    A personal harness never gets a server in a shared MCP or LSP file, so a
+    tracked one is never edited for one developer; its own per-user MCP scope
+    comes with native local files (X5). A decision naming only harnesses
+    outside the team falls back to the team set. Read from the manifest, as
+    the service run may not carry the targets phase's context.
+    """
+    root = getattr(ctx, "project_root", None) or Path.cwd()
+    # Outside git there is no overlay: the services keep legacy semantics.
+    if decision is None or package is None or not in_git_checkout(root):
+        return decision
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.core.target_detection import EffectiveTargetDecision, split_declared_targets
+    from apm_cli.models.apm_package import package_target_selection
+
+    value = decision.value
+    names = [] if value is None else ([value] if isinstance(value, str) else list(value))
+    if "all" in names:
+        # Compare expanded harness names, not the sentinel (--target all).
+        names = [*(decision.canonical_targets or ()), *(n for n in names if n != "all")]
+    split = split_declared_targets(
+        package_target_selection(package),
+        names or None,
+        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
+    )
+    outside = {*split.outside, *(getattr(ctx, "personal_targets", ()) or ())}
+    # A service-only target (intellij) is judged through its primitive profile (copilot,
+    # #6608 8eVL): a personal profile never puts its service records in the team lock.
+    personal = {name for name in names if name in outside or _profile(name) in outside}
+    if split.mode == "legacy" or not personal:
+        return decision
+    kept = [name for name in names if name not in personal]
+    if kept:
+        return EffectiveTargetDecision(kept, decision.source)
+    from apm_cli.core.target_detection import resolve_package_target_decision
+
+    return resolve_package_target_decision(
+        root,
+        package=package,
+        explicit_target=None,
+        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
+    )
+
+
+def service_preflight_decision(ctx):
+    """The decision the MCP/LSP preflights judge: the service write's own projection.
+
+    Projected once per target decision, so the collision and projected-write
+    preflights reach the destinations the service write uses (#6608 C3d).
+    """
+    decision = ctx.target_decision
+    memo = getattr(ctx, "_service_preflight_decision", None)
+    if isinstance(memo, tuple) and memo[0] is decision:
+        return memo[1]
+    projected = team_service_decision(ctx, decision, getattr(ctx, "apm_package", None))
+    ctx._service_preflight_decision = (decision, projected)
+    return projected
+
+
+def _profile(name: str) -> str:
+    """The primitive profile *name* deploys with (itself for a harness target)."""
+    from apm_cli.core.target_catalog import get_target_capability
+
+    try:
+        return get_target_capability(name).primitive_profile or name
+    except (KeyError, ValueError):
+        return name
+
+
+def policy_decision(ctx, decision):
+    """The target decision policy judges: the team's plus this run's personal harnesses."""
+    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
+    if not personal:
+        return decision
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+
+    value = decision.value if decision is not None else None
+    team = [] if value is None else ([value] if isinstance(value, str) else list(value))
+    names = [*team, *(name for name in personal if name not in team)]
+    if _declares_services(ctx):
+        # The MCP/LSP write may fall back to the team set: policy judges where it lands
+        # (#6608 FPpH4). cost: one projection, only for a personal run with services.
+        service = service_preflight_decision(ctx)
+        landed = (service.canonical_targets or ()) if service is not None else ()
+        names += [name for name in landed if name not in names]
+    return EffectiveTargetDecision(names, decision.source if decision else "personal")
+
+
+def _declares_services(ctx) -> bool:
+    """Whether this run writes MCP or LSP config: the manifest declares a server, or the
+    lock already records one."""
+    package, lock = getattr(ctx, "apm_package", None), getattr(ctx, "existing_lockfile", None)
+    if package is not None and (package.get_mcp_dependencies() or package.get_lsp_dependencies()):
+        return True
+    return bool(lock is not None and (lock.mcp_servers or lock.lsp_servers))
+
+
+def is_personal_target(ctx, name: str) -> bool:
+    """Whether *name* is a personal (non-team) target of this install run."""
+    return name in (getattr(ctx, "personal_targets", ()) or ())
