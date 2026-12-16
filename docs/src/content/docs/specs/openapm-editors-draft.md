@@ -694,9 +694,9 @@ Seed totals:
 
 | Disposition | Rows |
 |---|---:|
-| carried unchanged | 135 |
+| carried unchanged | 136 |
 | to settle | 0 |
-| revised | 8 |
+| revised | 7 |
 | revised; to settle | 0 |
 | carried; verdict note | 3 |
 | held for its Section 9.3 panel | 3 |
@@ -829,7 +829,7 @@ Seed totals:
 | [req-na-001](/apm/specs/openapm-v01/#req-na-001) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
 | [req-na-002](/apm/specs/openapm-v01/#req-na-002) | MUST | 8.5.11 | consumer | 0.1.89 pending registry entry (PR #6613): back-reference | 0.1.66 (adopted), 0.1.74 (adopted) | revised |
 | [req-na-003](/apm/specs/openapm-v01/#req-na-003) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
-| [req-na-004](/apm/specs/openapm-v01/#req-na-004) | MUST | 8.5.11 | consumer | 0.1.89 pending registry entry (PR #6613): back-reference (reconciliation, PR #6805) | 0.1.66 (adopted), 0.1.74 (adopted) | revised |
+| [req-na-004](/apm/specs/openapm-v01/#req-na-004) | MUST | 8.5.11 | consumer | - | 0.1.66 (adopted), 0.1.74 (adopted) | carried unchanged |
 | [req-na-005](/apm/specs/openapm-v01/#req-na-005) | MUST | 8.5.11 | consumer | - | 0.1.66 (adopted), 0.1.74 (adopted) | carried unchanged |
 | [req-na-006](/apm/specs/openapm-v01/#req-na-006) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
 | [req-na-007](/apm/specs/openapm-v01/#req-na-007) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
@@ -866,11 +866,12 @@ Seed totals:
 
 ### 0.1.89 adoption path (ruling R-6613)
 
-Ruling R-6613: no APM tag ships the `targets: []` behaviour of PR #6613
-unless the cut that adopts 0.1.89 is on main, or the tag's release notes
-state the deviation below. This entry records what adoption still needs,
-the registry row the editor applies at adoption, and the v0.1 text that
-0.1.89 must reconcile beyond what its own entry revises.
+Ruling R-6613 (INT, 2026-12-16; to be linked on #6299 when posted): no
+APM tag ships the `targets: []` behavior of PR #6613 unless the cut that
+adopts 0.1.89 is on main, or the tag's release notes state the deviation
+below. This entry records what adoption still needs, the registry row the
+editor applies at adoption, and the v0.1 text that 0.1.89 must reconcile
+beyond what its own entry revises.
 
 **Panel status.** The #6615 scope record
 (https://github.com/microsoft/apm/issues/6615#issuecomment-7741143966)
@@ -881,7 +882,7 @@ panel ran on PR #6613 for two rounds and recommended fold-and-ship at 7.5
 the signer's dispositions follow it
 (https://github.com/microsoft/apm/pull/6613#issuecomment-7742087918). So
 no ledger row is held for 0.1.89: req-mf-030 is new, and req-tg-008,
-req-lk-020, req-lk-021, req-na-002 and req-na-004 are revised.
+req-lk-020, req-lk-021 and req-na-002 are revised.
 
 **Still needed for adoption.**
 
@@ -890,78 +891,110 @@ req-lk-020, req-lk-021, req-na-002 and req-na-004 are revised.
    flips to "0.1.89".
 2. The editor adopts 0.1.89 at the rc.2 cut, with the reconciliation
    below folded into its text.
-3. The cut publishes `manifest-1.0.0-rc.2.schema.json` with the 0.1.89
-   manifest constraints (no `minItems` on the `targets` list). The
-   published `manifest-1.0.0-rc.1.schema.json` and the v0.1, 0.1.41 and
-   0.1.48 manifest resources keep their bytes and still reject
-   `targets: []`.
+3. The cut publishes `manifest-1.0.0-rc.2.schema.json` with the
+   constraints of `manifest-v0.1.89.schema.json` (the 0.1.48 contract
+   without `minItems` on the `targets` list; a null `targets:` value
+   still fails) and records the sha256 of its bytes.
+   `manifest-v0.1.89.schema.json`, `manifest-1.0.0-rc.1.schema.json` and
+   the v0.1, 0.1.41 and 0.1.48 manifest resources keep their IDs and
+   bytes, and all but `manifest-v0.1.89.schema.json` still reject
+   `targets: []`. The lockfile resources and `lockfile_version` are
+   unchanged.
 4. The requirements manifest gains req-mf-030, and CONFORMANCE drops its
    amendment-ahead note for 0.1.89.
+
+Items 1 to 4 are one gate. For R-6613 the adopting cut is on main only
+when all four have merged; until then 0.1.89 is not adopted, and every
+tag that ships #6613 states the deviation below. If 0.1.89 is withdrawn
+instead, req-mf-030 is retired and never reassigned, the "0.1.89 pending
+registry entry (PR #6613)" cells are removed at the cut, and the
+deviation applies to any tag that still ships #6613.
 
 **Registry row at adoption** (replaces the proposed 0.1.89 row; the
 editor fills the date):
 
 | Amendment | Issue | Class | Requirements affected | Status |
 |--------|-------|-------|--------------------------|--------|
-| 0.1.89 | #6615 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | req-mf-030 (new); [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (revised in place); back-references in [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), [req-lk-021](/apm/specs/openapm-v01/#req-lk-021), [req-na-002](/apm/specs/openapm-v01/#req-na-002), [req-na-004](/apm/specs/openapm-v01/#req-na-004) and Section 8.4 | Adopted by the editor at the rc.2 cut, YYYY-MM-DD; advisory panel PR #6613 |
+| 0.1.89 | #6615 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | req-mf-030 (new); [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (revised in place); back-references in [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), [req-lk-021](/apm/specs/openapm-v01/#req-lk-021) and [req-na-002](/apm/specs/openapm-v01/#req-na-002); Section 8.4 lead sentence (revised in place; adding `targets:` is verdict-neutral) | Adopted by the editor at the rc.2 cut, YYYY-MM-DD; advisory panels PR #6613 (amendment) and PR #6805 (adoption reconciliation) |
+
+With 0.1.89 alone the statement count is 154 (149 MUST, 5 SHOULD). With
+0.1.100 also adopted at the cut it is 157 (151 MUST, 6 SHOULD), and the
+editor sets it at every count site: Section 1.3, the Appendix C total,
+the Appendix D statement-count note and the requirements manifest.
 
 **Reconciliation, folded into the 0.1.89 text at adoption.** 0.1.89
 already revises the three places in v0.1 that reject an empty list: the
 Section 4.2 `targets` row ("non-empty list"), req-tg-008 ("a null or
-empty `targets:` value ... MUST be rejected") and the Appendix A manifest
-resources (`minItems: 1`). Three more passages conflict with
+empty `targets:` value ... MUST be rejected") and Appendix A, which
+selects `manifest-v0.1.89.schema.json` in place of the resources whose
+`targets` list carries `minItems: 1`. Three passages still conflict with
 `targets: []`:
 
 1. Section 8.4, opening sentence: "When the user has not specified a
    target via `--target` or in the manifest's `target:` field, the
    consumer auto-detects from filesystem signals." Read literally, a
    manifest that declares `targets: []` names nothing under `target:`,
-   so the consumer would auto-detect, which req-mf-030 clause (a)
-   forbids. At adoption the sentence reads: "When the user has not
-   specified a target via `--target` or in the manifest's `targets:` or
-   `target:` field, the consumer auto-detects from filesystem signals. A
-   declared empty `targets:` list is specified: it selects no team
-   target, and auto-detection does not apply to it (req-mf-030 clause
-   (a))."
-2. req-na-002 says that the consumer derives the activated set "only
-   from the lockfile it writes or replays". It also says that at project
-   scope "the consumer MUST NOT add them to a version-control ignore
-   file", where "them" is the deployed plugin roots and the generated
-   marketplace file. Under req-mf-030 clauses (e) and (f), a project-scope
-   activation for an empty team records its root digest outside version
-   control, and its output is personal output written only to an
-   excluded path. The 0.1.89 back-reference names only the
-   `native_plugin` record. At adoption it reads: "For a project manifest
-   that declares an empty `targets:` list, clause (f) of req-mf-030
-   replaces the `native_plugin` lock-entry record with a local deployment
-   record outside version control, and the activated set derives from
-   that record. The deployed plugin roots and the generated marketplace
-   file are personal output under clause (e), and the prohibition on
-   adding them to a version-control ignore file does not apply to them."
-   The req-na-002 requirements-manifest note ("project-scope output is
-   not ignored") is qualified the same way.
-3. req-na-004 computes the activation entries, deployed plugin roots and
-   generated marketplace entries a consumer owns "only from the previous
-   and the next lockfile", and forbids "a receipt, ledger, or other
-   ownership file for native activation". The local deployment record of
-   req-mf-030 clause (f) is such a record, and an empty team's lockfile
-   records no `native_plugin`. At adoption req-na-004 gains: "For a
-   project manifest that declares an empty `targets:` list, the local
-   deployment record of req-mf-030 clause (f) takes the place of the
-   previous and the next lockfile for the activations it records, and it
-   is the only ownership record this requirement then admits; every other
-   obligation of this requirement applies unchanged."
-
-APM conforms to the current and the reconciled text alike: with an empty
-team it never natively activates at project scope, and it deploys
-personal skills loose (PR #6613, `src/apm_cli/install/empty_team.py`).
+   so the consumer would auto-detect a team target, which req-mf-030
+   clause (a) forbids. At adoption the sentence reads: "When the user has
+   not specified a target via `--target` or in the manifest's `targets:`
+   or `target:` field, the consumer auto-detects from filesystem signals.
+   A declared empty `targets:` list is specified:
+   auto-detection selects no team target for it (req-mf-030 clause (a)),
+   and a harness detected
+   in the developer's environment is personal output under clause (e)."
+   Adding `targets:` is a verdict-neutral repair for every manifest,
+   since Section 4.2.1 already treats a declared `targets:` list as
+   specified. The same repair applies to the phrase "via the manifest's
+   `target:` field" in req-tg-001, folded into the 0.1.94 revision of
+   req-tg-001.
+2. req-mf-030 clause (f), as proposed, lets a consumer natively activate
+   a plugin at project scope for an empty team if it keeps a local
+   deployment record outside version control. That record is an
+   ownership file, which
+   [req-na-004](/apm/specs/openapm-v01/#req-na-004) forbids ("MUST NOT
+   create a receipt, ledger, or other ownership file for native
+   activation"), and the activation entries go into the project settings
+   file that [req-na-003](/apm/specs/openapm-v01/#req-na-003) names, a
+   tracked file that clause (e) does not admit. At adoption clause (f)
+   reads: "(f) It MUST NOT natively activate a plugin at project scope under [Section 8.5.11](/apm/specs/openapm-v01/#8511-native-plugin-activation-profile):
+   it MUST NOT deploy a plugin root under the project profile root,
+   generate or change the project marketplace file, or write a
+   project-scope activation entry, except where clause (c) or (d) permits
+   removal. A plugin's content for a harness the developer selects is
+   personal output under clause (e)." The
+   [req-na-002](/apm/specs/openapm-v01/#req-na-002) back-reference then
+   reads: "For a project manifest that declares an empty `targets:` list,
+   clause (f) of req-mf-030 forbids project-scope native activation, and
+   clause (c) preserves a prior `native_plugin` record byte for byte; the
+   deployed plugin roots and the generated marketplace file that such a
+   record names stay project files under this requirement." The
+   req-na-002 lockfile-only derivation, its ignore-file prohibition and
+   its requirements-manifest note are unchanged, as are req-na-003,
+   req-na-004 and Section 10.18. In the 0.1.89 Appendix D row, "(f)
+   Project-scope native activation needs a local root-digest record with
+   the req-na-002 drift check." reads "(f) Nothing is natively activated at project scope; a plugin's content for a developer-selected harness is personal output under (e)."
+   Shipped APM conforms: with an empty team no harness evaluates a native
+   plugin row, and a personal target never receives a native plugin or a
+   merged-settings declaration (PR #6613). When 0.1.94 is adopted, its
+   clause (f) ("native activation for a personal target follows 0.1.89
+   clause (f)") carries the same prohibition to the personal targets of
+   any team, and the req-na-002 back-reference adds "or a personal target
+   under amendment 0.1.94".
+3. req-tg-008 term (a), "the project's currently active targets", names
+   no target for an empty team. The effective target intersection would
+   then be empty for the personal output that clause (e) permits, and a
+   dependency's package-side restriction would not reach it. At adoption
+   the 0.1.89 text of req-tg-008 adds: "For a project manifest that
+   declares an empty `targets:` list,
+   term (a) is the set of harnesses the developer selects under clause
+   (e) of req-mf-030."
 
 Checked and not in conflict:
 
 - the Section 4.2.1 `all` and `minimal` meanings: clause (a) excludes
   both;
 - the req-tg-001 `minimal` fallback: it is a MAY, clause (a)'s MUST NOT
-  governs, and proposed 0.1.94 (PR #6613) revises req-tg-001;
+  governs, and proposed 0.1.94 (PR #6608) revises req-tg-001;
 - the Section 8.5.8 user-scope MCP precedence ("a non-empty user-scope
   manifest restriction"): clause (g) rejects a user-scope empty list;
 - the req-tg-008 filter on "a non-empty set": an empty dependency list
@@ -969,17 +1002,36 @@ Checked and not in conflict:
 - the Section 5.2 harness output fields: req-mf-030 clause (b) omits an
   empty one, as req-lk-011 omits an unset one, and the lockfile schemas
   require only `lockfile_version` and `dependencies`;
+- req-na-003 and req-na-004: under clause (f) as reconciled above, no
+  project-scope activation entry, deployed plugin root or ownership
+  record is written for an empty team, so neither requirement binds the
+  run; a prior `native_plugin` record is retired only under clause (d) or
+  req-lk-024, and its entries are removed from the previous and next
+  lockfile as req-na-004 requires;
+- Section 10.18: activation still derives only from the lockfile, and
+  clause (f) adds no activation path;
 - the `subset_pairings` "non-empty list": it is per-edge lock state, not
   the manifest field.
+
+Open for the editor before adoption: req-mf-027 clause (c) lets a
+consumer remove a shared MCP entry when no active target that writes the
+file selects the server. With an empty team no team target is active, and
+clause (b) of req-mf-030 classes `mcp_configs` as resolution state, so
+its clause (c) does not preserve prior team MCP entries. The editor rules
+at adoption whether clause (c) also preserves them until the clause (d)
+migration, and records the ruling on #6299.
 
 **Release-notes deviation (R-6613 fallback).** A tag that ships #6613
 before the adopting cut is on main states: "This release implements
 proposed OpenAPM amendment 0.1.89 (req-mf-030, `targets: []`) ahead of its
 adoption. OpenAPM v0.1 and its published manifest schemas (v0.1, 0.1.41,
-0.1.48 and 1.0.0-rc.1) still reject an empty `targets:` list, so other
-OpenAPM v0.1 consumers, and APM releases before the one that ships #6613,
-refuse such a manifest before any write." The release PR names that
-release's version at cut time.
+0.1.48 and 1.0.0-rc.1) still reject an empty `targets:` list; only the
+proposed `manifest-v0.1.89.schema.json` admits it. Other OpenAPM v0.1
+consumers refuse such a manifest before target-scoped deployment, and APM
+releases before the one that ships #6613 refuse it before any write. The
+refusal also applies to a dependency that declares `targets: []`: such a
+consumer refuses every project that depends on it." The release PR names
+that release's version at cut time.
 
 ## OpenAPM 1.0.0-rc.1 notes
 
