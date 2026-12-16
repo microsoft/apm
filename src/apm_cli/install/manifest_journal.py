@@ -37,6 +37,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from apm_cli.install.unfinished_marker import refused_record
+
 _FORMAT = "apm-manifest-journal"
 _VERSION = 1
 _PREFIX = "manifest-"
@@ -121,14 +123,6 @@ def continue_remedy(user_scope: bool) -> Any:
     from apm_cli.core.remediation import INTERRUPTED_ADD_ORPHANED
 
     return INTERRUPTED_ADD_ORPHANED.with_command("apm install -g" if user_scope else "apm install")
-
-
-def refused_record(path: Path, exc: BaseException) -> str:
-    """What the reader and the installer both say of a record replay refuses (#6649)."""
-    return (
-        f"An interrupted install left a manifest record APM cannot read ({exc}): {path}. "
-        f"Check that apm.yml declares what you want, delete {path}, then run the command again."
-    )
 
 
 def _set_aside(path: Path, logger: Any) -> None:

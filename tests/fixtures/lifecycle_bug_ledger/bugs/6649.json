@@ -123,6 +123,11 @@
       "case": "find and profile apply/reset stop on an unfinished install; profile save does not",
       "regression_test": "tests/unit/test_cli_unfinished_install_gate.py::test_find_and_profile_checkout_commands_stop_on_an_unfinished_install",
       "negative_control": "mutation: drop find and profile from _PROJECT_STATE_READERS -> this cell fails; control test_profile_save_reads_no_checkout_and_is_not_stopped stays green"
+    },
+    {
+      "case": "a refused record's one error names the record, what it is (FIFO, link and target) and the way out",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_refused_record_names_what_it_is_and_the_way_out",
+      "negative_control": "mutation: refused_record prints the bare errno and only 'delete <record>' -> this cell fails (no kind, no permissions way out)"
     }
   ],
   "regression_tests": [
@@ -151,7 +156,8 @@
     "tests/unit/install/test_unfinished_marker.py::test_a_fifo_at_the_record_path_is_refused_without_blocking",
     "tests/unit/install/test_unfinished_marker.py::test_a_root_record_its_source_cannot_inspect_stops_the_sources_install",
     "tests/unit/install/test_unfinished_marker.py::test_a_root_record_removed_while_it_is_read_is_settled",
-    "tests/unit/test_cli_unfinished_install_gate.py::test_find_and_profile_checkout_commands_stop_on_an_unfinished_install"
+    "tests/unit/test_cli_unfinished_install_gate.py::test_find_and_profile_checkout_commands_stop_on_an_unfinished_install",
+    "tests/unit/install/test_unfinished_marker.py::test_a_refused_record_names_what_it_is_and_the_way_out"
   ],
   "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots"
 }

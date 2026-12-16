@@ -128,11 +128,34 @@ class InvalidRecord(ValueError):
 TORN = (json.JSONDecodeError, UnicodeDecodeError, InvalidRecord)
 
 
+def record_kind(path: Path) -> str | None:
+    """What a record path holds when it is no regular file, so its refusal says (#6649)."""
+    try:
+        mode = os.lstat(path).st_mode
+        if stat.S_ISLNK(mode):
+            return f"it is a link to {os.readlink(path)}"
+    except OSError:
+        return None
+    if stat.S_ISFIFO(mode):
+        return "it is a FIFO"
+    return None if stat.S_ISREG(mode) else "it is not a regular file"
+
+
+def refused_record(path: Path, exc: BaseException) -> str:
+    """What the reader and the installer both say of a record replay refuses (#6649): the
+    record, what it is, and the way out."""
+    return (
+        "An interrupted install left a manifest record APM cannot read "
+        f"({record_kind(path) or exc}): {path}. Check that apm.yml declares what you want, "
+        f"fix the record's permissions or delete {path}, then run the command again."
+    )
+
+
 def replay_listed(workspace: Path, logger: Any) -> None:
     """What an install of *workspace* does with the records its marker lists (#6649): a
     torn one is set aside; one it cannot inspect stops it with the reader's own refusal."""
     from apm_cli.install.errors import InstallFailureAlreadyRendered
-    from apm_cli.install.manifest_journal import _set_aside, refused_record
+    from apm_cli.install.manifest_journal import _set_aside
 
     for path, exc in listed_records(workspace):
         if isinstance(exc, TORN):
