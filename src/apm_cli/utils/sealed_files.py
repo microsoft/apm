@@ -30,7 +30,7 @@ _MEMBERS: dict[str, str] = {}
 # with its mtime put back is seen. Residual: on a coarse-timestamp filesystem a
 # same-size write inside one tick is unseen; the racy guard below hashes those.
 _STAMPS: dict[str, tuple[int, ...]] = {}
-# A stamp is trusted only for a file last written at least this long before its
+# A stamp is trusted only for a file last written (mtime and ctime) at least this long before its
 # seal: inside one coarse mtime tick (FAT, SMB) a same-size edit keeps the stamp
 # (racy git). Such a member is hashed at every read until its tick has passed.
 _RACY_NS = 2_000_000_000
@@ -126,7 +126,7 @@ def seal_image(
             for relative, stamp in (stamps or {}).items():
                 member = _key(os.path.join(base, relative))
                 _STAMPS[member] = stamp
-                if stamp[3] <= sealed_at - _RACY_NS:
+                if _written_at(stamp) <= sealed_at - _RACY_NS:
                     _TRUSTED.add(member)
                 else:
                     _TRUSTED.discard(member)
@@ -273,10 +273,16 @@ def read_sealed(path: str | Path) -> bytes | None:
         raise changed_error(path)
     # Verified once, the stamp is trusted for later reads only after its timestamp
     # tick has passed: inside it a same-size edit can keep the whole stamp.
-    if matches and time.time_ns() - stamp[3] >= _RACY_NS:
+    if matches and time.time_ns() - _written_at(stamp) >= _RACY_NS:
         with _LOCK:
             _TRUSTED.add(member)
     return data
+
+
+def _written_at(stamp: tuple[int, ...]) -> int:
+    """The later of the stamp's mtime and ctime: copy2 keeps an old mtime while the
+    copy's ctime is recent, so a stamp ages out only when both have."""
+    return max(stamp[3], stamp[4])
 
 
 def _stamp_of(status: os.stat_result) -> tuple[int, ...]:
