@@ -97,7 +97,7 @@
         "src/apm_cli/install/run_memos.py",
         "src/apm_cli/install/helpers/gitattributes.py"
       ],
-      "guards": ["install-deployment-provenance-state", "install-deployment-receipt-collection", "install-deployment-reanchor-receipt-history"]
+      "guards": ["install-deployment-provenance-state", "install-deployment-receipt-collection", "install-deployment-reanchor-receipt-history", "install-deployment-stat-token-racy"]
     },
     {
       "id": "target-scoped-deployed-file-contraction",
