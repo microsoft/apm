@@ -849,3 +849,88 @@ def test_identical_checkouts_with_a_copilot_only_plugin_stay_one_info_line(
     assert report is not None and report.level == "info"
     assert "same plugins" in report.message and "Delete the key" not in report.message
     assert _registry(tmp_path).read_bytes() == before
+
+
+@pytest.mark.parametrize("flaw", ["absent", "a-directory", "not-json", "relative-config-dir"])
+def test_a_registry_apm_cannot_read_gives_no_report_and_names_no_file(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flaw: str
+) -> None:
+    """#6431 done-when, the negative half: an absent or unreadable per-home registry
+    gives no report at all, so no remedy ever names a file APM could not locate."""
+    from apm_cli.native_plugins.claude_marketplaces import shared_marketplace_report
+
+    registry = _registry(tmp_path)
+    if flaw == "a-directory":
+        registry.mkdir(parents=True)
+    elif flaw == "not-json":
+        _seed(registry, "{not json\n")
+    elif flaw == "relative-config-dir":
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "relative/claude")
+
+    assert shared_marketplace_report(_NAME, env, {}) is None
+    assert not registry.is_file() or registry.read_text(encoding="utf-8") == "{not json\n"
+
+
+def _opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every path opened or listed at the stdlib I/O boundary (os.open, open, scandir)."""
+    import builtins
+    import io
+
+    seen: list[str] = []
+    real_os_open, real_open = os.open, builtins.open
+
+    def os_open(path, flags, *args, **kwargs):
+        seen.append(os.fspath(path))
+        return real_os_open(path, flags, *args, **kwargs)
+
+    def plain_open(file, *args, **kwargs):
+        if isinstance(file, str | os.PathLike):
+            seen.append(os.fspath(file))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", os_open)
+    monkeypatch.setattr(builtins, "open", plain_open)
+    monkeypatch.setattr(io, "open", plain_open)
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        seen.append(os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    return seen
+
+
+def test_the_report_reads_the_registry_once_and_fingerprints_nothing_for_its_own_entry(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6431 done-when, the read cost: one JSON read per install; this checkout's own
+    entry costs no fingerprint of any other copy."""
+    from apm_cli.native_plugins.claude_marketplaces import shared_marketplace_report
+
+    entry = {"source": {"source": "directory", "path": str(env.absolute())}}
+    before = _seed(_registry(tmp_path), json.dumps({_NAME: entry}) + "\n")
+    seen = _opened(monkeypatch)
+
+    assert shared_marketplace_report(_NAME, env, {"kit": "a-fingerprint"}) is None
+    assert seen.count(str(_registry(tmp_path))) == 1, seen
+    assert [path for path in seen if path != str(_registry(tmp_path))] == [], seen
+    assert _registry(tmp_path).read_bytes() == before  # read only
+
+
+def test_the_report_fingerprints_the_other_copy_only_when_the_paths_differ(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.native_plugins.claude_marketplaces import shared_marketplace_report
+
+    _plugin(env, "kit", "v2\n")
+    other = _other_checkout(tmp_path, "v1\n")
+    before = _registry(tmp_path).read_bytes()
+    seen = _opened(monkeypatch)
+
+    report = shared_marketplace_report(_NAME, env, {"kit": "a-fingerprint"})
+
+    assert report is not None and report.level == "warning", report
+    assert seen.count(str(_registry(tmp_path))) == 1, seen
+    assert any(path.startswith(str(other)) for path in seen), seen
+    assert _registry(tmp_path).read_bytes() == before  # read only
