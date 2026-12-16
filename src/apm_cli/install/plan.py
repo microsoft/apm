@@ -689,6 +689,11 @@ def lockfile_satisfies_manifest(
             reasons.append(f"  - {display} is declared in apm.yml but missing from apm.lock.yaml")
             continue
         if getattr(dep, "is_local", False):
+            from apm_cli.deps.lockfile_pins import is_init_pin
+
+            if is_init_pin(locked_dep):  # its hash is init's fingerprint, not an install
+                reasons.append(f"  - local dependency {key!r} is pinned by apm init, not installed")
+                continue
             if (
                 not locked_dep.is_local_source
                 or not locked_dep.matches_replacement(dep)

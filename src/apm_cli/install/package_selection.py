@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.models.dependency.reference import DependencyReference
@@ -98,7 +97,6 @@ def complete_partial_selection(
     complete: Sequence[DependencyReference],
     tree: DependencyTree,
     lockfile: LockFile | None,
-    source_root: Path | None = None,
 ) -> tuple[list[DependencyReference], frozenset[str]]:
     """Add declared local deps no lock row claims to a partial selection, in graph order.
 
@@ -112,7 +110,9 @@ def complete_partial_selection(
     # An init --discover --apply pin (#6550) records a skill folder in place and claims
     # no file; only an install claims it. Any row an install wrote, even one that
     # deployed nothing (a collision), carries its package type, so it stays claimed.
-    claimed = {key for key, row in locked.items() if not _pinned_in_place(row, source_root)}
+    from apm_cli.deps.lockfile_pins import is_init_pin
+
+    claimed = {key for key, row in locked.items() if not is_init_pin(row)}
     keep = {dep.get_identity() for dep in selected}
     implicit = [
         dep
@@ -124,25 +124,6 @@ def complete_partial_selection(
     return completed, frozenset(dep.get_unique_key() for dep in implicit)
 
 
-def _pinned_in_place(row: object, source_root: Path | None) -> bool:
-    """Whether *row* is a pin init wrote: a skill folder no install has recorded yet.
-
-    An install stamps the package type and content hash on every row it writes
-    (since v0.8.12), even one whose files a collision blocked; a pin carries neither.
-    Init pins only skill folders, so the folder still holds SKILL.md (an apm.yml
-    added later does not unpin it); a bare row naming a package stays claimed.
-    """
-    local_path = getattr(row, "local_path", None)
-    if source_root is None or not local_path:
-        return False
-    if any(getattr(row, field, None) for field in _INSTALL_EVIDENCE):
-        return False
-    return (Path(source_root) / local_path / "SKILL.md").is_file()
-
-
-_INSTALL_EVIDENCE = ("deployed_files", "package_type", "content_hash")
-
-
 def with_unlocked_local_dependencies(
     ctx: InstallContext, complete: Sequence[DependencyReference]
 ) -> list[DependencyReference]:
@@ -152,8 +133,6 @@ def with_unlocked_local_dependencies(
         complete,
         ctx.dependency_graph.dependency_tree,
         ctx.existing_lockfile,
-        # Only a lock row can be a pin, so a run without a lock never reads the root.
-        ctx.source_root if ctx.existing_lockfile is not None else None,
     )
     # The CLI --skill overlay targets the named packages, never these (#4198).
     ctx.implicit_local_keys = implicit_keys
