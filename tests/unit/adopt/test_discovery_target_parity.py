@@ -291,10 +291,15 @@ def test_several_onedrive_tenants_never_abort_discovery_through_another_dynamic_
     no skills; with two OneDrive tenants it never asks Cowork's selection, so discovery
     completes whether Cowork is on (named unresolved) or off (absent)."""
     import json
+    import sys
 
     from apm_cli import config
 
     monkeypatch.delenv("APM_COPILOT_COWORK_SKILLS_DIR")
+    # Several tenants are a CloudStorage condition; Windows selects by its env variables.
+    for name in ("ONEDRIVECOMMERCIAL", "ONEDRIVE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
     for tenant in ("OneDrive-Contoso", "OneDrive-Fabrikam"):
         (home / "Library" / "CloudStorage" / tenant).mkdir(parents=True)
     (home / ".copilot").mkdir(exist_ok=True)
