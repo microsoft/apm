@@ -212,7 +212,7 @@ def _mcp_dependency(name: str, entry: Any) -> dict[str, Any] | None:
     if env:
         dependency["env"] = env
     tools = entry.get("tools")
-    if isinstance(tools, list) and tools and all(isinstance(tool, str) for tool in tools):
+    if isinstance(tools, list) and all(isinstance(tool, str) for tool in tools):
         dependency["tools"] = list(tools)
     if "enabled" in entry:
         dependency["enabled"] = entry["enabled"]
@@ -240,6 +240,21 @@ def _credential_field(entry: Any) -> str | None:
     args = entry.get("args")
     if isinstance(args, list) and _args_carry_credential([str(arg) for arg in args]):
         return "args"
+    # A literal env or header value copied into another field is the same secret.
+    literals = [
+        value
+        for key in ("env", "environment", "headers", "http_headers")
+        if isinstance(entry.get(key), Mapping)
+        for value in entry[key].values()
+        if isinstance(value, str) and value and not _REFERENCE.search(value)
+    ]
+    for field in ("command", "args", "url", "httpUrl", "serverUrl", "cwd"):
+        copied = entry.get(field)
+        texts = copied if isinstance(copied, list) else [copied]
+        if any(isinstance(t, str) and any(lit in t for lit in literals) for t in texts):
+            for literal in literals:
+                note_declared_value(literal)
+            return field
     return None
 
 
@@ -262,6 +277,8 @@ def _mcp_finding(name: str, entry: Any, harness: str, where: str) -> dict[str, A
         }
     dependency = _mcp_dependency(name, entry)
     problem = _invalid(dependency) if dependency else None
+    if dependency and dependency.get("tools") == []:
+        problem = "an empty tools restriction is not recorded faithfully by every harness"
     if problem:
         return {
             "kind": "mcp",

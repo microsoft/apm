@@ -225,7 +225,7 @@ def _as_run(client: Any, native: object) -> object:
     if default is not None and "type" not in view:
         view["type"] = default
     if getattr(client, "user_scope", False):
-        for key, value in declared.get("unowned_user_omitted_fields", {}).items():
+        for key, value in declared.get("unowned_user_omitted_fields", ()):
             view.setdefault(key, value)
         for key in declared.get("unowned_user_empty_fields", ()):
             if key in view and view[key] == {}:

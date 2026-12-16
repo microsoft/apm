@@ -54,7 +54,7 @@ class CopilotClientAdapter(MCPClientAdapter):
     _runtime_upgrade_guidance: ClassVar[str] = ""
     # An unowned ~/.copilot/mcp-config.json entry never carries APM's own ``id``
     # metadata, and ``copilot mcp add`` writes ``env: {}`` (#5478).
-    unowned_user_omitted_fields: ClassVar[dict[str, object]] = {"id": ""}
+    unowned_user_omitted_fields: ClassVar[tuple[tuple[str, object], ...]] = (("id", ""),)
     unowned_user_empty_fields: ClassVar[tuple[str, ...]] = ("env",)
 
     # Process-wide aggregation of legacy ``<VAR>`` offenders, keyed by
