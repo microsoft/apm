@@ -115,7 +115,11 @@ that is Claude Code's `CLAUDE.local.md`:
 - The section is rendered as the team compile renders it: pre-compile
   scripts run first, links resolve from each instruction's own file, and
   `--no-links`, `compilation.resolve_links`, `local_only` and `exclude`
-  apply. When no instruction is left, the section is taken out.
+  apply, and the constitution leads the section unless `--no-constitution`.
+  When nothing is left to render, the section is taken out.
+- The record follows the project, not its path: after you move the project
+  folder, the next compile excludes the file at its new path and drops the
+  old line.
 - It is not written when git tracks `CLAUDE.local.md`, or when the
   repository has an `AGENTS.md` but tracks no `CLAUDE.md` (Claude Code
   stops reading `AGENTS.md` once `CLAUDE.local.md` exists). One `[i]` line

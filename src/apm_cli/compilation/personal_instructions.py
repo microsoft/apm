@@ -67,6 +67,7 @@ def compile_personal_instructions(
     local_only: bool = False,
     exclude: Iterable[str] = (),
     resolve_links: bool = True,
+    with_constitution: bool = True,
 ) -> list[str]:
     """Write the team's instructions for each personal harness; returns the paths written.
 
@@ -93,6 +94,7 @@ def compile_personal_instructions(
         local_only=local_only,
         exclude=tuple(exclude),
         resolve_links=resolve_links,
+        with_constitution=with_constitution,
         warn=warn,
     )
     if not section:
@@ -205,10 +207,19 @@ def _personal_harnesses(project_root: Path, manifest_target, explicit_target) ->
 
 
 def _render(
-    project_root: Path, *, local_only: bool, exclude: tuple[str, ...], resolve_links: bool, warn
+    project_root: Path,
+    *,
+    local_only: bool,
+    exclude: tuple[str, ...],
+    resolve_links: bool,
+    with_constitution: bool,
+    warn,
 ) -> str:
     """The team's instructions as compile renders them for a root context file: each
-    instruction's links resolve from its own file, unless ``--no-links``."""
+    instruction's links resolve from its own file, unless ``--no-links``, and the
+    project constitution leads them unless ``--no-constitution``."""
+    from apm_cli.compilation.constitution import read_constitution
+    from apm_cli.compilation.constitution_block import render_block
     from apm_cli.compilation.link_resolver import instruction_link_inliner
     from apm_cli.compilation.template_builder import build_conditional_sections
     from apm_cli.primitives.discovery import (
@@ -218,8 +229,10 @@ def _render(
 
     discover = discover_primitives if local_only else discover_primitives_with_dependencies
     primitives = discover(str(project_root), exclude_patterns=list(exclude) or None)
+    constitution = read_constitution(project_root) if with_constitution else None
+    lead = render_block(constitution).rstrip() + "\n\n" if constitution else ""
     if not primitives.instructions:
-        return ""
+        return f"# Team instructions\n\n{lead}" if lead else ""
     warnings: list[str] = []
     inline = (
         instruction_link_inliner(project_root, primitives, warnings, project_root)
@@ -231,7 +244,7 @@ def _render(
     )
     for warning in warnings:
         warn(warning)
-    return f"# Team instructions\n\n{body.strip()}\n"
+    return f"# Team instructions\n\n{lead}{body.strip()}\n"
 
 
 class _TrackingUnknown(Exception):
@@ -384,23 +397,47 @@ def _prefix(project_root: Path) -> str:
 def _rows(project_root: Path) -> dict:
     """This project's recorded personal instruction files: project path -> its row.
 
-    Rows are kept by worktree-relative path, so two projects in one worktree (a/
-    and b/) each keep their own record and exclude line.
+    A row belongs to the project whose identity (folder, git dir) recorded it, the
+    same rule as the personal receipt (:func:`overlay_state._root_identity`), so a
+    moved project keeps its rows and two projects in one worktree keep their own.
+    A row with no identity (recorded before this rule) matches by worktree path.
     """
+    return {name: row for name, (_key, row) in _owned_rows(project_root).items()}
+
+
+def _owned_rows(project_root: Path) -> dict:
+    """``{project path: (worktree key, row)}`` of the rows this project owns."""
+    from apm_cli.install.overlay_state import _root_identity
+
     prefix = _prefix(project_root)
-    return {
-        key[len(prefix) :]: row
-        for key, row in _all_rows(project_root).items()
-        if key.startswith(prefix) and "/" not in key[len(prefix) :]
-    }
+    try:
+        identity = _root_identity(project_root)
+    except OSError:
+        identity = None
+    owned: dict = {}
+    for key, row in _all_rows(project_root).items():
+        if not isinstance(row, dict):
+            continue
+        root = row.get("root")
+        if root is not None:
+            if identity is None or list(root) != identity:
+                continue
+            owned[key.rsplit("/", 1)[-1]] = (key, row)
+        elif key.startswith(prefix) and "/" not in key[len(prefix) :]:
+            owned[key[len(prefix) :]] = (key, row)
+    return owned
 
 
 def _store(project_root: Path, rows: dict) -> None:
-    """Record this project's *rows*, keeping every other project's."""
+    """Record this project's *rows* at its current path, keeping every other
+    project's; a moved project's old keys go, so its old exclude line goes too."""
+    from apm_cli.install.overlay_state import _root_identity
+
     prefix = _prefix(project_root)
-    mine = {prefix + name for name in _rows(project_root)}
+    mine = {key for key, _row in _owned_rows(project_root).values()}
+    identity = _root_identity(project_root)
     merged = {key: row for key, row in _all_rows(project_root).items() if key not in mine}
-    merged.update({prefix + name: row for name, row in rows.items()})
+    merged.update({prefix + name: {**row, "root": identity} for name, row in rows.items()})
     # Under "files": overlay state never stores a section that holds no files.
     _write_state(project_root, _STATE_KEY, {"files": merged})
 
