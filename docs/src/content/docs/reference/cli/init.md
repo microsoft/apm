@@ -21,10 +21,11 @@ so you can start running `apm install` immediately. With `--yes`,
 fields without prompts.
 
 With `--discover`, inventories existing skill and package
-directories in recognized layouts. It
+directories in recognized layouts, and the plugins and MCP servers that
+Claude Code and GitHub Copilot settings already declare. It
 does not copy, translate, or execute their content. Add `--apply` (or `--write`)
-to merge missing local package references into `apm.yml`; `--apply` implies
-`--discover`.
+to merge missing local package references, plugins, and MCP servers into
+`apm.yml`; `--apply` implies `--discover`.
 
 To scaffold a plugin, use [`apm plugin init`](../plugin/); to add a
 marketplace authoring block, use [`apm marketplace init`](../marketplace/).
@@ -40,9 +41,9 @@ marketplace authoring block, use [`apm marketplace init`](../marketplace/).
 | Flag | Default | Description |
 |---|---|---|
 | `-y`, `--yes` | off | Skip interactive prompts. Plain `apm init --yes` keeps its existing behavior and overwrites an existing `apm.yml`; with `--discover --apply`, it consents to a merge instead. |
-| `--discover` | off | Report admissible existing skill and package directories without changing files. Unsupported loose native rules, hooks, MCP configuration, and similar files are reported but not translated. Discovery checks root files and known target directories (for example `.claude/`, including their subdirectories); it does not search the rest of the project tree, so a file such as `sub/CLAUDE.md` is not listed. |
+| `--discover` | off | Report admissible existing skill and package directories, plus the plugins and MCP servers harness settings declare, without changing files. Unsupported loose native rules, hooks, and similar files are reported but not translated. Discovery checks root files and known target directories (for example `.claude/`, including their subdirectories); it does not search the rest of the project tree, so a file such as `sub/CLAUDE.md` is not listed. |
 | `--format text\|json\|yaml` | `text` | Select discovery report format. Used with `--discover`. |
-| `--apply`, `--write` | off | Run discovery, then create or merge the consumer `apm.yml` with missing `dependencies.apm` local path references. Implies `--discover`. Requires consent unless `--yes` is set. |
+| `--apply`, `--write` | off | Run discovery, then create or merge the consumer `apm.yml` with missing `dependencies.apm` local path references and plugins, `dependencies.mcp` servers, and `marketplaces` entries. Implies `--discover`. Requires consent unless `--yes` is set. |
 | `-g`, `--global` | off | Discover user-scope packages. Applied local references use installer-compatible absolute or home-rooted paths, not project-relative paths. |
 | `--target` | (prompt) | Comma-separated target list for normal initialization. It cannot be combined with `--discover`; select deployment targets on the later `apm install`. Stable manifest targets include `copilot`, `claude`, `grok-build`, `cursor`, `opencode`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`, `agent-skills`, and the explicit-only `hermes` and `grok-bot`; `all` expands the default stable set. |
 | `--name` | directory name | Project name written to `apm.yml` for in-place init. Same rules as `PROJECT_NAME`. Ignored, with a warning, when `PROJECT_NAME` is given. |
@@ -147,8 +148,20 @@ the author and target harness remain responsible for compliance.
   terminal and no `--yes`, it never prompts: it leaves the file untouched and
   exits `1`, naming `--yes`.
 - **Discovery:** reports existing admissible skill or package directories.
-  Loose native rules, hooks, MCP configuration, and other unsupported content
+  Loose native rules, hooks, and other unsupported content
   remain unsupported; discovery never translates or executes content.
+- **Harness plugins and MCP servers:** discovery reads the settings and MCP
+  files `apm list` reads, through the same readers: Claude Code
+  `enabledPlugins` with `extraKnownMarketplaces` (`.claude/settings.json`),
+  Agent Plugins in `.github/copilot/settings.json`, and each harness's MCP
+  config (`.mcp.json`, `.github/mcp.json`; with `-g`, `~/.claude.json` and
+  `~/.copilot/mcp-config.json`). An enabled plugin is reported with its
+  marketplace source and ref and recorded as `plugin@marketplace`, with a
+  `marketplaces:` entry. A plugin whose marketplace is not declared with a git
+  source is `unresolvable`: it is reported with the reason and never recorded,
+  and the run still exits `0`. An MCP server is recorded as a self-defined
+  `dependencies.mcp` entry; `env` and `headers` values are recorded by name
+  only, as `${NAME}` references. Native settings files are never edited.
   `unsupported` means the file is not adopted as an APM package, not that it
   is invalid for its tool: a root `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md`
   stays in place untouched. Discovery checks root files and known target
@@ -158,11 +171,15 @@ the author and target harness remain responsible for compliance.
 - **Structured reports:** JSON and YAML reports include `scope`, `root`,
   `manifest`, `findings`, `additions`, and `applied`; JSON also carries
   `schema_version` (`1`). Each finding includes its
-  path, kind, status, reason, and proposed dependency when applicable. Status
-  values are `supported`, `already-declared`, `managed`, `unsupported`, and
-  `unsafe`.
+  path, kind, status, reason, and proposed dependency when applicable; plugin
+  and MCP findings also carry `name`, `harness`, `source`, and `ref`. Status
+  values are `supported`, `already-declared`, `managed`, `unsupported`,
+  `unresolvable`, and `unsafe`. Reports also list `mcp_additions` and
+  `marketplace_additions`.
 - **Discovery apply:** creates or merges the consumer `apm.yml`, adding only
-  missing `dependencies.apm` local path references. It leaves source content in
+  missing `dependencies.apm` local path references and plugins,
+  `dependencies.mcp` servers, and `marketplaces` entries; a following
+  `apm install` locks them. It leaves source content in
   place and creates no `.apm/` copies. Reruns do not duplicate references or overwrite source files.
   Noninteractive apply requires `--yes`.
   Later installs still use the normal collision policy.
