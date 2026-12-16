@@ -1,5 +1,6 @@
 """Pure selected-package identity normalization and raw-selector fallback."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -77,23 +78,36 @@ def test_unlocked_local_dependencies_complete_a_partial_install(
 
 
 @pytest.mark.parametrize(
-    ("recorded", "implicit"),
+    ("folder", "recorded", "implicit"),
     [
-        ({}, {"./local"}),
-        ({"package_type": "claude_skill", "content_hash": "sha256:1"}, set()),
-        ({"package_type": "apm_package"}, set()),
-        ({"deployed_files": [".claude/skills/local", ".claude/skills/local/SKILL.md"]}, set()),
+        (("SKILL.md",), {}, {"./local"}),
+        (("SKILL.md", "apm.yml"), {}, {"./local"}),
+        (("apm.yml",), {}, set()),
+        (("SKILL.md",), {"package_type": "claude_skill", "content_hash": "sha256:1"}, set()),
+        (("SKILL.md",), {"package_type": "apm_package"}, set()),
+        (("SKILL.md",), {"deployed_files": [".claude/skills/local/SKILL.md"]}, set()),
     ],
-    ids=["init-pin", "install-a-collision-blocked", "older-install-no-hash", "claims-its-files"],
+    ids=[
+        "init-pin",
+        "pin-folder-gained-apm-yml",
+        "bare-row-naming-a-package",
+        "install-a-collision-blocked",
+        "older-install-no-hash",
+        "claims-its-files",
+    ],
 )
 def test_a_partial_install_integrates_only_a_pin_init_wrote(
-    recorded: dict[str, object], implicit: set[str]
+    tmp_path: Path, folder: tuple[str, ...], recorded: dict[str, object], implicit: set[str]
 ) -> None:
     """A lock row is an init --discover --apply pin (#6550) only while no install has
-    recorded it: no deployed file, package type or content hash. A partial install
-    completes it like an unlocked local (#4198), whatever the folder holds now. An
-    install stamps its type and hash even when a collision blocked every file, so
-    that row stays out and a partial --force install cannot overwrite the collision."""
+    recorded it (no deployed file, package type or content hash) and its folder holds
+    SKILL.md, the only kind init pins. A partial install completes it like an unlocked
+    local (#4198), even after apm.yml lands in the folder. An install stamps its type
+    and hash even when a collision blocked every file, so that row stays out and a
+    partial --force install cannot overwrite the collision."""
+    (tmp_path / "local").mkdir()
+    for name in folder:
+        (tmp_path / "local" / name).write_text("name: local\nversion: 1.0.0\n", "utf-8")
     root = DependencyReference.parse("owner/root")
     local = DependencyReference.parse_from_dict({"path": "./local"})
     nodes = [
@@ -109,7 +123,7 @@ def test_a_partial_install_integrates_only_a_pin_init_wrote(
     lock = _lock(row)
     assert set(lock.dependencies) == {"./local"}
 
-    completed, added = complete_partial_selection([root], [root, local], tree, lock)
+    completed, added = complete_partial_selection([root], [root, local], tree, lock, tmp_path)
 
     assert added == implicit
     assert [dep.get_unique_key() for dep in completed] == ["owner/root", *sorted(implicit)]
