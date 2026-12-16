@@ -217,3 +217,40 @@ def test_i10_x1_proves_a_recorded_file_through_any_spelling_of_its_link(
     assert [v.message.split(" through link ")[0] for v in found] == (
         [f"uninstall removed dotfiles:claude/{remove}"] if flagged else []
     ), found
+
+
+@pytest.mark.parametrize(
+    ("overlap", "remove", "flagged"),
+    [
+        pytest.param(True, "skills/x/SKILL.md", False, id="overlapping-targets-proven-file"),
+        pytest.param(True, "notes.md", True, id="overlapping-targets-unrecorded-file-flags"),
+        pytest.param(False, "skills/x/SKILL.md", False, id="non-overlapping-control"),
+    ],
+)
+def test_i10_x1_judges_a_removal_by_its_most_specific_link_target(
+    tmp_path: Path, overlap: bool, remove: str, flagged: bool
+) -> None:
+    """I10-X1: with ``home/.claude -> dotfiles/claude`` beside ``home/z-root -> dotfiles``,
+    the deeper ``.claude`` route proves a lock-recorded removal under ``uninstall -g``;
+    the shallower ``z-root`` target must not hide it."""
+    from apm_cli.deps.lockfile import LockFile
+    from tests.lifecycle import oracles
+
+    home, dotfiles = _user_root_world(tmp_path)
+    if overlap:
+        (home / "z-root").symlink_to(dotfiles, target_is_directory=True)
+    lock = LockFile()
+    lock.local_deployed_file_hashes = {".claude/skills/x/SKILL.md": "recorded"}
+
+    def observe() -> oracles.Observation:
+        artifacts = ArtifactSnapshotSet.capture({"home": home, "dotfiles": dotfiles})
+        return oracles.Observation(None, artifacts, frozenset(), home, lock, user_scope=True)
+
+    before = observe()
+    (dotfiles / "claude" / remove).unlink()
+    after = observe()
+
+    found = oracles._CHECKS["I10"](before, after, None, None, oracles.Operation("uninstall"))
+
+    assert bool(found) is flagged, found
+    assert (dotfiles / "claude" / remove).exists() is False

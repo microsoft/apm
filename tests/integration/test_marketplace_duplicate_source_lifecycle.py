@@ -668,11 +668,19 @@ def test_a_catalog_plugin_nested_in_a_declared_git_root_refuses_before_pre_insta
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the git shim and script are POSIX shell")
+@pytest.mark.parametrize(
+    "entry",
+    [
+        pytest.param("./local-pkg", id="plain-local"),
+        pytest.param({"path": "./local-pkg", "alias": "mine"}, id="non-nesting-alias"),
+    ],
+)
 def test_a_catalog_plugin_beside_only_local_roots_runs_pre_install_first(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, entry: object
 ) -> None:
-    """Negative control (#6448): with no direct Git root, one catalog plugin cannot nest,
-    so ``pre-install`` still runs first and the install succeeds."""
+    """Negative control (#6448): with no direct Git root and no alias holding the plugin,
+    one catalog plugin cannot nest, so ``pre-install`` still runs first and the install
+    succeeds."""
     world = _World(tmp_path, apm_binary_path)
     world.catalog("acme", "packages/review")
     world.declare("acme")
@@ -681,7 +689,7 @@ def test_a_catalog_plugin_beside_only_local_roots_runs_pre_install_first(
     (local / "skills" / "mine" / "SKILL.md").write_text("---\nname: mine\ndescription: d\n---\nb\n")
     dump_yaml({"name": "local-pkg", "version": "1.0.0"}, local / "apm.yml")
     manifest = load_yaml(world.root / "apm.yml")
-    manifest["dependencies"]["apm"].append("./local-pkg")
+    manifest["dependencies"]["apm"].append(entry)
     dump_yaml(manifest, world.root / "apm.yml")
     log = tmp_path / "events.log"
     _log_events(world, log)
@@ -693,3 +701,35 @@ def test_a_catalog_plugin_beside_only_local_roots_runs_pre_install_first(
     events = _events(log)
     assert events[0] == "pre-install" and events.count("pre-install") == 1, events
     assert (world.root / "apm.lock.yaml").is_file(), output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the git shim and script are POSIX shell")
+def test_a_catalog_plugin_nested_in_an_aliased_local_root_refuses_before_pre_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6448 (#6546 review): ``{path: ./local-pkg, alias: acme}`` installs at
+    ``apm_modules/acme``, which holds the catalog plugin ``acme/skills/packages/review``.
+    The install is refused and the ``pre-install`` script never runs."""
+    world = _World(tmp_path, apm_binary_path)
+    world.catalog("acme", "packages/review")
+    world.declare("acme")
+    local = world.root / "local-pkg"
+    (local / "skills" / "mine").mkdir(parents=True)
+    (local / "skills" / "mine" / "SKILL.md").write_text("---\nname: mine\ndescription: d\n---\nb\n")
+    dump_yaml({"name": "local-pkg", "version": "1.0.0"}, local / "apm.yml")
+    manifest = load_yaml(world.root / "apm.yml")
+    manifest["dependencies"]["apm"].append({"path": "./local-pkg", "alias": "acme"})
+    dump_yaml(manifest, world.root / "apm.yml")
+    log = tmp_path / "events.log"
+    _log_events(world, log)
+    manifest_before = (world.root / "apm.yml").read_bytes()
+
+    result = world.run(*_INSTALL, expected=1)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert "cannot both be declared" in output, output
+    assert (world.root / "apm.yml").read_bytes() == manifest_before
+    assert not (world.root / "apm.lock.yaml").exists(), output
+    events = log.read_text().splitlines() if log.exists() else []
+    assert "pre-install" not in events, events
