@@ -22,6 +22,9 @@ import weakref
 from pathlib import Path
 
 _MEMO = "overlay-check-ignore-stream"
+#: What :func:`negating_rule` answers when git cannot say (an error, a stopped stream,
+#: unparseable output): the path may be negated, so the personal write is withheld.
+CANNOT_SAY = ("", "", "")
 
 
 class _Stream:
@@ -92,8 +95,9 @@ def _close(proc: subprocess.Popen | None) -> None:
 
 
 def negating_rule(project_root: Path, rel_path: str) -> tuple[str, str, str] | None:
-    """The negation that keeps *rel_path* stageable past the personal exclude block, or
-    ``None`` (also outside an invocation, or when git cannot say: the write proceeds)."""
+    """The negation that keeps *rel_path* stageable past the personal exclude block,
+    :data:`CANNOT_SAY` when git cannot answer (it may be negated: withheld, #6613), or
+    ``None`` (no negation, or outside an invocation)."""
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo(_MEMO)
@@ -103,7 +107,9 @@ def negating_rule(project_root: Path, rel_path: str) -> tuple[str, str, str] | N
     if key not in memo:
         memo[key] = _Stream(project_root)
     rule = memo[key].rule(rel_path)
-    return rule if rule is not None and rule[2].startswith("!") else None
+    if rule is None:
+        return CANNOT_SAY
+    return rule if rule[2].startswith("!") else None
 
 
 def published_negations(project_root: Path, paths: list[str]) -> dict | None:
