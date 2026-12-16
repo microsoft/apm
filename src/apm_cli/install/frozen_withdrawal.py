@@ -14,8 +14,9 @@ could not be removed) is kept and named with the next step.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -52,6 +53,32 @@ class WithheldWrites(list):
     """Lockfile payloads a frozen install withheld, with the journal taken before it."""
 
     journal: WriteJournal | None = None
+    # State bound to a committed lockfile waits for the frozen verdict (#6608 I7).
+    accepted: list[Callable[[], None]]
+
+    def accept(self) -> None:
+        """Run what waited for the verdict: only an accepted frozen install gets here."""
+        actions, self.accepted = self.accepted, []
+        for action in actions:
+            action()
+
+
+# The open frozen capture's queue of actions waiting for its verdict.
+_VERDICT: ContextVar[list[Callable[[], None]] | None] = ContextVar("frozen_verdict", default=None)
+
+
+def after_frozen_verdict(action: Callable[[], None]) -> bool:
+    """Queue *action* until this frozen install is accepted; ``False`` when not frozen.
+
+    A frozen install withholds its lockfile, so nothing is ever staged and a
+    "once the lockfile commits" action would run at once, before the refusal.
+    A refused or failed frozen install never runs it.
+    """
+    queue = _VERDICT.get()
+    if queue is None:
+        return False
+    queue.append(action)
+    return True
 
 
 def _receipts(deploy_root: Path, lockfile_dir: Path, *, user_scope: bool) -> dict[str, str]:
@@ -116,11 +143,14 @@ def frozen_capture(lockfile_path: Path) -> Iterator[WithheldWrites]:
 
     captured = WithheldWrites()
     captured.journal = take_write_journal(lockfile_path)
+    captured.accepted = []
+    token = _VERDICT.set(captured.accepted)
     with suppress_lockfile_writes() as withheld, frozen_scope(lockfile_path):
         try:
             yield captured
         finally:
             captured.extend(withheld)
+            _VERDICT.reset(token)
 
 
 @dataclass
@@ -156,6 +186,20 @@ def _unrecorded_files(
                         yield owner, rel
 
 
+def _proven_personal(project_root: Path) -> frozenset[str]:
+    """This clone's personal copies whose bytes are still the ones APM recorded (#6608 I7).
+
+    Each is the developer's own, not the team deploy's to withdraw or to name.
+    """
+    from apm_cli.install.overlay_state import file_digest, load_receipt
+
+    return frozenset(
+        name
+        for name, entry in load_receipt(project_root).items()
+        if file_digest(project_root / name) == entry.sha256
+    )
+
+
 def withdraw_unrecorded_deployments(
     candidates: Iterable[LockFile],
     unclaimed: set[str],
@@ -174,12 +218,13 @@ def withdraw_unrecorded_deployments(
     before = journal.receipts if journal is not None else receipts_after
     fresh = {path: digest for path, digest in receipts_after.items() if before.get(path) != digest}
     protected = {(deploy_root / path).resolve().as_posix() for path in committed_paths}
+    personal = frozenset() if user_scope else _proven_personal(deploy_root)
     outcome = Withdrawal()
     by_owner: dict[str, list[str]] = {}
     for owner, rel in _unrecorded_files(candidates, unclaimed, deploy_root):
         resolved = (deploy_root / rel).resolve().as_posix()
-        if resolved in protected:
-            continue  # the committed lock records it: never this refusal's to undo
+        if resolved in protected or rel in personal:
+            continue  # the committed lock or this clone's personal receipt owns it
         if resolved not in fresh:
             outcome.kept[rel] = "adopted"
         else:

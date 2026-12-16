@@ -865,9 +865,11 @@ def publish_personal(ctx) -> None:
     a failed run leaves the personal files and receipt as they were (#6608 :975).
     Called once the run's lockfile is staged."""
     from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+    from apm_cli.install.frozen_withdrawal import after_frozen_verdict
 
     for action in getattr(ctx, "personal_publish", None) or ():
-        after_lockfile_commit(action)
+        if not after_frozen_verdict(action):  # --frozen stages nothing: its verdict (I7)
+            after_lockfile_commit(action)
     ctx.personal_publish = []
 
 

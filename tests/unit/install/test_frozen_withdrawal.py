@@ -199,3 +199,22 @@ def test_a_refused_frozen_install_leaves_the_personal_copy_it_would_retire(
 
     assert retired == []
     assert copy.read_bytes() == b"the personal copy\n"
+
+
+def test_an_accepted_frozen_install_runs_the_personal_retire_once(tmp_path: Path) -> None:
+    """Control: an accepted frozen install retires as before, once, after its verdict;
+    outside a frozen install the retire still runs at the lockfile commit."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.frozen_withdrawal import frozen_capture
+    from apm_cli.install.harness_overlay import publish_personal
+
+    retired: list[str] = []
+    with frozen_capture(tmp_path / "apm.lock.yaml") as withheld:
+        publish_personal(SimpleNamespace(personal_publish=[lambda: retired.append("frozen")]))
+    assert retired == []
+    withheld.accept()
+    withheld.accept()
+    publish_personal(SimpleNamespace(personal_publish=[lambda: retired.append("unfrozen")]))
+
+    assert retired == ["frozen", "unfrozen"]
