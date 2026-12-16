@@ -1010,6 +1010,33 @@ def _exact_write(
 _VERDICT_STORE = (".apm/verdicts", ".apm/verdict.key")
 
 
+# The user lockfile, per snapshot root that holds the user scope (never a project).
+_USER_LOCKFILES = {"home": ".apm/apm.lock.yaml", "apm-home": "apm.lock.yaml"}
+
+
+def kept_previous_pair(root_id: str, before, after) -> frozenset[str]:
+    """The kept previous/ pair a step declares as written (#6330, QL rule (e)).
+
+    Read from the product's own predicate on the user lockfile's fingerprints;
+    empty for a project root and for a step that leaves an existing user
+    lockfile unchanged (or creates or removes it).
+    """
+    from apm_cli.deps.previous_user_state import PREVIOUS_DIR, keeps_previous_pair
+
+    def fingerprint(snapshot, path: str):
+        entry = next((e for e in snapshot.entries if e.relative_path == path), None)
+        return None if entry is None else entry.fingerprint
+
+    lockfile = _USER_LOCKFILES.get(root_id)
+    if lockfile is None:
+        return frozenset()
+    if not keeps_previous_pair(fingerprint(before, lockfile), fingerprint(after, lockfile)):
+        return frozenset()
+    folder = lockfile.rsplit("/", 1)[0] + "/" if "/" in lockfile else ""
+    kept = f"{folder}{PREVIOUS_DIR}"
+    return frozenset({kept, f"{kept}/apm.yml", f"{kept}/apm.lock.yaml"})
+
+
 def _i5_write_set(
     before: Observation, after: Observation, result, model, op: Operation
 ) -> list[Violation] | None:
@@ -1031,6 +1058,7 @@ def _i5_write_set(
         kinds = {entry.relative_path: entry.kind for entry in later.entries}
         if root_id == "home":
             observed = {p for p in observed if not any(_within(p, s) for s in _VERDICT_STORE)}
+        observed -= kept_previous_pair(root_id, snapshot, later)
         # An allowed prefix admits its subtree and its exact ancestor directories.
         observed -= {
             path

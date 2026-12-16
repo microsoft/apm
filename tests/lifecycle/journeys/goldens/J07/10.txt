@@ -1,0 +1,7 @@
+# apm journey golden v1: J07 step 10
+$ apm update -g --yes
+[exit 1]
+--- stdout
+[>] Checking upstream for revision-pin freshness...
+--- stderr
+[x] p-skill@lifecycle-market and p-skill@lifecycle-mirror resolve to the same Git source lifecycle/p-skill; apm.lock.yaml records one marketplace per Git source, so the project could not be updated. Keep one of them in ~/.apm/apm.yml, then run 'apm install -g' to record the one you keep in ~/.apm/apm.lock.yaml, then run 'apm update -g'.
