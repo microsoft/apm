@@ -965,8 +965,9 @@ before the adopting cut is on main states: "This release implements
 proposed OpenAPM amendment 0.1.89 (req-mf-030, `targets: []`) ahead of its
 adoption. OpenAPM v0.1 and its published manifest schemas (v0.1, 0.1.41,
 0.1.48 and 1.0.0-rc.1) still reject an empty `targets:` list, so other
-OpenAPM v0.1 consumers, and APM 0.41.0 and earlier, refuse such a manifest
-before any write."
+OpenAPM v0.1 consumers, and APM releases before the one that ships #6613,
+refuse such a manifest before any write." The release PR names that
+release's version at cut time.
 
 ## OpenAPM 1.0.0-rc.1 notes
 
