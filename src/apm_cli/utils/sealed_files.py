@@ -104,9 +104,13 @@ def seal_image(
     key: str = "",
     stamps: dict[str, tuple[int, ...]] | None = None,
     verified_at: dict[str, int] | None = None,
+    ctime_is_change_time: bool | None = None,
 ) -> object:
     """Serve *files* (relative path -> bytes) and bind *members* (relative path -> sha256).
 
+    *ctime_is_change_time* states the platform's ctime rule (default: this
+    platform's, :func:`apm_cli.utils.stat_token.platform_ctime_is_change_time`);
+    where ctime is the creation time no token is trusted and every read hashes.
     *owner* names the plugin in a refusal. *stamps* (relative path ->
     ``(st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns)`` of the file the digest
     was taken from) lets
@@ -134,7 +138,9 @@ def seal_image(
                 # Judged at this member's own read, never at the seal: hashing the
                 # rest of an image may take longer than the racy window.
                 read_at = (verified_at or {}).get(relative)
-                if read_at is not None and stamp_trusted(stamp, read_at):
+                if read_at is not None and stamp_trusted(
+                    stamp, read_at, ctime_is_change_time=ctime_is_change_time
+                ):
                     _TRUSTED.add(member)
                 else:
                     _TRUSTED.discard(member)
@@ -243,7 +249,7 @@ def _sealed_root(key: str) -> str | None:
         key = parent
 
 
-def read_sealed(path: str | Path) -> bytes | None:
+def read_sealed(path: str | Path, *, ctime_is_change_time: bool | None = None) -> bytes | None:
     """The single reader of a sealed image member: the bytes to scan, parse or copy.
 
     None when *path* is in no sealed image. A synthesized file is served from its
@@ -282,7 +288,7 @@ def read_sealed(path: str | Path) -> bytes | None:
         raise changed_error(path)
     # Verified once, the stamp is trusted for later reads only after its timestamp
     # tick has passed: inside it a same-size edit can keep the whole stamp.
-    if matches and stamp_trusted(stamp, read_at):
+    if matches and stamp_trusted(stamp, read_at, ctime_is_change_time=ctime_is_change_time):
         with _LOCK:
             _TRUSTED.add(member)
     return data

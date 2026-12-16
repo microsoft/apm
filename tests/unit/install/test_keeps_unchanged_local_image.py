@@ -560,23 +560,39 @@ def test_a_member_is_judged_racy_at_its_own_hash_not_at_the_seal(
         read_sealed(member)
 
 
-@_KEEPS
-def test_on_windows_a_kept_member_is_always_hashed(
+def _sealed_member(tmp_path: Path, ctime_is_change_time: bool) -> Path:
+    """One image member sealed with an aged stat token under the stated ctime rule."""
+    import hashlib
+
+    from apm_cli.utils.sealed_files import seal_image
+    from apm_cli.utils.stat_token import stamp_of
+
+    image = tmp_path / "image"
+    member = image / "skills" / "a" / "SKILL.md"
+    member.parent.mkdir(parents=True)
+    member.write_bytes(b"---\nname: a\n---\n")
+    rel = "skills/a/SKILL.md"
+    seal_image(
+        image,
+        {},
+        {rel: hashlib.sha256(member.read_bytes()).hexdigest()},
+        owner="probe",
+        stamps={rel: stamp_of(os.stat(member))},
+        verified_at={rel: time.time_ns() + 10_000_000_000},
+        ctime_is_change_time=ctime_is_change_time,
+    )
+    return member
+
+
+def test_where_ctime_is_the_creation_time_a_sealed_member_is_always_hashed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Windows: st_ctime is the creation time, so a same-size in-place edit with its
-    mtime restored keeps the whole stat token. A token is never trusted there: the read
-    hashes and refuses the changed bytes (the POSIX control is the 0-hash cell above)."""
+    """Windows rule (ctime_is_change_time=False): a same-size in-place edit with its
+    mtime restored keeps the whole stat token, so the token is never trusted and the
+    read hashes and refuses the changed bytes."""
     from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
 
-    source = _source(tmp_path, _FILES)
-    image = _image(tmp_path, source)
-    _age(monkeypatch)
-    # The platform probe (os.name itself cannot be faked: pathlib reads it too).
-    monkeypatch.setattr("apm_cli.utils.stat_token.ctime_is_change_time", lambda: False)
-    ctx = _ctx()
-    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
-    member = image / "skills" / "a" / "SKILL.md"
+    member = _sealed_member(tmp_path, ctime_is_change_time=False)
     coarse = os.stat(member)
     original = member.read_bytes()
     with open(member, "r+b") as handle:  # same inode, same size; Windows ctime stays
@@ -585,4 +601,21 @@ def test_on_windows_a_kept_member_is_always_hashed(
     monkeypatch.setattr(os, "fstat", lambda fd: coarse if fd >= 0 else real_fstat(fd))
 
     with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
-        read_sealed(member)
+        read_sealed(member, ctime_is_change_time=False)
+
+
+def test_where_ctime_is_a_change_time_an_aged_member_is_served_without_a_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POSIX control (ctime_is_change_time=True): the aged, unchanged token is trusted."""
+    import hashlib
+
+    from apm_cli.utils.sealed_files import read_sealed
+
+    member = _sealed_member(tmp_path, ctime_is_change_time=True)
+    hashes: list[int] = []
+    real_sha256 = hashlib.sha256
+    monkeypatch.setattr(hashlib, "sha256", lambda *a: hashes.append(1) or real_sha256(*a))
+
+    assert read_sealed(member, ctime_is_change_time=True) == member.read_bytes()
+    assert hashes == []
