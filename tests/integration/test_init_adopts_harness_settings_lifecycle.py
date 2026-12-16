@@ -395,12 +395,14 @@ def test_removing_the_adopted_server_leaves_the_users_entry(
     as ``apm uninstall`` directs, keeps the user's entry byte-identical (#5478)."""
     world = _world(tmp_path, apm_binary_path, ("claude", "project"), plugins={})
     native = ArtifactSnapshot.capture(world.mcp)
+    native_bytes = world.mcp.read_bytes()
     assert _apply_then_install(world).returncode == 0
 
     refused = world.run("uninstall", _SERVER, phase="uninstall", ok=False)
     assert refused.returncode != 0, refused.stdout
     hint = refused.stdout + refused.stderr
     assert "Remove 'fs' under dependencies.mcp in apm.yml" in hint, hint
+    assert world.mcp.read_bytes() == native_bytes, "apm uninstall touched the user's entry"
     manifest = load_yaml(world.manifest())
     manifest["dependencies"].pop("mcp")
     world.manifest().write_text(json.dumps(manifest) + "\n", encoding="ascii")
@@ -408,8 +410,10 @@ def test_removing_the_adopted_server_leaves_the_users_entry(
 
     delta = native.diff(ArtifactSnapshot.capture(world.mcp))
     assert not (delta.added or delta.removed or delta.changed), ".mcp.json bytes changed"
+    assert world.mcp.read_bytes() == native_bytes, "removal deleted the user's entry"
     lock = LockFile.read(world.project / "apm.lock.yaml")
     assert _SERVER not in lock.mcp_servers, lock.mcp_servers
+    assert not any(lock.mcp_target_servers.values()), lock.mcp_target_servers
 
 
 def _serve_marketplace(world: _World, tmp_path: Path) -> dict:
