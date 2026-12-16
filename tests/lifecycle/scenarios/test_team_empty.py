@@ -89,6 +89,35 @@ def test_an_empty_team_outside_git_locks_no_harness_output(tmp_path: Path) -> No
     assert recorded == [], f"empty team outside git locks harness output {recorded}: {args}"
 
 
+def test_compile_global_rejects_an_empty_user_target_list(tmp_path: Path) -> None:
+    """req-mf-030 (g) on the compile path: ``apm compile -g`` with ``targets: []`` in
+    the user manifest is rejected before any write, as ``apm install -g`` rejects it,
+    never read as "nothing declared" (which compiles into every home harness)."""
+    ana = _team(TeamWorld(tmp_path), "[claude]")
+    user = ana.home / ".apm"
+    (user / "apm.yml").write_text("name: me\nversion: 1.0.0\ntargets: []\n", encoding="utf-8")
+    (user / "apm_modules").mkdir()
+    before = _harness_home(ana)
+
+    result = ana.apm("compile", "-g", scope="user")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 1, f"compile -g accepted a user-scope empty list: {args}"
+    assert "'targets: []' in the user manifest" in result.stdout + result.stderr, args
+    after = _harness_home(ana)
+    assert after == before, f"compile -g wrote before refusing: {set(after) - set(before)}"
+
+
+def _harness_home(dev: Dev) -> list[Path]:
+    """Every path in *dev*'s HOME but APM's own state (its locks and caches)."""
+    own = {".apm", ".apm-local", ".cache"}
+    return sorted(
+        path.relative_to(dev.home)
+        for path in dev.home.rglob("*")
+        if path.relative_to(dev.home).parts[0] not in own
+    )
+
+
 def test_a_hand_edit_to_an_empty_team_changes_nothing_on_disk(tmp_path: Path) -> None:
     """req-mf-030 (c), negative control for the migration: editing apm.yml to []
     keeps every deployed file and the records the lockfile already holds."""

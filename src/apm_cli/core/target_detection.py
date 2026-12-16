@@ -1065,14 +1065,8 @@ def resolve_effective_target_decision(
     remains unrestricted in that final case because it probes user-capable
     runtimes rather than project harness markers.
     """
-    if manifest_target == [] and user_scope:
-        from apm_cli.core.errors import TargetResolutionError
-
-        raise TargetResolutionError(
-            "'targets: []' in the user manifest (~/.apm/apm.yml) declares no harness, "
-            "which has no meaning at user scope.\n"
-            "Name the harnesses to install into, or remove 'targets:' to detect them."
-        )
+    if user_scope:
+        reject_user_scope_empty_team(manifest_target)
     if explicit_target is not None:
         return EffectiveTargetDecision(explicit_target, FLAG_TARGET_SOURCE)
 
@@ -1090,6 +1084,22 @@ def resolve_effective_target_decision(
 
     resolved = resolve_targets(project_root)
     return EffectiveTargetDecision(list(resolved.targets), resolved.source)
+
+
+def reject_user_scope_empty_team(manifest_target: str | list[str] | None) -> None:
+    """Reject ``targets: []`` read from the user manifest (req-mf-030 (g)), before any write.
+
+    The one check for every user-scope reader: ``apm install -g`` and ``apm compile -g``.
+    """
+    if manifest_target != []:
+        return
+    from apm_cli.core.errors import TargetResolutionError
+
+    raise TargetResolutionError(
+        "'targets: []' in the user manifest (~/.apm/apm.yml) declares no harness, "
+        "which has no meaning at user scope.\n"
+        "Name the harnesses to install into, or remove 'targets:' to detect them."
+    )
 
 
 def declares_empty_team(decision: EffectiveTargetDecision) -> bool:
