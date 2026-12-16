@@ -27,6 +27,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.88 | #5542 | Additive: optional policy field `mcp.require_pinned_version` | None (no requirement ID, keyword or statement count changes) | Proposed; pending editor decision, not adopted |
 | 0.1.91 | #6300 | Errata, behavior-neutral (Section 9.4) | None (informative note after Section 8.3.1) | Adopted by the editor, 2026-12-15 |
 | 0.1.92 | #6626, #6638 | minor | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | Proposed |
+| 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Proposed: Section 9.3 panel and public comment pending |
 | 0.1.94 | #6608 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | req-tg-001 (revised in place); one new consumer statement in Section 8.4; consistent with proposed 0.1.89 req-mf-030 | Proposed, not adopted; amendment-ahead in APM |
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
 | 0.1.99 | #6298 | Deprecation notice (removal scheduled at the next major) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
@@ -197,6 +198,236 @@ PATCH as not published, whatever its order (such as `policy-v1.1.0` or
 The published policy resource of the 1.0.0-rc.2 release candidate is
 described in [OpenAPM 1.0.0-rc.2 notes](#openapm-100-rc2-notes).
 
+### 0.1.93 (proposed): req-mf-016 local-path trust model
+
+Proposed amendment for accepted issue #2818 (scope record
+https://github.com/microsoft/apm/issues/2818#issuecomment-6278511521).
+Status: proposed. The Section 9.3 panel of two qualified non-author
+reviewers (implementation, and consumer and integrator experience) and
+the 14-day public comment period are pending; neither is waived, and
+issue-scope acceptance is not specification adoption. OpenAPM v0.1
+keeps the current req-mf-016 text until a published version adopts
+this amendment.
+
+Proposed replacement for Section 4.3.5 of OpenAPM v0.1:
+
+A local-path entry is resolved against a **source anchor**: the
+directory of the manifest that declared it. The trust boundary is the
+declaring manifest, not the consumer project root. A developer who
+declares a local path, directly or through a local package they
+added, trusts that layout, so an anchored path may leave the consumer
+project root (for example `/work/app` depending on
+`../shared-skills`). Containment boundaries apply where content is not
+under that developer's control: packages that are not local, symbolic
+links inside a copied package, and the consumer's own write
+destinations.
+
+Terms used below:
+
+- **Local package**: a dependency that Section 7.1 classifies as local,
+  or a marketplace entry that resolves to a local source through a
+  catalog that is itself on the consumer filesystem and that the
+  consumer registered (clause (e)(3)); in either case declared by the
+  root manifest or by another local package.
+- **Non-local package**: any declaring package that is not a local
+  package, whatever its source (for example a git repository, a registry
+  archive declared with `id:`, or a marketplace resolution). Clause (e)
+  classifies it by the Section 7.1 kind of the reference through which
+  it was fetched.
+- **Source directory**: the directory that a local package's anchored
+  path resolves to on the consumer filesystem, before materialization.
+- **Supported single-file primitive**: a single file whose name ends
+  in `.agent.md`, `.instructions.md` or `.prompt.md`.
+- **Dependency directory**: `apm_modules/` under the installation
+  scope root.
+
+**[req-mf-016]** A conforming **consumer** implementation MUST
+satisfy each of the following clauses for local-path entries:
+
+- (a) **Recognition.** It MUST recognise dependency strings beginning
+  with `./`, `../`, `/`, `~/`, `.\`, `..\`, or `~\`, and object entries
+  that carry `path:` with neither `git:` nor `id:`, as Section 7.1
+  classifies them, as local-path entries. Where a recognised entry's
+  path is a Windows drive-letter path (for example `C:\` or `C:/`) or a
+  UNC path (`\\server\share`), clauses (b) to (h) treat it as absolute;
+  this clause adds no string prefix to the Section 4.3 local-path
+  grammar.
+- (b) **Source anchor.** Except as clause (e) requires, it MUST
+  resolve a relative local path against its source anchor: for an
+  entry declared by a local package, that package's source directory
+  (not its materialized copy), at every installation scope; for a
+  direct entry at project scope, the directory containing the root
+  manifest. An absolute path, or a home-relative path after `~`
+  expansion, is not resolved against the source anchor.
+- (c) **Trusted-local admission.** Except as clause (e) requires, it
+  MUST NOT refuse an anchored local path solely because the resolved
+  directory lies outside the consumer project root. A path that does
+  not resolve to an existing package or supported single-file
+  primitive MUST fail the install with a diagnostic naming the
+  declared path.
+- (d) **Unanchored user-scope input.** At user scope a direct entry
+  has no source anchor. The consumer MUST refuse a relative direct
+  entry at user scope with a diagnostic naming the path, and MUST
+  NOT resolve it against the current working directory, the user
+  manifest directory, or any other implicit location.
+- (e) **Non-local declarers.** The consumer MUST NOT resolve a
+  local-path entry declared by a non-local package against the consumer
+  filesystem. It MUST classify the declarer by the Section 7.1 kind of
+  the reference through which the declarer was fetched, after
+  marketplace resolution, and never by the declarer's own content or
+  source string. (1) Registry: the consumer MUST refuse every local-path
+  entry the declarer declares. (2) Git (git-semver or git-literal): the
+  consumer MUST resolve a relative path inside the declarer's
+  repository, relative to the declaring package's directory within that
+  repository (its virtual path, if any), as a same-repository git
+  dependency. It MUST fetch that dependency at the resolved commit
+  recorded for the declaring package, MUST NOT re-resolve a symbolic ref
+  independently, and MUST record that commit as the dependency's
+  `resolved_commit`; a frozen install MUST fail closed, naming the
+  entry, when the two locked commits differ. When no full resolved
+  commit is available for the declaring package, the consumer MUST
+  resolve the entry from the same fetched snapshot as the declaring
+  package or refuse it, and MUST NOT fall back to the declaring
+  package's symbolic ref. The consumer MUST refuse an absolute path, a
+  home-relative path, or a relative path that leaves the repository
+  root. (3) Marketplace: the declarer takes the Section 7.1 kind of the
+  source its marketplace entry resolves to, and leg (1), (2) or (4)
+  applies to that kind. A declarer whose entry resolves to a local
+  source is a local package (see Terms) only when the catalog is itself
+  on the consumer filesystem and the consumer registered it (the root
+  manifest `marketplaces:` list under
+  [req-mf-028](/apm/specs/openapm-v01/#req-mf-028), or the consumer's
+  own configuration); otherwise the consumer MUST refuse every
+  local-path entry the declarer declares. (4) Any other kind, including
+  a kind that a later version defines: the consumer MUST refuse every
+  local-path entry the declarer declares. Each refusal MUST fail the
+  install with a non-zero exit, as clause (c) does. Its diagnostic MUST
+  name the declared path and the declaring package, and MUST NOT include
+  a resolved filesystem location.
+- (f) **Symlink containment.** (1) Containment is measured against the
+  real (fully resolved) path of the package directory. If the declared
+  path is itself a link, it is resolved to its real target before
+  clauses (c) and (f) are evaluated. Windows junctions and other reparse
+  points count as symbolic links. (A hard link cannot be told apart from
+  a regular file and is copied as a regular file.) When copying a local
+  directory package, the consumer MUST copy each link inside it as the
+  content of its target only when that target resolves inside the real
+  package directory. Repository metadata is exempt from this copy: a
+  `.git` entry at any depth, and any link that resolves into one, is not
+  copied, and every other link keeps this containment rule. A link that
+  resolves outside the real package directory, is broken or forms a
+  cycle, or an entry that is a FIFO, socket or device file, MUST fail
+  the install of that package, naming the entry; on failure the
+  destination MUST be left as it was before the install, or absent. (2)
+  A single-file local dependency whose declared path is a symbolic link
+  MUST be refused. req-sc-015 applies to the materialized copy.
+- (g) **Destination safety.** The materialization destination of a local
+  package MUST be derived inside the consumer's dependency directory
+  independently of the source location, and an entry whose destination
+  name would escape that directory MUST be refused. Deployment of a
+  local package's primitives MUST apply the same destination containment
+  as any other dependency. Clause (c) widens only where content is read
+  from, never where it is written. Two local entries whose sources
+  (the package directory, or the file itself for a single-file
+  primitive) differ MUST NOT share a materialization destination. The
+  consumer MUST refuse the install with a diagnostic naming both
+  declared paths, unless an alias
+  ([req-mf-025](/apm/specs/openapm-v01/#req-mf-025)) separates them.
+- (h) **Lock and identity.** The identity of a local-path dependency is
+  its anchored path, spelled from the real (fully resolved) paths of its
+  source (the package directory, or the file itself for a single-file
+  primitive) and of the consumer project root, relative to that
+  root, in forward-slash form and without a leading `./`. Two entries
+  with the same identity are the same dependency for deduplication and
+  cycle detection. The lock entry MUST record `anchored_local_path`, the
+  anchor of record. It MUST record `declaring_parent` (the lock key of
+  the declaring local package) if and only if a local package, not the
+  root manifest, declared the entry; when several local packages declare
+  one identity, `declaring_parent` names the first in
+  [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) order. A frozen
+  install MUST recompute each entry's anchor from its `local_path` and
+  the source directory of its `declaring_parent` (or the root manifest
+  directory when that field is absent), and MUST fail closed, naming the
+  entry, when the anchor cannot be recomputed or differs from the
+  recorded `anchored_local_path`. A lock entry written before this
+  amendment that lacks both fields MUST NOT fail a frozen install for
+  their absence alone. `anchored_local_path` MUST be relative to the
+  project root when the source directory and the project root lie in one
+  repository, or when neither lies in a repository and their nearest
+  common ancestor is neither a filesystem or drive root nor the user's
+  home directory or one of its ancestors. Otherwise it MAY be the
+  absolute path, and the consumer MUST disclose each absolute anchored
+  path in install output.
+
+Note (informative): this amendment defines no workspace semantics;
+Section 4.8 remains reserved, and req-mf-021 is unchanged.
+
+**Proposed Section 5.2 rows.** The per-entry lock field table gains
+these rows; the new fields are OPTIONAL additions under Section 9.2
+"Adding a new OPTIONAL field", and lockfile_version is not bumped.
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `declaring_parent` | OPTIONAL (additive) | Lock key of the local package that declared this local entry; present if and only if a local package declared it, and when several did, the first in req-rs-001 order. See req-mf-016 (h). |
+| `anchored_local_path` | OPTIONAL (additive) | The anchor of record: the entry's identity under req-mf-016 (h), relative to the consumer project root except where (h) permits an absolute path. |
+| `local_path` | unchanged | Path as declared, relative to its source anchor; see req-mf-016 (h). |
+
+**Proposed Section 10 addition (informative): Local-path escape from an
+untrusted declaring package.** A non-local package could use a local
+path to read consumer files, and a copied package could use a symbolic
+link to expose content outside it or a destination name to write outside
+the dependency directory. Clause (e) refuses every local path declared
+by a registry package or by a package of a kind it does not recognise,
+and confines a git declarer's local paths to its own repository at its
+resolved commit; clause (f) contains links, clause (g) contains
+destinations, clause (h) keeps a developer's absolute layout out of the
+lockfile wherever a portable spelling exists, and clause (d) removes any
+implicit anchor. Proposed Section 10.11 row:
+
+| # | Attack surface | Mitigation requirement(s) | Posture |
+|---|----------------|---------------------------|---------|
+| 27 | Local-path escape from an untrusted declaring package | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (d) to (h), [req-sc-015](/apm/specs/openapm-v01/#req-sc-015) | Consumer-default |
+
+**Version treatment.** Classified against the OpenAPM v0.1 text only:
+reversing the v0.1 refusal of `..` segments that escape the project
+root ("MUST refuse" becomes "MUST NOT refuse" for anchored paths) and
+adding the MUST obligations in clauses (d) to (h) is
+breaking under Section 9.2. It requires a minor version bump and the Section 9.5
+migration window, and this entry is the Section 9.5 announcement. No
+removal or enforcement takes effect earlier than 90 days after that
+announcement. It is a normative amendment and needs the full Section
+9.3 process.
+
+**Requirement-level revision history.** req-mf-016 (Section 4.3.5,
+consumer, MUST): the former second sentence, which required refusing any
+local-path entry whose `..` segments escape the project root, is
+replaced by clauses (a) to (h). Clause (a) keeps the recognition rule
+and also names `path:` object entries, which Section 7.1 already
+classifies as local. Keyword, section and conformance class are
+unchanged; no normative statement is added (the count stays as in
+OpenAPM v0.1).
+
+**Migration.** Once a published version adopts this amendment:
+
+- Newly conforming: consumers that admit anchored sibling paths.
+- Newly nonconforming: consumers that refuse anchored sibling paths;
+  consumers that read paths declared by non-local packages from the
+  consumer filesystem; consumers that resolve user-scope relative
+  entries against the current working directory; consumers that copy
+  escaping symbolic links; and consumers that record no recomputable
+  lock anchor for a local entry.
+
+An implementation that implemented the former refusal needs to admit
+anchored sibling paths to conform after adoption.
+
+**Conformance until adoption.** The reference implementation already
+admits trusted-local sibling paths, as this amendment proposes. Its
+conformance statement therefore reports req-mf-016 as partial with an
+amendment-ahead note naming 0.1.93, cells bound to clauses (b) to (h)
+carry no OpenAPM v0.1 requirement marker, and that partial note names
+each clause or leg the implementation does not yet meet or no passing
+cell evidences.
+
 ### 0.1.94 (proposed): personal harness overlay
 
 Proposed 2026-12-15 for pull request #6608 (team model, epic #6609). The
@@ -256,6 +487,7 @@ without (a) to (f) does not. Version skew: a consumer built to v0.1
 ignores the personal choice and deploys the team set only. APM ships
 this ahead of adoption (ruling R-AHEAD): CONFORMANCE reports req-tg-001
 partial with an amendment-ahead 0.1.94 note until the cut adopts it.
+
 
 ### 0.1.96 (errata): Section 7.3.1 comma range list
 
