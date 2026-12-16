@@ -16,7 +16,7 @@ import pytest
 
 pytestmark = [
     pytest.mark.unit,
-    pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state"),
+    pytest.mark.promise("P-LAW-integrity.deployed_bytes_verified"),
 ]
 
 _ORIGINAL = "---\ndescription: kept\n---\nUse the kept text.\n"
