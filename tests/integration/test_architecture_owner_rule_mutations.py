@@ -2906,22 +2906,6 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="apm compile persists the lockfile without opening its writer scope.",
     ),
     MutationCase(
-        guard_id="contracts-tooling-lockfile-write-authority",
-        rule_id="contracts-tooling-lockfile-write-authority",
-        path="src/apm_cli/adopt/materialize.py",
-        old="return lockfile_writer(LockfileWriter.INIT)(_record)(report, root, manifest)",
-        new="return _record(report, root, manifest)",
-        intent="apm init --discover --apply writes the lockfile without its INIT writer scope.",
-    ),
-    MutationCase(
-        guard_id="contracts-tooling-lockfile-write-authority",
-        rule_id="contracts-tooling-lockfile-write-authority",
-        path="src/apm_cli/adopt/materialize.py",
-        old='    current["applied"] = write_manifest(',
-        new='    flush_lockfile_writes()\n    current["applied"] = write_manifest(',
-        intent="apm init commits the lockfile early from a function that is not a flush site.",
-    ),
-    MutationCase(
         guard_id="contracts-tooling-marketplace-policy-source",
         rule_id="contracts-tooling-marketplace-policy-source",
         path="src/apm_cli/policy/policy_checks.py",
@@ -4792,14 +4776,6 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="validate_apm_package(path, read_only=True)",
         new="validate_apm_package(path, read_only=False)",
         intent="Discovery allows package admission to mutate the source it is inventorying.",
-    ),
-    MutationCase(
-        guard_id="onboarding-metadata-only",
-        rule_id="onboarding-metadata-only",
-        path="src/apm_cli/adopt/lock_pin.py",
-        old="return pin_local_skills(path, references, manifest)",
-        new="return LockFile().write(path, pending_manifest=manifest)",
-        intent="Onboarding writes the lockfile itself instead of handing pins to its owner.",
     ),
     MutationCase(
         guard_id="registry-delegation-apm-home-resolution",
@@ -6786,9 +6762,38 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
-EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
+# init --discover --apply's lockfile edges (#6550) extend the write-authority and
+# onboarding guards; like the routing edges they allocate no competing guard.
+INIT_PIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-write-authority",
+        rule_id="contracts-tooling-lockfile-write-authority",
+        path="src/apm_cli/adopt/materialize.py",
+        old="return lockfile_writer(LockfileWriter.INIT)(_record)(report, root, manifest)",
+        new="return _record(report, root, manifest)",
+        intent="apm init --discover --apply writes the lockfile without its INIT writer scope.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-write-authority",
+        rule_id="contracts-tooling-lockfile-write-authority",
+        path="src/apm_cli/adopt/materialize.py",
+        old='    current["applied"] = write_manifest(',
+        new='    flush_lockfile_writes()\n    current["applied"] = write_manifest(',
+        intent="apm init commits the lockfile early from a function that is not a flush site.",
+    ),
+    MutationCase(
+        guard_id="onboarding-metadata-only",
+        rule_id="onboarding-metadata-only",
+        path="src/apm_cli/adopt/lock_pin.py",
+        old="return pin_local_skills(path, references, manifest)",
+        new="return LockFile().write(path, pending_manifest=manifest)",
+        intent="Onboarding writes the lockfile itself instead of handing pins to its owner.",
+    ),
+)
+
+EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(
-    case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS
+    case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
 )
 
 
