@@ -1345,6 +1345,7 @@ class TestResolveLinksForCompilation:
         assert "[guide](apm_modules/acme/multi/docs/guide.context.md)" in result
         assert f"[out]({out})" in result
         assert [link for _, link in resolver.escaped_links] == [out]
+        assert (package / "docs" / "guide.context.md").read_text() == "guide\n"
 
     def test_a_symlink_inside_a_flat_dependency_cannot_reach_the_project(
         self, tmp_path: Path
@@ -1406,28 +1407,7 @@ class TestResolveLinksForCompilation:
         assert "[own](apm_modules/acme/mono/packages/sub/own.context.md)" in result
         assert f"[repo]({out})" in result
         assert [link for _, link in resolver.escaped_links] == [out]
-
-    def test_only_install_roots_strictly_inside_apm_modules_bound_a_dependency(
-        self, tmp_path: Path
-    ) -> None:
-        """An install path that is absolute and outside apm_modules (as a lockfile entry
-        off apm_modules is reported), apm_modules itself, or a linked folder resolving to
-        an ancestor of apm_modules is no install root; a real install root is kept."""
-        from apm_cli.compilation.link_resolver import _contained_install_roots
-
-        project = tmp_path / "project"
-        modules = project / "apm_modules"
-        (modules / "acme" / "flat").mkdir(parents=True)
-        try:
-            (modules / "acme" / "linked").symlink_to(project, target_is_directory=True)
-            linked = ["acme/linked"]
-        except OSError:
-            linked = []
-        names = [str(project), str(tmp_path / "elsewhere"), ".", *linked, "acme/flat"]
-
-        roots = _contained_install_roots(names, modules)
-
-        assert roots == ((modules / "acme" / "flat").resolve(),)
+        assert (repo / "docs" / "repo.context.md").read_text() == "repo\n"
 
     def test_one_refused_install_entry_keeps_every_other_install_root(self, tmp_path: Path) -> None:
         """A dependency entry whose install path is refused (a folder linked outside the
@@ -1465,6 +1445,7 @@ class TestResolveLinksForCompilation:
         assert "[guide](apm_modules/acme/flat/docs/guide.context.md)" in result
         assert f"[out]({out})" in result
         assert [link for _, link in resolver.escaped_links] == [out]
+        assert (package / "docs" / "guide.context.md").read_text() == "guide\n"
 
     def test_an_install_root_resolving_outside_apm_modules_never_widens_the_bound(
         self, tmp_path: Path

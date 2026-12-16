@@ -25,7 +25,7 @@
     "tests/unit/compilation/test_link_resolver.py::TestResolveLinksForCompilation::test_a_nested_marker_folder_does_not_narrow_a_flat_dependency_bound",
     "tests/unit/compilation/test_link_resolver.py::TestResolveLinksForCompilation::test_a_symlink_inside_a_flat_dependency_cannot_reach_the_project",
     "tests/unit/compilation/test_link_resolver.py::TestResolveLinksForCompilation::test_a_virtual_subpath_dependency_is_bounded_at_its_subpath",
-    "tests/unit/compilation/test_link_resolver.py::TestResolveLinksForCompilation::test_only_install_roots_strictly_inside_apm_modules_bound_a_dependency",
+    "tests/unit/compilation/test_link_resolver_resolution.py::test_only_install_roots_strictly_inside_apm_modules_bound_a_dependency",
     "tests/unit/compilation/test_link_resolver.py::TestResolveLinksForCompilation::test_an_install_root_resolving_outside_apm_modules_never_widens_the_bound",
     "tests/unit/compilation/test_link_resolver.py::TestResolveLinksForCompilation::test_one_refused_install_entry_keeps_every_other_install_root"
   ],

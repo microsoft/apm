@@ -293,3 +293,24 @@ class TestCompileLookup:
         (warning,) = resolver.ambiguous_link_warnings()
         assert "first/.apm/context/arch.context.md" in warning
         assert "second/.apm/context/arch.context.md" in warning
+
+
+def test_only_install_roots_strictly_inside_apm_modules_bound_a_dependency(tmp_path: Path) -> None:
+    """An install path that is absolute and outside apm_modules (as a lockfile entry
+    off apm_modules is reported), apm_modules itself, or a linked folder resolving to
+    an ancestor of apm_modules is no install root; a real install root is kept."""
+    from apm_cli.compilation.link_resolver import _contained_install_roots
+
+    project = tmp_path / "project"
+    modules = project / "apm_modules"
+    (modules / "acme" / "flat").mkdir(parents=True)
+    try:
+        (modules / "acme" / "linked").symlink_to(project, target_is_directory=True)
+        linked = ["acme/linked"]
+    except OSError:
+        linked = []
+    names = [str(project), str(tmp_path / "elsewhere"), ".", *linked, "acme/flat"]
+
+    roots = _contained_install_roots(names, modules)
+
+    assert roots == ((modules / "acme" / "flat").resolve(),)
