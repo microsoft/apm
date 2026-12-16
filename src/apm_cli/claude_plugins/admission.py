@@ -552,6 +552,46 @@ def _reserved_server_name(root: Path, manifest: dict[str, Any]) -> str | None:
     return next((name for name in names if is_reserved_server_name(name)), None)
 
 
+def native_claude_harnesses(
+    package_info: PackageInfo,
+    *,
+    targets: list[Any],
+    scope: Any,
+    skill_subset: tuple[str, ...] | None,
+) -> set[str]:
+    """The Claude harnesses that load *package_info* whole as a native plugin (empty: loose).
+
+    The one decision of the native Claude route, read by the plan and by the
+    install trust question, which must ask for the whole-plugin pin (#6802).
+    """
+    user_scope = is_user_scope(scope)
+    harnesses = plugin_harnesses(agent_plugin=False, user_scope=user_scope) & {
+        t.name for t in targets
+    }
+    if not harnesses:
+        return set()
+    root = Path(package_info.install_path)
+    package_type = package_info.package_type
+    reference = package_info.dependency_ref
+    normalized_virtual = (
+        package_type is PackageType.SKILL_BUNDLE
+        and reference is not None
+        and reference.is_virtual
+        and has_normalized_plugin_skill_sources_receipt(root)
+    )
+    # At project scope only a complete Claude-format plugin goes native; any
+    # other plugin (an `apm pack` bundle with a root plugin.json) and a
+    # skills: selection, which a whole-plugin load cannot honor, deploy loose.
+    if (package_type is not PackageType.MARKETPLACE_PLUGIN and not normalized_virtual) or (
+        not user_scope
+        and (
+            not (root / ".claude-plugin/plugin.json").is_file() or has_skill_selection(skill_subset)
+        )
+    ):
+        return set()
+    return harnesses
+
+
 def plan_native_claude_plugin(
     package_info: PackageInfo,
     *,
@@ -585,30 +625,12 @@ def plan_native_claude_plugin(
     case; an incidental Claude manifest never overrides APM package intent.
     """
     user_scope = is_user_scope(scope)
-    harnesses = plugin_harnesses(agent_plugin=False, user_scope=user_scope) & {
-        t.name for t in targets
-    }
+    harnesses = native_claude_harnesses(
+        package_info, targets=targets, scope=scope, skill_subset=skill_subset
+    )
     if not harnesses:
         return None
     root = Path(package_info.install_path)
-    package_type = package_info.package_type
-    reference = package_info.dependency_ref
-    normalized_virtual = (
-        package_type is PackageType.SKILL_BUNDLE
-        and reference is not None
-        and reference.is_virtual
-        and has_normalized_plugin_skill_sources_receipt(root)
-    )
-    # At project scope only a complete Claude-format plugin goes native; any
-    # other plugin (an `apm pack` bundle with a root plugin.json) and a
-    # skills: selection, which a whole-plugin load cannot honor, deploy loose.
-    if (package_type is not PackageType.MARKETPLACE_PLUGIN and not normalized_virtual) or (
-        not user_scope
-        and (
-            not (root / ".claude-plugin/plugin.json").is_file() or has_skill_selection(skill_subset)
-        )
-    ):
-        return None
 
     def park(why: str, step: str, name: str, fingerprint: str = "") -> ClaudeNativePlugin:
         return ClaudeNativePlugin(

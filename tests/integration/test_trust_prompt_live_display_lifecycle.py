@@ -294,6 +294,76 @@ def test_an_approved_hook_changed_while_a_later_question_is_open_never_deploys(
         assert parked not in text
 
 
+def _claude_plugin_world(tmp_path: Path, scope: str) -> tuple[Path, dict[str, str], Path]:
+    """A local Claude-format plugin with one hook, installed for Claude (native route)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    for name in ("CI", "APM_NON_INTERACTIVE", "APM_PROGRESS", "GITHUB_ACTIONS", "SSL_CERT_DIR"):
+        env.pop(name, None)
+    for name in ("COPILOT_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        env.pop(name, None)
+    env.update({"TERM": "xterm-256color", "COLUMNS": "120", "LINES": "40"})
+    plugin = isolated.package_root / "clawd"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text(
+        '{"name": "clawd", "version": "1.0.0"}', encoding="ascii"
+    )
+    (plugin / "hooks").mkdir()
+    (plugin / "hooks" / "hooks.json").write_bytes(_HOOK.encode("ascii"))
+    home = Path(env["APM_HOME"]) if scope == "user" else isolated.work_root / "project"
+    home.mkdir(parents=True, exist_ok=True)
+    dump_yaml(
+        {
+            "name": "consumer",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "executables": {"allow": {}},
+            "dependencies": {"apm": [str(plugin)]},
+        },
+        home / "apm.yml",
+    )
+    cwd = isolated.work_root / "project"
+    cwd.mkdir(parents=True, exist_ok=True)
+    return cwd, env, plugin
+
+
+@pytest.mark.parametrize("answer", [b"y\n", b"n\n"], ids=["yes", "no-control"])
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_yes_admits_a_native_claude_plugin_in_the_same_run(
+    tmp_path: Path, apm_binary_path: Path, scope: str, answer: bytes
+) -> None:
+    """A Claude-format plugin on the native Claude route is asked for its whole-plugin pin.
+
+    The gate's split verdict cannot see that route, so the question used to record
+    a hook-file pin the native admission never reads and the plugin stayed parked.
+    """
+    cwd, env, _ = _claude_plugin_world(tmp_path, scope)
+    args = ("install", "-g") if scope == "user" else ("install",)
+
+    run = _answering(apm_binary_path, args, cwd, env, answer, (_QUESTION,), _HOLD_S)
+
+    # Rich wraps long paths; read the output as one line of words.
+    text = " ".join(_ANSI.sub(b"", run.output).decode("utf-8", "replace").split())
+    assert run.code == 0, text
+    base = Path(env["HOME"]) if scope == "user" else cwd
+    settings = base / ".claude" / "settings.json"
+    enabled = settings.is_file() and "clawd" in settings.read_text(encoding="utf-8")
+    store = Path(env["APM_HOME"]) / "config.json"  # written only by a yes
+    config = json.loads(store.read_text(encoding="utf-8")) if store.is_file() else {}
+    granted = config.get("executables", {}).get("allow", {})
+    if answer == b"y\n":
+        (entry,) = granted.values()
+        pin = entry["plugin"]
+        assert re.search(rf"plugin \. whole plugin.* {pin.split(':')[1][:8]}", text), text
+        assert json.dumps(granted).count(pin) == 1
+        assert enabled, text  # deployed whole in the same run
+        assert "Parked native plugin" not in text
+    else:
+        assert granted == {}, granted
+        assert not enabled, text
+        assert "Parked native plugin" in text
+
+
 def test_a_non_interactive_install_parks_without_a_question(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

@@ -32,9 +32,19 @@ def not_yet_asked(ctx: Any) -> list[Any]:
 
 
 def ask_trust_before_deploying(
-    ctx: Any, package_name: str, package_info: Any, allow_executables: Any, *, read_only: bool
+    ctx: Any,
+    package_name: str,
+    package_info: Any,
+    allow_executables: Any,
+    *,
+    read_only: bool,
+    native: bool = False,
 ) -> Any:
-    """Return the approval map to judge *package_name* by, asking first when it would park."""
+    """Return the approval map to judge *package_name* by, asking first when it would park.
+
+    *native* is the native Claude route, which the gate's split verdict cannot
+    see: the question then lists and records the whole-plugin pin it admits by.
+    """
     asked = getattr(ctx, "trust_asked", None)
     if (
         asked is None
@@ -54,6 +64,12 @@ def ask_trust_before_deploying(
     if not pending:
         return allow_executables
     asked.add(package_name)
+    if native:
+        from pathlib import Path
+
+        from apm_cli.security.trust import native_declaration
+
+        pending = [native_declaration(d, Path(package_info.install_path)) for d in pending]
 
     from apm_cli.security.executables import (
         load_user_executables,

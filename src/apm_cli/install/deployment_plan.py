@@ -345,10 +345,20 @@ def prepare_package_deployment(  # noqa: PLR0913
     if not selection.targets:
         return PackageDeploymentPlan(selection)
     native_subset = _native_skill_selection(skill_subset, skill_pairing, selection.targets)
+    from apm_cli.claude_plugins.admission import native_claude_harnesses
+
     from .trust_question import ask_trust_before_deploying
 
+    native_route = not is_first_party and bool(
+        native_claude_harnesses(
+            package_info,
+            targets=list(selection.targets),
+            scope=InstallScope.USER if native_claude_user_scope else scope,
+            skill_subset=native_subset,
+        )
+    )
     allow_executables = ask_trust_before_deploying(
-        ctx, package_name, package_info, allow_executables, read_only=read_only
+        ctx, package_name, package_info, allow_executables, read_only=read_only, native=native_route
     )
     approvals = check_executable_approval(package_name, package_info, allow_executables, ctx=ctx)
     hooks, bin_approved, mcp, canvas, lsp = approvals

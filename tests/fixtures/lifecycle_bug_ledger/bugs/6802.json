@@ -17,7 +17,9 @@
     "tests/unit/test_install_tui.py::TestSuspendDuringStart::test_suspend_mid_start_leaves_no_repaint_after_the_question",
     "tests/unit/test_install_tui.py::TestSuspendDuringStart::test_suspend_before_start_reads_live_keeps_progress_for_after_the_answer",
     "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_yes_pins_the_listed_hook_so_bytes_changed_during_the_question_never_deploy",
-    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_an_approved_hook_changed_while_a_later_question_is_open_never_deploys[swapped]"
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_an_approved_hook_changed_while_a_later_question_is_open_never_deploys[swapped]",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_yes_admits_a_native_claude_plugin_in_the_same_run[project-yes]",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_yes_admits_a_native_claude_plugin_in_the_same_run[user-yes]"
   ],
   "why_missed": "no lifecycle cell drives an interactive prompt under a pty while a phase TUI is live; the cell matrix covered only non-native hook packages; and multi-dependency prompts and marketplace native formats",
   "negative_control": "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_non_interactive_install_parks_without_a_question"
