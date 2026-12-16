@@ -1143,6 +1143,28 @@ def test_an_unlistable_snapshots_folder_is_unfinished_evidence(workspace: Path, 
     assert unfinished_deploy(tmp_path / "missing", workspace, workspace) == []
 
 
+@_AS_USER
+def test_a_snapshots_folder_whose_stores_cannot_be_inspected_keeps_the_marker(
+    workspace: Path, tmp_path: Path
+):
+    """#6649 review (journal_modes.py:762; red at 457eeb48: the marker was removed): a
+    snapshots folder that lists (mode 0600) but whose stores cannot be inspected may
+    still hold this workspace's deploy journal. Settling keeps the marker, so readers
+    stop instead of reading past it."""
+    from apm_cli.install.manifest_journal import settle_marker
+
+    store = Path(_deploy(workspace, tmp_path / "home").store)
+    marker = _marker(workspace)
+    assert marker.is_file()
+    store.parent.chmod(0o600)  # listable, but no entry in it can be inspected
+    try:
+        settle_marker(workspace, workspace / "apm.yml")
+    finally:
+        store.parent.chmod(0o700)
+
+    assert marker.is_file(), "a store that could not be inspected was read as gone"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")
 def test_a_marker_link_is_refused_where_no_folder_handle_exists(tmp_path: Path, monkeypatch):
     """#6649 review (unfinished_marker.py:77): where neither O_NOFOLLOW nor dir_fd exists

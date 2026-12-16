@@ -746,17 +746,27 @@ def workspace_stores_left(
     Keyed by the workspace the store's header names, whatever its deploy root: a store
     of another project never counts, and a store of this one that replay kept (also a
     retained one) always does. *stores*, when given, is the ``deploy-*`` listing a
-    caller already made: no second listing, and no realpath without a store (J2).
+    caller already made: no second listing, and no realpath without a store (J2). Only
+    a missing entry is absent: a folder or store that cannot be inspected counts as left,
+    so the marker stays and readers stop (fail closed, #6649).
     """
     from apm_cli.install.deploy_snapshot import _MANIFEST, _store_identity
+    from apm_cli.utils.path_security import entries_named, status_or_none
 
     mine = None
-    with contextlib.suppress(OSError):
-        for store in Path(store_parent).glob("deploy-*") if stores is None else stores:
-            if not store.is_dir():
+    try:
+        for store in entries_named(Path(store_parent), "deploy-") if stores is None else stores:
+            try:
+                found = os.stat(store)
+            except (FileNotFoundError, NotADirectoryError):
+                continue  # settled since the listing
+            if not stat.S_ISDIR(found.st_mode):
                 continue
-            named = _store_identity(store) if os.path.lexists(store / _MANIFEST) else None
+            journaled = status_or_none(store / _MANIFEST) is not None
+            named = _store_identity(store) if journaled else None
             mine = os.path.realpath(workspace) if mine is None else mine
             if named is None or named[1] == mine:
                 return True
+    except OSError:
+        return True
     return False
