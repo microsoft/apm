@@ -9,6 +9,7 @@ counter well under budget into a "tighten" note.
 from __future__ import annotations
 
 import math
+import os
 
 import pytest
 
@@ -201,3 +202,38 @@ def test_the_pinned_clock_hashes_one_width_for_any_reading() -> None:
     pin = spawn_counter_module().whole_seconds
     pinned = [_body_bytes(pin(lambda r=r: r)(), pin(lambda r=r: r - 60)()) for r in readings]
     assert pinned[0] == pinned[1], pinned
+
+
+def _startup_bytes(root, inode: int | None, monkeypatch: pytest.MonkeyPatch) -> int:
+    """Bytes ``verdict_inputs.key_startup`` feeds for *root*, its inode read as *inode*."""
+    from apm_cli.install import verdict_inputs
+
+    real = os.stat
+
+    def stat(path, *args, **kwargs):  # the I/O boundary: the root's stat only
+        info = real(path, *args, **kwargs)
+        if inode is None or os.fspath(path) != os.fspath(root):
+            return info
+        fields = list(info[:10])
+        fields[1] = inode
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "stat", stat)
+    try:
+        digest = _CountingDigest()
+        verdict_inputs.key_startup(digest, root, "", [])
+        return digest.fed
+    finally:
+        monkeypatch.setattr(os, "stat", real)
+
+
+def test_one_project_root_hashes_one_identity_width(tmp_path, monkeypatch) -> None:
+    """Rule (e): the root identity is a verdict input as decimal text, so two roots
+    whose inodes differ in digits hash different bytes (the unpinned control). The
+    host-env oracle therefore replays one root, whose identity hashes the same."""
+    root = tmp_path / "project"
+    root.mkdir()
+    unpinned = [_startup_bytes(root, inode, monkeypatch) for inode in (99999, 100000)]
+    assert unpinned[1] == unpinned[0] + 1, unpinned
+    one_root = [_startup_bytes(root, None, monkeypatch) for _ in range(2)]
+    assert one_root[0] == one_root[1], one_root

@@ -570,11 +570,15 @@ def _run_plugin_noop_journey(
     journey: str,
     targets: tuple[str, ...],
     pin_clock: bool = False,
+    overlays: tuple[dict[str, str], ...] = ({},),
 ) -> dict[str, tuple]:
     """Converge the plugin project, then count a repeat install that must replay.
 
     *pin_clock* gives every timestamp a verdict record hashes one width: the clock
     in whole seconds, and the update check (its expiry) fresh at a whole second.
+    Each env overlay counts one more replay of the same converged project, keyed
+    ``journey`` then ``journey+1`` and on: one root, so one root identity (its
+    ``st_dev:st_ino`` text is a verdict input of the width its digits have).
     """
     tree = _claude_plugin_tree(work / "plugin", targets)
     with serve_offline(tree, work / "world") as world:
@@ -594,12 +598,23 @@ def _run_plugin_noop_journey(
         assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
         lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
         assert "package_type: marketplace_plugin" in lock, lock
-        world.reset_traffic()
-        result, counts = run_counted(
-            [*apm, "install"], cwd=project, env=env, log=work / f"{journey}.jsonl"
-        )
-        replayed = _NOOP_REPLAY in result.stderr
-        return {journey: (result, replayed, flatten(counts, world.traffic().as_dict()))}
+        runs: dict[str, tuple] = {}
+        identity = _root_identity(project)
+        for index, overlay in enumerate(overlays):
+            name = f"{journey}+{index}" if index else journey
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*apm, "install"], cwd=project, env={**env, **overlay}, log=work / f"{name}.jsonl"
+            )
+            replayed = _NOOP_REPLAY in result.stderr
+            runs[name] = (result, replayed, flatten(counts, world.traffic().as_dict()))
+            assert _root_identity(project) == identity  # like with like: one root
+        return runs
+
+
+def _root_identity(root: Path) -> tuple[int, int]:
+    info = os.stat(root)
+    return info.st_dev, info.st_ino
 
 
 @pytest.mark.parametrize("journey", NATIVE_JOURNEYS)
@@ -617,32 +632,39 @@ def test_loose_plugin_journey_stays_within_its_count_budget(
 
 
 def test_the_loose_plugin_row_hashes_the_same_bytes_on_any_host_env(
-    apm_engine_command, monkeypatch: pytest.MonkeyPatch
+    apm_engine_command,
 ) -> None:
     """Rule (e): a long host PATH and a long checkout path leave hashed_bytes unchanged.
 
     The verdict key hashes the env the run reads; the row's pinned env keeps those
-    inputs one length on every host. The clock is pinned to whole seconds, so a
-    verdict record's timestamps have one ``repr()`` width too: the bytes are equal.
+    inputs one length on every host. Both compared replays count the same converged
+    project (one root, so one root-identity width), after one warm-up replay (the
+    first replay after the setup install hashes a fixed extra once). The clock is
+    pinned to whole seconds, so a verdict record's timestamps have one ``repr()``
+    width too: the bytes are equal.
     """
     journey = LOOSE_PLUGIN_JOURNEYS[0]
+    pad = "x" * 300
+    padded = {"PATH": os.pathsep.join((f"/{pad}", os.environ.get("PATH", "")))}
+    padded |= {name: f"/{pad}/{name.lower()}" for name in ("PWD", "VIRTUAL_ENV", "PYTHONPATH")}
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        runs = _run_plugin_noop_journey(
+            work,
+            list(apm_engine_command),
+            journey,
+            ("opencode",),
+            pin_clock=True,
+            overlays=({}, {}, padded),
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     hashed = []
-    for pad in ("", "x" * 300):
-        if pad:
-            monkeypatch.setenv("PATH", os.pathsep.join((f"/{pad}", os.environ.get("PATH", ""))))
-            for name in ("PWD", "VIRTUAL_ENV", "PYTHONPATH"):
-                monkeypatch.setenv(name, f"/{pad}/{name.lower()}")
-        work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
-        try:
-            runs = _run_plugin_noop_journey(
-                work, list(apm_engine_command), journey, ("opencode",), pin_clock=True
-            )
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
-        result, replayed, observed = runs[journey]
+    for name in (journey, f"{journey}+1", f"{journey}+2"):  # warm-up, plain, padded
+        result, replayed, observed = runs[name]
         assert result.returncode == 0 and replayed, result.stderr[-3000:]
         hashed.append(observed["fs.hashed_bytes"])
-    assert hashed[1] == hashed[0], hashed
+    assert hashed[2] == hashed[1], hashed
 
 
 def _seed_update_check(home: Path) -> None:
