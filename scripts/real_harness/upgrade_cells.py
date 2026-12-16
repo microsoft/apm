@@ -31,12 +31,15 @@ keeps the previous global state):
 
 Shared-home rows (#6431, Claude only: Claude Code keeps one per-home
 ``known_marketplaces.json`` entry per name and rewrites it to the checkout that
-last started a session). Every checkout below shares the main HOME:
+last started a session). Every checkout below shares one HOME, ``home-shared``,
+never the J29 HOME:
 
 * ``shared-different``: a second checkout of the v1 commit; ``apm install``
   prints one ``[!]`` naming the first checkout; a session inside it loads its
-  own v1 copy.
-* ``shared-first``: a session back in the first checkout loads its own v2.
+  own v1 plugin files and skills but runs the first checkout's v2 hook (hooks
+  resolve through the per-HOME entry, the last session wins; record 7763696654).
+* ``shared-first``: a session back in the first checkout loads its own v2 files
+  and runs the second checkout's v1 hook.
 * ``shared-by-name-outside`` and ``shared-by-name-subdir``: a user-scope enable
   used from a folder outside every checkout, and from a subdirectory of the
   second checkout, loads the copy of the checkout that last ran a session
@@ -141,6 +144,25 @@ def shared_reports(output: str) -> dict[str, int]:
     return {"warn": output.count(SHARED_WARN), "info": output.count(SHARED_INFO)}
 
 
+def split_verdict(own: str, hooks_from: str, seen: dict) -> tuple[str, str]:
+    """LOADS when a session in a checkout loads its *own* release's plugin files and
+    skills, yet runs the hooks of *hooks_from*, the last-session checkout (#6431).
+
+    Claude Code resolves plugin hooks through the per-HOME marketplace entry (the
+    last session wins) and plugin files per checkout (record 7763696654).
+    """
+    if seen.get("blocked"):
+        return "BLOCKED", seen["blocked"]
+    if not seen.get("started"):
+        return "ERROR", "the session never started, so it proves nothing"
+    detail = f"hook={seen.get('hook')}; plugin_versions={seen.get('versions')}"
+    if seen.get("versions") != [VERSIONS[own]] or paths_outside(seen) is not None:
+        return "PARTIAL", f"plugin files not this checkout's {own}; {detail}"
+    if loaded_version(seen.get("hook", [])) != hooks_from:
+        return "DOES NOT LOAD", f"hooks not from the last-session checkout ({hooks_from}); {detail}"
+    return "LOADS", f"files {own} from this checkout, hooks {hooks_from} from the last session's"
+
+
 def by_name_verdict(want: str, seen: dict, checkout: Path) -> tuple[str, str]:
     """LOADS only when a name-resolved session loads *want* from *checkout*'s own copy.
 
@@ -231,8 +253,13 @@ class UpgradeCell(probe.Cell):
         self.rows: list[dict] = []
         self.reports: dict[str, dict[str, int]] = {}
         self.shared = {
-            name: self.root / "shared" / name / "consumer" for name in ("different", "identical")
+            name: self.root / "shared" / name / "consumer"
+            for name in ("first", "different", "identical")
         }
+        # The shared-home family runs under its own HOME, so the J29 HOME's marketplace
+        # entry, plugin state and later rows never see its checkouts (VL, #6744).
+        self.shared_home = self.root / "home-shared"
+        self.shared_home.mkdir()
 
     # -- fixture --------------------------------------------------------------
 
@@ -275,7 +302,7 @@ class UpgradeCell(probe.Cell):
                 sha = self.run("up-sha", ["git", "-C", str(src), "rev-parse", "HEAD"], self.root)
                 sha = sha.stdout.strip()
         self.run("up-bare", ["git", "clone", "-q", "--bare", str(src), str(bare)], self.root)
-        for home in (self.home, *self.clone_homes.values()):
+        for home in (self.home, self.shared_home, *self.clone_homes.values()):
             self.run(
                 "up-insteadof",
                 [
@@ -380,6 +407,7 @@ class UpgradeCell(probe.Cell):
         return {
             "project": self.project,
             "home": self.home,
+            "home-shared": self.shared_home,
             **{f"home-{name}": home for name, home in self.clone_homes.items()},
         }
 
@@ -485,6 +513,10 @@ class UpgradeCell(probe.Cell):
         data.setdefault("enabledPlugins", {})[f"{UP_PLUGIN}@{market}"] = True
         probe._json(settings, data)
 
+    def split_row(self, step: str, own: str, hooks_from: str, checkout: Path) -> None:
+        seen = self.observe(step, checkout, self.home)
+        self.add_row(step, *split_verdict(own, hooks_from, seen), seen)
+
     def by_name_row(self, step: str, want: str, cwd: Path, checkout: Path) -> None:
         seen = self.observe(step, cwd, self.home)
         self.add_row(step, *by_name_verdict(want, seen, checkout), seen)
@@ -504,21 +536,38 @@ class UpgradeCell(probe.Cell):
         return f"the printed remedy failed (exit {proc.returncode}): {tail}"
 
     def shared_steps(self) -> None:
-        """#6431: checkouts of one project under one HOME (see the module docstring)."""
+        """#6431: checkouts of one project under one HOME (see the module docstring).
+
+        Runs under ``home-shared`` with its own first checkout, never the J29 HOME.
+        """
+        saved = self.home
+        self.home = self.shared_home
+        try:
+            self.seed_harness()
+            self._shared_steps()
+        finally:
+            self.home = saved
+
+    def _shared_steps(self) -> None:
+        first = self.shared_checkout("first", "HEAD")
+        if first is None:
+            self.add_row("shared-first", "ERROR", "apm install in the first checkout failed")
+            return
+        self.observe("shared-first-start", first, self.home)
         different = self.shared_checkout("different", "HEAD~1")
         if different is None:
             self.add_row("shared-different", "ERROR", "apm install in the second checkout failed")
             return
-        self.session_row("shared-different", "v1", different, self.home)
-        self.session_row("shared-first", "v2", self.project, self.home)
+        self.split_row("shared-different", "v1", "v2", different)
+        self.split_row("shared-first", "v2", "v1", first)
         self.enable_by_name()
         outside = self.root / "outside"
         outside.mkdir(exist_ok=True)
         self.trust(outside)
-        self.by_name_row("shared-by-name-outside", "v2", outside, self.project)
-        self.by_name_row("shared-by-name-subdir", "v2", different / "src", self.project)
+        self.by_name_row("shared-by-name-outside", "v2", outside, first)
+        self.by_name_row("shared-by-name-subdir", "v2", different / "src", first)
         # The entry follows the last session; the first checkout's makes it name v2 again.
-        self.observe("shared-first-again", self.project, self.home)
+        self.observe("shared-first-again", first, self.home)
         identical = self.shared_checkout("identical", "HEAD")
         if identical is None:
             self.add_row("shared-identical", "ERROR", "apm install in the third checkout failed")
@@ -528,10 +577,14 @@ class UpgradeCell(probe.Cell):
         if failed:
             self.add_row("shared-remedy", "ERROR", failed)
             return
+        # Removing the marketplace may also drop the user-scope enable: record, re-enable.
+        settings = json.loads(probe._read(self.home / ".claude" / "settings.json") or "{}")
+        self.evidence["shared-remedy-enable_kept"] = bool(settings.get("enabledPlugins"))
         if self.apm("shared-remedy-install", ["install", "--no-policy"], different).returncode:
             self.add_row("shared-remedy", "ERROR", "apm install after the remedy failed")
             return
         self.observe("shared-remedy-session", different, self.home)
+        self.enable_by_name()
         self.by_name_row("shared-remedy", "v1", outside, different)
 
     def edit_step(self, v2: dict) -> None:
@@ -593,7 +646,7 @@ class UpgradeCell(probe.Cell):
 
     def finish_rows(self) -> list[dict]:
         version = self.harness_version()
-        self.drop_harness_cache(self.home, *self.clone_homes.values())
+        self.drop_harness_cache(self.home, self.shared_home, *self.clone_homes.values())
         for row in self.rows:
             row["harness_version"] = version
             row["steps"] = self.steps

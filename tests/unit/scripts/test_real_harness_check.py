@@ -588,6 +588,23 @@ def test_a_failed_remedy_makes_the_shared_remedy_row_a_problem(
     assert len(problems) == 1 and "expected LOADS, got ERROR" in problems[0], problems
 
 
+def test_a_split_session_loads_own_files_and_the_last_sessions_hooks(tmp_path: Path) -> None:
+    """#6431 record 7763696654: files and skills per checkout, hooks per HOME entry."""
+    own = tmp_path / "different"
+    seen = {
+        "started": True,
+        "cwd": str(own),
+        "versions": ["1.0.0"],
+        "paths": [str(own / ".agents" / "plugins" / "rh-up")],
+        "hook": ["RH_UP_V2"],
+    }
+    assert upgrade_cells.split_verdict("v1", "v2", seen)[0] == "LOADS"
+    assert upgrade_cells.split_verdict("v1", "v1", seen)[0] == "DOES NOT LOAD"
+    assert upgrade_cells.split_verdict("v2", "v2", seen)[0] == "PARTIAL"
+    elsewhere = {**seen, "paths": [str(tmp_path / "first" / ".agents" / "plugins" / "rh-up")]}
+    assert upgrade_cells.split_verdict("v1", "v2", elsewhere)[0] == "PARTIAL"
+
+
 def test_shared_reports_count_each_kind_of_other_checkout_line() -> None:
     warn = f"[!] x lists marketplace 'm' at /a, {upgrade_cells.SHARED_WARN}. Sessions ..."
     info = f"[i] x lists marketplace 'm' at /a, {upgrade_cells.SHARED_INFO}, so ..."
@@ -601,7 +618,7 @@ def test_committed_shared_home_rows_pin_the_other_checkout_reports() -> None:
         (Path(probe.__file__).with_name("expected.json")).read_text(encoding="utf-8")
     )["cells"]
     rows = {step: expected[f"claude-upgrade-{step}-project"] for step in upgrade_cells.SHARED_STEPS}
-    assert all(row["verdict"] == "LOADS" for row in rows.values())
+    assert all(row["verdict"] == "LOADS" and "issue" not in row for row in rows.values())
     assert rows["shared-different"]["reports"] == {"warn": 1, "info": 0}
     assert rows["shared-identical"]["reports"] == {"warn": 0, "info": 1}
     assert expected["claude-upgrade-v1-project"]["reports"] == {"warn": 0, "info": 0}
