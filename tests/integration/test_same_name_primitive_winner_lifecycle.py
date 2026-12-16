@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.utils.yaml_io import dump_yaml
+from tests.integration._install_audit_replay_kit import ReplayWorld
 from tests.integration._marketplace_pack_kit import (
     MarketplacePackWorld,
     output,
@@ -219,6 +221,84 @@ def test_an_uninstall_rebuild_keeps_the_declared_winner(
     text = output(removed)
     assert removed.returncode == 0, text
     assert _sources(consumer) == expected, text
+
+
+def _local_kinds_package(root: Path, name: str, deps: tuple[str, ...] = ()) -> None:
+    """A local package shipping a same-name skill, agent, prompt and instruction."""
+    manifest = f"name: {name}\nversion: 1.0.0\n"
+    if deps:
+        manifest += "dependencies:\n  apm:\n" + "".join(f"    - {dep}\n" for dep in deps)
+    write(root / "apm.yml", manifest)
+    apm = root / ".apm"
+    write(
+        apm / "skills/helper/SKILL.md", f"---\nname: helper\ndescription: H\n---\nSOURCE={name}\n"
+    )
+    write(
+        apm / "agents/reviewer.agent.md",
+        f"---\nname: reviewer\ndescription: R\n---\nSOURCE={name}\n",
+    )
+    write(apm / "prompts/deploy.prompt.md", f"---\ndescription: D\n---\nSOURCE={name}\n")
+    write(
+        apm / "instructions/style.instructions.md",
+        f"---\napplyTo: '**'\ndescription: S\n---\nSOURCE={name}\n",
+    )
+
+
+def _deployed_kinds(project: Path) -> dict[str, str]:
+    """``{kind: SOURCE}`` of the deployed same-name primitives under ``.claude``."""
+    found = {
+        kind: _sources(project / ".claude" / kind)
+        for kind in ("skills", "agents", "commands", "rules")
+    }
+    assert all(found.values()), found
+    for kind, sources in found.items():
+        assert len(set(sources.values())) == 1, (kind, sources)
+    return {kind: next(iter(sources.values())) for kind, sources in found.items()}
+
+
+def test_every_same_name_kind_keeps_one_winner_through_install_reanchor_rebuild_and_replay(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6693 cell (e), one world: w and e declared, dev z -> e, all shipping a same-name
+    skill, agent, prompt and instruction. Install deploys w's copy of every kind; removing
+    ./vendor/e re-anchors it under z and w keeps every kind; removing ./vendor/w rebuilds
+    the survivors and z (now the shallowest) takes every kind, as a fresh install of the
+    survivors does; audit's replay agrees after every step."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    _local_kinds_package(vendor / "w", "w")
+    _local_kinds_package(vendor / "e", "e")
+    _local_kinds_package(vendor / "z", "z", ("../e",))
+    manifest = {
+        "name": "proj",
+        "version": "1.0.0",
+        "targets": ["claude"],
+        "dependencies": {"apm": ["./vendor/w", "./vendor/e"]},
+        "devDependencies": {"apm": ["./vendor/z"]},
+    }
+    dump_yaml(manifest, world.project / "apm.yml")
+    (world.project / ".claude").mkdir()
+    every = dict.fromkeys(("skills", "agents", "commands", "rules"))
+
+    world.apm("install")
+    assert _deployed_kinds(world.project) == dict.fromkeys(every, "w")
+    world.audit_clean()
+
+    reanchored = world.apm("uninstall", "./vendor/e")
+    said = " ".join((reanchored.stdout + reanchored.stderr).split())
+    assert "./vendor/e stays installed because" in said, said
+    assert _deployed_kinds(world.project) == dict.fromkeys(every, "w"), said
+    world.apm("install", "--frozen")
+    world.audit_clean()
+
+    rebuilt = world.apm("uninstall", "./vendor/w")
+    said = rebuilt.stdout + rebuilt.stderr
+    assert _deployed_kinds(world.project) == dict.fromkeys(every, "z"), said
+    world.audit_clean()
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    world.apm("install")
+    assert _deployed_kinds(world.project) == dict.fromkeys(every, "z")
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
 
 
 def test_an_older_lock_keeps_its_recorded_owner_through_a_cold_audit(

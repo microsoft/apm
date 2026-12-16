@@ -134,8 +134,15 @@ class PrecedenceIndex:
     depths: Mapping[str, int] = field(default_factory=dict)
     declared: Mapping[str, int] = field(default_factory=dict)
 
+    @staticmethod
+    def key_of(depth: int, declared: int, tiebreak: str) -> tuple[int, int, str]:
+        """The one precedence tuple: shallowest, then first declared, then *tiebreak*."""
+        return (depth, declared, tiebreak)
+
     def rank(self, key: str) -> tuple[int, int, str]:
-        return (self.depths.get(key, UNRANKED_DEPTH), self.declared.get(key, UNRANKED_DEPTH), key)
+        return self.key_of(
+            self.depths.get(key, UNRANKED_DEPTH), self.declared.get(key, UNRANKED_DEPTH), key
+        )
 
     def depth(self, key: str) -> int:
         return self.depths.get(key, UNRANKED_DEPTH)
@@ -203,7 +210,9 @@ def select_skill_winners(claims: Iterable[SkillClaim]) -> SkillWinners:
     claims the same name twice (two routes to one folder) does not collide with
     itself.
     """
-    ordered = sorted(claims, key=lambda claim: (claim.depth, claim.order, claim.node_id))
+    ordered = sorted(
+        claims, key=lambda claim: PrecedenceIndex.key_of(claim.depth, claim.order, claim.node_id)
+    )
     by_name: dict[str, list[tuple[int, str]]] = {}
     for claim in ordered:
         for name in claim.names:
