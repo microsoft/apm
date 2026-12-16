@@ -102,6 +102,11 @@ Current and planned checks:
   print a JSON array. They keep that shape, as an implicit schema version 1.
   Wrapping either in an object is a breaking change: it follows the minor
   rule, and the new shape is schema version 2.
+- **Published schema:** `apm audit --ci --format json` reports validate
+  against
+  [`audit-ci-output-v1.schema.json`](/apm/specs/schemas/audit-ci-output-v1.schema.json)
+  ([example](/apm/specs/examples/audit-ci-output-v1.example.json)).
+  Its bytes never change: a revision ships at a new URL.
 - **Enforced by:**
   [`test_json_output_shapes.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_json_output_shapes.py)
   pins the keys, value types and `schema_version` of every JSON output,
