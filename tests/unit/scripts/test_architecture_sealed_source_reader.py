@@ -70,3 +70,19 @@ def test_a_reader_bound_by_import_is_counted(imported: str) -> None:
     messages = _messages(imported + _OLD)
     assert len(messages) == 1
     assert "utils/sealed_probe" in messages[0]
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        "        from apm_cli.utils.path_security import read_regular_file\n"
+        '        content = read_regular_file(source).decode("utf-8")\n',
+        "        from apm_cli.utils import path_security\n"
+        '        content = path_security.read_regular_file(source).decode("utf-8")\n',
+    ],
+    ids=["read-regular-file", "module-attribute"],
+)
+def test_a_package_read_through_the_regular_file_helper_is_counted(helper: str) -> None:
+    messages = _messages(helper)
+    assert len(messages) == 1
+    assert "utils/sealed_probe" in messages[0]
