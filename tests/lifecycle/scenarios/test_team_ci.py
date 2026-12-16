@@ -116,6 +116,30 @@ def test_audit_ci_never_counts_personal_files_as_unmanaged(tmp_path: Path) -> No
     assert "stray-by-hand.md" in flagged.stdout + flagged.stderr, _args(bob, flagged)
 
 
+def test_a_personal_file_the_team_now_tracks_is_unmanaged_again(tmp_path: Path) -> None:
+    """A receipt path that git tracks after a pull is the team's, not this clone's:
+    without a lock claim it fails ``unmanaged_files: deny``, as in a fresh CI clone.
+    The files still personal stay hidden."""
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    bob = _with_overlay(world)
+    personal = sorted(load_receipt(bob.project))
+    shared, *still_personal = personal
+    roots = sorted({path.split("/", 1)[0] for path in personal})
+    policy = _deny_policy(bob, roots)
+    ana.write(shared, (bob.project / shared).read_text(encoding="utf-8"))
+    ana.commit_push("commit a copy of bob's personal file")
+    bob.pull()
+    assert shared in load_receipt(bob.project), "precondition: still in bob's receipt"
+
+    audit = bob.apm("audit", "--ci", "--policy", str(policy))
+
+    args = _args(bob, audit)
+    assert audit.returncode == 1, args
+    assert shared in audit.stdout + audit.stderr, args
+    assert not [path for path in still_personal if path in audit.stdout + audit.stderr], args
+
+
 def _deny_policy(dev: Dev, roots: list[str]) -> Path:
     policy = dev.project.parent / "apm-policy.yml"
     policy.write_text(

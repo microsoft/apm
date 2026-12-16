@@ -1271,9 +1271,10 @@ def _check_unmanaged_files(
 
     # A personal harness overlay is APM's too: its files are recorded in this
     # worktree's personal receipt, never in the team lock (team adoption T12).
-    from ..install.harness_overlay import load_receipt
+    # A receipt path git now tracks (a pull made it the team's) is not personal.
+    from ..install.harness_overlay import load_receipt, personal_entries
 
-    deployed.update(load_receipt(project_root))
+    deployed.update(personal_entries(project_root, load_receipt(project_root)))
     dir_prefix_tuple = tuple(deployed_dir_prefixes)
 
     scan = unmanaged_scan.scan_governed_files(project_root, policy.directories)
