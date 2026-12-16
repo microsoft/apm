@@ -70,6 +70,7 @@ _RULES: dict[str, tuple[Callable[[ApmPolicy], Any], Any]] = {
     "mcp.transport.allow": (lambda p: p.mcp.transport.allow, None),
     "mcp.self_defined": (lambda p: p.mcp.self_defined, "warn"),
     "mcp.trust_transitive": (lambda p: p.mcp.trust_transitive, None),
+    "mcp.require_pinned_version": (lambda p: p.mcp.require_pinned_version, False),
     "compilation.target.allow": (lambda p: p.compilation.target.allow, None),
     "compilation.target.enforce": (lambda p: p.compilation.target.enforce, None),
     "compilation.strategy.enforce": (lambda p: p.compilation.strategy.enforce, None),
