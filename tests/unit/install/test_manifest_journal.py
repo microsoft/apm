@@ -1115,3 +1115,25 @@ def test_a_user_save_equal_to_the_staged_bytes_is_never_restored_over(workspace:
     assert users is True
     assert (workspace / "apm.yml").read_bytes() == _NEW
     assert restore_overwrites_user(workspace / "apm.yml") is False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="st_ctime_ns is the creation time on Windows")
+def test_an_in_place_save_with_its_mtime_restored_is_the_users(workspace: Path) -> None:
+    """#6649 (QL on 214e387e): the write token carries the change time, so a user's
+    in-place rewrite of the published apm.yml, same size, with its mtime set back, is
+    still the user's and no restore writes over it."""
+    from apm_cli.install.manifest_journal import restore_overwrites_user
+
+    journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"])
+    journal.publish(_NEW.decode())
+    publish_staged_manifest(journal)
+    before = os.stat(workspace / "apm.yml")
+    ours = restore_overwrites_user(workspace / "apm.yml")
+
+    with open(workspace / "apm.yml", "r+b") as handle:  # same inode, same size
+        handle.write(_NEW.upper()[: len(_NEW)])
+    os.utime(workspace / "apm.yml", ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    assert ours is False
+    assert os.stat(workspace / "apm.yml").st_ino == before.st_ino
+    assert restore_overwrites_user(workspace / "apm.yml") is True
