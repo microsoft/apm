@@ -1024,7 +1024,10 @@ req-lk-020, req-lk-021, req-na-002 and req-tg-011 are revised.
    `tests/spec_conformance/published_schema_digests.json`, where PR #6613
    pins `manifest-v0.1.89.schema.json`. The two resources accept and
    reject the same instances; only their `$id`, `title`, `description` and
-   `$comment` annotations differ. `manifest-v0.1.89.schema.json`,
+   `$comment` annotations differ, plus the `deprecated: true` annotation on
+   `target` that amendment 0.1.99 requires of release-candidate manifest
+   resources from rc.2 on (an annotation only; it changes no validation
+   outcome). `manifest-v0.1.89.schema.json`,
    `manifest-1.0.0-rc.1.schema.json` and the v0.1, 0.1.41 and 0.1.48
    manifest resources keep their IDs and bytes, and all but
    `manifest-v0.1.89.schema.json` still reject `targets: []`. The lockfile
