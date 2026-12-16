@@ -173,6 +173,49 @@ def test_copilot_app_database_root_blocks_no_project_discovery(
     assert "./.claude/skills/demo" in (cwd / "apm.yml").read_text("utf-8")
 
 
+@pytest.mark.parametrize("outside", [True, False], ids=["outside-home", "inside-home"])
+def test_a_hermes_home_outside_the_home_folder_is_named_not_blocking(
+    tmp_path: Path, apm_binary_path: Path, outside: bool
+) -> None:
+    """#6784 review (QL split ruling): an env-configured target root outside the scan root
+    is not scanned; it is named once with [i] and never blocks --apply. Inside HOME the
+    same HERMES_HOME is discovered (control)."""
+    env = _env(tmp_path)
+    hermes = (env.work_root / "external-hermes") if outside else (env.home / "alt-hermes")
+    _skill(hermes, "skills")
+    _skill(env.home, ".claude/skills", "kept")
+    cwd = env.work_root / "cwd"
+    cwd.mkdir()
+    run_env = {**env.subprocess_env(), "HERMES_HOME": str(hermes)}
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+
+    result = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=run_env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    hermes_findings = [f for f in report["findings"] if "hermes" in f["path"]]
+    applied = runner.run(
+        ("init", "--discover", "--apply", "--yes", "--global"), cwd=cwd, env=run_env
+    )
+    said = applied.stdout + applied.stderr
+    assert applied.returncode == 0, said
+    declared = (env.config_root / "apm.yml").read_text("utf-8")
+    assert "kept" in declared, declared
+    if outside:
+        (finding,) = hermes_findings
+        assert finding["status"] == "unsupported", finding
+        assert finding["reason"] == (
+            f"hermes skills at {hermes / 'skills'} are outside the home folder and were not scanned"
+        ), finding
+        assert [line for line in said.splitlines() if "outside the home folder" in line] == [
+            line for line in said.splitlines() if line.startswith("[i]") and "hermes" in line
+        ] and said.count("outside the home folder") == 1, said
+        assert "external-hermes" not in declared, declared
+    else:
+        found = {f["path"]: f["status"] for f in hermes_findings}
+        assert found == {"alt-hermes/skills/demo": "supported"}, found
+
+
 def test_discover_global_keeps_install_s_experimental_gate_for_openclaw(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
