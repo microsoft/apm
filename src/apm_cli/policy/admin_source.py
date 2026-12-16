@@ -882,7 +882,10 @@ def admin_record_inputs() -> tuple[tuple[str, ...], tuple[str, ...]]:
     chains: dict[int, _Chain] = {}
 
     def chain_of(layer: AdminPolicyFile, raw: bytes) -> _Chain:
-        return chains.setdefault(id(layer), _chain_of.__wrapped__(layer, raw))
+        # Membership first: a setdefault default is built even on a hit (FLikj).
+        if id(layer) not in chains:
+            chains[id(layer)] = _chain_of.__wrapped__(layer, raw)
+        return chains[id(layer)]
 
     reads = _layers_snapshot()
     return _identity_of(reads, chain_of), _governed_of(reads, chain_of)
