@@ -341,6 +341,13 @@ def test_hc_list_14(lifecycle_world: World, target, scope) -> None:
     assert set(widened) - set(narrow), f"adding {target} deployed nothing for it"
     scene.set_targets(other)
     scene.apm("install")
+    if scope == harness_contract.PROJECT:
+        # The product remembers the harness the world's narrowing dropped (T13), and at
+        # most its same-root siblings; the oracle's set comes from the declared history
+        # and registry data, never from product state.
+        remembered = scene.product_left_team()
+        assert scene.left == {target}, scene.left
+        assert scene.left <= remembered <= scene.same_root_siblings(scene.left), remembered
     scene.target = target
     # The list follows the ledger the target change left, never a stale one. The
     # dropped harness left the team and is no personal one: the lock is the ledger.
