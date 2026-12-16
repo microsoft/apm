@@ -855,3 +855,23 @@ def test_a_record_a_newer_apm_wrote_says_to_upgrade(tmp_path: Path, monkeypatch,
     assert logger.error.call_args[0][0] == advice
     assert "apm " not in advice, advice
     assert json.loads(path.read_text(encoding="utf-8"))["version"] == 99
+
+
+def test_a_hard_linked_marker_is_refused_and_the_other_file_untouched(tmp_path: Path, monkeypatch):
+    """#6649 review (unfinished_marker.py:73): a marker that shares its inode with another
+    file passes the link and regular-file checks, so a listed record would be appended to
+    that file too. It is refused on the opened descriptor before any write."""
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source, deploy = tmp_path / "S", tmp_path / "D"
+    (source / "apm_modules").mkdir(parents=True)
+    deploy.mkdir()
+    (source / "apm.yml").write_bytes(_PRIOR)
+    victim = tmp_path / "victim.txt"
+    victim.write_bytes(b"mine\n")
+    os.link(victim, _marker(source))
+
+    with pytest.raises(OSError):
+        ManifestJournal(source / "apm.yml", deploy, _PRIOR, ["./x"])
+
+    assert victim.read_bytes() == b"mine\n"
+    assert not list((tmp_path / "home").glob("install-snapshots/manifest-*.json"))
