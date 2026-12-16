@@ -150,10 +150,14 @@ def _write_state(project_root: Path, key: str, value: object) -> Path | None:
     state["version"] = 1
     state[key] = value
     text = json.dumps(state, indent=2, sort_keys=True) + "\n"
+    from apm_cli.utils.path_security import read_regular_file
+
     try:
-        if path.read_text(encoding="utf-8") == text:
+        # Only a regular file is compared (a FIFO there never blocks the save, 9Zjb);
+        # only absence proceeds to publication, any other error refuses it.
+        if read_regular_file(path).decode("utf-8", errors="replace") == text:
             return path
-    except OSError:
+    except FileNotFoundError:
         pass
     state_path(project_root, create=True)
     atomic_write_text(path, text)

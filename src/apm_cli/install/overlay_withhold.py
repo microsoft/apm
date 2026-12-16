@@ -119,25 +119,64 @@ def name_personal_mcp(ctx, harnesses) -> None:
     )
 
 
-def protect_tracked_outputs(ctx, harnesses) -> None:
-    """A personal harness never writes over a file git tracks where it deploys (#6608
-    F-E): every primitive folder of each harness, --force or not. The collision check
-    keeps each such file and names it once."""
+def _primitive_roots(harnesses) -> set[str]:
+    """Every project-relative primitive folder the *harnesses* deploy into."""
     import posixpath
 
-    from apm_cli.core.deployment_personal import protect_tracked_personal
-    from apm_cli.install.overlay_state import TrackingUnknownError, tracked_under
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     roots: set[str] = set()
     for name in harnesses:
-        target = KNOWN_TARGETS.get(name)
+        target = KNOWN_TARGETS.get(getattr(name, "name", name))
         if target is None or not target.root_dir:
             continue
         for mapping in target.primitives.values():
             root = getattr(mapping, "deploy_root", None) or target.root_dir
             if not posixpath.isabs(root) and not root.startswith("~"):
                 roots.add(posixpath.join(root, mapping.subdir) if mapping.subdir else root)
+    return roots
+
+
+def personal_writes(ctx, entries) -> list[str]:
+    """The personal files a package wrote this run, from its deployed *entries* (#6608
+    R5): the receipt's own rule (not recorded, or recorded with other bytes), on the
+    folders only a personal harness writes, so the tree names what the summary counts."""
+    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
+    if not personal or not entries:
+        return []
+    import os
+
+    from apm_cli.install.overlay_state import file_digest, load_receipt
+    from apm_cli.integration.write_seam import is_previewing
+
+    if is_previewing():
+        return []
+    team = [t for t in getattr(ctx, "targets", ()) or () if getattr(t, "name", t) not in personal]
+    roots = _primitive_roots(personal) - _primitive_roots(team)
+    receipt, root, written = load_receipt(ctx.project_root), ctx.project_root, set()
+    for entry in {str(e).replace("\\", "/") for e in entries}:
+        if not any(entry == r or entry.startswith(f"{r}/") for r in roots):
+            continue
+        base = root / entry
+        files = (
+            [base] if base.is_file() else [Path(d) / f for d, _, fs in os.walk(base) for f in fs]
+        )
+        for path in files:
+            rel = path.relative_to(root).as_posix()
+            prior = receipt.get(rel)
+            if prior is None or prior.sha256 != file_digest(path):
+                written.add(rel)
+    return sorted(written)
+
+
+def protect_tracked_outputs(ctx, harnesses) -> None:
+    """A personal harness never writes over a file git tracks where it deploys (#6608
+    F-E): every primitive folder of each harness, --force or not. The collision check
+    keeps each such file and names it once."""
+    from apm_cli.core.deployment_personal import protect_tracked_personal
+    from apm_cli.install.overlay_state import TrackingUnknownError, tracked_under
+
+    roots = _primitive_roots(harnesses)
     try:
         protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
     except TrackingUnknownError as unknown:  # fail closed: keep every existing file

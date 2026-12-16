@@ -253,6 +253,108 @@ def test_personal_writes_are_named_in_the_tree_and_the_summary(tmp_path: Path) -
     assert "No changes" in again.stdout, args
 
 
+def _receipt_digests(dev: Dev) -> dict[str, str]:
+    state = dev.project / ".git" / "apm" / "harness-overlay.json"
+    if not state.is_file():
+        return {}
+    files = json.loads(state.read_text("utf-8")).get("receipt", {}).get("files", {})
+    return {path: entry.get("sha256", "") for path, entry in files.items()}
+
+
+def _tree_personal(output: str) -> list[str]:
+    named: list[str] = []
+    for line in output.splitlines():
+        if "personal file" in line and "->" in line and line.lstrip().startswith("|--"):
+            named.extend(p.strip() for p in line.split("->", 1)[1].split(","))
+    return named
+
+
+def _summary_personal(output: str) -> int:
+    import re
+
+    found = re.search(r"[Uu]pdated (\d+) personal files?", output)
+    return int(found.group(1)) if found else 0
+
+
+@pytest.mark.parametrize("world", ["skill-beside-team", "rules-and-sub-skills"])
+def test_the_tree_names_exactly_the_personal_files_the_receipt_records(
+    tmp_path: Path, world: str
+) -> None:
+    # #6608 QL R5 oracle (Seat J v2): for skills, rules and sub-skills, the personal
+    # files a run writes (its receipt diff) == the paths the tree names under their
+    # packages == the summary count; "(files unchanged)" never stands for a package
+    # that wrote one, and the converged rerun names none.
+    world_ = TeamWorld(tmp_path)
+    ana = world_.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    deps = "    - path: ./packages/review\n"
+    ana.write("packages/review/SKILL.md", _SKILL)
+    if world == "rules-and-sub-skills":
+        ana.write("packages/foo/apm.yml", "name: foo\nversion: 1.0.0\n")
+        ana.write("packages/foo/.apm/instructions/foo.instructions.md", _RULE)
+        ana.write("packages/foo/.apm/skills/foo-skill/SKILL.md", _SUB)
+        ana.write("packages/p/apm.yml", "name: p\nversion: 1.0.0\n")
+        ana.write("packages/p/.apm/skills/p-skill/SKILL.md", _SUB.replace("foo-skill", "p-skill"))
+        deps += "    - path: ./packages/foo\n    - path: ./packages/p\n"
+    ana.write(
+        "apm.yml", f"name: team\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n  apm:\n{deps}"
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with committed outputs")
+    bob = world_.dev("bob", harness="claude")
+    before = _receipt_digests(bob)
+
+    first = bob.apm("install")
+
+    after = _receipt_digests(bob)
+    written = sorted(p for p, digest in after.items() if before.get(p) != digest)
+    args = (_args(bob, first), written)
+    assert first.returncode == 0, args
+    assert written, args
+    assert sorted(_tree_personal(first.stdout)) == written, args
+    assert _summary_personal(first.stdout) == len(written), args
+    assert "(files unchanged)" not in first.stdout, args
+    again = bob.apm("install")
+    assert _tree_personal(again.stdout) == [] and "No changes" in again.stdout, _args(bob, again)
+
+
+def test_a_ci_frozen_install_refuses_and_keeps_a_personal_copy_it_did_not_record(
+    tmp_path: Path,
+) -> None:
+    # #6608 QL R15 (Seat J): Bob installs a package for a personal harness whose folder
+    # the team also deploys into; a CI --frozen install then refuses (rc 1), names the
+    # unrecorded path, keeps the personal bytes, apm.yml and the lock, and its tip never
+    # claims a removal.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("CLAUDE.md", "# Team\n")
+    ana.write("apm.yml", "name: team\nversion: 1.0.0\ntargets: [copilot]\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="copilot")
+    bob.write("pkgs/h/SKILL.md", _SKILL.replace("name: review", "name: h"))
+    personal = bob.apm("install", "./pkgs/h", "--target", "agent-skills")
+    assert personal.returncode == 0, _args(bob, personal)
+    copy = bob.project / ".agents" / "skills" / "h" / "SKILL.md"
+    assert copy.is_file(), _args(bob, personal)
+    kept = (copy.read_bytes(), (bob.project / "apm.yml").read_bytes(), world.lock_bytes(bob))
+    bob.env["CI"] = "true"
+
+    frozen = bob.apm("install", "--frozen")
+
+    args = (_args(bob, personal), _args(bob, frozen))
+    output = frozen.stdout + frozen.stderr
+    assert frozen.returncode == 1, args
+    assert ".agents/skills/h is deployed by this install but not recorded" in output, args
+    assert (
+        copy.read_bytes(),
+        (bob.project / "apm.yml").read_bytes(),
+        world.lock_bytes(bob),
+    ) == kept
+    assert "removed again" not in output, args
+
+
 def test_an_install_that_only_writes_personal_files_says_so(tmp_path: Path) -> None:
     # #6608 QL F2: a run whose only writes are personal files never reports
     # "No changes"; the summary counts them.
