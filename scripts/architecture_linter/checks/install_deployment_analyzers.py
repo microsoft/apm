@@ -256,6 +256,10 @@ from scripts.architecture_linter.checks.install_sealed_registry_probe import (
     GUARD_SEALED_REGISTRY_PROBE,
     check_sealed_registry_probe,
 )
+from scripts.architecture_linter.checks.install_sealed_source_reader import (
+    GUARD_SEALED_SOURCE_READER,
+    check_sealed_source_reader,
+)
 from scripts.architecture_linter.checks.install_selection_merge import (
     GUARD_SELECTION_MERGE,
     check_selection_merge,
@@ -680,6 +684,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_SEALED_REGISTRY_PROBE,
         "Only utils/sealed_probe.py looks the seal registry up in sys.modules.",
         check_sealed_registry_probe,
+    ),
+    _rule(
+        GUARD_SEALED_SOURCE_READER,
+        "Deploy-path readers read sealed members through utils/sealed_probe.py.",
+        check_sealed_source_reader,
     ),
     _rule(
         _GUARD_DRY_RUN_PLAN,

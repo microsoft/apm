@@ -129,7 +129,8 @@ def seal_image(
     where ctime is the creation time no token is trusted and every read hashes.
     *host_clock* says whether this host's clock stamps *root*'s filesystem
     (default: one :func:`apm_cli.utils.stat_token.clock_is_host` per seal); only
-    then may a fine-grained stamp age out in the short window.
+    then is a stamp trusted (a fine-grained one after the short window), so a
+    member on a filesystem stamped by another clock is hashed on every read.
     *owner* names the plugin in a refusal. *stamps* (relative path ->
     ``(st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns)`` of the file the digest
     was taken from) lets
@@ -249,6 +250,17 @@ def seal_of(root: str | Path, key: str) -> object | None:
     with _LOCK:
         entry = _SEALS.get(_key(root))
     return entry[1] if entry is not None and entry[0] == key else None
+
+
+def seal_identity(root: str | Path) -> object | None:
+    """The token of the seal on *root* itself, whatever key made it, or None (#6704).
+
+    Both forms of a sealed root (as given and resolved) carry the same token, so a
+    path whose resolved folder carries another token was swapped after the seal.
+    """
+    with _LOCK:
+        entry = _SEALS.get(_key(root))
+    return None if entry is None else entry[1]
 
 
 def member_name(relative: str) -> str:

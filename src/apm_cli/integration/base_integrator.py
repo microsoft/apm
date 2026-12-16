@@ -268,10 +268,10 @@ def _matches_sealed(target: Path, source: Path) -> bool:
     The seal serves those bytes (hashing only a member whose file changed since it
     was sealed), so an unchanged member is compared without hashing either file.
     """
-    from apm_cli.utils.sealed_files import read_sealed
+    from apm_cli.utils.sealed_probe import verified_bytes
 
     try:
-        return target.is_file() and target.read_bytes() == read_sealed(source)
+        return target.is_file() and target.read_bytes() == verified_bytes(source)
     except OSError:
         return False
 
@@ -780,7 +780,13 @@ class BaseIntegrator:
                 return False
             try:
                 target_bytes = _read_bytes_no_follow(target_path)
-                source_bytes = _read_bytes_no_follow(source_path)
+                # A sealed member compares as its verified bytes (#5838); a member
+                # changed after its seal raises the refusal, never adopted.
+                from apm_cli.utils.sealed_probe import verified_bytes
+
+                source_bytes = verified_bytes(source_path)
+                if source_bytes is None:
+                    source_bytes = _read_bytes_no_follow(source_path)
             except _SymlinkRaceError:
                 # The path turned into a symlink between the pre-check
                 # and the open() -- treat as non-identical so the caller

@@ -721,6 +721,7 @@ install-deployment-manifest-text-read
 install-deployment-journal-fs-safety
 install-deployment-package-hash-writer
 install-deployment-sealed-registry-probe
+install-deployment-sealed-source-reader
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world

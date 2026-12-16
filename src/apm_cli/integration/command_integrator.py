@@ -660,7 +660,10 @@ class CommandIntegrator(BaseIntegrator):
                 from apm_cli.integration.prompt_integrator import _is_workflow_shape
 
                 _meta = load_frontmatter(str(prompt_file)).metadata
-            except Exception:
+            except Exception as exc:
+                from apm_cli.utils.sealed_probe import reraise_integrity
+
+                reraise_integrity(exc)
                 _meta = {}
             if _is_workflow_shape(_meta):
                 files_skipped += 1

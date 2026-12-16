@@ -130,6 +130,219 @@ def test_a_legacy_lock_still_compares_the_unambiguous_digest(tmp_path: Path) -> 
     assert ctx.kept_local_images == {}
 
 
+@_KEEPS
+def test_a_legacy_lock_digest_comes_from_the_bytes_the_keep_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A v1-3 lock records the legacy stream, which reads the image once more: a
+    manifest edited between the keep's verified read and that pass would be recorded
+    under the edited digest while the seal serves the verified bytes, so the image
+    is recopied instead.
+
+    The edit happens at the I/O boundary: the verified pass reads by descriptor
+    (``os.open`` with ``dir_fd``), the legacy pass by path (``Path.read_bytes``), so
+    the manifest's bytes change on disk just before that path read.
+    """
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    manifest = image / "apm.yml"
+    real_read_bytes = Path.read_bytes
+    edited: list[Path] = []
+
+    def read_bytes(path: Path) -> bytes:
+        if path == manifest and not edited:
+            edited.append(path)
+            path.write_text("name: noop-kit\nversion: 9.9.9\n", encoding="utf-8")
+        return real_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    ctx = _ctx(framed=False)
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert edited == [manifest]  # the legacy pass ran and saw the edited bytes
+    assert ctx.kept_local_images == {}
+
+
+@_KEEPS
+@pytest.mark.parametrize("removed", ["entrypoint", "folder"])
+def test_a_kept_skill_removed_before_deploy_is_refused(tmp_path: Path, removed: str) -> None:
+    """The deploy plan lists skills by walking the image: a sealed skill whose
+    SKILL.md or whole folder is gone after the keep is a change after the seal, so it
+    is refused, never silently left out under the kept digest."""
+    import shutil
+
+    from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    assert keeps_unchanged_local_image(_ctx(), _dep(), source, image) is True
+    skill = image / "skills" / "a"
+    if removed == "folder":
+        shutil.rmtree(skill)
+    else:
+        (skill / "SKILL.md").unlink()
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        DeployableSourcePlan.create(
+            SimpleNamespace(install_path=image),
+            [SimpleNamespace(primitives={"skills": object()})],
+            skill_subset=None,
+            hooks_approved=False,
+            canvas_approved=False,
+            skip_bin=True,
+        )
+
+
+@_KEEPS
+@pytest.mark.parametrize(
+    ("member", "primitive", "removed"),
+    [
+        ("SKILL.md", "skills", "SKILL.md"),
+        (".apm/prompts/p.prompt.md", "prompts", ".apm/prompts/p.prompt.md"),
+        (".apm/prompts/p.prompt.md", "prompts", ".apm/prompts"),
+    ],
+    ids=["root-skill", "prompt-file", "prompt-folder"],
+)
+def test_any_kept_member_removed_before_deploy_is_refused(
+    tmp_path: Path, member: str, primitive: str, removed: str
+) -> None:
+    """Every member the keep sealed must still be there when the deploy plan is
+    built: a root SKILL.md, a prompt or its folder removed after the keep is a
+    change after the seal, never silently left out under the kept digest."""
+    import shutil
+
+    from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    files = {"apm.yml": _FILES["apm.yml"], member: "---\nname: p\ndescription: d\n---\nBody.\n"}
+    source = _source(tmp_path, files)
+    image = _image(tmp_path, source)
+    assert keeps_unchanged_local_image(_ctx(), _dep(), source, image) is True
+    gone = image / removed
+    if gone.is_dir():
+        shutil.rmtree(gone)
+    else:
+        gone.unlink()
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        DeployableSourcePlan.create(
+            SimpleNamespace(install_path=image),
+            [SimpleNamespace(primitives={primitive: object()})],
+            skill_subset=None,
+            hooks_approved=False,
+            canvas_approved=False,
+            skip_bin=True,
+        )
+
+
+@_KEEPS
+def test_a_kept_folder_swapped_for_a_link_before_deploy_is_refused(tmp_path: Path) -> None:
+    """A sealed folder replaced by a link to a copy holding the same files is not the
+    image the keep verified: the plan skips the linked folder, so its members must be
+    refused, not proven present through the link."""
+    import shutil
+
+    from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    files = {"apm.yml": _FILES["apm.yml"], ".apm/prompts/p.prompt.md": "---\nd: p\n---\nB\n"}
+    source = _source(tmp_path, files)
+    image = _image(tmp_path, source)
+    assert keeps_unchanged_local_image(_ctx(), _dep(), source, image) is True
+    prompts = image / ".apm" / "prompts"
+    elsewhere = tmp_path / "elsewhere"
+    shutil.copytree(prompts, elsewhere)
+    shutil.rmtree(prompts)
+    prompts.symlink_to(elsewhere, target_is_directory=True)
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        DeployableSourcePlan.create(
+            SimpleNamespace(install_path=image),
+            [SimpleNamespace(primitives={"prompts": object()})],
+            skill_subset=None,
+            hooks_approved=False,
+            canvas_approved=False,
+            skip_bin=True,
+        )
+
+
+@_KEEPS
+@pytest.mark.parametrize("swap", ["link", "folder"])
+def test_a_kept_image_root_replaced_before_integrate_is_not_kept(tmp_path: Path, swap: str) -> None:
+    """Integrate keeps only the very folder the keep proved: a root swapped for a link
+    (to a copy missing a member) or for another folder at the same path is recopied,
+    never kept under the old seal and digests."""
+    import shutil
+
+    from apm_cli.install.phases.local_content import kept_local_image
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    assert kept_local_image(ctx, _KEY, image) is not None
+    other = tmp_path / "other"
+    shutil.copytree(image, other)
+    (other / "skills" / "a" / "SKILL.md").unlink()
+    shutil.rmtree(image)
+    if swap == "link":
+        image.symlink_to(other, target_is_directory=True)
+    else:
+        other.rename(image)
+
+    assert kept_local_image(ctx, _KEY, image) is None
+
+
+@_KEEPS
+@pytest.mark.parametrize("inode", ["reused", "fresh"])
+def test_a_kept_image_recreated_with_an_edited_member_never_serves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inode: str
+) -> None:
+    """The root identity check is bounded by the seal: a folder deleted and recreated
+    at the same path can reuse the inode, so the keep may stand, yet every member read
+    still goes through the seal and refuses the edited bytes (pin; lstat faked at the
+    boundary to force the reused case)."""
+    import shutil
+
+    from apm_cli.install.phases.local_content import kept_local_image
+    from apm_cli.utils.sealed_files import SealedImageChangedError, read_sealed
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    ctx = _ctx()
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is True
+    recorded = os.lstat(image)
+    # Built beside the image first, so the fresh folder has its own inode.
+    rebuilt = tmp_path / "rebuilt"
+    _copy_tree_dereferencing_validated(source, rebuilt, source)
+    (rebuilt / "skills" / "a" / "SKILL.md").write_text("edited after the keep\n", "utf-8")
+    shutil.rmtree(image)
+    rebuilt.rename(image)
+    member = image / "skills" / "a" / "SKILL.md"
+    if inode == "reused":
+        real_lstat = os.lstat
+
+        def lstat(path, *args, **kwargs):
+            status = real_lstat(path, *args, **kwargs)
+            if os.fspath(path) == os.fspath(image):
+                fields = list(status)
+                fields[stat.ST_INO], fields[stat.ST_DEV] = recorded.st_ino, recorded.st_dev
+                return os.stat_result(fields)
+            return status
+
+        monkeypatch.setattr(os, "lstat", lstat)
+
+    kept = kept_local_image(ctx, _KEY, image)
+
+    if inode == "fresh":
+        assert kept is None  # a new folder: integrate recopies from source
+    else:
+        assert kept is not None  # the identity cannot tell; the seal must
+        with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+            read_sealed(member)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 def test_a_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
     """chmod +x on a source file changes what the copier writes, so the image is recopied."""
@@ -199,6 +412,27 @@ def test_a_folder_mode_only_source_change_is_recopied(tmp_path: Path) -> None:
     folder = source / "skills" / "a"
     folder.chmod(0o700)
     (image / "skills" / "a").chmod(0o755)
+    ctx = _ctx()
+
+    assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
+    assert ctx.kept_local_images == {}
+
+
+@_KEEPS
+def test_an_image_root_with_wider_permissions_than_the_copier_gives_is_recopied(
+    tmp_path: Path,
+) -> None:
+    """The copier creates the image root with this process's umask (mkdir); a root
+    made group or world writable since then is not its output, so it is recopied."""
+    from apm_cli.cache.deploy_store import process_umask
+
+    source = _source(tmp_path, _FILES)
+    image = _image(tmp_path, source)
+    created = 0o777 & ~process_umask()
+    if created & 0o022 == 0o022:
+        pytest.skip("this umask already lets the copier create a group/world writable root")
+    assert stat.S_IMODE(image.stat().st_mode) == created
+    image.chmod(created | 0o022)
     ctx = _ctx()
 
     assert keeps_unchanged_local_image(ctx, _dep(), source, image) is False
@@ -713,15 +947,17 @@ def test_a_back_to_back_reseal_on_a_fine_grain_serves_without_a_hash(
     assert hashes == ([] if rule else [1])
 
 
-def test_a_filesystem_not_stamped_by_this_host_keeps_the_full_window() -> None:
-    """A network server stamps with its own clock: without host_clock a fine-grained
-    token keeps the 2 s window, so a skew past the short window trusts nothing."""
-    from apm_cli.utils.stat_token import FINE_RACY_NS, RACY_NS, trusted
+def test_a_filesystem_not_stamped_by_this_host_is_always_hashed() -> None:
+    """A network server stamps with its own clock, and a skew can make a fresh write
+    look old by any amount: without host_clock no stamp is trusted at any age, so
+    every read hashes. The host clock keeps the window (control)."""
+    from apm_cli.utils.stat_token import RACY_NS, trusted
 
-    stamp = _token(_AT + 123_457)
-    assert not trusted(stamp, stamp[4] + FINE_RACY_NS, ctime_is_change_time=True)
-    assert not trusted(stamp, stamp[4] + RACY_NS - 1, ctime_is_change_time=True)
-    assert trusted(stamp, stamp[4] + RACY_NS, ctime_is_change_time=True)
+    for stamp in (_token(_AT + 123_457), _token(_AT)):
+        for age in (RACY_NS, 1_000 * RACY_NS):
+            assert not trusted(stamp, stamp[4] + age, ctime_is_change_time=True)
+            assert not trusted(stamp, stamp[4] + age, ctime_is_change_time=True, host_clock=False)
+        assert trusted(stamp, stamp[4] + RACY_NS, ctime_is_change_time=True, host_clock=True)
 
 
 @pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason="statfs allowlist")
