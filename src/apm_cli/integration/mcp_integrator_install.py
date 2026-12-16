@@ -1257,7 +1257,7 @@ def _project_config_display(runtime: str, project_root: Any) -> str | None:
     from apm_cli.factory import ClientFactory
     from apm_cli.utils.paths import portable_relpath
 
-    root = Path(project_root or Path.cwd())
+    root = Path(project_root or Path.cwd()).absolute()  # the adapter joins it once
     try:
         adapter = ClientFactory.create_client(runtime, project_root=root, user_scope=False)
         config = Path(adapter.peek_config_path())  # never creates a directory
