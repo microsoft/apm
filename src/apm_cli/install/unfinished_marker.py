@@ -70,6 +70,7 @@ def mark(workspace: Path, record: Path | None = None) -> None:
     and a flush that fails stops the journal from being written. Cost: one directory
     flush more per folder created (the first install), plus one per marker.
     """
+    from apm_cli.install import read_set
     from apm_cli.utils.path_security import folder_without_links, status_or_none
 
     if _linked_modules(workspace):
@@ -80,6 +81,7 @@ def mark(workspace: Path, record: Path | None = None) -> None:
         missing.append(folder)
         folder = folder.parent
     if missing:
+        read_set.creates(path.parent)  # clear() removes it again: the run leaves nothing
         path.parent.mkdir(parents=True)
         _CREATED.add(path.parent)
         for created in reversed(missing):  # each new folder's entry in its parent
@@ -88,8 +90,6 @@ def mark(workspace: Path, record: Path | None = None) -> None:
         _fsync_dir(path.parent.parent)
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     flags |= getattr(os, "O_NONBLOCK", 0)
-    from apm_cli.install import read_set
-
     read_set.creates(path)  # a no-op re-pass marks and clears: it leaves nothing (#6649)
     # apm_modules held open without following a link, through the write and its flush.
     with (

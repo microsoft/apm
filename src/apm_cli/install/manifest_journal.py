@@ -143,16 +143,17 @@ def _retire(path: Path, record: dict[str, Any]) -> None:
 
 def _remove(path: Path) -> None:
     """Delete the record and, like a discarded deploy journal, its parent once empty."""
+    from apm_cli.install import read_set
+    from apm_cli.install.locking import release_record_owner
     from apm_cli.utils.realpath_win import release_held
 
     _abandon_in_process(path)
     with (
         contextlib.suppress(FileNotFoundError),
         folder_without_links(path.parent.parent, path.parent) as store,
+        read_set.holding(store, path.parent),  # judged by the path it names (#6649)
     ):
         unlink_in(store, path)  # never through a linked store (#6649)
-    from apm_cli.install.locking import release_record_owner
-
     release_record_owner(path)
     with contextlib.suppress(OSError):
         release_held(path.parent)
@@ -596,8 +597,7 @@ def _forget_manifest_reads() -> None:
 
 
 def _regular_or_none(path: Path) -> bytes | None:
-    """apm.yml's bytes through any link, never blocking: ``None`` when it is missing or
-    no regular file (a FIFO put there), as a non-file read before (#6649)."""
+    """apm.yml's bytes through any link, never blocking; ``None`` if missing or not a file."""
     try:
         return read_regular_or_none(path, follow_links=True)
     except NotRegularFileError:
