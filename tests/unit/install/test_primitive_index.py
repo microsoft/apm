@@ -55,7 +55,7 @@ def test_a_link_out_of_the_package_is_indexed_without_reading_its_target(tmp_pat
     assert package_primitive_index(package, "pkg") == before
 
 
-def test_without_an_old_copy_only_recorded_kinds_are_compared_by_name() -> None:
+def test_without_an_old_copy_skills_and_agents_compare_by_name_and_mcp_does_not() -> None:
     new = {("skill", "keep"): "1", ("skill", "new"): "2", ("mcp", "srv"): "3"}
 
     changes = diff_primitives(None, new, {("skill", "keep"), ("agent", "gone")})
@@ -64,6 +64,7 @@ def test_without_an_old_copy_only_recorded_kinds_are_compared_by_name() -> None:
     assert changes.removed == (("agent", "gone"),)
     assert changes.changed == ()
     assert changes.compared is False
+    assert changes.uncompared == ("mcp",)
 
 
 def _agents_linked_to(package: Path, target: Path) -> None:
@@ -148,7 +149,7 @@ def test_a_by_name_listing_never_claims_a_hook_was_added_or_removed() -> None:
     rendered = render_plan_text(UpdatePlan(entries=(entry,))).splitlines()
 
     assert (changes.added, changes.removed, changes.uncompared) == ((), (), ("hook",))
-    assert "      hooks: not compared (deployed under target names)" in rendered
+    assert "      hooks: not compared (no lockfile name to match)" in rendered
     assert not [line for line in rendered if "events" in line]
 
 
@@ -207,3 +208,78 @@ def test_a_native_skill_lists_its_promoted_children_as_their_own_skills(tmp_path
 
     assert ("skill", "one") in old and ("skill", "pkg") in old
     assert (changes.added, changes.changed) == ((("skill", "two"),), ())
+
+
+def test_a_by_name_listing_adds_the_first_primitive_of_a_new_kind() -> None:
+    new = {("skill", "keep"): "1", ("agent", "first"): "2"}
+
+    changes = diff_primitives(None, new, {("skill", "keep")})
+
+    assert changes.added == (("agent", "first"),)
+    assert changes.uncompared == ()
+
+
+def _walked_skill(repo: Path, relative: str, extra: str = "") -> None:
+    folder = repo / relative
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        f"---\nname: {folder.name}\ndescription: s\n{extra}---\n# {folder.name}\n",
+        encoding="utf-8",
+    )
+
+
+def test_a_walked_bundle_resolves_a_named_internal_skill_as_deployment_does(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "skills-repo"
+    _walked_skill(repo, ".agents/skills/ready")
+    _walked_skill(repo, ".agents/skills/wip", "metadata:\n  internal: true\n")
+
+    assert set(package_primitive_index(repo, "skills-repo")) == {("skill", "ready")}
+    assert set(package_primitive_index(repo, "skills-repo", ["wip"])) == {("skill", "wip")}
+
+
+def test_a_walked_bundle_replays_the_skill_set_its_lock_row_recorded(tmp_path: Path) -> None:
+    repo = tmp_path / "skills-repo"
+    _walked_skill(repo, ".claude/skills/review")
+    _walked_skill(repo, ".claude/skills/later")
+
+    recorded = {"review": ".claude/skills/review"}
+    index = package_primitive_index(repo, "skills-repo", None, recorded)
+
+    assert set(index) == {("skill", "review")}
+    assert set(package_primitive_index(repo, "skills-repo")) == {
+        ("skill", "review"),
+        ("skill", "later"),
+    }
+
+
+def test_a_native_skill_ignores_a_child_selection_as_deployment_does(tmp_path: Path) -> None:
+    package = _native_skill_package(tmp_path / "pkg", ("one", "two"))
+
+    index = package_primitive_index(package, "pkg", ["one"])
+
+    assert {("skill", "pkg"), ("skill", "one"), ("skill", "two")} <= set(index)
+
+
+def _js_hook_package(root: Path, module_type: str) -> Path:
+    import json
+
+    (root / ".apm" / "hooks").mkdir(parents=True)
+    (root / ".apm" / "hooks" / "check.js").write_text("console.log(1)\n", encoding="utf-8")
+    entry = {"hooks": [{"type": "command", "command": "node ./check.js"}]}
+    (root / ".apm" / "hooks" / "guard.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [entry]}}), encoding="utf-8"
+    )
+    (root / "package.json").write_text(json.dumps({"type": module_type}), encoding="utf-8")
+    return root
+
+
+def test_a_js_hook_whose_module_type_changed_is_a_changed_hook(tmp_path: Path) -> None:
+    old = package_primitive_index(_js_hook_package(tmp_path / "a" / "pkg", "commonjs"), "pkg")
+    new = package_primitive_index(_js_hook_package(tmp_path / "b" / "pkg", "module"), "pkg")
+    same = package_primitive_index(_js_hook_package(tmp_path / "c" / "pkg", "commonjs"), "pkg")
+
+    assert ("hook", "guard") in old
+    assert diff_primitives(old, new).changed == (("hook", "guard"),)
+    assert diff_primitives(old, same).changed == ()

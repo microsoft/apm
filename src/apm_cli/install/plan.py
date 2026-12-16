@@ -144,10 +144,11 @@ class PrimitiveChanges:
     uncompared: tuple[str, ...] = ()
 
 
-# A deployed hook file is named by its target, not its source: Copilot writes
-# ``<package>-<stem>.json`` (integration/copilot_hook_paths.copilot_hook_target),
-# so a lockfile row never names the source hook a package index does.
-_NAMED_BY_TARGET = frozenset({"hook"})
+# Kinds a lockfile row cannot name as the package index does: a deployed hook
+# file is named by its target (Copilot's ``<package>-<stem>.json``,
+# integration/copilot_hook_paths.copilot_hook_target), and an MCP server is a
+# config entry, never a deployed file row.
+_NOT_NAMED_BY_ROWS = frozenset({"hook", "mcp"})
 
 
 def diff_primitives(
@@ -158,10 +159,10 @@ def diff_primitives(
     """Compare a dependency's old and new primitive indexes (pure)."""
     if old_index is None:
         named = frozenset(old_names)
-        uncompared = {kind for kind, _ in named} & _NAMED_BY_TARGET
-        recorded = {key for key in named if key[0] not in _NAMED_BY_TARGET}
-        kinds = {kind for kind, _ in recorded}
-        new_keys = {key for key in new_index if key[0] in kinds}
+        present = {kind for kind, _ in (*named, *new_index)}
+        recorded = {key for key in named if key[0] not in _NOT_NAMED_BY_ROWS}
+        new_keys = {key for key in new_index if key[0] not in _NOT_NAMED_BY_ROWS}
+        uncompared = present & _NOT_NAMED_BY_ROWS
         return PrimitiveChanges(
             added=tuple(sorted(new_keys - recorded)),
             removed=tuple(sorted(recorded - set(new_index))),
@@ -625,7 +626,7 @@ def _primitive_change_lines(changes: PrimitiveChanges) -> list[str]:
     if not changes.compared:
         lines.append("      local copy differs from apm.lock.yaml; listing by name")
         for kind in changes.uncompared:
-            lines.append(f"      {KIND_LABELS[kind]}: not compared (deployed under target names)")
+            lines.append(f"      {KIND_LABELS[kind]}: not compared (no lockfile name to match)")
     elif not lines:
         lines.append("      no primitive changes")
     return lines

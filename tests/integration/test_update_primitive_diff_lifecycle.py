@@ -54,7 +54,7 @@ def _instruction(marker: str) -> str:
     return f"---\napplyTo: '**'\ndescription: rules\n---\n# {marker}\n"
 
 
-def _world(root: Path, binary: Path) -> _World:
+def _world(root: Path, binary: Path, skills: tuple[str, ...] = ()) -> _World:
     """One branch-tracking dependency at v1: skill keep, agent old-agent, instruction rules."""
     isolated = IsolatedApmEnvironment.create(root, base_env=dict(os.environ))
     environment = isolated.subprocess_env()
@@ -70,7 +70,14 @@ def _world(root: Path, binary: Path) -> _World:
     environment = repositories.url_rewrite_subprocess_env_many(((repository, url),))
     consumer = LocalPackageFactory(isolated.work_root).create(
         "primitive-diff-consumer",
-        dependencies=({"git": url, "ref": "main", "alias": "toolkit"},),
+        dependencies=(
+            {
+                "git": url,
+                "ref": "main",
+                "alias": "toolkit",
+                **({"skills": list(skills)} if skills else {}),
+            },
+        ),
         targets=("claude",),
     )
     return _World(binary, environment, consumer, repositories, repository)
@@ -114,8 +121,8 @@ def _plan_lines(stdout: str) -> list[str]:
     return [line.strip() for line in stdout.splitlines()]
 
 
-def _installed(tmp_path: Path, binary: Path) -> _World:
-    built = _world(tmp_path / "lifecycle", binary)
+def _installed(tmp_path: Path, binary: Path, skills: tuple[str, ...] = ()) -> _World:
+    built = _world(tmp_path / "lifecycle", binary, skills)
     installed = _apm(built, "install", *_TARGET)
     assert installed.returncode == 0, installed.stdout + installed.stderr
     return built
@@ -230,4 +237,25 @@ def test_update_with_an_edited_local_copy_lists_by_name_without_phantom_changes(
     lines = _plan_lines(preview.stdout)
     assert lines.count(_BY_NAME) == 1, preview.stdout
     assert not any(line.startswith(("skills:", "agents:", "instructions:")) for line in lines)
+    assert "no primitive changes" not in lines, preview.stdout
+
+
+def test_update_previews_the_new_copy_under_the_manifest_skills_selection(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The old copy is read under the lock's selection, the new one under the manifest's."""
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    world = _installed(tmp_path, apm_binary_path, skills=("keep",))
+    manifest = load_yaml(world.consumer.manifest_path)
+    for dependency in manifest["dependencies"]["apm"]:
+        dependency["skills"] = ["*"]
+    dump_yaml(manifest, world.consumer.manifest_path)
+    _publish_v2(world)
+
+    preview = _apm(world, "update", "--dry-run", *_TARGET)
+
+    assert preview.returncode == 0, preview.stdout + preview.stderr
+    lines = _plan_lines(preview.stdout)
+    assert "skills: +new-skill" in lines, preview.stdout
     assert "no primitive changes" not in lines, preview.stdout

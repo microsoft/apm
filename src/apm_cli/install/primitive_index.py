@@ -13,8 +13,9 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
+from types import SimpleNamespace
 
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
 from apm_cli.utils.paths import portable_relpath
@@ -92,18 +93,47 @@ def _native_skill(root: Path, name: str) -> PrimitiveIndex:
     return found
 
 
-def _skills(root: Path, name: str) -> PrimitiveIndex:
+def _skills(
+    root: Path,
+    name: str,
+    skill_subset: Iterable[object] | None,
+    recorded_skill_paths: Mapping[str, str] | None,
+) -> PrimitiveIndex:
+    """The skills *root* deploys under *skill_subset*, routed as deployment routes them."""
+    from apm_cli.integration.skill_discovery import (
+        SkillReplayError,
+        resolved_skill_paths,
+        walks_package,
+    )
     from apm_cli.integration.skill_integrator import SkillIntegrator
+    from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+    from apm_cli.models.validation import PackageType, detect_package_type
 
     if (root / "SKILL.md").is_file():
+        # Deployment ignores a selection for a native skill: the root and every child deploy.
         return _native_skill(root, name)
-    from apm_cli.models.validation import detect_package_type
-
     # The package type routes skill discovery: a skill repository's bundle
     # (.claude/skills/<x>, a nested container) and a plugin's normalized skills.
     package_type, _ = detect_package_type(root)
+    if package_type is PackageType.SKILL_BUNDLE and walks_package(root):
+        # A walked bundle resolves the selection itself (a shadowed or internal
+        # copy it names), from the set the lock row recorded when it applies.
+        recorded = SimpleNamespace(
+            locked_skill_paths=None if recorded_skill_paths is None else dict(recorded_skill_paths)
+        )
+        try:
+            paths = resolved_skill_paths(root, list(skill_subset or ()) or None, recorded)
+        except SkillReplayError:
+            paths = {}
+    else:
+        tokens = skill_subset_filter_tokens(skill_subset)
+        paths = {
+            skill: folder
+            for skill, folder in SkillIntegrator.skill_source_paths(root, package_type).items()
+            if tokens is None or skill in tokens
+        }
     found: PrimitiveIndex = {}
-    for skill, folder in sorted(SkillIntegrator.skill_source_paths(root, package_type).items()):
+    for skill, folder in sorted(paths.items()):
         digest = _folder_digest(root, folder)
         if digest:
             found[("skill", skill)] = digest
@@ -179,14 +209,32 @@ def _hooks(root: Path, name: str) -> PrimitiveIndex:
         selection = HookIntegrator.select_deployable_hook_sources(
             root, tuple(KNOWN_TARGETS), hook_files=[descriptor]
         )
+        deployed = sorted(selection.files - {descriptor})
         parts = [_file_digest(root, descriptor)]
-        parts += [_file_digest(root, f) for f in sorted(selection.files - {descriptor})]
+        parts += [_file_digest(root, f) for f in deployed]
+        parts += _module_types(root, descriptor, deployed)
         if parts[0] is not None and None not in parts:
             joined = "\0".join(part for part in parts if part is not None)
             found[("hook", _strip(descriptor.name, ".json"))] = hashlib.sha256(
                 joined.encode("ascii")
             ).hexdigest()
     return found
+
+
+def _module_types(root: Path, descriptor: Path, deployed: list[Path]) -> list[str]:
+    """The Node module type each deployed hook root runs under (its governing ``package.json``).
+
+    The hook owner writes that type into the deployed sidecar, so a
+    ``commonjs`` to ``module`` switch changes the hook even when no deployed byte does.
+    """
+    from apm_cli.integration.hook_bundle import _hook_module_type, _hook_source_root
+
+    roots = {_hook_source_root(root, descriptor.parent, path) for path in deployed}
+    return [
+        f"{portable_relpath(r, root)}={_hook_module_type(root, r)}"
+        for r in sorted(roots)
+        if _contained(root, r)
+    ]
 
 
 def _files(root: Path, name: str) -> PrimitiveIndex:
@@ -233,7 +281,10 @@ def _mcp_servers(root: Path) -> PrimitiveIndex:
 
 
 def package_primitive_index(
-    package_path: Path, name: str, skill_subset: Iterable[object] | None = None
+    package_path: Path,
+    name: str,
+    skill_subset: Iterable[object] | None = None,
+    recorded_skill_paths: Mapping[str, str] | None = None,
 ) -> PrimitiveIndex:
     """Return ``{(kind, name): digest}`` for every primitive *package_path* deploys.
 
@@ -241,15 +292,8 @@ def package_primitive_index(
     *skill_subset* is the dependency's ``skills:`` selection; the selection
     owner decides which skills it keeps (``["*"]`` and source-relative names).
     """
-    from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
-
     root = Path(package_path)
     if root.is_symlink() or not root.is_dir():
         return {}
-    tokens = skill_subset_filter_tokens(skill_subset)
-    skills = {
-        key: digest
-        for key, digest in _skills(root, name).items()
-        if tokens is None or key[1] in tokens
-    }
+    skills = _skills(root, name, skill_subset, recorded_skill_paths)
     return {**skills, **_files(root, name), **_mcp_servers(root)}

@@ -117,6 +117,7 @@ def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: Upd
     it matches the hash the lock records (the install's own check); a missing
     or differing copy falls back to the lockfile rows, by name.
     """
+    from apm_cli.install.package_resolution import effective_dependency_selection
     from apm_cli.install.plan import diff_primitives
     from apm_cli.install.primitive_index import package_primitive_index
     from apm_cli.lens.apm_layers import recorded_primitive_names
@@ -139,17 +140,22 @@ def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: Upd
         if prior is not None and not _matches_lock(prior, locked):
             prior = None
 
-        def index(root, name=path.name, subset=locked.skill_subset):
-            return package_primitive_index(root, name, subset)
+        # Each side under its own selection: the lock row's for the old copy, and
+        # the one deployment applies (effective_dependency_selection) for the new.
+        new_subset = effective_dependency_selection(dependency, ctx, package_root=path).skill_subset
 
         old_names = {
             ("prompt" if kind == "command" else kind, name)
             for kind, name in recorded_primitive_names(locked.deployed_files, user_scope=user_scope)
             if kind != "canvas"
         }
-        changes[key] = diff_primitives(
-            index(prior) if prior is not None else None, index(path), old_names
+        old_index = (
+            package_primitive_index(prior, path.name, locked.skill_subset, locked.skill_paths)
+            if prior is not None
+            else None
         )
+        new_index = package_primitive_index(path, path.name, new_subset)
+        changes[key] = diff_primitives(old_index, new_index, old_names)
     return changes
 
 
