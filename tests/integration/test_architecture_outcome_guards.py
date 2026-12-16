@@ -670,8 +670,17 @@ def test_an_archive_bundle_install_leaves_no_extraction_behind(
 
     result = CliRunner().invoke(cli, ["install", archive.name, "--target", "copilot"])
 
+    # Pinned to main's transcript: the bundle path, not the bootstrap, handles --target.
     assert result.exit_code == 0, result.output
-    assert "Installed 1 file(s) from local bundle" in result.output
+    assert result.output.splitlines() == [
+        "[>] Installing local bundle from bundle.tar.gz",
+        "[!] Bundle has no apm.lock.yaml -- skipping integrity check. It was produced by an "
+        "older APM version or by another tool; repack it with 'apm pack' to embed an "
+        "integrity manifest.",
+        "[*] Created apm.yml",
+        "[*] Installed 1 file(s) from local bundle",
+        "  |-- 1 file(s) deployed -> .agents/skills/",
+    ]
     assert list(temp_root.iterdir()) == []
 
 
