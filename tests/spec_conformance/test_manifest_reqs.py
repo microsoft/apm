@@ -548,6 +548,81 @@ def test_consumer_refuses_two_local_sources_on_one_destination(tmp_path):
     assert not modules.exists()
 
 
+def _remote_declarer(tmp_path, source):
+    from apm_cli.deps.apm_resolver import APMDependencyResolver
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    modules = tmp_path / "apm_modules"
+    parent = DependencyReference.parse("microsoft/mono/packages/frontend#feature")
+    parent.get_install_path(modules).mkdir(parents=True)
+    package = APMPackage(name="frontend", version="1.0.0")
+    package.source = source
+    package.source_path = parent.get_install_path(modules)
+    return APMDependencyResolver(apm_modules_dir=modules), parent, package
+
+
+# Known gaps of the CLI against proposed 0.1.93 (#2818): strict, so each goes green
+# only when the implementation conforms, and the fix flips it in the same commit.
+@_AHEAD_0193
+@pytest.mark.xfail(
+    reason="#2818 (e)(4): the declarer is classified by a source-string heuristic, "
+    "so an unrecognised source counts as local and its local path is not refused",
+    strict=True,
+)
+def test_consumer_refuses_local_paths_from_a_declarer_of_unknown_kind(tmp_path):
+    """Clause (e)(4) of proposed 0.1.93: a declarer of any kind other than registry,
+    git or a registered local catalog refuses every local-path entry it declares."""
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    resolver, parent, package = _remote_declarer(tmp_path, "mystery-kind")
+    child = DependencyReference.parse("../shared")
+
+    assert resolver.expand_transitive_declaration(parent, package, child) is None
+
+
+@_AHEAD_0193
+@pytest.mark.xfail(
+    reason="#2818 (e)(2): with no full resolved commit the same-repository child "
+    "keeps the declarer's symbolic selector",
+    strict=True,
+)
+def test_consumer_never_fetches_a_same_repo_child_at_a_moving_selector(tmp_path):
+    """Clause (e)(2) of proposed 0.1.93: with no full resolved commit for the
+    declarer, the same-repository child is refused or pinned to a full commit, never
+    fetched at the declarer's symbolic ref."""
+    from apm_cli.deps.revision_pins import is_full_revision_pin
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    resolver, parent, package = _remote_declarer(tmp_path, "microsoft/mono")
+    sibling = resolver.expand_transitive_declaration(
+        parent, package, DependencyReference.parse("../shared")
+    )
+
+    assert sibling is None or is_full_revision_pin(sibling.reference), sibling.reference
+
+
+@_AHEAD_0193
+@pytest.mark.xfail(
+    reason="#2818 (e): the refusal diagnostic interpolates the path guard's message, "
+    "which carries resolved filesystem locations",
+    strict=True,
+)
+def test_consumer_refusal_diagnostic_names_no_filesystem_location(tmp_path, capsys):
+    """Clause (e) of proposed 0.1.93: a refusal names the declared path and the
+    declaring package and never includes a resolved filesystem location."""
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    resolver, parent, package = _remote_declarer(tmp_path, "microsoft/mono")
+    child = DependencyReference.parse("../../../outside")
+
+    assert resolver._expand_or_reject_remote_parent_local_path(parent, package, child) is None
+    captured = capsys.readouterr()
+    diagnostic = " ".join((captured.out + captured.err).split())
+    assert "'../../../outside'" in diagnostic and "'frontend'" in diagnostic, diagnostic
+    for location in {str(tmp_path), str(tmp_path.resolve())}:
+        assert location not in diagnostic, diagnostic
+
+
 @pytest.mark.req("req-mf-017")
 def test_producer_publishes_apm_yml_at_repo_root():
     assert_spec_contains("apm.yml")
