@@ -1,0 +1,72 @@
+"""The credential values this process resolved: one registry (#6768).
+
+Every point that resolves a credential calls :func:`register_secret` with the
+value. The redaction owner (``credential_rendering.redact_secrets``) masks
+every registered value, and every form APM builds from it, in any text it
+renders, whatever the value's shape. A value shorter than
+:data:`MIN_SECRET_LENGTH` is not registered: masking it would rewrite ordinary
+words. Cost: one ``str`` scan per registered form per rendered text (one to
+five values in a run); nothing when no credential was resolved.
+"""
+
+from __future__ import annotations
+
+import threading
+from urllib.parse import quote
+
+MIN_SECRET_LENGTH = 8
+
+# Basic-auth users APM pairs a token with (auth.py ``_build_git_env``): GitHub,
+# GitLab, and an empty user for Azure DevOps PATs.
+_BASIC_USERS = ("x-access-token", "oauth2", "")
+
+_lock = threading.Lock()
+_forms: frozenset[str] = frozenset()
+_longest_first: tuple[str, ...] = ()
+
+
+def secret_forms(value: str, username: str | None = None) -> frozenset[str]:
+    """*value* and the forms APM builds from it: URL-encoded and Basic-auth base64."""
+    import base64
+
+    forms = {value, quote(value, safe="")}
+    for user in {*_BASIC_USERS, username or ""}:
+        forms.add(base64.b64encode(f"{user}:{value}".encode()).decode("ascii"))
+    return frozenset(form for form in forms if len(form) >= MIN_SECRET_LENGTH)
+
+
+def register_secret(value: object, *, username: str | None = None) -> None:
+    """Remember a resolved credential *value* so no output ever shows it."""
+    global _forms, _longest_first
+    if not isinstance(value, str) or len(value) < MIN_SECRET_LENGTH:
+        return
+    forms = secret_forms(value, username)
+    with _lock:
+        if forms <= _forms:
+            return
+        _forms = _forms | forms
+        _longest_first = tuple(sorted(_forms, key=len, reverse=True))
+
+
+def mask_registered(text: str, mask: str) -> str:
+    """*text* with every registered value (and its forms) replaced by *mask*."""
+    forms = _longest_first
+    if not forms or not text:
+        return text
+    for form in forms:
+        if form in text:
+            text = text.replace(form, mask)
+    return text
+
+
+def registered_secret_count() -> int:
+    """How many distinct forms are registered (never the values)."""
+    return len(_forms)
+
+
+def clear_registered_secrets() -> None:
+    """Forget every registered value (tests)."""
+    global _forms, _longest_first
+    with _lock:
+        _forms = frozenset()
+        _longest_first = ()

@@ -35,6 +35,7 @@ from apm_cli.utils.github_host import (
     is_github_hostname,
     is_valid_fqdn,
 )
+from apm_cli.utils.secret_registry import register_secret
 
 logger = logging.getLogger(__name__)
 
@@ -368,6 +369,7 @@ class GitHubTokenManager:
                 return None
             if username is not None and not _is_valid_credential_username(username):
                 username = None
+            register_secret(password, username=username)
             return GitHelperCredential(
                 host=host,
                 port=port,
@@ -486,6 +488,7 @@ class GitHubTokenManager:
 
             token = result.stdout.strip()
             if token and GitHubTokenManager._is_valid_credential_token(token):
+                register_secret(token)
                 return token
             return None
         except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:
@@ -528,7 +531,10 @@ class GitHubTokenManager:
             env = os.environ
 
         source = self.get_token_env_var_for_purpose(purpose, env)
-        return env[source] if source is not None else None
+        if source is None:
+            return None
+        register_secret(env[source])
+        return env[source]
 
     def get_token_env_var_for_purpose(
         self, purpose: str, env: dict[str, str] | None = None
@@ -641,6 +647,7 @@ class GitHubTokenManager:
             for token_var in token_vars:
                 if env.get(token_var):
                     tokens[token_var] = env[token_var]
+                    register_secret(env[token_var])
         return tokens
 
     def _setup_copilot_tokens(self, env: dict[str, str], available_tokens: dict[str, str]):

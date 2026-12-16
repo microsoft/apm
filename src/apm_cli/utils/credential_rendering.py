@@ -116,7 +116,13 @@ _CREDENTIAL_KEY_SUFFIXES = ("-token", "_token", "-password", "_password", "-secr
 
 
 def redact_secrets(text: str) -> str:
-    """Replace credential-shaped substrings in *text* with ``[REDACTED]``."""
+    """Replace every resolved credential value, and every credential-shaped substring,
+    in *text* with ``[REDACTED]``."""
+    # Only a resolution point imports the registry, so a run that resolved no
+    # credential never loads it (``apm list`` keeps its import budget).
+    registry = sys.modules.get("apm_cli.utils.secret_registry")
+    if registry is not None:
+        text = registry.mask_registered(text, REDACTED)
     flagged = _SECRET_FLAG_RE.sub(lambda match: f"{match.group(1)}{match.group(2)}{REDACTED}", text)
     return SECRET_RE.sub(REDACTED, flagged)
 

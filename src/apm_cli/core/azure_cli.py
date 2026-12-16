@@ -26,6 +26,8 @@ import threading
 import time
 from datetime import UTC, datetime
 
+from apm_cli.utils.secret_registry import register_secret
+
 # ---------------------------------------------------------------------------
 # Exceptions
 # ---------------------------------------------------------------------------
@@ -182,6 +184,7 @@ class AzureCliBearerProvider:
                 self._last_error = exc
                 raise
             self._last_error = None
+            register_secret(token)
             self._cache[self.ADO_RESOURCE_ID] = (token, expires_at)
             return token
 

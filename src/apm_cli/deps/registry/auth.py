@@ -30,6 +30,7 @@ from typing import Any
 from ...core.catalog_credentials import credential_env_suffix
 from ...models.dependency.reference import DependencyReference
 from ...utils.credential_rendering import redact_url_userinfo
+from ...utils.secret_registry import register_secret
 
 
 @dataclass(frozen=True)
@@ -104,11 +105,13 @@ def resolve_registry_token(registry_name: str) -> str | None:
     """Look up the Bearer token for *registry_name*: env var first, then config.json."""
     token = os.environ.get(_env_key(registry_name))
     if token:
+        register_secret(token)
         return token
     from ...config import get_registry_config
 
     cfg = get_registry_config(registry_name)
     if cfg and isinstance(cfg.get("token"), str) and cfg["token"]:
+        register_secret(cfg["token"])
         return cfg["token"]
     return None
 
@@ -125,6 +128,7 @@ def resolve_registry_basic(
     pwd = os.environ.get(_env_key_pass(registry_name))
     if user is None or pwd is None:
         return None, None
+    register_secret(pwd, username=user)
     return user, pwd
 
 

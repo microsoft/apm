@@ -44,6 +44,7 @@ from urllib.parse import urlparse
 from apm_cli.core.deprecations import deprecation_message
 
 from ..utils.credential_rendering import redact_url_userinfo
+from ..utils.secret_registry import register_secret
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockedDependency
@@ -164,6 +165,7 @@ class RegistryConfig:
         port = None if origin[2] == default_port(parsed.scheme) else origin[2]
 
         token = os.environ.get("PROXY_REGISTRY_TOKEN") or _read_deprecated_token()
+        register_secret(token)
 
         if token and not http_token_allowed(parsed.scheme, host):
             _warn_http_token_withheld(url)

@@ -21,18 +21,6 @@ pytestmark = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def _fresh_registry():
-    try:
-        from apm_cli.utils import secret_registry
-    except ImportError:  # the red run, before the owner exists
-        yield
-        return
-    secret_registry.clear_registered_secrets()
-    yield
-    secret_registry.clear_registered_secrets()
-
-
 def _random_secret() -> str:
     """A value no credential pattern recognises; '+', '/' and '=' change when URL-encoded."""
     return f"q{secrets.token_hex(5)}+{secrets.token_hex(4)}/z{secrets.token_hex(3)}="

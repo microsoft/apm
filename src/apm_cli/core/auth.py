@@ -84,6 +84,7 @@ from apm_cli.utils.github_host import (
     is_gitlab_hostname,
     strict_credential_host,
 )
+from apm_cli.utils.secret_registry import register_secret
 
 if TYPE_CHECKING:
     from apm_cli.models.dependency.reference import DependencyReference
@@ -220,6 +221,9 @@ class AuthContext:
     )
     # Helper-returned username; ADO Basic headers use ``username:password``.
     username: str | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        register_secret(self.token, username=self.username)
 
 
 # ---------------------------------------------------------------------------
@@ -1409,6 +1413,7 @@ class AuthResolver:
             # Azure DevOps Server does not support Entra OAuth credentials.
             pat = os.environ.get("ADO_APM_PAT")
             if pat:
+                register_secret(pat)
                 return pat, "ADO_APM_PAT", "basic"
             if not self._supports_ado_bearer(host_info.host):
                 return None, "none", "basic"
@@ -1548,6 +1553,7 @@ class AuthResolver:
             return None
         token = os.environ.get(per_org) if per_org else None
         if token:
+            register_secret(token)
             return token, per_org, "basic"
         token = self._token_manager.get_token_for_purpose(purpose)
         if token:
