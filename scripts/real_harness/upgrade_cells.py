@@ -104,6 +104,9 @@ STEPS = (*STEPS, *SHARED_STEPS)
 # shared_marketplace_report): different plugin bytes ([!]) or the same ([i]).
 SHARED_WARN = "another checkout of this project with different plugins"
 SHARED_INFO = "another checkout of this project with the same plugins"
+# The [!] says where hooks run (#6755, record 7763696654): files and skills load
+# from this checkout, hooks from the last-session checkout.
+SHARED_HOOKS = "but run plugin hooks from "
 
 
 def _digest(root: Path, skip: tuple[str, ...] = (".git",)) -> dict[str, str]:
@@ -140,8 +143,16 @@ def paths_outside(seen: dict) -> list[str] | None:
 
 
 def shared_reports(output: str) -> dict[str, int]:
-    """How often an install named another checkout's entry, by kind (#6431)."""
-    return {"warn": output.count(SHARED_WARN), "info": output.count(SHARED_INFO)}
+    """How often an install named another checkout's entry, by kind (#6431).
+
+    Whitespace is collapsed first: the console wraps a long line at COLUMNS.
+    """
+    text = " ".join(output.split())
+    return {
+        "warn": text.count(SHARED_WARN),
+        "info": text.count(SHARED_INFO),
+        "hooks": text.count(SHARED_HOOKS),
+    }
 
 
 def split_verdict(own: str, hooks_from: str, seen: dict) -> tuple[str, str]:

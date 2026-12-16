@@ -606,11 +606,15 @@ def test_a_split_session_loads_own_files_and_the_last_sessions_hooks(tmp_path: P
 
 
 def test_shared_reports_count_each_kind_of_other_checkout_line() -> None:
-    warn = f"[!] x lists marketplace 'm' at /a, {upgrade_cells.SHARED_WARN}. Sessions ..."
+    warn = (
+        f"[!] x lists marketplace 'm' at /a, {upgrade_cells.SHARED_WARN}. Sessions started\n"
+        "    in this checkout load its own plugin files and skills but run plugin hooks\n"
+        "    from /a, the last checkout a Claude Code session ran in."
+    )
     info = f"[i] x lists marketplace 'm' at /a, {upgrade_cells.SHARED_INFO}, so ..."
-    assert upgrade_cells.shared_reports(warn) == {"warn": 1, "info": 0}
-    assert upgrade_cells.shared_reports(info) == {"warn": 0, "info": 1}
-    assert upgrade_cells.shared_reports("[+] installed") == {"warn": 0, "info": 0}
+    assert upgrade_cells.shared_reports(warn) == {"warn": 1, "info": 0, "hooks": 1}
+    assert upgrade_cells.shared_reports(info) == {"warn": 0, "info": 1, "hooks": 0}
+    assert upgrade_cells.shared_reports("[+] installed") == {"warn": 0, "info": 0, "hooks": 0}
 
 
 def test_committed_shared_home_rows_pin_the_other_checkout_reports() -> None:
@@ -619,9 +623,9 @@ def test_committed_shared_home_rows_pin_the_other_checkout_reports() -> None:
     )["cells"]
     rows = {step: expected[f"claude-upgrade-{step}-project"] for step in upgrade_cells.SHARED_STEPS}
     assert all(row["verdict"] == "LOADS" and "issue" not in row for row in rows.values())
-    assert rows["shared-different"]["reports"] == {"warn": 1, "info": 0}
-    assert rows["shared-identical"]["reports"] == {"warn": 0, "info": 1}
-    assert expected["claude-upgrade-v1-project"]["reports"] == {"warn": 0, "info": 0}
+    assert rows["shared-different"]["reports"] == {"warn": 1, "info": 0, "hooks": 1}
+    assert rows["shared-identical"]["reports"] == {"warn": 0, "info": 1, "hooks": 0}
+    assert expected["claude-upgrade-v1-project"]["reports"] == {"warn": 0, "info": 0, "hooks": 0}
 
 
 TOKEN = "github_pat_" + "A1b2C3d4E5" * 8 + "xyz"
