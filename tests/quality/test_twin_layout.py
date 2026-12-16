@@ -22,6 +22,8 @@ import pytest
 from tests.lifecycle.journeys import twins
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
+RATCHET_TEST_SCOPE = "repository"
+
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-journey.twin_fidelity")]
 
 SAMPLE = twins.SAMPLE_PACKAGE.slug
