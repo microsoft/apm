@@ -867,8 +867,17 @@ def test_a_registry_apm_cannot_read_gives_no_report_and_names_no_file(
     elif flaw == "relative-config-dir":
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", "relative/claude")
 
+    def state() -> tuple[bool, bool, bytes | None]:
+        return (
+            registry.exists(),
+            registry.is_dir(),
+            registry.read_bytes() if registry.is_file() else None,
+        )
+
+    before = state()
+
     assert shared_marketplace_report(_NAME, env, {}) is None
-    assert not registry.is_file() or registry.read_text(encoding="utf-8") == "{not json\n"
+    assert state() == before  # read only: nothing created, deleted or rewritten
 
 
 def _opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -925,12 +934,38 @@ def test_the_report_fingerprints_the_other_copy_only_when_the_paths_differ(
 
     _plugin(env, "kit", "v2\n")
     other = _other_checkout(tmp_path, "v1\n")
+    _catalog(env)
+    _catalog(other)  # same catalog bytes, so the comparison reaches the fingerprint
+    fingerprints = _fingerprints(env)
     before = _registry(tmp_path).read_bytes()
     seen = _opened(monkeypatch)
 
-    report = shared_marketplace_report(_NAME, env, {"kit": "a-fingerprint"})
+    report = shared_marketplace_report(_NAME, env, fingerprints)
 
     assert report is not None and report.level == "warning", report
     assert seen.count(str(_registry(tmp_path))) == 1, seen
-    assert any(path.startswith(str(other)) for path in seen), seen
+    assert any(path.startswith(str(other / "kit")) for path in seen), seen
+    assert not any(path.startswith(str(env / "kit")) for path in seen), seen
     assert _registry(tmp_path).read_bytes() == before  # read only
+
+
+@pytest.mark.parametrize("entry", ["this-checkout", "another-checkout"])
+def test_an_install_opens_the_registry_file_once(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    """#6431 done-when at the install entry: registering this checkout's marketplace,
+    entry already present, opens known_marketplaces.json once; the report reuses that
+    read (the read-count cell counted the helper, not the file)."""
+    _plugin(env, "kit", "v2\n")
+    if entry == "another-checkout":
+        _other_checkout(tmp_path, "v1\n")
+    else:
+        _sync_with(env, monkeypatch, claude=True)  # registers this checkout first
+    before = _registry(tmp_path).read_bytes()
+    seen = _opened(monkeypatch)
+
+    logger = _sync_with(env, monkeypatch, claude=True)
+
+    assert seen.count(str(_registry(tmp_path))) == 1, seen
+    assert _registry(tmp_path).read_bytes() == before
+    assert (len(logger.warnings) == 1) is (entry == "another-checkout"), logger.warnings
