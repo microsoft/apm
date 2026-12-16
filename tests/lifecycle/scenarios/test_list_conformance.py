@@ -19,6 +19,7 @@ the install wrote, so one assertion holds for every layout.
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import shutil
@@ -241,11 +242,33 @@ def test_hc_list_02(lifecycle_world: World, target, scope) -> None:
     file.write_bytes(original + b"\nlocal edit\n")
     file.rename(file.with_name(file.name + ".aside"))
     scene.apm("install", scene.spec, "--target", target)
+    # Negative control (#6608): the developer's set-aside copy is never touched.
+    assert file.with_name(file.name + ".aside").read_bytes() == original + b"\nlocal edit\n"
     file.with_name(file.name + ".aside").unlink()
     before, result = scene.list_json()
     scene.check_witness(
         "HC-LIST-02", before, result, Evidence(json_equal={"@apm_paths": scene.expected_paths()})
     )
+    if scene.personal and (scene.deploy_root / rel).is_dir():
+        _an_unreceipted_folder_stays_the_users(scene, target, scene.deploy_root / rel, file.name)
+
+
+def _an_unreceipted_folder_stays_the_users(scene, target, folder: Path, name: str) -> None:
+    """Negative control (#6608): the same folder with no receipt entry is the user's,
+    so the install still withholds the personal harness there: its bytes stay and
+    nothing is added to it."""
+    state = scene.world.project / ".git" / "apm" / "harness-overlay.json"
+    data = json.loads(state.read_text(encoding="utf-8"))
+    data["receipt"]["files"] = {}
+    state.write_text(json.dumps(data), encoding="utf-8")
+    shutil.rmtree(folder)
+    folder.mkdir()
+    (folder / name).write_bytes(b"the user's own skill\n")
+
+    scene.apm("install", scene.spec, "--target", target)
+
+    assert (folder / name).read_bytes() == b"the user's own skill\n"
+    assert sorted(path.name for path in folder.rglob("*")) == [name], "APM wrote into it"
 
 
 def _scope_flag(scope: str) -> tuple[str, ...]:

@@ -37,6 +37,8 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
     _lock_roots,
     _read_state,
     _receipt_roots,
+    _with_consumer,
+    _without_consumers,
     _write_state,
     committed_live_owners,
     exclude_pattern,
@@ -52,6 +54,7 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
     render_exclude,
     retire_personal,
     save_receipt,
+    stamped_digest,
     state_path,
     sync_exclude,
     tracked_paths,
@@ -530,23 +533,6 @@ def _with_readers(produced: dict, personal: set[str]) -> dict:
     return out
 
 
-def _with_consumer(entry, harness: str, digest: str, owner: str):
-    """*entry* (or a new one) with *harness* recorded as one more user of the file."""
-    if entry is None:
-        return ReceiptEntry(harness, digest, owner)
-    shared = tuple(sorted((entry.consumers | {harness}) - {entry.harness}))
-    return ReceiptEntry(entry.harness, digest, entry.owner or owner, shared)
-
-
-def _without_consumers(entry, removed: set[str]):
-    """*entry* without *removed* users; ``None`` when no personal harness uses it."""
-    left = sorted(entry.consumers - removed)
-    if not left:
-        return None
-    first = entry.harness if entry.harness in left else left[0]
-    return ReceiptEntry(first, entry.sha256, entry.owner, tuple(n for n in left if n != first))
-
-
 # --- Install wiring ----------------------------------------------------------
 
 
@@ -824,10 +810,10 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
             claimed = _retarget(record, owner)
             team.setdefault(claimed.locator.key, claimed)
             continue
-        digest = file_digest(ctx.project_root / record.locator.value)
+        digest, stamp, at = stamped_digest(ctx.project_root / record.locator.value)
         if digest is not None:
             produced[record.locator.value] = _with_consumer(
-                produced.get(record.locator.value), target, digest, record.active_owner
+                produced.get(record.locator.value), target, digest, record.active_owner, (stamp, at)
             )
     produced = _with_readers(produced, personal)
     root = ctx.project_root
@@ -915,9 +901,12 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
     if not mine:
         return files, hashes, ledger
     produced = {
-        path: ReceiptEntry(sorted(owners[path])[0], digest, ".", tuple(sorted(owners[path])[1:]))
+        path: ReceiptEntry(
+            sorted(owners[path])[0], digest, ".", tuple(sorted(owners[path])[1:]), *token
+        )
         for path in sorted(mine)
-        if (digest := file_digest(ctx.project_root / path)) is not None
+        if (stamped := stamped_digest(ctx.project_root / path))[0] is not None
+        for digest, token in ((stamped[0], stamped[1:]),)
     }
     # Every personal harness that reads a shared local output is one of its users.
     produced = _with_readers(produced, personal)
