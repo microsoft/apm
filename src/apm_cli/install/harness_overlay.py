@@ -781,11 +781,13 @@ def keep_edited_promoted(ctx, conflicts) -> list:
     A harness the team takes over hands its personal files to the team's install to
     adopt; one whose bytes no longer match its receipt is the developer's edit. That
     conflict never refuses the install: the file keeps its bytes, the skill is not
-    written over it, and the deploy names the path once. ``unmanaged_files: deny``
-    still refuses it at the commit gate, like any other file APM did not write.
+    written over it, and the deploy names the path once. Under ``unmanaged_files:
+    deny`` the conflict stands and the install refuses, never writing over the edit.
     """
     promoted = getattr(ctx, "promoted_claims", None) or {}
-    if not promoted:
+    policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
+    denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
+    if not promoted or denied:
         return list(conflicts)
     remaining, kept = [], []
     for conflict in conflicts:
