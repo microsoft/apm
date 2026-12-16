@@ -11,6 +11,7 @@ symbol: the CLI output owner (Click's ``Error:`` or ``CommandLogger.error``'s
 
 from __future__ import annotations
 
+import difflib
 from pathlib import Path
 
 import click
@@ -146,9 +147,12 @@ def render_unknown_target_error(
     # back to the raw value (or "<empty>") if stripping consumes
     # everything, so the headline remains actionable.
     display_value = value.strip("[]'\" ") or value or "<empty>"
+    close = difflib.get_close_matches(display_value, visible_sorted, n=1, cutoff=0.8)
+    did_you_mean = f"Did you mean '{close[0]}'?\n" if close else ""
     if command == "compile":
         return (
             f"Unknown target '{display_value}'\n"
+            f"{did_you_mean}"
             "\n"
             f"Valid targets: {valid_csv}\n"
             "\n"
@@ -160,6 +164,7 @@ def render_unknown_target_error(
         )
     return (
         f"Unknown target '{display_value}'\n"
+        f"{did_you_mean}"
         "\n"
         f"Valid targets: {valid_csv}\n"
         "\n"
