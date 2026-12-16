@@ -23,7 +23,8 @@ _MANIFEST = (
 
 
 def _project(tmp_path: Path, text: str = _MANIFEST) -> Path:
-    (tmp_path / "apm.yml").write_text(text, encoding="utf-8")
+    # LF bytes on every platform: APM writes apm.yml deterministically as LF.
+    (tmp_path / "apm.yml").write_text(text, encoding="utf-8", newline="\n")
     return tmp_path
 
 
