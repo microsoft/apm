@@ -3560,6 +3560,36 @@ def test_a_torn_tail_never_forgives_a_malformed_write_event_before_it(
     assert (project / "a.md").read_bytes() == b"killed\n"
 
 
+@pytest.mark.parametrize(
+    ("unit", "reason"),
+    [
+        (b'{"base": "root", "kind": "absent", "path": "../escape"}', "escapes the deploy root"),
+        (b"42", "malformed unit"),
+    ],
+    ids=["unit-escaping-the-root", "unit-that-is-no-object"],
+)
+def test_a_torn_tail_never_forgives_a_unit_replay_would_refuse_before_it(
+    tmp_path: Path, apm_home: Path, unit: bytes, reason: str
+) -> None:
+    """#6649 review (deploy_snapshot.py:470): a torn last line is set aside only once every
+    complete unit before it passes replay's own unit checks. A unit escaping the deploy
+    root (``path: "../escape"``) or one that is no object (``42``) ahead of a torn tail
+    is refused and kept, never set aside."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    project = tmp_path / "project"
+    store = _killed_journal(apm_home, project, project / "a.md")
+    journal = store / "journal.jsonl"
+    journal.write_bytes(journal.read_bytes().rstrip(b"\n") + b"\n" + unit + b'\n{"pending":')
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+
+    assert reason in " ".join(why for _path, why in kept.value.issues)
+    assert list((apm_home / "install-snapshots").iterdir()), "the journal was not kept"
+    assert (project / "a.md").read_bytes() == b"killed\n"
+
+
 def test_a_journal_header_naming_no_root_is_refused_however_its_last_line_ends(
     tmp_path: Path, apm_home: Path
 ) -> None:

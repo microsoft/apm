@@ -260,6 +260,37 @@ def test_a_torn_marker_tail_never_hides_the_next_record_from_its_readers(
     assert stopped is not None and str(killed.path) in stopped, stopped
 
 
+def test_a_listed_record_declaring_another_workspace_than_its_name_stops_the_readers(
+    tmp_path: Path, monkeypatch
+):
+    """#6649 review (unfinished_marker.py:220): S's marker lists D's record, but the bytes
+    there declare workspace E. Replay from D refuses it, so S's readers stop on it as a
+    refusal (never torn, never set aside) instead of looking for E's record and going on."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.manifest_journal import forget_invocation_state, manifest_record_path
+    from apm_cli.install.unfinished_install import unfinished_install_advice
+    from apm_cli.install.unfinished_marker import TORN, listed_records
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    source, deploy, other = tmp_path / "S", tmp_path / "D", tmp_path / "E"
+    for folder in (source, deploy, other):
+        folder.mkdir()
+    killed = ManifestJournal(source / "apm.yml", other, None, ["./x"])
+    killed.publish("name: s\nversion: 1.0.0\ndependencies:\n  apm: [./x]\n")
+    misplaced = manifest_record_path(deploy)
+    misplaced.write_bytes(killed.path.read_bytes())
+    killed.path.unlink()
+    _marker(source).write_text(f"\n{os.path.abspath(misplaced)}\n")
+    forget_invocation_state()
+
+    stopped = unfinished_install_advice(InstallScope.PROJECT, source, stops=True)
+    [(listed, exc)] = listed_records(source)
+
+    assert stopped is not None and str(misplaced) in stopped, stopped
+    assert str(listed) == os.path.abspath(misplaced)
+    assert exc is not None and not isinstance(exc, TORN), exc
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no directory handle to flush")
 def test_every_folder_the_marker_creates_is_flushed_in_its_parent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
