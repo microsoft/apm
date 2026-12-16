@@ -446,18 +446,35 @@ def _refuse_conflicting_markets(
                 )
 
 
-def harness_additions(findings: list[dict[str, Any]], data: Any) -> dict[str, list[Any]]:
-    """The manifest entries the supported harness findings add, each named once."""
+def _mcp_targets(harnesses: set[str]) -> list[str]:
+    """The harnesses a user-scope server was found in that can hold it at user scope."""
+    from apm_cli.integration.mcp_user_scope_runtimes import partition_user_scope_runtimes
+
+    supported, _ = partition_user_scope_runtimes(sorted(harnesses))
+    return supported
+
+
+def harness_additions(
+    findings: list[dict[str, Any]], data: Any, *, user_scope: bool = False
+) -> dict[str, list[Any]]:
+    """The manifest entries the supported harness findings add, each named once.
+
+    At user scope each server keeps to the harnesses it was found in through its
+    own ``targets:`` (never the manifest-wide list, never empty), so ``install -g``
+    does not spread it to every detected harness (record 7775267323).
+    """
     _, _, markets = _declared(data)
     plugins: list[dict[str, str]] = []
     servers: list[dict[str, Any]] = []
     marketplaces: list[dict[str, str]] = []
+    found: dict[str, set[str]] = {}
     for finding in findings:
         if finding.get("kind") not in ("plugin", "mcp") or finding["status"] != "supported":
             continue
         if finding["kind"] == "mcp":
+            found.setdefault(finding["name"], set()).add(finding["harness"])
             if all(server["name"] != finding["name"] for server in servers):
-                servers.append(finding["dependency"])
+                servers.append(dict(finding["dependency"]))
             continue
         if finding["dependency"] not in plugins:
             plugins.append(finding["dependency"])
@@ -465,4 +482,32 @@ def harness_additions(findings: list[dict[str, Any]], data: Any) -> dict[str, li
         if market["name"] not in markets:
             markets.add(market["name"])
             marketplaces.append(market)
+    if user_scope:
+        for server in servers:
+            targets = _mcp_targets(found[server["name"]])
+            if targets:
+                server["targets"] = targets
+        _name_plugin_reach(findings)
     return {"plugins": plugins, "mcp": servers, "marketplaces": marketplaces}
+
+
+def _name_plugin_reach(findings: list[dict[str, Any]]) -> None:
+    """Name the other harnesses ``install -g`` will deploy each adopted plugin to.
+
+    The marketplace dependency form has no per-item ``targets:``, so a plugin
+    found in one harness reaches every active user-scope target; the report says
+    so instead of narrowing anything. Install's own target resolution decides.
+    """
+    from apm_cli.integration.targets import resolve_targets
+
+    active = {
+        profile.name
+        for profile in resolve_targets(
+            Path.home(), user_scope=True, explicit_target=None, create_config=False
+        )
+    }
+    for finding in findings:
+        if finding.get("kind") == "plugin" and finding["status"] == "supported":
+            also = sorted(active - {finding["harness"]})
+            if also:
+                finding["also_deploys"] = also

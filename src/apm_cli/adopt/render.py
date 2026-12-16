@@ -39,8 +39,16 @@ class DiscoveryLogger(CommandLogger):
                 else f"path: {entry['path']}"
             )
             self.info(f"apm.yml dependencies.apm: {shown}")
+        for finding in report["findings"]:
+            if finding.get("also_deploys"):
+                self.info(
+                    f"plugin {finding['name']}@{finding['marketplace']['name']}: "
+                    f"apm install --global also deploys it to {', '.join(finding['also_deploys'])}"
+                )
         for entry in report.get("mcp_additions") or ():
-            self.info(f"apm.yml dependencies.mcp: {entry['name']}")
+            targets = entry.get("targets")
+            scoped = f" (targets: {', '.join(targets)})" if targets else ""
+            self.info(f"apm.yml dependencies.mcp: {entry['name']}{scoped}")
         for entry in report.get("marketplace_additions") or ():
             self.info(f"apm.yml marketplaces: {entry['name']} ({entry['source']})")
         if report["applied"]:

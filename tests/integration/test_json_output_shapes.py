@@ -504,6 +504,7 @@ DISCOVERY = {
             "source?": (str, None),
             "ref?": (str, None),
             "marketplace?": dict,
+            "also_deploys?": [str],
         },
     ],
     "additions": [({"path": str}, {"name": str, "marketplace": str})],

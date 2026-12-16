@@ -251,7 +251,7 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
     packages = [item["dependency"] for item in findings if item["status"] == "supported"]
     harness = harness_findings(root, data, user_scope=user_scope)
     findings.extend(harness)
-    declared = harness_additions(harness, data)
+    declared = harness_additions(harness, data, user_scope=user_scope)
     return {
         "scope": "global" if user_scope else "project",
         "root": str(root),

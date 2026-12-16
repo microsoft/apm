@@ -25,7 +25,9 @@
     "tests/unit/adopt/test_harness_findings.py::test_a_server_defined_differently_in_two_files_is_not_adopted",
     "tests/unit/adopt/test_harness_findings.py::test_one_alias_naming_two_marketplace_sources_adopts_nothing",
     "tests/unit/adopt/test_harness_findings.py::test_a_server_the_manifest_would_reject_is_not_adopted",
-    "tests/unit/adopt/test_harness_findings.py::test_apply_refuses_a_manifest_install_would_reject"
+    "tests/unit/adopt/test_harness_findings.py::test_apply_refuses_a_manifest_install_would_reject",
+    "tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_a_user_scope_server_is_written_only_where_it_was_found",
+    "tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_an_adopted_plugin_names_every_harness_install_g_deploys_it_to"
   ],
   "negative_control": "mutation: src/apm_cli/install/mcp/collision_preflight.py ownerships = (name in recorded,) (the pre-fix single managed compare) -> tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_install_leaves_the_identical_adopted_entry_the_users 'reinstall' fails with 'MCP server 'fs' conflicts with the existing claude connection' (observed locally before 5341951a)"
 }

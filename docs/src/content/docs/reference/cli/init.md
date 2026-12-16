@@ -165,7 +165,11 @@ the author and target harness remain responsible for compliance.
   written. An item whose URL, arguments or marketplace source holds a literal
   credential (userinfo, a secret query value, a `--token` value) is reported
   as `unsupported` by name and never recorded or printed. Native settings files
-  are never edited.
+  are never edited. With `-g`, each adopted MCP server gets its own
+  `targets:` listing the user-scope harnesses it was found in (never the
+  manifest-wide `targets:`), so `apm install -g` does not copy it into other
+  harnesses. A marketplace plugin dependency has no per-item `targets:`, so the
+  report names the other user harnesses `apm install -g` will deploy it to.
   A following `apm install` leaves an adopted MCP entry that matches the
   declaration (a Claude entry without `type` runs over stdio; a `copilot mcp
   add` entry with `env: {}` matches at user scope) in place and does not take
