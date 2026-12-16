@@ -669,6 +669,7 @@ def test_a_reselection_never_moves_off_a_literal_tag(tmp_path: Path, literal: st
         assert "Selected v1.9.0, which does not satisfy <1.5" in diagnostic, diagnostic
     else:  # a commit keeps its own node: it is named as a requirement, never as discarded
         assert f"consumer -> org/other@HEAD -> org/shared@{literal}\n" in diagnostic, diagnostic
+    assert not (tmp_path / "apm.lock.yaml").exists(), "a refused resolution writes no lock"
 
 
 def test_bare_tags_serve_a_diamond_no_prefixed_tag_satisfies(tmp_path: Path) -> None:
@@ -692,3 +693,5 @@ def test_bare_tags_serve_a_diamond_no_prefixed_tag_satisfies(tmp_path: Path) -> 
     assert graph.is_valid(), graph.resolution_errors
     assert graph.dependency_tree.get_node("org/shared").dependency_ref.reference == "1.4.2"
     assert listings == ["org/shared"]
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-1.4.2"

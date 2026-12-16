@@ -156,6 +156,8 @@ def test_a_diamond_selects_the_highest_release_satisfying_every_range(tmp_path: 
     the selected release re-selects it, at the highest release every range admits,
     and the lock records the nearest live chain as its constraint."""
     _run_intersection_pick(tmp_path)
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert "name: shared-v1.4.0" in shared.read_text(encoding="utf-8")
 
 
 @pytest.mark.req("req-rs-010")
