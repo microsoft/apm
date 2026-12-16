@@ -73,7 +73,10 @@ def test_only_the_paths_an_install_writes_are_copied(tmp_path: Path, apm_home: P
     write_seam.write_text_lf(agents / "touched.md", "v3\n")
 
     [store] = (apm_home / "install-snapshots").iterdir()
-    copies = [p.read_bytes() for p in store.iterdir() if p.name != "journal.jsonl"]
+    # The journal and its owner lock (held, so unreadable on Windows) are not copies.
+    copies = [
+        p.read_bytes() for p in store.iterdir() if p.name not in ("journal.jsonl", "journal.owner")
+    ]
     assert copies == [b"v1\n"]
     transaction.rollback()
     assert (agents / "touched.md").read_bytes() == b"v1\n"
@@ -3134,7 +3137,7 @@ def test_an_unreplayable_link_keeps_the_journal_named_and_restores_no_sibling(
 
     sibling = tmp_path / "home" / ".claude" / "rules.md"
     project, link, real = _killed_write_through_user_link(tmp_path, apm_home, sibling)
-    (project / "apm_modules").mkdir()
+    (project / "apm_modules").mkdir(exist_ok=True)  # the killed install's marker made it
     other = tmp_path / "other.json"
     other.write_bytes(b"{}\n")
     link.unlink()
@@ -3456,3 +3459,67 @@ def test_a_link_free_journal_never_rescans_its_units(tmp_path: Path, apm_home: P
     assert [r["base"] for r in rows if "base" in r] == ["root"] * 21 + ["link"], rows
     assert link_free and {count for count, _ in link_free} == {0}, link_free
     assert asked[-1] == (1, "link"), asked  # the target is keyed by its one journaled link
+
+
+@pytest.mark.parametrize(
+    "bytes_", [b"{not json\n", b"\xff\xfe{\n", b""], ids=["json", "undecodable", "empty"]
+)
+def test_a_journal_torn_past_parsing_is_set_aside_and_replay_goes_on(
+    tmp_path: Path, apm_home: Path, bytes_: bytes
+) -> None:
+    """#6649 (b): a header that does not decode or parse is a torn write. Replay keeps the
+    store, byte for byte, names it once and lets the install go on, so the remedy a
+    reader prints (``apm install``) resolves it."""
+    project = tmp_path / "project"
+    store = _killed_journal(apm_home, project, project / "a.md")
+    journal = store / "journal.jsonl"
+    # A kill before the header leaves the journal empty (#6649 review, :451).
+    torn = bytes_ + journal.read_bytes().split(b"\n", 1)[1] if bytes_ else b""
+    journal.write_bytes(torn)
+
+    outcome = _replay(apm_home, project)
+
+    (kept,) = outcome.retained
+    assert (kept / "journal.jsonl").read_bytes() == torn
+    assert [path for path, _ in outcome.kept] == [str(kept)]
+    assert (project / "a.md").read_bytes() == b"killed\n"
+    assert _replay(apm_home, project).retained == (), "a set-aside store replays again"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX owner and mode bits")
+def test_a_journal_found_not_private_as_it_is_read_stays_a_refusal(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 (b), L1: only a torn write is set aside. A journal that passed the store
+    checks but is found writable by others once opened (swapped in between) is refused
+    as before, and nothing is restored."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    project = tmp_path / "project"
+    config, ledger = _private_config(project)
+    _killed_journal(apm_home, project, config)
+    journal_fds: set[int] = set()
+    real_open, real_fstat = os.open, os.fstat
+
+    def recording_open(path, *args, **kwargs):
+        fd = real_open(path, *args, **kwargs)
+        if str(path).endswith("journal.jsonl"):
+            journal_fds.add(fd)
+        return fd
+
+    def swapped_fstat(fd):
+        st = real_fstat(fd)
+        if fd not in journal_fds:
+            return st
+        fields = list(st)
+        fields[0] = st.st_mode | 0o002
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    monkeypatch.setattr(os, "fstat", swapped_fstat)
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project, lambda: ledger)
+
+    assert [reason for _path, reason in kept.value.issues] == [_NOT_PRIVATE]
+    assert config.read_bytes() == b"killed\n"

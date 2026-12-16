@@ -1598,6 +1598,41 @@ def read_regular_file(path: Path, *, follow_links: bool = False) -> bytes:
         os.close(descriptor)
 
 
+def descriptor_walk_supported() -> bool:
+    """Whether folders can be opened no-follow and their children opened relative to
+    them (POSIX ``openat``); Windows has no ``dir_fd``."""
+    return (
+        hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+        and "open" in {getattr(fn, "__name__", "") for fn in os.supports_dir_fd}
+        and "scandir" in {getattr(fn, "__name__", "") for fn in os.supports_fd}
+    )
+
+
+def open_directory_at(name: str | Path, dir_fd: int | None = None) -> int:
+    """A descriptor of the folder *name* (relative to *dir_fd* when given), never
+    through a link: ``O_NOFOLLOW`` makes a folder swapped for a link fail (ELOOP).
+    The caller closes it."""
+    return os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=dir_fd)
+
+
+def open_regular_file_at(dir_fd: int, name: str) -> BinaryIO:
+    """:func:`open_regular_file` for *name* inside the folder open as *dir_fd*.
+
+    The open is relative to that descriptor, so no path is re-resolved: a parent
+    folder swapped for a link after it was opened cannot redirect the read.
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    descriptor = os.open(name, flags, dir_fd=dir_fd)
+    try:
+        if not S_ISREG(os.fstat(descriptor).st_mode):
+            raise NotRegularFileError(errno.EINVAL, "not a regular file", name)
+        return os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
 def _open_regular_descriptor(path: Path, *, follow_links: bool) -> tuple[int, int]:
     """The non-blocking open and ``S_ISREG`` judgment behind :func:`open_regular_file`.
 
@@ -1639,6 +1674,26 @@ def has_symlink_component(base_dir: Path, path: Path, *, raise_on_error: bool = 
         return True
     except ValueError:
         return True
+
+
+@contextlib.contextmanager
+def folder_without_links(base_dir: Path, folder: Path) -> Iterator[int | None]:
+    """*folder* opened without following a link, for ``dir_fd`` operations on its entries.
+
+    A linked component below *base_dir* is refused first (``ELOOP``). Yields ``None``
+    where ``dir_fd`` operations are unsupported (Windows): the component check is the
+    guard there. The unfinished-install marker and record store use it (#6649).
+    """
+    if has_symlink_component(base_dir, folder, raise_on_error=True):
+        raise OSError(errno.ELOOP, "refusing to act through a link", str(folder))
+    if not hasattr(os, "O_DIRECTORY") or not {os.unlink, os.rename} <= os.supports_dir_fd:
+        yield None
+        return
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        yield fd
+    finally:
+        os.close(fd)
 
 
 def _collapse_unlinked(path: Path) -> Path | None:

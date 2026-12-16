@@ -896,7 +896,7 @@ def test_an_abandoned_journal_declines_and_the_full_run_recovers_it(
             f"{base.name}/{p.relative_to(base).as_posix()}": p.read_bytes()
             for base in (project, store)
             for p in sorted(base.rglob("*"))
-            if p.is_file()
+            if p.is_file() and p.name != "journal.owner"  # the live owner lock (Windows locks it)
         }
 
     untouched = contents()

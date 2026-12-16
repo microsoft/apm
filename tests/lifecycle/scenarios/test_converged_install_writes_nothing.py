@@ -25,10 +25,13 @@ from pathlib import Path
 import pytest
 import yaml
 
+from apm_cli.utils.path_security import descriptor_walk_supported
 from tests.lifecycle import driver
+from tests.lifecycle.oracles import project_stamps, project_writes
 from tests.lifecycle.scenarios._kit import Scenario
 from tests.lifecycle.snapshot import capture_stamps, touched
-from tests.lifecycle.world import World
+from tests.lifecycle.world import World, use_policy
+from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
     pytest.mark.e2e,
@@ -171,3 +174,66 @@ def test_a_vscode_project_keeps_its_mcp_config_through_a_converged_install(
     _console_install(world)
 
     assert _tree(world.project) == before
+
+
+# -- a local (path) package image (apm_modules/_local/<name>) ----------------------
+# A plain local package is copied into apm_modules/_local by the local package image
+# owner (install/phases/local_content.py). A converged install must keep that image:
+# a delete-and-copy of the same bytes is still a write (new inodes, a window where
+# the image is half there), so the oracle stamps every file under the project.
+
+_LOCAL = "noop-kit"
+
+
+def _local_skill(name: str, body: str = "Use it.") -> str:
+    return f"---\nname: {name}\ndescription: {name}\n---\n\n{body}\n"
+
+
+def _with_a_local_package(world: World) -> Path:
+    """The project depends on ./packages/noop-kit (an apm-format package, two skills)."""
+    use_policy(world, "allow")
+    factory = LocalPackageFactory(world.project / "packages")
+    package = factory.create(_LOCAL, version="1.0.0")
+    for name in ("alpha", "beta"):
+        factory.add_skill(package, name, _local_skill(name))
+    _ok(world, "install", f"./packages/{_LOCAL}")
+    return package.root
+
+
+@pytest.mark.skipif(
+    not descriptor_walk_supported(), reason="no dir_fd; keep fails closed to recopy"
+)
+def test_a_converged_install_keeps_a_local_package_image(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _with_a_local_package(world)
+    image = world.project / "apm_modules" / "_local" / _LOCAL
+    before = project_stamps(world.project)
+    assert any(path.startswith(f"apm_modules/_local/{_LOCAL}/") for path in before), before
+
+    result = driver.run(world, ("install",))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert (image / "apm.yml").is_file()
+    written = project_writes(before, project_stamps(world.project))
+    assert written == [], "a converged install wrote:\n" + "\n".join(written) + f"\n{output}"
+
+
+def test_a_local_source_edit_still_recopies_its_image(lifecycle_world: World) -> None:
+    """Negative control: a real source change rewrites the image and reaches the skill."""
+    world = lifecycle_world
+    source = _with_a_local_package(world)
+    next(source.rglob("alpha/SKILL.md")).write_text(
+        _local_skill("alpha", "Use it, edited."), encoding="utf-8"
+    )
+    before = project_stamps(world.project)
+
+    result = driver.run(world, ("install",))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    image_alpha = next((world.project / "apm_modules" / "_local" / _LOCAL).rglob("alpha/SKILL.md"))
+    rel = image_alpha.relative_to(world.project).as_posix()
+    written = project_writes(before, project_stamps(world.project))
+    assert any(line.startswith(f"{rel}: ") for line in written), written
+    assert image_alpha.read_text(encoding="utf-8") == _local_skill("alpha", "Use it, edited.")

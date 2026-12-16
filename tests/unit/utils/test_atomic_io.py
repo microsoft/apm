@@ -498,3 +498,45 @@ def test_publish_target_refuses_a_root_link_to_a_non_regular_file(tmp_path, kind
     with following_user_links([root]), pytest.raises(OSError, match="Refusing to replace"):
         atomic_write_text(link, "{}\n")
     assert link.is_symlink() and os.readlink(link) == str(target)
+
+
+def test_a_save_between_the_rename_and_the_check_is_never_credited_to_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (atomic_io.py:338): a same-size save that lands right after the rename,
+    with its mtime set back, keeps device, inode, mtime and size; only the bytes this
+    write put there prove the file is still its own, so `written` is never called."""
+    import os
+
+    target = tmp_path / "apm.yml"
+    target.write_text("name: old\n", encoding="utf-8")
+    real_replace = os.replace
+
+    def replace_then_the_user_saves(source, destination, *args, **kwargs):
+        real_replace(source, destination, *args, **kwargs)
+        before = os.stat(destination)
+        with open(destination, "r+b") as handle:  # same inode, same size
+            handle.write(b"N")
+        os.utime(destination, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    monkeypatch.setattr(os, "replace", replace_then_the_user_saves)
+    credited: list[os.stat_result] = []
+
+    atomic_write_text(target, "name: new\n", written=credited.append)
+
+    assert target.read_bytes() == b"Name: new\n"
+    assert credited == []
+
+
+def test_a_write_left_alone_is_credited_to_the_write(tmp_path: Path) -> None:
+    """#6649 review (atomic_io.py:338) control: the file this write published, untouched,
+    is reported with its identity."""
+    import os
+
+    target = tmp_path / "apm.yml"
+    credited: list[os.stat_result] = []
+
+    atomic_write_text(target, "name: new\n", written=credited.append)
+
+    assert len(credited) == 1
+    assert credited[0].st_ino == os.stat(target).st_ino

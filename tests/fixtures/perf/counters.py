@@ -33,7 +33,12 @@ _TABLES = ("spawns", "git_verbs", "fs", "calls")
 
 
 def counted_env(
-    env: dict[str, str], log: Path, *, fs: bool = True, calls: bool = False
+    env: dict[str, str],
+    log: Path,
+    *,
+    fs: bool = True,
+    calls: bool = False,
+    journal: bool = False,
 ) -> dict[str, str]:
     """*env* with the counters on, appending one JSON line per process to *log*."""
     counted = dict(env)
@@ -46,17 +51,20 @@ def counted_env(
         counted["APM_PERF_COUNT_FS"] = "1"
     if calls:
         counted["APM_PERF_COUNT_CALLS"] = "1"
+    if journal:  # opt-in: only the journal journeys budget it (#6383)
+        counted["APM_PERF_COUNT_JOURNAL"] = "1"
     return guarded_env(counted)
 
 
 def read_spawn_log(path: Path | None) -> dict:
     """The counters summed over every process that wrote *path*; the log is removed."""
-    counters: dict = {table: {} for table in _TABLES} | {"modules": 0}
+    counters: dict = {table: {} for table in _TABLES} | {"modules": 0, "written": []}
     if path is None or not path.is_file():
         return counters
     for line in path.read_text(encoding="utf-8").splitlines():
         record = json.loads(line)
         counters["modules"] = max(counters["modules"], record["modules"])
+        counters["written"].extend(record.get("written", ()))
         for table in _TABLES:
             for name, count in record.get(table, {}).items():
                 counters[table][name] = counters[table].get(name, 0) + count
@@ -74,13 +82,14 @@ def run_counted(
     log: Path,
     fs: bool = True,
     calls: bool = False,
+    journal: bool = False,
 ) -> tuple[subprocess.CompletedProcess, dict]:
     """Run *argv* with the counters on; return the result and its counters."""
     log.unlink(missing_ok=True)
     result = subprocess.run(
         argv,
         cwd=cwd,
-        env=counted_env(env, log, fs=fs, calls=calls),
+        env=counted_env(env, log, fs=fs, calls=calls, journal=journal),
         capture_output=True,
         text=True,
         check=False,

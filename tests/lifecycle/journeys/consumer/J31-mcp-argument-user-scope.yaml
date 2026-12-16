@@ -1,0 +1,41 @@
+# J31 A project skips a server whose argument its harness cannot reference, nightly
+# (#6617, #6277 lane 3). Schema: test_journeys.py. Twin (twins_consumer_a.py):
+# io.github.apm-fixture/argsrv reads its --key argument from a secret variable.
+schema: 1
+id: J31
+persona: consumer
+title: MCP argument variable at user scope
+docs: [consumer/install-mcp-servers.md]
+world:
+  project: empty
+  setup: ["apm init -y --target codex"]
+steps:
+  # Step 1: Codex expands no reference in a project file's args, so the server
+  # is skipped and the notice names the user-scope install.
+  - n: 1
+    run: [apm install --mcp io.github.apm-fixture/argsrv]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml]
+    key_lines: ["or install it at user scope with 'apm install -g'."]
+  # Step 2 runs step 1's user-scope install as printed. Bare, it installs only
+  # the user manifest, which does not declare the skipped server.
+  - n: 2
+    hint:
+      from: 1
+      advice: apm install -g
+      values: {}
+      outcome:
+        has: {$HOME/.codex/config.toml: [io.github.apm-fixture/argsrv]}
+    scope: user
+    run: [apm install -g]
+    exit: 0
+    files: []
+known_cells:
+  # #6673: argument_variable_notice prints 'apm install -g' with no server, so the
+  # printed user-scope install never configures the skipped server; #6673 fixes
+  # the remedy and removes this mark.
+  - id: argument-notice-user-install-omits-server
+    law: KEY
+    tracking: "#6673"
+    step: 2
+    match: "codex/config\\.toml"

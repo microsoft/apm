@@ -3,7 +3,7 @@
 import hashlib
 import os
 import stat
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath
 
@@ -331,6 +331,24 @@ def scan_package_tree(root: Path, *, strict: bool = False) -> PackageScan:
         kept[rel] = data
         file_digests[rel] = hashlib.sha256(data).hexdigest()
     return PackageScan(frozenset(payload), file_digests, regular, kept)
+
+
+def framed_package_digests(file_digests: Mapping[str, str]) -> PackageDigests:
+    """Framed package digest of a tree from its files' SHA-256 hex digests, no bytes held.
+
+    *file_digests* maps package-relative POSIX paths of regular files to the
+    SHA-256 of their bytes; payload selection is :func:`package_payload_paths`'s.
+    The legacy stream needs the bytes themselves, so it is left empty.
+    """
+    framed_hasher = hashlib.sha256()
+    for rel in sorted(file_digests):
+        path = PurePosixPath(rel)
+        if _excluded_payload_path(path, _EXCLUDED_DIRS, ()) or (
+            len(path.parts) == 1 and path.name in _EXCLUDED_ROOT_FILES
+        ):
+            continue
+        framed_hasher.update(rel.encode("utf-8") + b"\0" + bytes.fromhex(file_digests[rel]))
+    return PackageDigests("", f"sha256:{framed_hasher.hexdigest()}")
 
 
 def compute_native_bundle_hash(package_path: Path) -> str:

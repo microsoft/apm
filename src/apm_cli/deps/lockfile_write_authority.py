@@ -42,6 +42,7 @@ it reaches this module, so withheld writes are never staged or flushed.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 from collections.abc import Callable, Iterator
@@ -519,6 +520,24 @@ def after_lockfile_commit(action: Callable[[], None], *, first: bool = False) ->
         scope.after_commit.append(action)
 
 
+# Writes that reach disk with every lockfile commit, right before it (#6383): an
+# ``apm.yml`` an install staged in process. Registered when staged, so the order
+# holds even when the lockfile commits before the install transaction completes.
+_companions: list[Callable[[], None]] = []
+
+
+def publish_with_lockfile(action: Callable[[], None]) -> None:
+    """Run *action* right before the next lockfile write this process commits."""
+    if action not in _companions:
+        _companions.append(action)
+
+
+def forget_lockfile_companion(action: Callable[[], None]) -> None:
+    """Drop *action* registered by :func:`publish_with_lockfile`, if it never ran."""
+    with contextlib.suppress(ValueError):
+        _companions.remove(action)
+
+
 def before_lockfile_commit(action: Callable[[], None]) -> None:
     """Run *action* just before what this command staged is written (#4863).
 
@@ -660,6 +679,10 @@ def _commit(scope: _WriteScope) -> None:
         rendered.append((key, document, on_disk, prior))
     # The marks and rendering ran; nothing is published yet: a SIGTERM dropped there stops here.
     raise_if_terminated()
+    if rendered:  # the staged apm.yml goes to disk with its lockfile, never without it
+        companions, _companions[:] = list(_companions), []
+        for companion in companions:
+            companion()
     published: list[tuple[Path, bytes | None]] = []
     batch = dict(scope.pending)  # what a retry must publish again if this commit stops
     try:

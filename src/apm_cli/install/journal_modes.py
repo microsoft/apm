@@ -15,6 +15,7 @@ import errno
 import functools
 import logging
 import os
+import shutil
 import stat
 import sys
 import weakref
@@ -481,6 +482,14 @@ def _close_quietly(fd: int) -> None:
         os.close(fd)
 
 
+class JournalUnparsable(ValueError):
+    """A journal whose bytes do not decode or parse: a torn write, never a trust failure.
+
+    Replay sets it aside (kept, never deleted) and the install goes on (#6649); every
+    other refusal (ownership, links, format, seals) stays a refusal.
+    """
+
+
 class HomeGroupWritable(ValueError):
     """Only APM_HOME's group write fails the privacy check (#5385).
 
@@ -630,6 +639,37 @@ def for_destination(path: Path, mode: int | dict[str, int], copy: Path) -> int |
     }
 
 
+def store_owner(store: Path) -> Path:
+    """The record whose owner lock a deploy journal store holds: inside the store (#6383)."""
+    return store / "journal"
+
+
+def own_store(store: Path) -> None:
+    """Hold *store*'s owner lock for as long as this process journals into it (#6383)."""
+    from apm_cli.install.locking import hold_record_owner
+
+    hold_record_owner(store_owner(store))
+
+
+def release_store_owner(store: Path) -> None:
+    """Before a deploy journal store is renamed or deleted: drop its owner lock.
+
+    The caller also calls ``release_held(store)`` right before the rename or delete.
+    """
+    from apm_cli.install.locking import release_record_owner
+
+    release_record_owner(store_owner(store))
+
+
+def remove_store(store: Path) -> None:
+    """Delete a deploy journal store, and its owner lock file beside it (#6383)."""
+    from apm_cli.utils.realpath_win import release_held
+
+    release_store_owner(store)
+    release_held(store)
+    shutil.rmtree(store, ignore_errors=True)
+
+
 def note_abort(journal: Any, prior: bytes | None) -> None:
     """Make a failed commit's abort record durable, before anything is restored (#6398).
 
@@ -641,3 +681,41 @@ def note_abort(journal: Any, prior: bytes | None) -> None:
         journal._note_abort(prior)
     except OSError as exc:
         _log.warning("Could not record the rollback in the deploy journal: %s", exc)
+
+
+def mark_workspace(journal: Any) -> None:
+    """Mark a replayable store's workspace before the store reaches APM home (#6383)."""
+    if journal.root is not None:
+        from apm_cli.install.unfinished_marker import mark
+
+        mark(journal.workspace)
+
+
+def clear_workspace(journal: Any) -> None:
+    """Unmark the workspace once none of its journals is left (the one shared check)."""
+    if journal.root is None:
+        return
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.install.manifest_journal import settle_marker
+
+    settle_marker(journal.workspace, manifest_file(journal.workspace))
+
+
+def workspace_stores_left(store_parent: Path, workspace: Path) -> bool:
+    """Whether a deploy store of *workspace*, or one whose identity is unreadable, is left.
+
+    Keyed by the workspace the store's header names, whatever its deploy root: a store
+    of another project never counts, and a store of this one that replay kept (also a
+    retained one) always does.
+    """
+    from apm_cli.install.deploy_snapshot import _MANIFEST, _store_identity
+
+    mine = os.path.realpath(workspace)
+    with contextlib.suppress(OSError):
+        for store in Path(store_parent).glob("deploy-*"):
+            if not store.is_dir():
+                continue
+            named = _store_identity(store) if os.path.lexists(store / _MANIFEST) else None
+            if named is None or named[1] == mine:
+                return True
+    return False

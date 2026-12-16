@@ -13,7 +13,8 @@ Opens made by the import system itself (module sources, ``__pycache__``
 bytecode) are not counted. Those wrappers cost CPU, so timings taken with
 them are not comparable.
 
-``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
+``APM_PERF_COUNT_JOURNAL=1`` counts every durable install-journal write
+(``calls.journal_writes``, #6383). ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
 ``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery),
 ``planned_skill_files``, ``package_payload_paths``, ``package_digests`` and ``discover_skills``
 (every skill-folder walk, #5990) calls, the install hint's instruction walks
@@ -34,6 +35,7 @@ if _LOG:
     _counts = {}
     _git_verbs = {}
     _fs = {}
+    _written = []  # each path counted in files_written, so a budget can name them
     _calls = {}
     _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace"}
 
@@ -124,6 +126,8 @@ if _LOG:
         record["git_verbs"] = _git_verbs
         if _fs:
             record["fs"] = _fs
+        if _written:
+            record["written"] = _written
         if _calls:
             record["calls"] = _calls
         with open(_LOG, "a", encoding="utf-8") as handle:
@@ -203,6 +207,41 @@ if _LOG:
 
         pathlib.Path.home = classmethod(_home)
 
+    if os.environ.get("APM_PERF_COUNT_JOURNAL") == "1":
+        import importlib.abc
+        import importlib.machinery
+
+        # Every durable install-journal write (#6383): a deploy journal line, or a
+        # manifest record (re)write. Counted as calls.journal_writes.
+        _JOURNAL = {
+            "apm_cli.install.journal_modes": "append_held",
+            "apm_cli.install.manifest_journal": "_write",
+        }
+
+        class _JournalCounter(importlib.abc.MetaPathFinder):
+            def find_spec(self, name, path, target=None):
+                if name not in _JOURNAL:
+                    return None
+                spec = importlib.machinery.PathFinder.find_spec(name, path)
+                if spec is None or spec.loader is None:
+                    return spec
+                real_exec = spec.loader.exec_module
+
+                def exec_module(module):
+                    real_exec(module)
+                    real = getattr(module, _JOURNAL[name])
+
+                    def counted(*a, **k):
+                        _bump(_calls, "journal_writes")
+                        return real(*a, **k)
+
+                    setattr(module, _JOURNAL[name], counted)
+
+                spec.loader.exec_module = exec_module
+                return spec
+
+        sys.meta_path.insert(0, _JournalCounter())
+
     if os.environ.get("APM_PERF_COUNT_FS") == "1":
         import hashlib
 
@@ -237,6 +276,8 @@ if _LOG:
             )
             if writing:
                 _bump(_fs, "files_written")
+                with _bump_lock:
+                    _written.append(str(path))
                 return
             _bump(_fs, "open_reads")
             if os.path.basename(str(path)) == "apm.lock.yaml":
