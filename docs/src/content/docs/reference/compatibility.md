@@ -100,13 +100,31 @@ surfaces: commands, flags and exit codes, `--json` output, `apm.yml`,
   and stops in 0.44.0 at the earliest.
 - **Deprecations announced before 0.41.0 keep their removal targets only if
   their release conditions are met.** The [deprecations table](../#deprecations)
-  lists the current schedule. [Context file removal](../primitive-types/#migrate-context-files)
-  is postponed until a migration preserves relative links.
+  lists the current schedule. [Context files](../primitive-types/#reference-files)
+  are reference files again and are not scheduled for removal.
 
 APM's release tooling enforces both rules: from 0.41.0, a patch release
 refuses new features, removals, breaking changes and upgrade notes, and a
 release refuses to remove a deprecation that has not warned for two minor
 releases.
+
+## Newer OpenAPM manifest versions
+
+`apm.yml` can name its OpenAPM version in `$schema`. For OpenAPM 1.0.0-rc.1
+and later:
+
+- **A later version of a major APM reads installs.** For example,
+  `manifest-1.1.0.schema.json` on an APM that reads 1.0.0-rc.1. APM prints one
+  `[i]` line naming the newer version and reads the file under the newest
+  version it knows. It ignores, and keeps, fields it does not know, and still
+  refuses anything the specification marks unsafe to ignore.
+- **An unknown major fails before any write**, naming the major APM reads.
+- **`0.x` identities match only exactly**, because a 0.x minor may break.
+- **Each APM minor release that publishes an OpenAPM manifest schema accepts
+  its `$schema` identity**, so a project can adopt it on the day it ships.
+
+An OpenAPM release candidate carries no compatibility guarantee; the guarantee
+starts at OpenAPM 1.0.0.
 
 ## Upgrade order
 
@@ -119,12 +137,12 @@ format they read. Once 0.39.2 or later rewrites your lockfile, those releases
 refuse it, so move CI and update bots to 0.39.2 or later first.
 
 APM 0.40.3 and later render Copilot hook files in a new shape. On a project
-last installed by 0.39.x, `apm audit --ci` reports those files as drift and
-exits 1 until someone runs `apm install` and commits the result. Until then,
-`apm install --frozen` (and plain `apm install` in CI, which runs frozen)
-fails on those files and names the step: `apm install --no-frozen`, then
-commit. After that, teammates on 0.39.x fail `apm install --frozen` with a hash
-mismatch: they need APM 0.40.3 or later.
+last installed by 0.39.x, APM 0.42.0 and later report those files as stale:
+`apm audit --ci` and `apm install --frozen` print one notice and pass, and the
+next local `apm install` re-renders them. There is nothing to run. APM 0.40.3
+to 0.41.x fail instead until a local `apm install` result is committed. After
+that, teammates on 0.39.x fail `apm install --frozen` with a hash mismatch: they
+need APM 0.40.3 or later.
 
 A bot running an older APM records its own version in `apm_version`; that line
 moving down in a bot PR is expected.

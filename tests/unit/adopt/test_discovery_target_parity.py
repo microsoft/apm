@@ -1,0 +1,321 @@
+"""`apm init --discover` reads skills where `apm install` puts them, per target and scope (#6784).
+
+Parity, not a parallel map: for every registered target and scope the expected root
+comes from install's own owner (``resolve_targets`` -> ``skills_rel_root``), and a
+skill folder placed there must be a ``supported`` discovery finding. A target with
+no skill folder to pin at a scope is classified from install's resolution and the
+registry (no profile, or no skills primitive), never from a folder name.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from apm_cli.adopt.discovery import discover
+from apm_cli.integration.targets import (
+    KNOWN_TARGETS,
+    USER_ROOT_ENV_VARS,
+    resolve_targets,
+    scoped_profile_or_none,
+)
+
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise("P-INV-I5", "P-INV-I7"),
+]
+
+_SCOPES = ("project", "user")
+
+
+def _install_profile(base: Path, name: str, *, user_scope: bool):
+    """The profile ``apm install [--global] --target <name>`` deploys through, or None."""
+    profiles = resolve_targets(
+        base, user_scope=user_scope, explicit_target=name, create_config=False
+    )
+    return profiles[0] if profiles else None
+
+
+def _exclusion(profile, *, user_scope: bool) -> str | None:
+    """Why install's *profile* gives init no skill folder to pin, from registry facts."""
+    if profile is None:
+        return "install resolves no profile at this scope"
+    if profile.primitives.get("skills") is None:
+        return "no skills primitive"
+    if not user_scope and not profile.project_scope_supported:
+        return "a dynamic user-only root: install refuses it at project scope"
+    return None  # a skills primitive is always a cell, whatever its folder is named
+
+
+def _cells() -> list[tuple[str, str]]:
+    return [(name, scope) for name in KNOWN_TARGETS for scope in _SCOPES]
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An isolated HOME where every flag-gated target is opted in, as a user would."""
+    import json
+
+    from apm_cli import config
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("APM_HOME", raising=False)
+    for variable in set(USER_ROOT_ENV_VARS.values()):
+        monkeypatch.delenv(variable, raising=False)
+    # Copilot Cowork deploys to a dynamic root (a OneDrive skills folder under HOME).
+    cowork = home / "OneDrive" / "cowork-skills"
+    cowork.mkdir(parents=True)
+    monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", str(cowork))
+    flags = {
+        flag: True
+        for profile in KNOWN_TARGETS.values()
+        if (flag := profile.capability.experimental_flag) is not None
+    }
+    (home / ".apm").mkdir()
+    (home / ".apm" / "config.json").write_text(json.dumps({"experimental": flags}), "utf-8")
+    config._invalidate_config_cache()
+    return home
+
+
+@pytest.mark.parametrize(("name", "scope"), _cells(), ids=[f"{n}-{s}" for n, s in _cells()])
+def test_discovery_finds_a_skill_where_install_puts_it(
+    home: Path, tmp_path: Path, name: str, scope: str
+) -> None:
+    user_scope = scope == "user"
+    base = home if user_scope else tmp_path / "project"
+    base.mkdir(exist_ok=True)
+    # The harness is set up: its scoped root exists, as install's detection expects.
+    scoped = scoped_profile_or_none(KNOWN_TARGETS[name], user_scope=user_scope)
+    if scoped is not None and "skills" in scoped.primitives:
+        scoped.skills_deploy_path(base).mkdir(parents=True, exist_ok=True)
+    profile = _install_profile(base, name, user_scope=user_scope)
+    if _exclusion(profile, user_scope=user_scope) is not None:
+        _assert_nothing_recorded(base, name, user_scope=user_scope)
+        return
+    # Where install actually writes the skill (a dynamic root included), not a label.
+    skills = profile.skills_deploy_path(base)
+    root = skills.relative_to(base).as_posix()
+    skill = skills / "demo"
+    skill.mkdir(parents=True, exist_ok=True)
+    body = b"---\nname: demo\ndescription: d\n---\nBody\n"
+    (skill / "SKILL.md").write_bytes(body)
+
+    report = discover(base, base / "apm.yml", user_scope=user_scope)
+
+    found = {f["path"]: f["status"] for f in report["findings"]}
+    assert found.get(f"{root}/demo") == "supported", (root, sorted(found))
+    assert (skill / "SKILL.md").read_bytes() == body  # discovery reads, never writes
+
+
+def _installed_roots(base: Path, *, user_scope: bool) -> set[str]:
+    """Every skill root some included target installs to at this scope."""
+    roots = set()
+    for name in KNOWN_TARGETS:
+        profile = _install_profile(base, name, user_scope=user_scope)
+        if _exclusion(profile, user_scope=user_scope) is None:
+            roots.add(profile.skills_deploy_path(base).relative_to(base).as_posix())
+    return roots
+
+
+def _assert_nothing_recorded(base: Path, name: str, *, user_scope: bool) -> None:
+    """A named exclusion: its raw skill folder is an init pin only when another target
+    installs to the same root (then that target's cell covers it); else nothing is."""
+    raw = KNOWN_TARGETS[name].primitives.get("skills")
+    if raw is not None:
+        root = f"{raw.deploy_root or KNOWN_TARGETS[name].root_dir}/{raw.subdir}"
+        if root in _installed_roots(base, user_scope=user_scope):
+            return  # a shared root (e.g. .agents/skills): owned by an included cell
+        (base / root / "demo").mkdir(parents=True)
+        (base / root / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nBody\n", "utf-8")
+    report = discover(base, base / "apm.yml", user_scope=user_scope)
+    assert [f for f in report["findings"] if f["status"] == "supported"] == [], report
+
+
+def test_every_excluded_cell_names_a_registry_reason(home: Path, tmp_path: Path) -> None:
+    """The exclusions come from install's resolution and the registry, never a hand list
+    and never a folder name: a target with a skills primitive is always a cell."""
+    from dataclasses import replace
+
+    reasons = {
+        (name, scope): _exclusion(
+            _install_profile(
+                home if scope == "user" else tmp_path, name, user_scope=scope == "user"
+            ),
+            user_scope=scope == "user",
+        )
+        for name, scope in _cells()
+    }
+    excluded = {cell: why for cell, why in reasons.items() if why is not None}
+    assert ("copilot-app", "user") in excluded
+    assert ("grok-bot", "project") not in excluded and ("grok-bot", "user") not in excluded
+    assert ("copilot-cowork", "user") not in excluded, excluded
+    # Control: a skills primitive under any folder name is never a reason to exclude.
+    grok = KNOWN_TARGETS["grok-bot"]
+    renamed = replace(grok.primitives["skills"], subdir="anything-but-skills")
+    renamed_grok = replace(grok, primitives={**grok.primitives, "skills": renamed})
+    assert _exclusion(renamed_grok, user_scope=False) is None
+    assert set(excluded.values()) <= {
+        "install resolves no profile at this scope",
+        "no skills primitive",
+        "a dynamic user-only root: install refuses it at project scope",
+    }, excluded
+    # Resolving every target's profile wrote nothing outside the isolated HOME.
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["home"]
+
+
+_SKILL_BODY = b"---\nname: shared\ndescription: d\n---\nBody\n"
+
+
+def _link(kind: str, link: Path, target: Path) -> None:
+    """A directory symlink, or (Windows only) a junction, at *link*."""
+    if kind == "junction":
+        if os.name != "nt":
+            pytest.skip("junctions exist only on Windows")
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+        return
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create directory symlinks")
+
+
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+@pytest.mark.parametrize("variable", ["ONEDRIVECOMMERCIAL", "ONEDRIVE"])
+def test_a_linked_windows_onedrive_folder_stays_unsafe(
+    home: Path, monkeypatch: pytest.MonkeyPatch, variable: str, kind: str
+) -> None:
+    """#6784 review: Cowork's Windows auto-detection picks %ONEDRIVECOMMERCIAL% or
+    %ONEDRIVE%; a link or junction there is checked as the folder the variable names,
+    never as its target, so the linked skills are unsafe and apply refuses."""
+    import sys
+
+    from apm_cli.adopt.materialize import apply_report
+
+    real = home / "OneDrive-real"
+    skill = real / "Documents" / "Cowork" / "skills" / "shared"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    _link(kind, home / "OneDrive-link", real)
+    monkeypatch.delenv("APM_COPILOT_COWORK_SKILLS_DIR")
+    for name in ("ONEDRIVECOMMERCIAL", "ONEDRIVE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(variable, str(home / "OneDrive-link"))
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    found = {f["path"]: f["status"] for f in report["findings"]}
+    onedrive = {path: status for path, status in found.items() if path.startswith("OneDrive")}
+    assert onedrive and set(onedrive.values()) == {"unsafe"}, found
+    with pytest.raises(ValueError, match="Unsafe paths"):
+        apply_report(report)
+    assert not (home / "apm.yml").exists()
+    assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
+
+
+@pytest.mark.parametrize(
+    "source", ["env", "relative-env", "config", "ONEDRIVECOMMERCIAL", "ONEDRIVE", "macos"]
+)
+def test_the_lexical_cowork_folder_is_the_one_install_resolves(
+    home: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """One ordered source list: for every source the lexical folder discovery checks is
+    absolute and resolves to exactly the folder install deploys to (#6784)."""
+    import sys
+
+    from apm_cli import config
+    from apm_cli.integration.copilot_cowork_paths import (
+        configured_cowork_skills_dir,
+        resolve_copilot_cowork_skills_dir,
+    )
+
+    folder = home / "chosen" / "Documents" / "Cowork" / "skills"
+    folder.mkdir(parents=True)
+    monkeypatch.delenv("APM_COPILOT_COWORK_SKILLS_DIR")
+    for name in ("ONEDRIVECOMMERCIAL", "ONEDRIVE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(home)
+    if source == "env":
+        monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", str(folder))
+    elif source == "relative-env":
+        monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", "chosen/Documents/Cowork/skills")
+    elif source == "config":
+        config.set_copilot_cowork_skills_dir(str(folder))
+    elif source == "macos":
+        monkeypatch.setattr(sys, "platform", "darwin")
+        tenant = home / "Library" / "CloudStorage" / "OneDrive-Contoso"
+        (tenant / "Documents" / "Cowork" / "skills").mkdir(parents=True)
+        folder = tenant / "Documents" / "Cowork" / "skills"
+    else:
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setenv(source, str(home / "chosen"))
+
+    lexical = configured_cowork_skills_dir()
+    installed = resolve_copilot_cowork_skills_dir()
+
+    assert lexical is not None and lexical.is_absolute(), lexical
+    assert installed is not None and lexical.resolve() == installed.resolve() == folder.resolve()
+    assert folder.is_dir()
+
+
+def test_a_relative_cowork_override_is_read_where_install_resolves_it(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6784 review: install resolves a relative APM_COPILOT_COWORK_SKILLS_DIR from the
+    working directory; discovery reads the same folder, never names it outside HOME."""
+    skill = home / "cowork-skills" / "shared"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    monkeypatch.chdir(home)
+    monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", "cowork-skills")
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    found = {f["path"]: f["status"] for f in report["findings"]}
+    assert found.get("cowork-skills/shared") == "supported", found
+    assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
+
+
+@pytest.mark.parametrize("cowork", [True, False], ids=["cowork-on", "cowork-off"])
+def test_several_onedrive_tenants_never_abort_discovery_through_another_dynamic_root(
+    home: Path, monkeypatch: pytest.MonkeyPatch, cowork: bool
+) -> None:
+    """#6784 review: Copilot App's database root (data.db present) is a dynamic root with
+    no skills; with two OneDrive tenants it never asks Cowork's selection, so discovery
+    completes whether Cowork is on (named unresolved) or off (absent)."""
+    import json
+    import sys
+
+    from apm_cli import config
+
+    monkeypatch.delenv("APM_COPILOT_COWORK_SKILLS_DIR")
+    # Several tenants are a CloudStorage condition; Windows selects by its env variables.
+    for name in ("ONEDRIVECOMMERCIAL", "ONEDRIVE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    for tenant in ("OneDrive-Contoso", "OneDrive-Fabrikam"):
+        (home / "Library" / "CloudStorage" / tenant).mkdir(parents=True)
+    (home / ".copilot").mkdir(exist_ok=True)
+    (home / ".copilot" / "data.db").write_bytes(b"")
+    settings = home / ".apm" / "config.json"
+    data = json.loads(settings.read_text("utf-8"))
+    data["experimental"]["copilot_cowork"] = cowork
+    settings.write_text(json.dumps(data), "utf-8")
+    config._invalidate_config_cache()
+    skill = home / ".claude" / "skills" / "kept"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    found = {f["path"]: f["status"] for f in report["findings"]}
+    assert found.get("copilot-cowork") == ("unsupported" if cowork else None), found
+    assert found.get(".claude/skills/kept") == "supported", found
+    assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY

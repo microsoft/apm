@@ -52,6 +52,9 @@ from scripts.architecture_linter.checks.transport_github_host_env import (
 from scripts.architecture_linter.checks.transport_gitlab_sparse import (
     RULES as _GITLAB_SPARSE_RULES,
 )
+from scripts.architecture_linter.checks.transport_gitlab_token_mask import (
+    RULES as _GITLAB_TOKEN_MASK_RULES,
+)
 from scripts.architecture_linter.checks.transport_held_directory_release import (
     RULES as _HELD_DIRECTORY_RULES,
 )
@@ -119,6 +122,7 @@ RULES = (
     + _GIT_CREDENTIAL_ORIGIN_RULES
     + _CREDENTIAL_RENDERING_RULES
     + _USERINFO_REDACTION_RULES
+    + _GITLAB_TOKEN_MASK_RULES
     + _ARCHIVE_LIMIT_RULES
     + _GITHUB_API_BASE_RULES
     + _GITHUB_CREDENTIAL_CLASS_RULES
