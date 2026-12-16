@@ -751,7 +751,7 @@ def _integrate_materialization(
                 )
         from apm_cli.install.diff_apply import capture_body
 
-        m.package_info.matches_lock_row = _matches_lock_row(ctx, dep_key)
+        m.package_info.matches_lock_row = _matches_lock_row(ctx, dep_key, dep_ref)
         int_result = integrate_package_primitives(
             m.package_info,
             ctx.project_root,
@@ -843,42 +843,49 @@ def _integrate_materialization(
     return deltas
 
 
-def _matches_lock_row(ctx: Any, dep_key: str) -> bool:
+def _matches_lock_row(ctx: Any, dep_key: str, dep_ref: Any) -> bool:
     """Whether *dep_key* deploys what its apm.lock.yaml row recorded (#6261).
 
     A dependency this run did not re-hash is the locked copy; one it hashed
     matches only when the digests agree. No row, or no recorded hash, is new;
-    so is every package while this run selects a target the lock never
-    recorded (a skip for that target was never announced).
+    so is a dependency whose declared target selection changed since its row.
     """
     from apm_cli.utils.content_hash import same_package_digest
 
     lockfile = getattr(ctx, "existing_lockfile", None)
     locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
     recorded = getattr(locked, "content_hash", None)
-    if not recorded or _selects_unrecorded_target(ctx, lockfile):
+    if not recorded or _declared_targets_changed(ctx, lockfile, locked, dep_ref):
         return False
     fresh = (getattr(ctx, "package_hashes", None) or {}).get(dep_key)
     return fresh is None or same_package_digest(fresh, recorded)
 
 
-def _selects_unrecorded_target(ctx: Any, lockfile: Any) -> bool:
-    """Whether this run selects a target the lock neither declared nor deployed to.
+def _declared_targets_changed(ctx: Any, lockfile: Any, locked: Any, dep_ref: Any) -> bool:
+    """Whether the targets this dependency is declared for changed since the lock (#6261).
 
-    The evidence is the lock's recorded ``manifest_targets`` and the target of
-    every recorded deployment row; it is computed once per command.
+    Two declarations are compared with what the lock recorded: the
+    dependency's own ``targets:`` subset (its row's ``target_subset``) and the
+    project's ``targets:`` (the lock's ``manifest_targets``). A target chosen
+    by ``--target`` or auto-detection is no declaration, so repeating it is
+    no change; the project comparison runs once per command.
     """
-    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    previous = sorted(getattr(locked, "target_subset", None) or ())
+    if previous != sorted(getattr(dep_ref, "target_subset", None) or ()):
+        return True
+    recorded = getattr(lockfile, "manifest_targets", None)
+    if recorded is None:
+        return False
     from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.manifest_reconcile import declared_target_names
 
-    memo = invocation_memo("install-unrecorded-target")
-    key = (id(lockfile), tuple(target.name for target in ctx.targets))
-    if memo is not None and key in memo:
-        return memo[key]
-    recorded = set(getattr(lockfile, "manifest_targets", None) or ())
-    records = DeploymentLedgerCodec.from_lockfile(lockfile).records.values()
-    recorded.update(record.locator.target for record in records)
-    selects = any(target.name not in recorded for target in ctx.targets)
+    memo = invocation_memo("install-declared-targets-changed")
+    if memo is not None and "changed" in memo:
+        return memo["changed"]
+    root = getattr(ctx, "source_root", None) or ctx.project_root
+    declared = declared_target_names(root, user_scope=is_user_scope(getattr(ctx, "scope", None)))
+    changed = sorted(declared) != sorted(recorded)
     if memo is not None:
-        memo[key] = selects
-    return selects
+        memo["changed"] = changed
+    return changed
