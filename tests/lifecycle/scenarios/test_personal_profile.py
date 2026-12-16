@@ -265,6 +265,32 @@ def test_selections_apply_list_and_reset_per_checkout(lifecycle_world: World) ->
     _assert_nothing_staged(b, b.project)
 
 
+def test_an_ordinary_install_never_fetches_or_refreshes_a_personal_source(
+    lifecycle_world: World,
+) -> None:
+    """#5757: a bare install keeps the applied personal copies as they are. It does not
+    refresh them from a changed source, and it does not need the source at all."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    applied, record = _tree(a.project), _personal_state(a, a.project)
+
+    # A refresh would copy the changed source; a fetch would fail on the removed one.
+    (pkg / ".apm" / "skills" / "my-a" / "SKILL.md").write_bytes(_skill("my-a", "NEW"))
+    changed = _run(a, "install")
+    shutil.rmtree(pkg)
+    gone = _run(a, "install")
+
+    for result in (changed, gone):
+        assert str(pkg) not in result.stdout + result.stderr
+    assert _tree(a.project) == applied
+    assert (a.project / ".claude/skills/my-a/SKILL.md").read_bytes() == _skill("my-a", "MINE-A")
+    assert _personal_state(a, a.project) == record
+    assert _personal_items(_offline(a)) == {"my-a": "personal:mine-a"}
+    _assert_nothing_staged(a, a.project)
+
+
 def _refusal_cases(personal: Path, world: World) -> dict[str, tuple[list[Path], str]]:
     dup1 = _package(personal, "dup1", {"my-dup": "ONE"})
     dup2 = _package(personal, "dup2", {"my-dup": "TWO"})
@@ -420,6 +446,9 @@ def _bundle_names(project: Path) -> list[str]:
         elif path.is_file() and zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as zf:
                 names.extend(zf.namelist())
+                for member in zf.namelist():
+                    data = zf.read(member)
+                    assert b"mine-a" not in data and b"MINE-A" not in data, member
         elif path.is_file():
             names.append(path.relative_to(project).as_posix())
             data = path.read_bytes()
