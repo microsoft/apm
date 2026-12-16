@@ -249,14 +249,43 @@ def test_a_squatted_folder_without_a_policy_file_warns_once_and_reads_absent(
     assert "ask an administrator to remove or re-own it" in notices[0], notices
 
 
-def test_a_policy_file_in_a_squatted_folder_is_refused(monkeypatch, tmp_path) -> None:
-    policy = _programdata(monkeypatch, tmp_path, "user-squatted")
+@pytest.mark.parametrize(
+    ("case", "outcome"),
+    [
+        pytest.param("user-squatted", "absent", id="squatted-absent-named"),
+        pytest.param("users-delete-child", "refused", id="admin-folder-others-empty"),
+        pytest.param("users-write-dac", "refused", id="admin-folder-others-repermission"),
+    ],
+)
+def test_nothing_beneath_a_folder_another_account_controls_is_ever_opened(
+    monkeypatch, tmp_path, capsys, case, outcome
+) -> None:
+    """#6724 Q1: an account that controls a folder could swap it for a junction to a
+    share between the folder check and the leaf open, so nothing beneath it is opened.
+    A folder a non-administrator owns (squatted) holds no admin policy: named once and
+    absent, never a cross-user refusal. An administrator's folder another account may
+    empty or re-permission refuses the layer, still unopened (fail closed). The swap
+    itself is modelled by the opener: had it been called, it would follow the junction."""
+    from apm_cli.policy import admin_windows
+
+    policy = _programdata(monkeypatch, tmp_path, case)
     policy.write_bytes(b"dependencies: {}\n")
     _admin_file_security(monkeypatch)
     _as_windows(monkeypatch)
+    opened = []
+    monkeypatch.setattr(
+        admin_windows, "open_no_reparse", lambda path: opened.append(path) or os.open(path, 0)
+    )
 
-    with pytest.raises(admin_source.AdminPolicyRefused, match="not owned"):
-        admin_source.read_trusted(policy, system=True)
+    if outcome == "absent":
+        with pytest.raises(admin_source.AdminFileAbsent):
+            admin_source.read_trusted(policy, system=True)
+        said = capsys.readouterr().out
+        assert said.count("is not admin-controlled") == 1 and "not owned" in said, said
+    else:
+        with pytest.raises(admin_source.AdminPolicyRefused, match="writable"):
+            admin_source.read_trusted(policy, system=True)
+    assert opened == []
 
 
 def test_a_policy_file_in_admin_folders_is_read(monkeypatch, tmp_path) -> None:
@@ -406,6 +435,10 @@ def test_a_policy_file_a_user_owns_warns_once_and_reads_absent(
             admin_source.read_trusted(policy, system=True)
 
     said = capsys.readouterr().out
+    if folder == "user-squatted":
+        # Q1: nothing beneath a squatted folder is opened; the folder is named instead.
+        assert said.count("is not admin-controlled") == 1 and "not owned" in said, said
+        return
     named = [line for line in said.splitlines() if "Ignored admin policy" in line]
     assert len(named) == 1, said
     assert "[!]" in named[0] and str(policy) in named[0] and f"owned by {ALICE}" in named[0]
@@ -613,7 +646,9 @@ _FOLDER_GRANTS = {
     # P2: a deny makes the grant uncertain; the denied open refuses, never absent.
     "deny-then-allow-create": [_ace(EVERYONE, 0x2, kind="deny"), *_standard(_ace(USERS, 0x6))],
 }
-_USERS_MAY_CREATE = {"user-creatable", "write-dac-only", "write-owner-only"}
+# WRITE_DAC / WRITE_OWNER folders fail the trust walk itself, so (Q1) they refuse
+# before any open; users_may_create_in counts those rights for the trusted case.
+_USERS_MAY_CREATE = {"user-creatable"}
 
 
 @pytest.mark.parametrize("case", sorted(_FOLDER_GRANTS))
@@ -655,7 +690,8 @@ def test_a_denied_open_is_absent_only_where_users_may_create_files(
         said = capsys.readouterr().out
         assert "Ignored admin policy" in said and "users may create files" in said, said
     else:
-        with pytest.raises(admin_source.AdminPolicyRefused, match="cannot be read"):
+        # Refused: unopened under a folder others control (Q1), else the denied open.
+        with pytest.raises(admin_source.AdminPolicyRefused, match="cannot be read|writable by"):
             admin_source.read_trusted(policy, system=case != "required")
 
 
