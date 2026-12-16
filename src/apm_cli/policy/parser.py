@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import re
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ import yaml
 from ..core.deprecations import deprecation_message
 from ..mcp_transport import POLICY_TRANSPORTS, canonical_transport_names
 from ..models.extension_keys import is_extension_key
+from ..utils.diagnostics import printable_ascii_text
 from ..utils.yaml_io import load_yaml_str
 from .schema import (
     ApmPolicy,
@@ -46,6 +48,8 @@ _VALID_AUDIT_ON_INSTALL = {"off", "warn", "block"}
 _YAML_BOOL_COERCE = {False: "off", True: "on"}
 
 _KNOWN_TOP_LEVEL_KEYS = {
+    "$schema",
+    "schema_required",
     "name",
     "version",
     "extends",
@@ -64,6 +68,12 @@ _KNOWN_TOP_LEVEL_KEYS = {
     "executables",
 }
 
+# Keys the `mcp` block understands. The published v0.1 schema leaves `mcp`
+# open, so a misspelled key is only caught by this warning (#5542).
+_KNOWN_MCP_KEYS = frozenset(
+    {"allow", "deny", "transport", "self_defined", "trust_transitive", "require_pinned_version"}
+)
+
 
 class PolicyValidationError(Exception):
     """Raised when policy YAML is malformed or violates schema constraints."""
@@ -72,6 +82,181 @@ class PolicyValidationError(Exception):
         self.errors = errors
         self.warnings = warnings or []
         super().__init__(f"Policy validation failed: {'; '.join(errors)}")
+
+
+class UnsupportedPolicySchemaError(PolicyValidationError):
+    """``$schema`` names a policy contract this APM cannot read (#6626).
+
+    Discovery reports it as the ``unsupported_schema`` outcome, which blocks
+    whatever ``policy.fetch_failure_default`` says.
+    """
+
+    def __init__(self, error: str):
+        super().__init__([error])
+        self.args = (error,)
+
+
+# The policy contract pin (#6626). The newest published policy schema this
+# APM reads; a later minor of its major loads under these rules plus the
+# forward-compatibility rules (req-pl-009), and any other major is refused.
+_POLICY_SCHEMA_BASE = "https://microsoft.github.io/apm/specs/schemas/"
+POLICY_SCHEMA_URI = f"{_POLICY_SCHEMA_BASE}policy-v0.1.schema.json"
+_READER_SCHEMA_VERSION = (0, 1)
+_POLICY_SCHEMA_RE = re.compile(
+    re.escape(_POLICY_SCHEMA_BASE) + r"policy-v?(\d+)\.(\d+)(?:\.\d+)?\.schema\.json"
+)
+_SCHEMA_ATTR = "_apm_policy_schema"
+
+
+def _check_schema_pin(data: dict, warnings: list[str]) -> tuple[int, int] | None:
+    """Validate the ``$schema`` pin; raise when this APM cannot read the contract.
+
+    Returns the pinned ``(major, minor)``, or ``None`` when the policy is unpinned.
+    """
+    if "$schema" not in data:
+        return None
+    pin = data["$schema"]
+    supported = _READER_SCHEMA_VERSION[0]
+    remedy = f"Upgrade APM, or set $schema to {POLICY_SCHEMA_URI}"
+    match = _POLICY_SCHEMA_RE.fullmatch(pin) if isinstance(pin, str) else None
+    if match is None:
+        shown = printable_ascii_text(pin if isinstance(pin, str) else _type_name(pin))
+        raise UnsupportedPolicySchemaError(
+            f"apm-policy.yml $schema {shown!r} is not a published OpenAPM policy "
+            f"schema; this APM supports policy major {supported}. {remedy}"
+        )
+    major, minor = int(match.group(1)), int(match.group(2))
+    if major != supported:
+        raise UnsupportedPolicySchemaError(
+            f"apm-policy.yml $schema {pin} targets OpenAPM policy major {major}; "
+            f"this APM supports policy major {supported}. {remedy}"
+        )
+    if (major, minor) > _READER_SCHEMA_VERSION:
+        reader = "{}.{}".format(*_READER_SCHEMA_VERSION)
+        upgrade = f"Upgrade APM to a release that reads OpenAPM policy schema {major}.{minor}."
+        if data.get("schema_required") is True:
+            raise UnsupportedPolicySchemaError(
+                f"policy '{_policy_label(data)}' requires OpenAPM policy schema "
+                f"{major}.{minor}; this APM reads {reader}. {upgrade}"
+            )
+        warnings.append(
+            f"policy uses schema {major}.{minor}, newer than this APM supports "
+            f"({reader}); unknown fields are ignored. {upgrade}"
+        )
+    return major, minor
+
+
+def _policy_label(data: dict) -> str:
+    name = data.get("name")
+    return printable_ascii_text(name) if isinstance(name, str) and name else "apm-policy.yml"
+
+
+def _check_required_reading(data: dict, pinned: tuple[int, int] | None) -> None:
+    """Under ``schema_required``, refuse a key this APM does not read (#6638).
+
+    The author opted into strict reading: a typo must never silently drop a
+    rule, so unknown top-level and nested keys fail closed; ``x-`` keys stay silent.
+    """
+    if pinned is None or data.get("schema_required") is not True:
+        return
+    unknown = sorted(
+        printable_ascii_text(str(key))
+        for key in data
+        if not is_extension_key(key) and key not in _KNOWN_TOP_LEVEL_KEYS
+    )
+    unknown += _unknown_nested_keys(data) + _unknown_scanner_names(data)
+    if unknown:
+        keys = ", ".join(f"'{printable_ascii_text(key)}'" for key in unknown)
+        raise UnsupportedPolicySchemaError(
+            f"policy '{_policy_label(data)}' requires OpenAPM policy schema "
+            f"{pinned[0]}.{pinned[1]} and sets keys this apm does not read: {keys}. "
+            "Fix or remove those keys, or upgrade APM to a release that reads them."
+        )
+
+
+_NEWER_SCHEMA_RE = re.compile(r"policy uses schema (\d+)\.(\d+), newer than this APM supports")
+
+
+def normalize_schema_notices(warnings: list[str]) -> list[str]:
+    """Keep one newer-minor notice, the newest, where the first one stood (#6626)."""
+    notice = schema_notice(warnings)
+    if notice is None:
+        return list(warnings)
+    kept: list[str] = []
+    for warning in warnings:
+        if not _NEWER_SCHEMA_RE.match(warning):
+            kept.append(warning)
+        elif notice not in kept:
+            kept.append(notice)
+    return kept
+
+
+def nested_key_warnings(warnings: list[str]) -> list[str]:
+    """The unknown nested-key warnings every policy-enforcing command prints (#6638)."""
+    return [w for w in warnings if w.startswith("Unknown policy key: ")]
+
+
+def schema_notice(warnings: list[str]) -> str | None:
+    """The one newer-minor notice for a composed policy: its newest pin wins (#6626)."""
+    notices = [(m, w) for w in warnings if (m := _NEWER_SCHEMA_RE.match(w))]
+    if not notices:
+        return None
+    return max(notices, key=lambda item: (int(item[0].group(1)), int(item[0].group(2))))[1]
+
+
+_REQUIRED_ATTR = "_apm_policy_schema_required"
+
+
+def policy_schema_required(policy: ApmPolicy | None) -> bool:
+    """Whether the policy's contract pin is required (``schema_required: true``)."""
+    return bool(getattr(policy, _REQUIRED_ATTR, False))
+
+
+def with_policy_contract(policy: ApmPolicy, pin: str | None, required: bool) -> ApmPolicy:
+    """Record the contract on *policy*; merge, serialization and equality never see it."""
+    with_schema_pin(policy, pin)
+    if pin is not None and required:
+        object.__setattr__(policy, _REQUIRED_ATTR, True)
+    return policy
+
+
+def _contract_version(pin: str) -> tuple[int, int]:
+    match = _POLICY_SCHEMA_RE.fullmatch(pin)
+    return (int(match.group(1)), int(match.group(2))) if match else (-1, -1)
+
+
+def compose_contract(leaf: ApmPolicy, chain: list[ApmPolicy]) -> tuple[str | None, bool]:
+    """The contract of a composed policy: the newest required pin in the chain, else the leaf's.
+
+    A cache of the composition must keep every requirement a level made, so a
+    reader that cannot honour one never serves the composed rules.
+    """
+    required = [policy_schema_pin(p) for p in chain if policy_schema_required(p)]
+    required = [pin for pin in required if pin is not None]
+    if required:
+        return max(required, key=_contract_version), True
+    return policy_schema_pin(leaf), False
+
+
+def contract_header(policy: ApmPolicy) -> str:
+    """The ``$schema``/``schema_required`` lines a canonical policy document keeps."""
+    pin = policy_schema_pin(policy)
+    if pin is None:
+        return ""
+    header = f"$schema: {pin}\n"
+    return header + ("schema_required: true\n" if policy_schema_required(policy) else "")
+
+
+def policy_schema_pin(policy: ApmPolicy | None) -> str | None:
+    """The ``$schema`` the policy's leaf document pinned, or ``None`` when unpinned."""
+    return getattr(policy, _SCHEMA_ATTR, None)
+
+
+def with_schema_pin(policy: ApmPolicy, pin: str | None) -> ApmPolicy:
+    """Record *pin* on *policy*; never seen by merge, serialization or equality."""
+    if pin is not None:
+        object.__setattr__(policy, _SCHEMA_ATTR, pin)
+    return policy
 
 
 # Every typed policy field, by path. A value of the wrong type is a
@@ -106,8 +291,10 @@ _ENUM_FIELDS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
     (("security", "audit", "on_install"), frozenset(_VALID_AUDIT_ON_INSTALL)),
 )
 _BOOL_FIELDS: tuple[tuple[str, ...], ...] = (
+    ("schema_required",),
     ("dependencies", "require_pinned_constraint"),
     ("mcp", "trust_transitive"),
+    ("mcp", "require_pinned_version"),
     ("compilation", "source_attribution"),
     ("manifest", "require_explicit_includes"),
     ("manifest", "require_explicit_targets"),
@@ -157,6 +344,75 @@ _UNMANAGED_FILES_SHAPE_HINT = (
     "      - .github/instructions"
 )
 _MISSING = object()
+
+# The keys each known policy block reads (#6638). Any other key in a known
+# block is unknown: one warning names it, as for an unknown top-level key
+# (req-pl-009); vendor-extension keys stay silent.
+_KNOWN_NESTED_KEYS: dict[tuple[str, ...], frozenset[str]] = {
+    ("cache",): frozenset({"ttl"}),
+    ("dependencies",): frozenset(
+        {"allow", "deny", "require", "require_resolution", "max_depth", "require_pinned_constraint"}
+    ),
+    ("mcp",): _KNOWN_MCP_KEYS,
+    ("mcp", "transport"): frozenset({"allow"}),
+    ("compilation",): frozenset({"target", "strategy", "source_attribution"}),
+    ("compilation", "target"): frozenset({"allow", "enforce"}),
+    ("compilation", "strategy"): frozenset({"enforce"}),
+    ("manifest",): frozenset(
+        {
+            "required_fields",
+            "scripts",
+            "content_types",
+            "require_explicit_includes",
+            "require_explicit_targets",
+        }
+    ),
+    ("manifest", "content_types"): frozenset({"allow"}),
+    ("unmanaged_files",): frozenset({"action", "directories", "exclude"}),
+    ("registry_source",): frozenset({"require", "allow_non_registry"}),
+    ("marketplace",): frozenset({"allow"}),
+    ("security",): frozenset({"audit", "integrity"}),
+    ("security", "audit"): frozenset({"on_install", "external", "scanners", "fail_on_drift"}),
+    ("security", "integrity"): frozenset({"require_hashes"}),
+    ("bin_deploy",): frozenset({"deny_all", "deny"}),
+    ("executables",): frozenset({"deny_all", "deny", "require", "recommend", "enforce"}),
+}
+
+
+def _unknown_nested_keys(data: dict) -> list[str]:
+    """Dotted paths of keys a known block does not read, vendor extensions excluded."""
+    unknown: list[str] = []
+    for path, known in _KNOWN_NESTED_KEYS.items():
+        block = _field(data, path)
+        if not isinstance(block, dict):
+            continue
+        for key in block:
+            if key not in known and not is_extension_key(key):
+                unknown.append(".".join((*path, printable_ascii_text(str(key)))))
+    scanners = _field(data, ("security", "audit", "scanners"))
+    if isinstance(scanners, dict):
+        for name, block in scanners.items():
+            if not isinstance(block, dict) or is_extension_key(name):
+                continue
+            for key in block:
+                if key != "allow_args" and not is_extension_key(key):
+                    shown = ".".join(printable_ascii_text(str(part)) for part in (name, key))
+                    unknown.append(f"security.audit.scanners.{shown}")
+    return sorted(unknown)
+
+
+def _unknown_scanner_names(data: dict) -> list[str]:
+    """Scanner names the registry does not know; a warning owner already reports them."""
+    from ..security.external.registry import SUPPORTED_SCANNERS
+
+    scanners = _field(data, ("security", "audit", "scanners"))
+    if not isinstance(scanners, dict):
+        return []
+    return sorted(
+        f"security.audit.scanners.{printable_ascii_text(str(name))}"
+        for name in scanners
+        if name not in SUPPORTED_SCANNERS and not is_extension_key(name)
+    )
 
 
 def _field(data: dict, path: tuple[str, ...]) -> Any:
@@ -259,9 +515,15 @@ def validate_policy(data: dict) -> tuple[list[str], list[str]]:
     # Unknown top-level keys (warn, don't fail). Vendor-extension keys are
     # ignored, never interpreted, and do not warn (req-pl-009).
     unknown = {key for key in data if not is_extension_key(key)} - _KNOWN_TOP_LEVEL_KEYS
-    for key in sorted(str(key) for key in unknown):
+    for key in sorted(printable_ascii_text(str(key)) for key in unknown):
         warnings.append(f"Unknown top-level policy key: '{key}'")
+    for path in _unknown_nested_keys(data):
+        warnings.append(f"Unknown policy key: '{path}' ({_ignored_hint(path)})")
 
+    if "schema_required" in data and data.get("$schema") is None:
+        errors.append("schema_required needs $schema naming the policy schema it requires")
+    if "schema_required" in data and data["schema_required"] is None:
+        errors.append("schema_required must be a boolean, got None")
     _check_mappings(data, errors)
     _check_enums(data, errors)
     _check_scalars(data, errors)
@@ -337,6 +599,9 @@ def _build_policy(data: dict) -> ApmPolicy:
         ),
         self_defined=mcp_data.get("self_defined", McpPolicy.self_defined),
         trust_transitive=mcp_data.get("trust_transitive", McpPolicy.trust_transitive),
+        require_pinned_version=bool(
+            mcp_data.get("require_pinned_version", McpPolicy.require_pinned_version)
+        ),
     )
 
     comp_data = data.get("compilation") or {}
@@ -486,7 +751,8 @@ def _authored_paths(data: dict, prefix: str = "") -> frozenset[str]:
     for key, value in data.items():
         # A literal dotted key (``mcp.self_defined: deny`` at top level) is an
         # ignored field; it must never impersonate the nested schema path.
-        if value is None or not isinstance(key, str) or "." in key:
+        # ``$schema`` names the contract, never a rule (#6626).
+        if value is None or not isinstance(key, str) or "." in key or key == "$schema":
             continue
         path = f"{prefix}{key}"
         paths.add(path)
@@ -550,12 +816,19 @@ def load_policy(source: str | Path) -> tuple[ApmPolicy, list[str]]:
     if not isinstance(data, dict):
         raise PolicyValidationError(["Policy must be a YAML mapping"])
 
+    pin_warnings: list[str] = []
+    pinned = _check_schema_pin(data, pin_warnings)
     errors, warnings = validate_policy(data)
+    warnings.extend(pin_warnings)
+    # Strict reading first: an unknown key under a required minor always blocks.
+    _check_required_reading(data, pinned)
     if errors:
         raise PolicyValidationError(errors, warnings)
 
     try:
-        return _build_policy(data), warnings
+        policy = _build_policy(data)
+        required = data.get("schema_required") is True
+        return with_policy_contract(policy, data.get("$schema"), required), warnings
     except (TypeError, AttributeError, ValueError) as exc:
         # A shape validate_policy did not foresee is still a malformed policy.
         raise PolicyValidationError([f"Policy has an invalid field: {exc}"], warnings) from exc
@@ -584,6 +857,17 @@ def _parse_transport_allow(val: Any) -> tuple[str, ...] | None:
     if allow is None:
         return None
     return canonical_transport_names(str(item) for item in allow)
+
+
+def _ignored_hint(path: str) -> str:
+    """``ignored``, plus the closest key the block reads (a typo like
+    ``mcp.require_pinned_versions`` would otherwise leave its rule silently off, #5542)."""
+    from difflib import get_close_matches
+
+    parent, _, key = path.rpartition(".")
+    known = _KNOWN_NESTED_KEYS.get(tuple(parent.split(".")), frozenset())
+    close = get_close_matches(key, sorted(known), n=1, cutoff=0.6)
+    return f"ignored; did you mean '{parent}.{close[0]}'?" if close else "ignored"
 
 
 def _warn_unknown_mcp_transports(transport: Any, warnings: list[str]) -> None:

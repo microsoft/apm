@@ -710,8 +710,7 @@ def _handle_mcp_install(  # noqa: PLR0913
     """Resolve and execute the direct ``--mcp`` install path."""
     from ..core.scope import get_apm_dir, get_deploy_root, get_manifest_path, is_user_scope
 
-    # Apply CLI > env > apm config > default precedence. Only dry runs announce
-    # here; real installs announce the endpoint they query in the integrator.
+    # CLI > env > apm config > default; dry runs announce here, real installs in the integrator.
     resolved_registry_url, registry_source = _resolve_registry_url(
         validated_registry_url,
         logger=logger,
@@ -777,6 +776,8 @@ def _handle_mcp_install(  # noqa: PLR0913
         logger=logger,
         target_decision=target_decision,
         registry=(resolved_registry_url, registry_source),
+        mcp_version=mcp_version,
+        dev=dev,
     )
     from ..install.commit_gate import judge_mcp_install_files
 
@@ -1887,7 +1888,7 @@ def _install_apm_packages(ctx, outcome):
         if preview is None:
             from apm_cli.install.pipeline_entry import preview_declared_policy
 
-            preview_declared_policy(ctx, prospective_plan, logger)
+            preview_declared_policy(ctx, prospective_plan, logger, apm_package)
 
         from apm_cli.install.presentation.dry_run import render_and_exit
 
@@ -2062,7 +2063,6 @@ def _install_apm_packages(ctx, outcome):
 # ---------------------------------------------------------------------------
 # Pipeline entry point -- thin re-export preserving the patch path
 # ``apm_cli.commands.install._install_apm_dependencies`` used by tests.
-#
 # The real implementation lives in ``apm_cli.install.pipeline`` (F2).
 # ---------------------------------------------------------------------------
 def _install_apm_dependencies(

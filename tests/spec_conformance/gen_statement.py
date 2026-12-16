@@ -75,13 +75,6 @@ STAGED_REPLACEMENT_RECOVERY = (
 # Requirements APM implements only in part. An otherwise active requirement
 # is reported `partial` with this scope statement.
 PARTIAL_CONFORMANCE = {
-    "req-tg-008": (
-        "amendment-ahead deviation (INT R-6613): an empty `targets:` list is accepted in a "
-        "project manifest (a declared empty team) and in a dependency package's manifest (no "
-        "package-side restriction) per proposed amendment 0.1.89 (editor's draft); v0.1 "
-        "requires rejection. A null or empty-string `targets:`, an empty singular `target:` "
-        "and an empty `targets:` list in a user-scope manifest are still rejected"
-    ),
     "req-rs-001": (
         "breadth-first traversal in declaration order and fail-closed conflicts are implemented; "
         "a package reached through several constraints takes the release of its shallowest, "
@@ -92,11 +85,31 @@ PARTIAL_CONFORMANCE = {
     "req-lk-018": (
         "default frozen in CI when a lockfile exists; without a lockfile, resolve normally"
     ),
+    "req-pl-009": (
+        "unknown keys warn and never fail parsing, except in a policy that sets "
+        "schema_required: true, which fails closed on any unknown top-level or nested key "
+        "(amendment ahead: proposed 0.1.92 in the editor's draft; pinned by "
+        "tests/unit/policy/test_policy_schema_pin.py::test_a_required_policy_refuses_an_unknown_key)"
+    ),
     "req-rs-015": (
         "an entry whose dependency reference names a registry proxy host is exempt from the "
         "reachability verification even without a consumer proxy configuration; tracked in #5021"
     ),
-    # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.94 before adoption.
+    # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.87, 0.1.89 and 0.1.94
+    # before adoption.
+    "req-mf-005": (
+        "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted under `target:`, "
+        "which v0.1 requires rejecting; every other unregistered value is rejected"
+    ),
+    "req-tg-008": (
+        "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical "
+        "`targets:` tokens, which v0.1 does not register; every other unregistered token is "
+        "rejected. Amendment-ahead 0.1.89 (INT R-6613): an empty `targets:` list is accepted "
+        "in a project manifest (a declared empty team) and in a dependency package's manifest "
+        "(no package-side restriction), where v0.1 requires rejection. A null or empty-string "
+        "`targets:`, an empty singular `target:` and an empty `targets:` list in a user-scope "
+        "manifest are still rejected"
+    ),
     "req-tg-001": (
         "amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working "
         "copy, a personal harness chosen by a saved choice, config default, home session or home "
