@@ -13,9 +13,10 @@ if grep -qi 'no platform package' <<<"$output"; then
     exit 1
 fi
 pin_re=${pin//./\\.}
-# The whole version token must end at the pin: an optional sentence-final
-# period, then whitespace or the end (so 1.0.122-rc.1 or 1.0.122.1 never pass).
-if ! grep -qE "(^|[^0-9.])${pin_re}[.]?([[:space:]]|\$)" <<<"$output"; then
+# The pin must be a whole whitespace-delimited token: an optional leading v,
+# an optional sentence-final period (so 1.0.122-rc.1, 1.0.122.1, 2.0.0-1.0.122
+# or x1.0.122 never pass).
+if ! grep -qE "(^|[[:space:]])v?${pin_re}[.]?([[:space:]]|\$)" <<<"$output"; then
     echo "Copilot CLI reports '$output', expected version $pin" >&2
     exit 1
 fi
