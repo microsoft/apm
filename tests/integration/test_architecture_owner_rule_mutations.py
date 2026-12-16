@@ -5083,6 +5083,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The CLI entry stops routing SIGTERM to the interrupt rollback path.",
     ),
     MutationCase(
+        guard_id="registry-delegation-project-scope-eligibility",
+        rule_id="registry_delegation.project_scope_eligibility",
+        path="src/apm_cli/install/phases/targets.py",
+        old="        _user_only = [t.name for t in targets if not t.project_scope_supported]\n",
+        new='        _user_only = [t.name for t in targets if t.name == "copilot-cowork"]\n',
+        intent="Install's project-scope gate checks a literal name again, not the profile owner.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-runtime-descriptors",
         rule_id="registry_delegation.runtime_descriptors",
         path="src/apm_cli/commands/runtime.py",

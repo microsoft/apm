@@ -23,6 +23,12 @@ _ADOPT = "src/apm_cli/adopt/"
 _OWNER_CALL = "root, user_scope=user_scope, explicit_target=name, create_config=False,"
 # Only the scan may skip root validation; install's own resolution stays strict.
 _SCAN_SAFE = re.compile(r"validate_project_roots\s*=\s*False")
+RULE_PROJECT_SCOPE_ELIGIBILITY = "registry_delegation.project_scope_eligibility"
+GUARD_PROJECT_SCOPE_ELIGIBILITY = "registry-delegation-project-scope-eligibility"
+_INSTALL_TARGETS = "src/apm_cli/install/phases/targets.py"
+_ELIGIBILITY = "if not t.project_scope_supported]"
+# The one literal Cowork test left in install is its resolution check, not eligibility.
+_LITERAL = 'any(t.name == "copilot-cowork" for t in targets)'
 _SECOND_ROOT = re.compile(
     r"\bactive_targets(?:_user_scope)?\(|\.user_root_dir\b|\beffective_root\("
 )
@@ -71,7 +77,26 @@ def _check_init_discovery_user_profiles(provider: FactsProvider) -> tuple[Violat
     return tuple(findings)
 
 
+def _check_project_scope_eligibility(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Install's project-scope gate asks the profile owner, as discovery does (#6784)."""
+    return count_contracts(
+        provider,
+        frozenset(provider.inventory),
+        RULE_PROJECT_SCOPE_ELIGIBILITY,
+        _INSTALL_TARGETS,
+        (("sub", _ELIGIBILITY, 1, "eq"), ("sub", _LITERAL, 1, "eq")),
+        "project-scope eligibility is TargetProfile.project_scope_supported, never a name",
+    )
+
+
 RULES = (
+    Rule(
+        id=RULE_PROJECT_SCOPE_ELIGIBILITY,
+        group=GROUP,
+        guard_ids=(GUARD_PROJECT_SCOPE_ELIGIBILITY,),
+        description="install and init read one project-scope eligibility owner.",
+        check=_check_project_scope_eligibility,
+    ),
     Rule(
         id=RULE_INIT_DISCOVERY_PROFILES,
         group=GROUP,

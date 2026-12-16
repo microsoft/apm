@@ -16,9 +16,12 @@ from apm_cli.core.deployment_state import LocatorKind
 from apm_cli.core.scope import manifest_file
 from apm_cli.core.target_detection import SIGNAL_WHITELIST
 from apm_cli.deps.lockfile import LockFile, resolve_lockfile_path_for_read
+from apm_cli.integration.copilot_cowork_paths import CoworkResolutionError
 from apm_cli.integration.skill_layout import resolve_skill_layout
 from apm_cli.integration.targets import (
     KNOWN_TARGETS,
+    USER_ROOT_VARIABLES,
+    configured_user_root,
     resolve_targets,
     scoped_profile_or_none,
 )
@@ -38,6 +41,7 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
     # unresolvable user root (a relative CODEX_HOME) skips only that target, as install's
     # scans do (scoped_profile_or_none).
     profiles = []
+    unresolved: list[str] = []
     for name in KNOWN_TARGETS:
         try:
             profiles += resolve_targets(
@@ -46,33 +50,37 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
             )  # fmt: skip
         except PathTraversalError:
             continue
+        except CoworkResolutionError:  # several OneDrive tenants: named, never fatal here
+            unresolved.append(name)
     if not user_scope:  # install refuses a dynamic user-only root at project scope
         profiles = [profile for profile in profiles if profile.project_scope_supported]
     profiles = profiles + resolve_skill_layout(profiles, legacy_skill_paths=True)
     directories: dict[Path, str] = {}
     shallow: set[Path] = set()
-    outside: dict[Path, str] = {}
+    outside: dict[str, Path] = {}
     for profile in profiles:
-        skills = profile.skills_deploy_path(root) if "skills" in profile.primitives else None
-        if skills is not None and not _within(skills, root):
-            # An env-configured root outside the scan root (HERMES_HOME=/mnt/hermes) is
-            # named, never scanned or refused: it must not block the rest (#6784).
-            outside.setdefault(skills, profile.name)
-            continue
+        configured, lexical = _as_configured(profile, root, user_scope=user_scope)
+        queued: list[tuple[Path, str | None]] = []
         if profile.resolved_deploy_root is not None:
             # A dynamic root is read only where install places skills (Cowork); one with
             # no skills primitive (Copilot App's database) holds nothing to adopt.
-            if skills is not None:
-                directories[skills] = "skills"
-            continue
-        base = root / profile.root_dir
-        shallow.add(base)
-        for primitive, mapping in profile.primitives.items():
-            directory = root / (mapping.deploy_root or profile.root_dir) / mapping.subdir
-            if mapping.subdir:
-                directories[directory] = primitive
-            else:
+            if "skills" in profile.primitives:
+                queued.append((profile.skills_deploy_path(root), "skills"))
+        else:
+            queued.append((root / profile.root_dir, None))
+            for primitive, mapping in profile.primitives.items():
+                directory = root / (mapping.deploy_root or profile.root_dir) / mapping.subdir
+                queued.append((directory, primitive if mapping.subdir else None))
+        for directory, primitive in queued:
+            directory = lexical(directory)
+            if not _within(directory, root):
+                # An env-configured root outside the scan root (HERMES_HOME=/mnt/hermes,
+                # CODEX_HOME=/mnt/codex) is named once, never scanned or refused (#6784).
+                outside.setdefault(profile.name, configured or directory)
+            elif primitive is None:
                 shallow.add(directory)
+            else:
+                directories[directory] = primitive
     found: dict[Path, str] = {}
     for _, kind, relative in SIGNAL_WHITELIST:
         if kind == "file":
@@ -119,8 +127,29 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str]]:
                 pending.append((child, kind, depth + 1))
             elif not child.is_dir() or kind != "native":
                 found[child] = "unsafe"
-    found.update((path, f"outside:{name}") for path, name in outside.items())
+    found.update((path, f"outside:{name}") for name, path in outside.items())
+    found.update((root / name, f"unresolved:{name}") for name in unresolved)
     return sorted(found.items(), key=lambda item: item[0].as_posix())
+
+
+def _as_configured(profile: Any, root: Path, *, user_scope: bool) -> tuple[Path | None, Any]:
+    """*profile*'s env-configured user root as written, and a map onto it (#6784).
+
+    ``for_scope`` resolves HERMES_HOME and its kin; discovery checks the configured
+    lexical path instead, so a configured root that is a link stays a link (unsafe) and
+    one outside the scan root is named, whatever it resolves to.
+    """
+    configured = None
+    if user_scope and profile.name in USER_ROOT_VARIABLES:
+        configured = configured_user_root(profile.name)
+    if configured is None:
+        return None, lambda path: path
+    base = root / profile.root_dir
+
+    def lexical(path: Path) -> Path:
+        return configured / path.relative_to(base) if path.is_relative_to(base) else path
+
+    return configured, lexical
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -200,7 +229,23 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
                     "path": label,
                     "kind": "native",
                     "status": "unsupported",
-                    "reason": f"{kind[8:]} skills at {label} are outside {where} and were not scanned",
+                    "reason": f"{kind[8:]} files at {label} are outside {where} and were not scanned",
+                    "dependency": None,
+                }
+            )
+            continue
+        if kind.startswith("unresolved:"):
+            from apm_cli.core.remediation import COWORK_SKILLS_DIR_REQUIRED
+
+            findings.append(
+                {
+                    "path": kind[11:],
+                    "kind": "native",
+                    "status": "unsupported",
+                    "reason": (
+                        f"{kind[11:]} has no single skills folder, so it was not scanned. "
+                        f"{COWORK_SKILLS_DIR_REQUIRED.sentence()}"
+                    ),
                     "dependency": None,
                 }
             )
