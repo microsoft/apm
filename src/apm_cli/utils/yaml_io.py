@@ -662,12 +662,14 @@ def yaml_roundtrip_for(path: str | Path, data: Any) -> str:
     A leading UTF-8 byte order mark is the user's, not part of the document:
     loading drops it and :func:`yaml_roundtrip_to_str` never writes one. Every
     rewrite of an existing file therefore re-emits the BOM that file carries
-    now, and a file without one never gains it. A missing or unreadable file
-    has no BOM to keep.
+    now, and a file without one never gains it. A missing, unreadable or
+    non-regular file (a FIFO is never waited on) has no BOM to keep.
     """
+    from .path_security import open_regular_file
+
     text = yaml_roundtrip_to_str(data)
     try:
-        with open(path, "rb") as handle:
+        with open_regular_file(Path(path), follow_links=True) as handle:
             keep = handle.read(len(_UTF8_BOM)) == _UTF8_BOM
     except OSError:
         keep = False
