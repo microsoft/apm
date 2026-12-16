@@ -759,6 +759,7 @@
     "J|J01|3|O7": "tests/lifecycle/journeys/test_journeys.py::test_journey[J01]",
     "J|J01|3|O9": "tests/lifecycle/journeys/test_journeys.py::test_journey[J01]",
     "J|J01|4|O1": "tests/lifecycle/journeys/test_journeys.py::test_journey[J01]",
+    "J|J01|4|O10": "tests/lifecycle/journeys/test_journeys.py::test_journey[J01]",
     "J|J01|4|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J01]",
     "J|J01|4|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J01]",
     "J|J01|4|O5": "tests/lifecycle/journeys/test_journeys.py::test_journey[J01]",
