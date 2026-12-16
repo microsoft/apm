@@ -4040,6 +4040,25 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The drift replay keeps no retired renderer inputs, so no stale file is provable.",
     ),
     MutationCase(
+        guard_id="install-deployment-same-name-claim-seed",
+        rule_id="install-deployment-same-name-claim-seed",
+        path="src/apm_cli/integration/same_name_winners.py",
+        old="        claims[key] = (owner, rank, False)\n",
+        new="        claims.setdefault(key, (owner, rank, False))\n",
+        intent="A same-name claim is seeded first-come, so the first claimant keeps it whatever its rank.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-same-name-precedence",
+        rule_id="install-deployment-same-name-precedence",
+        path="src/apm_cli/commands/uninstall/local_reanchor_writers.py",
+        old="    index = PrecedenceIndex.from_lock(post, declared)\n",
+        new=(
+            "    index = PrecedenceIndex.from_lock(post, declared)\n"
+            "    order = lambda key: (rank[key][0], declared.get(key, 1 << 30), key)  # noqa: E731\n"
+        ),
+        intent="The re-anchor forks a second same-name precedence key beside PrecedenceIndex.rank.",
+    ),
+    MutationCase(
         guard_id="install-deployment-sealed-registry-probe",
         rule_id="install-deployment-sealed-registry-probe",
         path="src/apm_cli/utils/yaml_io.py",

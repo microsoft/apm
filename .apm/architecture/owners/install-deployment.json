@@ -257,7 +257,8 @@
       ],
       "guards": [
         "install-deployment-effective-selection",
-        "install-deployment-same-name-precedence"
+        "install-deployment-same-name-precedence",
+        "install-deployment-same-name-claim-seed"
       ]
     },
     {

@@ -7,6 +7,10 @@ uninstall's re-anchor and survivors, and the drift replay) no other code
 rebuilds that order: the literal shapes of a second ranking are refused, and
 each precedence caller must read the order through ``PrecedenceIndex`` and
 ``.rank(``. MCP ownership under ``install/mcp/`` is not package precedence.
+
+A same-name claim is decided by rank, never by which package claimed first: the
+claim helpers in ``integration/same_name_winners.py`` never seed a claim with
+``claims.setdefault(`` (first-come keeps the path whatever its rank).
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from scripts.architecture_linter.groups.common import violation
 from scripts.architecture_linter.models import Violation
 
 GUARD_SAME_NAME_PRECEDENCE = "install-deployment-same-name-precedence"
+GUARD_SAME_NAME_CLAIM_SEED = "install-deployment-same-name-claim-seed"
 _OWNER = "src/apm_cli/install/skill_winners.py"
 _SURFACE_PREFIXES = ("src/apm_cli/install/", "src/apm_cli/commands/uninstall/")
 _SURFACE_FILES = frozenset({"src/apm_cli/integration/same_name_winners.py", "src/apm_cli/drift.py"})
@@ -35,6 +40,8 @@ _CALLERS = (
     "src/apm_cli/commands/uninstall/local_reanchor_writers.py",
     "src/apm_cli/integration/same_name_winners.py",
 )
+_CLAIMS_OWNER = "src/apm_cli/integration/same_name_winners.py"
+_CLAIM_SEED = "claims.setdefault("
 
 
 def _on_surface(path: str) -> bool:
@@ -79,3 +86,22 @@ def check_same_name_precedence(provider: FactsProvider) -> tuple[Violation, ...]
                 )
             )
     return tuple(findings)
+
+
+def check_same_name_claim_seed(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Refuse a first-come claim seed in the same-name claim helpers."""
+    rule_id = GUARD_SAME_NAME_CLAIM_SEED
+    facts, failures = _facts_for(provider, _CLAIMS_OWNER, rule_id)
+    if failures:
+        return tuple(failures)
+    return tuple(
+        violation(
+            rule_id,
+            _CLAIMS_OWNER,
+            f"seeds a same-name claim with {_CLAIM_SEED!r}, so the first claimant keeps the "
+            "path whatever its rank; decide the claim by PrecedenceIndex.rank",
+            line=number,
+        )
+        for number, line in enumerate(getattr(facts, "lines", ()), start=1)
+        if _CLAIM_SEED in line
+    )

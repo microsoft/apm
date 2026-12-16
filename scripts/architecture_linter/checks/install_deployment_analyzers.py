@@ -239,7 +239,9 @@ from scripts.architecture_linter.checks.install_request_and_source import (
     check_source_plan,
 )
 from scripts.architecture_linter.checks.install_same_name_precedence import (
+    GUARD_SAME_NAME_CLAIM_SEED,
     GUARD_SAME_NAME_PRECEDENCE,
+    check_same_name_claim_seed,
     check_same_name_precedence,
 )
 from scripts.architecture_linter.checks.install_sealed_registry_probe import (
@@ -855,6 +857,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_SAME_NAME_PRECEDENCE,
         "Same-name precedence has one authority, install/skill_winners.py PrecedenceIndex.rank.",
         check_same_name_precedence,
+    ),
+    _rule(
+        GUARD_SAME_NAME_CLAIM_SEED,
+        "A same-name claim is decided by rank, never seeded first-come with claims.setdefault.",
+        check_same_name_claim_seed,
     ),
     *EXTRA_RULES,
     *PORTABLE_TRUST_RULES,
