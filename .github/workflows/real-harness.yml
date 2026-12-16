@@ -347,7 +347,9 @@ jobs:
   # merges the record files (stdlib only, scanned again) and attests them against
   # each packed artifact's sha256. Read back with `gh attestation verify --repo
   # microsoft/apm --signer-workflow microsoft/apm/.github/workflows/real-harness.yml
-  # --predicate-type https://microsoft.github.io/apm/real-harness-evidence/v1`;
+  # --source-ref refs/heads/main --predicate-type
+  # https://microsoft.github.io/apm/real-harness-evidence/v1` (the ref matters: a
+  # branch PR can attest under refs/pull/N/merge with the same workflow path);
   # evidence_record.accepted_attestation pins the same identity.
   attest:
     if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}

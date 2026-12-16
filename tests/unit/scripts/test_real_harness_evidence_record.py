@@ -168,8 +168,10 @@ def test_only_this_repositorys_workflow_on_main_attests_evidence() -> None:
         {"buildSignerURI": SIGNER.replace("real-harness.yml", "attacker.yml")},
         {"buildSignerURI": SIGNER.replace("microsoft/apm", "someone/apm")},
         {"sourceRepositoryRef": "refs/heads/feature"},
+        {"sourceRepositoryRef": "refs/pull/6822/merge"},
+        {"buildSignerURI": SIGNER.replace("refs/heads/main", "refs/pull/6822/merge")},
     ],
-    ids=["fork-repository", "other-workflow", "fork-signer", "other-ref"],
+    ids=["fork-repository", "other-workflow", "fork-signer", "other-ref", "pr-ref", "pr-signer"],
 )
 def test_a_record_attested_elsewhere_is_never_evidence(certificate: dict) -> None:
     assert er.accepted_attestation(_verified(**certificate)) is None
@@ -452,6 +454,19 @@ def test_the_dispatch_input_selects_only_an_allowlisted_packed_artifact() -> Non
     assert spec["default"] in packed_cells.allowed_artifacts()
 
 
+def test_the_documented_read_back_pins_the_signer_workflow_and_main() -> None:
+    """QL: a copied read-back command must reject a branch PR's attestation too."""
+    docs = WORKFLOW.parents[2] / "docs" / "src" / "content" / "docs" / "contributing"
+    for text in (
+        WORKFLOW.read_text(encoding="utf-8"),
+        (docs / "integration-testing.md").read_text(encoding="utf-8"),
+    ):
+        command = " ".join(text.replace("#", " ").split())
+        assert "--signer-workflow microsoft/apm/.github/workflows/real-harness.yml" in command
+        assert "--source-ref refs/heads/main" in command
+        assert f"--predicate-type {er.PREDICATE_TYPE}" in command
+
+
 def test_the_records_are_scanned_with_the_token_the_probe_step_holds() -> None:
     """QL criteria 3-4: the records step scans with the same token expression as the probe."""
     steps = {s.get("name"): s for s in _workflow()["jobs"]["probe"]["steps"]}
@@ -459,3 +474,32 @@ def test_the_records_are_scanned_with_the_token_the_probe_step_holds() -> None:
     probe_token = steps["Probe every cell"]["env"]["COPILOT_TOKEN"]
     assert steps["Write evidence records"]["env"]["COPILOT_TOKEN"] == probe_token
     assert "evidence_record.py records" in steps["Write evidence records"]["run"]
+
+
+@pytest.mark.parametrize(
+    ("cell_id", "env", "scope"),
+    [
+        ("claude-strict-remote-only-apm-project-cold", "strict-remote-only-apm", "project"),
+        ("copilot-upgrade-rollback-frozen-project", "upgrade-rollback-frozen", "project"),
+        ("claude-packed-user", "packed", "user"),
+    ],
+    ids=["strict-cache-suffix", "upgrade-step", "packed"],
+)
+def test_a_missing_cell_id_is_read_against_the_known_scopes(
+    cell_id: str, env: str, scope: str
+) -> None:
+    record = er.missing_record(cell_id, artifact=ARTIFACT, run=RUN, pin="2.1.326", now=NOW)
+
+    assert (record["cell"], record["env"], record["scope"]) == (cell_id, env, scope)
+
+
+def test_a_missing_record_reads_missing_never_expired() -> None:
+    """A missing cell never shows as an old load, whether or not its pin is still in the matrix."""
+    record = er.missing_record(
+        "claude-packed-project", artifact=ARTIFACT, run=RUN, pin="2.1.326", now=NOW
+    )
+
+    assert record["harness"]["version"] is None
+    assert er.evidence_status(record, now=NOW, pinned=PINNED) == "missing"
+    assert er.evidence_status(record, now=NOW, pinned=set()) == "missing"
+    assert not er.is_full_load(record, now=NOW, pinned=PINNED)

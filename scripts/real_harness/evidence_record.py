@@ -51,6 +51,7 @@ _VERDICT_STATUS = {
     "ERROR": "error",
 }
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_SCOPES = ("user", "project")
 _EXACT = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
 # What a public record may never carry (it lands in a public transparency log).
 _HOME_PATH = re.compile(
@@ -121,8 +122,11 @@ def build_record(
 
 def missing_record(cell_id: str, *, artifact: dict, run: dict, pin: str, now: datetime) -> dict:
     """The record of an expected cell that wrote no result."""
-    harness, _, rest = cell_id.partition("-")
-    env, _, scope = rest.rpartition("-")
+    harness, *parts = cell_id.split("-")
+    # The scope is the last known scope segment; a strict cell adds a cache state
+    # after it (claude-strict-remote-only-apm-project-cold).
+    at = max((i for i, part in enumerate(parts) if part in _SCOPES), default=len(parts))
+    env, scope = "-".join(parts[:at]), (parts[at] if at < len(parts) else "")
     record = build_record(
         {"cell": cell_id, "harness": harness, "env": env, "scope": scope, "verdict": None},
         artifact={**artifact, "sha256": None},
@@ -171,6 +175,9 @@ def evidence_status(record: dict, *, now: datetime, pinned: set[tuple[str, str]]
     harness = record.get("harness") or {}
     if _recorded(record) is None:
         return "error"
+    if status == "missing":
+        # Missing evidence stays missing, never an old load, pinned or not (#5752).
+        return status
     pin = str(harness.get("pin", ""))
     if not _EXACT.match(pin) or _version(harness.get("version")) != pin:
         # A floating pin ('latest', a range) proves only the run that saw it (QL).
