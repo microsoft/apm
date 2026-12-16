@@ -1119,9 +1119,8 @@ class AgentIntegrator(BaseIntegrator):
             body, links_resolved = resolve_links(body, source, target)
 
         # A blank YAML ``description:`` loads as None: treat it as absent.
-        if strict and (
-            description is None or (isinstance(description, str) and not description.strip())
-        ):
+        # Codex rejects a blank description, so derive one on every path.
+        if description is None or (isinstance(description, str) and not description.strip()):
             description = _derived_codex_description(name, body)
         doc = {
             "name": name,
