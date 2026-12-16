@@ -61,7 +61,8 @@ _NOTICE = (
     "policy uses schema 0.9, newer than this APM supports (0.1); "
     "unknown fields are ignored. "
     "Upgrade APM to a release that reads OpenAPM policy schema 0.9, or set $schema "
-    "to a published policy schema this APM reads (policy-v0.1)."
+    "to https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json, "
+    "a published policy schema this APM reads."
 )
 
 

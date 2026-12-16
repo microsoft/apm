@@ -148,27 +148,34 @@ def _unpublished(version: SchemaVersion) -> bool:
 _SCHEMA_ATTR = "_apm_policy_schema"
 
 
+def _major_1_by_version() -> list[str]:
+    from ..models.openapm_schema_id import parse_version
+
+    return sorted(_PUBLISHED_FROM_MAJOR_1, key=lambda text: parse_version(text).sort_key())
+
+
 def _published_pins() -> str:
-    """The published policy schema URLs this APM reads, newest major last."""
+    """One published policy schema URL per major this APM reads.
+
+    The major-0 base id, then the major-1 ids in version order; not every
+    published revision (policy-v0.1.92 reads as policy-v0.1).
+    """
     from ..models.openapm_schema_id import SCHEMA_BASE
 
-    names = [_POLICY_SCHEMA_ID] + [
-        f"policy-{text}.schema.json" for text in sorted(_PUBLISHED_FROM_MAJOR_1)
-    ]
+    names = [_POLICY_SCHEMA_ID] + [f"policy-{text}.schema.json" for text in _major_1_by_version()]
     return " or ".join(SCHEMA_BASE + name for name in names)
 
 
 def _published_pin(major: int) -> str:
-    """The newest published policy schema id stem this APM reads for *major*."""
+    """The full published policy schema URL this APM reads for *major*.
+
+    Major 0 gives the base id policy-v0.1, not its newest 0.1.x revision.
+    """
+    from ..models.openapm_schema_id import SCHEMA_BASE
+
     if major == 0:
-        return _POLICY_SCHEMA_ID.removesuffix(".schema.json")
-    from ..models.openapm_schema_id import parse_version
-
-    newest = max(_PUBLISHED_FROM_MAJOR_1, key=lambda text: parse_version(text).sort_key())
-    return f"policy-{newest}"
-
-
-_PIN_PUBLISHED = "or pin a published policy schema this APM reads"
+        return SCHEMA_BASE + _POLICY_SCHEMA_ID
+    return f"{SCHEMA_BASE}policy-{_major_1_by_version()[-1]}.schema.json"
 
 
 def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
@@ -196,8 +203,9 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
     if version.major not in _NEWEST_KNOWN:
         raise UnsupportedPolicySchemaError(
             f"apm-policy.yml $schema {printable_ascii_text(pin)} targets OpenAPM policy "
-            f"major {version.major}; this APM supports policy {majors}. Upgrade APM, "
-            f"{_PIN_PUBLISHED}: {pins}"
+            f"major {version.major}; this APM supports policy {majors}. Upgrade APM to a "
+            f"release that reads OpenAPM policy major {version.major}. Pin a published policy "
+            f"schema this APM reads only if the policy uses nothing beyond it: {pins}"
         )
     if _newer_than_reader(version):
         reader = _NEWEST_KNOWN[version.major]
@@ -208,10 +216,15 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
                 f"policy '{_policy_label(data)}' requires OpenAPM policy schema "
                 f"{named}; this APM reads {reader}. {upgrade}."
             )
+        provisional = (
+            ""
+            if version.major == 0
+            else f" Schema {named} is not known to be published, so a later APM may refuse it."
+        )
         warnings.append(
             f"policy uses schema {named}, newer than this APM supports "
-            f"({reader}); unknown fields are ignored. {upgrade}, or set $schema to a "
-            f"published policy schema this APM reads ({_published_pin(version.major)})."
+            f"({reader}); unknown fields are ignored.{provisional} {upgrade}, or set $schema "
+            f"to {_published_pin(version.major)}, a published policy schema this APM reads."
         )
     return version
 

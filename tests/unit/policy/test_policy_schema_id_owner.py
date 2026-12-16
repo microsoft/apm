@@ -198,7 +198,33 @@ def test_a_major_1_newer_notice_names_the_major_1_pin() -> None:
 
     assert warnings == [
         "policy uses schema 1.1.0, newer than this APM supports (1.0.0-rc.2); "
-        "unknown fields are ignored. Upgrade APM to a release that reads OpenAPM "
-        "policy schema 1.1.0, or set $schema to a published policy schema this APM "
-        "reads (policy-1.0.0-rc.2)."
+        "unknown fields are ignored. Schema 1.1.0 is not known to be published, so a "
+        "later APM may refuse it. Upgrade APM to a release that reads OpenAPM policy "
+        "schema 1.1.0, or set $schema to "
+        "https://microsoft.github.io/apm/specs/schemas/policy-1.0.0-rc.2.schema.json, "
+        "a published policy schema this APM reads."
     ]
+
+
+def test_the_notice_pin_is_a_runnable_schema() -> None:
+    """0.1.100: the pin a notice names loads when pasted back into $schema."""
+    from urllib.parse import urlparse
+
+    _, warnings = _load(f"{_SCHEMAS}policy-v0.9.schema.json")
+    pins = [w for w in warnings[0].rstrip(".,").split() if urlparse(w).scheme == "https"]
+    assert len(pins) == 1, warnings
+    policy, pinned_warnings = _load(pins[0].rstrip(","))
+
+    assert policy == _plain()[0]
+    assert pinned_warnings == []
+
+
+def test_an_unknown_major_refusal_names_the_upgrade_before_any_pin() -> None:
+    """0.1.100: for a major this APM does not read, re-pinning is not the first remedy."""
+    with pytest.raises(UnsupportedPolicySchemaError) as caught:
+        _load(f"{_SCHEMAS}policy-2.0.0.schema.json")
+    message = str(caught.value)
+    first_url = message.index("https://", message.index("this APM supports"))
+
+    assert -1 < message.find("Upgrade APM") < first_url, message
+    assert "only if the policy uses nothing beyond it" in message

@@ -242,14 +242,18 @@ major, where it revises the `target:` clauses of
 
 ### 0.1.100 (proposed): Section 9.6 schema identity
 
-For issues #6299 and #6626 (follow-ups F12 and F13 of the spec-guardian
+For issues #6299 and #6626 (follow-ups F12 to F15 of the spec-guardian
 panel on PR #6769). It makes the schema identity grammar normative for
-every `$schema` reader, and states the outcomes of a policy pin that
-records 6626#issuecomment-7762636920 (Amendment 2), and #6625 for the
-manifest, already decide. Class: substantive under Section 9.2. It adds
-two MUST statements and one SHOULD, so the statement count rises by 3.
-No record for #6299 or #6626 demands the Section 9.3 panel for it, so it
-is adopted at the cut in the normal way.
+every `$schema` reader. It restates the policy pin outcomes that
+https://github.com/microsoft/apm/issues/6626#issuecomment-7762636920
+(Amendment 2) and #6625 (manifest) already decide. Class: substantive
+under Section 9.2. It adds two MUST statements and one SHOULD, so on its
+own the statement count rises by 3, from 153 (148 MUST, 5 SHOULD) to 156
+(150 MUST, 6 SHOULD). At the cut, req-sid-001 to req-sid-003 are added to
+the Section 11 consumer and governance class lists, Appendix C, the
+Section 1.3 count, the requirements manifest and Appendix D. No record
+for #6299 or #6626 demands the Section 9.3 panel for it, so it is adopted
+at the cut in the normal way.
 
 Proposed new Section 9.6, after Section 9.5:
 
@@ -265,34 +269,61 @@ Proposed new Section 9.6, after Section 9.5:
 > prefix does not affect order. Exact-URL capability selectors, such as
 > `manifest-source-replacements-v1` and `lockfile-source-replacements-v1`,
 > are outside this grammar and are matched by exact URL
-> ([req-rpl-001](/apm/specs/openapm-v01/#req-rpl-001)).
+> ([req-rpl-001](/apm/specs/openapm-v01/#req-rpl-001)); no selector
+> remainder (such as `source-replacements-v1`) matches `<version>`. The
+> `<kind>` list is closed: a new kind is added only by amendment, and
+> other schema resources, such as `audit-ci-output-v1`, are not
+> version-negotiated. The published identities are those whose resources
+> this specification publishes under `specs/schemas/`; the digest ledger
+> `tests/spec_conformance/published_schema_digests.json` is the one list a
+> reader is checked against.
 >
 > <a id="req-sid-001"></a>**[req-sid-001]** A conforming **consumer** or
-> **governance** implementation that reads `$schema` MUST compare it with a
-> published identity by exact ASCII string comparison, with no URL
-> normalization, and MUST refuse a value outside this grammar (a longer
-> numeric component included) as an unsupported schema; it MUST NOT fail
-> on such a value in any other way.
+> **governance** implementation that reads `$schema` MUST, wherever an
+> outcome depends on whether a value is a published identity, decide it by
+> exact ASCII string comparison with the published identities, with no URL
+> normalization, and MUST refuse as an unsupported schema any other value
+> outside this grammar or naming another `<kind>` than the one it reads (a
+> longer numeric component included), an exact-URL capability selector it
+> supports excepted ([req-rpl-001](/apm/specs/openapm-v01/#req-rpl-001));
+> it MUST NOT fail on such a value in any other way.
+>
+> A version equivalence a reader states over in-grammar ids (policy major
+> 0 reads any id at or below 0.1 as 0.1, published or not) is not URL
+> normalization. An absent `$schema` is not a value under req-sid-001, and
+> the manifest reader also reads a null `$schema` as absent.
 >
 > <a id="req-sid-002"></a>**[req-sid-002]** From major 1, a published
 > identity is `MAJOR.MINOR.PATCH[-rc.N]` with no `v` prefix. A conforming
-> implementation MUST refuse as not published a major-1 or later
-> identity that has a `v` prefix or lacks PATCH, and one that orders at or
-> below the newest version it reads of that major but is not published,
-> whatever its order. A later identity of a known major is not refused by
-> this statement; its outcome is set by the reader of that kind (for
-> policy, [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) as revised by
-> 0.1.92).
+> **consumer** or **governance** implementation MUST refuse as not
+> published (a) a major-1 or later identity that has a `v` prefix or lacks
+> PATCH, whatever its order, and (b) a major-1 or later identity in the
+> published form that orders at or below the newest version it reads of
+> that major but is not published. Refusing an identity of a major it does
+> not read, as an unsupported major, satisfies this statement.
 >
-> <a id="req-sid-003"></a>**[req-sid-003]** A refusal under req-sid-001 or
-> req-sid-002, and a notice for a later version of a known major, SHOULD
-> name a published identity of that kind the implementation reads, so the
-> remedy works without an upgrade.
+> A later identity of a known major in the published form is not refused
+> by (b); its outcome is set by the reader of that kind (for policy,
+> [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) as revised by 0.1.92).
+> That outcome is provisional: a later reader whose newest known version
+> orders at or after it refuses it under (b) if it was never published.
+>
+> <a id="req-sid-003"></a>**[req-sid-003]** A conforming **consumer** or
+> **governance** implementation SHOULD name, in a refusal under
+> req-sid-001 or req-sid-002 for a major it reads and in a notice for a
+> later version of a major it reads, the full published `$id` of at least
+> one identity of that kind and major it reads, so the remedy works
+> without an upgrade. A refusal for a major it does not read SHOULD name
+> an upgrade first, and if it also names a published identity, SHOULD say
+> the pin is safe only if the document uses nothing beyond that version.
 
 Policy pin outcomes, restated from record 7762636920 (Amendment 2) and
 #6625; this entry adds no outcome. A policy `$schema` naming an unknown
-major, an unpublished identity at or below the newest version the reader
-knows, or a malformed identity is refused. A later version of a known
+major, a malformed identity, or (from major 1) an unpublished identity at
+or below the newest version the reader knows is refused. Policy major 0
+compares MAJOR.MINOR only: any in-grammar id at or below 0.1 reads as
+0.1, published or not, and a 0.1.x revision such as `policy-v0.1.92`
+gives no notice. A later version of a known
 major with `schema_required: true` is refused, and without it the policy
 loads under the reader's rules plus forward compatibility, with one
 notice. The newest version the reader knows (`1.0.0-rc.2` for policy
@@ -300,23 +331,33 @@ major 1) is the newest known version, not an upper bound. A release
 candidate carries no compatibility guarantee, and this boundary does not
 fail open: unknown keys warn once (req-pl-009) and fail closed under
 `schema_required`, so a policy written for a later version cannot silently
-lose a rule it names.
+lose a rule under a key this reader does not know. A key this reader knows
+whose meaning changes in a later version is read under this reader's
+rules; set `schema_required: true` to fail closed instead.
 
 Conformance cells (amendment-ahead, promise markers only, no v0.1
 requirement marker):
 
 - req-sid-001:
-  `tests/unit/models/test_openapm_schema_id.py::test_anything_else_is_not_a_manifest_id`,
-  `::test_an_overlong_numeric_component_is_not_an_id`, and
-  `tests/unit/policy/test_policy_schema_id_owner.py::test_an_id_outside_the_shared_grammar_refuses`.
+  `tests/unit/models/test_openapm_schema_id.py::test_anything_else_is_not_a_manifest_id`
+  (parser level: the selector is not a version id),
+  `::test_an_overlong_numeric_component_is_not_an_id`,
+  `tests/unit/policy/test_policy_schema_id_owner.py::test_an_id_outside_the_shared_grammar_refuses`,
+  and `tests/spec_conformance/test_source_replacement_reqs.py::test_explicit_contract_binds_each_original_request_once`
+  (reader level: a supported selector is accepted).
 - req-sid-002:
   `tests/unit/policy/test_policy_schema_id_owner.py::test_a_major_1_id_outside_the_published_form_refuses_as_not_published`
   and `tests/spec_conformance/test_published_policy_schema.py::test_the_reader_knows_exactly_the_ledgered_major_1_policy_ids`.
 - req-sid-003:
   `tests/unit/policy/test_policy_schema_id_owner.py::test_a_not_published_refusal_names_the_published_pins`
-  and `::test_a_major_1_newer_notice_names_the_major_1_pin`. The manifest
-  reader's refusal does not yet name a published identity; this is a
-  SHOULD, recorded here as a gap.
+  `::test_a_major_1_newer_notice_names_the_major_1_pin`,
+  `::test_the_notice_pin_is_a_runnable_schema` and
+  `::test_an_unknown_major_refusal_names_the_upgrade_before_any_pin`. The
+  manifest reader's refusal already lists the contracts it reads,
+  including the unpublished source-replacements-v1 candidate. The gap is
+  its newer-version notice (`announce_newer_manifest_contract`), which
+  names no published pin; this SHOULD gap is recorded here and closes
+  before the 1.0.0-rc.2 cut.
 
 Deferred to the next policy resource (F15): the next new policy schema
 resource (rc.3 or 1.0.0, never a published one) tightens `$schema` to the
