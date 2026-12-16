@@ -9,6 +9,8 @@ read straight from the disk.
 from __future__ import annotations
 
 import hashlib
+import shutil
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -427,3 +429,24 @@ def test_a_sealed_tree_reads_exactly_as_its_unsealed_twin(tmp_path: Path, row: s
         return text.replace(str(root), "<root>")
 
     assert observed(roots[0]) == observed(roots[1])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+def test_a_sealed_folder_swapped_for_a_junction_is_refused(tmp_path: Path) -> None:
+    """A junction is a link the listing's is_symlink misses: a sealed folder swapped
+    for one is refused by the presence proof, never walked through."""
+    import _winapi  # type: ignore[import-not-found]
+
+    from apm_cli.install.deployable_source_plan import _require_sealed_members_present
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    member = _sealed(tmp_path, "docs/notes.md", "kept\n")
+    image = member.parents[1]
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "notes.md").write_bytes(b"kept\n")
+    shutil.rmtree(image / "docs")
+    _winapi.CreateJunction(str(elsewhere), str(image / "docs"))
+
+    with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+        _require_sealed_members_present(image, [], image)
