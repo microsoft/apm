@@ -412,7 +412,7 @@ def test_the_cli_prints_the_main_and_head_it_composed(
 @pytest.mark.parametrize(
     "argv",
     [
-        (sys.executable, "-c", "import time; time.sleep(30)"),
+        (sys.executable, "-c", "print('gate-started', flush=True); import time; time.sleep(30)"),
         (str(Path(os.devnull).parent / "no-such-apm-gate-tool"),),
     ],
     ids=["timeout", "tool-not-found"],
@@ -426,6 +426,10 @@ def test_a_gate_that_times_out_or_cannot_start_is_undecided(
 
     assert result.exit_code == 2
     assert result.undecided.startswith("quality: ")
+    assert result.report().startswith("--- quality ")
+    if "time.sleep" in argv[-1]:
+        assert result.undecided == "quality: timed out after 2s"
+        assert result.report().splitlines()[1:] == ["gate-started"]
     assert _worktrees(repo) == 1
 
 
@@ -440,3 +444,71 @@ def test_a_failing_gate_shows_its_output_tail_and_log(repo: Path, tmp_path: Path
     assert result.rcs == {"quality": 3}
     assert "boom-marker" in result.report()
     assert (logs / "quality.log").read_text(encoding="utf-8").strip() == "boom-marker"
+
+
+FAKE_RUFF = """#!/bin/sh
+echo planted ruff
+touch "{marker}"
+"""
+
+
+def test_a_composed_tree_cannot_plant_the_ruff_a_gate_runs(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = tmp_path / "planted-ruff-ran"
+    _git(repo, "checkout", "-q", "-b", "pr", "main")
+    # A relative PATH entry ("bin", ".") would resolve these against the composed tree.
+    for name in ("bin/ruff", "ruff", "bin/git"):
+        fake = repo / name
+        fake.parent.mkdir(parents=True, exist_ok=True)
+        fake.write_text(FAKE_RUFF.format(marker=marker), encoding="utf-8")
+        fake.chmod(0o755)
+    head = _commit(repo, "plant ruff", {"pkg/m.py": "x = 1\n"})
+    _git(repo, "checkout", "-q", "main")
+    monkeypatch.setenv("PATH", os.pathsep.join(["bin", ".", os.environ["PATH"]]))
+    call = "import subprocess; [subprocess.run([t, '--version']) for t in ('ruff', 'git')]"
+    by_name = lander.Step("ratchet", (sys.executable, "-c", call))
+
+    planned = _check(repo, head, steps=None, runner=_ruff_only)
+    named = _check(repo, head, steps=[by_name])
+
+    assert planned.exit_code == 0
+    assert {"ruff", "format"} <= set(planned.ran)
+    assert named.exit_code == 0
+    assert named.tails["ratchet"].startswith("ruff 0.15.")
+    assert "git version" in named.tails["ratchet"]
+    assert not marker.exists()
+
+
+def test_a_lander_ruff_that_is_not_the_pin_is_undecided(tmp_path: Path) -> None:
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    ruff = venv_bin / "ruff"
+    ruff.write_text("#!/bin/sh\necho ruff 0.14.9\n", encoding="utf-8")
+    ruff.chmod(0o755)
+
+    with pytest.raises(lander.Undecidable, match=r"not the uv\.lock pin ruff 0\.15\.x"):
+        lander.lander_ruff(str(venv_bin / "python"))
+    assert lander.lander_ruff().is_absolute()
+
+
+ROOT = Path(__file__).resolve().parents[2]
+CI_TOPOLOGY_NODES = (
+    "tests/quality/test_ci_topology.py::test_windows_unit_shard_file_lists_match_full_collection",
+    "tests/quality/test_ci_topology.py::"
+    "test_integration_shards_preserve_selection_and_groups_at_each_planned_count[1]",
+)
+
+
+def test_the_ci_topology_gate_is_green_under_the_scrubbed_gate_env(tmp_path: Path) -> None:
+    """The registry gate that collects through a child pytest works without lander env."""
+    home = tmp_path / "home"
+    home.mkdir()
+    python = lander.tree_python(tmp_path, ROOT)
+    env = lander.gate_env(ROOT, home, tools=[str(lander.lander_ruff().parent)])
+
+    rc, output = lander.run_step(
+        [python, "-m", "pytest", *lander.PYTEST_FLAGS, *CI_TOPOLOGY_NODES], ROOT, env
+    )
+
+    assert rc == 0, output[-4000:]

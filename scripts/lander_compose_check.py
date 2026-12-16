@@ -17,7 +17,9 @@ It waits while the 5-minute load is above 16, then:
    it with parents MAIN and HEAD and checks it out as a temporary detached
    worktree;
 3. runs there, serially, each gate under ``gate_env`` (an allowlist with a
-   throwaway HOME, so PR code never sees lander credentials): the registry gates
+   throwaway HOME, so PR code never sees lander credentials; PATH keeps only
+   absolute entries, led by the lander's own version-checked ruff, and a scratch
+   venv registers the tree as the installed project): the registry gates
    (one pytest run), ``python -m tests.quality.taxonomy --changed``, the ledger
    modelling baseline and the complexity ratchet against MAIN; the other
    ``tests/quality`` modules whose inputs the PR touches (``quality_modules``);
@@ -47,6 +49,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -78,6 +81,7 @@ STEP_NAMES = (
 # R0801 duplication scope, run when the PR touches it.
 DUPLICATION_SCOPE = ("src/apm_cli/", "scripts/architecture_linter/")
 STEP_TIMEOUT = 3600.0
+RUFF_PIN = "ruff 0.15."
 TAIL_LINES = 20
 PYTEST_FLAGS = ("-q", "-p", "no:cacheprovider", "-p", "no:xdist")
 # A main move touching any of these since the PR's CI run started needs fresh CI.
@@ -236,11 +240,20 @@ def wait_for_load(
         sleep(30)
 
 
-def ruff_binary() -> str:
-    """The lander's pinned ruff: the one installed beside this python, else PATH's."""
-    name = "ruff.exe" if os.name == "nt" else "ruff"
-    sibling = Path(sys.executable).with_name(name)
-    return str(sibling) if sibling.is_file() else shutil.which("ruff") or "ruff"
+def lander_ruff(python: str = sys.executable) -> Path:
+    """The lander's own pinned ruff: an absolute path beside the lander's interpreter.
+
+    Never a composed-tree or relative PATH entry; a missing ruff or one that is not
+    the uv.lock pin (``ruff 0.15.``) is undecided.
+    """
+    ruff = Path(python).absolute().parent / ("ruff.exe" if os.name == "nt" else "ruff")
+    if not ruff.is_file():
+        raise Undecidable(f"no ruff beside the lander's interpreter at {ruff}")
+    version = _run([str(ruff), "--version"], ruff.parent)
+    if version.returncode != 0 or not version.stdout.startswith(RUFF_PIN):
+        found = version.stdout.strip() or version.stderr.strip()
+        raise Undecidable(f"{ruff} is {found!r}, not the uv.lock pin {RUFF_PIN}x")
+    return ruff
 
 
 def default_steps(
@@ -250,6 +263,7 @@ def default_steps(
     touched_py: Sequence[str],
     duplication: bool,
     main: str,
+    ruff: str,
 ) -> list[Step]:
     """The real gates, in order; quality, ruff and pylint only when the PR feeds them."""
     steps = [
@@ -263,7 +277,6 @@ def default_steps(
     if quality:
         steps.append(Step("quality", (python, "-m", "pytest", *PYTEST_FLAGS, *quality)))
     if touched_py:
-        ruff = ruff_binary()
         steps.append(Step("ruff", (ruff, "check", "--no-cache", *touched_py)))
         steps.append(Step("format", (ruff, "format", "--check", "--no-cache", *touched_py)))
     if duplication:
@@ -279,18 +292,24 @@ def gate_env(
     """The environment every gate runs with: an allowlist and a throwaway *home*.
 
     Gates run PR-controlled code, so no token, PAT, gh or git config of the lander
-    reaches them. *tools* (the lander's ruff directory) go first on PATH.
+    reaches them. *tools* (the lander's ruff directory) go first on PATH; a relative
+    PATH entry is dropped, so a gate never runs a tool out of the composed tree.
     """
     source = os.environ if environ is None else environ
     env = {name: source[name] for name in _PASSED_ENV if name in source}
-    if tools:
-        env["PATH"] = os.pathsep.join([*tools, *([env["PATH"]] if "PATH" in env else [])])
+    entries = [*tools, *source.get("PATH", "").split(os.pathsep)]
+    absolute = [entry for entry in entries if entry and os.path.isabs(entry)]
+    if absolute:
+        env["PATH"] = os.pathsep.join(dict.fromkeys(absolute))
+    else:
+        env.pop("PATH", None)
     env["PYTHONPATH"] = os.pathsep.join((str(tree / "src"), str(tree)))
     for name in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
         env[name] = str(home)
     env["GH_CONFIG_DIR"] = str(home / "gh")
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
 
@@ -431,11 +450,40 @@ def tree_python(scratch: Path, tree: Path) -> str:
     )
     if out.returncode != 0:
         raise Undecidable("could not locate the gate venv's site-packages")
+    purelib = Path(out.stdout.strip())
     lines = [str(tree / "src"), str(tree), *site.getsitepackages()]
-    (Path(out.stdout.strip()) / "lander_tree.pth").write_text(
-        "\n".join(lines) + "\n", encoding="utf-8"
-    )
+    (purelib / "lander_tree.pth").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _install_tree_entry(tree, purelib, python)
     return str(python)
+
+
+def _install_tree_entry(tree: Path, purelib: Path, python: Path) -> None:
+    """Register the tree as the installed project, as ``uv sync`` does in CI.
+
+    Gates that start the shipped ``apm`` (or collect modules that do) look for its
+    console script and entry point in the interpreter's environment.
+    """
+    manifest = tree / "pyproject.toml"
+    if not manifest.is_file():
+        return
+    project = tomllib.loads(manifest.read_text(encoding="utf-8"))["project"]
+    entries = project.get("scripts", {})
+    dist = purelib / f"{project['name'].replace('-', '_')}-{project['version']}.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: {project['name']}\nVersion: {project['version']}\n",
+        encoding="utf-8",
+    )
+    lines = "".join(f"{name} = {target}\n" for name, target in entries.items())
+    (dist / "entry_points.txt").write_text(f"[console_scripts]\n{lines}", encoding="utf-8")
+    for name, target in entries.items():
+        module, _, function = target.partition(":")
+        script = python.parent / name
+        script.write_text(
+            f"#!{python}\nimport sys\nfrom {module} import {function}\nsys.exit({function}())\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
 
 
 def _composed_worktree(repo: Path, tree: str, main: str, head: str, scratch: Path) -> Path:
@@ -448,12 +496,14 @@ def _composed_worktree(repo: Path, tree: str, main: str, head: str, scratch: Pat
     return path
 
 
-def _real_steps(worktree: Path, scratch: Path, paths: list[str], main: str) -> list[Step]:
+def _real_steps(
+    worktree: Path, scratch: Path, paths: list[str], main: str, ruff: Path
+) -> list[Step]:
     quality = quality_modules(paths, _tree_quality_modules(worktree))
     touched_py = [path for path in paths if path.endswith(".py") and (worktree / path).is_file()]
     duplication = any(path.startswith(("src/", *DUPLICATION_SCOPE)) for path in paths)
     python = tree_python(scratch, worktree)
-    return default_steps(python, arch_workers(), quality, touched_py, duplication, main)
+    return default_steps(python, arch_workers(), quality, touched_py, duplication, main, str(ruff))
 
 
 def _record(result: Result, name: str, output: str, log_dir: Path | None) -> None:
@@ -478,11 +528,16 @@ def _run_gates(
     log_dir: Path | None,
 ) -> list[str]:
     names = list(STEP_NAMES) if steps is None else [step.name for step in steps]
+    try:
+        ruff = lander_ruff()
+    except Undecidable as exc:
+        result.undecided = f"ruff: {exc}"
+        return names
     if steps is None:
-        steps = _real_steps(worktree, scratch, paths, result.main)
+        steps = _real_steps(worktree, scratch, paths, result.main, ruff)
     home = Path(tempfile.mkdtemp(prefix="home-", dir=scratch))
     try:
-        env = gate_env(worktree, home, tools=[str(Path(ruff_binary()).parent)])
+        env = gate_env(worktree, home, tools=[str(ruff.parent)])
         for step in steps:
             result.ran.append(step.name)
             try:

@@ -28,7 +28,7 @@ def test_the_arch_linter_uses_four_workers_only_on_a_quiet_host_with_no_other_li
 
 def test_the_gate_env_is_an_allowlist_with_a_throwaway_home() -> None:
     lander_env = {
-        "PATH": "/usr/bin",
+        "PATH": f"bin{os.pathsep}/usr/bin{os.pathsep}.{os.pathsep}",
         "LANG": "C.UTF-8",
         "HOME": "/home/lander",
         "XDG_CONFIG_HOME": "/home/lander/.config",
@@ -57,6 +57,7 @@ def test_the_gate_env_is_an_allowlist_with_a_throwaway_home() -> None:
         "GH_CONFIG_DIR": str(home / "gh"),
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
     }
 
 
@@ -142,8 +143,8 @@ def test_the_fresh_ci_rule_starts_at_the_heads_latest_green_ci_run(fetch, starte
 
 
 def test_duplication_covers_the_architecture_linter_and_a_src_landing_only() -> None:
-    with_src = lander.default_steps("py", 1, [], [], True, "m" * 40)
-    without = lander.default_steps("py", 1, [], [], False, "m" * 40)
+    with_src = lander.default_steps("py", 1, [], [], True, "m" * 40, "/venv/bin/ruff")
+    without = lander.default_steps("py", 1, [], [], False, "m" * 40, "/venv/bin/ruff")
 
     (pylint,) = [step.argv for step in with_src if step.name == "pylint"]
     assert pylint[-2:] == ("src/apm_cli/", "scripts/architecture_linter/")
