@@ -844,19 +844,24 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    ([req-lk-006](/apm/specs/openapm-v01/#req-lk-006)) MUST fail closed.
 >    A consumer MUST NOT re-resolve against the remote, and a frozen
 >    install MUST NOT fail, solely because a locked row's `resolved_by`,
->    `constraint` or `depth` differs from what this clause records. When
->    such a row is replayed (req-lk-009 otherwise holds for it), a
->    non-frozen install that writes the lockfile MUST keep its
->    `resolved_tag`, `resolved_commit` and `resolved_at` unchanged and
->    MUST repair its other fields from the lockfile and manifests alone,
->    without the candidate tag list: a pair that already names one
->    attributable chain is kept, even if another chain would also qualify
->    as the forcing chain; any other transitive pair, including one that
->    names two different chains or one live chain that is not
->    attributable, takes `constraint` from the shallowest, then first,
->    live chain whose parent is the locked `resolved_by` and that is
->    attributable, or, when no attributable chain has that parent, is
->    rewritten to the shallowest, then first, attributable chain; a
+>    `constraint` or `depth` differs from what this clause records.
+>    [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) continues to govern
+>    root manifest entries: a root-declared range that is not
+>    character-equal to the locked constraint is drift and is re-resolved;
+>    this clause's no-re-resolution rule applies to the constraint
+>    recorded for an identity reached only transitively, or recorded from
+>    a chain other than the first root edge. When such a row is replayed
+>    (req-lk-009 otherwise holds for it), a non-frozen install that writes
+>    the lockfile MUST keep its `resolved_tag`, `resolved_commit` and
+>    `resolved_at` unchanged and MUST repair its other fields from the
+>    lockfile and manifests alone, without the candidate tag list: a pair
+>    that already names one attributable chain is kept, even if another
+>    chain would also qualify as the forcing chain; any other transitive
+>    pair, including one that names two different chains or one live chain
+>    that is not attributable, takes `constraint` from the shallowest,
+>    then first, live chain whose parent is the locked `resolved_by` and
+>    that is attributable, or, when no attributable chain has that parent,
+>    is rewritten to the shallowest, then first, attributable chain; a
 >    root-declared row drops `resolved_by` and takes the range of its
 >    first root manifest edge in queue order; `depth` becomes the
 >    shallowest reach. These repair rules apply only to a range-selected
