@@ -69,10 +69,12 @@ it and `apm.lock.yaml` records only it. In a git checkout, a `--target`
 naming a harness outside that set deploys it for you only, as a personal
 harness (below): its files stay out of git and out of `apm.lock.yaml`.
 Outside a git checkout there are no personal harnesses, and `--target`
-behaves as it did before team targets. CI and `--frozen` installs deploy
-the team set only and refuse an outside `--target` before any write, and so
-does `apm install --mcp` with an outside `--target`; the refusal names
-`apm targets add <name>`.
+behaves as it did before team targets. In CI and `--frozen` installs an
+outside `--target` is honoured as an explicit override: `apm.lock.yaml` and
+`targets:` are left untouched, and the output names the override once.
+`apm install --mcp` with an outside `--target` either deploys the server to
+your personal harness and keeps it out of `apm.lock.yaml`, or is refused
+before any write with `apm targets add <name>`.
 
 ### Personal harnesses (`--local`)
 
