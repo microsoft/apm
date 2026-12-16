@@ -249,6 +249,29 @@ class TestRuntimeManagerSetupRuntime:
         mock_run.assert_not_called()
         assert f"Invalid runtime version '{version}'" in capsys.readouterr().err
 
+    @pytest.mark.parametrize(
+        ("version", "shown"),
+        [
+            ("1.0\x1b[31m", "1.0?[31m"),
+            ("a\n[x] forged", "a?[x] forged"),
+            ("\x1b[2J", "?[2J"),
+            ("1.0 --vanilla", "1.0 --vanilla"),  # control: a printable refusal stays verbatim
+        ],
+    )
+    def test_a_refused_version_is_echoed_as_one_printable_line(self, version, shown, capsys):
+        """#6726 review: the refusal never echoes control bytes or forges a second line."""
+        from colorama import Fore, Style
+
+        manager = RuntimeManager()
+        with patch.object(manager, "run_embedded_script", return_value=True) as mock_run:
+            assert manager.setup_runtime("copilot", version=version) is False
+        mock_run.assert_not_called()
+        err = capsys.readouterr().err
+        line = err.replace(Fore.RED, "").replace(Style.RESET_ALL, "")
+        assert line.count("\n") == 1 and line.endswith("\n"), repr(err)
+        assert all(" " <= char <= "~" for char in line[:-1]), repr(err)
+        assert f"Invalid runtime version '{shown}'" in line
+
     @pytest.mark.parametrize("version", ["1.0.122", "latest", "rust-v0.5.0", "1.0.0-rc.1+b2"])
     def test_a_value_shaped_version_is_forwarded(self, version):
         manager = RuntimeManager()
