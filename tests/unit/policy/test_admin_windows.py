@@ -157,6 +157,9 @@ _DIR_CASES = {
     "users-delete": (ADMINS, _standard(_ace(USERS, 0x10000)), "writable"),
     "users-write-dac": (ADMINS, _standard(_ace(USERS, 0x40000)), "writable"),
     "users-take-ownership": (ADMINS, _standard(_ace(USERS, 0x80000)), "writable"),
+    # The trust walk's side of the L1 advisory: an inherit-only grant never applies
+    # to the folder itself (WRITE_DAC and WRITE_OWNER are the two cells above).
+    "users-inherit-only-full": (ADMINS, _standard(_ace(USERS, FULL, inherit_only=True)), None),
 }
 
 
@@ -592,7 +595,20 @@ def test_a_link_above_a_deeper_chain_folder_is_found_before_anything_below_it(
     assert said.count("is not admin-controlled") == 1 and "a link or junction" in said, said
 
 
-@pytest.mark.parametrize("case", ["user-creatable", "admin-only", "required"])
+_FOLDER_GRANTS = {
+    "user-creatable": _standard(_ace(USERS, 0x6)),
+    "admin-only": _standard(),
+    "required": _standard(),
+    # L1 advisory: rewriting the folder's access list (or taking it) is creating there.
+    "write-dac-only": _standard(_ace(USERS, 0x40000)),
+    "write-owner-only": _standard(_ace(USERS, 0x80000)),
+    # An inherit-only entry applies to children, never to the folder itself.
+    "inherit-only-create": _standard(_ace(USERS, 0x6, inherit_only=True)),
+}
+_USERS_MAY_CREATE = {"user-creatable", "write-dac-only", "write-owner-only"}
+
+
+@pytest.mark.parametrize("case", sorted(_FOLDER_GRANTS))
 def test_a_denied_open_is_absent_only_where_users_may_create_files(
     monkeypatch, tmp_path, capsys, case
 ) -> None:
@@ -600,6 +616,8 @@ def test_a_denied_open_is_absent_only_where_users_may_create_files(
     policy.yml with a private access list, so another user's denied open is named and
     the layer is absent, never a cross-user refusal. In an admin-only folder, and for a
     file named on purpose ([required], the seam), the denied open still refuses.
+    WRITE_DAC or WRITE_OWNER for a non-admin is a creation right (that account can
+    grant itself one); an inherit-only entry is not, as it never applies to the folder.
     Cost: one folder security read, only on the denied open."""
     import errno
 
@@ -609,7 +627,7 @@ def test_a_denied_open_is_absent_only_where_users_may_create_files(
     (root / "apm").mkdir(parents=True)
     policy = root / "apm" / "policy.yml"
     policy.write_bytes(b"dependencies: {}\n")
-    apm_aces = _standard(_ace(USERS, 0x6)) if case == "user-creatable" else _standard()
+    apm_aces = _FOLDER_GRANTS[case]
     facts = {
         root: (SYSTEM, [admin_windows.Ace(*ace) for ace in _standard()]),
         root / "apm": (ADMINS, [admin_windows.Ace(*ace) for ace in apm_aces]),
@@ -623,7 +641,7 @@ def test_a_denied_open_is_absent_only_where_users_may_create_files(
 
     monkeypatch.setattr(admin_windows, "open_no_reparse", denied)
 
-    if case == "user-creatable":
+    if case in _USERS_MAY_CREATE:
         with pytest.raises(admin_source.AdminFileAbsent):
             admin_source.read_trusted(policy, system=True)
         said = capsys.readouterr().out
