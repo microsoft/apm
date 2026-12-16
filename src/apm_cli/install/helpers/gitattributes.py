@@ -8,10 +8,10 @@ It lists exactly the files ``apm.lock.yaml`` records as deployed, one
 outside the block is kept. A damaged block, merge-conflict markers or a
 malformed opt-out marker refuse the command before it changes anything. The
 committed line ``# apm: generated-marking off`` opts the repository out.
-APM creates the block only when it creates the project's first lock, or when
-the committed line ``# apm: generated-marking on`` opts the repository in; an
-existing locked project is never given one unasked (an upgrade keeps git
-status clean). An existing block is always maintained.
+APM creates the block only when it creates the project's first lock (a lock
+holding only ``init --discover`` pins has had no install), or when the committed
+line ``# apm: generated-marking on`` opts the repository in; an existing locked
+project is never given one unasked (an upgrade keeps git status clean). An existing block is always maintained.
 
 ``linguist-generated`` is presentation (GitHub collapses the diffs); it is not
 a trust or integrity signal.
@@ -961,10 +961,25 @@ def _finish(target: _Target, lock_before: Any, *, succeeded: bool, locked: bool)
     if succeeded or lock_after != lock_before:
         with _serialized(locked):
             # Only a run that created the project's first lock may add a block.
-            create = lock_before is None
+            create = lock_before is None or _held_only_pins(target.project_root)
             _sync_after(
                 target, strict=succeeded, create=create, lock_changed=lock_after != lock_before
             )
+
+
+def _held_only_pins(project_root: Path) -> bool:
+    """Whether the lock this command started with held only init pins (#6550).
+
+    Such a lock has had no install, so its first install may create the block. It is
+    the command's first lockfile read (lockfile_read_memo): no filesystem call.
+    """
+    from ...deps.lockfile import get_lockfile_path
+    from ...deps.lockfile_pins import is_init_pin
+    from ...deps.lockfile_read_memo import run_start_read
+
+    lock = run_start_read(get_lockfile_path(project_root))
+    rows = list(lock.dependencies.values()) if lock is not None else []
+    return bool(rows) and all(is_init_pin(row, lock) for row in rows)
 
 
 def _sync_after(target: _Target, *, strict: bool, create: bool, lock_changed: bool) -> None:

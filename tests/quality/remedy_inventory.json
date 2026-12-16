@@ -3334,7 +3334,7 @@
       "catalog": [
         "lockfile-pin-format-upgrade"
       ],
-      "step": "J15:7",
+      "step": "J15:8",
       "outcome": "apm install promotes apm.lock.yaml to lockfile_version '4', then apply pins the skill"
     },
     {

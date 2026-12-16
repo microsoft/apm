@@ -1891,20 +1891,36 @@ journeys:
     oracles:
     - I3
   - n: 7
-    cmd: new skill folder over a lockfile_version '1' lock that records hashes; apm init --discover --apply --yes
-    kind: edit
+    cmd: rewrite apm.lock.yaml as a v0.8.6-v0.31 lock (lockfile_version '1', legacy hash stream)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml
+    oracles:
+    - O9
+  - n: 8
+    cmd: new skill folder; apm init --discover --apply --yes over the legacy lock
+    argv:
+    - - apm
+      - init
+      - --discover
+      - --apply
+      - --yes
+    kind: apm
     exit: 1
     key_lines:
     - '[x] apm.lock.yaml predates the format a pin needs.'
     forbidden_lines: []
     files:
-    - none changed by apply (setup edits only)
+    - none changed
     oracles:
     - O5
     - O6
     - O8a
-  - n: 8
-    cmd: apm init --discover --apply --yes (after the step-7 advice, apm install)
+  - n: 9
+    cmd: apm init --discover --apply --yes (after the step-8 advice, apm install)
     argv:
     - - apm
       - init

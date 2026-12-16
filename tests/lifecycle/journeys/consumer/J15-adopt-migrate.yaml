@@ -60,12 +60,16 @@ steps:
     key_lines: ["[+] No drift detected"]
   - n: 7
     run:
-      - mkdir -p .claude/skills/notes
-      - "python -c \"from pathlib import Path as P; P('.claude/skills/notes/SKILL.md').write_text('---\\nname: notes\\ndescription: Notes.\\n---\\n\\nKeep notes.\\n')\""
       - "python -c \"import yaml; from pathlib import Path as P; f = P('apm.lock.yaml'); d = yaml.safe_load(f.read_text()); d['lockfile_version'] = '1'; [r.update(content_hash='sha256:' + '0' * 64) if r.get('local_path') else r.pop('content_hash', None) for r in d['dependencies']]; f.write_text(yaml.safe_dump(d, sort_keys=False))\""
-      - apm init --discover --apply --yes
+    exit: 0
+    files: [apm.lock.yaml]
+    note: the lock an APM v0.8.6-v0.31 install wrote (lockfile_version '1', legacy content-hash stream on local rows)
+  - n: 8
+    edit:
+      - {append: .github/skills/notes/SKILL.md, text: "---\nname: notes\ndescription: Notes.\n---\n\nKeep notes.\n"}
+    run: [apm init --discover --apply --yes]
     exit: 1
-    files: [apm.lock.yaml, .claude/skills/notes/SKILL.md]
+    files: []
     key_lines:
       - "[x] apm.lock.yaml predates the format a pin needs. Run 'apm install' to upgrade it to content-hash format 4, then apply discovery again."
     note: a lockfile_version '1' lock (legacy content-hash stream) never takes an init pin (#6550)
@@ -73,11 +77,11 @@ steps:
       - advice: apm install
         outcome:
           has: {apm.lock.yaml: ["lockfile_version: '4'"]}
-  - n: 8
-    remediate_from: 7
+  - n: 9
+    remediate_from: 8
     run: [apm init --discover --apply --yes]
     exit: 0
     files: [apm.yml, apm.lock.yaml]
-    key_lines: ["[i] apm.yml dependencies.apm: path: ./.claude/skills/notes"]
-    note: the step-7 advice (apm install, which promotes the lock to format 4) runs first, then apply pins the skill
+    key_lines: ["[i] apm.yml dependencies.apm: path: ./.github/skills/notes"]
+    note: the step-8 advice (apm install, which promotes the lock to format 4) runs first, then apply pins the skill
 known_cells:
