@@ -13,6 +13,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation as _remediation
+from apm_cli.install import skill_winners as _winners
 from apm_cli.install.deployed_paths import deployed_path_entry
 from apm_cli.install.services import enforce_agent_plugin_deployment_boundary
 from apm_cli.install.skill_winners import SHALLOWEST_WINS, keep_won_skills, source_memo_key
@@ -444,8 +445,8 @@ class SkillIntegrator(BaseIntegrator):
 
     def _skill_member_skipped(self, path: Path) -> None:
         self._skill_can_complete = False
-        # A declared member left on disk is kept, never cleaned as stale.
-        if self._materialization_session is not None and self._skill_targets:
+        # A declared member left on disk is kept, never stale; a tied writer's member is not.
+        if _winners.keeps_skipped_member(self, path):
             self._materialization_session.keep(path, self._skill_targets)
 
     def _skill_materialization_complete(self, project_root: Path) -> bool:
@@ -547,8 +548,8 @@ class SkillIntegrator(BaseIntegrator):
             ),
             on_member_skipped=self._skill_member_skipped,
             unchanged=unchanged,
-            write_allowed=lambda path: (
-                self._replay_owners is None or self._replay_owners.get(path, owner) == owner
+            write_allowed=lambda path: _winners.member_write_allowed(
+                self, path, owner, destination.name, directory_entry
             ),
             force=force or managed_files is None,
             diagnostics=diagnostics,
@@ -571,6 +572,7 @@ class SkillIntegrator(BaseIntegrator):
                 self, source, destination, project_root, ignore=ignore, diagnostics=diagnostics
             )
         self._skill_session_hashes.update(written_hashes)
+        _winners.note_member_owners(self, written_hashes, owner)
         self._skill_files.extend(copied)
         plan = self._skill_source_plan
         if plan is not None and plan.skill_discovery_complete is True:
@@ -2006,7 +2008,9 @@ class SkillIntegrator(BaseIntegrator):
         """
         skip_copy = False
         if dest_file.exists() and not force:
-            src_hash = hashlib.sha256(src_file.read_bytes()).hexdigest()
+            from apm_cli.utils.sealed_probe import read_package_bytes
+
+            src_hash = hashlib.sha256(read_package_bytes(src_file)).hexdigest()
             dst_hash = hashlib.sha256(dest_file.read_bytes()).hexdigest()
             skip_copy = src_hash == dst_hash
         if not skip_copy:

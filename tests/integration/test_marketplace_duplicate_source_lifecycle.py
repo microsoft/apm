@@ -58,6 +58,7 @@ class _World:
         commit = repositories.commit(repository, message="publish")
         repositories.tag(repository, "review-v1.0.0", commit)
         self.env = repositories.url_rewrite_subprocess_env(repository, _REMOTE)
+        self.apm_home = isolated.config_root
         self.work = isolated.work_root
         self.root = (
             LocalPackageFactory(isolated.work_root)
@@ -106,13 +107,14 @@ class _World:
             return
         self.run("marketplace", "add", str(source), "--name", name, expected=0)
 
-    def declare(self, *catalogs: str, name: str = _NAME) -> None:
-        manifest = load_yaml(self.root / "apm.yml")
+    def declare(self, *catalogs: str, name: str = _NAME, user_scope: bool = False) -> None:
+        path = (self.apm_home if user_scope else self.root) / "apm.yml"
+        manifest = load_yaml(path) if path.exists() else {"name": "user", "version": "1.0.0"}
         manifest.setdefault("dependencies", {})["apm"] = [
             {"name": name if index == 0 else _NAME, "marketplace": catalog, "version": "^1.0.0"}
             for index, catalog in enumerate(catalogs)
         ]
-        dump_yaml(manifest, self.root / "apm.yml")
+        dump_yaml(manifest, path)
 
     def run(self, *args: str, expected: int) -> CommandResult:
         result = self.runner.run(
@@ -262,6 +264,40 @@ def test_a_stuck_project_recovers_by_the_printed_steps_keeping_either_declaratio
     ]
 
 
+def test_update_g_names_the_user_scope_recovery_and_its_printed_steps_converge(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Under -g the shared-source recovery names the -g commands, and they work (#6483)."""
+    world = _World(tmp_path, apm_binary_path)
+    world.catalog("acme", "packages/review")
+    world.catalog("mirror", "packages/review")
+    world.declare("acme", user_scope=True)
+    world.run(*_INSTALL, "-g", expected=0)
+    world.declare("acme", "mirror", user_scope=True)
+    lock = world.apm_home / "apm.lock.yaml"
+    before = (lock.read_bytes(), world.state())
+
+    refused = world.run("update", "-g", "--yes", expected=1)
+
+    output = _one_line(refused)
+    assert _NAMED[0] in output, output
+    assert (
+        "Keep one of them in ~/.apm/apm.yml, then run 'apm install -g' to record the one "
+        "you keep in ~/.apm/apm.lock.yaml, then run 'apm update -g'."
+    ) in output, output
+    assert _RECOVERY not in output, output
+    assert (lock.read_bytes(), world.state()) == before
+    # Execute the printed steps at the refused scope.
+    world.declare("mirror", user_scope=True)
+    world.run(*_INSTALL, "-g", expected=0)
+    world.run("update", "-g", "--yes", expected=0)
+    rows = load_yaml(lock)["dependencies"]
+    assert [(row.get("discovered_via"), row.get("marketplace_plugin_name")) for row in rows] == [
+        ("mirror", _NAME)
+    ]
+    assert world.state() == before[1]
+
+
 def _tree_bytes(*roots: Path) -> dict[str, bytes]:
     return {
         str(path): path.read_bytes()
@@ -328,14 +364,17 @@ def test_update_refuses_two_aliases_of_one_remote_catalog_and_changes_no_marketp
     assert _tree_bytes(isolated.config_root, isolated.cache_root, consumer.root) == before
 
 
+@pytest.mark.parametrize("legacy_alias", ["acme", "mirror"])
 def test_update_follows_a_catalog_that_moved_the_locked_declaration_to_another_source(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, legacy_alias: str
 ) -> None:
     """A lock label whose declaration now resolves elsewhere is no shared source (#6406).
 
     The catalog moves ``example-plugin`` to a new path and lists ``legacy`` at the
     old one: apm.yml declaring both names two sources, so update relabels the old
-    row to ``legacy@acme`` and records the moved one.
+    row to ``legacy@<alias>`` and records the moved one. ``mirror`` is a second
+    alias of the same remote catalog: the move is read through it, not through a
+    stale cached read of ``acme`` (#6478).
     """
     from tests.integration.test_marketplace_origin_evidence_lifecycle import (
         _INSTALL_FLAGS,
@@ -359,12 +398,16 @@ def test_update_follows_a_catalog_that_moved_the_locked_declaration_to_another_s
         "consumer", targets=("codex",), dependencies=({"name": _PLUGIN, "marketplace": "acme"},)
     )
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    aliases = ("acme",) if legacy_alias == "acme" else ("acme", legacy_alias)
     runner.run_sequence(
         (
-            ("marketplace", "add", _REMOTE_A, "--name", "acme", "--ref", "main"),
+            *(
+                ("marketplace", "add", _REMOTE_A, "--name", name, "--ref", "main")
+                for name in aliases
+            ),
             ("install", *_INSTALL_FLAGS),
         ),
-        expected_returncodes=(0, 0),
+        expected_returncodes=(0,) * (len(aliases) + 1),
         scenario_id="duplicate-marketplace-source-catalog-move",
         cwd=consumer.root,
         env=env,
@@ -384,7 +427,7 @@ def test_update_follows_a_catalog_that_moved_the_locked_declaration_to_another_s
     manifest = load_yaml(consumer.root / "apm.yml")
     manifest["dependencies"]["apm"] = [
         {"name": _PLUGIN, "marketplace": "acme"},
-        {"name": "legacy", "marketplace": "acme"},
+        {"name": "legacy", "marketplace": legacy_alias},
     ]
     dump_yaml(manifest, consumer.root / "apm.yml")
 
@@ -400,12 +443,11 @@ def test_update_follows_a_catalog_that_moved_the_locked_declaration_to_another_s
     assert "resolve to the same Git source" not in output, output
     # Restored once, though both the label restore and the digest refresh touch it.
     restored = "Restored marketplace provenance for "
+    relabeled = f"(legacy@{legacy_alias}) from its catalog."
     assert [line for line in result.stdout.splitlines() if restored in line] == [
-        line for line in result.stdout.splitlines() if "(legacy@acme) from its catalog." in line
+        line for line in result.stdout.splitlines() if relabeled in line
     ], output
-    assert (
-        sum("(legacy@acme) from its catalog." in line for line in result.stdout.splitlines()) == 1
-    )
+    assert sum(relabeled in line for line in result.stdout.splitlines()) == 1
     rows = load_yaml(consumer.root / "apm.lock.yaml")["dependencies"]
     labels = {
         row["marketplace_plugin_name"]: row["repo_url"] + "/" + row.get("virtual_path", "")
@@ -414,6 +456,8 @@ def test_update_follows_a_catalog_that_moved_the_locked_declaration_to_another_s
     assert sorted(labels) == ["example-plugin", "legacy"], rows
     assert labels["legacy"].endswith(_SUBDIR), rows
     assert labels["example-plugin"].endswith("plugins/moved-plugin"), rows
+    origins = {row["marketplace_plugin_name"]: row["discovered_via"] for row in rows}
+    assert origins == {"example-plugin": "acme", "legacy": legacy_alias}, rows
 
 
 _FETCH_VERBS = ("clone", "fetch")

@@ -50,6 +50,7 @@ from tests.lifecycle.oracles import (
     Operation,
     check_cross_cutting,
     check_obligation,
+    kept_previous_pair,
     newer_writer_problems,
     newer_writer_says,
     operation_for,
@@ -305,12 +306,19 @@ class Step:
 
 
 def changed_paths(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> frozenset[str]:
-    """Every added, removed or changed path, as ``<root>:<path>``, without bookkeeping."""
+    """Every added, removed or changed path, as ``<root>:<path>``, without bookkeeping.
+
+    One declared expected write (#6330): the kept ``previous/`` pair beside the
+    user lockfile, only when the product's own predicate says this step keeps
+    it (an existing user lockfile changed). Anywhere else it stays a change.
+    """
     changed: set[str] = set()
     for root_id, snapshot in before.snapshots:
-        diff = snapshot.diff(after.snapshot(root_id))
+        later = after.snapshot(root_id)
+        diff = snapshot.diff(later)
+        kept = kept_previous_pair(root_id, snapshot, later)
         for path in diff.added | diff.removed | diff.changed:
-            if not _bookkeeping(path):
+            if not _bookkeeping(path) and path not in kept:
                 changed.add(f"{root_id}:{path}")
     return frozenset(changed)
 

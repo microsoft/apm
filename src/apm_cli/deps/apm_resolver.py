@@ -23,6 +23,7 @@ from ..models.dependency.replacement import build_replacement_index
 from ..models.dependency.subsets import EdgeSelection, merge_edge_selections
 from ..models.validation import PackageType, detect_package_type, validate_apm_package
 from ..utils.path_security import PathTraversalError, ensure_path_within, validate_path_segments
+from . import same_repo_pin as pin_policy
 from ._shared import MarketplaceManifestMaterializationError, materialize_marketplace_manifest
 from .dependency_graph import (
     CircularRef,
@@ -529,14 +530,17 @@ class APMDependencyResolver:
         consumer-filesystem local dependency.
         """
         if not child_dep.local_path:
-            raise PathTraversalError("remote local dependency has no path")
-        if child_dep.source == "registry" or parent_dep.source == "registry":
-            raise PathTraversalError("registry packages cannot declare same-repo local paths")
+            raise pin_policy.RemotePathRefusal(*pin_policy.NO_PATH)
+        kind = pin_policy.declarer_kind(parent_dep, declared_by_package=True)
+        if child_dep.source == "registry" or kind is pin_policy.DeclarerKind.REGISTRY:
+            raise pin_policy.RemotePathRefusal(*pin_policy.REGISTRY_DECLARER)
+        if kind is not pin_policy.DeclarerKind.GIT:
+            raise pin_policy.RemotePathRefusal(*pin_policy.UNKNOWN_DECLARER)
         if not self._remote_parent_eligible(parent_dep):
-            raise PathTraversalError("remote local dependency has no eligible git parent")
+            raise pin_policy.RemotePathRefusal(*pin_policy.NO_GIT_PARENT)
         local_str = str(child_dep.local_path)
         if self._is_absolute_local_path(local_str):
-            raise PathTraversalError("absolute paths inside remote packages are not allowed")
+            raise pin_policy.RemotePathRefusal(*pin_policy.ABSOLUTE_PATH)
 
         repo_root, parent_source = self._remote_source_paths_for_parent(parent_dep, parent_pkg)
         parent_source = ensure_path_within(parent_source, repo_root)
@@ -597,7 +601,11 @@ class APMDependencyResolver:
                 child_dep = self.expand_parent_repo_decl(parent_dep, child_dep)
             except ValueError:
                 return None
-        if child_dep.is_local and child_dep.local_path and self._is_remote_parent(parent_pkg):
+        if (
+            child_dep.is_local
+            and child_dep.local_path
+            and self._is_remote_parent(parent_dep, parent_pkg)
+        ):
             try:
                 return self._expand_remote_parent_local_path(parent_dep, parent_pkg, child_dep)
             except PathTraversalError:
@@ -610,13 +618,19 @@ class APMDependencyResolver:
         parent_pkg: APMPackage,
         child_dep: DependencyReference,
     ) -> DependencyReference | None:
-        """Expand eligible remote ``path:`` deps, otherwise fail closed."""
-        if not (child_dep.is_local and child_dep.local_path and self._is_remote_parent(parent_pkg)):
+        """Expand eligible remote ``path:`` deps at a full commit, otherwise fail closed."""
+        if not (
+            child_dep.is_local
+            and child_dep.local_path
+            and self._is_remote_parent(parent_dep, parent_pkg)
+        ):
             return child_dep
         try:
-            return self._expand_remote_parent_local_path(parent_dep, parent_pkg, child_dep)
+            expanded = self._expand_remote_parent_local_path(parent_dep, parent_pkg, child_dep)
+            return pin_policy.pin_same_repo_child(expanded)
         except PathTraversalError as exc:
-            self._reject_remote_parent_local_path(child_dep, parent_pkg, str(exc))
+            detail = pin_policy.refusal_detail(exc)
+            self._reject_remote_parent_local_path(child_dep, parent_pkg, detail)
             return None
 
     def _resolve_marketplace_dep(
@@ -1484,12 +1498,14 @@ class APMDependencyResolver:
                         dep_ref,
                         parent_chain=parent_chain,
                         parent_pkg=parent_node.package if parent_node else None,
+                        parent_dep=parent_node.dependency_ref if parent_node else None,
                     )
             else:
                 loaded = self._try_load_dependency_package(
                     dep_ref,
                     parent_chain=parent_chain,
                     parent_pkg=parent_node.package if parent_node else None,
+                    parent_dep=parent_node.dependency_ref if parent_node else None,
                 )
             return (item, loaded, None)
         except (ValueError, FileNotFoundError) as exc:
@@ -1525,6 +1541,7 @@ class APMDependencyResolver:
         dep_ref: DependencyReference,
         parent_chain: str = "",
         parent_pkg: APMPackage | None = None,
+        parent_dep: DependencyReference | None = None,
     ) -> APMPackage | None:
         """
         Try to load a dependency package from apm_modules/.
@@ -1565,7 +1582,7 @@ class APMDependencyResolver:
             dep_ref.replacement is None
             and dep_ref.is_local
             and dep_ref.local_path
-            and self._is_remote_parent(parent_pkg)
+            and self._is_remote_parent(parent_dep, parent_pkg)
         ):
             self._reject_remote_parent_local_path(
                 dep_ref,
@@ -1961,35 +1978,14 @@ class APMDependencyResolver:
         return live_path / relative
 
     @staticmethod
-    def _is_remote_parent(parent_pkg: APMPackage | None) -> bool:
-        """Return True if *parent_pkg* is a REMOTE package (i.e. fetched via
-        git URL or pinned by ref/path).
-
-        Used to gate ``local_path`` deps: only the root project and other
-        local packages may legitimately declare them. Remote packages
-        declaring a local_path is a path-confusion vector.
-
-        SECURITY NOTE: this is a heuristic on the ``source`` field. A
-        sufficiently adversarial remote could spoof a local-looking source.
-        The downstream containment check via ``ensure_path_within`` is the
-        actual security boundary; this gate just produces the user-facing
-        error early.
+    def _is_remote_parent(
+        parent_dep: DependencyReference | None, parent_pkg: APMPackage | None
+    ) -> bool:
+        """True unless the declarer may name consumer paths: the root project or a
+        local package, by the reference it was fetched through (req-mf-016 (e), #2818).
         """
-        if parent_pkg is None or not parent_pkg.source:
-            return False
-        src = str(parent_pkg.source)
-        # Local deps get ``source = "_local/<name>"`` (see DependencyReference
-        # construction for is_local=True). Treat that prefix as definitively
-        # local even though it contains a slash.
-        if src.startswith("_local/"):
-            return False
-        # Remote sources look like URLs or owner/repo refs. Local sources
-        # are filesystem paths the user typed in their apm.yml.
-        return (
-            src.startswith(("http://", "https://", "git@", "ssh://", "git+"))
-            or "://" in src
-            or (src.count("/") >= 1 and not src.startswith((".", "/", "~")))
-        )
+        kind = pin_policy.declarer_kind(parent_dep, declared_by_package=parent_pkg is not None)
+        return not pin_policy.names_consumer_paths(kind)
 
     @staticmethod
     def _compute_dep_source_path(

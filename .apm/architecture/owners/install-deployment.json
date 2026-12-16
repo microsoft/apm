@@ -21,7 +21,7 @@
         "src/apm_cli/utils/sealed_files.py",
         "src/apm_cli/utils/sealed_probe.py"
       ],
-      "guards": ["install-deployment-single-file-materialization", "install-deployment-package-hash-writer", "install-deployment-sealed-registry-probe"]
+      "guards": ["install-deployment-single-file-materialization", "install-deployment-package-hash-writer", "install-deployment-sealed-registry-probe", "install-deployment-sealed-source-reader"]
     },
     {
       "id": "orphan-package-selection",
@@ -89,6 +89,7 @@
         "src/apm_cli/core/receipt_root.py",
         "src/apm_cli/core/deployment_reanchor.py",
         "src/apm_cli/core/deployment_reclaim.py",
+        "src/apm_cli/utils/stat_token.py",
         "src/apm_cli/core/receipt_orphans.py",
         "src/apm_cli/integration/skill_support.py",
         "src/apm_cli/install/pipeline.py",
@@ -246,15 +247,20 @@
     {
       "id": "dependency-selection",
       "decision": "Effective skill and target selection deployed for one dependency by install preflight, install deploy, audit replay and uninstall survivor re-integration (including hook reconcile), and the skill subset the lockfile records",
-      "owner": "install/package_resolution.py (effective_dependency_selection, delegating the CLI --skill overlay to effective_deploy_skill_subset and --skill frontmatter-name translation to integration/skill_selection.py); skill_subset is a required keyword of integrate_package_primitives, prepare_package_deployment and DeployableSourcePlan.create; every resolve_effective_package_targets call takes its dependency target subset from the owner; when several packages ship a skill with the same name, install/skill_winners.py (select_skill_winners) picks once, before any write, for install, audit replay, uninstall survivors and the re-anchor writer: the shallower declaration wins, and at equal depth the last-installed writer is kept (#5832)",
+      "owner": "install/package_resolution.py (effective_dependency_selection, delegating the CLI --skill overlay to effective_deploy_skill_subset and --skill frontmatter-name translation to integration/skill_selection.py); skill_subset is a required keyword of integrate_package_primitives, prepare_package_deployment and DeployableSourcePlan.create; every resolve_effective_package_targets call takes its dependency target subset from the owner; when several packages ship a skill with the same name, install/skill_winners.py (select_skill_winners) picks once, before any write, for install, audit replay, uninstall survivors and the re-anchor writer: the shallower declaration wins, and at equal depth the last-installed writer is kept (#5832); same-name agents, prompts and instructions follow integration/same_name_winners.py (integration_order, claim): the shallower, then first declared, package keeps the path on every install and in audit replay (#6610)",
       "selectors": [
         "src/apm_cli/install/package_resolution.py",
         "src/apm_cli/install/reference_support.py",
         "src/apm_cli/install/scoped_resolver.py",
         "src/apm_cli/install/skill_winners.py",
+        "src/apm_cli/integration/same_name_winners.py",
         "src/apm_cli/integration/skill_selection.py"
       ],
-      "guards": ["install-deployment-effective-selection"]
+      "guards": [
+        "install-deployment-effective-selection",
+        "install-deployment-same-name-precedence",
+        "install-deployment-same-name-claim-seed"
+      ]
     },
     {
       "id": "unmanaged-skill-preflight",
@@ -322,8 +328,8 @@
     {
       "id": "install-command-scope-selection",
       "decision": "Install command scope selection",
-      "owner": "commands/install.py (install computes scope once)",
-      "selectors": ["src/apm_cli/commands/install.py"],
+      "owner": "commands/install.py (install computes scope once; its pure argv checks, run before any write, are commands/install_argv.py check_install_argv, #6736)",
+      "selectors": ["src/apm_cli/commands/install.py", "src/apm_cli/commands/install_argv.py"],
       "guards": ["install-deployment-install-scope-selection"]
     },
     {
