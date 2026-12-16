@@ -27,7 +27,7 @@ from ..utils.github_host import (
     is_visualstudio_legacy_hostname,
 )
 from ..utils.path_security import ensure_path_within
-from . import _gitlab
+from . import _gitlab, _ref_kind
 from . import attribution as _attribution
 from ._cache_verify import (
     _cache_only_policy_result,
@@ -229,7 +229,7 @@ def _verify_hash_pin(
 POLICY_CACHE_DIR = "policy_v1"
 DEFAULT_CACHE_TTL = 3600  # 1 hour
 MAX_STALE_TTL = 7 * 24 * 3600  # 7 days -- stale cache usable on refresh failure
-CACHE_SCHEMA_VERSION = "8"  # Bump when cache format changes to auto-invalidate
+CACHE_SCHEMA_VERSION = "9"  # Bump when cache format changes to auto-invalidate
 
 
 def policy_disabled_by_env() -> bool:
@@ -870,7 +870,7 @@ def _resolve_and_persist_chain(
         fetch_result.chain_sources = [_redact_policy_ref(ref) for ref in chain_refs]
         fetch_result.subgroup_scoped = _gitlab._gitlab_subgroup_scoped(chain_refs)
 
-    cache_key = leaf_cache_ref if leaf_source else ""
+    cache_key = _ref_kind.leaf_cache_key(leaf_source, leaf_cache_ref) if leaf_source else ""
     if cache_key and stale_ancestor is None:
         _write_cache(
             cache_key,
@@ -947,6 +947,8 @@ def _discover_policy(
         # A URL is never shadowed by a checkout file such as ``https:/host/p.yml``.
         is_url = policy_override.startswith(("http://", "https://"))
         path = _expand_policy_path(policy_override)
+        if (refused := _ref_kind.ambiguous_policy_ref(policy_override, path)) is not None:
+            return refused
         if not is_url and path.exists() and path.is_file():
             return _load_from_file(path, expected_hash=expected_hash)
         if not is_url and _is_unambiguous_local_policy_path(policy_override):

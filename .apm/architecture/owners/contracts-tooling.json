@@ -128,6 +128,7 @@
         "src/apm_cli/policy/_cache_verify.py",
         "src/apm_cli/policy/_cached_candidates.py",
         "src/apm_cli/policy/opened_files.py",
+        "src/apm_cli/policy/_ref_kind.py",
         "src/apm_cli/core/policy_fetch_ledger.py"
       ],
       "guards": [

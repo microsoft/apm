@@ -126,8 +126,9 @@ def test_a_cache_written_before_local_file_tracking_is_a_miss(monkeypatch, tmp_p
 
 
 def test_a_deleted_file_leaf_never_enforces_as_its_remote_namesake(monkeypatch, tmp_path) -> None:
-    """QL #6657: ref R read first as a local file (X), then, with the file gone, as the
-    remote repo it names (Y), must enforce Y, never the deleted file's X; restored, X."""
+    """QL #6657: ref R's file read as ./R (X), then, with the file gone, R as the remote
+    repo it names (Y), must enforce Y, never the deleted file's X; restored, X. R itself,
+    with the file present, is ambiguous and refused."""
     from apm_cli.policy import discovery
 
     project = _isolated_cache(monkeypatch, tmp_path)
@@ -152,14 +153,18 @@ def test_a_deleted_file_leaf_never_enforces_as_its_remote_namesake(monkeypatch, 
     with local_scripted_https_proxy(tmp_path / "tls", {"api.github.com": contents}) as proxy:
         for name, value in proxy.child_environment({}).items():
             monkeypatch.setenv(name, value)
-        cold = discovery.discover_policy_with_chain(project, policy_override=ref)
+        cold = discovery.discover_policy_with_chain(project, policy_override=f"./{ref}")
+        ambiguous = discovery.discover_policy_with_chain(project, policy_override=ref)
         leaf.unlink()
         warm = discovery.discover_policy_with_chain(project, policy_override=ref)
         fetched = [request.path for request in proxy.requests_to("api.github.com")]
         leaf.write_text(local_x, encoding="utf-8")
-        restored = discovery.discover_policy_with_chain(project, policy_override=ref)
+        restored = discovery.discover_policy_with_chain(project, policy_override=f"./{ref}")
 
     assert cold.policy.enforcement == "block"
+    # The bare ref with the file present reads as both; it is refused, never read.
+    assert ambiguous.policy is None, ambiguous
+    assert "names both a local file and a policy repository" in (ambiguous.error or "")
     assert (warm.policy.enforcement, warm.cached, fetched) == ("warn", False, [route])
     assert restored.policy.enforcement == "block"
 
