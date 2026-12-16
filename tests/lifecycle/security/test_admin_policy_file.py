@@ -314,6 +314,27 @@ def test_a_required_admin_file_refuses_every_policy_bypass(
     assert not _deployed(world, "user")
 
 
+def test_a_required_admin_file_refuses_no_policy_beside_an_explicit_policy(
+    lifecycle_world: World,
+) -> None:
+    """#6724 R2: ``audit --ci --no-policy --policy X`` used to pass every check under a
+    required admin file; --policy only adds a layer, so the bypass is still refused."""
+    world = lifecycle_world
+    assert _install(world, "project").returncode == 0
+    admin = _admin_file(world, _deny(required=True))
+    loose = _policy_file(world, "loose.yml", policy_documents()["allow"])
+
+    result = driver.run(
+        world, ["audit", "--ci", "--no-policy", "--policy", str(loose)], scope="project"
+    )
+
+    said = _output(result)
+    assert result.returncode != 0, said
+    assert said.count("[x]") == 1, said
+    assert "passed" not in said, said
+    assert admin.name in said and "--no-policy is refused" in said, said
+
+
 #: Every command that honours APM_POLICY_DISABLE=1 (#6724 review): the deprecated
 #: ``deps update`` route reaches the install policy gate without the command helper.
 _ENV_BYPASS_COMMANDS = {

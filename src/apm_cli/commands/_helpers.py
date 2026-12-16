@@ -723,8 +723,7 @@ def explicit_policy_option(command):
     def wrapper(*args, policy_source=None, **kwargs):
         if policy_source and kwargs.get("global_"):
             raise click.UsageError("--policy is not valid with --global (user scope)")
-        if policy_source and kwargs.get("no_policy"):
-            raise click.UsageError("--policy and --no-policy are mutually exclusive")
+        refuse_policy_with_no_policy(policy_source, bool(kwargs.get("no_policy")))
         refuse_no_policy_with_selected_source(
             bool(kwargs.get("no_policy")), user_scope=bool(kwargs.get("global_"))
         )
@@ -735,6 +734,12 @@ def explicit_policy_option(command):
         return command(*args, **kwargs)
 
     return wrapper
+
+
+def refuse_policy_with_no_policy(policy_source: str | None, no_policy: bool) -> None:
+    """``--policy`` names a policy to enforce, so it never combines with ``--no-policy``."""
+    if policy_source and no_policy:
+        raise click.UsageError("--policy and --no-policy are mutually exclusive")
 
 
 def exit_if_policy_bypass_refused(no_policy: bool) -> None:

@@ -109,6 +109,65 @@ def test_every_no_policy_command_refuses_under_a_required_admin_file(
     assert f"--no-policy is refused: {label} sets required: true" in result.output
 
 
+def _explicit_policy_commands() -> list[tuple[str, ...]]:
+    from apm_cli.cli import cli
+
+    return [
+        path
+        for path, command in _commands(cli)
+        if {"no_policy", "policy_source"} <= {param.name for param in command.params}
+    ]
+
+
+def test_the_explicit_policy_cells_cover_audit_and_install() -> None:
+    assert {("audit",), ("install",)} <= set(_explicit_policy_commands())
+
+
+@pytest.mark.parametrize("path", _explicit_policy_commands(), ids=" ".join)
+def test_an_explicit_policy_never_lifts_the_no_policy_refusal(path, monkeypatch, tmp_path) -> None:
+    """#6724 R2: ``--policy X`` only adds a layer, so ``--no-policy`` beside it is still
+    refused under a required admin file (audit used to pass every check)."""
+    from apm_cli.cli import cli
+
+    label = _required_seam(monkeypatch, tmp_path)
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "loose.yml").write_text("enforcement: off\n", encoding="utf-8")
+
+    result = CliRunner().invoke(cli, [*path, "--no-policy", "--policy", "./loose.yml"])
+
+    assert result.exit_code in (1, 2), result.output
+    assert "passed" not in result.output
+    assert (
+        f"--no-policy is refused: {label} sets required: true" in result.output
+        or "--policy and --no-policy are mutually exclusive" in result.output
+    ), result.output
+
+
+def test_audit_refuses_no_policy_beside_policy_as_install_does(tmp_path, monkeypatch) -> None:
+    from apm_cli.cli import cli
+
+    monkeypatch.delenv(admin_source.SEAM_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, ["audit", "--ci", "--no-policy", "--policy", "./loose.yml"])
+
+    assert result.exit_code == 2, result.output
+    assert "--policy and --no-policy are mutually exclusive" in result.output
+
+
+def test_a_seam_path_prints_as_printable_ascii(monkeypatch, tmp_path) -> None:
+    """#6724 R11: the environment-supplied seam path never reaches the terminal raw."""
+    seam = tmp_path / "evil\x1b[2Jpolicy.yml"
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(seam))
+
+    notice = admin_source.seam_notice()
+    label = admin_source._candidates()[-1][1]
+
+    for shown in (notice, label):
+        assert "\x1b" not in shown and "evil?[2Jpolicy.yml" in shown, shown
+
+
 def test_profile_apply_names_the_refused_switch(monkeypatch, tmp_path) -> None:
     """``apm profile apply`` judges its selection through the trust-policy owner, which
     names the refused switch instead of applying policy silently."""
