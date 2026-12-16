@@ -262,8 +262,10 @@ def test_a_crlf_only_apm_copy_is_locked_and_audit_agrees(team_scene: Scene) -> N
 
 
 def test_a_shared_root_personal_copy_is_personal_to_audit(scene: Scene) -> None:
-    """#5955 (c): a personal write into a team-used root is receipted, never locked, kept
-    out of git by APM's exclude block, and audit --ci classifies it as personal.
+    """#5955 (c), as reachable: a personal write into a root no team harness reads is
+    receipted, never locked, kept out of git by APM's exclude block, and audit --ci
+    classifies it as personal (under a team-read root a distinct output is withheld
+    and an identical one is the team's).
     Negative controls: the same copy edited, or with its exclude line removed (git
     could commit it), is a finding again."""
     from apm_cli.install.overlay_state import exclude_pattern

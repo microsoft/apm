@@ -509,6 +509,37 @@ def test_a_personal_harness_on_the_shared_skills_root_never_takes_the_teams_file
     assert not [p for p in files if p.startswith(".agents/skills/")], (files, args)
 
 
+def test_a_personal_output_equal_to_the_teams_file_stays_the_teams(tmp_path: Path) -> None:
+    # #6608 R11 (#5955 (c) as reachable): a personal agent-skills deploy under
+    # copilot's team root renders the team's own path and bytes, so the file is the
+    # team's: locked, never receipted, never excluded, and audit --ci agrees. A
+    # distinct personal path there is withheld (WITHHELD_SHARED_ROOT) instead.
+    world = TeamWorld(tmp_path)
+    _team_project(world, declared=("copilot",))
+    bob = world.dev("bob", harness="copilot")
+    team_skill = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    skill_before = team_skill.read_bytes()
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install", "--target", "agent-skills,copilot")
+    audit = bob.apm("audit", "--ci")
+
+    args = (_args(bob, result), _args(bob, audit))
+    assert result.returncode == 0, args
+    assert team_skill.read_bytes() == skill_before, args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    assert ".agents/skills/review/SKILL.md" in world.lock_bytes(bob).decode("utf-8"), args
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    files = (
+        json.loads(state.read_text("utf-8")).get("receipt", {}).get("files", {})
+        if state.is_file()
+        else {}
+    )
+    assert not [p for p in files if p.startswith(".agents/")], (files, args)
+    assert not [line for line in _exclude_block(bob) or [] if ".agents/" in line], args
+    assert audit.returncode == 0, args
+
+
 @pytest.mark.parametrize("policy", ["none", "warn", "deny"])
 def test_a_personal_skill_colliding_with_the_teams_file_is_refused_and_named(
     tmp_path: Path, policy: str
