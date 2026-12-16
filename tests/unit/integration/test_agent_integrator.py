@@ -1219,6 +1219,32 @@ class TestCodexAgentIntegration:
         assert data["description"] == expected
         assert data["developer_instructions"] == body.strip()
 
+    @pytest.mark.parametrize(
+        ("frontmatter", "expected"),
+        [
+            (
+                "---\nname: reviewer\ndescription: Reviews diffs\n---\n\n",
+                'name = "reviewer"\ndescription = "Reviews diffs"\n'
+                'developer_instructions = "# Code Reviewer\\n\\nReview."\n',
+            ),
+            (
+                "",
+                'name = "reviewer"\ndescription = "Code Reviewer"\n'
+                'developer_instructions = "# Code Reviewer\\n\\nReview."\n',
+            ),
+        ],
+        ids=["declared", "derived"],
+    )
+    def test_local_bundle_codex_render_is_unchanged(self, frontmatter, expected):
+        """The strict local-bundle path renders the same bytes as before #6780."""
+        source = self.root / "reviewer.agent.md"
+        source.write_text(frontmatter + "# Code Reviewer\n\nReview.\n", encoding="utf-8")
+        target = self.root / ".codex" / "agents" / "reviewer.toml"
+
+        rendered, _ = AgentIntegrator._render_codex_agent(source, target, strict=True)
+
+        assert rendered == expected
+
     def test_codex_agent_target_filename_is_toml(self):
         """AgentIntegrator generates .toml filenames for Codex target."""
         from apm_cli.integration.targets import KNOWN_TARGETS
