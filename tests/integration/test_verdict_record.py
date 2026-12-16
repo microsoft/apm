@@ -688,6 +688,99 @@ def test_a_subdirectory_row_hits_only_on_its_selected_copy(project: Path, capsys
     assert verdict_record.replay(["install"]) is False, "a missing selected copy replayed"
 
 
+def _select_catalog_plugin(project: Path) -> Path:
+    """Turn the fixture's row into a catalog entry's plugin folder: the copy below
+    ``apm_modules/o/p`` holds only ``plugins/x``, as the install places it (a
+    sibling there is an orphan the record keys, verdict_inputs._key_modules)."""
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    modules = project / "apm_modules"
+    (modules / "o" / "p").rename(modules / "copy")
+    (modules / "o" / "p" / "plugins").mkdir(parents=True)
+    selected = modules / "o" / "p" / "plugins" / "x"
+    (modules / "copy").rename(selected)
+    lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
+    old = lock.split("content_hash: ", 1)[1].split("\n", 1)[0]
+    lock = lock.replace(old, compute_package_hash(selected, framed=True))
+    (project / "apm.lock.yaml").write_text(
+        lock + "  virtual_path: plugins/x\n  is_virtual: true\n  discovered_via: m\n"
+        "  marketplace_plugin_name: x\n",
+        encoding="utf-8",
+    )
+    (project / "apm.yml").write_text(_MANIFEST.replace("- o/p", "- o/p/plugins/x"), "utf-8")
+    return modules / "o" / "p"
+
+
+def _counted_replay() -> tuple[bool, dict[str, int]]:
+    """One replay, counting filesystem calls at the ``os`` boundary."""
+    counts = dict.fromkeys(("stat", "lstat", "scandir", "open"), 0)
+    with pytest.MonkeyPatch.context() as patch:
+        for name in counts:
+            real = getattr(os, name)
+
+            def counted(*args, _name=name, _real=real, **kwargs):
+                counts[_name] += 1
+                return _real(*args, **kwargs)
+
+            patch.setattr(os, name, counted)
+        hit = verdict_record.replay(["install"])
+    return hit, counts
+
+
+def _grow_cached_catalog(project: Path, plugins: int) -> None:
+    """The catalog where a marketplace install caches it: its document under
+    APM_HOME and its repository checkout in the git cache, *plugins* folders big."""
+    document = _home(project) / "cache" / "marketplace" / "m.json"
+    document.parent.mkdir(parents=True, exist_ok=True)
+    entries = [{"name": f"other-{i}", "source": f"./plugins/other-{i}"} for i in range(plugins)]
+    document.write_text(repr(entries), encoding="utf-8")
+    checkout = project.parent / "cache" / "git" / "checkouts_v1" / "o-p" / _COMMIT
+    for index in range(plugins):
+        skill = checkout / "plugins" / f"other-{index}" / "skills" / "s"
+        skill.mkdir(parents=True, exist_ok=True)
+        (skill / "SKILL.md").write_text("---\nname: s\n---\nOther.\n", encoding="utf-8")
+
+
+def test_a_catalog_plugin_hit_reads_its_own_folder_never_the_catalog(project: Path, capsys) -> None:
+    """#6332 item 5 count trap: a hit verifies the selected plugin folder and its
+    deployed files only, so growing the cached catalog 1 -> 30 plugins leaves every
+    filesystem count unchanged (counted at the ``os`` boundary)."""
+    _select_catalog_plugin(project)
+    _grow_cached_catalog(project, 1)
+    _record()
+    capsys.readouterr()
+    first_hit, first = _counted_replay()
+    _grow_cached_catalog(project, 30)
+
+    second_hit, second = _counted_replay()
+
+    out = capsys.readouterr().out
+    assert first_hit is True and second_hit is True, out
+    assert out.count("up to date in ") == 2, out
+    assert second == first, f"catalog growth reached the hit: {first} -> {second}"
+
+
+def test_a_native_root_mode_change_misses(project: Path, capsys) -> None:
+    """#6332 item 5 (red at main: modes were no verdict input): the full run narrows
+    a native root file wider than owner-only, so a chmod is never replayed."""
+    from apm_cli.native_plugins.record import PLUGINS_RELATIVE
+
+    assert verdict_record._NATIVE_ROOTS == PLUGINS_RELATIVE
+    skill = project / ".agents" / "plugins" / "x" / "skills" / "s" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: s\n---\nNative.\n", encoding="utf-8")
+    skill.chmod(0o600)
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    skill.chmod(0o666)
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
 def test_the_run_s_own_environment_changes_are_not_keyed(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
