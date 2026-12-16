@@ -66,7 +66,7 @@ def workspaces_naming(manifest: Path) -> list[Path]:
     writes S/apm.yml, so a reader of S finds that record only by the manifest it
     names (#6383). One listing of the snapshots directory, one read per record.
     """
-    import json
+    from apm_cli.utils.path_security import read_regular_file
 
     target = os.path.realpath(manifest)
     found: list[Path] = []
@@ -76,7 +76,7 @@ def workspaces_naming(manifest: Path) -> list[Path]:
         return found
     for path in records:
         try:
-            record = json.loads(path.read_text(encoding="utf-8"))
+            record = json.loads(read_regular_file(path).decode("utf-8"))  # no FIFO, no link
             # The apm.yml it names now, or the file it wrote through a link (#6649).
             named = {os.path.realpath(record["manifest"]), record.get("resolved")}
             workspace = Path(record["workspace"])
@@ -626,9 +626,9 @@ def _strings(value: Any) -> bool:
 
 
 def _load(path: Path, workspace: Path) -> dict[str, Any]:
-    if path.is_symlink():
-        raise ValueError("the record is a symbolic link")
-    record = json.loads(path.read_text(encoding="utf-8"))
+    from apm_cli.utils.path_security import read_regular_file
+
+    record = json.loads(read_regular_file(path).decode("utf-8"))  # never a link or a FIFO
     if not isinstance(record, dict) or (record.get("format"), record.get("version")) != (
         _FORMAT,
         _VERSION,
@@ -737,10 +737,9 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     workspace = Path(os.path.abspath(workspace))
     path = _record_path(workspace)
     _abandon_in_process(path)  # an earlier attempt of this process, refused or not (#6467)
-    from apm_cli.install.unfinished_marker import torn_records
+    from apm_cli.install.unfinished_marker import replay_listed
 
-    for torn in torn_records(Path(os.path.abspath(manifest)).parent):  # keyed elsewhere
-        _set_aside(torn, logger)
+    replay_listed(Path(os.path.abspath(manifest)).parent, logger)  # records keyed elsewhere
     if not os.path.lexists(path):
         return
     try:

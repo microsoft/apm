@@ -18,6 +18,7 @@ import os
 import stat
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 MARKER = ".apm-install-unfinished"
 
@@ -104,15 +105,18 @@ def listed_records(workspace: Path) -> list[tuple[Path, BaseException | None]]:
             continue  # proven absent: settled
         try:
             record = json.loads(read_regular_file(path).decode("utf-8"))
-        except (OSError, ValueError, RecursionError) as exc:  # a link, torn, nested too deep
-            found.append((path, exc))
-            continue
-        try:  # the record validator replay uses: a schema it cannot use names no apm.yml
+            # The record validator replay uses: a schema it cannot use names no apm.yml.
             _load(path, Path(str(record.get("workspace") if isinstance(record, dict) else "")))
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except FileNotFoundError:
+            continue  # its install removed it after the existence check: settled
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:  # a torn write
+            found.append((path, exc))
+        except (ValueError, KeyError, TypeError) as exc:  # parses, but no record replay uses
             found.append((path, InvalidRecord(str(exc))))
-            continue
-        found.append((path, None))
+        except (OSError, RecursionError) as exc:  # a link, a FIFO, EACCES, nested too deep
+            found.append((path, exc))
+        else:
+            found.append((path, None))
     return found
 
 
@@ -122,6 +126,21 @@ class InvalidRecord(ValueError):
 
 # Why a listed record is torn: it names no apm.yml any more, so install sets it aside.
 TORN = (json.JSONDecodeError, UnicodeDecodeError, InvalidRecord)
+
+
+def replay_listed(workspace: Path, logger: Any) -> None:
+    """What an install of *workspace* does with the records its marker lists (#6649): a
+    torn one is set aside; one it cannot inspect stops it with the reader's own refusal."""
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.install.manifest_journal import _set_aside, refused_record
+
+    for path, exc in listed_records(workspace):
+        if isinstance(exc, TORN):
+            _set_aside(path, logger)
+        elif exc is not None:
+            if logger is not None:
+                logger.error(refused_record(path, exc))
+            raise InstallFailureAlreadyRendered(f"unreadable manifest record {path}") from None
 
 
 def torn_records(workspace: Path) -> list[Path]:

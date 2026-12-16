@@ -11,7 +11,7 @@
     "transaction.failed_command_preserves_state",
     "outcome.printed_remedy_converges"
   ],
-  "why_missed": "The engine had no oracle observing reader I/O against APM home under CI: #6383's gate cells observed only exit codes and project state, and list.ci_isolation's oracle arrived later with #6342; and no marker or replay cell tore, emptied or deeply nested a record keyed by another folder, linked apm.yml across folders, or swapped a journal between its store checks and its read; and marker I/O was not run through the link-safety owners; and the bootstrap removal ran before the ownership check.",
+  "why_missed": "The engine had no oracle observing reader I/O against APM home under CI: #6383's gate cells observed only exit codes and project state, and list.ci_isolation's oracle arrived later with #6342; and no marker or replay cell tore, emptied or deeply nested a record keyed by another folder, linked apm.yml across folders, or swapped a journal between its store checks and its read; and marker I/O was not run through the link-safety owners; and the bootstrap removal ran before the ownership check; and record discovery and replay of listed records were not read through the regular-file owner.",
   "cases": [
     {
       "case": "reader reads APM home only where an install marked the workspace",
@@ -98,6 +98,31 @@
       "case": "a refused commit point prints an error line",
       "regression_test": "tests/unit/install/test_manifest_journal.py::test_a_refused_commit_point_prints_an_error_line",
       "negative_control": "mutation: _refuse_if_edited calls _rich_error without symbol=error -> this cell fails (no [x] on the refusal)"
+    },
+    {
+      "case": "a FIFO or link named like a record never blocks discovery or is followed",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_fifo_or_link_named_like_a_record_never_blocks_discovery",
+      "negative_control": "mutation: workspaces_naming reads records with path.read_text -> this cell fails (the scan blocks on the FIFO); the real record is still found"
+    },
+    {
+      "case": "a FIFO at the workspace's own record path is refused without blocking",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_fifo_at_the_record_path_is_refused_without_blocking",
+      "negative_control": "mutation: _load reads the record with path.read_text -> this cell fails (the install blocks on the FIFO)"
+    },
+    {
+      "case": "a listed record its source cannot inspect stops the source's install with the reader's refusal",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_root_record_its_source_cannot_inspect_stops_the_sources_install",
+      "negative_control": "mutation: replay sets aside only torn listed records and skips the rest -> this cell fails (install proceeds over the unfinished record)"
+    },
+    {
+      "case": "a listed record removed between the existence check and the read is settled",
+      "regression_test": "tests/unit/install/test_unfinished_marker.py::test_a_root_record_removed_while_it_is_read_is_settled",
+      "negative_control": "mutation: listed_records keeps FileNotFoundError as evidence -> this cell fails (the reader refuses a completed install)"
+    },
+    {
+      "case": "find and profile apply/reset stop on an unfinished install; profile save does not",
+      "regression_test": "tests/unit/test_cli_unfinished_install_gate.py::test_find_and_profile_checkout_commands_stop_on_an_unfinished_install",
+      "negative_control": "mutation: drop find and profile from _PROJECT_STATE_READERS -> this cell fails; control test_profile_save_reads_no_checkout_and_is_not_stopped stays green"
     }
   ],
   "regression_tests": [
@@ -121,7 +146,12 @@
     "tests/unit/install/test_unfinished_marker.py::test_an_owner_file_a_marker_lists_is_never_taken_for_a_record",
     "tests/unit/install/test_unfinished_marker.py::test_an_empty_root_record_is_torn_for_its_source",
     "tests/unit/test_cli_unfinished_install_gate.py::test_apm_doctor_stops_on_an_unfinished_install",
-    "tests/unit/install/test_manifest_journal.py::test_a_refused_commit_point_prints_an_error_line"
+    "tests/unit/install/test_manifest_journal.py::test_a_refused_commit_point_prints_an_error_line",
+    "tests/unit/install/test_unfinished_marker.py::test_a_fifo_or_link_named_like_a_record_never_blocks_discovery",
+    "tests/unit/install/test_unfinished_marker.py::test_a_fifo_at_the_record_path_is_refused_without_blocking",
+    "tests/unit/install/test_unfinished_marker.py::test_a_root_record_its_source_cannot_inspect_stops_the_sources_install",
+    "tests/unit/install/test_unfinished_marker.py::test_a_root_record_removed_while_it_is_read_is_settled",
+    "tests/unit/test_cli_unfinished_install_gate.py::test_find_and_profile_checkout_commands_stop_on_an_unfinished_install"
   ],
   "negative_control": "mutation: src/apm_cli/cli.py _unfinished_advice drops the workspace_marked filter -> tests/unit/test_cli_unfinished_install_gate.py::test_the_gate_reads_apm_home_only_for_a_workspace_an_install_marked[pre-marker-record] fails (the unmarked record still gates), and #6342's test_ci_reads_no_personal_profile_cache_or_apm_home names install-snapshots"
 }
