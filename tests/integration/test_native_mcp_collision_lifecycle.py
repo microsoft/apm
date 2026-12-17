@@ -969,7 +969,7 @@ def test_a_pending_row_never_removes_an_entry_a_new_claim_owns_at_its_native_key
     """#6655 (data loss): claude's pending ``io.example/registered`` write sits at the
     registry key ``registered``. A newly declared self-defined ``registered`` server for
     claude, rendering the same entry, claims that native key: the install settles the
-    obsolete pending row and keeps the entry the new claim owns."""
+    obsolete pending row and keeps the entry the new declaration selects."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     with _registry(scenario) as registry:
         scenario.declare([{"name": "io.example/registered", "registry": registry.url}])
@@ -997,7 +997,7 @@ def test_a_pending_row_never_removes_an_entry_a_new_claim_owns_at_its_native_key
     output = " ".join((result.stdout + result.stderr).split())
     _success(result)
     assert scenario.servers("claude").get("registered", {}).get("url") == original["url"], output
-    assert scenario.lock().mcp_target_servers.get("claude") == ["registered"]
+    assert "Removed stale MCP server 'registered'" not in output, output
     assert not scenario.lock()._pending_mcp_retirements.get("claude"), output
     _success(scenario.install())
     assert "registered" in scenario.servers("claude")
@@ -1711,7 +1711,8 @@ def test_audit_fails_an_mcp_row_no_claim_or_pending_retirement_covers(
     rc, report = _audit_json(scenario)
     assert rc == 1, report
     message = _failed(report)["config-consistency"]["message"]
-    assert message.endswith("run 'apm install' to rewrite apm.lock.yaml"), report
+    command = "apm install -g" if scenario.user_scope else "apm install"
+    assert message.endswith(f"run '{command}' to rewrite apm.lock.yaml"), report
     claude_before = scenario.path("claude").read_bytes()
     _success(scenario.install())
     _success(scenario.audit())

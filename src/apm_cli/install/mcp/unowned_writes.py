@@ -78,17 +78,23 @@ class UnownedMcpWrites:
         *,
         exclude: str | None,
         logger: Any,
+        owned: frozenset[tuple[str, str]] | set[tuple[str, str]] = frozenset(),
     ) -> set[str]:
         """Remove each unclaimed entry its record proves; keep and report the rest.
 
-        Returns the names of the servers whose entries were removed.
+        An entry at a destination in *owned* (an active claim's or a current
+        declaration's config file and native key) belongs to that claim now and is
+        left alone (#6655). Returns the names of the servers whose entries were removed.
         """
         from apm_cli.install.mcp.fingerprint import is_masked_fingerprint
+        from apm_cli.install.mcp.mcp_destinations import mcp_destination_file
 
         included = self.included_runtimes(exclude)
         removed: set[str] = set()
         for write in self.unclaimed(claimed, configs):
             if write.runtime not in included:
+                continue
+            if write.config and (mcp_destination_file(write.config), write.key) in owned:
                 continue
             # A masked fingerprint cannot rule out an edit; the owner proves the rest.
             masked = is_masked_fingerprint(write.content_hash)
@@ -166,16 +172,20 @@ def retire_unclaimed_mcp_writes(
     user_scope: bool,
     exclude: str | None,
     logger: Any,
+    owned: frozenset[tuple[str, str]] | set[tuple[str, str]] = frozenset(),
 ) -> None:
     """Retire what a refused deselection left that no claim in *claimed* covers.
 
-    *claimed* is the lockfile's per-runtime claims as this install wrote them.
+    *claimed* is the lockfile's per-runtime claims as this install wrote them;
+    *owned* the destinations an active claim or declaration holds (never retired).
     Without usable evidence nothing is removed.
     """
     store = _open_for_install(project_root, user_scope, logger)
     if store is None:
         return
-    removed = store.retire_unclaimed(claimed, configs or {}, exclude=exclude, logger=logger)
+    removed = store.retire_unclaimed(
+        claimed, configs or {}, exclude=exclude, logger=logger, owned=owned
+    )
     if removed:
         logger.record_mcp_removed(removed)
 
@@ -202,7 +212,19 @@ def retire_unowned_mcp_writes(
     pending = retire_pending_mcp_rows(written, lock_path, project_root, user_scope, exclude, logger)
     for runtime, names in pending.items():
         claimed.setdefault(runtime, set()).update(names)
-    retire_unclaimed_mcp_writes(claimed, configs, project_root, user_scope, exclude, logger)
+    from apm_cli.install.mcp.mcp_destinations import active_mcp_destinations
+
+    # The entry a declaration selects is that declaration's, even before a claim records it.
+    owned = active_mcp_destinations(
+        written.mcp_target_servers,
+        configs or written.mcp_configs,
+        project_root,
+        user_scope=user_scope,
+        declared_on=set(written.manifest_targets or ()) | set(claimed),
+    )
+    retire_unclaimed_mcp_writes(
+        claimed, configs, project_root, user_scope, exclude, logger, owned=owned
+    )
 
 
 def unclaimed_mcp_writes(
