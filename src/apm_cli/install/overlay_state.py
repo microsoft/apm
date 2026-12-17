@@ -661,6 +661,8 @@ def personal_state_restored(project_root: Path) -> Iterator[None]:
     files = [p for p in (state_path(project_root), located and located[0]) if p]
     before: dict[Path, bytes | None] = {}
     for path in (p for p in files if not p.is_symlink()):
+        if path.exists() and not path.is_file():
+            continue  # a FIFO or folder there is never ours to restore or remove
         data = path.read_bytes() if path.is_file() else None  # sealed-source-exempt: own state
         before[path] = data
     try:
