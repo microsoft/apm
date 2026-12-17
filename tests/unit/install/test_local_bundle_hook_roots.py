@@ -71,3 +71,50 @@ def test_a_hook_with_only_rewritable_roots_is_left_byte_identical(tmp_path: Path
     skip_unrewritable_hooks(stage, "bundle", "fix", False)
 
     assert config.read_bytes() == before
+
+
+class _Warnings:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def warning(self, message: str) -> None:
+        self.lines.append(message)
+
+
+def test_a_script_the_bundle_does_not_ship_names_a_repack_not_the_native_route(
+    tmp_path: Path,
+) -> None:
+    """#6826 FZz1K: declaring the bundle natively cannot supply a missing script, so the
+    skip names the missing path and the get-or-repack remedy instead."""
+    stage = tmp_path / "stage"
+    _write(
+        stage / "hooks" / "hooks.json",
+        {"hooks": {"Stop": [{"type": "command", "command": f"{ROOT}/bin/absent.sh"}]}},
+    )
+    logger = _Warnings()
+
+    skip_unrewritable_hooks(stage, "bundle", "Declare the bundle folder natively.", logger)
+
+    (line,) = logger.lines
+    assert "it runs bin/absent.sh from ${CLAUDE_PLUGIN_ROOT}, which the bundle does not ship" in line
+    assert "Get a bundle that includes it, or ask its publisher to repack it." in line
+    assert "Declare the bundle folder natively." not in line
+
+
+def test_a_root_reference_without_a_shipped_script_keeps_the_native_route(
+    tmp_path: Path,
+) -> None:
+    """A reference that needs only the plugin root (no script path) is still told to
+    declare the bundle natively."""
+    stage = tmp_path / "stage"
+    _write(
+        stage / "hooks" / "hooks.json",
+        {"hooks": {"Stop": [{"type": "command", "command": f"cd {ROOT} && ./run"}]}},
+    )
+    logger = _Warnings()
+
+    skip_unrewritable_hooks(stage, "bundle", "Declare the bundle folder natively.", logger)
+
+    (line,) = logger.lines
+    assert line.endswith("Declare the bundle folder natively.")
+    assert "does not ship" not in line

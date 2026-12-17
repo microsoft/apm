@@ -42,6 +42,24 @@ def _rewritable(command: str, stage: Path) -> bool:
     return not unresolved_plugin_root_references(rest)
 
 
+def _missing_asset(command: str, stage: Path) -> str | None:
+    """The first plugin-root script *command* runs that the bundle does not ship.
+
+    A native plugin would not have it either, so declaring the bundle cannot help;
+    ``None`` when every referenced script is shipped (the root is what is missing).
+    """
+    command = normalize_quoted_plugin_root(command)
+    for match in iter_plugin_root_paths(command):
+        relative = plugin_root_relative_path(match[1])
+        try:
+            source = resolve_plugin_root_hook_script(stage, relative)
+        except PathTraversalError:
+            return str(relative)
+        if not source.is_file() or source.is_symlink():
+            return str(relative)
+    return None
+
+
 def _hook_configs(stage: Path) -> list[Path]:
     """Every hook file the integrator selects from *stage*, after normalization (#6823).
 
@@ -121,11 +139,23 @@ def skip_unrewritable_hooks(stage: Path, bundle_arg: str, fix: str, logger: Any)
                 handler = declaration.json_pointer.rsplit("/", 1)[0]
                 doomed.setdefault(handler, (declaration.event, declaration.command))
         for event, command in doomed.values():
+            hook = (
+                f"Skipped hook command '{_shown(command)}' "
+                f"({_shown_name(event)} in {_shown_name(config.name)}) from {bundle_arg}: "
+            )
+            missing = _missing_asset(command, stage)
+            if missing is not None:
+                # Declaring the bundle natively would not ship the script either.
+                _warn(
+                    logger,
+                    f"{hook}it runs {_shown_name(missing)} from ${{CLAUDE_PLUGIN_ROOT}}, "
+                    "which the bundle does not ship. Get a bundle that includes it, or "
+                    "ask its publisher to repack it.",
+                )
+                continue
             _warn(
                 logger,
-                f"Skipped hook command '{_shown(command)}' "
-                f"({_shown_name(event)} in {_shown_name(config.name)}) from "
-                f"{bundle_arg}: it runs from "
+                f"{hook}it runs from "
                 "${CLAUDE_PLUGIN_ROOT}, which this install can neither set nor "
                 f"rewrite to a script it deploys. {fix}",
             )
