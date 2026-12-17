@@ -1,5 +1,8 @@
 {
   "issue": 6976,
+  "pr": [
+    7003
+  ],
   "fixed_in": "Unreleased",
   "summary": "Three G1 defects of apm targets remove's empty-team migration (req-mf-030 (d)). S5: the migration retired the lockfile's deployed-file records but never re-synced the .gitattributes block, so the committed block went stale and a teammate's later personal install, syncing from the empty lock, deleted the team-tracked .gitattributes; the migration now runs under keeps_generated_marking, so the block follows the retired lock in the same change. S7: a kept edited skill was named twice, once as its SKILL.md and once as its skill folder, because remove_stale_deployed_files retains the folder too; the migration now names only the innermost kept path. S12: with a hand-written AGENTS.md, apm compile wrote an APM-header CLAUDE.md that no lockfile record names, so the migration said the team commits no harness files yet left CLAUDE.md tracked; it now deletes the retired harness's root context file while APM's header and Build ID still match (root_context_protection.compiled_root_context_status, the one header-recognition owner) and keeps and names an edited or hand-written one (Law A).",
   "failure_modes": [
