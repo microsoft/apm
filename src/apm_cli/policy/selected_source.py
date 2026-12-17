@@ -7,17 +7,79 @@ unusable selected source into a fail-closed result; discovery owns fetching.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
+from collections.abc import Iterator
 from dataclasses import replace
 
 from .discovery_support import PolicyFetchResult, _expand_policy_path, _redact_policy_ref
 
 POLICY_SOURCE_ENV = "APM_POLICY_SOURCE"
+# The user-scope selection (#3703): ``apm config set policy-source <ref>``.
+USER_POLICY_SOURCE_KEY = "policy-source"
+_USER_LABEL = f"config {USER_POLICY_SOURCE_KEY}"
+# Which selection is resolving: names it in every message the owner builds.
+_ORIGIN: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "apm_selected_policy_origin", default=POLICY_SOURCE_ENV
+)
 
 
 def selected_policy_source() -> str | None:
     """Return the selected source from ``APM_POLICY_SOURCE``, or ``None`` when unset."""
     return os.environ.get(POLICY_SOURCE_ENV, "").strip() or None
+
+
+def user_policy_source() -> str | None:
+    """Return the user-scope source from ``apm config``, or ``None`` when unset."""
+    from apm_cli.config import get_policy_source
+
+    return get_policy_source()
+
+
+def scope_selected_source(*, user_scope: bool) -> str | None:
+    """The one answer to which selected source replaces discovery for a scope (#3703).
+
+    Project commands read ``APM_POLICY_SOURCE``; user-scope (``-g``) commands
+    read only the ``policy-source`` config key, never the variable.
+    """
+    return user_policy_source() if user_scope else selected_policy_source()
+
+
+@contextlib.contextmanager
+def selection_origin(*, user_scope: bool) -> Iterator[None]:
+    """Name the user-scope key, not the variable, while its selection resolves."""
+    token = _ORIGIN.set(_USER_LABEL if user_scope else POLICY_SOURCE_ENV)
+    try:
+        yield
+    finally:
+        _ORIGIN.reset(token)
+
+
+def user_source_ref(ref: str) -> str:
+    """Validate *ref* for the ``policy-source`` key; return it as stored (#3703).
+
+    Raises:
+        ValueError: If *ref* is neither an ``https://`` URL nor a local file path.
+    """
+    ref = ref.strip()
+    with selection_origin(user_scope=True):
+        reason = unsupported_selected_source(ref) if ref else f"{_USER_LABEL} needs a value"
+    if reason is not None:
+        raise ValueError(reason)
+    return selected_fetch_ref(ref)
+
+
+def ignored_variable_notice(*, user_scope: bool) -> str | None:
+    """The one line a ``-g`` command prints when only ``APM_POLICY_SOURCE`` is set."""
+    if not user_scope or selected_policy_source() is None or user_policy_source() is not None:
+        return None
+    from apm_cli.core.remediation import USER_POLICY_SOURCE_UNSET
+
+    return (
+        f"{POLICY_SOURCE_ENV} does not apply to user-scope (-g) commands; "
+        f"{USER_POLICY_SOURCE_UNSET.clause()}."
+    )
 
 
 # The ref a command left unbound because it is no file in the caller's directory:
@@ -66,7 +128,7 @@ def bind_selected_policy_source(*, user_scope: bool = False) -> None:
 
 def selected_source_label(ref: str) -> str:
     """Name the selected source in output: the variable and the redacted ref."""
-    return f"{POLICY_SOURCE_ENV} {_redact_policy_ref(ref)}"
+    return f"{_ORIGIN.get()} {_redact_policy_ref(ref)}"
 
 
 def unsupported_selected_source(ref: str) -> str | None:
@@ -75,7 +137,7 @@ def unsupported_selected_source(ref: str) -> str | None:
         return None
     shown = _redact_policy_ref(ref)
     if ref.startswith(("http://", "file:")) or "://" in ref or _uri_like(ref):
-        return f"{POLICY_SOURCE_ENV} accepts a local policy file or an https:// URL, not {shown!r}"
+        return f"{_ORIGIN.get()} accepts a local policy file or an https:// URL, not {shown!r}"
     from .discovery import _is_unambiguous_local_policy_path
 
     # Only a path form or an existing file; a directory named like a ref
@@ -85,7 +147,7 @@ def unsupported_selected_source(ref: str) -> str | None:
     if ref != _NOT_A_CALLER_FILE and _is_file(_expand_policy_path(ref)):
         return None
     return (
-        f"{POLICY_SOURCE_ENV} accepts a local policy file or an https:// URL; "
+        f"{_ORIGIN.get()} accepts a local policy file or an https:// URL; "
         f"{shown!r} is neither (use a path such as ./{shown} for a file)"
     )
 

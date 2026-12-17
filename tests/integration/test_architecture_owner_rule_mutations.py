@@ -4522,6 +4522,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         "neither listed nor probed.",
     ),
     MutationCase(
+        guard_id="install-deployment-user-policy-source-scope",
+        rule_id="install-deployment-user-policy-source-scope",
+        path="src/apm_cli/policy/discovery.py",
+        old="    return scope_selected_source(user_scope=not policy_discovery_uses_git_remote(project_root))",
+        new="    return selected_policy_source()",
+        intent="Discovery picks APM_POLICY_SOURCE at every scope, bypassing the per-scope "
+        "owner, so -g ignores the policy-source key (#3703).",
+    ),
+    MutationCase(
         guard_id="install-deployment-user-scope-source-root",
         rule_id="install-deployment-user-scope-source-root",
         path="src/apm_cli/integration/agent_integrator.py",

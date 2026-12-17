@@ -671,6 +671,13 @@ def _normalized_lines(world: World, result: CommandResult) -> list[str]:
     return [" ".join(line.split()) for line in text.splitlines() if line.strip()]
 
 
+_USER_SCOPE_NOTICE = (
+    "[i] APM_POLICY_SOURCE does not apply to user-scope (-g) commands; run "
+    "'apm config set policy-source <file-or-https-url>' to enforce an org policy on "
+    "user-scope (-g) commands."
+)
+
+
 def _user_install(world: World) -> CommandResult:
     return driver.run(world, ["install", world.packages[_USER_PACKAGE].spec], scope="user")
 
@@ -685,10 +692,12 @@ def test_user_scope_install_ignores_a_selected_source(
     control = _user_install(unset)
     assert control.returncode == 0, _output(control)
     assert _user_tree(unset) != before, "the control install deployed nothing"
+    assert "APM_POLICY_SOURCE" not in _output(control), _output(control)
 
     selected = clone(lifecycle_template, tmp_path / "twin")
     selected.services.reset()
-    _select(selected, _deny_everything_file(selected))
+    source = _deny_everything_file(selected)
+    _select(selected, source)
     assert _user_tree(selected) == before
     result = _user_install(selected)
 
@@ -697,8 +706,10 @@ def test_user_scope_install_ignores_a_selected_source(
     assert len(list(selected.apm_home.glob("deployment-receipts/*.json"))) == len(
         list(unset.apm_home.glob("deployment-receipts/*.json"))
     )
-    assert _normalized_lines(selected, result) == _normalized_lines(unset, control)
-    for marker in ("deny-everything", "APM_POLICY_SOURCE", "Policy:"):
+    # #3703: only the notice naming the ignored variable is new (QL rule (e)).
+    expected = [_USER_SCOPE_NOTICE, *_normalized_lines(unset, control)]
+    assert _normalized_lines(selected, result) == expected
+    for marker in ("deny-everything", "Policy:", str(source)):
         assert marker not in _output(result), _output(result)
 
 
