@@ -1051,6 +1051,7 @@ def test_the_install_trust_prompt_lists_every_hook_command(
     monkeypatch.delenv("CI", raising=False)
     if interactive:
         monkeypatch.setattr(sys, "stdin", _Tty("n\n"))
+        monkeypatch.setattr("apm_cli.utils.env_prompt._STDOUT_TTY_PINS", [True])
     else:
         monkeypatch.setenv("CI", "1")
 

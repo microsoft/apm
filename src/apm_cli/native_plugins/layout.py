@@ -320,6 +320,7 @@ def deploy_plugin(
     *,
     approved_pin: str | None = None,
     pin_of: Fingerprint | None = None,
+    keep_only: str | None = None,
 ) -> Deployment:
     """Make ``root/name`` an exact copy of the approved bytes.
 
@@ -333,13 +334,32 @@ def deploy_plugin(
         # upgrade from a copy deployed before #1620's guard is tightened.
         _owner_only(destination)
         return Deployment(False)
+    if keep_only is not None:
+        # Admitted to stay as deployed without --trust-bin: restaging would write
+        # bin/ (OpenAPM req-sc-014), so a copy changed since planning refuses (#6825).
+        # *keep_only* is the caller's catalog remedy for its scope.
+        raise NativeLayoutError(
+            f"The deployed copy of {name} changed after it was checked; nothing was "
+            f"restaged. {keep_only}"
+        )
     root.mkdir(parents=True, exist_ok=True)
     staging = _checked(root, root / f"{_STAGING}{name}-{uuid.uuid4().hex}")
     replaced: Path | None = None
+    from apm_cli.security.trust_fingerprint import native_seal_changed, native_seal_members
+
+    # A sealed plugin publishes exactly its admitted file set (#6825 review): a file
+    # added, removed or edited since the seal refuses before anything is staged.
+    changed = native_seal_changed(source_root)
+    if changed is not None:
+        raise NativeLayoutError(
+            f"The copy of {name} is not the content admitted: {changed}. Nothing was "
+            "deployed; run the install again."
+        )
+    members = native_seal_members(source_root)
     try:
         from apm_cli.utils.sealed_probe import verified_bytes
 
-        for relative in native_plugin_files(source_root):
+        for relative in native_plugin_files(source_root) if members is None else members:
             target = staging / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             # A sealed plugin is staged from the bytes its approval was judged on (#6802).

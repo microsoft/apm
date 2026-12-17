@@ -367,6 +367,8 @@ def _run_cleanup(
             # wrongly deleted.
             if diagnostics.count_for_package(dep_key, "error") > 0:
                 continue
+            if dep_key in getattr(ctx, "native_carried_keys", ()):
+                continue  # a held native plugin deployed nothing; its row stands (#6825)
 
             prev_dep = (
                 existing_lockfile.get_dependency(dep_key) if existing_lockfile else None

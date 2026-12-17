@@ -25,15 +25,34 @@ def loaded_sealed_files() -> ModuleType | None:
     return module
 
 
-def verified_bytes(path: str | os.PathLike[str]) -> bytes | None:
+class MemberTooLargeError(ValueError):
+    """A sealed member larger than its reader's cap, refused before it is buffered."""
+
+    def __init__(self, path: str | os.PathLike[str], size: int, limit: int) -> None:
+        super().__init__(f"{os.fspath(path)} exceeds {limit}-byte cap ({size} bytes)")
+        self.size = size
+
+
+def verified_bytes(path: str | os.PathLike[str], *, max_bytes: int | None = None) -> bytes | None:
     """A sealed member's verified bytes, or ``None`` when *path* is in no seal.
 
     The one seal lookup every package reader shares: with no registry loaded it
     costs no import and no syscall. A member changed after its seal raises the
-    sealed-image refusal.
+    sealed-image refusal. A member over *max_bytes* raises
+    :class:`MemberTooLargeError` before its bytes are read (#6825 review).
     """
     registry = loaded_sealed_files()
-    return None if registry is None else registry.read_sealed(path)
+    return None if registry is None else registry.read_sealed(path, max_bytes=max_bytes)
+
+
+def is_sealed_member(path: str | os.PathLike[str]) -> bool:
+    """Whether a seal answers reads of *path*, judged without reading it (#6825 review).
+
+    ``True`` exactly when :func:`verified_bytes` would not answer ``None``; the
+    member's bytes are verified only by the read that consumes them.
+    """
+    registry = loaded_sealed_files()
+    return registry is not None and registry.member_digest(path) is not None
 
 
 def sealed_absent(path: str | os.PathLike[str]) -> bool:
