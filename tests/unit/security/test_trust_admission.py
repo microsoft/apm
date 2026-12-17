@@ -695,6 +695,9 @@ def test_a_native_plugin_is_classified_on_the_bytes_it_was_sealed_with(
             (plugin / "hooks" / "extra.cmd").write_text("exec true\n", encoding="utf-8")
             hook.write_text("exec true\n", encoding="utf-8")
         verdict = admit_native_plugin(effective, (PKG,), plugin)
+    # The live tree the classifier reads no longer references APM-owned paths ...
+    assert ".apm/run.sh" not in (hook.read_text(encoding="utf-8") if hook.exists() else "")
+    # ... yet the plugin parks: the sealed (published) bytes still do.
     assert verdict.allowed is False, verdict
     assert verdict.reason in {"definition-changed", "apm-owned-reference"}, verdict
 

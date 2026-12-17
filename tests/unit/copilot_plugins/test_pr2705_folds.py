@@ -328,20 +328,20 @@ def test_approved_exec_policy_admits_native_registration(tmp_path: Path) -> None
 
 @pytest.mark.parametrize("earlier", [None, "deployed", TRUST_DENIED])
 def test_a_late_native_refusal_records_its_verdict_in_the_lock_status(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, earlier: str | None
+    tmp_path: Path, earlier: str | None
 ) -> None:
     """#6802 (#6825 FY0KT): the saved whole-plugin verdict refuses after the gate passed.
 
-    The plugin is parked, so the lock never keeps the gate's earlier ``deployed``:
+    The types are granted but the whole-plugin approval pins other content, so the
+    saved verdict parks the plugin: the lock never keeps the gate's ``deployed``,
     it records the pending approval, and a ``denied`` is never downgraded.
     """
-    from apm_cli.install import native_plugin_admission
-
     root = write_agent_plugin(tmp_path / "plugin", name="plugin")
+    before = {path: path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+    grant = {"mcp": True, "bin": True, "plugin": "sha256:" + "0" * 64}
     ctx = SimpleNamespace(
         exec_trust_ctx=build_exec_trust_context(
-            policy=None,
-            project_data={"executables": {"allow": {"owner/plugin": {"mcp": True, "bin": True}}}},
+            policy=None, project_data={"executables": {"allow": {"owner/plugin": grant}}}
         ),
         package_exec_status={} if earlier is None else {"owner/plugin": earlier},
         package_exec_allowed_types={"owner/plugin": ("mcp",)},
@@ -354,8 +354,6 @@ def test_a_late_native_refusal_records_its_verdict_in_the_lock_status(
     package_info.package = SimpleNamespace(
         agent_plugin=SimpleNamespace(identity=SimpleNamespace(name="plugin"))
     )
-    refused = SimpleNamespace(allowed=False, reason="changed", detail="", pin=None)
-    monkeypatch.setattr(native_plugin_admission, "_saved_plugin_verdict", lambda *_: refused)
 
     finalized = finalize_native_plugin(
         {"native_plugin": False},
@@ -375,10 +373,11 @@ def test_a_late_native_refusal_records_its_verdict_in_the_lock_status(
     assert finalized["native_plugin"] is False
     assert ctx.claude_native_plugins == {}
     assert ctx.native_rejected_names == {"plugin"}
-    assert ctx.package_exec_status["owner/plugin"] == (
-        earlier if earlier == TRUST_DENIED else TRUST_GATED
-    )
+    expected = earlier if earlier == TRUST_DENIED else TRUST_GATED
+    assert ctx.package_exec_status["owner/plugin"] == expected
     assert "owner/plugin" not in ctx.package_exec_allowed_types
+    # A park never touches the source it judged.
+    assert {p: p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()} == before
 
 
 @pytest.mark.parametrize(
