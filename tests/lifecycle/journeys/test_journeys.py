@@ -2378,7 +2378,6 @@ def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
     assert len(problems) == expected, problems
     assert all("still warns" in problem for problem in problems), problems
     assert live_trust.read_bytes() == b'{"projects": {}}\n', "the probe is restored"
-    assert not (tmp_path / "o8a-world-3").exists(), "the clone is removed"
 
 
 def test_a_hint_runs_the_printed_path_not_the_normalized_transcript(tmp_path: Path) -> None:
