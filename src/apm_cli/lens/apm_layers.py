@@ -932,7 +932,7 @@ def claimed_in_place(item: Item, claim: InPlaceClaim) -> Item:
                 declared="yes",
                 content="not-checked",
                 evidence_source=claim.evidence_source,
-                reason="recorded in place; its edits are tracked once apm install records it",
+                reason="recorded in place by init; no install has recorded its files yet",
             ),
         )
         for location in item.locations
