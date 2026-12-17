@@ -10,7 +10,6 @@ there is no state.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import subprocess
 from collections.abc import Iterable, Iterator, Mapping
@@ -371,11 +370,14 @@ def _git_identity(project_root: Path) -> list:
 
 
 def file_digest(path: Path) -> str | None:
-    """sha256 of a regular file, or ``None`` when it is absent or not a regular file."""
+    """The hex digest the lock and ledger record for a regular file (bytes read in binary
+    mode, UTF-8 text CRLF-normalized: ``content_hash.canonical_digest``), or ``None``."""
+    from apm_cli.utils.content_hash import canonical_digest
+
     if path.is_symlink() or not path.is_file():
         return None
     data = path.read_bytes()  # sealed-source-exempt: a deployed output, not a package source
-    return hashlib.sha256(data).hexdigest()
+    return canonical_digest(data)
 
 
 def _with_consumer(entry, harness: str, digest: str, owner: str, token=None):
