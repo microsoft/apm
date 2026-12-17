@@ -7,7 +7,7 @@
     "observation"
   ],
   "properties": [
-    "team.harness_receives"
+    "outcome.status_matches_state"
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_detected_personal_harness_names_the_mcp_servers_it_does_not_get",
