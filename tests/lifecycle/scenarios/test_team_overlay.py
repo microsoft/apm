@@ -4872,3 +4872,107 @@ def test_an_unreadable_record_is_named_once_when_a_quiet_preview_read_it_first(
     assert result.returncode == 0, args
     assert len(unreadable) == 1, (unreadable, args)
     assert "MCP servers are not configured" not in result.stdout + result.stderr, args
+
+
+def _solo_world(world: TeamWorld) -> tuple[Dev, Dev]:
+    """Bob's personal codex holds a skill from a dependency restricted to codex, in
+    .agents/skills; then the team adds copilot, which reads that folder (#6607 FdAbT)."""
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [codex]\n")
+    ana.write(
+        "packages/solo/.apm/skills/solo/SKILL.md",
+        "---\nname: solo\ndescription: Solo\n---\nSolo.\n",
+    )
+    manifest = "name: team\nversion: 1.0.0\ntargets: [{}]\ndependencies:\n  apm:\n    - path: ./packages/solo\n"
+    ana.write("apm.yml", manifest.format("claude"))
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team claude with a codex-only dependency")
+    bob = world.dev("bob", harness="codex")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    ana.write("apm.yml", manifest.format("claude, copilot"))
+    added = ana.apm("install")
+    assert added.returncode == 0, _args(ana, added)
+    ana.commit_push("team adds copilot")
+    bob.pull()
+    return ana, bob
+
+
+def test_prune_keeps_a_live_personal_file_in_a_shared_folder(tmp_path: Path) -> None:
+    # #6607 Copilot FdAbT (data loss): a personal file the overlay receipt proves
+    # (receipted, kept out of git by the managed exclude, its bytes held) is this
+    # clone's own, even in a folder a team harness reads. apm prune must keep it,
+    # as audit --ci and install --frozen already do (held_orphan_paths).
+    _, bob = _solo_world(TeamWorld(tmp_path))
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    assert solo.is_file(), "precondition: the personal codex copy exists"
+    before = solo.read_bytes()
+
+    preview = bob.apm("prune", "--dry-run")
+    assert ".agents/skills/solo" not in preview.stdout, _args(bob, preview)
+    pruned = bob.apm("prune")
+
+    args = _args(bob, pruned)
+    assert pruned.returncode == 0, args
+    assert solo.is_file() and solo.read_bytes() == before, args
+
+
+def test_prune_still_removes_a_personal_output_no_longer_proven(tmp_path: Path) -> None:
+    # Negative control: only a proven personal file is kept. Once its managed exclude
+    # line is gone, git would stage it, so it is no longer this clone's own and prune
+    # cleans it as an unclaimed receipted file (preview and removal agree).
+    _, bob = _solo_world(TeamWorld(tmp_path))
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    exclude = bob.project / ".git" / "info" / "exclude"
+    lines = exclude.read_text(encoding="utf-8").splitlines(keepends=True)
+    exclude.write_text(
+        "".join(line for line in lines if line.strip() != "/.agents/skills/solo/SKILL.md"),
+        encoding="utf-8",
+    )
+    assert "?? .agents/skills/solo/SKILL.md" in bob.status(), "precondition: committable"
+
+    preview = bob.apm("prune", "--dry-run")
+    assert "remove .agents/skills/solo/SKILL.md" in preview.stdout, _args(bob, preview)
+    pruned = bob.apm("prune")
+
+    args = _args(bob, pruned)
+    assert pruned.returncode == 0, args
+    assert not solo.exists(), args
+
+
+def test_the_next_install_retires_a_withheld_unedited_personal_render(tmp_path: Path) -> None:
+    # #6916 negative control (QL): prune keeps Bob's proven personal file, and the next
+    # install, which withholds codex from the team-read folder and names why, retires
+    # APM's unedited render (only a deploying command retires personal outputs).
+    _, bob = _solo_world(TeamWorld(tmp_path))
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    pruned = bob.apm("prune")
+    assert pruned.returncode == 0 and solo.is_file(), _args(bob, pruned)
+
+    installed = bob.apm("install")
+
+    args = _args(bob, installed)
+    assert installed.returncode == 0, args
+    assert "Not deploying ./packages/solo to your codex" in installed.stdout, args
+    assert ".agents/skills/solo/SKILL.md" in installed.stdout, args
+    assert not solo.exists(), args
+
+
+def test_the_next_install_keeps_and_names_an_edited_withheld_personal_file(
+    tmp_path: Path,
+) -> None:
+    # #6916 (QL): an EDITED personal file in a team-read folder is never retired: the
+    # install keeps its bytes and names it; only APM's unedited render may go.
+    _, bob = _solo_world(TeamWorld(tmp_path))
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    edited = solo.read_text(encoding="utf-8") + "Bob's own note.\n"
+    solo.write_text(edited, encoding="utf-8")
+
+    installed = bob.apm("install")
+
+    args = _args(bob, installed)
+    assert installed.returncode == 0, args
+    assert solo.read_text(encoding="utf-8") == edited, args
+    assert ".agents/skills/solo/SKILL.md" in installed.stdout + installed.stderr, args

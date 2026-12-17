@@ -1007,7 +1007,12 @@ def _unclaimed_receipted_files(project_root: Path, lockfile: LockFile | None, ta
     """
     missing: list[Path] = []
     unclaimed = receipt_orphans(
-        project_root, InstallScope.PROJECT, lockfile, targets=targets, missing=missing
+        project_root,
+        InstallScope.PROJECT,
+        lockfile,
+        targets=targets,
+        missing=missing,
+        retires_personal=False,
     )
     return unclaimed, copy.deepcopy(lockfile) if unclaimed or missing else None
 
@@ -1028,6 +1033,7 @@ def _remove_unclaimed(project_root: Path, lockfile, prior, logger, targets) -> i
             diagnostics=logger.diagnostics,
             targets=targets,
             prior=prior,
+            retires_personal=False,
         )
     )
 
