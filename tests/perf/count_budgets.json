@@ -1196,9 +1196,9 @@
       },
       "fs.lockfile_reads": {
         "budget": 25,
-        "measured": 23,
-        "reason": "24 -> 23: a verified unchanged local plugin replays its deploy, with no discovery or skill planning, and its install hint comes from its record (#5838 8b); train-11 tip cbc2f389 + #5870@7bed3053 (scratch #5874, Linux Lifecycle Smoke run 47241016951)",
-        "pr": "#5870"
+        "measured": 25,
+        "reason": "measured 25, recorded as 23 until now: main a574bc13 and the failing CI merge tree both read apm.lock.yaml 25 times, three runs each; the budget stays 25. An overage now names each apm_cli reader. Earlier: 24 -> 23, a verified unchanged local plugin replays its deploy (#5838 8b, #5870)",
+        "pr": "#6952"
       },
       "fs.lstat_calls": {
         "budget": 14865,
