@@ -179,7 +179,7 @@
         "_TrustReaderLog.flush",
         "_TrustReaderLog.policy_discovery_miss"
       ],
-      "kill_rate_floor": 0.994,
+      "kill_rate_floor": 1.0,
       "source": "src/apm_cli/policy/outcome_routing.py",
       "test_seams": [
         "tests/unit/policy/test_outcome_routing.py"

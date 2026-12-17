@@ -353,7 +353,7 @@ resolves its source paths against the process working directory, so patch
 `Path.cwd` and `HOME` instead. Mutant numbers shift when a function changes;
 compare old and new diffs before replacing an ID. `--update-baseline` runs
 every owner, keeps recorded reasons, refuses a new owner's survivor that has
-neither a test nor a reason, and resets each floor to the measured rate:
+neither a test nor a reason, and resets each floor to the measured adjusted rate, so losing one kill fails it:
 
 ```bash
 uv run --frozen --extra dev python scripts/run_mutation_pilot.py \

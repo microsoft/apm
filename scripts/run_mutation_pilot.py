@@ -506,11 +506,13 @@ def _baseline_payload(
                 f"and no equivalent reason: {unexplained}"
             )
         accepted = unexplained
+        pinned, _ = _pinned_equivalents(report, {"equivalent_survivors": equivalent})
         owners[owner.key] = {
             "accepted_survivors": accepted,
             "equivalent_survivors": equivalent,
             "functions": report["functions"],
-            "kill_rate_floor": _floor(kill_rate(report)),
+            # The adjusted rate, so losing one kill still fails the floor (negative control).
+            "kill_rate_floor": _floor(kill_rate(report, excluded=pinned)),
             "source": report["source"],
             "test_seams": report["test_seams"],
         }
