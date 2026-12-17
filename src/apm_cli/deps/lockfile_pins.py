@@ -51,13 +51,16 @@ def is_init_pin(row: object, lock: object) -> bool:
 
 def holds_only_pins(lock: object) -> bool:
     """A lock with init pins and nothing an install recorded: no installed row, MCP, LSP,
-    local deployment or deployment record (#6550). Such a lock has had no install."""
+    local deployment or staging, or deployment record (#6550). Such a lock has had no
+    install. Staging counts as installed state (QL): an instructions-only local bundle
+    for codex, gemini or opencode records only its staged files."""
     rows = list(getattr(lock, "dependencies", {}).values())
     installed = (
         getattr(lock, name, None)
         for name in (
             "mcp_servers", "mcp_configs", "mcp_target_servers", "lsp_servers", "lsp_configs",
-            "lsp_target_servers", "local_deployed_files",
+            "lsp_target_servers", "local_deployed_files", "local_staged_files",
+            "local_staged_file_hashes",
         )
     )  # fmt: skip
     records = getattr(getattr(lock, "deployment_ledger", None), "records", None)

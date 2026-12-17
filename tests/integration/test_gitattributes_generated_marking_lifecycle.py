@@ -328,6 +328,34 @@ def test_the_first_install_after_an_init_pin_creates_the_block(
         assert f"{_BETA_LINES[0]}\n" in text, text
 
 
+def test_a_trusted_post_install_command_keeps_the_pins_only_first_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6658 review (QL; red at 6e30c3a8): a trusted post-install command clears the
+    invocation memos (core/lifecycle_scripts.py), which held the lock the command
+    started with, so the first install after a pins-only apply wrote no block and no
+    later install could add one. The decision is taken once, before the run."""
+    world = _World(tmp_path, apm_binary_path)
+    skill = world.root / ".claude" / "skills" / "review"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\nR\n", "ascii")
+    world.ok("init", "--discover", "--apply", "--yes")
+    manifest = world.root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text("utf-8"))
+    data["lifecycle"] = {"post-install": [{"type": "command", "run": "true"}]}
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), "utf-8")
+    world.ok("lifecycle", "trust")
+    world.depend(world.beta)
+
+    installed = world.ok("install")
+    first = world.attributes.read_text("utf-8") if world.attributes.exists() else ""
+    again = world.ok("install")
+
+    assert first.startswith("# BEGIN apm generated files: /\n"), _evidence(installed)
+    assert f"{_BETA_LINES[0]}\n" in first, first
+    assert world.attributes.read_text("utf-8") == first, _evidence(again)
+
+
 def _git(cwd: Path, *args: str) -> str:
     identity = (
         "-c",

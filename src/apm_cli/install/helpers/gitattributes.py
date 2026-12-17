@@ -802,6 +802,9 @@ def _run_marked(
     with _serialized(locked):
         _preflight(target, defer=defer)
     lock_before = _lock_stamp(target.project_root)
+    # Decided once, before the run: a trusted lifecycle command clears the invocation
+    # memos (core/lifecycle_scripts.py), so it is never re-read at the end (QL, #6658).
+    pins_only = lock_before is not None and _holds_only_pins(target.project_root)
     succeeded = False
     try:
         result = run(*args, **kwargs)
@@ -814,7 +817,7 @@ def _run_marked(
         succeeded = exit_.exit_code == 0
         raise
     finally:
-        _finish(target, lock_before, succeeded=succeeded, locked=locked)
+        _finish(target, lock_before, pins_only, succeeded=succeeded, locked=locked)
 
 
 def _preflight(target: _Target, *, defer: bool) -> None:
@@ -839,7 +842,9 @@ def _warn_refusal(error: GeneratedMarkingRefused) -> None:
         _warn(None, message)
 
 
-def _finish(target: _Target, lock_before: Any, *, succeeded: bool, locked: bool) -> None:
+def _finish(
+    target: _Target, lock_before: Any, pins_only: bool, *, succeeded: bool, locked: bool
+) -> None:
     if _FROZEN_RUN or _CANCELLED:
         return
     if _PENDING_REFUSAL:  # no frozen decision was taken: refuse now, write nothing
@@ -850,23 +855,25 @@ def _finish(target: _Target, lock_before: Any, *, succeeded: bool, locked: bool)
     if succeeded or lock_after != lock_before:
         with _serialized(locked):
             # Only a run that created the project's first lock may add a block.
-            create = lock_before is None or _held_only_pins(target.project_root)
+            create = lock_before is None or pins_only
             _sync_after(
                 target, strict=succeeded, create=create, lock_changed=lock_after != lock_before
             )
 
 
-def _held_only_pins(project_root: Path) -> bool:
-    """Whether the lock this command started with held only init pins (#6550).
+def _holds_only_pins(project_root: Path) -> bool:
+    """Whether the lock this command starts with holds only init pins (#6550).
 
-    Such a lock has had no install, so its first install may create the block. It is
-    the command's first lockfile read (lockfile_read_memo): no filesystem call.
+    Such a lock has had no install, so its first install may create the block. Read
+    through the lockfile owner, whose read memo serves the pipeline's own read after.
     """
-    from ...deps.lockfile import get_lockfile_path
+    from ...deps.lockfile import LockFile, get_lockfile_path
     from ...deps.lockfile_pins import holds_only_pins
-    from ...deps.lockfile_read_memo import run_start_read
 
-    lock = run_start_read(get_lockfile_path(project_root))
+    try:
+        lock = LockFile.read(get_lockfile_path(project_root))
+    except Exception:
+        return False  # an unreadable lock is the full run's to report; never mark unasked
     return lock is not None and holds_only_pins(lock)
 
 

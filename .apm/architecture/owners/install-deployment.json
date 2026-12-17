@@ -142,6 +142,8 @@
       "guards": [
         "install-deployment-frozen-mutation-eligibility",
         "install-deployment-frozen-flag-reader",
+        "install-deployment-frozen-flag-reader-ci-freeze-init-pin",
+        "install-deployment-frozen-flag-reader-ci-freeze-install",
         "install-deployment-lockfile-required"
       ]
     },
