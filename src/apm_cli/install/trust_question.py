@@ -72,6 +72,13 @@ def ask_trust_before_deploying(
     del blocked[before:]  # the real verdict below records the package again
     if not pending:
         return allow_executables
+    if native:
+        from .exec_gate import native_plugin_verdict
+
+        # An approved whole plugin whose pin still matches is not asked again (#6825).
+        verdict = native_plugin_verdict(package_name, package_info, allow_executables, ctx=ctx)
+        if verdict is not None and verdict.allowed:
+            return allow_executables
     asked.add(package_name)
     if native:
         from pathlib import Path
