@@ -1994,3 +1994,57 @@ def test_the_replay_reads_the_state_file_no_more_for_the_warned_edit_check(
     assert refusal is None
     assert len(opens) == 7, opens
     assert (repo / ".git" / "apm" / "harness-overlay.json").exists()
+
+
+_STATE_WRITERS = frozenset(
+    {
+        "_write_state",
+        "save_receipt",
+        "save_choice",
+        "sync_exclude",
+        "stash_promoted",
+        "atomic_write_text",
+        "write_text",
+        "write_bytes",
+        "_remember_left_team",
+    }
+)
+# The span the replay refusal threads its one state read through (t4b (B), #6840):
+# module -> functions. None may write the state file, so the threaded state is never stale.
+_THREADED_SPAN = {
+    "overlay_withhold.py": ("_readable_replay_refusal", "_receipt_refusal"),
+    "overlay_pull_risk.py": ("warned_pending",),
+    "overlay_state.py": ("exclude_current", "_receipt_files", "_moved_worktrees"),
+    "overlay_exclude.py": ("_rendered_exclude",),
+    "overlay_rehome.py": ("orphan_paths",),
+}
+
+
+def test_the_threaded_state_never_spans_a_state_write(tmp_path: Path) -> None:
+    """t4b (B) negative control (QL): the replay refusal reads the state file once and
+    threads it to the exclude check; no function in that span writes the state file, so
+    the threaded copy is never stale, and the refusal leaves the file's bytes as found."""
+    import ast
+
+    from apm_cli import install
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    root = Path(install.__file__).parent
+    for module, names in _THREADED_SPAN.items():
+        tree = ast.parse((root / module).read_text(encoding="utf-8"))
+        bodies = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        for name in names:
+            called = {
+                c.func.id if isinstance(c.func, ast.Name) else getattr(c.func, "attr", "")
+                for c in ast.walk(bodies[name])
+                if isinstance(c, ast.Call)
+            }
+            assert not called & _STATE_WRITERS, (module, name, sorted(called & _STATE_WRITERS))
+
+    repo = _repo(tmp_path / "repo")
+    _replayable(repo)
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    before = state.read_bytes()
+
+    assert personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False) is None
+    assert state.read_bytes() == before
