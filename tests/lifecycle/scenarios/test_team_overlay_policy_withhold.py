@@ -232,3 +232,42 @@ def test_a_harness_the_policy_allows_beside_the_team_is_still_hinted(tmp_path: P
     assert "targets add opencode" in again.stdout + again.stderr, args
     state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
     assert "opencode" in (state.get("hinted") or ()), (state.get("hinted"), args)
+
+
+_CLAUDE_COPILOT_KIRO = (
+    'name: claude-copilot-kiro\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    allow:\n      - claude\n      - copilot\n      - kiro\n"
+)
+
+
+def test_a_receipt_only_refused_harness_keeps_its_claim_when_the_team_takes_its_root(
+    tmp_path: Path,
+) -> None:
+    # #6915 review (template.py:304): a one-off --target cursor receipts cursor's
+    # .agents/skills copy; a mixed install under a rule that refuses cursor saves only
+    # kiro (.kiro/skills), so cursor stays only in the receipt. The team then adds
+    # copilot, which writes .agents/skills: the install adopts cursor's receipted copy
+    # as APM's own (the receipt-aware withheld set), never refusing it as unknown.
+    world = TeamWorld(tmp_path / "team")
+    ana = _team_project(world)
+    bob = world.dev("bob", harness=("cursor", "kiro"))
+    once = bob.apm("install", "--target", "cursor")
+    assert once.returncode == 0 and _consumed_by(bob, "cursor"), _args(bob, once)
+    _with_policy(bob, tmp_path, _CLAUDE_COPILOT_KIRO)
+    mixed = bob.apm("install")
+    assert mixed.returncode == 0, _args(bob, mixed)
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    assert state.get("choice") == ["kiro"], (state.get("choice"), _args(bob, mixed))
+    assert _consumed_by(bob, "cursor"), _args(bob, mixed)  # receipt-only now
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("targets: [claude]", "targets: [claude, copilot]", 1))
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the team adds copilot")
+    bob.pull()
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "no trustworthy local deployment baseline" not in result.stdout + result.stderr, args
+    assert (bob.project / ".agents" / "skills" / "review" / "SKILL.md").is_file(), args
