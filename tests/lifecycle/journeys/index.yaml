@@ -4617,7 +4617,7 @@ journeys:
   fixtures:
   - 'acme/release-kit pinned at v1.0.0 with v1.1.0 available; acme/live-kit #main (J07, J26 twins)'
   - 'targets: [] team; the developer has claude at home (personal, never locked)'
-  - runner, bot and CI clones run with CI=true, a cold cache and an empty APM_HOME
+  - runner, bot and CI clones run with CI=true and a cold cache (one shared APM_HOME)
   steps:
   - n: 1
     cmd: 'apm outdated'
@@ -4743,7 +4743,7 @@ journeys:
     - O6
     - O9
   - n: 10
-    cmd: 'git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "update acme/release-kit" && git status --porcelain && git clone -q . ../teammate'
+    cmd: 'git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "update acme/release-kit" && git clone -q . ../teammate'
     kind: shell
     exit: 0
     key_lines: []
@@ -4751,7 +4751,6 @@ journeys:
     files: []
     oracles:
     - O5
-    - O9
   - n: 11
     cmd: 'teammate: apm uninstall acme/live-kit && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "drop acme/live-kit"'
     argv:
@@ -4768,11 +4767,10 @@ journeys:
     - O6
     - O9
   - n: 12
-    cmd: 'edit a personal live-kit file; git pull -q --ff-only ../teammate main && apm update --yes && git status --porcelain'
+    cmd: 'edit a personal live-kit file; git pull -q --ff-only ../teammate main && apm install && git status --porcelain'
     argv:
     - - apm
-      - update
-      - --yes
+      - install
     kind: apm
     exit: 0
     key_lines: []

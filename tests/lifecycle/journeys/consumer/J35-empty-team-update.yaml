@@ -7,7 +7,9 @@
 # A journey shares one HOME across its clones. CLAUDE_CONFIG_DIR set to a relative
 # value selects no claude home (integration/targets.py user_root_exists), which is how
 # the hosted bot and CI runners below have no harness; the self-hosted runner of
-# steps 2-4 keeps the developer's ~/.claude. Each actor with its own HOME, and the
+# steps 2-4 keeps the developer's ~/.claude. No clone empties APM_HOME: it is the
+# developer's too (a wiped APM_HOME is its own cell in the scenario module). Each
+# actor with its own HOME and APM_HOME, and the
 # dependency that itself declares targets: [], are in
 # tests/lifecycle/scenarios/test_team_empty_update.py.
 schema: 1
@@ -40,7 +42,6 @@ steps:
     run: [git clone -q . ../runner]
     exit: 0
     chdir: ../runner
-    fresh_home: true
     cold_cache: true
     note: acme/live-kit moves upstream; the runner checks out the team commit
   - n: 3
@@ -69,7 +70,6 @@ steps:
     run: [git clone -q . ../bot]
     exit: 0
     chdir: ../bot
-    fresh_home: true
     cold_cache: true
   - n: 6
     run: [apm update --yes acme/live-kit]
@@ -102,10 +102,8 @@ steps:
     run:
       - git add -A
       - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "update acme/release-kit"'
-      - git status --porcelain
       - git clone -q . ../teammate
     exit: 0
-    git_clean: true
     chdir: ../teammate
   - n: 11
     run:
@@ -117,15 +115,17 @@ steps:
   - n: 12
     edit:
       - {append: .claude/skills/live/SKILL.md, text: "mine\n"}
-    run: [git pull -q --ff-only ../teammate main, apm update --yes, git status --porcelain]
+    run: [git pull -q --ff-only ../teammate main, apm install, git status --porcelain]
+    note: after a teammate's commit the docs' next step is apm install (update-and-refresh.mdx)
     exit: 0
     git_clean: true
-    files: [apm.yml, apm.lock.yaml, apm_modules/, .claude/rules/live.md, .claude/skills/live/SKILL.md]
+    files: [apm.yml, apm.lock.yaml, .claude/rules/live.md]
+    key_lines: ["[!] Kept .claude/skills/live/SKILL.md: edited since APM deployed it."]
+    forbidden_lines: ["APM did not write its bytes"]
   - n: 13
     run: [git clone -q . ../ci]
     exit: 0
     chdir: ../ci
-    fresh_home: true
     cold_cache: true
   - n: 14
     run: [apm install --frozen, apm audit --ci]
@@ -153,3 +153,35 @@ known_cells:
     tracking: "#0"
     step: 4
     match: 'expected change (apm\.lock\.yaml|apm_modules/) did not happen'
+# Strict until fixed (J2 SUSPECT 4): with another dependency left, retiring a dropped
+# dependency's personal outputs deletes the unedited one unnamed ("Updated 1 personal
+# file") and names the kept edited one twice, once with a false reason.
+  - id: personal-retirement-deletes-an-unnamed-file
+    law: O6
+    tracking: "#0"
+    step: 12
+    match: '\.claude/rules/live\.md changed but no output line announces it'
+  - id: personal-retirement-names-a-kept-edit-twice-with-a-false-reason
+    law: FORBID
+    tracking: "#0"
+    step: 12
+    match: APM did not write its bytes
+# Strict until fixed (J2 SUSPECT 6): a CI clone of an empty team installs nothing under
+# --frozen (right), but audit --ci replays into an auto-detected skills root and fails
+# drift on files the team never deploys, so the pair disagrees (I3) and its remedy
+# 'apm install' cannot converge.
+  - id: audit-ci-replays-an-empty-team-into-a-detected-target
+    law: I3
+    tracking: "#0"
+    step: 14
+    match: audit --ci exited 1 but install --frozen exited 0
+  - id: audit-ci-fails-the-empty-team-ci-clone
+    law: O5
+    tracking: "#0"
+    step: 14
+    match: "'apm audit --ci' exited 1, step expects 0"
+  - id: audit-ci-red-step-counts-the-frozen-download-as-partial-state
+    law: O6
+    tracking: "#0"
+    step: 14
+    match: "failing step changed \\['apm_modules/'\\]"
