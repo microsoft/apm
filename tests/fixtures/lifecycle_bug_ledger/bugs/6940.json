@@ -1,0 +1,19 @@
+{
+  "issue": 6940,
+  "fixed_in": "Unreleased",
+  "summary": "PERF-EXEC-TYPE-MEMO (tag-hold): a record-writing no-op install of a native plugin re-walked the plugin's skills, bins and manifests once per locked-decision consumer in the baseline audit checks (exec_gate.stale_exec_decisions and withheld_hooks.locked_withheld_hook_files each called security.trust.native_plugin_exec_types), so #6940 added about +68 lstat and +70 stat to install-noop-native-plugin-record-write; the checks now run as one read-only pass that shares ONE walk per plugin root, root identity and seal",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "replay.equals_full_run"
+  ],
+  "why_missed": "the count-budget row was re-measured with the second consumer's walk already in it and carried as accepted cost, and no cell counted exec-type walks per consumer, so nothing failed when a second consumer started paying a full walk of the same unchanged plugin in the same read-only pass",
+  "regression_tests": [
+    "tests/unit/security/test_trust_fingerprint.py::test_locked_decision_consumers_in_one_audit_pass_walk_a_plugin_once",
+    "tests/unit/security/test_trust_fingerprint.py::test_a_changed_seal_re_walks_the_plugin_in_the_same_pass",
+    "tests/unit/security/test_trust_fingerprint.py::test_a_plugin_walk_is_reused_only_inside_one_read_only_pass",
+    "tests/integration/test_perf_count_budgets.py::test_native_journey_stays_within_its_count_budget"
+  ],
+  "negative_control": "tests/unit/security/test_trust_fingerprint.py::test_locked_decision_consumers_in_one_audit_pass_walk_a_plugin_once was red on base d317a1e9 (3 walks for 3 consumers, assert 3 == 1); dropping the seal from the memo key turns test_a_changed_seal_re_walks_the_plugin_in_the_same_pass red (the earlier verdict without hooks is served)"
+}

@@ -649,3 +649,110 @@ def test_a_root_manifest_never_shadows_another_manifests_declared_skill_root(
         verdict = admit_native_plugin(effective, (_PKG,), plugin)
 
     assert (verdict.allowed, verdict.reason) == (False, "denied")
+
+
+def _count_exec_type_walks(monkeypatch) -> list[Path]:
+    """Every whole-plugin exec-type walk, recorded by the package scan it starts with."""
+    from apm_cli.security import executables
+
+    walked: list[Path] = []
+    scan = executables.scan_package_executables
+
+    def counted(root, *args, **kwargs):
+        walked.append(Path(root))
+        return scan(root, *args, **kwargs)
+
+    monkeypatch.setattr(executables, "scan_package_executables", counted)
+    return walked
+
+
+def test_locked_decision_consumers_in_one_audit_pass_walk_a_plugin_once(
+    tmp_path, monkeypatch
+) -> None:
+    """PERF-EXEC-TYPE-MEMO: the baseline audit checks are one read-only pass, so
+    their N locked-decision consumers share ONE native exec-type walk (was N)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.policy import ci_checks
+    from apm_cli.policy.models import CheckResult
+    from apm_cli.security.trust import native_plugin_exec_types
+
+    plugin = tmp_path / "plugin"
+    _sealed_native_plugin(plugin)
+    (plugin / "hooks").mkdir()
+    walked = _count_exec_type_walks(monkeypatch)
+    verdicts = []
+
+    def consumers(*_args, **_kwargs):
+        verdicts.extend(native_plugin_exec_types(plugin) for _ in range(3))
+        return CheckResult(name="lockfile-exists", passed=False, message="stop")
+
+    monkeypatch.setattr(ci_checks, "_check_lockfile_exists", consumers)
+    project = tmp_path / "project"
+    project.mkdir()
+    with invocation_scope():
+        ci_checks.run_baseline_checks(project)
+
+    assert len(walked) == 1, walked
+    assert verdicts == [verdicts[0]] * 3 and "hooks" in verdicts[0], verdicts
+
+
+def test_a_changed_seal_re_walks_the_plugin_in_the_same_pass(tmp_path, monkeypatch) -> None:
+    """PERF-EXEC-TYPE-MEMO security invariant: the walk is keyed by the sealed
+    content, so a plugin sealed again on other bytes is walked again and its new
+    exec types are served, never the earlier verdict."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.security.trust import native_plugin_exec_types
+    from apm_cli.security.trust_fingerprint import (
+        _NATIVE_SNAPSHOTS,
+        _snapshot_key,
+        read_only_plugin_pass,
+        seal_native_plugin,
+    )
+
+    plugin = tmp_path / "plugin"
+    _sealed_native_plugin(plugin)
+    manifest = plugin / ".claude-plugin" / "plugin.json"
+    walked = _count_exec_type_walks(monkeypatch)
+    with invocation_scope(), read_only_plugin_pass():
+        seal_native_plugin(plugin)
+        before = native_plugin_exec_types(plugin)
+        assert native_plugin_exec_types(plugin) == before and len(walked) == 1
+        root_stat = os.stat(plugin)
+        manifest.write_text('{"name": "clawd", "hooks": "hooks.json"}', encoding="utf-8")
+        os.utime(manifest.parent, ns=(root_stat.st_atime_ns, root_stat.st_mtime_ns))
+        invocation_memo(_NATIVE_SNAPSHOTS).pop(_snapshot_key(plugin))
+        seal_native_plugin(plugin)  # the same root, sealed on its new bytes
+        after = native_plugin_exec_types(plugin)
+
+    assert os.stat(plugin).st_mtime_ns == root_stat.st_mtime_ns  # only the seal moved
+    assert len(walked) == 2, walked
+    assert "hooks" not in before and "hooks" in after, (before, after)
+
+
+def test_a_plugin_walk_is_reused_only_inside_one_read_only_pass(tmp_path, monkeypatch) -> None:
+    """PERF-EXEC-TYPE-MEMO: outside a read-only pass (install may rewrite the tree)
+    every call walks; a later pass never reuses an earlier pass's walk; a root
+    replaced by another folder mid-pass re-walks."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import native_plugin_exec_types
+    from apm_cli.security.trust_fingerprint import read_only_plugin_pass
+
+    plugin = tmp_path / "plugin"
+    _sealed_native_plugin(plugin)
+    walked = _count_exec_type_walks(monkeypatch)
+    with invocation_scope():
+        native_plugin_exec_types(plugin)
+        native_plugin_exec_types(plugin)
+        assert len(walked) == 2
+        with read_only_plugin_pass():
+            native_plugin_exec_types(plugin)
+            native_plugin_exec_types(plugin)
+        assert len(walked) == 3
+        with read_only_plugin_pass():
+            assert "bin" not in native_plugin_exec_types(plugin)
+            plugin.rename(tmp_path / "replaced")
+            _sealed_native_plugin(plugin)
+            (plugin / "bin").mkdir()
+            (plugin / "bin" / "tool").write_text("#!/bin/sh\n", encoding="utf-8")
+            assert "bin" in native_plugin_exec_types(plugin)
+    assert len(walked) == 5, walked
