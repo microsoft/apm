@@ -242,6 +242,28 @@ def test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones(
     assert "/.cursor/rules/b.mdc" in _exclude(project).read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
+def test_a_personal_file_retirement_cannot_read_is_kept_never_dropped_as_missing(
+    tmp_path: Path, home: Path
+) -> None:
+    """#6608 QL FSN04 (data): a denied read is not "missing". The file, its receipt row
+    and its exclude line stay, and the kept file is named; only ENOENT means missing."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    (project / target).chmod(0)
+    try:
+        result = overlay.retire_personal(project, keep=[])
+    finally:
+        (project / target).chmod(0o644)
+
+    assert (project / target).is_file()
+    assert target not in result.deleted
+    assert target in overlay.load_receipt(project)
+    assert f"/{target}" in _exclude(project).read_text(encoding="utf-8")
+    assert target in (*result.kept_edited, *result.kept_moved)
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX")
 def test_a_fifo_at_a_receipted_path_never_blocks_retirement(tmp_path: Path, home: Path) -> None:
     """#6608 C3f (L1): the held-folder hash opened the file before checking its type, so
@@ -265,6 +287,9 @@ def test_a_fifo_at_a_receipted_path_never_blocks_retirement(tmp_path: Path, home
     assert done, "retirement blocked on a FIFO"
     assert (project / target).exists() and not (project / target).is_file()
     assert target not in done[0].deleted
+    # Kept and named like an edited file (QL), and still recorded for the next run.
+    assert target in done[0].kept_edited, done[0]
+    assert set(overlay.load_receipt(project)) == {target}, done[0]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands in for a junction")
@@ -316,6 +341,50 @@ def test_a_folder_swapped_for_a_link_mid_retirement_never_deletes_outside(
         assert result.deleted == (target,) and not (project / target).exists(), result
     elif target not in result.deleted:
         assert set(overlay.load_receipt(project)) == {target}, result
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX unlinkat through a held folder")
+@pytest.mark.parametrize("replaced", [True, False], ids=["replaced-after-hash", "control"])
+def test_a_file_replaced_between_the_hash_and_the_delete_is_kept_and_named(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    """#6608 C3f (QL tightening): the delete runs inside the held folder, but the name
+    could point at another file by then. Right before unlinkat the name's (st_dev,
+    st_ino) must be the hashed file's; a file swapped in after the hash is kept and
+    named, never deleted. Control: removed. Cost: one fstatat per retired file."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    hashed: set[int] = set()
+    real_open, real_close = os.open, os.close
+
+    def open_(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if os.fsdecode(path) == "a.mdc" and kwargs.get("dir_fd") is not None:
+            hashed.add(fd)
+        return fd
+
+    def close(fd):
+        real_close(fd)
+        if replaced and fd in hashed:
+            hashed.clear()
+            swap = project / ".cursor" / "rules" / "other.mdc"
+            swap.write_text("theirs\n", encoding="utf-8")
+            swap.replace(project / target)
+
+    monkeypatch.setattr(os, "open", open_)
+    monkeypatch.setattr(os, "close", close)
+
+    result = overlay.retire_personal(project, keep=[])
+
+    monkeypatch.undo()
+    if not replaced:
+        assert result.deleted == (target,) and not (project / target).exists(), result
+        return
+    assert result.deleted == (), result
+    assert (project / target).read_text(encoding="utf-8") == "theirs\n"
+    assert result.kept_moved == (target,), result
+    assert [line for line in result.unknown_lines() if target in line], result
 
 
 def test_retire_prunes_only_folders_it_emptied(tmp_path: Path, home: Path) -> None:

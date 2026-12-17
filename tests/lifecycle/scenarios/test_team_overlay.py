@@ -10,6 +10,7 @@ known reason and turns green when the overlay lands.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -17,9 +18,11 @@ from pathlib import Path
 
 import pytest
 
+from tests.lifecycle import driver
 from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
+from tests.utils.lifecycle_evidence import expect_output_violation
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
 
@@ -525,23 +528,50 @@ def test_audit_suppresses_a_personal_file_only_when_git_ignores_it(
     assert ("1 unmanaged file(s) found" in line) is (state != "plain-exclude"), (line, args)
 
 
-@pytest.mark.parametrize("negation", [True, False], ids=["negated", "control"])
+def _failing_check_ignore(dev: Dev, tmp_path: Path) -> None:
+    """Put a git on *dev*'s PATH whose ``check-ignore --stdin`` probe fails, as a broken
+    or timed-out git would; every other git command runs the real git."""
+    import shutil
+    import stat
+
+    real = shutil.which("git")
+    shim = tmp_path / "failing-git"
+    shim.mkdir()
+    git = shim / "git"
+    git.write_text(
+        "#!/bin/sh\n"
+        'for arg in "$@"; do [ "$arg" = check-ignore ] && exit 128; done\n'
+        f'exec "{real}" "$@"\n',
+        encoding="utf-8",
+    )
+    git.chmod(git.stat().st_mode | stat.S_IEXEC)
+    dev.env["PATH"] = f"{shim}{os.pathsep}{dev.env['PATH']}"
+
+
+@pytest.mark.parametrize("mode", ["negated", "unknown", "control"])
 def test_an_install_never_writes_the_personal_file_a_gitignore_negation_keeps_stageable(
-    tmp_path: Path, negation: bool
+    tmp_path: Path, mode: str
 ) -> None:
     # #6608 C3d clause (e) (privacy): a team .gitignore negation outranks
     # .git/info/exclude, so a personal copy of that path would stay stageable by
     # `git add -A`. The install never writes it and names the path and the negating
-    # rule on one [!] line; the other personal file is written and ignored. Control:
-    # without the negation every personal file is written and ignored.
+    # rule on one [!] line; the other personal file is written and ignored. C3f
+    # (#6613 thread): when git check-ignore cannot answer, the path may be negated, so
+    # every personal path is withheld and named, never written. Control: without the
+    # negation every personal file is written and ignored.
     world = TeamWorld(tmp_path)
     ana = _team_project(world)
     negated, other = ".agents/skills/review/SKILL.md", ".agents/skills/review/notes.md"
     ana.write("packages/review/notes.md", "Notes.\n")
-    ana.write(".gitignore", f"apm_modules/\n!/{negated}\n" if negation else "apm_modules/\n")
+    gitignore = f"apm_modules/\n!/{negated}\n" if mode == "negated" else "apm_modules/\n"
+    ana.write(".gitignore", gitignore)
     assert ana.apm("install").returncode == 0
     ana.commit_push("team ships skill notes")
     bob = world.dev("bob", harness="cursor")
+    if mode == "unknown":
+        if os.name == "nt":
+            pytest.skip("the failing git is a POSIX shell script")
+        _failing_check_ignore(bob, tmp_path)
 
     result = bob.apm("install")
 
@@ -550,7 +580,13 @@ def test_an_install_never_writes_the_personal_file_a_gitignore_negation_keeps_st
     lines = (result.stdout + result.stderr).splitlines()
     named = [ln for ln in lines if "[!]" in ln and negated in ln]
     written = [rel for rel in (negated, other) if (bob.project / rel).exists()]
-    if negation:
+    if mode == "unknown":
+        assert written == [], (written, args)
+        for rel in (negated, other):
+            said = [ln for ln in lines if "[!]" in ln and rel in ln]
+            assert len(said) == 1 and "could not" in said[0], (said, args)
+        return
+    if mode == "negated":
         assert written == [other], (written, args)
         assert len(named) == 1, (named, args)
         assert f".gitignore:2:!/{negated}" in named[0] and "Not writing" in named[0], args
@@ -731,8 +767,9 @@ def test_a_non_utf8_exclude_file_keeps_its_bytes_and_gets_the_block(tmp_path: Pa
 
 def test_a_failed_exclude_write_publishes_no_receipt(tmp_path: Path) -> None:
     # #6608 QL FERjR: the ignore block is written before the receipt. The exclude write
-    # fails at the exclude itself (a folder stands at .git/info/exclude): the install
-    # fails and no receipt is published. The ordering itself is mutation-proven at the
+    # fails at the exclude itself (a folder stands at .git/info/exclude): every personal
+    # write is withheld with one [!] (QL FPpIu, J's FN7M0), the team install goes on,
+    # and no receipt is published. The ordering itself is mutation-proven at the
     # owner (test_harness_overlay_rules.py::test_a_failed_exclude_write_publishes_no_receipt).
     world = TeamWorld(tmp_path)
     _team_project(world)
@@ -744,8 +781,12 @@ def test_a_failed_exclude_write_publishes_no_receipt(tmp_path: Path) -> None:
 
     result = bob.apm("install")
 
-    assert result.returncode != 0, _args(bob, result)
-    assert _receipt_digests(bob) == {}, _args(bob, result)
+    args = _args(bob, result)
+    said = [ln for ln in result.stdout.splitlines() if ln.startswith("[!]")]
+    assert result.returncode == 0, args
+    assert len(said) == 1 and ".git/info/exclude" in said[0], (said, args)
+    assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
+    assert _receipt_digests(bob) == {}, args
 
 
 def _linked_worktree(bob: Dev, tmp_path: Path) -> Dev:
@@ -1785,6 +1826,137 @@ def test_an_exclude_block_apm_cannot_establish_withholds_every_personal_file(
         assert _receipt_digests(bob) == {}, args
 
 
+# Kills the install at its first post-commit state write (the saved choice), after
+# the personal files are written and before the publish settles the exclude block.
+_CRASH_BEFORE_SETTLE = """
+import os
+_replace = os.replace
+def _crashing_replace(src, dst, *args, **kwargs):
+    if os.path.basename(os.fspath(dst)) == "harness-overlay.json":
+        with open(src, encoding="utf-8") as staged:
+            if '"choice"' in staged.read():
+                os._exit(3)
+    return _replace(src, dst, *args, **kwargs)
+os.replace = _crashing_replace
+"""
+# Loads the next sitecustomize (the isolated environment's own guard).
+_CHAIN = """
+def _chain():
+    import importlib.machinery, importlib.util, os, sys
+    here = os.path.dirname(os.path.realpath(__file__))
+    rest = [p for p in sys.path if os.path.realpath(p or os.curdir) != here]
+    spec = importlib.machinery.PathFinder.find_spec("sitecustomize", rest)
+    if spec is not None and spec.loader is not None:
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+_chain()
+"""
+
+
+@pytest.mark.parametrize("crash", [True, False])
+def test_a_crash_before_the_publish_leaves_every_personal_file_excluded(
+    tmp_path: Path, crash: bool
+) -> None:
+    # #6608 QL FPpIu (data): the exclude block covers every personal file before its
+    # bytes are written, so an install killed after the writes and before the
+    # post-commit publish leaves only over-exclusion, never a file git could stage;
+    # a plain re-run settles the block to exactly the receipted lines.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    personal = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    plain = dict(bob.env)
+    if crash:
+        hook = tmp_path / "hook"
+        hook.mkdir()
+        (hook / "sitecustomize.py").write_text(_CRASH_BEFORE_SETTLE + _CHAIN, encoding="utf-8")
+        bob.env["PYTHONPATH"] = os.pathsep.join(
+            p for p in (str(hook), plain.get("PYTHONPATH", "")) if p
+        )
+    # The injected os._exit(3) after the writes is the crash itself, so that one run
+    # bypasses the global output hook, as _kit._drive does for a known output cell.
+    hooks = list(driver.OUTPUT_HOOKS)
+    if crash:
+        driver.OUTPUT_HOOKS.clear()
+    why = "an injected os._exit(3) after the writes, before the post-commit publish"
+    try:
+        with expect_output_violation("I8", reason=why) if crash else contextlib.nullcontext():
+            first = bob.apm("install")
+    finally:
+        driver.OUTPUT_HOOKS[:] = hooks
+
+    args = _args(bob, first)
+    exposed = [line for line in bob.status() if line.startswith("??")]
+    assert personal.is_file(), args
+    assert first.returncode == (3 if crash else 0), args
+    assert exposed == [], (exposed, args)
+    bob.env = plain
+
+    settled = bob.apm("install")
+
+    args = _args(bob, settled)
+    receipted = sorted(f"/{path}" for path in _receipt_digests(bob))
+    assert settled.returncode == 0 and receipted, args
+    assert _exclude_block(bob) == receipted, (_exclude_block(bob), receipted, args)
+    assert [line for line in bob.status() if line.startswith("??")] == [], args
+
+
+# Refuses every replace of git's exclude file that would change its bytes: an
+# in-place rewrite of the same bytes still succeeds.
+_EXCLUDE_CHANGE_FAILS = """
+import os
+_replace = os.replace
+def _refusing_replace(src, dst, *args, **kwargs):
+    if os.path.basename(os.fspath(dst)) == "exclude":
+        with open(src, "rb") as staged:
+            new = staged.read()
+        try:
+            with open(dst, "rb") as current:
+                old = current.read()
+        except FileNotFoundError:
+            old = None
+        if new != old:
+            raise PermissionError(13, "Permission denied", os.fspath(dst))
+    return _replace(src, dst, *args, **kwargs)
+os.replace = _refusing_replace
+"""
+
+
+def test_a_changed_team_lock_never_defers_the_personal_exclude_past_the_writes(
+    tmp_path: Path,
+) -> None:
+    # #6608 QL FPpIu (data, thread harness_overlay:938): a run that stages a changed
+    # team lock still covers each personal file in the exclude block before writing
+    # it. When that cover fails, no personal file is left where git add -A stages it.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    bob.write("packages/lint/SKILL.md", _SKILL.replace("review", "lint"))
+    bob.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n"
+        "    - path: ./packages/review\n    - path: ./packages/lint\n",
+    )
+    hook = tmp_path / "hook"
+    hook.mkdir()
+    (hook / "sitecustomize.py").write_text(_EXCLUDE_CHANGE_FAILS + _CHAIN, encoding="utf-8")
+    bob.env["PYTHONPATH"] = os.pathsep.join(
+        p for p in (str(hook), bob.env.get("PYTHONPATH", "")) if p
+    )
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    status = bob.status()
+    exposed = [
+        line
+        for line in status
+        if line.startswith("??") and (".agents/" in line or ".cursor/" in line)
+    ]
+    assert " M apm.lock.yaml" in status, (status, args)  # the run staged a changed team lock
+    assert (bob.project / ".claude" / "skills" / "lint" / "SKILL.md").is_file(), args
+    assert exposed == [], (exposed, args)
+
+
 def test_an_inherited_git_index_never_hides_a_tracked_file(tmp_path: Path) -> None:
     # #6608 QL 9ZhD (security): the tracked-file probe runs with git's scrubbed env, so
     # an inherited GIT_INDEX_FILE naming a foreign index cannot make the team's tracked
@@ -2520,6 +2692,61 @@ def test_a_target_policy_judges_where_the_team_lsp_write_lands(tmp_path: Path) -
     assert "copilot" in result.stdout + result.stderr, args
 
 
+@pytest.mark.parametrize("policy_present", [True, False], ids=["policy", "no-policy"])
+def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
+    tmp_path: Path, policy_present: bool
+) -> None:
+    # #6608 QL FPpH4 (fail closed): a server only a dependency's manifest declares is
+    # unknown to the policy check on a first install, so the service stage writes it
+    # to no target policy did not judge: one [!] names it, the rest of the run proceeds.
+    # Control (QL): with no org target policy the server is written as before.
+    from tests.lifecycle.world.packages import INERT_COMMAND
+
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "packages/lspdep/apm.yml",
+        "name: lspdep\nversion: 1.0.0\ndependencies:\n"
+        f"  lsp:\n    - name: dep-lsp\n      command: {INERT_COMMAND}\n"
+        "      args: [--stdio]\n      extensionToLanguage:\n        .fixture: fixture\n",
+    )
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n    - path: ./packages/lspdep\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup with a dependency LSP server")
+    bob = world.dev("bob", harness="claude")
+    lsp = bob.project / ".github" / "lsp.json"
+    lsp.unlink(missing_ok=True)  # the service write would create it for this run
+    (bob.project / "apm.lock.yaml").unlink(missing_ok=True)  # a first install
+    policy = tmp_path / "claude-only.yml"
+    policy.write_text(
+        'name: claude-only\nversion: "1.0"\nenforcement: block\n'
+        "compilation:\n  target:\n    allow:\n      - claude\n",
+        encoding="utf-8",
+    )
+    if policy_present:
+        bob.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = bob.apm("install", "--target", "claude")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    warned = [line for line in result.stdout.splitlines() if "[!]" in line and "dep-lsp" in line]
+    assert (bob.project / ".claude" / "skills" / "review").is_dir(), args
+    if policy_present:
+        assert not lsp.exists(), args
+        assert len(warned) == 1, args
+    else:
+        assert lsp.is_file() and "dep-lsp" in lsp.read_text(encoding="utf-8"), args
+        assert warned == [], args
+
+
 def test_outside_git_an_undeclared_target_gets_its_mcp_servers_as_before(tmp_path: Path) -> None:
     # #6608 review :857: no overlay outside git, so MCP/LSP keep legacy semantics.
     world = TeamWorld(tmp_path)
@@ -2990,6 +3217,38 @@ def test_a_personal_selection_a_full_run_would_make_is_never_replayed_past(
         (bob.project / ".cursor" / "rules").mkdir(parents=True)
 
     assert _replay_refusal(bob, policy_constrains=False) == "personal harness detected"
+
+
+@pytest.mark.parametrize("linked", ["receipt-file", "apm-folder"])
+def test_a_linked_overlay_receipt_never_aborts_apm_list(tmp_path: Path, linked: str) -> None:
+    # #6608 QL FSN3C: a symlinked .git/apm or receipt is never followed. apm list names
+    # the unreadable personal layer once and still lists the team's files.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    assert bob.apm("install").returncode == 0
+    state_dir = bob.project / ".git" / "apm"
+    foreign = tmp_path / "foreign"
+    shutil.copytree(state_dir, foreign)
+    try:
+        if linked == "receipt-file":
+            (state_dir / "harness-overlay.json").unlink()
+            (state_dir / "harness-overlay.json").symlink_to(foreign / "harness-overlay.json")
+        else:
+            shutil.rmtree(state_dir)
+            state_dir.symlink_to(foreign, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a symlink")
+
+    result = bob.apm("list")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    said = [ln for ln in (result.stdout + result.stderr).splitlines() if "[!]" in ln]
+    assert [ln for ln in said if "personal overlay receipt" in ln], (said, args)
+    team = result.stdout.split("./.claude/skills (1 copy)", 1)
+    assert len(team) == 2, args
+    assert "review skill project locked" in " ".join(team[1].split("\n\n", 1)[0].split()), args
 
 
 def _replay_refusal(dev: Dev, *, policy_constrains: bool) -> str | None:

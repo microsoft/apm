@@ -89,6 +89,7 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     retire_unstated,
     share_remedy,
     unstated_personal,
+    unteamed_local,
     withheld_kinds,
 )
 
@@ -948,8 +949,8 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
     Returns ``(files, hashes, ledger)`` without the personal paths.
     """
     personal = set(getattr(ctx, "personal_targets", ()) or ())
-    if not personal or ledger is None:
-        return files, hashes, ledger
+    if not personal or ledger is None:  # targets: [] still locks no new output (FRj1u)
+        return unteamed_local(ctx, files, hashes, ledger, prior_ledger)
     from dataclasses import replace
 
     from apm_cli.core.target_detection import canonical_target_token

@@ -395,6 +395,7 @@ class BaseIntegrator:
                 "Replace the symlink with a regular file or remove it, then retry."
             )
         from apm_cli.core.deployment_personal import (
+            exclude_before_write,
             line_break_personal_refusal,
             negated_personal_refusal,
         )
@@ -415,6 +416,7 @@ class BaseIntegrator:
         # managed_files is pre-normalized at the call site  -- O(1) lookup
         rel_key = rel_path.replace("\\", "/")
         managed = rel_key in managed_files
+        exclude_before_write([(rel_key, target_path)])  # excluded before written (FPpIu)
         if BaseIntegrator.keeps_tracked(target_path, rel_key, managed, force, diagnostics):
             return True
         if not target_path.exists():
@@ -697,6 +699,15 @@ class BaseIntegrator:
         owning dependency key used to attribute refusal diagnostics.
         """
 
+        from apm_cli.core.deployment_personal import exclude_before_write
+
+        exclude_before_write(  # one exclude rewrite per personal folder (#6608 FPpIu)
+            (path_entry(target), target)
+            for target in (
+                destination / relative_to(member, source)
+                for member in self.admitted_source_members(source, ignore)
+            )
+        )
         copied: list[Path] = []
         destination_existed = destination.exists()
         for directory, filenames in self.admitted_source_listing(source, ignore):

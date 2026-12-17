@@ -306,13 +306,13 @@ def render_exclude(existing: str, worktree: Path, files: Iterable[str]) -> str:
     return prefix + "".join(block)
 
 
-def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
+def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path | None:
     """Set this worktree's managed block to exactly *files*; ``None`` outside git.
 
     *files* are paths relative to *project_root*; they are written relative to
     the worktree root. The file is rewritten only when its bytes change.
     """
-    located = exclude_target(project_root)
+    located = located or exclude_target(project_root)  # a run's pre-write cover keeps one
     if located is None:
         return None
     exclude, worktree = located
