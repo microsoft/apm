@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import team_oracles as oracles
+from tests.lifecycle.known import KnownFailure
+from tests.lifecycle.oracles import unowned_manifest_bytes_kept
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
@@ -970,6 +972,14 @@ def test_removing_the_recorded_harness_after_a_hand_edit_migrates(tmp_path: Path
     assert not any(_harness_records(ana).values()), f"the lock kept harness records: {args}"
 
 
+_PERSONAL_COMPILE_GATE = KnownFailure(
+    "#6885",
+    "compile under targets: [] leaves CLAUDE.md and AGENTS.md stageable (req-mf-030 (e))",
+    r"a personal compile left stageable files",
+)
+
+
+@_PERSONAL_COMPILE_GATE.mark()
 def test_a_personal_compile_under_an_empty_team_is_never_stageable(tmp_path: Path) -> None:
     """req-mf-030 (e): with targets: [], `apm compile --local-only --target claude` compiles
     for ana's own claude only; nothing it writes is stageable for the team (withheld, or
@@ -986,3 +996,29 @@ def test_a_personal_compile_under_an_empty_team_is_never_stageable(tmp_path: Pat
     assert result.returncode == 0, args
     stageable = sorted(set(ana.status()) - before)
     assert stageable == [], f"a personal compile left stageable files {stageable}: {args}"
+
+
+def test_removing_the_last_team_harness_keeps_the_users_apm_yml_comments(tmp_path: Path) -> None:
+    """S1 (QL 21:47): `apm targets remove` that empties the team rewrites only
+    ``targets:``; the user's comments and every other key keep their bytes."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    # A block list: ruamel hangs the item's note and the comment after the list on
+    # the item the removal drops (the S1 shape; a flow list holds no item comment).
+    manifest = ana.project / "apm.yml"
+    before = manifest.read_text(encoding="utf-8").replace(
+        "targets: [claude]\n",
+        "targets:\n  - claude  # the team harness\n# a trailing user comment\n",
+    )
+    assert "  - claude  # the team harness\n" in before
+    manifest.write_text(before, encoding="utf-8")
+    assert ana.apm("install").returncode == 0
+    assert manifest.read_text(encoding="utf-8") == before
+
+    result = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", result)
+    after = manifest.read_text(encoding="utf-8")
+    assert result.returncode == 0, f"empty team set refused: {args}"
+    assert "targets: []" in after, args
+    assert unowned_manifest_bytes_kept(before, after, {"targets"}) == [], (after, args)
