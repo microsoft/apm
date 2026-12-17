@@ -18,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -2255,6 +2256,50 @@ def test_a_tracked_receipted_leftover_is_kept_by_install_and_by_both_gates(
     assert audited.returncode == 0 and skill not in audited.stdout, args
     assert frozen.returncode == 0 and skill not in frozen.stdout + frozen.stderr, args
     assert (bob.project / skill).read_text(encoding="utf-8") == kept, args
+
+
+def _materialized(dev) -> set[str]:
+    """The project-relative files *dev*'s materialization receipts still claim."""
+    from apm_cli.core.deployment_ledger import materialization_evidence_paths
+    from apm_cli.core.scope import InstallScope
+
+    with patch.dict(os.environ, {"APM_HOME": dev.env["APM_HOME"]}):
+        state, _identity = materialization_evidence_paths(dev.project, InstallScope.PROJECT)
+    root = dev.project.resolve()
+    data = json.loads(state.read_text(encoding="utf-8"))
+    return {Path(value).relative_to(root).as_posix() for value in data["destinations"].values()}
+
+
+@pytest.mark.parametrize("tracking", ["known", "unknown"])
+def test_a_tracked_receipted_leftover_retires_its_receipt_only_when_git_says(
+    tmp_path: Path, tracking: str
+) -> None:
+    # #6858 FX8GS (FALSE CREDIT): the team commits a dropped package's skill as its own.
+    # Install keeps the tracked bytes; when git positively says it is tracked the file
+    # is the team's, so its materialization receipt is retired too (no later install
+    # may delete it as APM's). When git cannot say, file and receipt both stay.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("install").returncode == 0
+    skill = ".claude/skills/review/SKILL.md"
+    kept = (bob.project / skill).read_text(encoding="utf-8")
+    ana.write("apm.yml", "name: team\nversion: 1.0.0\ntargets: [claude]\n")
+    assert ana.apm("install").returncode == 0
+    ana.write(skill, kept)
+    ana.commit_push("the team keeps the review skill as its own file")
+    bob.pull()
+    assert skill in _materialized(bob)
+
+    if tracking == "known":
+        installed = bob.apm("install")
+    else:
+        installed = _apm_without_git_answers(bob, "corrupt-index", tmp_path, "install")
+
+    args = _args(bob, installed)
+    assert installed.returncode == 0, args
+    assert (bob.project / skill).read_text(encoding="utf-8") == kept, args
+    assert (skill in _materialized(bob)) is (tracking == "unknown"), args
 
 
 def test_a_team_force_install_overwrites_when_git_cannot_say(tmp_path: Path) -> None:
