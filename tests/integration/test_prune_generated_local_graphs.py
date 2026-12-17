@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -53,10 +54,21 @@ _CHUNKS = len(_FIXED_SEEDS) // _CHUNK
 _PATCH_UPDATES = "apm_cli.commands._helpers.check_for_updates"
 # 946094771 (printed run seed): p2 and p3 both declare p6, p3 one level nearer the
 # root. Prune keeps p6 under its recorded p2; a fresh resolve records it under p3.
+# The whole verdict line: p6's one known move and nothing else, so a further drift
+# on this seed is a new failure, never hidden behind the known cell.
+_P6_MOVE = (
+    'seed 946094771: install --no-frozen after prune changed ["p6: '
+    "{'repo_url': '_local/p6', 'depth': 3, 'is_dev': None, 'resolved_by': '_local/p2', "
+    "'declaring_parent': 'local:vendor/p2', 'local_path': '../p6', "
+    "'anchored_local_path': 'vendor/p6'} -> "
+    "{'repo_url': '_local/p6', 'depth': 2, 'is_dev': None, 'resolved_by': '_local/p3', "
+    "'declaring_parent': './vendor/p3', 'local_path': '../../vendor/p6', "
+    "'anchored_local_path': 'vendor/p6'}\"]"
+)
 _NEAREST_PARENT = KnownFailure(
     "#6875",
     "prune keeps a deeper recorded parent where install records the nearer one",
-    r'seed 946094771: install --no-frozen after prune changed \["p6: ',
+    rf"(?m)^{re.escape(_P6_MOVE)}$",
 )
 
 
