@@ -8,6 +8,7 @@ an assertion copied from the seed's own cell.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -84,5 +85,49 @@ def test_a_personal_compile_never_claims_a_path_the_team_lock_claims(
     )
 
     result = bob.apm("compile")
+
+    assert result.returncode == 0, _args(bob, result)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("sha256", None), ("root", None), ("root", "invalid"), ("roots", None)],
+    ids=["no-hash", "null-root", "text-root", "no-roots"],
+)
+def test_a_reinstall_never_rewrites_a_personal_receipt_with_a_malformed_row(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    """Seed 14 (#6934): bob's personal receipt claims a force-added personal output, and
+    one row is malformed. No reader can decode it, so it may claim every candidate,
+    never none: a reinstall keeps the record's bytes (Law A, A7)."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [cursor]\n")
+    ana.write("packages/solo/.apm/skills/solo/SKILL.md", _SKILL.format("solo"))
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/solo\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    bob.git("add", "-f", ".agents/skills/solo/SKILL.md")
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    data = json.loads(state.read_text(encoding="utf-8"))
+    row = next(iter(data["receipt"]["files"].values()))
+    if field == "roots":
+        data["receipt"].pop("roots")
+    elif value is None and field == "sha256":
+        row.pop(field)
+    else:
+        row[field] = value
+    state.write_text(json.dumps(data), encoding="utf-8")
+
+    result = bob.apm("install")
 
     assert result.returncode == 0, _args(bob, result)

@@ -29,6 +29,7 @@ def _state(
     mcp=None,
     writes=(),
     names=(),
+    record=None,
 ):
     return law_a.Ownership(
         files=dict(files),
@@ -42,6 +43,7 @@ def _state(
         mcp={(_CONFIG, k): v for k, v in (mcp or {}).items()},
         mcp_writes=frozenset((_CONFIG, k) for k in writes),
         mcp_names=frozenset(names),
+        record=record,
     )
 
 
@@ -55,6 +57,18 @@ _LOCAL = "CLAUDE.local.md"
 _CONFIG = "/home/.claude.json"
 _ENTRY = '{"url": "http://127.0.0.1:8000/registered"}'
 _SERVER = "io.example/registered"
+_ROW = {"harness": "cursor", "sha256": "a" * 64, "project": ".", "root": [1, 2]}
+
+
+def _record(row=None, *, roots=True) -> bytes:
+    import json
+
+    receipt = {"files": {_PERSONAL: dict(_ROW if row is None else row)}}
+    if roots:
+        receipt["roots"] = {}
+    return json.dumps({"receipt": receipt}).encode()
+
+
 _KEY = "/repo"
 
 
@@ -156,6 +170,15 @@ def _block(*lines: str) -> bytes:
             (),
             "A6 removed the user's MCP entry 'registered'",
         ),
+        # #6934: a row missing its hash; a reinstall republishes the record without it.
+        (
+            _state({}, record=_record({k: v for k, v in _ROW.items() if k != "sha256"})),
+            _state({}, record=_record({**_ROW, "sha256": "b" * 64})),
+            (),
+            "A7",
+        ),
+        # #6934: rows with no identity map.
+        (_state({}, record=_record(roots=False)), _state({}, record=None), (), "A7"),
     ],
     ids=[
         "hand-authored-root",
@@ -171,6 +194,8 @@ def _block(*lines: str) -> bytes:
         "exclude-user-line",
         "mcp-user-entry",
         "mcp-other-key-ambiguous",
+        "record-row-no-hash",
+        "record-no-roots",
     ],
 )
 def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) -> None:
@@ -224,6 +249,12 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
             ),
             (),
         ),
+        # A well-formed record is APM's to rewrite.
+        (
+            _state({}, record=_record()),
+            _state({}, record=_record({**_ROW, "sha256": "b" * 64})),
+            (),
+        ),
         # An entry a write record names is APM's to retire.
         (
             _state({}, mcp={"registered": _ENTRY, "mine": _ENTRY}, writes=["registered"]),
@@ -246,6 +277,7 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         "manifest-asked-key",
         "gitignore-append",
         "personal-unclaimed-excluded",
+        "record-well-formed",
         "mcp-write-recorded",
         "mcp-one-claimed-key",
     ],
