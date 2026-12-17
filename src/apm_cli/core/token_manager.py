@@ -216,22 +216,35 @@ def run_credential_command(
     (#5490). The child gets its own session on POSIX; terminal prompts are
     already off (``credential_fill_env``), so no helper needs the terminal.
     Raises ``subprocess.TimeoutExpired`` and ``OSError`` like ``subprocess.run``.
+    An interrupt that lands while ``Popen`` builds the handle is deferred and
+    replayed once the handle exists, so it too stops the tree.
     """
-    with subprocess.Popen(
-        args,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        env=dict(env),
-        start_new_session=os.name != "nt",
-    ) as process:
-        try:
-            stdout, stderr = process.communicate(input, timeout=timeout)
-        except BaseException:
+    from apm_cli.cli import interrupts_deferred
+
+    process: subprocess.Popen[str] | None = None
+    try:
+        with interrupts_deferred():
+            process = subprocess.Popen(
+                args,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                env=dict(env),
+                start_new_session=os.name != "nt",
+            )
+        stdout, stderr = process.communicate(input, timeout=timeout)
+    except BaseException:
+        if process is not None:
             _stop_credential_process_tree(process)
-            raise
+        raise
+    finally:
+        if process is not None:
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None:
+                    with contextlib.suppress(OSError):
+                        stream.close()
     return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
