@@ -84,6 +84,7 @@ def ask_trust_before_deploying(
         load_user_executables,
         prompt_executable_approval,
         save_user_executables,
+        stage_user_executables,
     )
 
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
@@ -92,7 +93,9 @@ def ask_trust_before_deploying(
     updated = prompt_executable_approval(pending, allow_executables=allow_exec, recommend=recommend)
     if not updated or updated == allow_exec:
         return allow_executables
-    save_user_executables(updated, deny_exec)
+    # Saved only once the install commits: a later refusal leaves no approval (#6825).
+    if not stage_user_executables(updated, deny_exec):
+        save_user_executables(updated, deny_exec)
     if ctx.logger:
         from apm_cli import config
 
@@ -103,3 +106,19 @@ def ask_trust_before_deploying(
     ctx.exec_trust_ctx = None
     ctx.exec_allow_map = None
     return effective_allow_map(ctx)
+
+
+def persist_staged_trust() -> None:
+    """Save the personal consent a "yes" staged this command; the commit runs it."""
+    from apm_cli.security.executables import save_user_executables, staged_user_executables
+
+    staged = staged_user_executables()
+    if staged is not None:
+        save_user_executables(*staged)
+
+
+def persist_trust_after_commit() -> None:
+    """Persist a staged "yes" once what this install staged is committed (#6825 review)."""
+    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+
+    after_lockfile_commit(persist_staged_trust)

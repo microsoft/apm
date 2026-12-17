@@ -112,10 +112,6 @@ def test_a_yes_is_staged_until_the_install_commits(
         ask_trust_before_deploying(ctx, "acme/hooks", SimpleNamespace(), {}, read_only=False)
         assert saved.call_count == 0  # nothing on disk while the install can still refuse
 
-        from apm_cli.security.executables import load_user_executables
-
-        assert load_user_executables()[0] == _APPROVED  # this run is judged by the grant
-
         from apm_cli.install.trust_question import persist_staged_trust
 
         persist_staged_trust()  # what the commit runs

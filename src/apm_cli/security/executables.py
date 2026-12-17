@@ -1737,6 +1737,32 @@ def _migrate_legacy_approvals(
     return allow
 
 
+_STAGED_CONSENT = "staged-user-executables"
+
+
+def stage_user_executables(allow: dict, deny: dict) -> bool:
+    """Hold personal consent for this command until its install commits (#6825 review).
+
+    :func:`load_user_executables` serves it for the rest of the command. False
+    outside a command scope, where there is no commit to wait for.
+    """
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_STAGED_CONSENT)
+    if memo is None:
+        return False
+    memo["consent"] = (allow, deny)
+    return True
+
+
+def staged_user_executables() -> tuple[dict, dict] | None:
+    """The consent :func:`stage_user_executables` holds for this command, if any."""
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_STAGED_CONSENT)
+    return None if memo is None else memo.get("consent")
+
+
 def load_user_executables(
     *,
     migrate_legacy: bool = True,
@@ -1746,9 +1772,13 @@ def load_user_executables(
     Returns ``(allow, deny)``. On first read, any legacy
     ``~/.apm/approvals.yml`` is folded into ``allow`` and deleted, and the
     migrated state is persisted back to the config so the fold happens once.
+    Consent staged by this command (not yet committed) is served instead.
     """
     import json
 
+    staged = staged_user_executables()
+    if staged is not None:
+        return dict(staged[0]), dict(staged[1])
     cfg_path = _user_config_file()
     cfg: dict[str, Any] = {}
     if cfg_path.is_file():
