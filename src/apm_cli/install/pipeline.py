@@ -146,29 +146,11 @@ def _pin_recorded_user_links(project_root, lockfile) -> None:
 
 def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSession | None:
     """Bound durable ownership reads to integration, before lockfile persistence."""
-    from apm_cli.core.deployment_ledger import (
-        DeploymentMaterializationSession,
-        retire_receipts_of_missing_projects,
-    )
-    from apm_cli.core.deployment_rebind import rebind_moved_owners
-    from apm_cli.integration.skill_adoption import locked_skill_sources
-
+    from .materialization_session import open_materialization_session
     from .phases import integrate as _integrate_phase
     from .service import InstallService
 
-    session = (
-        None
-        if ctx.lockfile_only or ctx.dry_run
-        else DeploymentMaterializationSession(ctx.project_root, ctx.scope, ctx.existing_lockfile)
-    )
-    locked = locked_skill_sources(ctx) if session is not None else None
-    if session is not None:
-        session.locked_sources = locked
-        session.verify_only = InstallService.frozen_disposition(ctx).replay
-        session.admit_proven_renames()
-        rebind_moved_owners(session)  # a package moved: unchanged bytes follow the lock
-        ctx.old_local_deployed = session.adopt_root_receipts(ctx.old_local_deployed, ctx.targets)
-        retire_receipts_of_missing_projects()
+    session, locked = open_materialization_session(ctx)
     try:
         with (
             contextlib.nullcontext()
