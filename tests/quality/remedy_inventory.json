@@ -4516,6 +4516,13 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/retired_renders.py::_refresh | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "step": "J10:24",
+      "outcome": "the user-scope Copilot hook an older apm rendered is re-rendered in the current shape (~/.copilot/hooks/hook-pkg-events.json byte for byte), and the next audit is clean"
+    },
+    {
       "id": "src/apm_cli/install/retired_renders.py::frozen_scope | apm install --no-frozen",
       "command": "apm install --no-frozen",
       "placeholders": [],

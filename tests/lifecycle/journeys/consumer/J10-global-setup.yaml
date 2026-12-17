@@ -1,6 +1,7 @@
 # J10 Global (-g) setup: a marketplace plugin and an MCP server at user scope,
 # then list, frozen replay and uninstall; the project is never touched (#4110).
 # Steps 6-9 add a hidden-Unicode user package and run its printed hints (#6462, #6572).
+# Steps 18-23 refresh a user-scope Copilot hook an older apm rendered (#6449).
 # Schema: test_journeys.py. <pkg> is the world's p-skill plugin, listed by the
 # world marketplace registered in setup (docs form: <plugin>@<marketplace>).
 schema: 1
@@ -257,6 +258,109 @@ steps:
     exit: 0
     files: []
     forbidden_lines: ["[x]"]
+  # Steps 20-25 (#6449, #6277 lane 3): a user package's Copilot hook, approved
+  # and deployed (20-22), that an older apm then leaves in a shape this release
+  # retired. Audit, run from the user-scope workspace (cwd), names it stale, not
+  # drift, with the -g remedy (install/retired_renders.py::_refresh) (23);
+  # step 24 runs that remedy as printed and re-renders the current shape byte
+  # for byte; step 25 audits clean.
+  - n: 20
+    edit:
+      - {append: $HOME/hook-pkg/apm.yml, text: "name: hook-pkg\nversion: 1.0.0\n"}
+      - append: $HOME/hook-pkg/.apm/hooks/events.json
+        text: |
+          {
+            "hooks": {
+              "SessionStart": [
+                {
+                  "hooks": [
+                    {
+                      "command": "echo start",
+                      "type": "command"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+    run: ["apm install -g ~/hook-pkg --target copilot"]
+    scope: user
+    exit: 0
+    files: []
+    key_lines: ["[+] ~/hook-pkg (local)"]
+    forbidden_lines: ["[x]"]
+  - n: 21
+    run: ["apm approve -g ~/hook-pkg"]
+    scope: user
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
+  - n: 22
+    run: [apm install -g]
+    scope: user
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
+  - n: 23
+    edit:
+      - rendered_by: 0.39.2
+        path: $HOME/.copilot/hooks/hook-pkg-events.json
+        text: |
+          {
+            "hooks": {
+              "sessionStart": [
+                {
+                  "hooks": [
+                    {
+                      "command": "echo start",
+                      "type": "command"
+                    }
+                  ]
+                }
+              ]
+            },
+            "version": 1
+          }
+    run: [apm audit --ci --no-policy]
+    cwd: $APM_HOME/
+    exit: 0
+    files: []
+    drift: true
+    key_lines:
+      - "rendered by an older apm; run 'apm install -g' to render it in the current shape"
+    forbidden_lines: ["[x]"]
+  - n: 24
+    hint:
+      from: 21
+      advice: apm install -g
+      # The current shape, byte for byte: flat handlers, no nested groups.
+      outcome:
+        lacks: {$HOME/.copilot/hooks/hook-pkg-events.json: ['"hooks": [']}
+        has:
+          $HOME/.copilot/hooks/hook-pkg-events.json:
+            - |
+              {
+                "hooks": {
+                  "sessionStart": [
+                    {
+                      "command": "echo start",
+                      "type": "command"
+                    }
+                  ]
+                },
+                "version": 1
+              }
+    run: [apm install -g]
+    scope: user
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
+  - n: 25
+    run: [apm audit --ci --no-policy]
+    cwd: $APM_HOME/
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]", "[!]", "rendered by an older apm"]
 harness_variants:
   targets: [pi]
   replace:

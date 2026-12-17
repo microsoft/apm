@@ -1567,6 +1567,100 @@ journeys:
     files: []
     oracles:
     - O5
+  - n: 20
+    cmd: apm install -g ~/hook-pkg --target copilot (a user package with a Copilot hook, parked pending approval)
+    argv:
+    - - apm
+      - install
+      - -g
+      - ~/hook-pkg
+      - --target
+      - copilot
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 21
+    cmd: apm approve -g ~/hook-pkg (approve its hook)
+    argv:
+    - - apm
+      - approve
+      - -g
+      - ~/hook-pkg
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 22
+    cmd: apm install -g (deploys the approved hook)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 23
+    cmd: apm audit --ci --no-policy (from the user workspace, after an older apm left the hook in a retired shape)
+    argv:
+    - - apm
+      - audit
+      - --ci
+      - --no-policy
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
+  - n: 24
+    cmd: apm install -g (step 23's printed hint, run as printed)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 25
+    cmd: apm audit --ci --no-policy (clean after the refresh)
+    argv:
+    - - apm
+      - audit
+      - --ci
+      - --no-policy
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
 - id: J11
   persona: consumer
   title: Deploy a bundle
