@@ -269,6 +269,16 @@ def publish_journaled_manifest(path: Path, data: Any) -> bool:
     return True
 
 
+def write_manifest(path: Path, data: Any) -> None:
+    """Write round-trip *data* to apm.yml *path* (journaled or direct), then drop parsed
+    apm.yml memos so this command's later reads see the new bytes (#6966)."""
+    if not publish_journaled_manifest(path, data):
+        from apm_cli.utils.yaml_io import dump_yaml_roundtrip
+
+        dump_yaml_roundtrip(data, path)
+    _forget_manifest_reads()
+
+
 class ManifestJournal:
     """The pre-install ``apm.yml`` of one attempt, kept on disk until its lock commits."""
 

@@ -1221,8 +1221,8 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
         logger.start(f"Uninstalling {_count_noun(len(packages), 'package')}...")
 
         # Read current apm.yml
+        from ...install.manifest_journal import write_manifest
         from ...models.manifest_io import load_manifest_roundtrip
-        from ...utils.yaml_io import dump_yaml_roundtrip
 
         apm_yml_path = manifest_path
         try:
@@ -1573,7 +1573,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             if not data["devDependencies"] and not had_dev_section:
                 del data["devDependencies"]
         try:
-            dump_yaml_roundtrip(data, apm_yml_path)
+            write_manifest(apm_yml_path, data)
             logger.success(f"Updated {manifest_display}")
         except Exception as e:
             logger.error(f"Failed to write {manifest_display}: {e}")
