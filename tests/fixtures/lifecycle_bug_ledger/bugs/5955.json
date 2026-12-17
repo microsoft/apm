@@ -99,7 +99,6 @@
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_kept_promoted_edit_never_locks_a_stale_render_after_the_package_moves",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_an_update_that_removes_a_packages_last_skill_retires_its_personal_copy",
     "tests/unit/personal/test_audit_exclusions.py::test_an_unreadable_checkout_excludes_nothing_and_warns",
-    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_tracked_receipted_leftover_is_kept_by_install_and_by_both_gates",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_an_edited_personal_copy_warned_before_a_pull_is_named_once_after_it",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_malformed_warned_edit_record_reads_as_none",
     "tests/integration/test_harness_overlay.py::test_a_linked_overlay_state_never_aborts_the_team_install_in_the_pull_risk_path",

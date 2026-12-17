@@ -436,13 +436,6 @@ def remove_receipt_orphans(
         # A receipt for a file the user moved aside is stale: identical bytes the
         # user writes there later are theirs, never APM's to delete (I1).
         session.retire(missing)
-    if orphans and not user_scope:
-        from apm_cli.install.overlay_state import tracked_if_known
-
-        # A file git positively tracks is the team's: its bytes stay and APM's claim
-        # on them goes (#6858 FX8GS). When git cannot say, both stay.
-        known = tracked_if_known(deploy_root, [orphan.path for orphan in orphans])
-        session.retire([session.root / path for path in sorted(known)])
     orphans = _untracked(deploy_root, user_scope, orphans)
     if not orphans:
         return CleanupResult(user_scope=user_scope)
