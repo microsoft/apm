@@ -1196,6 +1196,7 @@ def _receipt_outside_its_root(root: Path) -> None:
     from apm_cli.install.overlay_state import ReceiptEntry, file_digest, save_receipt
 
     stray = root / ".claude" / "rules" / "stray.md"
+    stray.parent.mkdir(parents=True, exist_ok=True)
     stray.write_text("rule\n", encoding="utf-8")
     save_receipt(root, {".claude/rules/stray.md": ReceiptEntry("cursor", file_digest(stray))})
 
