@@ -1460,6 +1460,12 @@
         "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
         "pr": "#6311"
       },
+      "git.ls-files": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "#6608 C3a (8eXZ): before receipt-orphan cleanup deletes the retired skills, one batched git ls-files (overlay_state.tracked_or_all from core/receipt_orphans.remove_receipt_orphans) keeps any file git tracks as the team's; one call per install for all orphans (50 here), only when orphans exist and the scope is not user; Lifecycle Smoke Shard 4 run 49842025707",
+        "pr": "#6608"
+      },
       "git.remote": {
         "budget": 3,
         "measured": 2,
@@ -1521,6 +1527,12 @@
         "measured": 2668,
         "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
         "pr": "#6311"
+      },
+      "git.ls-files": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "#6608 C3a (8eXZ): before receipt-orphan cleanup deletes the retired skills, one batched git ls-files (overlay_state.tracked_or_all from core/receipt_orphans.remove_receipt_orphans) keeps any file git tracks as the team's; one call per install for all orphans (50 here), only when orphans exist and the scope is not user; Lifecycle Smoke Shard 4 run 49842025707",
+        "pr": "#6608"
       },
       "git.remote": {
         "budget": 3,
@@ -1740,9 +1752,9 @@
       "measured": 104,
       "measured_by_platform": {
         "linux": 101,
-        "darwin": 104
+        "darwin": 101
       },
-      "reason": "modules 'apm list -f json' imports beyond 'import apm_cli.cli' on the first-run journey (empty project, empty HOME, minimal env). Exact per platform, no slack, shrink-only: linux 101 (#6346: the harness enters through the shipped console), darwin 104 (local). filelock now loads at the first cache lock, not on 'apm list' (-8 modules at filelock 4.2.10, -21 at 4.3.3). The trim to +90: #5817 +1 for core/json_envelope, the one --format json envelope owner apm list now shares with outdated, deps list and update (#2070).",
+      "reason": "modules 'apm list -f json' imports beyond 'import apm_cli.cli' on the first-run journey (empty project, empty HOME, minimal env). Exact per platform, no slack, shrink-only: linux 101 (#6346: the harness enters through the shipped console), darwin 101 (local, re-measured on #6608). filelock now loads at the first cache lock, not on 'apm list' (-8 modules at filelock 4.2.10, -21 at 4.3.3). The trim to +90: #5817 +1 for core/json_envelope, the one --format json envelope owner apm list now shares with outdated, deps list and update (#2070).",
       "pr": "#5817; filelock 4.3.3 bump; #6357"
     }
   }
