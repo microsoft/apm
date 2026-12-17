@@ -67,6 +67,11 @@ def policy_admitted(ctx, choice) -> tuple[str, ...]:
     return ctx.personal_targets
 
 
+def policy_withheld(ctx) -> tuple[str, ...]:
+    """The personal harnesses policy withheld in this command (none on a bare context)."""
+    return getattr(ctx, "policy_withheld", ())
+
+
 def save_unwithheld(ctx, harnesses: Iterable[str]) -> None:
     """Save the detected choice once the install commits, unless policy withheld part of it:
     a refused harness leaves no personal state behind (#6608 FDbGS)."""
@@ -97,8 +102,8 @@ def _refused(names: list[str], policy) -> bool:
     from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.policy.policy_checks import _check_compilation_target
 
-    targets = EffectiveTargetDecision(names, "personal").canonical_targets if names else ()
-    return not _check_compilation_target(targets, policy.compilation).passed
+    decision = EffectiveTargetDecision(names, "personal")  # no names: () either way
+    return not _check_compilation_target(decision.canonical_targets, policy.compilation).passed
 
 
 def _rule(policy) -> str:

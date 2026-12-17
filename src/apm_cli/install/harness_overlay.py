@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from apm_cli.install.overlay_policy import policy_admitted, save_unwithheld
+from apm_cli.install.overlay_policy import policy_admitted, policy_withheld, save_unwithheld
 from apm_cli.install.overlay_services import (  # noqa: F401  (the overlay's public surface)
     is_personal_target,
     policy_decision,
@@ -852,7 +852,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
     _name_import_withholds(ctx)
     personal = set(getattr(ctx, "personal_targets", ()) or ())
     split = _run_split(ctx)
-    held = {*split.team, *(split.declared or ()), *ctx.policy_withheld} if split else ()
+    held = {*split.team, *(split.declared or ()), *policy_withheld(ctx)} if split else ()
     gone = unstated_personal(ctx.project_root, personal, held) if split else set()
     if not personal:
         if gone:  # a --target override no longer stated: its files go (#6608 :634)
