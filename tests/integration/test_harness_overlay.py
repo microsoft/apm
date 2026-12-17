@@ -1110,3 +1110,152 @@ def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_a
     assert overlay.load_receipt(q_now) == {shared: q_shared}
     rows = json.loads(state.read_text(encoding="utf-8"))["receipt"]
     assert not rows.get("orphans"), rows
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    """Every file under *root*, the git dir included, with its bytes."""
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _team_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    project = _repo(tmp_path / "p")
+    (project / "apm.yml").write_text(
+        "name: t\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(project)
+    return project
+
+
+def _listed(*args: str):
+    """``apm targets`` as a table and as JSON, both run for real."""
+    from click.testing import CliRunner
+
+    from apm_cli.commands.targets import targets
+
+    return CliRunner().invoke(targets, list(args)), CliRunner().invoke(targets, [*args, "--json"])
+
+
+def test_apm_targets_lists_team_and_personal_targets_and_writes_nothing(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from apm_cli.commands.targets import targets
+
+    project = _team_project(tmp_path, monkeypatch)
+    assert CliRunner().invoke(targets, ["add", "cursor", "--local"]).exit_code == 0
+    before, home_before = _tree(project), _tree(tmp_path / "host-home")
+
+    table, listed = _listed()
+    assert table.exit_code == listed.exit_code == 0, table.output + listed.output
+    lines = table.output.splitlines()
+    rows = {row["target"]: row for row in json.loads(listed.output)}
+
+    assert "  Team (apm.yml): claude" in lines
+    assert (
+        "  Personal (this clone): cursor -- saved for this clone; never in apm.yml or apm.lock.yaml"
+    ) in lines
+    assert any(line.split()[:2] == ["cursor", "active"] for line in lines)
+    assert (rows["claude"]["status"], rows["claude"]["scope"]) == ("active", "team")
+    assert (rows["cursor"]["status"], rows["cursor"]["source"], rows["cursor"]["scope"]) == (
+        "active",
+        "yours: saved for this clone",
+        "personal",
+    )
+    assert {row["scope"] for name, row in rows.items() if name not in {"claude", "cursor"}} == {
+        None
+    }
+    assert _tree(project) == before
+    assert _tree(tmp_path / "host-home") == home_before
+
+
+def test_apm_targets_names_a_harness_in_the_home_folder_as_personal_without_saving_it(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "host-home" / ".cursor").mkdir(parents=True)
+    project = _team_project(tmp_path, monkeypatch)
+    before = _tree(project)
+
+    table, listed = _listed()
+    assert table.exit_code == listed.exit_code == 0, table.output + listed.output
+    lines = table.output.splitlines()
+    rows = {row["target"]: row for row in json.loads(listed.output)}
+
+    assert (rows["cursor"]["source"], rows["cursor"]["scope"]) == (
+        "yours: installed in your home folder",
+        "personal",
+    )
+    assert any(line.startswith("  Personal (this clone): cursor -- installed in") for line in lines)
+    assert overlay.read_saved_choice(project) is None
+    assert _tree(project) == before
+
+
+def test_apm_targets_shows_no_personal_line_when_none_is_found(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _team_project(tmp_path, monkeypatch)
+
+    table, listed = _listed()
+    assert table.exit_code == listed.exit_code == 0, table.output + listed.output
+    lines = table.output.splitlines()
+    rows = {row["target"]: row for row in json.loads(listed.output)}
+
+    assert (
+        "  Personal (this clone): none -- add one with `apm targets add <harness> --local`"
+    ) in lines
+    assert [name for name, row in rows.items() if row["scope"] == "personal"] == []
+
+
+def test_apm_targets_without_a_team_set_classifies_nothing(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "host-home" / ".cursor").mkdir(parents=True)
+    project = _repo(tmp_path / "p")
+    (project / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (project / "CLAUDE.md").write_text("# harness\n", encoding="utf-8")
+    monkeypatch.chdir(project)
+
+    table, listed = _listed()
+    assert table.exit_code == listed.exit_code == 0, table.output + listed.output
+    lines = table.output.splitlines()
+    rows = {row["target"]: row for row in json.loads(listed.output)}
+
+    assert not any("Personal (this clone)" in line or "Team (apm.yml)" in line for line in lines)
+    assert rows["claude"]["status"] == "active"
+    assert rows["cursor"]["status"] == "inactive"
+    assert {row["scope"] for row in rows.values()} == {None}
+
+
+def test_apm_targets_names_an_unreadable_personal_record_once_and_lists_no_personal_harness(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from apm_cli.commands.targets import targets
+    from apm_cli.install.overlay_state import state_path
+
+    (tmp_path / "host-home" / ".cursor").mkdir(parents=True)  # detection would find it
+    project = _team_project(tmp_path, monkeypatch)
+    record = state_path(project, create=True)
+    assert record is not None
+    record.write_bytes(b"{not json")
+    before = _tree(project)
+
+    table = CliRunner().invoke(targets, [])
+    listed = CliRunner().invoke(targets, ["--json"])
+
+    assert table.exit_code == listed.exit_code == 0, table.output + listed.output
+    warnings = [line for line in table.stderr.splitlines() if str(record) in line]
+    assert len(warnings) == 1 and "mv " in warnings[0], table.stderr
+    assert (
+        "  Personal (this clone): none -- this clone's personal harness record is "
+        "unreadable (see the warning)"
+    ) in table.stdout.splitlines()
+    rows = {row["target"]: row for row in json.loads(listed.stdout)}
+    assert [name for name, row in rows.items() if row["scope"] == "personal"] == []
+    assert record.read_bytes() == b"{not json"
+    assert _tree(project) == before
