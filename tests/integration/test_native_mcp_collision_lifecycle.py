@@ -1,4 +1,10 @@
-"""Installed-CLI contracts for Claude/Codex native connection collisions."""
+"""Installed-CLI contracts for Claude/Codex native connection collisions.
+
+Oracle gap (#6655): matching content alone cannot say which of two native keys APM
+wrote. The dual-key world (a registry server turned self-defined, plus a
+byte-identical copy at the other key) is pinned by
+test_a_pending_row_never_removes_a_separately_added_entry_at_its_other_key.
+"""
 
 from __future__ import annotations
 
@@ -960,6 +966,65 @@ def test_a_pending_row_keeps_its_original_native_key_across_a_declaration_change
     assert scenario.lock()._pending_mcp_retirements.get("claude", set()) == {
         "io.example/registered"
     }
+
+
+def test_a_pending_row_never_removes_a_separately_added_entry_at_its_other_key(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#6655 Copilot pending_retirement:282: the #4899 world, restored, where the user
+    also added the same entry under the self-defined key ``io.example/registered``.
+    Both keys match the pending fingerprint, so matching content cannot say which one
+    APM wrote: audit reports it unproven, and install keeps both entries and the
+    pending row. Once the copy is gone, the next install retires APM's entry."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    with _registry(scenario) as registry:
+        scenario.declare([{"name": "io.example/registered", "registry": registry.url}])
+        _success(scenario.install())
+    original = scenario.servers("claude")["registered"]
+    scenario.edit("claude", "registered", {**original, "url": "http://127.0.0.1:9/personal"})
+    document = tomlkit.parse(scenario.path("codex").read_text(encoding="utf-8"))
+    document["mcp_servers"].pop("registered")
+    scenario.path("codex").write_text(tomlkit.dumps(document), encoding="utf-8")
+    scenario.declare(
+        [
+            {
+                **_http("http://127.0.0.1:8000/registered"),
+                "name": "io.example/registered",
+                "targets": ["codex"],
+            }
+        ]
+    )
+    refused = scenario.install()
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    scenario.edit("claude", "registered", original)
+    scenario.edit("claude", "io.example/registered", original)
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+
+    audit = scenario.audit("--no-fail-fast")
+    result = scenario.install()
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    output = " ".join((result.stdout + result.stderr).split())
+    assert _REMOVES not in reported and _PENDING_NOTE not in reported, reported
+    assert "cannot confirm it is the entry APM wrote" in reported, reported
+    assert scenario.servers("claude").get("io.example/registered") == original, output
+    assert scenario.servers("claude").get("registered") == original, output
+    assert "Kept MCP server" in output, output
+    assert scenario.lock()._pending_mcp_retirements.get("claude", set()) == {
+        "io.example/registered"
+    }, output
+    # Without the copy only one key proves the fingerprint: the next install converges.
+    data = json.loads(scenario.path("claude").read_text(encoding="utf-8"))
+    del data["mcpServers"]["io.example/registered"]
+    scenario.path("claude").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    settled = scenario.install()
+
+    _success(settled)
+    assert "registered" not in scenario.servers("claude"), settled.stdout + settled.stderr
+    assert not scenario.lock()._pending_mcp_retirements.get("claude")
 
 
 @pytest.mark.parametrize("listed", [True, False], ids=["targets-listed", "targets-none"])
