@@ -6,6 +6,7 @@ line of advice as audit's context closes, and turns a clean exit into 1.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -862,6 +863,27 @@ def test_install_reads_and_writes_nothing_through_a_link_targets_linked_apm_modu
     assert not list(torn.parent.glob(f"{torn.name}.unreadable*")), result.output
 
 
+def _unpack_into_an_unfinished_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path, Path]:
+    """``(destination, its lockfile, a bundle elsewhere)``: an install died in the
+    destination; the bundle is never read, since the gate stops first."""
+    from apm_cli.install.unfinished_marker import marker_path
+
+    destination, _record = _unreadable_record(tmp_path, monkeypatch)
+    monkeypatch.setenv("CI", "true")
+    (destination / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    lock = destination / "apm.lock.yaml"
+    lock.write_bytes(b"lockfile_version: '1'\ndependencies: []\n")
+    marker_path(destination).parent.mkdir(parents=True)
+    marker_path(destination).touch()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    bundle = elsewhere / "bundle.tar.gz"
+    bundle.write_bytes(b"not read: the gate stops first")
+    return destination, lock, bundle
+
+
 @pytest.mark.parametrize(
     "spelling",
     [
@@ -881,23 +903,41 @@ def test_unpack_stops_on_an_unfinished_install_in_its_output_destination(
     folder it runs from and however Click is given D, and D's lockfile keeps its bytes.
     With no --output, D is the current folder."""
     from apm_cli.cli import cli
-    from apm_cli.install.unfinished_marker import marker_path
 
-    destination, _record = _unreadable_record(tmp_path, monkeypatch)
-    monkeypatch.setenv("CI", "true")
-    (destination / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
-    lock = destination / "apm.lock.yaml"
-    lock.write_bytes(b"lockfile_version: '1'\ndependencies: []\n")
-    marker_path(destination).parent.mkdir(parents=True)
-    marker_path(destination).touch()
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    bundle = elsewhere / "bundle.tar.gz"
-    bundle.write_bytes(b"not read: the gate stops first")
-    monkeypatch.chdir(destination if spelling is None else elsewhere)
+    destination, lock, bundle = _unpack_into_an_unfinished_install(tmp_path, monkeypatch)
+    monkeypatch.chdir(destination if spelling is None else bundle.parent)
     output = [] if spelling is None else spelling(str(destination))
 
     result = CliRunner().invoke(cli, ["unpack", str(bundle), *output])
+
+    assert result.exit_code == 1, result.output
+    assert "An interrupted" in result.output, result.output
+    assert lock.read_bytes() == b"lockfile_version: '1'\ndependencies: []\n"
+
+
+@pytest.mark.parametrize("through_link", [True, False], ids=["link-dotdot", "plain-path"])
+def test_unpack_stops_on_the_folder_its_output_resolves_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, through_link: bool
+) -> None:
+    """#6649 review (unfinished_install.py, _named_destination): with ``S/link`` pointing
+    at ``T/child``, ``--output S/link/..`` writes into T, since the OS resolves ``..``
+    after the link. The gate checks that folder (realpath, as ``--root``), not the S a
+    lexical normalization names; a plain path is gated as before."""
+    from apm_cli.cli import cli
+
+    destination, lock, bundle = _unpack_into_an_unfinished_install(tmp_path, monkeypatch)
+    output = str(destination)
+    if through_link:
+        if sys.platform == "win32":
+            pytest.skip("symlinks need privileges on Windows runners")
+        (destination / "child").mkdir()
+        side = tmp_path / "S"
+        side.mkdir()
+        (side / "link").symlink_to(destination / "child", target_is_directory=True)
+        output = os.path.join(str(side), "link", "..")
+    monkeypatch.chdir(bundle.parent)
+
+    result = CliRunner().invoke(cli, ["unpack", str(bundle), "--output", output])
 
     assert result.exit_code == 1, result.output
     assert "An interrupted" in result.output, result.output
