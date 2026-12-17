@@ -1,0 +1,19 @@
+{
+  "issue": 6907,
+  "pr": 6907,
+  "fixed_in": "Unreleased",
+  "summary": "With team targets [copilot] and an LSP dependency, apm install --target claude --runtime claude projected the services onto copilot (claude is this clone's personal harness) but kept claude as the runtime filter, so no LSP target was left: a false refusal whose remedy named the --target the user had passed. The projection owner now sets aside a --runtime naming a harness the team projection removed, for the service stage and both LSP preflights, and names why in one [i] line. Cost: none (one set difference of two target tuples per run).",
+  "failure_modes": [
+    "routing",
+    "outcome"
+  ],
+  "properties": [
+    "routing.authorized_targets_only",
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "the service-projection oracle never ran with --target and --runtime together",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_target_and_runtime_install_the_team_lsp_like_the_target_alone"
+  ],
+  "negative_control": "[target] (--target claude alone), [team-runtime] (--runtime copilot, a team harness) and [other-runtime] (--target claude --runtime cursor still refuses) are unchanged and pass at 6510506d src; [target-and-runtime] refused with rc 1 there"
+}
