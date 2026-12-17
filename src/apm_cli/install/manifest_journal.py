@@ -500,14 +500,8 @@ def restore_overwrites_user(path: Any) -> bool:
         return False  # not journaled here: the caller's own restore stands
     try:
         current = published_status(_resolved(named))
-        wrote = _WRITTEN.get(_write_token(current))  # equal bytes alone prove nothing
-        if wrote is None:
-            return True  # identity decides: not a file this command wrote
-        # Identity is inconclusive inside one change-time tick: the hash of the bytes this
-        # write produced decides; a save of different bytes, same size included, is the
-        # user's (#6664). A save of these very bytes loses nothing either way.
-        held = _regular_or_none(named)
-        return held is None or hashlib.sha256(held).hexdigest() != wrote
+        wrote = _WRITTEN.get(_write_token(current))  # a same-tick save: the hash decides (#6664)
+        return wrote is None or (held := _regular_or_none(named)) is None or _digest(held) != wrote
     except (FileNotFoundError, NotADirectoryError):
         return False
     except OSError as exc:
@@ -586,9 +580,7 @@ def _write_manifest(
         new_file_mode=umask_file_mode(target),
         normalize_line_endings=not exact,
         before_publish=before_publish,
-        written=lambda status: _WRITTEN.__setitem__(
-            _write_token(status), hashlib.sha256(data).hexdigest()
-        ),
+        written=lambda status: _WRITTEN.__setitem__(_write_token(status), _digest(data)),
     )
 
 

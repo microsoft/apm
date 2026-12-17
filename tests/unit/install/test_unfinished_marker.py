@@ -1416,3 +1416,32 @@ def test_an_attempt_that_names_no_write_leaves_no_marker_and_no_record(workspace
     assert not manifest_record_path(workspace).exists()
     journal.discard()
     assert not (workspace / "apm_modules").exists()
+
+
+def test_settling_under_another_apm_home_keeps_the_marker_a_killed_install_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """#6342 review (QL: a safety-gate bypass): an install killed under APM home A leaves
+    its record in A. An install of the same project under home B settles only B's
+    journals: the marker stays while A's entry is in it, so A's readers stay gated; A's
+    own settle then clears it."""
+    from apm_cli.core.scope import workspace_marked
+    from apm_cli.install.manifest_journal import forget_invocation_state
+
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "apm.yml").write_bytes(_PRIOR)
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home-a"))
+    killed = _begun(ManifestJournal(root / "apm.yml", root, _PRIOR, ["./x"]))  # never settles
+    assert manifest_record_path(root).is_file()
+    forget_invocation_state()
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home-b"))
+    ManifestJournal(root / "apm.yml", root, _PRIOR, ["./y"]).discard()
+    forget_invocation_state()
+
+    assert workspace_marked(root), "home B's settle removed the marker home A still needs"
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home-a"))
+    assert manifest_record_path(root).is_file()
+    killed.discard()  # home A settles: no home is left, so the marker goes
+    assert not workspace_marked(root)

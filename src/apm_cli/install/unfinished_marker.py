@@ -138,15 +138,18 @@ def mark(workspace: Path, record: Path | None = None) -> None:
                 raise OSError(errno.EMLINK, "an install marker is never hard-linked", str(path))
             if held is None:  # the entry is still the file opened, not one swapped in since
                 _refuse_linked_marker(path, opened)
+            # Its own lines, written whole: a short write never tears them, and a kill's
+            # unterminated tail never swallows them (#6649). The APM home whose journals
+            # the marker guards is always named, so another home's settle keeps it.
+            text = f"\n{_home_line()}\n"
             if record is not None:
-                # Its own line, written whole: a short write never tears it, and a kill's
-                # unterminated tail never swallows it (#6649).
-                line = memoryview(f"\n{os.path.abspath(record)}\n".encode())
-                while line:
-                    wrote = os.write(fd, line)
-                    if not wrote:
-                        raise OSError(errno.EIO, "the install marker took no bytes", str(path))
-                    line = line[wrote:]
+                text += f"{os.path.abspath(record)}\n"
+            line = memoryview(text.encode())
+            while line:
+                wrote = os.write(fd, line)
+                if not wrote:
+                    raise OSError(errno.EIO, "the install marker took no bytes", str(path))
+                line = line[wrote:]
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -326,6 +329,8 @@ def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:
         return  # apm_modules cannot be inspected: never act on it
     path = marker_path(workspace)
     try:
+        if _other_homes_kept(path):
+            return  # another APM home's journals may be left: its readers stay gated
         _unlink_marker(path)
         _note(workspace, False)
     except FileNotFoundError:
@@ -399,6 +404,55 @@ def settle(workspace: Path, manifest: Path, referent: str | None = None) -> None
     for folder in dict.fromkeys(folders):
         if _state(folder) is True:  # unmarked or linked: nothing of it to clear
             clear(folder, lambda folder=folder: journals_left(folder))
+
+
+_HOME = "home:"
+
+
+def _home_line() -> str:
+    from apm_cli.core.scope import get_apm_home
+
+    return f"{_HOME}{os.path.abspath(get_apm_home())}"
+
+
+def _other_homes_kept(path: Path) -> bool:
+    """Whether *path* still guards another APM home's journals (#6342 review): this home's
+    entry is dropped (one atomic replace) and the marker is kept. A marker naming no
+    home (an older APM's) or only this one is the caller's to remove."""
+    from apm_cli.install import read_set
+    from apm_cli.utils.path_security import folder_without_links, read_regular_file, rename_in
+
+    raw = read_regular_file(path)  # sealed-source-exempt: the install's own crash marker
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    mine = _home_line()
+    if not {line for line in lines if line.startswith(_HOME)} - {mine}:
+        return False
+    kept = "".join(f"{line}\n" for line in lines if line and line != mine).encode()
+    staged = path.with_name(f"{MARKER}.{os.getpid()}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    with (
+        folder_without_links(path.parent.parent, path.parent) as held,
+        read_set.holding(held, path.parent),
+    ):
+        fd = os.open(  # sealed-source-exempt: rewrites the install's own crash marker
+            staged if held is None else staged.name, flags, 0o644, dir_fd=held
+        )
+        try:
+            view = memoryview(kept)
+            while view:
+                wrote = os.write(fd, view)
+                if not wrote:
+                    raise OSError(errno.EIO, "the install marker took no bytes", str(path))
+                view = view[wrote:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        rename_in(held, staged, path)
+        if held is None:
+            _fsync_dir(path.parent)
+        else:
+            _fsync_fd(held)
+    return True
 
 
 def _unlink_marker(path: Path) -> None:
