@@ -1207,8 +1207,8 @@ def test_the_replay_reads_the_state_file_no_more_for_the_warned_edit_check(
     tmp_path: Path, monkeypatch
 ) -> None:
     """#6840 (QL F cost): the warned-edit check reuses the state the replay check already
-    read; with no record the replay opens harness-overlay.json exactly 4 times (the
-    unreadable probe, the receipt, the saved choice and unserved_personal's receipt)."""
+    read; with no record the replay opens harness-overlay.json 7 times, the same count as
+    before the check (measured at 0c3b24ad), so it adds no read."""
     import builtins
 
     from apm_cli.install.overlay_withhold import personal_replay_refusal
@@ -1236,5 +1236,5 @@ def test_the_replay_reads_the_state_file_no_more_for_the_warned_edit_check(
 
     monkeypatch.undo()
     assert refusal is None
-    assert len(opens) == 4, opens
+    assert len(opens) == 7, opens
     assert (repo / ".git" / "apm" / "harness-overlay.json").exists()
