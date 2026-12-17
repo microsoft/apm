@@ -141,3 +141,18 @@ def host_clock_known(device: int) -> bool:
     """What :func:`host_clock_of` already learned for *device* this process, else False
     (no statfs: a caller without a path never trusts an unexamined filesystem)."""
     return _HOST_CLOCK_BY_DEVICE.get(device, False)
+
+
+def token_proves(path: str | os.PathLike, status: os.stat_result, stamp, verified_at: int) -> bool:
+    """Whether *status* (``lstat`` of *path*) shows *stamp* unchanged and aged on a
+    filesystem this host's clock stamps: the bytes verified at *verified_at* still hold."""
+    if stamp_of(status) != tuple(stamp):
+        return False
+    return trusted(stamp, verified_at, host_clock=host_clock_of(path, status))
+
+
+def token_upgrades(stamp: tuple[int, ...], earlier: int, later: int) -> bool:
+    """Whether a racy verification at *earlier* gives way to an aged one at *later*, judged
+    with what this process already learned of *stamp*'s filesystem clock (no statfs)."""
+    host = bool(stamp) and host_clock_known(stamp[0])
+    return not trusted(stamp, earlier, host_clock=host) and trusted(stamp, later, host_clock=host)

@@ -477,18 +477,15 @@ def ignore_rules(project_root: Path, candidates: list[str]) -> dict | None:
 
 
 def _bytes_held(path: Path, entry: ReceiptEntry, status=None) -> bool:
-    """Whether *path* still holds *entry*'s bytes: an aged, unchanged stat token (from
-    *status*, the caller's own lstat, when given), else a hash."""
-    from apm_cli.utils.stat_token import host_clock_of, stamp_of, trusted
+    """Whether *path* holds *entry*'s bytes: an aged, unchanged token (of *status*), else a hash."""
+    from apm_cli.utils.stat_token import token_proves
 
     try:
         status = os.lstat(path) if status is None else status
     except OSError:
         return False
-    if stamp_of(status) == tuple(entry.stamp) and trusted(
-        entry.stamp, entry.verified_at, host_clock=host_clock_of(path, status)
-    ):
-        return True  # an aged, unchanged token on a host-clock filesystem: no hash
+    if token_proves(path, status, entry.stamp, entry.verified_at):
+        return True  # no hash
     return file_digest(path) == entry.sha256
 
 
@@ -755,7 +752,7 @@ def _settled_token(entry: ReceiptEntry, recorded: object, *, refresh: bool) -> R
     is written anyway) a racy recorded time gives way to this run's aged one."""
     from dataclasses import replace
 
-    from apm_cli.utils.stat_token import host_clock_known, trusted
+    from apm_cli.utils.stat_token import token_upgrades
 
     if not entry.stamp or not isinstance(recorded, dict):
         return entry
@@ -770,9 +767,7 @@ def _settled_token(entry: ReceiptEntry, recorded: object, *, refresh: bool) -> R
         # Same bytes, moved metadata: the recorded token stands (it no longer matches,
         # so the next adoption hashes) unless the receipt is written anyway.
         return entry if refresh else replace(entry, stamp=stamp, verified_at=earlier)
-    host = host_clock_known(stamp[0]) if stamp else False
-    upgrade = refresh and not trusted(stamp, earlier, host_clock=host)
-    upgrade = upgrade and trusted(stamp, entry.verified_at, host_clock=host)
+    upgrade = refresh and token_upgrades(stamp, earlier, entry.verified_at)
     return entry if upgrade else replace(entry, verified_at=earlier)
 
 
