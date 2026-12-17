@@ -726,6 +726,37 @@ def personal_replay_refusal(
     )
 
 
+def personal_retirement_pending(project_root: Path, receipt: dict | None = None) -> bool:
+    """Whether this clone's personal receipt still claims a package's file git does not
+    track: with no dependency declared, a plain install owes its retirement (a retry after
+    a denied cleanup, #6913; git that cannot say counts). *receipt*: one already read."""
+    from apm_cli.install.overlay_state import TrackingUnknownError, load_receipt, tracked_paths
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
+
+    try:
+        rows = load_receipt(project_root) if receipt is None else receipt
+    except OverlayStateUnreadable as error:  # named once; its bytes kept, nothing proven
+        name_unreadable(error)
+        return False
+    # Only a named package's claim: the project's own (".") and an owner-less row are not.
+    owed = {path for path, entry in rows.items() if entry.owner not in ("", ".")}
+    try:
+        return bool(owed and owed - tracked_paths(project_root, owed))
+    except TrackingUnknownError:
+        return True
+
+
+def _personal_work(project_root: Path, manifest, receipt: dict) -> str | None:
+    """Why a replay owes personal work a full run does, or ``None``."""
+    if unserved_personal(project_root, manifest) or unstated_receipt(project_root, manifest):
+        return "personal harness set changed"
+    if not manifest.get_all_apm_dependencies() and personal_retirement_pending(
+        project_root, receipt
+    ):
+        return "personal retirement pending"
+    return None
+
+
 def _readable_replay_refusal(
     project_root: Path, manifest, *, policy_constrains: bool, probe_home: bool
 ) -> str | None:
@@ -747,8 +778,8 @@ def _readable_replay_refusal(
         from apm_cli.models.apm_package import APMPackage
 
         manifest = APMPackage.from_apm_yml(manifest_file(project_root))
-    if unserved_personal(project_root, manifest) or unstated_receipt(project_root, manifest):
-        return "personal harness set changed"
+    if why := _personal_work(project_root, manifest, receipt):
+        return why
     from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.models.apm_package import package_target_selection
 
