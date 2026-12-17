@@ -88,6 +88,20 @@ def remove_created_manifest(manifest_path: Path, judged: tuple) -> None:
     unlink_in(None, manifest_path)
 
 
+def mark_kept(path: Path, workspace: Path, manifest: Path) -> None:
+    """Record that the user's save of *manifest* is the file now (#6649): the next replay
+    retires the record and names it, never restoring or removing anything. A record is
+    single-unit by construction: it names one apm.yml, while lockfile and deploy restores
+    live in the deploy journal, so retiring it drops no other restore. Only a record that
+    names *manifest* itself is marked."""
+    from apm_cli.install.manifest_journal import _load, _write
+
+    with contextlib.suppress(OSError, ValueError):  # no record to mark: nothing replays
+        record = _load(path, workspace)
+        if record["manifest"] == str(Path(os.path.abspath(manifest))):
+            _write(path, {**record, "kept": True})
+
+
 def keep_unrestored_snapshot(manifest_path: Path, snapshot: bytes, logger: Any) -> None:
     """Keep *snapshot* beside the link, which now names another file: never restore through it."""
     fd, kept = tempfile.mkstemp(prefix="apm-yml-before-install-", dir=str(manifest_path.parent))

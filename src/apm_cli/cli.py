@@ -616,6 +616,7 @@ _PROJECT_STATE_READERS = frozenset(
     | {"uninstall", "view", "info", "approve", "deny", "preview"}
     | {"export-patch", "targets", "publish", "lifecycle", "doctor", "find", "profile"}
     | {"config"}  # bare ``apm config`` prints the project's apm.yml; see :func:`_stops`
+    | {"unpack"}  # reads and writes its --output destination's state (#6649)
 )
 
 
@@ -683,14 +684,16 @@ def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
     the marker owners are imported (#6649): the current folder, the user workspace only
     when the command may read it (:func:`reads_user_workspace`), and any ``--root``,
     resolved as Click resolves it (realpath), and the folder each one's linked apm.yml
-    names. ``lock`` and ``update`` find their project in an ancestor: the full check.
+    names. ``lock`` and ``update`` find their project in an ancestor, and ``unpack``
+    writes into its ``--output`` however Click is given it: the full check, which reads
+    the destination only from Click's parsed value (#6649 :695).
     Cost: per probed project folder, one lstat of its apm.yml (a realpath more only for
     a link) and one lstat with no ``apm_modules``, two with one: 2-3 for a project
     command, which never probes APM home, 1-2 more with the user workspace, one realpath
     more per ``--root``; bounded by the folders the command names (the cwd and each
     explicit ``--root``), never per package. ``lock`` and ``update --dry-run`` take the
-    full check instead."""
-    if verb in ("lock", "update"):
+    full check instead; so does ``unpack``, at the cost of one Click parse."""
+    if verb in ("lock", "update", "unpack"):
         return True
     import os
     from pathlib import Path
