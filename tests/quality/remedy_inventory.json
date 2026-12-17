@@ -6256,10 +6256,11 @@
       ]
     },
     {
-      "id": "src/apm_cli/policy/shared_mcp_audit.py::_remedy | apm install --target {...}",
-      "command": "apm install --target {...}",
+      "id": "src/apm_cli/policy/shared_mcp_audit.py::_remedy | apm install{frozen}{selected}",
+      "command": "apm install{frozen}{selected}",
       "placeholders": [
-        "{...}"
+        "{frozen}",
+        "{selected}"
       ]
     },
     {
