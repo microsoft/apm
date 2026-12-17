@@ -4433,7 +4433,8 @@ def test_a_personal_file_apm_may_not_delete_is_kept_and_named_by_a_local_remove(
     text = " ".join((removed.stdout + removed.stderr).split())
     assert removed.returncode == 0, args
     assert personal.is_file(), args
-    assert text.count(f"Kept {rel}: APM may not delete it (permission denied).") == 1, args
+    assert text.count(f"Kept {rel}: the OS refused to delete it.") == 1, args
+    assert "Close any program that holds it open" in text, args
     state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
     assert rel in state["receipt"]["files"], args
 

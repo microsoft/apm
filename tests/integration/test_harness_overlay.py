@@ -373,8 +373,8 @@ def test_a_personal_file_apm_may_not_delete_is_kept_and_the_rest_still_retires(
     assert set(overlay.load_receipt(project)) == {denied}
     assert f"/{denied}" in _exclude(project).read_text(encoding="utf-8")
     assert [line for line in result.unknown_lines() if denied in line] == [
-        f"Kept {denied}: APM may not delete it (permission denied). "
-        "Make it and its folder writable, then run the install again."
+        f"Kept {denied}: the OS refused to delete it. Close any program that holds it open, "
+        "or make it and its folder writable, then run the install again."
     ]
 
 
