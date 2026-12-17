@@ -1583,12 +1583,8 @@ class SkillIntegrator(BaseIntegrator):
         )
 
     def _team_skills_changed(self, paths, project_root: Path, targets) -> int:
-        """Skills whose deployed bytes changed in ANY team skill root (J37).
-
-        A harness added to ``targets:`` gets its own copy while the first root is
-        converged; that copy is a change the package line announces. A copy in a
-        personal-only root is named on the personal line instead (#6608 R5).
-        """
+        """Skills whose bytes changed in ANY team skill root (J37: an added harness's copy
+        is announced); a personal-only root's copy is on the personal line (#6608 R5)."""
         changed = [p for p in paths if p in self._skill_changed_dirs]
         if not changed:
             return 0
@@ -1596,6 +1592,8 @@ class SkillIntegrator(BaseIntegrator):
             from apm_cli.integration.targets import active_targets
 
             targets = active_targets(project_root)
+        if not any(personal_writer(t.name) for t in targets):  # no root to resolve
+            return len({p.name for p in changed})
         sharers = skill_root_target_names(
             targets, lambda t: self._target_skills_root(t, project_root)
         )
