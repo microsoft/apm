@@ -1201,3 +1201,39 @@ class TestPairedNameFilterPerSkillsRoot:
         assert SkillIntegrator._paired_name_filter({"gamma"}, pairing, ("copilot",)) == (
             frozenset()
         )
+
+
+@pytest.mark.parametrize("target", ["copilot-cowork", "claude"])
+def test_a_promoted_skill_is_planned_under_the_root_the_writer_uses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """#6912 J10:18 (red at edbaa6a3): with APM_COPILOT_COWORK_SKILLS_DIR set, a sub-skill
+    package was planned and written under <root>/copilot-cowork/skills (the display
+    placeholder) while containment used the resolved Cowork folder, so the install failed.
+    Every destination sits under the profile's skills_deploy_path, the writer's root; a
+    static root (claude, no dynamic folder) is the control."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.models.apm_package import PackageType
+
+    cowork = tmp_path / "cowork-skills"
+    monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", str(cowork))
+    package = tmp_path / "pkg"
+    (package / ".apm" / "skills" / "p-skill").mkdir(parents=True)
+    (package / ".apm" / "skills" / "p-skill" / "SKILL.md").write_text(
+        "---\nname: p-skill\n---\nx\n"
+    )
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n")
+    profile = KNOWN_TARGETS[target].for_scope(user_scope=True)
+    assert profile is not None
+    home = tmp_path / "home"
+
+    planned = SkillIntegrator().verbatim_destinations(
+        _make_package_info(package, PackageType.APM_PACKAGE), home, [profile]
+    )
+
+    root = profile.skills_deploy_path(home)
+    assert planned, planned
+    assert all(path.is_relative_to(root) for path in planned), (root, sorted(planned))
+    assert all(source.is_file() for source in planned.values())
+    if target == "copilot-cowork":
+        assert root == cowork

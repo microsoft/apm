@@ -163,8 +163,7 @@ def _plan_skill_files(
         return {}
 
     def root_of(profile: TargetProfile) -> Path:
-        if selection.route == "bundle":
-            return project_root / profile.skills_rel_root
+        # The root both promotion routes write (Cowork's configured folder too).
         return SkillIntegrator._target_skills_root(profile, project_root)
 
     skills_root = root_of(target)

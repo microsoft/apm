@@ -294,19 +294,24 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
         raise SystemExit(2)
     project_root = Path.cwd()
     try:
+        excluded: list[tuple[str, str]] = []
         if action == "add":
-            harnesses, unchanged = harness_overlay.add_personal_target(project_root, names)
+            harnesses, unchanged = harness_overlay.add_personal_target(
+                project_root, names, excluded
+            )
             retired = None
         else:
             harnesses, unchanged, retired = harness_overlay.remove_personal_target(
-                project_root, names
+                project_root, names, excluded
             )
     except (TargetResolutionError, click.UsageError, ValueError) as exc:
-        _rich_error(str(exc))
+        _rich_error(str(exc), symbol="error")
         raise SystemExit(2) from exc
     except OverlayStateUnreadable as exc:  # never written over: it keeps its bytes
-        _rich_error(unreadable_line(exc))
+        _rich_error(unreadable_line(exc), symbol="error")
         raise SystemExit(2) from exc
+    for name, why in excluded:
+        _rich_info(f"{name} from your config's default target is {why}; not saved for this clone")
     state = "already one of your harnesses" if action == "add" else "not one of your harnesses"
     for name in unchanged:
         _rich_info(f"{name} is {state}; nothing changed for it")

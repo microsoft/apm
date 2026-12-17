@@ -7,6 +7,7 @@ harness_overlay.py (its 1000-line cap); harness_overlay re-exports these names.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 from apm_cli.install.overlay_state import in_git_checkout
@@ -239,3 +240,23 @@ def note_judged_targets(targets) -> None:
     memo = invocation_memo(_JUDGED)
     if memo is not None:
         memo["judged"] = frozenset(memo.get("judged", ())) | frozenset(targets or ())
+
+
+def team_read_roots(team: Iterable[str]) -> frozenset[str]:
+    """Project folders any team harness reads: its own root and its skill root."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    roots: set[str] = set()
+    for name in team:
+        target = KNOWN_TARGETS[name]
+        if target.root_dir:
+            roots.add(target.root_dir.rstrip("/"))
+        skills = target.primitives.get("skills")
+        deploy_root = getattr(skills, "deploy_root", None) if skills is not None else None
+        if deploy_root:
+            roots.add(deploy_root.rstrip("/"))
+    return frozenset(roots)
+
+
+def _under(path: str, root: str) -> bool:
+    return path == root or path.startswith(root + "/")

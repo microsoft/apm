@@ -3280,6 +3280,28 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/core/target_detection.py::refuse_personal_problems | apm install --target copilot-cowork --global --only=apm",
+      "command": "apm install --target copilot-cowork --global --only=apm",
+      "placeholders": [],
+      "catalog": [
+        "cowork-personal-user-scope"
+      ],
+      "step": "J10:18",
+      "outcome": "the printed user-scope install of APM packages deploys p-skill into the Cowork skills folder: $HOME/cowork-skills/p-skill/SKILL.md holds p-skill"
+    },
+    {
+      "id": "src/apm_cli/core/target_detection.py::refuse_personal_problems | apm install <package> --target copilot-cowork --global --only=apm",
+      "command": "apm install <package> --target copilot-cowork --global --only=apm",
+      "placeholders": [
+        "<package>"
+      ],
+      "catalog": [
+        "cowork-personal-package"
+      ],
+      "step": "J10:19",
+      "outcome": "the printed package form installs a local skill package the user manifest did not hold into the Cowork folder: $HOME/cowork-skills/cw-skill/SKILL.md holds its body"
+    },
+    {
       "id": "src/apm_cli/core/target_detection.py::resolve_effective_target_decision | apm config target",
       "command": "apm config target",
       "placeholders": []

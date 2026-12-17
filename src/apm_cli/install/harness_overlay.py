@@ -27,8 +27,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.install.overlay_services import (  # noqa: F401  (the overlay's public surface)
+    _under,
     is_personal_target,
     policy_decision,
+    team_read_roots,
     team_service_decision,
 )
 from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public surface)
@@ -314,33 +316,16 @@ def personal_targets(split: TargetSplit, choice: PersonalChoice) -> PersonalChoi
         return PersonalChoice((), choice.source)
     # The whole declared team, not this run's narrowed selection: a team harness
     # that --target skipped never turns personal (#6608 thread 8).
+    from apm_cli.core.target_detection import excluded_personal_defaults, refuse_personal_problems
+
     team_set = {*split.team, *(split.declared or ())}
     requested = tuple(name for name in split.outside if name not in team_set)
     if requested:
+        refuse_personal_problems(requested)  # what can run; a disabled one hits the flag gate
         return PersonalChoice(requested, SOURCE_FLAG)
-    return PersonalChoice(
-        tuple(name for name in choice.harnesses if name not in team_set), choice.source
-    )
-
-
-def team_read_roots(team: Iterable[str]) -> frozenset[str]:
-    """Project folders any team harness reads: its own root and its skill root."""
-    from apm_cli.integration.targets import KNOWN_TARGETS
-
-    roots: set[str] = set()
-    for name in team:
-        target = KNOWN_TARGETS[name]
-        if target.root_dir:
-            roots.add(target.root_dir.rstrip("/"))
-        skills = target.primitives.get("skills")
-        deploy_root = getattr(skills, "deploy_root", None) if skills is not None else None
-        if deploy_root:
-            roots.add(deploy_root.rstrip("/"))
-    return frozenset(roots)
-
-
-def _under(path: str, root: str) -> bool:
-    return path == root or path.startswith(root + "/")
+    names = [name for name in choice.harnesses if name not in team_set]
+    dropped = dict(excluded_personal_defaults(names, flag_gate=True))  # disabled: the flag gate
+    return PersonalChoice(tuple(name for name in names if name not in dropped), choice.source)
 
 
 def plan_personal(
@@ -456,23 +441,32 @@ def reconcile_writes(
 # --- apm targets add/remove <h> --local --------------------------------------
 
 
-def _personal_names(names: Iterable[str]) -> list[str]:
-    from apm_cli.core.target_detection import _validate_canonical_v2, canonical_target_token
+def _personal_names(names: Iterable[str], saved: Iterable[str] = ()) -> list[str]:
+    from apm_cli.core.target_detection import canonical_target_token, validate_personal_targets
 
     tokens = list(dict.fromkeys(canonical_target_token(str(n).strip().lower()) for n in names))
-    _validate_canonical_v2(tokens)
+    validate_personal_targets([t for t in tokens if t not in saved])  # a saved name stays removable
     return tokens
 
 
-def _current_personal(project_root: Path) -> list[str]:
+def _current_personal(project_root: Path, excluded: list | None = None) -> list[str]:
+    from apm_cli.core.target_detection import excluded_personal_defaults
+
     saved = read_saved_choice(project_root)
-    return list(saved if saved is not None else personal_choice(project_root).harnesses)
+    if saved is not None:
+        return list(saved)
+    inherited = personal_choice(project_root).harnesses
+    dropped = dict(excluded_personal_defaults(inherited))
+    (excluded if excluded is not None else []).extend(dropped.items())
+    return [name for name in inherited if name not in dropped]
 
 
-def add_personal_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
+def add_personal_target(
+    project_root: Path, names: Iterable[str], excluded: list | None = None
+) -> tuple[list[str], list[str]]:
     """Save *names* as this clone's harnesses; return the set and names already in it."""
     added = _personal_names(names)
-    current = _current_personal(project_root)
+    current = _current_personal(project_root, excluded)
     unchanged = [name for name in added if name in current]
     updated = sorted({*current, *added})
     save_choice(project_root, updated)
@@ -480,18 +474,16 @@ def add_personal_target(project_root: Path, names: Iterable[str]) -> tuple[list[
 
 
 def remove_personal_target(
-    project_root: Path, names: Iterable[str]
+    project_root: Path, names: Iterable[str], excluded: list | None = None
 ) -> tuple[list[str], list[str], RetireResult]:
     """Drop *names* from this clone's harnesses and retire only their files."""
-    removed = _personal_names(names)
-    current = _current_personal(project_root)
+    current = _current_personal(project_root, excluded)  # a default only decides what stays
+    removed = _personal_names(names, saved=read_saved_choice(project_root) or ())
     unchanged = [name for name in removed if name not in current]
     updated = sorted(name for name in current if name not in removed)
     save_choice(project_root, updated)
-    # A harness the developer removed is never suggested again on this clone.
-    _write_hinted(project_root, _read_hinted(project_root) | set(removed))
-    # A shared file (e.g. .agents/skills) stays while another harness still uses it.
-    receipt = {
+    _write_hinted(project_root, _read_hinted(project_root) | set(removed))  # never re-suggested
+    receipt = {  # A shared file (e.g. .agents/skills) stays while another harness still uses it.
         path: _without_consumers(entry, set(removed))
         for path, entry in load_receipt(project_root).items()
     }
@@ -635,7 +627,13 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     _after_commit(ctx, lambda: promote_personal(ctx.project_root, split.team))
     _remember_left_team(ctx.project_root, split.team)
     saved = read_saved_choice(ctx.project_root)
-    personal = personal_targets(split, personal_choice(ctx.project_root))
+    from apm_cli.core.target_detection import eligible_personal_targets, excluded_personal_defaults
+
+    choice = personal_choice(ctx.project_root)
+    personal = personal_targets(split, choice)
+    outside = [n for n in choice.harnesses if n not in {*split.team, *(split.declared or ())}]
+    for name, why in excluded_personal_defaults(outside, flag_gate=True) if ctx.logger else ():
+        _record_hint(ctx, f"{name} is {why}; not deployed as one of your harnesses")
     if saved is not None and ctx.logger:
         hints = new_harness_hints(
             ctx.project_root, saved, split.team, detected_choice(ctx.project_root)
@@ -645,7 +643,9 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     if not personal.harnesses:
         return ()
     if saved is None and personal.source != SOURCE_FLAG:  # kept only if the install commits
-        _after_commit(ctx, lambda h=personal.harnesses: save_choice(ctx.project_root, h))
+        kept = eligible_personal_targets(personal.harnesses)  # never a disabled default
+        if kept:  # an empty save would override the config default even once enabled
+            _after_commit(ctx, lambda h=kept: save_choice(ctx.project_root, h))
     harnesses = _withhold_tracked_merges(ctx, personal.harnesses)
     if not harnesses:
         return ()

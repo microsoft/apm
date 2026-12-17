@@ -17,6 +17,7 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -27,6 +28,7 @@ from tests.lifecycle import driver
 from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
+from tests.utils.copilot_app_db import seed_copilot_app_db
 from tests.utils.lifecycle_evidence import expect_output_violation
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
@@ -192,6 +194,240 @@ def test_a_package_install_with_a_personal_target_never_claims_the_files_unchang
     assert "are unchanged" not in text, args
     flag = "--target cursor is not written to apm.yml or apm.lock.yaml."
     assert text.count(flag) == 1, args
+
+
+def _saved_choice(dev: Dev) -> list[str] | None:
+    state = dev.project / ".git" / "apm" / "harness-overlay.json"
+    return json.loads(state.read_text("utf-8")).get("choice") if state.is_file() else None
+
+
+def test_an_enabled_experimental_harness_can_be_a_personal_target(tmp_path: Path) -> None:
+    # #6607 Copilot thread 4 (red at ebc140b8: exit 2): `targets add --local` checked the
+    # stable-only target set, so an experimental harness the user enabled, which
+    # `install --target` and the team editor accept, could not be saved for one clone.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    enabled = bob.apm("experimental", "enable", "openclaw")
+    assert enabled.returncode == 0, _args(bob, enabled)
+
+    added = bob.apm("targets", "add", "openclaw", "--local")
+
+    assert added.returncode == 0, _args(bob, added)
+    assert "openclaw" in (_saved_choice(bob) or []), _args(bob, added)
+
+
+def test_a_user_scope_only_harness_is_refused_as_a_personal_target(tmp_path: Path) -> None:
+    # #6912 Copilot (harness_overlay:463; red at 47ad5a52: exit 0 and copilot-cowork saved):
+    # `targets add --local` saved Cowork, which deploys at user scope only, so a project
+    # install planned skills under its placeholder folder. Refused with the user-scope
+    # remedy; the enabled openclaw cell above is the negative control (project scope).
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    enabled = bob.apm("experimental", "enable", "copilot-cowork")
+    assert enabled.returncode == 0, _args(bob, enabled)
+
+    added = bob.apm("targets", "add", "copilot-cowork", "--local")
+
+    text = added.stdout + added.stderr
+    assert added.returncode == 2, _args(bob, added)
+    assert "requires --global (user scope)" in text, _args(bob, added)
+    assert "apm install --target copilot-cowork --global --only=apm" in text, _args(bob, added)
+    assert _saved_choice(bob) is None, _args(bob, added)
+
+
+def test_a_database_backed_harness_is_refused_as_a_personal_target(tmp_path: Path) -> None:
+    # #6912 Copilot (target_detection:1257; red at edbaa6a3: exit 0 and copilot-app saved):
+    # copilot-app writes workflows as database rows the personal overlay cannot record or
+    # remove, so `targets remove --local` would leave them behind. Refused by the profile's
+    # external locator; the enabled openclaw cell above is the negative control.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    enabled = bob.apm("experimental", "enable", "copilot-app")
+    assert enabled.returncode == 0, _args(bob, enabled)
+
+    added = bob.apm("targets", "add", "copilot-app", "--local")
+
+    text = added.stdout + added.stderr
+    assert added.returncode == 2, _args(bob, added)
+    assert "deployed outside the project tree" in text, _args(bob, added)
+    assert "declare it in apm.yml targets: as a team harness" in text, _args(bob, added)
+    assert _saved_choice(bob) is None, _args(bob, added)
+
+
+def test_a_database_backed_harness_installs_as_a_team_harness(tmp_path: Path) -> None:
+    # The refusal above names a team harness as the remedy: it holds. With copilot-app
+    # enabled and declared in apm.yml targets:, a project install writes its workflow.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    database = seed_copilot_app_db(ana.home / ".copilot" / "data.db")
+    assert ana.apm("experimental", "enable", "copilot-app").returncode == 0
+    ana.write("packages/flow/apm.yml", "name: flow\nversion: 1.0.0\n")
+    ana.write(
+        "packages/flow/.apm/prompts/hello.prompt.md",
+        "---\ndescription: Hi\ninterval: manual\n---\nSay hi.\n",
+    )
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude, copilot-app]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/flow\n",
+    )
+
+    installed = ana.apm("install")
+
+    assert installed.returncode == 0, _args(ana, installed)
+    prompts = _workflow_prompts(database)
+    assert any("Say hi." in prompt for prompt in prompts), (prompts, _args(ana, installed))
+
+
+def _workflow_prompts(database: Path) -> list[str]:
+    with contextlib.closing(sqlite3.connect(str(database))) as connection:
+        return [row[0] for row in connection.execute("SELECT prompt FROM workflows")]
+
+
+def _app_project(world: TeamWorld) -> tuple[Dev, Path]:
+    """Ana's team project (claude) with a workflow prompt, copilot-app enabled for her."""
+    ana = world.dev("ana", harness="claude")
+    database = seed_copilot_app_db(ana.home / ".copilot" / "data.db")
+    assert ana.apm("experimental", "enable", "copilot-app").returncode == 0
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/flow/apm.yml", "name: flow\nversion: 1.0.0\n")
+    ana.write(
+        "packages/flow/.apm/prompts/hello.prompt.md",
+        "---\ndescription: Hi\ninterval: manual\n---\nSay hi.\n",
+    )
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/flow\n",
+    )
+    return ana, database
+
+
+def test_a_database_backed_harness_is_refused_as_a_stated_personal_target(
+    tmp_path: Path,
+) -> None:
+    # #6912 Copilot (target_detection:1282; red at 43c529e8: exit 0, a workflow row the
+    # personal receipt cannot track): --target copilot-app outside the team installed it
+    # as a personal harness. Refused by the same check as `targets add --local`.
+    ana, database = _app_project(TeamWorld(tmp_path))
+
+    installed = ana.apm("install", "--target", "claude,copilot-app")
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode != 0, _args(ana, installed)
+    assert "deployed outside the project tree" in text, _args(ana, installed)
+    assert _workflow_prompts(database) == [], _args(ana, installed)
+
+
+def test_a_database_backed_default_is_never_deployed_as_a_personal_harness(
+    tmp_path: Path,
+) -> None:
+    # #6912 Copilot (target_detection:1282; red at 43c529e8: a workflow row written and
+    # copilot-app saved for the clone): an enabled copilot-app config default became a
+    # personal harness. It is left out, named once, and no row is written; declared as a
+    # team harness it installs (test_a_database_backed_harness_installs_as_a_team_harness).
+    ana, database = _app_project(TeamWorld(tmp_path))
+    assert ana.apm("config", "set", "target", "copilot-app").returncode == 0
+
+    installed = ana.apm("install")
+
+    text = installed.stdout + installed.stderr
+    hint = "copilot-app is deployed outside the project tree; not deployed as one of your harnesses"
+    assert installed.returncode == 0, _args(ana, installed)
+    assert text.count(hint) == 1, _args(ana, installed)
+    assert _workflow_prompts(database) == [], _args(ana, installed)
+    assert "copilot-app" not in (_saved_choice(ana) or []), _args(ana, installed)
+
+
+@pytest.mark.parametrize("action", ["add", "remove"])
+def test_an_ineligible_default_is_named_and_never_saved_for_the_clone(
+    tmp_path: Path, action: str
+) -> None:
+    # #6912 Copilot (harness_overlay:463; red at edbaa6a3: copilot-cowork saved, no note):
+    # with no saved choice, an enabled Cowork inherited from `config set target` was saved
+    # by a --local edit of ANOTHER harness, though adding Cowork is refused. It is left out
+    # of the saved choice and named once.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    for step in (
+        ("experimental", "enable", "copilot-cowork"),
+        ("config", "set", "target", "copilot-cowork"),
+    ):
+        done = bob.apm(*step)
+        assert done.returncode == 0, _args(bob, done)
+
+    edited = bob.apm("targets", action, "cursor", "--local")
+
+    text = edited.stdout + edited.stderr
+    note = "copilot-cowork from your config's default target is user-scope only; not saved for this clone"
+    saved = _saved_choice(bob)
+    assert edited.returncode == 0, _args(bob, edited)
+    assert text.count(note) == 1, _args(bob, edited)
+    assert saved is not None and "copilot-cowork" not in saved, (saved, _args(bob, edited))
+    assert ("cursor" in saved) is (action == "add"), (saved, _args(bob, edited))
+
+
+def test_a_saved_experimental_harness_stays_removable_after_its_flag_is_off(
+    tmp_path: Path,
+) -> None:
+    # #6912 Copilot review (harness_overlay._personal_names): the flag gate also ran for
+    # `targets remove --local`, so a harness saved while enabled could not be removed once
+    # its flag was off. A saved name is removable; adding still needs the flag.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    for step in (("experimental", "enable", "openclaw"), ("targets", "add", "openclaw", "--local")):
+        done = bob.apm(*step)
+        assert done.returncode == 0, _args(bob, done)
+    saved = _saved_choice(bob)
+    assert saved is not None and "openclaw" in saved, _args(bob, done)
+    disabled = bob.apm("experimental", "disable", "openclaw")
+    assert disabled.returncode == 0, _args(bob, disabled)
+
+    removed = bob.apm("targets", "remove", "openclaw", "--local")
+
+    assert removed.returncode == 0, _args(bob, removed)
+    # #6912 Copilot (test :239): the choice stays saved, the explicit reduced set; an
+    # absent choice would fall back to config or detection on the next install.
+    assert _saved_choice(bob) == [name for name in saved if name != "openclaw"], _args(bob, removed)
+
+
+def test_a_disabled_experimental_config_default_is_refused_for_a_local_remove(
+    tmp_path: Path,
+) -> None:
+    # #6912 Copilot (harness_overlay:489; red at 3944022e: exit 0 and a saved choice):
+    # with no saved choice, a `config set target` default stood in for the saved names, so
+    # `remove --local` skipped the flag gate for a disabled experimental harness and wrote
+    # a clone override. Only names saved in this clone are exempt.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("config", "set", "target", "openclaw").returncode == 0
+
+    removed = bob.apm("targets", "remove", "openclaw", "--local")
+
+    assert removed.returncode == 2, _args(bob, removed)
+    assert "Unknown target 'openclaw'" in removed.stdout + removed.stderr, _args(bob, removed)
+    assert _saved_choice(bob) is None, _args(bob, removed)
+
+
+def test_a_disabled_experimental_harness_is_still_refused_as_a_personal_target(
+    tmp_path: Path,
+) -> None:
+    # Negative control for the cell above: with its flag off, openclaw stays an
+    # unknown target for --local too, exits 2 and saves nothing.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+
+    added = bob.apm("targets", "add", "openclaw", "--local")
+
+    assert added.returncode == 2, _args(bob, added)
+    assert _saved_choice(bob) is None, _args(bob, added)  # not even an empty choice
 
 
 def test_a_ci_install_leaves_a_saved_personal_target_untouched(tmp_path: Path) -> None:
@@ -4554,12 +4790,26 @@ def test_a_disabled_experimental_harness_is_never_deployed_personally(
         result = bob.apm("install")
 
     args = _args(bob, result)
+    text = result.stdout + result.stderr
     grok = bob.project / ".grok"
     written = sorted(p for p in grok.rglob("*") if p.is_file()) if grok.exists() else []
     assert result.returncode == 0, args
     assert written == [], (written, args)
-    hints = (result.stdout + result.stderr).count("apm experimental enable grok-cloud")
-    assert hints == 1, args
+    assert text.count("apm experimental enable grok-cloud") == 1, args
+    # #6912 review (harness_overlay:323/638, red at 0cd6acea): the run is not refused, the
+    # flag gate's hint is the one line about grok-cloud, and the clone never saves it.
+    assert "not an enabled target" not in text and "Unknown target" not in text, args
+    if spelling == "flag":
+        assert "grok-cloud" not in (_saved_choice(bob) or []), args
+        return
+    # #6912 review (harness_overlay:647, red at f3028bf8: `choice: []` saved): no choice is
+    # saved, so once the flag is on the configured default deploys on the next install.
+    assert _saved_choice(bob) is None, args
+    assert bob.apm("experimental", "enable", "grok-cloud").returncode == 0
+    retried = bob.apm("install")
+    deployed = sorted(p for p in grok.rglob("*") if p.is_file()) if grok.exists() else []
+    assert retried.returncode == 0, _args(bob, retried)
+    assert deployed, _args(bob, retried)
 
 
 def test_a_home_harness_installed_after_a_team_only_install_is_never_replayed_past(

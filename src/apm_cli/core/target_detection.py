@@ -1266,6 +1266,89 @@ def _validate_canonical_v2(tokens: list[str]) -> None:
             )
 
 
+def validate_manifest_targets(tokens: list[str]) -> None:
+    """Refuse each token apm.yml could not declare now (#6607): the stable targets pass, an
+    experimental one only while its flag is on (apm_yml.is_manifest_target, as --target and
+    the team editor gate it); any other name keeps the unknown-target refusal."""
+    from apm_cli.core.apm_yml import is_manifest_target
+
+    _validate_canonical_v2([token for token in tokens if not is_manifest_target(token)])
+
+
+def personal_target_problem(token: str) -> str | None:
+    """Why *token* cannot be a clone's personal harness, or None (#6912 review): a
+    user-scope-only harness (Cowork) cannot deploy into the project, and one that deploys
+    through an external locator (copilot-app's database rows) writes outputs the personal
+    overlay cannot record or remove. The profile decides; there is no name list."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    profile = KNOWN_TARGETS.get(token)
+    if profile is None:
+        return None
+    if not profile.project_scope_supported:
+        return "user-scope only"
+    if profile.external_locator_encoder is not None:
+        return "deployed outside the project tree"
+    return None
+
+
+def validate_personal_targets(tokens: list[str]) -> None:
+    """:func:`validate_manifest_targets`, then refuse each :func:`personal_target_problem`."""
+    validate_manifest_targets(tokens)
+    refuse_personal_problems(tokens)
+
+
+def refuse_personal_problems(tokens: Iterable[str]) -> None:
+    """Refuse each enabled token :func:`personal_target_problem` names (a disabled
+    experimental one is left to install's flag gate, which skips it with the hint)."""
+    from apm_cli.core.apm_yml import is_manifest_target
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.remediation import COWORK_PERSONAL_PACKAGE, COWORK_PERSONAL_USER_SCOPE
+
+    for token in (t for t in tokens if is_manifest_target(t)):
+        problem = personal_target_problem(token)
+        if problem == "user-scope only":
+            raise TargetResolutionError(
+                f"The '{token}' target requires --global (user scope); a --local harness "
+                "deploys into this project. A --global install deploys your user manifest's "
+                "packages: "
+                + COWORK_PERSONAL_USER_SCOPE.sentence()
+                + " "
+                + COWORK_PERSONAL_PACKAGE.sentence()
+            )
+        if problem:
+            raise TargetResolutionError(
+                f"The '{token}' target is {problem}, which a --local harness cannot record "
+                "or remove; declare it in apm.yml targets: as a team harness instead."
+            )
+
+
+def excluded_personal_defaults(
+    names: Iterable[str], *, flag_gate: bool = False
+) -> list[tuple[str, str]]:
+    """(name, reason) for each inherited name (an `apm config` target default) that a clone
+    may not save as its own: the same checks as an added name (#6912 review). With
+    *flag_gate* a disabled one is left out: install's flag gate names it with its hint."""
+    from apm_cli.core.apm_yml import is_manifest_target
+
+    out = []
+    for name in names:
+        if flag_gate and not is_manifest_target(name):
+            continue
+        reason = None if is_manifest_target(name) else "not an enabled target"
+        reason = reason or personal_target_problem(name)
+        if reason:
+            out.append((name, reason))
+    return out
+
+
+def eligible_personal_targets(names: Iterable[str]) -> list[str]:
+    """*names* without the :func:`excluded_personal_defaults` ones."""
+    names = list(names)
+    excluded = {name for name, _ in excluded_personal_defaults(names)}
+    return [name for name in names if name not in excluded]
+
+
 #: Provenance label when install falls back to the lockfile's recorded targets.
 RECORDED_TARGETS_SOURCE = "apm.lock.yaml recorded targets"
 
