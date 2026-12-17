@@ -1222,6 +1222,111 @@ def test_personal_files_rendered_for_another_revision_never_replay(
     assert (tmp_path / ".cursor" / "rules" / "r.md").read_text(encoding="utf-8") == "rule\n"
 
 
+def _team_only_record():
+    raw = hashlib.sha256(b"team\n").hexdigest()
+    return {"v": 1, "files": {_TEAM_FILE: [raw, raw]}, "ascii_only": True, "body": []}
+
+
+@pytest.mark.parametrize("personal", [True, False], ids=["personal-clone", "team-only-clone"])
+def test_a_team_only_record_never_stands_in_for_this_clones_personal_files(
+    tmp_path: Path, personal: bool
+) -> None:
+    """#6616 (Copilot diff_apply:170, QL alpha): another clone (no personal harness)
+    cached a team-only record for the new revision. A clone with personal harnesses
+    always takes the personal path, so the record never skips the revision and receipt
+    proofs; a clone without one replays from the team-only record as before."""
+    if personal:
+        lock, targets, _ = _overlay_replay(tmp_path)
+    else:
+        targets = _personal_clone(tmp_path, "claude", [], [])
+        lock = _lock(**{"o/p": {_TEAM_FILE: _digest(b"team\n")}})
+    lock.dependencies["o/p"].resolved_commit = "c" * 40
+    record = _team_only_record()
+    deploy = SimpleNamespace(package_record=lambda *_args: record)
+
+    if personal:
+        with pytest.raises(Decline, match="revision"):
+            diff_apply._package_records(lock, targets, deploy, tmp_path)
+        assert (tmp_path / ".cursor" / "rules" / "r.md").read_text(encoding="utf-8") == "rule\n"
+    else:
+        assert list(diff_apply._package_records(lock, targets, deploy, tmp_path)) == ["o/p"]
+        assert not (tmp_path / ".cursor").exists()
+
+
+def _write_real_lock(root: Path, commits: dict[str, str]):
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    lock = LockFile()
+    for url, commit in commits.items():
+        lock.add_dependency(
+            LockedDependency(
+                repo_url=url, host="github.com", resolved_commit=commit, content_hash=_CH
+            )
+        )
+    lock.write(root / "apm.lock.yaml")
+    return LockFile.read(root / "apm.lock.yaml")
+
+
+_CH = "sha256:" + "e" * 64
+
+
+@pytest.mark.parametrize("run", ["named-install", "full-install"])
+def test_a_committed_run_advances_only_the_packages_it_deployed(tmp_path: Path, run: str) -> None:
+    """#6616 (Copilot overlay_revisions:53, QL beta): after pulling new revisions of a
+    and b, ``apm install a`` deploys only a, so b keeps the revision its personal files
+    still hold; a full run advances both; a package gone from the lock loses its note."""
+    from apm_cli.install.overlay_revisions import (
+        note_committed_revisions,
+        note_rendered,
+        package_revision,
+        rendered_revision,
+    )
+
+    _personal_clone(tmp_path, "claude", ["cursor"], ["cursor"])
+    old = _write_real_lock(tmp_path, {"o/a": "1" * 40, "o/b": "2" * 40, "o/gone": "3" * 40})
+    note_rendered(tmp_path, old.dependencies)
+    new = _write_real_lock(tmp_path, {"o/a": "4" * 40, "o/b": "5" * 40})
+    key_a, key_b = sorted(new.dependencies)
+    deployed = {key_a} if run == "named-install" else {key_a, key_b}
+
+    note_committed_revisions(tmp_path, deployed=frozenset(deployed))
+
+    expected_b = new.dependencies[key_b] if run == "full-install" else old.dependencies[key_b]
+    assert rendered_revision(tmp_path, key_a) == package_revision(new.dependencies[key_a])
+    assert rendered_revision(tmp_path, key_b) == package_revision(expected_b)
+    assert rendered_revision(tmp_path, next(k for k in old.dependencies if "gone" in k)) is None
+    assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
+def test_the_rendered_revisions_are_read_once_per_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6616 (Copilot overlay_revisions:40, QL gamma): the replay asks once per package;
+    the note is read once per command and looked up in O(1). A write in the same
+    command is seen by the next lookup (the memo is invalidated where it is written)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install import overlay_state_file
+    from apm_cli.install.overlay_revisions import note_rendered, rendered_revision
+
+    _personal_clone(tmp_path, "claude", ["cursor"], ["cursor"])
+    lock = _lock(**{"o/a": {}, "o/b": {}})
+    note_rendered(tmp_path, lock.dependencies)
+    reads = []
+    real = overlay_state_file.load_state
+    monkeypatch.setattr(overlay_state_file, "load_state", lambda p: reads.append(p) or real(p))
+
+    with invocation_scope():
+        first = [rendered_revision(tmp_path, key) for key in ("o/a", "o/b")]
+        counted = len(reads)
+        lock.dependencies["o/b"].resolved_commit = "f" * 40
+        note_rendered(tmp_path, lock.dependencies)
+        after = rendered_revision(tmp_path, "o/b")
+
+    assert first[0] is not None and first[1] is not None
+    assert counted == 1, reads
+    assert after is not None and after.startswith("f" * 40)
+
+
 def _edit_personal(root: Path) -> None:
     (root / ".cursor" / "rules" / "r.md").write_text("edited\n", encoding="utf-8")
 

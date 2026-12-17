@@ -471,7 +471,11 @@ def publish_established(ctx) -> None:
         _after_commit(ctx, lambda: note_served(ctx.project_root, served))
         from apm_cli.install.overlay_revisions import note_committed_revisions
 
-        _after_commit(ctx, lambda: note_committed_revisions(ctx.project_root))
+        def note_revisions() -> None:  # only the packages this run deployed (#6616)
+            deployed = frozenset(getattr(ctx, "package_deployed_files", None) or {})
+            note_committed_revisions(ctx.project_root, deployed=deployed)
+
+        _after_commit(ctx, note_revisions)
     publish_personal(ctx)
 
 

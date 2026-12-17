@@ -20,9 +20,14 @@ from typing import Any
 _PROVEN = "diff-apply-personal-proven"
 
 
-def personal_record(project_root: Path | None, dep: Any, targets: Any, deploy: Any) -> dict:
-    """The record the full run keyed for *dep* under the team's and this clone's
-    personal harnesses, once every receipted personal file is proven; else ``Decline``."""
+def personal_record(
+    project_root: Path | None, dep: Any, targets: Any, deploy: Any, team_record: Any = None
+) -> dict:
+    """The record a replay may use for *dep*, else ``Decline``. With no personal harness,
+    the *team_record* keyed under the team's targets when it binds the lock. With one,
+    always the record the full run keyed under the team's and this clone's personal
+    harnesses, once the revision and every receipted personal file are proven: another
+    clone's team-only record never stands in for this clone's personal files (#6616)."""
     from apm_cli.cache.deploy_store import record_matches
     from apm_cli.core.scope import InstallScope
     from apm_cli.install.diff_apply import Decline
@@ -30,7 +35,10 @@ def personal_record(project_root: Path | None, dep: Any, targets: Any, deploy: A
 
     team = [str(getattr(target, "name", target)) for target in targets]
     personal = [name for name in _personal_names(project_root) if name not in team]
+    hashes = getattr(dep, "deployed_file_hashes", None) or {}
     if not personal:
+        if record_matches(team_record, hashes):
+            return team_record
         raise Decline("no matching package record")
     record = deploy.package_record(
         dep.repo_url,
@@ -40,7 +48,7 @@ def personal_record(project_root: Path | None, dep: Any, targets: Any, deploy: A
         get_version(),
         InstallScope.PROJECT,
     )
-    if not record_matches(record, getattr(dep, "deployed_file_hashes", None) or {}):
+    if not record_matches(record, hashes):
         raise Decline("no matching package record")
     _prove_revision(project_root, dep)
     _prove_receipt(project_root)
@@ -67,9 +75,26 @@ def _prove_revision(project_root: Path | None, dep: Any) -> None:
 
 def _personal_names(project_root: Path | None) -> tuple[str, ...]:
     """This clone's personal harnesses now: the selection the replay announces
-    (``fast_output._selection``), with no untracked-folder git probe."""
+    (``fast_output._selection``), with no untracked-folder git probe. Asked for every
+    package, so it is decided once per command."""
     if project_root is None:
         return ()
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_NAMES)
+    key = os.fspath(project_root)
+    if memo is not None and key in memo:
+        return memo[key]
+    names = _selected_personal(project_root)
+    if memo is not None:
+        memo[key] = names
+    return names
+
+
+_NAMES = "diff-apply-personal-names"
+
+
+def _selected_personal(project_root: Path) -> tuple[str, ...]:
     from apm_cli.core.scope import manifest_file
     from apm_cli.install.diff_apply import Decline
     from apm_cli.install.harness_overlay import personal_choice, personal_targets
@@ -78,10 +103,12 @@ def _personal_names(project_root: Path | None) -> tuple[str, ...]:
     from apm_cli.models.apm_package import APMPackage
 
     try:
+        choice = personal_choice(project_root, probe_untracked=False)
+        if not choice.harnesses:
+            return ()  # no personal harness: no team inference (no git) on this path
         split = manifest_split(project_root, APMPackage.from_apm_yml(manifest_file(project_root)))
         if split is None:
             return ()
-        choice = personal_choice(project_root, probe_untracked=False)
         return tuple(personal_targets(split, choice).harnesses)
     except OverlayStateUnreadable:
         raise Decline("personal harness record unreadable") from None
