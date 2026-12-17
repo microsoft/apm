@@ -64,10 +64,10 @@ def _edit_in_place(data: Any, targets: list[str]) -> None:
     def token(item: Any) -> str:
         return canonical_target_token(str(item).strip().lower())
 
-    drop_sequence_items(data, "targets", lambda item: token(item) in targets)
     declared = data["targets"]  # architecture-authority-exempt: team-set-writer
-    kept = {token(item) for item in declared}
-    declared.extend(name for name in targets if name not in kept)
+    kept = {token(item) for item in declared if token(item) in targets}
+    added = [name for name in targets if name not in kept]
+    drop_sequence_items(data, "targets", lambda item: token(item) in targets, added)
 
 
 def _declares_no_team(declaration: ManifestTargetDeclaration) -> bool:
