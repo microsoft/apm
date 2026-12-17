@@ -1,0 +1,56 @@
+# J30 A broken local dependency graph keeps stale files until the printed install, nightly
+# (#6617, #6277 lane 3). Schema: test_journeys.py. Local package ./a depends on
+# its nested ./b; a hand-edited lock names a parent of ./b that does not exist.
+schema: 1
+id: J30
+persona: consumer
+title: Local dependency graph repair
+docs: [consumer/install-packages.md]
+world:
+  project: empty
+  git: init
+  setup:
+    - "apm init -y --target claude"
+steps:
+  - n: 1
+    edit:
+      - {append: a/apm.yml, text: "name: a\nversion: 1.0.0\ndependencies:\n  apm:\n    - ./b\n"}
+      - {append: a/.apm/skills/sa/SKILL.md, text: "---\nname: sa\ndescription: A.\n---\nA.\n"}
+      - {append: a/b/apm.yml, text: "name: b\nversion: 1.0.0\n"}
+      - {append: a/b/.apm/skills/sb/SKILL.md, text: "---\nname: sb\ndescription: B.\n---\nB.\n"}
+    run: [apm install ./a]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, .gitattributes, .gitignore, apm_modules/, .claude/skills/sa/SKILL.md, .claude/skills/sb/SKILL.md]
+    forbidden_lines: ["[x]"]
+  # Step 2: ./a stops shipping skill sa.
+  - n: 2
+    run: [rm -rf a/.apm/skills/sa]
+    exit: 0
+    files: [a/.apm/skills/sa/SKILL.md]
+  # Step 3: ./b's recorded parent is gone. Cleanup cannot prove the stale sa lies
+  # outside a local source, so it keeps it and names the install.
+  - n: 3
+    edit:
+      - {replace: apm.lock.yaml, old: "resolved_by: _local/a", new: "resolved_by: _local/zz"}
+      - {replace: apm.lock.yaml, old: "  declaring_parent: ./a\n", new: ""}
+      - {replace: apm.lock.yaml, old: "  anchored_local_path: a/b\n", new: ""}
+    run: [apm install]
+    exit: 0
+    files: [apm.lock.yaml, apm_modules/]
+    key_lines:
+      - "[!] Lockfile entry ./b has no resolvable source folder (its parent is missing or inconsistent), so cleanup keeps any path it cannot prove lies outside a local source. Run 'apm install' to re-resolve the lockfile's local dependencies."
+  # Step 4 runs step 3's install as printed: the graph resolves and the stale skill goes.
+  - n: 4
+    hint:
+      from: 3
+      advice: apm install
+      values: {}
+      outcome:
+        absent: [.claude/skills/sa]
+        has: {.claude/skills/sb/SKILL.md: [B.]}
+        lacks: {apm.lock.yaml: [.claude/skills/sa]}
+    run: [apm install]
+    exit: 0
+    files: [apm.lock.yaml, .gitattributes, .claude/skills/sa/SKILL.md]
+    key_lines: ["[i] Cleaned 1 stale deployed path for ./a:"]
+    forbidden_lines: ["[!] Lockfile entry"]
