@@ -620,9 +620,18 @@ def policy_replay_refusal(project_root: Path, manifest, policy) -> str | None:
 
 
 def policy_constrains_targets(policy) -> bool:
-    """Whether an org policy restricts compilation targets (enforce or allow)."""
+    """Whether an org policy restricts compilation targets (enforce or allow), read
+    through the policy target owner, so ``allow: [all]`` is no restriction."""
+    from apm_cli.core.target_detection import (
+        canonical_policy_target_name,
+        canonical_policy_target_names,
+    )
+
     target = getattr(getattr(policy, "compilation", None), "target", None)
-    return target is not None and bool(target.enforce or target.allow is not None)
+    if target is None:
+        return False
+    allow = canonical_policy_target_names(target.allow)
+    return bool(canonical_policy_target_name(target.enforce) or allow is not None)
 
 
 def home_harness_roots() -> list[str]:
