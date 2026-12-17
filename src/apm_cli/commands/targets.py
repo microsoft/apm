@@ -404,6 +404,27 @@ def _restore_issues(issues, project_root: Path) -> tuple[str, str]:
     return named, printable_ascii_text(copies[0] if copies else "APM's install-snapshots folder")
 
 
+def _put_manifest_back(original: bytes) -> bool:
+    """Put apm.yml back after a failed removal, or keep a save made meanwhile and say so.
+
+    Returns whether apm.yml holds its pre-command bytes again (a kept save is named once).
+    """
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.core.team_targets import restore_team_manifest
+    from apm_cli.utils.console import _rich_warning
+
+    if restore_team_manifest(Path.cwd(), original):
+        return True
+    _rich_warning(
+        kept_note(
+            "apm.yml",
+            "it changed while this command ran, so it was not put back and your save is kept",
+            "Check its targets: list before you run the removal again.",
+        )
+    )
+    return False
+
+
 @lockfile_writer(LockfileWriter.TARGETS)
 def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
     """The empty team's migration (req-mf-030 (d)): retire what the lockfile recorded.
@@ -424,10 +445,7 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
         )
     except BaseException as exc:
         # The migration journal already put every other file back (all or nothing).
-        from apm_cli.core.team_targets import restore_team_manifest
-
-        if original is not None:
-            restore_team_manifest(Path.cwd(), original)
+        restored = original is None or _put_manifest_back(original)
         if not isinstance(exc, Exception):
             raise  # an interrupt stays an interrupt, with apm.yml put back
         again = " ".join(printable_ascii_text(name) for name in names)
@@ -446,16 +464,16 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
                 "was changed and apm.lock.yaml is unchanged"
             )
         _rich_error(
-            f"{reason}, and apm.yml keeps its team targets. "
+            f"{reason}, and apm.yml "
+            f"{'keeps its team targets' if restored else 'keeps your save'}. "
             f"{fix}, then run: apm targets remove {again}",
             symbol="error",
         )
         raise SystemExit(1) from exc
     if original is not None:  # a failed lockfile commit puts apm.yml back too
-        from apm_cli.core.team_targets import restore_team_manifest
         from apm_cli.deps.lockfile_write_authority import unless_lockfile_commits
 
-        unless_lockfile_commits(lambda: restore_team_manifest(Path.cwd(), original))
+        unless_lockfile_commits(lambda: _put_manifest_back(original))
     for path in hook_files:
         _rich_info(f"Disabled APM's hooks in {path}: no team harness uses them now")
     for path in deleted:
