@@ -33,7 +33,7 @@ $ apm audit --ci
 [>] Replaying install (cache-only)...
 [+] Replayed 2 package(s)
 [>] Diffing scratch vs working tree...
-[!] Drift detected: 1 file(s)
+[i] Diff complete: 1 file(s) differ
   content-integrity details:
     - hash-drift: .agents/skills/style-checker/SKILL.md (dep=microsoft/apm-sample-package, expected=<SHA12>..., actual=<SHA12>...)
   drift details:

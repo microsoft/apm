@@ -522,6 +522,9 @@ def run(ctx: InstallContext) -> None:
     from apm_cli.install.harness_overlay import select_personal_targets
 
     select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER)
+    from apm_cli.install.target_hints import gate_personal_targets
+
+    gate_personal_targets(ctx, target_decision.value if target_decision.from_flag else None)
     from apm_cli.install.overlay_policy import withhold_before_roots
 
     withhold_before_roots(ctx)  # #5955 clause 8: before any personal root is checked or made
