@@ -522,6 +522,35 @@ def judge(before: Ownership, after: Ownership, args: tuple[str, ...]) -> list[st
     return found
 
 
+class JudgedRunner:
+    """An ``ApmLifecycleRunner`` stand-in that judges Law A around each command.
+
+    For worlds built on ``IsolatedApmEnvironment`` rather than the lifecycle driver:
+    *project* is the checkout the commands change, *home* the isolated HOME.
+    """
+
+    def __init__(self, inner, project: Path, home: Path) -> None:
+        self.inner, self.project, self.home = inner, Path(project), Path(home)
+
+    def run(self, args, **kwargs):
+        env = kwargs["env"]
+        world = _World(self.project, env, self.home, env.get("APM_HOME") or self.home / ".apm")
+        before = observe(world) if enabled() else None
+        result = self.inner.run(args, **kwargs)
+        if before is not None and (after := observe(world)) is not None:
+            if found := judge(before, after, tuple(args)):
+                raise LawAViolation(message(" ".join(args), found))
+        return result
+
+
+@dataclass(frozen=True)
+class _World:
+    project: Path
+    env: Mapping[str, str]
+    home: Path
+    apm_home: Path | str
+
+
 def message(argv: str, found: list[str]) -> str:
     more = f" (+{len(found) - 8} more)" if len(found) > 8 else ""
     return f"Law A: {argv}: {found[:8]}{more}"
