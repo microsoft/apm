@@ -16,12 +16,12 @@ from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.install.manifest_journal import (
     ManifestJournal,
-    drop_staged_manifest,
     publish_staged_manifest,
     replay_abandoned_manifest,
     restore_manifest_from_snapshot,
     shell_words,
 )
+from apm_cli.install.manifest_restore import drop_staged_manifest
 from apm_cli.utils.yaml_io import sealed_bytes
 
 pytestmark = [
@@ -1581,17 +1581,25 @@ def test_an_in_place_same_size_save_with_mtime_set_back_survives_rollback(
 def test_an_in_place_save_of_the_installs_own_bytes_loses_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#6664 (QL): a save of the very bytes the install wrote, in its change-time tick,
-    is indistinguishable from the install's write and loses nothing either way: the
-    rollback undoes the install, and apm.yml holds the bytes it had before the run."""
+    """#6664 (QL): a save of the very bytes the install wrote loses nothing either way.
+    Inside the publish's change-time tick it is indistinguishable from the install's
+    write, so the rollback restores the prior bytes and names nothing; past that tick
+    (a test can set mtime back but never ctime, so a fine ctime clock lands here) it is
+    the user's save, kept and named exactly once. Never a third content."""
     from apm_cli.install.manifest_journal import rollback_manifest
 
     text = b"name: project\nversion: 1.0.0\ndependencies:\n  apm:\n  - ./x\n"
     manifest, prior, journal, _ = _published_then_saved_in_place(tmp_path, monkeypatch, text)
+    logger = MagicMock()
 
-    rollback_manifest(manifest, prior, MagicMock(), True, journal=journal)
+    rollback_manifest(manifest, prior, logger, True, journal=journal)
 
-    assert manifest.read_bytes() == prior
+    held = manifest.read_bytes()
+    lines = [str(call.args[0]) for call in logger.warning.call_args_list]
+    restored = held == prior and lines == []
+    kept = held == text and len(lines) == 1 and "your save was kept" in lines[0]
+    assert restored != kept, f"not exactly one designed outcome: {held!r}, {lines}"
+    assert not logger.error.called, logger.error.call_args_list
 
 
 def test_a_kept_save_retires_only_its_record_and_the_deploy_journal_still_replays(

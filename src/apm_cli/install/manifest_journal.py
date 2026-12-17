@@ -35,7 +35,6 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from apm_cli.install.manifest_restore import drop_staged_manifest
 from apm_cli.utils.path_security import (
     NotRegularFileError,
     folder_without_links,
@@ -900,6 +899,8 @@ def rollback_manifest(
     the snapshot is kept as recovery data (#5707), as replay does with
     :func:`_same_link`. An apm.yml *journal* only staged is dropped instead (#6383).
     """
+    from apm_cli.install.manifest_restore import drop_staged_manifest
+
     if drop_staged_manifest(journal, logger):
         return
     if manifest_existed is None:

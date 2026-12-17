@@ -1494,8 +1494,10 @@ def test_an_oversized_marker_is_refusal_evidence_never_read_whole(workspace: Pat
     if shape == "bytes":
         _marker(workspace).write_bytes(b"x" * (MARKER_BYTES + 1))
     else:
+        # Spelled as mark() writes a record line (os.path.abspath, native separators): a
+        # "/"-joined line is not a canonical record name on Windows, so none would count.
         lines = [
-            f"{store}/{_record_path(workspace).name[:-37]}{n:032x}.json"
+            os.path.abspath(store / f"{_record_path(workspace).name[:-37]}{n:032x}.json")
             for n in range(MARKER_RECORDS + 1)
         ]
         _marker(workspace).write_text("\n".join(lines) + "\n", encoding="utf-8")
