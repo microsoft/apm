@@ -176,6 +176,25 @@ def test_github_host_env_reads_cannot_bypass_the_owner(
 
 
 @pytest.mark.parametrize(
+    "receipt",
+    ['"harness-overlay.json"', '"apm/harness-overlay.json"', '"apm/harness-overlay"'],
+    ids=["file-name", "compound-path", "compound-key"],
+)
+def test_the_overlay_receipt_named_by_file_or_path_is_caught(receipt: str) -> None:
+    """#6844 review: a direct receipt-path read outside the owner is refused, whether it
+    names the file (harness-overlay.json) or a compound path, not only the bare key."""
+    path = "src/apm_cli/commands/targets.py"
+    original = "_LOCAL_HELP = ("
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "install-deployment-harness-overlay-owner"
+    mutated = source.replace(original, f'_RECEIPT = Path(".git") / {receipt}\n{original}', 1)
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
     ("path", "original", "replacement"),
     [
         pytest.param(
