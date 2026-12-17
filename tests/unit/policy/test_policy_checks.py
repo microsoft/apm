@@ -1137,3 +1137,37 @@ def test_an_unreadable_recorded_path_makes_the_proof_fail_not_the_audit(tmp_path
     )
 
     assert _final_symlinks(set(lock.dependencies), [], project) is None
+
+
+class TestEnforceAndAllowAreJudgedIndependently:
+    """#6968 add-on (QL 22:24): with both rules set, ``allow`` is still judged when
+    ``enforce`` passes, and a selection failing both reports both."""
+
+    def test_a_disallowed_target_fails_even_when_enforce_passes(self):
+        policy = _target_policy(enforce="claude", allow=["claude"])
+
+        result = _check_compilation_target(_decision_targets(["claude", "cursor"]), policy)
+
+        assert not result.passed
+        assert "cursor" in result.message
+        assert [hit.rule for hit in result.rule_hits] == ["compilation.target.allow"]
+
+    def test_a_selection_failing_both_rules_reports_both(self):
+        policy = _target_policy(enforce="claude", allow=["claude"])
+
+        result = _check_compilation_target(_decision_targets(["cursor"]), policy)
+
+        assert not result.passed
+        assert "Enforced target 'claude'" in result.message and "cursor" in result.message
+        assert [hit.rule for hit in result.rule_hits] == [
+            "compilation.target.enforce",
+            "compilation.target.allow",
+        ]
+        assert len(result.details) == 2
+
+    def test_control_a_selection_passing_both_rules_passes(self):
+        policy = _target_policy(enforce="claude", allow=["claude", "copilot"])
+
+        result = _check_compilation_target(_decision_targets(["claude", "copilot"]), policy)
+
+        assert result.passed

@@ -1,0 +1,20 @@
+{
+  "issue": 6968,
+  "fixed_in": "Unreleased",
+  "summary": "With both compilation.target.enforce and compilation.target.allow set, allow was never judged once enforce passed, so a team target outside allow deployed under enforcement: block and apm audit --ci reported compliant. Both rules are now judged independently, and a selection failing both reports both.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/policy/test_policy_checks.py::TestEnforceAndAllowAreJudgedIndependently::test_a_disallowed_target_fails_even_when_enforce_passes",
+    "tests/unit/policy/test_policy_checks.py::TestEnforceAndAllowAreJudgedIndependently::test_a_selection_failing_both_rules_reports_both",
+    "tests/lifecycle/scenarios/test_policy_enforce_empty_team.py::test_allow_is_judged_when_enforce_passes_in_audit_ci",
+    "tests/lifecycle/scenarios/test_policy_enforce_empty_team.py::test_allow_is_judged_when_enforce_passes_in_a_blocking_install"
+  ],
+  "why_missed": "no cell combined allow with enforce, so the elif that skipped allow once enforce was set went unseen",
+  "negative_control": "tests/unit/policy/test_policy_checks.py::TestEnforceAndAllowAreJudgedIndependently::test_control_a_selection_passing_both_rules_passes",
+  "notes": "QL 22:24 (E08 step 2); tracker #6968."
+}
