@@ -390,6 +390,39 @@ def newer_writer_says(version: str) -> str:
     return rf"\[!\][^\[\n]*?was written by APM {re.escape(version)}, newer than this APM"
 
 
+_TOP_KEY = re.compile(r"^([A-Za-z_][\w.-]*)\s*:")
+
+
+def unowned_manifest_bytes_kept(before: str, after: str, owned: Collection[str]) -> list[str]:
+    """An APM rewrite of apm.yml keeps every byte APM does not own (S1, QL 22:11).
+
+    *owned* names the top-level keys the command edits. Every comment of *before*
+    (a full line or an end-of-line note, by its text) must still be in *after*, and
+    every other top-level key keeps its block (the key line and its indented lines,
+    comment lines aside) verbatim. Returns the problems; empty when the bytes are kept.
+    """
+    problems: list[str] = []
+    for line in before.splitlines():
+        at = line.find("#")
+        comment = line[at:].strip() if at >= 0 else ""
+        if comment and comment not in after:
+            problems.append(f"comment dropped: {comment!r}")
+    blocks: dict[str, list[str]] = {}
+    key = None
+    for line in before.splitlines():
+        match = _TOP_KEY.match(line)
+        if match:
+            key = match.group(1)
+            blocks[key] = [line]
+        elif key is not None and line.startswith((" ", "\t")) and not line.lstrip().startswith("#"):
+            blocks[key].append(line)
+    for name, lines in blocks.items():
+        block = "\n".join(lines)
+        if name not in owned and block not in after:
+            problems.append(f"unowned key {name!r} changed: {block!r}")
+    return problems
+
+
 def newer_writer_problems(
     result: CommandResult, version: str, *, required: bool = True
 ) -> list[str]:
