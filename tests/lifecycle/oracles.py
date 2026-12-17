@@ -32,7 +32,7 @@ from apm_cli.deps.lockfile import LockFile
 from apm_cli.install.argv import _split_argv_at_double_dash
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
-from tests.lifecycle import list_oracle, receipts
+from tests.lifecycle import law_c, list_oracle, receipts
 from tests.lifecycle.model.expected import exit_contract
 from tests.lifecycle.snapshot import FileStamp, capture_stamps, touched
 from tests.utils.apm_lifecycle_runner import CommandResult
@@ -1675,51 +1675,21 @@ def apm_home_snapshot(apm_home: Path | None) -> ArtifactSnapshot | None:
     return None if apm_home is None else ArtifactSnapshot.capture(Path(apm_home))
 
 
-# Law C: an [x] line at exit 0 is a refusal the exit code hides.
-_REFUSED_AT_ZERO = re.compile(r"^\s*\[x\]", re.M)
-# Law C: per-process files, never user or APM state (I7's failure bookkeeping is NOT exempt).
-_C_PER_PROCESS = _BOOKKEEPING_NAMES
-# Git's own internals: APM's state under .git is its overlay record and the exclude block.
-_C_GIT_APM_STATE = (".git/apm", ".git/info/exclude")
-
-
 def refused(result: CommandResult | None) -> bool:
-    """Law C: the command refused (any exit code)."""
-    if result is None:
-        return False
-    return result.returncode != 0 or bool(_REFUSED_AT_ZERO.search(result.stdout + result.stderr))
-
-
-def _c_exempt(root_id: str, path: str, report: str | None) -> bool:
-    name = path.rsplit("/", 1)[-1]
-    if name in _C_PER_PROCESS:
-        return True
-    if root_id in ("home", "user", "apm_home") and any(
-        _within(path, store) or _within(path, store.removeprefix(".apm/"))
-        for store in _VERDICT_STORE
-    ):
-        return True
-    if (path == ".git" or path.startswith(".git/")) and not any(
-        _bookkeeping(path, keep) for keep in _C_GIT_APM_STATE
-    ):
-        return True
-    return report is not None and root_id == "project" and path == report
+    """Law C: the command refused (any exit code); see tests/lifecycle/law_c.py."""
+    return law_c.refused(result)
 
 
 def _c_writes(
     before: ArtifactSnapshotSet,
     after: ArtifactSnapshotSet,
     homes: tuple[ArtifactSnapshot | None, ArtifactSnapshot | None] = (None, None),
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str, str]]:
     """Every raw entry change across the observed roots, APM_HOME included."""
-    pairs = [(root_id, snap, after.snapshot(root_id)) for root_id, snap in before.snapshots]
+    earlier, later = dict(before.snapshots), dict(after.snapshots)
     if homes[0] is not None and homes[1] is not None:
-        pairs.append(("apm_home", homes[0], homes[1]))
-    changed = []
-    for root_id, earlier, later in pairs:
-        diff = earlier.diff(later)
-        changed.extend((root_id, path) for path in sorted(diff.added | diff.removed | diff.changed))
-    return changed
+        earlier["apm_home"], later["apm_home"] = homes
+    return law_c.writes(earlier, later)
 
 
 def refusal_writes(
@@ -1740,8 +1710,8 @@ def refusal_writes(
     allowed = {f"project:{path}" for path in kept} | ({"project:apm.lock.yaml"} if kept else set())
     return [
         f"{root_id}:{path}"
-        for root_id, path in _c_writes(_artifacts(before), _artifacts(after), homes)
-        if not _c_exempt(root_id, path, report)
+        for root_id, path, change in _c_writes(_artifacts(before), _artifacts(after), homes)
+        if not law_c.exempt(root_id, path, report, change)
         and f"{root_id}:{path}" not in allowed
         and not _within_retirement(f"{root_id}:{path}", retirement or frozenset())
         and not (retirement and _RETIREMENT_BOOKKEEPING in path)
@@ -1749,8 +1719,7 @@ def refusal_writes(
 
 
 def _c_message(op_name: str, result: CommandResult, writes: list[str]) -> str:
-    more = f" (+{len(writes) - 12} more)" if len(writes) > 12 else ""
-    return f"refused {op_name} (exit {result.returncode}) wrote {writes[:12]}{more}"
+    return law_c.message(op_name, result, writes)
 
 
 def _c_refusal_writes_nothing(
