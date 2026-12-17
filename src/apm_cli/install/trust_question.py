@@ -119,8 +119,6 @@ def ask_trust_before_deploying(
 def persist_staged_trust(staged: tuple[dict, dict] | None = None) -> None:
     """Save the personal consent a "yes" staged this command (*staged*, else the one this
     command's memo holds); the install commit runs it once its lockfile write lands."""
-    import contextlib
-
     from apm_cli.security.executables import save_user_executables, staged_user_executables
 
     staged = staged or staged_user_executables()
@@ -128,6 +126,15 @@ def persist_staged_trust(staged: tuple[dict, dict] | None = None) -> None:
         from apm_cli import config
         from apm_cli.utils.console import _rich_info
 
-        with contextlib.suppress(OSError):
+        try:
             save_user_executables(*staged)
-            _rich_info(f"Updated {config.CONFIG_FILE}.", symbol="info")
+        except OSError as exc:  # the install stands; the approval is not saved (#6825)
+            from apm_cli.utils.console import _rich_warning
+
+            _rich_warning(
+                f"Your approval was not saved to {config.CONFIG_FILE} ({exc}); "
+                "the install succeeded. Re-approve with: apm approve --pending",
+                symbol="warning",
+            )
+            return
+        _rich_info(f"Updated {config.CONFIG_FILE}.", symbol="info")
