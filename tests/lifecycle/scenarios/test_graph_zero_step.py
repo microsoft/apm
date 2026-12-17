@@ -690,6 +690,45 @@ def test_an_update_follows_a_moved_tag_to_the_commit_it_fetches(lifecycle_world)
     assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
 
 
+def test_a_remote_path_refusal_discarded_by_a_restart_refuses_nothing(lifecycle_world) -> None:
+    """F-6803-stale-remote-local-refusal (Copilot range_selection:97): roots g-p then g-x
+    ``>=1.0.0``; g-p requires g-x ``<2.0.0``; g-x@2 declares a ``path:`` dependency that
+    escapes its repository, which is refused. The restart to dependency-free g-x@1.4.2
+    discards that edge, so its refusal belongs to the abandoned pass: the install
+    succeeds and deploys g-x v1.4.2."""
+    labels: dict[str, str] = {}
+    _repo(lifecycle_world, "g-x", {"v1.4.2": (), "v2.0.0": ("../outside",)}, labels)
+    _repo(lifecycle_world, "g-p", {"v1.0.0": ("lifecycle/g-x#<2.0.0",)}, labels)
+    use_policy(lifecycle_world, "allow")
+
+    result = driver.run(
+        lifecycle_world, ("install", "lifecycle/g-p#v1.0.0", "lifecycle/g-x#>=1.0.0")
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-x" / "SKILL.md"
+    assert deployed.read_text(encoding="ascii").endswith("Use g-x v1.4.2.\n"), output
+    assert "outside" not in (lifecycle_world.project / "apm.lock.yaml").read_text()
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
+def test_a_remote_path_refusal_on_the_final_selection_still_refuses(lifecycle_world) -> None:
+    """Negative control for F-6803-stale-remote-local-refusal: with no restart, g-x@2 is
+    the final selection and its ``path:`` dependency escapes the repository, so the
+    install is refused, names the path, and writes no lockfile."""
+    labels: dict[str, str] = {}
+    _repo(lifecycle_world, "g-x", {"v1.4.2": (), "v2.0.0": ("../outside",)}, labels)
+    use_policy(lifecycle_world, "allow")
+
+    result = driver.run(lifecycle_world, ("install", "lifecycle/g-x#>=1.0.0"))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "Refusing to install local_path dependency '../outside'" in output, output
+    assert not (lifecycle_world.project / "apm.lock.yaml").exists(), output
+
+
 def test_a_denied_edge_discarded_by_a_restart_refuses_nothing(lifecycle_world) -> None:
     """#6797 class B (Copilot range_selection:82): roots g-p then g-x ``^1.2.0``; g-p
     needs g-x ``<1.5``; g-x@1.9 requires g-tags, which org policy denies; g-x@1.4 has no

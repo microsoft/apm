@@ -95,6 +95,8 @@ def ranges_hold(
                 retire()
             # So does an over-depth chain: the next pass re-walks what it still reaches.
             getattr(resolver, "depth_limit_chains", []).clear()  # Copilot :88
+            # So does a remote path refusal: only one the surviving pass reaches refuses.
+            getattr(resolver, "_rejected_remote_local_keys", set()).clear()  # Copilot :97
         restart = _Restart((forced, requirements.seen_ranges()))
         if getattr(resolver, "_restarting", False):
             return restart  # an inner pass: the outer loop runs the next one
