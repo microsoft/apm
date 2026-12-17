@@ -1088,6 +1088,43 @@ def test_an_ambiguous_pending_row_is_kept_even_where_a_peer_holds_its_copy(
     }, output
 
 
+def test_one_edited_entry_two_runtimes_share_is_reported_once(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#6655 Copilot pending_retirement:119: ``notes`` deployed to project claude and
+    copilot (one .mcp.json entry), edited, then moved to codex. The refused move leaves
+    a pending row on each runtime for that one entry: every later install keeps it
+    with ONE kept-entry warning, and both pending rows stay."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if scenario.user_scope:
+        pytest.skip("claude and copilot share one MCP config file only at project scope")
+    targets = "claude,codex,copilot"
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest["targets"] = targets.split(",")
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    scenario.declare([{**_http(), "targets": ["claude", "copilot"]}])
+    _success(scenario.install(targets=targets))
+    original = scenario.servers("claude")["notes"]
+    edited = {**original, "url": _PERSONAL}
+    scenario.edit("claude", "notes", edited)
+    scenario.declare([{**_http(_UPDATED), "targets": ["codex"]}])
+    refused = scenario.install(targets=targets)
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    pending = scenario.lock()._pending_mcp_retirements
+    assert pending.get("claude") == {"notes"} and pending.get("copilot") == {"notes"}, pending
+
+    result = scenario.install(targets=targets)
+
+    output = result.stdout + result.stderr
+    _success(result)
+    assert scenario.servers("claude")["notes"] == edited, output
+    kept = [line for line in output.splitlines() if "Kept MCP server 'notes'" in line]
+    assert len(kept) == 1, output
+    pending = scenario.lock()._pending_mcp_retirements
+    assert pending.get("claude") == {"notes"} and pending.get("copilot") == {"notes"}, pending
+
+
 @pytest.mark.parametrize("listed", [True, False], ids=["targets-listed", "targets-none"])
 def test_a_pending_row_never_removes_an_entry_a_new_claim_owns_at_its_native_key(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
