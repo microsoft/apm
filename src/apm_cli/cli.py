@@ -986,6 +986,20 @@ def _configure_encoding() -> None:
             _warn_encoding_issue(current_cp)
 
 
+def _stop_credential_children() -> None:
+    """Stop every live git credential tree (worker threads' too) before an interrupt unwinds.
+
+    Those children run in their own sessions, so the terminal's Ctrl+C never
+    reaches them (#5490). The owner is consulted only once loaded: a run that
+    started no credential child has nothing to stop.
+    """
+    owner = sys.modules.get("apm_cli.core.token_manager")
+    # Mid-import the helper may not exist yet: nothing to stop, never raise here.
+    stop = getattr(owner, "stop_live_credential_children", None)
+    if stop is not None:
+        stop()
+
+
 def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     """Treat SIGTERM like Ctrl+C so rollback, residue reporting and reaping run.
 
@@ -994,6 +1008,7 @@ def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     point if Python drops this one inside a finalizer (#6457).
     """
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    _stop_credential_children()
     try:
         from apm_cli.core.termination import request_termination  # loaded on the first SIGTERM
     except ImportError:  # it landed mid-import of the owner: nothing durable happened yet
@@ -1010,6 +1025,7 @@ def _interrupt_on_sigint(signum: int, frame: object) -> None:
     lockfile in agreement and exits interrupted. Python's handler is restored first, so a
     second Ctrl+C stops at once (#6519).
     """
+    _stop_credential_children()
     termination = sys.modules.get("apm_cli.core.termination")  # loaded by any write scope
     # Mid-import the accessor may not exist yet: nothing durable happened, interrupt at once.
     durable = getattr(termination, "commit_durable", None)

@@ -57,6 +57,7 @@
     "P-INV-I8": "cross-cutting lifecycle invariant I8: exit-code contract",
     "P-INV-I9": "cross-cutting lifecycle invariant I9: no duplicate lines",
     "P-LAW-audit.lock_integrity_detects_tamper": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): apm audit --ci fails on any edit to a recorded lockfile hash, including a legacy mirror that disagrees with the deployments ledger, and names the file and both hashes.",
+    "P-LAW-auth.credential_helper_never_outlives": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): A git credential helper APM starts never outlives the command: when git credential fill, approve or reject times out or is interrupted, APM stops git, the helper and every process the helper started.",
     "P-LAW-auth.credentials_isolated": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Credentials remain scoped to their intended host and never enter persisted URLs or output.",
     "P-LAW-auth.non_interactive_never_prompts": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): With APM_NON_INTERACTIVE set, no credential prompt opens: git and every credential helper APM starts run with terminal prompts and Git Credential Manager interaction disabled, whatever stdin is.",
     "P-LAW-cache.successful_reads_refresh_recency": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Successful fresh HTTP cache reads protect entries from eviction without extending response TTL or causing a refetch.",
