@@ -72,6 +72,17 @@ def policy_withheld(ctx) -> tuple[str, ...]:
     return getattr(ctx, "policy_withheld", ())
 
 
+def cleanup_withheld(ctx) -> tuple[str, ...]:
+    """The personal harnesses whose receipted files team orphan cleanup leaves to the
+    overlay: those policy withheld, or every harness when this command withheld all
+    personal writes (an unreadable record or exclude block: the overlay retires nothing)."""
+    if getattr(ctx, "personal_exclude_refused", None):
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        return tuple(KNOWN_TARGETS)
+    return policy_withheld(ctx)
+
+
 def save_unwithheld(ctx, harnesses: Iterable[str]) -> None:
     """Save the detected choice once the install commits, unless policy withheld part of it:
     a refused harness leaves no personal state behind (#6608 FDbGS)."""

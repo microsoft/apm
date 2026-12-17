@@ -376,6 +376,7 @@ def remove_receipt_orphans(
     targets: Iterable[TargetProfile],
     prior: LockFile | None = None,
     deployed: Iterable[str] = (),
+    withheld: Iterable[str] = (),
 ) -> CleanupResult:
     """Delete receipted files nothing current claims and that hold their receipted bytes.
 
@@ -408,9 +409,9 @@ def remove_receipt_orphans(
         # A file git tracks is the team's (a personal output since force-added, 8eXZ):
         # never an orphan to delete; when git cannot say, nothing is deleted.
         tracked = tracked_or_all(deploy_root, [orphan.path for orphan in orphans])
-        # A receipt-proven personal file (a policy-withheld harness's, under a shared
-        # root) is the overlay owner's to retire, never a team orphan (#5955 clause 8).
-        tracked |= _personal_or_all(deploy_root, [orphan.path for orphan in orphans])
+        # A *withheld* (policy-refused) harness's receipted personal file is the overlay
+        # owner's to keep, never a team orphan (#5955 clause 8); any other is cleaned.
+        tracked |= _withheld_personal(deploy_root, [o.path for o in orphans], withheld)
         orphans = [orphan for orphan in orphans if orphan.path not in tracked]
     if not orphans:
         return CleanupResult(user_scope=user_scope)
@@ -437,18 +438,28 @@ def remove_receipt_orphans(
     return result
 
 
-def _personal_or_all(project_root: Path, paths: list[str]) -> frozenset[str]:
-    """The *paths* this clone's personal receipt claims; when it is unreadable (even once
-    this command named it: unreadable_state reads past the memo), every shared-root path."""
+def _withheld_personal(
+    project_root: Path, paths: list[str], withheld: Iterable[str]
+) -> frozenset[str]:
+    """The *paths* this clone's personal receipt claims for a *withheld* harness (its
+    writer or a shared reader); none when nothing is withheld (no receipt read). When the
+    record is unreadable (even once this command named it: unreadable_state reads past
+    the memo), every shared-root path."""
+    harnesses = frozenset(withheld)
+    if not harnesses:
+        return frozenset()
     from apm_cli.install.overlay_state import load_receipt
     from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_state
 
     if unreadable_state(project_root) is not None:
         return _shared_root_paths(paths)
     try:
-        return frozenset(load_receipt(project_root)).intersection(paths)
+        receipt = load_receipt(project_root)
     except OverlayStateUnreadable:  # nothing proves a shared-root path is not personal
         return _shared_root_paths(paths)
+    return frozenset(
+        path for path in paths if path in receipt and receipt[path].consumers & harnesses
+    )
 
 
 def _shared_root_paths(paths: list[str]) -> frozenset[str]:
