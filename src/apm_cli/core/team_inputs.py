@@ -193,12 +193,20 @@ def team_notice_pending(project_root: Path) -> bool:
         checkout = find_checkout(project_root)
         if checkout is None:
             return False
-        notices = json.loads(checkout_state_file(checkout, "notices").read_text(encoding="utf-8"))
+        notices = json.loads(_read_notices(checkout_state_file(checkout, "notices")))
     except FileNotFoundError:
         return True
     except (OSError, ValueError, ProfileError):
         return False
     return not (isinstance(notices, dict) and _project_key(project_root, _NOTICE_KEY) in notices)
+
+
+def _read_notices(path: Path) -> str:
+    """The notices file's text; a FIFO, device or link is refused at once (an OSError
+    the callers already handle), never blocked on (#6616)."""
+    from apm_cli.utils.path_security import read_regular_file
+
+    return read_regular_file(path).decode("utf-8")
 
 
 def _project_key(project_root: Path, key: str) -> str:
@@ -228,7 +236,7 @@ def _claim_notice(project_root: Path, key: str, value: object = True) -> bool:
             return False
         path = checkout_state_file(checkout, "notices", create=True)
         try:
-            notices = json.loads(path.read_text(encoding="utf-8"))
+            notices = json.loads(_read_notices(path))
         except FileNotFoundError:
             notices = {}
         if not isinstance(notices, dict) or notices.get(key) == value:
