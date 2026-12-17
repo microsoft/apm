@@ -413,6 +413,33 @@ def test_the_commit_oracle_catches_a_stale_file_the_locked_commit_lacks(lifecycl
     assert stale in problems[0] and "absent from the locked commit" in problems[0], problems
 
 
+def test_the_commit_oracle_catches_a_whole_skill_the_locked_commit_dropped(
+    lifecycle_world,
+) -> None:
+    """Negative control (Copilot commit_oracle:70): the locked g-tags commit keeps its
+    g-tags skill but has no g-gone skill at all, while the lock still lists a deployed
+    g-gone file for it (a stale deploy of a removed skill). The package's source layout
+    is known from the skill it keeps, so the missing skill is reported, not skipped."""
+    labels: dict[str, str] = {}
+    use_policy(lifecycle_world, "allow")
+    (install,) = _remote_diamond(lifecycle_world, labels)
+    assert driver.run(lifecycle_world, install).returncode == 0
+    assert commit_mismatches(lifecycle_world) == []
+    stale = ".agents/skills/g-gone/SKILL.md"
+    (lifecycle_world.project / stale).parent.mkdir(parents=True)
+    (lifecycle_world.project / stale).write_text("a removed skill\n", encoding="ascii")
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    text = lock_path.read_text(encoding="utf-8")
+    listed = "- .agents/skills/g-tags/SKILL.md\n"
+    assert text.count(listed) == 1, text
+    lock_path.write_text(text.replace(listed, f"{listed}  - {stale}\n"), encoding="utf-8")
+
+    problems = commit_mismatches(lifecycle_world)
+
+    assert len(problems) == 1 and problems[0].startswith("lifecycle/g-tags "), problems
+    assert stale in problems[0] and "absent from the locked commit" in problems[0], problems
+
+
 def test_a_restart_drops_a_pick_made_under_a_discarded_range(lifecycle_world) -> None:
     """#6797 class B (Copilot local_content:621): g-p declares g-a ``<2`` and then g-b
     ``>=1``; g-a@2 requires g-b ``<2``. After g-a drops to v1, g-a@2's ``<2`` on g-b is
