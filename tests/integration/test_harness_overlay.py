@@ -242,6 +242,7 @@ def test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones(
     assert "/.cursor/rules/b.mdc" in _exclude(project).read_text(encoding="utf-8")
 
 
+@pytest.mark.windows_compat
 @pytest.mark.parametrize("copy", ["unchanged", "edited"])
 def test_retirement_compares_a_crlf_personal_file_by_its_receipt_digest(
     tmp_path: Path, home: Path, copy: str
