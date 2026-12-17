@@ -1284,16 +1284,22 @@ class _MaskingStream:
             text = mask_known_values(text, self._known)
         return text
 
+    def _hold(self, text: str) -> str:
+        """The masked text ready to go out after the ONE holdback both layers share
+        (call under ``self._lock``). Complete forms are masked first (a
+        self-overlapping secret such as "abcabcabc" is never split), then only a
+        suffix of the masked text that could still begin a form is held; it holds
+        no complete form."""
+        masked = self._mask(self._pending + text)
+        hold = _trailing_secret_prefix(masked, self._forms())
+        ready, self._pending = masked[: len(masked) - hold], masked[len(masked) - hold :]
+        return ready
+
     def write(self, text: Any) -> Any:
         if not isinstance(text, str):
             return self._stream.write(self._mask(text))
         with self._lock:
-            # Complete forms are masked first (a self-overlapping secret such as
-            # "abcabcabc" is never split), then only a suffix of the masked text
-            # that could still begin a form is held; it holds no complete form.
-            masked = self._mask(self._pending + text)
-            hold = _trailing_secret_prefix(masked, self._forms())
-            ready, self._pending = masked[: len(masked) - hold], masked[len(masked) - hold :]
+            ready = self._hold(text)
             if ready:
                 self._stream.write(ready)
         return len(text)
@@ -1304,14 +1310,15 @@ class _MaskingStream:
 
     def drain(self) -> None:
         """Write the held suffix at close and at exit, masked again under the lock:
-        a credential registered after it was held is masked too."""
+        a credential registered after it was held is masked too. The binary layer's
+        undecoded tail joins the shared holdback first."""
+        if self._buffer is not None:
+            self._buffer.drain()
         with self._lock:
             pending, self._pending = self._pending, ""
             if pending:
                 self._stream.write(self._mask(pending))
                 self._stream.flush()
-        if self._buffer is not None:
-            self._buffer.drain()
 
     def close(self) -> None:
         self.drain()
@@ -1321,43 +1328,34 @@ class _MaskingStream:
         return getattr(self._stream, name)
 
 
-class _EncodedSink:
-    """Text written to a binary stream, re-encoded byte for byte."""
-
-    def __init__(self, buffer: Any) -> None:
-        self._buffer = buffer
-
-    def write(self, text: str) -> int:
-        return self._buffer.write(text.encode("utf-8", "surrogateescape"))
-
-    def flush(self) -> None:
-        self._buffer.flush()
-
-
 class _MaskingBuffer:
     """The binary layer under a :class:`_MaskingStream` (#6768).
 
     Bytes are decoded as UTF-8 (undecodable bytes round-trip unchanged), masked
-    with the same holdback as the text layer, and re-encoded. Cost: one
-    incremental decode and encode per write.
+    through the text layer's ONE holdback (a secret split across text and byte
+    writes is still whole when masked), and re-encoded. Cost: one incremental
+    decode and encode per write.
     """
 
     def __init__(self, owner: _MaskingStream, buffer: Any) -> None:
         import codecs
-        import threading
 
         self._owner = owner
         self._buffer = buffer
         self._decoder = codecs.getincrementaldecoder("utf-8")("surrogateescape")
-        self._text = _MaskingStream(_EncodedSink(buffer), owner._known)
-        self._lock = threading.Lock()
+
+    def _emit(self, text: str) -> None:
+        """Mask *text* after the shared holdback and write what is ready as bytes,
+        after any text written before it (call under the owner's lock)."""
+        ready = self._owner._hold(text)
+        if ready:
+            self._owner._stream.flush()
+            self._buffer.write(ready.encode("utf-8", "surrogateescape"))
 
     def write(self, data: Any) -> int:
         data = bytes(data)
-        with self._lock:
-            # Text written before these bytes goes out first.
-            self._owner._stream.flush()
-            self._text.write(self._decoder.decode(data))
+        with self._owner._lock:
+            self._emit(self._decoder.decode(data))
         return len(data)
 
     def writelines(self, lines: Iterable[Any]) -> None:
@@ -1365,9 +1363,8 @@ class _MaskingBuffer:
             self.write(line)
 
     def drain(self) -> None:
-        with self._lock:
-            self._text.write(self._decoder.decode(b"", final=True))
-            self._text.drain()
+        with self._owner._lock:
+            self._emit(self._decoder.decode(b"", final=True))
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._buffer, name)
