@@ -1,0 +1,23 @@
+{
+  "issue": 7005,
+  "pr": 7005,
+  "fixed_in": "Unreleased",
+  "summary": "A dependencies.deny entry naming a repository did not apply to a package declared at a virtual path of that repository, direct or transitive, on install, install --frozen and audit --ci: patterns were matched against the full package path only. A deny pattern now also matches such a package by its repository coordinate (OpenAPM req-pl-018 clause (a), amended); allow still matches the full package path only.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "routing.authorized_targets_only",
+    "outcome.policy_refusal_parity"
+  ],
+  "regression_tests": [
+    "tests/unit/policy/test_matcher.py::test_a_deny_matches_the_repository_of_a_subpath_package",
+    "tests/spec_conformance/test_policy_reqs.py::test_a_deny_naming_a_repository_denies_its_virtual_path_packages",
+    "tests/integration/test_policy_repository_identity.py::test_a_repository_deny_refuses_a_package_at_its_subpath[direct]",
+    "tests/integration/test_policy_repository_identity.py::test_a_repository_deny_refuses_a_package_at_its_subpath[transitive]",
+    "tests/integration/test_policy_repository_identity.py::test_frozen_install_and_audit_ci_refuse_a_locked_package_at_a_denied_repository"
+  ],
+  "why_missed": "no cell ever denied a repo that a virtual subpath package came from: every deny cell named a package by its full path or denied a plain repository package, so the repository-coordinate subject of a virtual-path package was never judged.",
+  "negative_control": "tests/unit/policy/test_matcher.py::test_a_deny_matches_the_repository_of_a_subpath_package[deny-other-subpath] and [deny-other-repo] stay allowed; [allow-repo-is-exact] keeps allow on the full path; tests/integration/test_policy_repository_identity.py::test_a_repository_allow_does_not_grant_a_package_at_its_subpath.",
+  "notes": "cost: one extra pattern match per deny pattern for each virtual-path package; none for other packages, and no extra I/O."
+}
