@@ -725,3 +725,10 @@ def effective_policy_fingerprint(fetch: Any | None, *, disabled: bool = False) -
 
 def _digest(body: str) -> str:
     return hashlib.sha256((_DOMAIN + body).encode("utf-8")).hexdigest()
+
+
+def layer_state(result: PolicyFetchResult) -> str:
+    """One policy layer's ``apm policy status`` state: ``found`` when it loaded, else its outcome."""
+    if result.policy is not None and result.outcome in ("found", "empty"):
+        return "found"
+    return result.outcome

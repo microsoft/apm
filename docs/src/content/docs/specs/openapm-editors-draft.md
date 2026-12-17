@@ -32,6 +32,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.95 | #6659 (#3703) | Substantive, not behavior-neutral (Section 9.2) | [req-pl-001](/apm/specs/openapm-v01/#req-pl-001) (revised in place); [req-pl-021](/apm/specs/openapm-v01/#req-pl-021), [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) cited | Proposed, not adopted; amendment-ahead in APM |
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
 | 0.1.97 | #3703 ([scope record](https://github.com/microsoft/apm/issues/3703#issuecomment-7755772195)) | Normative addition, non-breaking (Section 9.2: a new optional policy layer and an optional `required` field) | One new governance MUST (ID allocated at adoption); [req-pl-004](/apm/specs/openapm-v01/#req-pl-004) applies to the admin leaf, text unchanged | Proposed, not adopted |
+| 0.1.98 | #3703 ([scope record](https://github.com/microsoft/apm/issues/3703#issuecomment-7755772195)) | Normative addition, non-breaking (Section 9.2: composition order of the 0.1.97 layer and a path rule for an optional block) | 0.1.97's machine policy statement (composition beneath every source); Section 6.3.5 `unmanaged_files.directories` (client roots outside the scope root); [req-pl-006](/apm/specs/openapm-v01/#req-pl-006) and [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) text unchanged | Proposed, not adopted |
 | 0.1.99 | #6298 | Deprecation notice (deprecated in 1.0.0; removed no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
 
@@ -554,6 +555,38 @@ Add to Section 6.1, after the explicit-source requirements:
 
 The file is optional: with no file at the path, behaviour is unchanged.
 No existing requirement text, schema or conformance fixture changes.
+
+### 0.1.98: the machine policy layer beneath every source; client roots in `unmanaged_files`
+
+For issue #3703 slice 3 (scope record
+https://github.com/microsoft/apm/issues/3703#issuecomment-7755772195).
+It builds on 0.1.97 and reads with it.
+
+Add to 0.1.97's statement:
+
+> Every other policy source the operation resolves (the discovered
+> organization policy, an explicitly selected source such as `--policy`,
+> and a user-scope source) composes on top of the machine policy file in
+> that order, under the tighten-only merge of
+> [req-pl-006](/apm/specs/openapm-v01/#req-pl-006); no source MAY lower a
+> rule the machine policy file sets. A source that cannot be loaded and
+> does not block leaves the machine policy file's rules in force.
+
+Add to Section 6.3.5, after the `directories` sentence:
+
+> A target directory whose harness reads it from a client root that an
+> environment variable configures outside the scope root (for example
+> `CODEX_HOME`) is judged by its absolute path under that client root:
+> an `unmanaged_files.directories` or `unmanaged_files.exclude` entry for
+> it names the absolute path, and a lockfile entry claims it by the same
+> absolute path. A path outside both the scope root and every configured
+> client root remains refused.
+
+Informative: `apm policy status` lists every composed layer (machine
+policy file, user-scope source, project discovery or `--policy`) with
+its source and whether it loaded. No requirement ID, keyword or
+statement count changes; req-pl-015's completeness guarantees apply to
+client-root paths unchanged.
 
 ### 0.1.99 (deprecation): singular `target:` is deprecated in 1.0.0 and removed no earlier than 2.0.0
 

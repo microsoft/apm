@@ -1052,3 +1052,26 @@ def test_a_mixed_separator_unc_extends_is_refused_before_any_lookup(
 )
 def test_a_plain_local_admin_extends_is_accepted(tmp_path, ref) -> None:
     assert admin_source._refuse_host_qualified_extends(tmp_path / "p.yml", {"extends": ref}) is None
+
+
+def test_a_failed_programdata_lookup_refuses_the_admin_layer(monkeypatch) -> None:
+    """#6734 SECURITY (Copilot admin_windows:101): when the ProgramData known-folder
+    lookup fails, the machine policy location is unknown. The admin layer is refused,
+    naming the failure, never guessed as C:\\ProgramData (where a relocated, required
+    machine policy would read as absent and silently stop applying)."""
+    from apm_cli.policy import admin_windows
+
+    def unavailable() -> str:
+        raise OSError("SHGetKnownFolderPath failed")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(admin_windows, "known_program_data", unavailable)
+    monkeypatch.delenv(admin_source.SEAM_ENV, raising=False)
+
+    with pytest.raises(admin_source.AdminPolicyRefused, match="ProgramData known folder"):
+        admin_source.admin_policy_files()
+    _policy, failure = admin_source.discover_admin_layer(
+        Path.cwd(), no_cache=False, cache_only=False
+    )
+    assert failure is not None and failure.policy is None, failure
+    assert "ProgramData known folder" in (failure.error or ""), failure.error

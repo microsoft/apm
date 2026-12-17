@@ -411,6 +411,11 @@ def _name_untrusted_folder(folder: Path, problem: str) -> None:
 def read_trusted(path: Path, *, system: bool) -> bytes:
     """:func:`_read_trusted`, with every other OS failure (an EIO from ``fstat`` or
     ``read``) refused, never left to discovery's warn-default route (#6724 T3)."""
+    return read_trusted_file(path, system=system)[0]
+
+
+def read_trusted_file(path: Path, *, system: bool) -> tuple[bytes, tuple[int, int]]:
+    """:func:`read_trusted`, with the ``(st_dev, st_ino)`` identity of the file read."""
     try:
         return _read_trusted(path, system=system)
     except (AdminFileAbsent, AdminPolicyRefused):
@@ -421,7 +426,7 @@ def read_trusted(path: Path, *, system: bool) -> bytes:
         raise AdminPolicyRefused(f"{path!r} is not a valid path ({exc})") from exc
 
 
-def _read_trusted(path: Path, *, system: bool) -> bytes:
+def _read_trusted(path: Path, *, system: bool) -> tuple[bytes, tuple[int, int]]:
     """The bytes of one admin-chain file, read once from a descriptor that was
     checked: no link at any component, every directory and the file owned by an
     administrator and writable by no one else, a regular file. Raises
@@ -431,8 +436,8 @@ def _read_trusted(path: Path, *, system: bool) -> bytes:
     directory holding it passed the check, so neither the link nor its target can be
     changed by anyone but an administrator.
     """
-    path = Path(os.path.abspath(path))
     if os.name == "nt":
+        path = Path(os.path.abspath(path))  # Win32 resolves '..' lexically, as abspath does
         from . import admin_windows
 
         _windows_folders(path, system=system)
@@ -465,10 +470,14 @@ def _read_trusted(path: Path, *, system: bool) -> bytes:
             raise _open_failure(exc, path) from exc
         try:
             _windows_trusted(descriptor, path, system=system)
+            info = os.fstat(descriptor)
             with os.fdopen(descriptor, "rb", closefd=False) as handle:
-                return handle.read()
+                return handle.read(), (info.st_dev, info.st_ino)
         finally:
             os.close(descriptor)
+    # Absolute but never collapsed: the walk resolves each '..' from the real directory
+    # it reached, as the OS does, so 'alias/../x' never reads a lexical sibling (#6734).
+    path = path if path.is_absolute() else Path(os.getcwd()) / path
     try:
         # POSIX fast path (Windows checks squattable folders first): an absent file
         # costs one lstat and no open (lstat, so a dangling link is never absent). A
@@ -504,7 +513,7 @@ def _read_trusted(path: Path, *, system: bool) -> bytes:
             raise AdminPolicyRefused(f"{shown} is not a regular file")
         _ignore_if_user_owned(shown, info, system)
         _refuse_untrusted(handle.fileno(), str(shown), owners, info)
-        return handle.read()
+        return handle.read(), (info.st_dev, info.st_ino)
 
 
 def _ignore_if_user_owned(path: Path, info: os.stat_result, system: bool) -> None:
@@ -699,7 +708,7 @@ def refuse_disabled_under_required_admin(*, no_policy: bool) -> str | None:
 
 
 def admin_layer_for(
-    project_root: Path, *, no_cache: bool, cache_only: bool
+    project_root: Path, *, no_cache: bool, cache_only: bool, rows: list | None = None
 ) -> tuple[PolicyFetchResult | None, PolicyFetchResult | None]:
     """The admin layer for discovery, or the always-blocking failure that names a
     refused ``APM_POLICY_DISABLE=1`` (a refused switch never resolves silently)."""
@@ -709,7 +718,7 @@ def admin_layer_for(
 
         refused = PolicyFetchResult(error=refusal, outcome="cache_miss_fetch_fail")
         return None, selected_source_failure(refused, "", label=ADMIN_FILE_LABEL)
-    return discover_admin_layer(project_root, no_cache=no_cache, cache_only=cache_only)
+    return discover_admin_layer(project_root, no_cache=no_cache, cache_only=cache_only, rows=rows)
 
 
 def with_admin_layer(discover):
@@ -719,17 +728,19 @@ def with_admin_layer(discover):
     import functools
 
     @functools.wraps(discover)
-    def composed(project_root: Path, **options) -> PolicyFetchResult:
+    def composed(project_root: Path, *, user_scope: bool = False, **options) -> PolicyFetchResult:
         from .discovery import policy_disabled_by_env
 
         if policy_disabled_by_env():
             return discover(project_root, **options)
         flags = {key: bool(options.get(key)) for key in ("no_cache", "cache_only")}
-        admin, failure = admin_layer_for(project_root, **flags)
+        rows: list[dict[str, str]] = []
+        admin, failure = admin_layer_for(project_root, **flags, rows=rows)
         if failure is not None:
-            return failure
+            return _with_layers(failure, rows)
         if admin is None:
-            return discover(project_root, **options)
+            below = discover(project_root, **options)
+            return _with_layers(below, _below_row(rows, below, options, user_scope))
         from .outcome_routing import POLICY_DISCOVERY_ERRORS, discovery_failure_result
 
         try:
@@ -746,10 +757,51 @@ def with_admin_layer(discover):
             # admin layer never stands in for the source the caller named (#6724 S3).
             # ``org`` is discovery, not a named source, unless it replaces a selection
             # (the owner's rule, N4): there the admin layer still stands.
-            return selected_source_failure(below, override)
-        return compose_admin_layer(project_root, admin, below)
+            return _with_layers(
+                selected_source_failure(below, override),
+                _below_row(rows, below, options, user_scope),
+            )
+        return _with_layers(
+            compose_admin_layer(project_root, admin, below),
+            _below_row(rows, below, options, user_scope),
+        )
 
     return composed
+
+
+def _below_row(
+    rows: list[dict[str, str]], below: PolicyFetchResult, options: dict, user_scope: bool
+) -> list[dict[str, str]]:
+    """*rows* plus the layer beneath the admin file, named as ``apm policy status`` shows it."""
+    override = options.get("policy_override")
+    if override:
+        rows.append(layer_row(below.source or override, below, "--policy"))
+    elif not user_scope:
+        rows.append(layer_row(below.source or "none", below, "project discovery"))
+    elif below.outcome != "absent":
+        rows.append(layer_row(below.source or "none", below, "user key"))
+    return rows
+
+
+def layer_row(source: str, result: PolicyFetchResult, name: str | None = None) -> dict[str, str]:
+    """One ``apm policy status`` layer: its name, its source, and whether it loaded (slice 3).
+
+    An admin file is the ``admin`` layer; the seam file is ``test seam``, never admin.
+    """
+    from .outcome_routing import layer_state
+
+    if name is None:
+        name = "test seam" if source.startswith("test seam:") else "admin"
+    return {"layer": name, "source": source, "state": layer_state(result)}
+
+
+def _with_layers(result: PolicyFetchResult, rows: list[dict[str, str]]) -> PolicyFetchResult:
+    """*result* carrying *rows*; a duck-typed result without the field is returned as is."""
+    import contextlib
+
+    with contextlib.suppress(AttributeError):
+        result.layers = tuple(rows)
+    return result
 
 
 def _override_is_required(override: str, project_root: Path) -> bool:
@@ -759,15 +811,18 @@ def _override_is_required(override: str, project_root: Path) -> bool:
 
 
 def discover_admin_layer(
-    project_root: Path, *, no_cache: bool, cache_only: bool
+    project_root: Path, *, no_cache: bool, cache_only: bool, rows: list | None = None
 ) -> tuple[PolicyFetchResult | None, PolicyFetchResult | None]:
     """The admin layer (#3703 slice 2): ``(policy, None)``, ``(None, failure)`` or ``(None, None)``.
 
     An untrusted, unparsable, schema-invalid or incompletely chained admin file
     fails closed, required or not. The chain is parsed as text from the bytes
     :func:`read_trusted` returned, never re-read and never taken as a path.
+    *rows* collects one ``apm policy status`` row per admin file (slice 3).
     """
     from .selected_source import is_usable, selected_source_failure
+
+    rows = [] if rows is None else rows
 
     del project_root, no_cache, cache_only  # a local leaf: no discovery, no cache
     _ENFORCED.append(admin_identity())  # the same snapshot the layer is built from
@@ -776,13 +831,16 @@ def discover_admin_layer(
         if read.refused is not None:
             failed = PolicyFetchResult(error=str(read.refused), outcome="cache_miss_fetch_fail")
             label = read.refused.label or ADMIN_FILE_LABEL
+            rows.append(layer_row(label, failed))
             return None, selected_source_failure(failed, "", label=label)
         layer = read.layer
         try:
             result = _admin_chain(layer, read.raw)
         except AdminPolicyRefused as exc:
             failed = PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
+            rows.append(layer_row(layer.label, failed))
             return None, selected_source_failure(failed, "", label=refused_label(layer.label))
+        rows.append(layer_row(layer.label, result))
         if not is_usable(result) or result.policy is None:
             # Schema-invalid or an incomplete chain refuses like a YAML error,
             # required or not: an admin file is never silently dropped (#6724 M1).
@@ -815,7 +873,10 @@ def _walk_chain(layer: AdminPolicyFile, raw: bytes):
     from .inheritance import MAX_CHAIN_DEPTH
     from .parser import PolicyValidationError, load_policy_text
 
-    path, visited = layer.path, [os.path.abspath(layer.path)]
+    # Keyed on the identity of each file the trusted walk read, never on a lexical
+    # path: 'alias/../x' is the file the OS opens (#6734). A loop back to the leaf is
+    # caught one hop later, when the file after it repeats.
+    path, visited = layer.path, set()
     while True:
         try:
             policy, warnings = load_policy_text(raw.decode("utf-8"))
@@ -827,16 +888,17 @@ def _walk_chain(layer: AdminPolicyFile, raw: bytes):
             return
         _parse(path, raw, yaml)  # the local-only rule, at every depth
         target = _resolve_local_extends(path, policy.extends)
-        key = os.path.abspath(target)
-        if key in visited or len(visited) >= MAX_CHAIN_DEPTH:
-            error = f"Policy chain from {layer.path} loops or exceeds {MAX_CHAIN_DEPTH} levels"
-            raise _ChainStop(PolicyFetchResult(error=error, outcome="incomplete_chain"))
-        visited.append(key)
+        loop = f"Policy chain from {layer.path} loops or exceeds {MAX_CHAIN_DEPTH} levels"
+        if len(visited) + 1 >= MAX_CHAIN_DEPTH:
+            raise _ChainStop(PolicyFetchResult(error=loop, outcome="incomplete_chain"))
         try:
-            raw = read_trusted(target, system=layer.system)
+            raw, identity = read_trusted_file(target, system=layer.system)
         except AdminFileAbsent as exc:
             error = f"Policy chain incomplete: {target} does not exist"
             raise _ChainStop(PolicyFetchResult(error=error, outcome="incomplete_chain")) from exc
+        if identity in visited:
+            raise _ChainStop(PolicyFetchResult(error=loop, outcome="incomplete_chain"))
+        visited.add(identity)
         path = target
 
 
@@ -957,13 +1019,50 @@ def _identity_of(reads, chain_of) -> tuple[str, ...]:
     return tuple(identity)
 
 
+def _admin_unmanaged_floor(admin, lower, merged):
+    """Composing with the admin layer never relaxes an ``unmanaged_files`` rule (#6734).
+
+    The generic merge unions ``exclude`` and lets one layer's ``directories``
+    replace another's "every default root", which both relax a rule. Most
+    restrictive wins in both directions: every layer that governs unmanaged files
+    (``warn`` or ``deny``) keeps its coverage. A merged exclusion survives only
+    when each governing layer excludes it (an omitted ``exclude`` excludes
+    nothing), and a governing layer with no directories keeps every default root,
+    with the other layer's directories added on top.
+    """
+    from dataclasses import replace
+
+    governing = [
+        rule
+        for rule in (
+            getattr(admin, "unmanaged_files", None),
+            getattr(lower, "unmanaged_files", None),
+        )
+        if rule is not None and rule.action in ("warn", "deny")
+    ]
+    if merged is None or not governing:
+        return merged
+    floor = merged.unmanaged_files
+    if floor.exclude:
+        kept = [g for g in floor.exclude if all(g in (rule.exclude or ()) for rule in governing)]
+        floor = replace(floor, exclude=tuple(kept))
+    if floor.directories and any(not rule.directories for rule in governing):
+        from apm_cli.integration.targets import default_governance_dirs
+
+        roots = dict.fromkeys([*default_governance_dirs(), *floor.directories])
+        floor = replace(floor, directories=tuple(roots))
+    return replace(merged, unmanaged_files=floor)
+
+
 def _merge_admin(parent: PolicyFetchResult, child: PolicyFetchResult) -> PolicyFetchResult:
     from dataclasses import replace
 
     from .discovery_support import merged_outcome
     from .inheritance import merge_policies
 
-    merged = merge_policies(parent.policy, child.policy)
+    merged = _admin_unmanaged_floor(
+        parent.policy, child.policy, merge_policies(parent.policy, child.policy)
+    )
     # Both layers' sources, in merge order; the child's attribution evidence does not
     # cover the admin rules, so it is cleared, as explicit composition does (#6724 M3).
     chain = [
