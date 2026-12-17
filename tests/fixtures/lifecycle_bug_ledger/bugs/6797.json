@@ -58,7 +58,7 @@
     "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_denied_edge_discarded_by_a_restart_refuses_nothing",
     "tests/unit/deps/test_range_restart_differential.py::test_the_resolver_matches_the_adopted_restart_text",
     "tests/unit/deps/test_range_restart_differential.py::test_the_oracle_sees_a_dropped_carried_constraint",
-    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cycle_in_a_losing_duplicates_subtree_refuses_the_install",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cycle_only_in_a_losing_duplicate_no_longer_refuses",
     "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_literal_first_reselection_with_a_lock_row_installs_the_literal",
     "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_moved_tag_never_admits_a_pin_the_fetched_release_does_not_hold",
     "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_failed_fetch_discarded_by_a_restart_fails_nothing",

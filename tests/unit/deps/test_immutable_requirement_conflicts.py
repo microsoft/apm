@@ -1389,23 +1389,26 @@ def test_an_unverifiable_literal_queued_after_the_excluding_edge_is_discarded_un
     assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.2"
 
 
-def test_a_cycle_in_a_losing_duplicates_subtree_refuses_the_install(tmp_path) -> None:
-    """Named residual (#6797, QL ruling i; #6809 Cycles paragraph): the root declares
-    org/a ``>=1.0.0`` and ``v3.0.0``; a@3, fetched for the range edge whose node loses
-    the re-sort to the unfetched literal, requires a itself. Cycle detection runs on
-    the final pass's traversal tree, so that losing duplicate's subtree refuses the
-    install. main applies the same rule. (With ``v1.0.0`` as the literal, #6891 now
-    re-selects org/a to v1 before the final pass, so that pass never reaches a@3.)"""
+def test_a_cycle_only_in_a_losing_duplicate_no_longer_refuses(tmp_path) -> None:
+    """Former named residual (#6797, QL ruling i; #6809 Cycles paragraph), removed by
+    #6891: the root declares org/a ``>=1.0.0`` and ``v1.0.0``; a@3, fetched for the range
+    edge whose node loses the re-sort to the unfetched literal, requires a itself. The
+    literal is now checked against the materialized a@3, which it excludes, so org/a
+    re-selects to v1.0.0 before the final pass; that pass never reaches a@3's cycle and
+    the install succeeds with the acyclic selection (a@1, no edges)."""
     deps = {
         ("org/a", "v1.0.0"): [],
+        ("org/a", "v2.0.0"): [],
         ("org/a", "v3.0.0"): ["org/a#>=1.0.0"],
     }
 
-    graph, _passes, _final = _release_graph(tmp_path, ["org/a#>=1.0.0", "org/a#v3.0.0"], deps)
+    graph, passes, final = _release_graph(tmp_path, ["org/a#>=1.0.0", "org/a#v1.0.0"], deps)
 
-    assert not graph.is_valid()
-    assert [ref.cycle_path for ref in graph.circular_dependencies] == [["org/a", "org/a"]]
-    assert not (tmp_path / "apm.lock.yaml").exists()
+    assert graph.is_valid(), graph.resolution_errors
+    assert not graph.circular_dependencies
+    assert (passes, final) == (2, {"org/a": "v1.0.0"})
+    with open(tmp_path / "apm_modules" / "org" / "a" / "RELEASE", encoding="ascii") as fh:
+        assert fh.read() == "v1.0.0"
 
 
 @pytest.mark.parametrize("constraint", [">=1.0.0", ""], ids=["range-row", "literal-row"])
