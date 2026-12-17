@@ -120,10 +120,13 @@ escape the repository, are broken or loop fail the install with an error
 naming the link. See [Install packages: when things go
 wrong](https://microsoft.github.io/apm/consumer/install-packages/#when-things-go-wrong).
 
-Through `PROXY_REGISTRY_URL`, archive members that are links are refused
-instead. A `path:` dependency is refused only by links inside that
-subdirectory; for a `skills:` subset the error names the skill folder to
-install with `path:`.
+Archives from `PROXY_REGISTRY_URL` or a registry (`zip` or `tar.gz`, tar
+hard links included) follow the same rule: a link that stays inside the
+archive installs as a copy, and an absolute, escaping, broken or looping link
+fails the install. Copies count toward the archive size and entry limits. A
+`path:` dependency resolves only the links inside that subdirectory; for a
+`skills:` subset the error names the skill folder to install with `path:`.
+Bundles (`apm install ./bundle`) still refuse links.
 
 ### Line endings in dependency checkouts
 
