@@ -6313,6 +6313,18 @@
       ]
     },
     {
+      "id": "src/apm_cli/policy/selected_source.py::ignored_variable_notice | apm config set policy-source <file-or-https-url>",
+      "command": "apm config set policy-source <file-or-https-url>",
+      "placeholders": [
+        "<file-or-https-url>"
+      ],
+      "catalog": [
+        "user-policy-source-unset"
+      ],
+      "step": "J10:17",
+      "outcome": "apm config set policy-source run with a policy file records it as policy_source in $APM_HOME/config.json"
+    },
+    {
       "id": "src/apm_cli/policy/shared_mcp_audit.py::_remedy | apm install{frozen}{selected}",
       "command": "apm install{frozen}{selected}",
       "placeholders": [

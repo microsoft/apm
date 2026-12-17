@@ -519,7 +519,7 @@
     },
     {
       "id": "explicit-policy-source",
-      "decision": "Explicit install/update --policy binding, ordered audit --ci --policy-add sources and the operator-selected APM_POLICY_SOURCE (selected_source.py: replaces discovery, fails closed): tighten-only composition over the selected base and per-source fetch_failure_default routing of a source that cannot be loaded",
+      "decision": "Explicit install/update --policy binding, ordered audit --ci --policy-add sources and the operator-selected APM_POLICY_SOURCE and, for user scope only, the policy-source config key (selected_source.py scope_selected_source: replaces discovery, fails closed, #3703): tighten-only composition over the selected base and per-source fetch_failure_default routing of a source that cannot be loaded",
       "owner": "policy/explicit_source.py (explicit_policy_scope, active_explicit_policy_source, compose_explicit_policy) composed by policy/discovery.py (discover_policy_with_chain) and routed by policy/outcome_routing.py (route_discovery_outcome)",
       "selectors": [
         "src/apm_cli/policy/explicit_source.py",
@@ -530,7 +530,10 @@
         "src/apm_cli/policy/_mac_acl.py",
         "src/apm_cli/policy/_mac_acl_calls.py"
       ],
-      "guards": ["install-deployment-explicit-policy-source-owner"]
+      "guards": [
+        "install-deployment-explicit-policy-source-owner",
+        "install-deployment-user-policy-source-scope"
+      ]
     },
     {
       "id": "policy-remote-origin-reader",
