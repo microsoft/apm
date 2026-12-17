@@ -112,6 +112,9 @@ def _declared_local_paths(root: Path) -> list[str]:
     return [reference.local_path for reference in references if reference.is_local]
 
 
+@pytest.mark.promise(
+    "P-LAW-ownership.consented_apply_records_offered_in_place", "P-OWN-onboarding-metadata-only"
+)
 @pytest.mark.parametrize("existing_manifest", [False, True], ids=["new-manifest", "existing"])
 def test_discover_declare_install_rerun_state_machine(
     tmp_path: Path, apm_binary_path: Path, existing_manifest: bool
@@ -219,6 +222,9 @@ def test_discover_declare_install_rerun_state_machine(
     assert findings["AGENTS.md"]["dependency"] is None
 
 
+@pytest.mark.promise(
+    "P-LAW-ownership.consented_apply_records_offered_in_place", "P-OWN-onboarding-metadata-only"
+)
 def test_onboarding_does_not_grant_install_collision_ownership(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
