@@ -230,13 +230,36 @@ def test_a_saved_experimental_harness_stays_removable_after_its_flag_is_off(
     for step in (("experimental", "enable", "openclaw"), ("targets", "add", "openclaw", "--local")):
         done = bob.apm(*step)
         assert done.returncode == 0, _args(bob, done)
+    saved = _saved_choice(bob)
+    assert saved is not None and "openclaw" in saved, _args(bob, done)
     disabled = bob.apm("experimental", "disable", "openclaw")
     assert disabled.returncode == 0, _args(bob, disabled)
 
     removed = bob.apm("targets", "remove", "openclaw", "--local")
 
     assert removed.returncode == 0, _args(bob, removed)
-    assert "openclaw" not in (_saved_choice(bob) or []), _args(bob, removed)
+    # #6912 Copilot (test :239): the choice stays saved, the explicit reduced set; an
+    # absent choice would fall back to config or detection on the next install.
+    assert _saved_choice(bob) == [name for name in saved if name != "openclaw"], _args(bob, removed)
+
+
+def test_a_disabled_experimental_config_default_is_refused_for_a_local_remove(
+    tmp_path: Path,
+) -> None:
+    # #6912 Copilot (harness_overlay:489; red at 3944022e: exit 0 and a saved choice):
+    # with no saved choice, a `config set target` default stood in for the saved names, so
+    # `remove --local` skipped the flag gate for a disabled experimental harness and wrote
+    # a clone override. Only names saved in this clone are exempt.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("config", "set", "target", "openclaw").returncode == 0
+
+    removed = bob.apm("targets", "remove", "openclaw", "--local")
+
+    assert removed.returncode == 2, _args(bob, removed)
+    assert "Unknown target 'openclaw'" in removed.stdout + removed.stderr, _args(bob, removed)
+    assert _saved_choice(bob) is None, _args(bob, removed)
 
 
 def test_a_disabled_experimental_harness_is_still_refused_as_a_personal_target(
