@@ -11,7 +11,10 @@ Faults enter only as named phases (``module:Class.method``), never as timers:
 ``APM_TEST_KILL_PHASE`` (``<phase>:<side>``) kills, ``APM_TEST_FAIL_PHASE``
 raises ``OSError`` instead of a call (so a scenario reaches rollback), and
 ``APM_TEST_DROP_PHASE`` turns a phase into a no-op (the seeded "dropped
-journal phase"). Every hit is appended to ``APM_TEST_KILL_LOG``.
+journal phase"), and ``APM_TEST_EDIT_PHASE`` (``<phase>:<side>``) writes the
+bytes of ``APM_TEST_EDIT_FROM`` to ``APM_TEST_EDIT_PATH`` once, as a user saving
+a file while the command runs (#6664). Every hit is appended to
+``APM_TEST_KILL_LOG``.
 """
 
 from __future__ import annotations
@@ -73,6 +76,31 @@ def _apm_test_arm():
             raise OSError(5, "injected failure instead of " + fail)
 
         setattr(owner, method, failing)
+    edit = os.environ.get("APM_TEST_EDIT_PHASE", "")
+    if edit:
+        edit_phase, edit_side = edit.rsplit(":", 1)
+        owner, method, edit_original = _apm_test_phase(edit_phase)
+        edited = [False]
+
+        def _apm_test_edit():
+            if edited[0]:
+                return
+            edited[0] = True
+            _apm_test_log("edit " + edit)
+            with open(os.environ["APM_TEST_EDIT_FROM"], "rb") as source:
+                data = source.read()
+            with open(os.environ["APM_TEST_EDIT_PATH"], "wb") as target:
+                target.write(data)
+
+        def editing(*args, **kwargs):
+            if edit_side == "before":
+                _apm_test_edit()
+            result = edit_original(*args, **kwargs)
+            if edit_side == "after":
+                _apm_test_edit()
+            return result
+
+        setattr(owner, method, editing)
     kill = os.environ.get("APM_TEST_KILL_PHASE", "")
     if kill:
         phase, side = kill.rsplit(":", 1)
