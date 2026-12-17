@@ -359,6 +359,9 @@ def preflight_skill_materializations(
             )
         )
 
+    from apm_cli.install.overlay_withhold import SharedRootVeto
+
+    veto = SharedRootVeto(ctx)  # before any write: a personal output never joins a team root
     for source, materialization in prepared:
         if materialization.package_info is None or not ctx.targets:
             continue
@@ -369,7 +372,9 @@ def preflight_skill_materializations(
         selection = effective_dependency_selection(
             source.dep_ref, ctx, package_root=_selector_root(ctx, materialization.package_info)
         )
-        plan = dependency_deployment_plan(ctx, source, materialization)
+        plan = veto.narrow(
+            materialization.dep_key, dependency_deployment_plan(ctx, source, materialization)
+        )
         plans[materialization.dep_key] = plan
         pairings[materialization.dep_key] = selection.skill_pairing
         subsets[materialization.dep_key] = selection.skill_subset
@@ -378,8 +383,9 @@ def preflight_skill_materializations(
     local_plan = None
     if ctx.root_has_local_primitives and ctx.targets:
         local = build_project_local_package_info(ctx.source_root or ctx.project_root)
-        local_plan = local_deployment_plan(ctx, local)
+        local_plan = veto.narrow(".", local_deployment_plan(ctx, local))
         check(local, local_plan)
+    veto.name(ctx)
     from apm_cli.install.harness_overlay import keep_edited_promoted, withhold_conflicting_personal
 
     if withhold_conflicting_personal(ctx, conflicts):
