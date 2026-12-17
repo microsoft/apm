@@ -1029,17 +1029,31 @@ def _created_dirs(tmp_path: Path, apm_binary_path: Path) -> list[str]:
 
 
 def _failed_lock_write(world: FaultWorld) -> None:
-    """An install whose lockfile write fails after every file is deployed; it rolls back."""
+    """An install whose lockfile write fails after every file is deployed; it rolls back.
+
+    The injected fault's own message must be in the output: an unrelated earlier error
+    also exits non-zero with an unchanged tree and no lockfile, and would prove nothing
+    about rollback (#6577 review)."""
     failed = _install_faulted(world, APM_TEST_FAIL_PHASE=_FAILED_LOCK_WRITE)
     assert failed.returncode not in (0, _KILLED_EXIT), (failed.args, failed.stdout, failed.stderr)
+    said = failed.stdout + failed.stderr
+    assert f"injected failure instead of {_FAILED_LOCK_WRITE}" in said, evidence(failed)
 
 
-@pytest.mark.xfail(strict=True, reason="#6403: deploy writes are not staged yet")
+class _PostKillTreeMismatch(Exception):
+    """The one known #6403 gap: the tree after the kill differs from the pre-state."""
+
+
+@pytest.mark.xfail(
+    strict=True, raises=_PostKillTreeMismatch, reason="#6403: deploy writes are not staged yet"
+)
 def test_a_kill_before_the_rollback_of_a_failed_lock_write_leaves_the_pre_state(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """Strict (#6403): the lockfile write is publish's first step, so when it fails no
-    target was touched, and a kill before the rollback leaves the project as it was."""
+    target was touched, and a kill before the rollback leaves the project as it was.
+    Only the post-kill tree mismatch is the expected failure; a missed kill or a lockfile
+    that reached disk fails the test outright (#6577 review)."""
     world = _world(tmp_path / "killed", apm_binary_path)
     before, before_dirs = _state(world), _dirs(world)
     _install_killed(
@@ -1048,7 +1062,10 @@ def test_a_kill_before_the_rollback_of_a_failed_lock_write_leaves_the_pre_state(
         APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
     )
     assert not (world.project / "apm.lock.yaml").exists(), "the failed lockfile write landed"
-    assert (_state(world), _dirs(world)) == (before, before_dirs)
+    after = (_state(world), _dirs(world))
+    if after != (before, before_dirs):
+        raise _PostKillTreeMismatch("the killed rollback left the deploy's files")
+    assert after == (before, before_dirs)
 
 
 def test_a_rolled_back_install_leaves_no_directory_it_created(
