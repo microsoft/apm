@@ -469,10 +469,15 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
         from apm_cli.deps.lockfile_write_authority import unless_lockfile_commits
 
         unless_lockfile_commits(lambda: _put_manifest_back(original))
-    for path in hook_files:
-        _rich_info(f"Disabled APM's hooks in {path}: no team harness uses them now")
-    for path in deleted:
-        _rich_info(f"Removed {path}: no team harness uses it now")
+    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+
+    def report() -> None:  # only once the lockfile commit lands: a failed one put them back
+        for path in hook_files:
+            _rich_info(f"Disabled APM's hooks in {path}: no team harness uses them now")
+        for path in deleted:
+            _rich_info(f"Removed {path}: no team harness uses it now")
+
+    after_lockfile_commit(report)
     from apm_cli.core.remediation import kept_note
 
     for path in kept:
