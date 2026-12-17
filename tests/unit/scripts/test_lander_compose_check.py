@@ -156,3 +156,59 @@ def test_duplication_covers_the_architecture_linter_and_a_src_landing_only() -> 
     (pylint,) = [step.argv for step in with_src if step.name == "pylint"]
     assert pylint[-2:] == ("src/apm_cli/", "scripts/architecture_linter/")
     assert "pylint" not in [step.name for step in without]
+
+
+def test_the_trimmed_plan_keeps_only_the_registry_joins() -> None:
+    steps = lander.default_steps("py", 1, ["tests/quality/test_x.py"], [], False, "m", "ruff", True)
+
+    (registry,) = [step.argv for step in steps if step.name == "registry"]
+    assert registry == (
+        "py",
+        "-m",
+        "pytest",
+        *lander.PYTEST_FLAGS,
+        "-k",
+        lander.TRIM_K,
+        *lander.TRIM_GATES,
+    )
+    assert "quality" not in [step.name for step in steps]
+    assert "-x" in lander.PYTEST_FLAGS
+
+
+@pytest.mark.parametrize(
+    ("platform", "found", "sandbox"),
+    [
+        ("win32", {"sandbox-exec", "bwrap"}, None),
+        ("darwin", set(), None),
+        ("linux", set(), None),
+        ("darwin", {"sandbox-exec"}, "sandbox-exec"),
+        ("linux", {"bwrap"}, "bwrap"),
+    ],
+)
+def test_a_gate_sandbox_is_the_os_one_or_none(
+    tmp_path: Path, platform: str, found: set[str], sandbox: str | None
+) -> None:
+    def which(name: str) -> str | None:
+        return f"/usr/bin/{name}" if name in found else None
+
+    chosen = lander.detect_sandbox(
+        tmp_path, home=Path("/home/lander"), platform=platform, which=which
+    )
+
+    assert (chosen.name if chosen else None) == sandbox
+    if sandbox == "bwrap":
+        assert {"--unshare-net", "--die-with-parent"} <= set(chosen.prefix)
+        assert chosen.wrap(["python", "-V"])[-2:] == ("python", "-V")
+
+
+def test_the_macos_profile_denies_network_home_writes_and_secret_reads(tmp_path: Path) -> None:
+    profile = lander.macos_profile(Path("/Users/lander"), tmp_path)
+
+    assert "(deny network*)" in profile
+    assert '(deny file-write* (subpath "/Users/lander"))' in profile
+    for secret in (".config/gh", ".ssh", ".copilot", "Library/Keychains"):
+        assert f'(subpath "/Users/lander/{secret}")' in profile
+    for secret in (".git-credentials", ".netrc"):
+        assert f'(literal "/Users/lander/{secret}")' in profile
+    # The secret-read deny comes last, so no later allow can reopen it.
+    assert profile.splitlines()[-1].startswith("(deny file-read*")

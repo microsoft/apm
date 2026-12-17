@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -96,6 +97,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             "checks/test_ok.py": "def test_ok():\n    pass\n",
             "README.md": "base\n",
             "pyproject.toml": PYPROJECT.format(version="0.42.0", apm=lander.LAUNCHER[1], extra=""),
+            **{script: "" for script in lander.RATCHET_SCRIPTS.values()},
         },
     )
     return root
@@ -124,8 +126,14 @@ def _land(repo: Path, branch: str) -> str:
     return _git(repo, "rev-parse", "HEAD")
 
 
+# The tests inject a pass-through sandbox so gates run on any CI runner; the CLI
+# never does (it detects an OS sandbox and fails closed without one).
+PASS_THROUGH = lander.Sandbox("test pass-through", ())
+
+
 def _check(repo: Path, head: str, **kwargs: object) -> lander.Result:
     kwargs.setdefault("steps", [GATE])
+    kwargs.setdefault("sandbox", PASS_THROUGH)
     kwargs.setdefault("ci_started", lambda sha: "2030-01-01T00:00:00Z")
     return lander.check(repo, "main", head, scratch_dir=repo.parent, **kwargs)
 
@@ -431,7 +439,7 @@ def test_the_cli_prints_the_main_and_head_it_composed(
     head = _pr(repo, "pr", {"docs/x.md": "x\n"})
     main = _git(repo, "rev-parse", "main")
     monkeypatch.setattr(lander, "wait_for_load", lambda: None)
-    monkeypatch.setattr(lander, "green_ci_started", lambda sha: None)
+    monkeypatch.setattr(lander, "green_ci_run", lambda sha: None)
 
     code = lander.main(["--main", main, "--head", head, "--repo-root", str(repo)])
 
@@ -669,3 +677,148 @@ def test_a_baseline_or_ratchet_that_cannot_check_is_undecided_not_red(
         "" if name == "quality" else f"{name}: could not perform the check (exit 2)"
     )
     assert "unreadable base" in result.report()
+
+
+def test_no_os_sandbox_fails_closed_and_runs_no_gate(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    recorder = _Recorder()
+    nowhere = lambda scratch: lander.detect_sandbox(scratch, platform="win32")  # noqa: E731
+
+    result = _check(repo, head, steps=STUBBED, runner=recorder, sandbox=nowhere)
+
+    assert result.exit_code == 2
+    assert result.undecided == lander.NO_SANDBOX
+    assert "[x] no OS sandbox: refusing to run PR code" in capsys.readouterr().out.splitlines()
+    assert recorder.calls == []
+    assert _worktrees(repo) == 1
+
+
+@pytest.mark.parametrize("where", ["scratch", "TMPDIR"])
+def test_a_scratch_dir_with_whitespace_is_refused(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    spaced = tmp_path / "has space"
+    spaced.mkdir()
+    scratch = spaced if where == "scratch" else repo.parent
+    if where == "TMPDIR":
+        monkeypatch.setenv("TMPDIR", str(spaced))
+    recorder = _Recorder()
+
+    result = lander.check(
+        repo, "main", head, steps=STUBBED, runner=recorder, sandbox=PASS_THROUGH,
+        ci_started=lambda sha: "2030-01-01T00:00:00Z", scratch_dir=scratch,
+    )  # fmt: skip
+
+    assert result.exit_code == 3
+    assert result.summary(9) == "compose #9 [x] scratch dir contains whitespace"
+    assert recorder.calls == []
+
+
+def test_a_ratchet_script_missing_from_the_composed_tree_is_skipped_never_passed(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _git(repo, "checkout", "-q", "-b", "pr", "main")
+    _git(repo, "rm", "-q", lander.RATCHET_SCRIPTS["ratchet"])
+    _git(repo, "commit", "-q", "-m", "drop the ratchet")
+    head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    ratchet = lander.Step("ratchet", (sys.executable, lander.RATCHET_SCRIPTS["ratchet"]))
+    recorder = _Recorder()
+
+    result = _check(repo, head, steps=[STUBBED[0], ratchet], runner=recorder)
+
+    assert result.exit_code == 2  # never a pass
+    assert result.skipped == ["ratchet"]
+    assert [name for name, _ in recorder.calls] == ["quality"]
+    assert "ratchet=SKIPPED-MISSING" in result.summary(9)
+    out = capsys.readouterr().out.splitlines()
+    assert f"SKIPPED-MISSING {lander.RATCHET_SCRIPTS['ratchet']}" in out
+
+
+@pytest.mark.parametrize("main_moved", [False, True])
+def test_a_landing_tree_ci_already_tested_runs_only_the_registry_joins(
+    repo: Path, capsys: pytest.CaptureFixture[str], main_moved: bool
+) -> None:
+    _commit(repo, "quality", {"tests/quality/test_touched.py": "def test_t():\n    pass\n"})
+    head = _pr(repo, "pr", {"tests/quality/test_touched.py": "def test_t():\n    assert 1\n"})
+    created_at = _now()
+    if main_moved:
+        _pr(repo, "other", {"docs/unrelated.md": "u\n"})
+        _land(repo, "other")
+    calls: list[tuple[str, ...]] = []
+
+    def runner(argv: Sequence[str], cwd: Path, env: Mapping[str, str]) -> int:
+        calls.append(tuple(argv[1:]))
+        return 0
+
+    result = _check(
+        repo, head, steps=None, runner=runner, ci_started=lambda sha: (created_at, 4242)
+    )
+
+    assert result.exit_code == 0
+    out = capsys.readouterr().out.splitlines()
+    trimmed = ("-m", "pytest", *lander.PYTEST_FLAGS, "-k", lander.TRIM_K, *lander.TRIM_GATES)
+    if main_moved:
+        assert calls[0] == ("-m", "pytest", *lander.PYTEST_FLAGS, *lander.REGISTRY_GATES)
+        assert ("-m", "pytest", *lander.PYTEST_FLAGS, "tests/quality/test_touched.py") in calls
+        assert not any(line.startswith("CI-tree-equal") for line in out)
+    else:
+        assert calls[0] == trimmed
+        assert f"CI-tree-equal {result.tree[:8]} run 4242" in out
+        assert not any("tests/quality/test_touched.py" in call for call in calls)
+
+
+RED_GATE = """\
+def test_first_red():
+    assert "first" == "one"
+
+
+def test_second_red():
+    assert "second" == "two"
+"""
+
+
+def test_a_red_pytest_gate_stops_at_the_first_failure_and_shows_its_e_lines(repo: Path) -> None:
+    head = _pr(repo, "pr", {"checks/test_red.py": RED_GATE})
+    gate = lander.Step("quality", (sys.executable, "-m", "pytest", *lander.PYTEST_FLAGS, "checks"))
+
+    result = _check(repo, head, steps=[gate])
+
+    assert result.exit_code == 1
+    report = result.report()
+    assert "E       AssertionError: assert 'first' == 'one'" in report
+    assert "second" not in "".join(result.errors["quality"])
+    assert "1 failed" in result.tails["quality"]
+    assert "2 failed" not in result.tails["quality"]
+
+
+@pytest.mark.skipif(shutil.which("sandbox-exec") is None, reason="macOS sandbox-exec only")
+def test_the_macos_sandbox_hides_the_landers_secrets_from_a_gate(
+    repo: Path, tmp_path: Path
+) -> None:
+    home = tmp_path / "lander-home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id_ed25519").write_text("planted-key\n", encoding="utf-8")
+    (home / "notes.txt").write_text("readable\n", encoding="utf-8")
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    probe = (
+        "import sys\n"
+        "for path in sys.argv[1:]:\n"
+        "    try:\n        print(path.rsplit('/', 1)[-1], open(path).read().strip())\n"
+        "    except OSError as exc:\n        print(path.rsplit('/', 1)[-1], type(exc).__name__)\n"
+    )
+    paths = (str(home / ".ssh" / "id_ed25519"), str(home / "notes.txt"))
+    gate = lander.Step("quality", (sys.executable, "-c", probe, *paths))
+
+    result = _check(
+        repo, head, steps=[gate], sandbox=lambda scratch: lander.detect_sandbox(scratch, home=home)
+    )
+
+    assert result.exit_code == 0
+    assert result.tails["quality"].splitlines() == [
+        "id_ed25519 PermissionError",
+        "notes.txt readable",
+    ]

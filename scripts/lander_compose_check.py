@@ -32,8 +32,17 @@ It waits while the 5-minute load is above 16, then:
 It prints ``COMPOSED_MAIN=<sha> COMPOSED_HEAD=<sha>``: the lander passes the signed
 head and the fetched main, and re-composes if main moves before the merge.
 
+Every gate runs inside an OS sandbox (``detect_sandbox``: ``sandbox-exec`` on
+macOS, ``bwrap`` on Linux) with no network, no writes under HOME and no reads of
+the lander's secrets; with no sandbox it fails closed and runs no gate (exit 2).
+A gate is capped at 3600 s. A ratchet script missing from the composed tree is
+SKIPPED-MISSING, never a pass. When the landing tree is the one the cited green
+CI run tested (CI-tree-equal), only the cross-PR registry joins run. A scratch
+dir or TMPDIR with whitespace is refused (exit 3).
+
 It never runs a whole suite. Exit 0 land, 1 red (a conflict or a failing step),
-2 undecided (fetch, GitHub or git failure), 4 fresh CI on the merge ref needed.
+2 undecided (fetch, GitHub or git failure), 3 unsafe scratch dir, 4 fresh CI on the
+merge ref needed.
 """
 
 from __future__ import annotations
@@ -81,7 +90,26 @@ STEP_NAMES = (
 )
 # R0801 duplication scope, run when the PR touches it.
 DUPLICATION_SCOPE = ("src/apm_cli/", "scripts/architecture_linter/")
-STEP_TIMEOUT = 3600.0
+STEP_TIMEOUT = 3600.0  # the gate cap: no gate runs longer
+# When the landing tree equals the tree the cited green CI run tested, only the
+# cross-PR registry joins run (CI already ran the rest on this exact tree).
+TRIM_GATES = (
+    "tests/quality/test_lifecycle_bug_ledger.py",
+    "tests/quality/test_known_cell_closing.py",
+    "tests/quality/test_known_cells_cite_open_issues.py",
+)
+TRIM_K = "not test_lifecycle_bug_ledger_regression_nodeids_exist"
+# Ratchet scripts a gate runs from the composed tree; a missing one is SKIPPED-MISSING.
+RATCHET_SCRIPTS = {
+    "baseline": "scripts/check_ledger_modelling_baseline.py",
+    "ratchet": "scripts/check_complexity_ratchet.py",
+}
+NO_SANDBOX = "no OS sandbox: refusing to run PR code"
+WHITESPACE = "scratch dir contains whitespace"
+# Lander secrets a sandboxed gate may not read, relative to the lander's HOME.
+SECRET_PATHS = (".config/gh", ".ssh", ".copilot", "Library/Keychains")
+SECRET_FILES = (".git-credentials", ".netrc")
+ERROR_LINES = 25
 RUFF_PIN = "ruff 0.15."
 TAIL_LINES = 20
 # The one console script the gate venv registers, and the dist-info it lives in (a
@@ -92,7 +120,7 @@ _PLAIN_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*([A-Za-z0-9.+-]{0,40})")
 # Gates whose exit 2 means "could not perform the check" (undecided, never red).
 EXIT_2_UNDECIDED = frozenset({"baseline", "ratchet"})
 KILL_GRACE = 5.0
-PYTEST_FLAGS = ("-q", "-p", "no:cacheprovider", "-p", "no:xdist")
+PYTEST_FLAGS = ("-q", "-x", "-p", "no:cacheprovider", "-p", "no:xdist")
 # A main move touching any of these since the PR's CI run started needs fresh CI.
 FRESH_CI_INPUTS = (
     "tests/quality/",
@@ -128,6 +156,18 @@ class Refused(Exception):
 
 
 @dataclass(frozen=True)
+class Sandbox:
+    """An OS-enforced sandbox every gate command runs inside (*prefix* + argv)."""
+
+    name: str
+    prefix: tuple[str, ...]
+
+    def wrap(self, argv: Sequence[str]) -> tuple[str, ...]:
+        """The gate command, run inside this sandbox."""
+        return (*self.prefix, *argv)
+
+
+@dataclass(frozen=True)
 class Step:
     """One gate command, run with the composed tree as its working directory."""
 
@@ -146,25 +186,33 @@ class Result:
     stale: str = ""
     undecided: str = ""
     refused: str = ""
+    blocked: str = ""
+    trimmed: str = ""
+    skipped: list[str] = field(default_factory=list)
     rcs: dict[str, int] = field(default_factory=dict)
     tails: dict[str, str] = field(default_factory=dict)
+    errors: dict[str, list[str]] = field(default_factory=dict)
     ran: list[str] = field(default_factory=list)
     wall: float = 0.0
 
     @property
     def exit_code(self) -> int:
-        """0 land, 1 red, 2 undecided, 4 fresh CI needed."""
+        """0 land, 1 red, 2 undecided, 3 unsafe scratch dir, 4 fresh CI needed."""
+        if self.blocked:
+            return 3
         if self.stale:
             return 4
         if self.undecided:
             return 2
         if self.refused or self.conflict or any(self.rcs.values()):
             return 1
-        return 0
+        return 2 if self.skipped else 0
 
     def summary(self, pr: int | None) -> str:
         """The one summary line the lander reads."""
         label = f"compose #{pr if pr is not None else '-'}"
+        if self.blocked:
+            return f"{label} [x] {self.blocked}"
         refs = f"main={self.main[:8]} head={self.head[:8]}"
         if self.stale:
             return f"{label} {refs} {FRESH_CI_NEEDED}: {self.stale} wall={self.wall:.1f}s"
@@ -174,7 +222,10 @@ class Result:
             return f"{label} {refs} tree={self.tree[:8]} undecided: {self.undecided}"
         if self.refused:
             return f"{label} {refs} tree={self.tree[:8]} refused: {self.refused}"
-        steps = " ".join(f"{name}={rc}" for name, rc in self.rcs.items())
+        steps = " ".join(
+            f"{name}={'SKIPPED-MISSING' if name in self.skipped else rc}"
+            for name, rc in self.rcs.items()
+        )
         return f"{label} {refs} tree={self.tree[:8]} {steps} wall={self.wall:.1f}s"
 
     def composed(self) -> str:
@@ -186,7 +237,9 @@ class Result:
         blocks = []
         for name, tail in self.tails.items():
             if self.rcs.get(name, 0) != 0 or self.undecided.startswith(f"{name}:"):
-                blocks.append(f"--- {name} rc={self.rcs.get(name, '?')} (last lines) ---\n{tail}")
+                errors = "".join(f"{line}\n" for line in self.errors.get(name, []))
+                head = f"--- {name} rc={self.rcs.get(name, '?')} (E lines, last lines) ---"
+                blocks.append(f"{head}\n{errors}{tail}")
         return "\n".join(blocks)
 
 
@@ -297,10 +350,17 @@ def default_steps(
     duplication: bool,
     main: str,
     ruff: str,
+    trim: bool = False,
 ) -> list[Step]:
-    """The real gates, in order; quality, ruff and pylint only when the PR feeds them."""
+    """The real gates, in order; quality, ruff and pylint only when the PR feeds them.
+
+    *trim* (the landing tree is the one a green CI run tested) keeps only the
+    cross-PR registry joins and drops the PR's quality modules.
+    """
+    registry = ("-k", TRIM_K, *TRIM_GATES) if trim else REGISTRY_GATES
+    quality = () if trim else quality
     steps = [
-        Step("registry", (python, "-m", "pytest", *PYTEST_FLAGS, *REGISTRY_GATES)),
+        Step("registry", (python, "-m", "pytest", *PYTEST_FLAGS, *registry)),
         Step("taxonomy", (python, "-m", "tests.quality.taxonomy", "--changed", "--base-ref", main)),
         Step(
             "baseline", (python, "scripts/check_ledger_modelling_baseline.py", "--base-ref", main)
@@ -344,6 +404,62 @@ def gate_env(
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
+
+
+def _sbpl(path: str) -> str:
+    if '"' in path or "\\" in path:
+        raise Undecidable(f"cannot quote {path!r} in a sandbox profile")
+    return f'"{path}"'
+
+
+def macos_profile(home: Path, scratch: Path) -> str:
+    """A sandbox-exec profile: no network, no writes under HOME, no reads of secrets."""
+    home_ = os.path.realpath(home)
+    secrets = " ".join(f"(subpath {_sbpl(f'{home_}/{rel}')})" for rel in SECRET_PATHS)
+    files = " ".join(f"(literal {_sbpl(f'{home_}/{rel}')})" for rel in SECRET_FILES)
+    writable = ("/private/var/folders", "/private/tmp", "/dev", os.path.realpath(scratch))
+    allowed = " ".join(f"(subpath {_sbpl(path)})" for path in writable)
+    return (
+        "(version 1)\n(allow default)\n(deny network*)\n"
+        f"(deny file-write* (subpath {_sbpl(home_)}))\n"
+        f"(allow file-write* {allowed})\n"
+        f"(deny file-read* {secrets} {files})\n"
+    )
+
+
+def _bwrap_prefix(binary: str, home: Path, scratch: Path) -> tuple[str, ...]:
+    hide: list[str] = []
+    for rel in SECRET_PATHS:
+        if (home / rel).is_dir():
+            hide += ["--tmpfs", str(home / rel)]
+    for rel in SECRET_FILES:
+        if (home / rel).exists():
+            hide += ["--ro-bind", os.devnull, str(home / rel)]
+    return (
+        binary, "--die-with-parent", "--unshare-net", "--ro-bind", "/", "/",
+        "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",  # noqa: S108 - a fresh tmpfs
+        "--bind", str(scratch), str(scratch), *hide,
+    )  # fmt: skip
+
+
+def detect_sandbox(
+    scratch: Path,
+    home: Path | None = None,
+    platform: str = sys.platform,
+    which: Callable[[str], str | None] = shutil.which,
+) -> Sandbox | None:
+    """The OS sandbox gates run in: sandbox-exec (macOS) or bwrap (Linux), else None.
+
+    None means no gate may run (fail closed); there is no unsandboxed fallback.
+    """
+    home = Path.home() if home is None else home
+    if platform == "darwin" and (binary := which("sandbox-exec")):
+        profile = scratch / "gate.sb"
+        _write_new(Path(os.path.realpath(scratch)), profile, macos_profile(home, scratch))
+        return Sandbox("sandbox-exec", (binary, "-f", str(profile)))
+    if platform.startswith("linux") and (binary := which("bwrap")):
+        return Sandbox("bwrap", _bwrap_prefix(binary, home, scratch))
+    return None
 
 
 def _text(output: object) -> str:
@@ -478,14 +594,42 @@ def green_ci_started(head_sha: str, fetch: Callable[[str], object] = _gh_json) -
     return max(starts, default=None)
 
 
-def stale_ci(
-    repo: Path, main: str, head: str, paths: list[str], started: Callable[[str], str | None]
-) -> str:
+def green_ci_run(
+    head_sha: str, fetch: Callable[[str], object] = _gh_json
+) -> tuple[str, int] | None:
+    """(``created_at``, id) of the head's latest successful pull_request CI run, else None."""
+    path = f"repos/{REPO}/actions/runs?head_sha={head_sha}&event=pull_request&status=success&per_page=100"
+    try:
+        runs = [
+            (run["created_at"], run["id"])
+            for run in fetch(path)["workflow_runs"]
+            if run["name"] == CI_WORKFLOW and run["conclusion"] == "success"
+        ]
+    except (KeyError, TypeError) as exc:
+        raise Undecidable(f"unreadable workflow runs for {head_sha} ({exc})") from exc
+    return max(runs, default=None)
+
+
+Cited = str | tuple[str, int] | None
+
+
+def _cited_when(cited: object) -> tuple[str | None, int | None]:
+    """A cited green run as (created_at, run id); a bare timestamp has no run id."""
+    if isinstance(cited, tuple):
+        return cited[0], cited[1]
+    return cited, None
+
+
+def _main_then(repo: Path, main: str, when: str) -> str:
+    return git(repo, "log", "-1", "--first-parent", "--format=%H", f"--before={when}", main)
+
+
+def stale_ci(repo: Path, main: str, head: str, paths: list[str], cited: Cited) -> str:
     """Why the head's green CI no longer vouches for landing on *main*, else ''."""
-    when = started(head)
+    when, _ = _cited_when(cited)
     if when is None:
         return f"no green {CI_WORKFLOW} pull_request run on {head[:8]}"
-    main_then = git(repo, "log", "-1", "--first-parent", "--format=%H", f"--before={when}", main)
+    main_then = _main_then(repo, main, when)
     if main_then == main:
         return ""
     if not main_then:
@@ -495,6 +639,21 @@ def stale_ci(
     if touched:
         return f"main moved since {main_then[:8]} ({when}) touching {', '.join(touched[:5])}"
     return ""
+
+
+def ci_tree_equal(repo: Path, main: str, head: str, tree: str, cited: Cited) -> str:
+    """'CI-tree-equal <tree> run <id>' when the cited green run tested this exact tree.
+
+    That run tested the merge of the head onto main as it was when the run was
+    created; a bare timestamp (no run id) never trims.
+    """
+    when, run_id = _cited_when(cited)
+    if when is None or run_id is None:
+        return ""
+    main_then = _main_then(repo, main, when)
+    if not main_then or merged_tree(repo, main_then, head) != tree:
+        return ""
+    return f"CI-tree-equal {tree[:8]} run {run_id}"
 
 
 def launcher_version(tree: Path) -> str:
@@ -583,17 +742,20 @@ def _composed_worktree(repo: Path, tree: str, main: str, head: str, scratch: Pat
 
 
 def _real_steps(
-    worktree: Path, scratch: Path, paths: list[str], main: str, ruff: Path
+    worktree: Path, scratch: Path, paths: list[str], main: str, ruff: Path, trim: bool
 ) -> list[Step]:
     quality = quality_modules(paths, _tree_quality_modules(worktree))
     touched_py = [path for path in paths if path.endswith(".py") and (worktree / path).is_file()]
     duplication = any(path.startswith(("src/", *DUPLICATION_SCOPE)) for path in paths)
     python = tree_python(scratch, worktree)
-    return default_steps(python, arch_workers(), quality, touched_py, duplication, main, str(ruff))
+    workers = arch_workers()
+    return default_steps(python, workers, quality, touched_py, duplication, main, str(ruff), trim)
 
 
 def _record(result: Result, name: str, output: str, log_dir: Path | None) -> None:
-    result.tails[name] = "\n".join(output.splitlines()[-TAIL_LINES:])
+    lines = output.splitlines()
+    result.tails[name] = "\n".join(lines[-TAIL_LINES:])
+    result.errors[name] = [line for line in lines if line.startswith("E ")][:ERROR_LINES]
     if log_dir is not None:
         log_dir.mkdir(parents=True, exist_ok=True)
         (log_dir / f"{name}.log").write_text(output, encoding="utf-8")
@@ -604,15 +766,47 @@ def _run_one(step: Step, worktree: Path, env: Mapping[str, str], runner: Runner)
     return outcome if isinstance(outcome, tuple) else (outcome, "")
 
 
-def _run_gates(
-    worktree: Path,
-    scratch: Path,
-    paths: list[str],
-    steps: Sequence[Step] | None,
-    runner: Runner,
-    result: Result,
-    log_dir: Path | None,
-) -> list[str]:
+@dataclass
+class _Plan:
+    """What the gates of one landing run with."""
+
+    worktree: Path
+    scratch: Path
+    paths: list[str]
+    steps: Sequence[Step] | None
+    runner: Runner
+    sandbox: Sandbox
+    trim: bool
+    log_dir: Path | None
+
+
+def _missing_ratchet(step: Step, worktree: Path) -> str:
+    script = RATCHET_SCRIPTS.get(step.name)
+    return script if script is not None and not (worktree / script).is_file() else ""
+
+
+def _run_steps(plan: _Plan, steps: Sequence[Step], env: Mapping[str, str], result: Result) -> None:
+    for step in steps:
+        missing = _missing_ratchet(step, plan.worktree)
+        if missing:
+            print(f"SKIPPED-MISSING {missing}")
+            result.skipped.append(step.name)
+            continue
+        result.ran.append(step.name)
+        command = Step(step.name, plan.sandbox.wrap(step.argv))
+        try:
+            result.rcs[step.name], output = _run_one(command, plan.worktree, env, plan.runner)
+            if step.name in EXIT_2_UNDECIDED and result.rcs[step.name] == 2:
+                raise Undecidable("could not perform the check (exit 2)", output)
+        except Undecidable as exc:
+            result.undecided = f"{step.name}: {exc}"
+            _record(result, step.name, exc.output, plan.log_dir)
+            return
+        _record(result, step.name, output, plan.log_dir)
+
+
+def _run_gates(plan: _Plan, result: Result) -> list[str]:
+    steps = plan.steps
     names = list(STEP_NAMES) if steps is None else [step.name for step in steps]
     try:
         ruff = lander_ruff()
@@ -621,27 +815,29 @@ def _run_gates(
         return names
     if steps is None:
         try:
-            steps = _real_steps(worktree, scratch, paths, result.main, ruff)
+            steps = _real_steps(
+                plan.worktree, plan.scratch, plan.paths, result.main, ruff, plan.trim
+            )
         except Refused as exc:
             result.refused = str(exc)
             return names
-    home = Path(tempfile.mkdtemp(prefix="home-", dir=scratch))
+    home = Path(tempfile.mkdtemp(prefix="home-", dir=plan.scratch))
     try:
-        env = gate_env(worktree, home, tools=[str(ruff.parent)])
-        for step in steps:
-            result.ran.append(step.name)
-            try:
-                result.rcs[step.name], output = _run_one(step, worktree, env, runner)
-                if step.name in EXIT_2_UNDECIDED and result.rcs[step.name] == 2:
-                    raise Undecidable("could not perform the check (exit 2)", output)
-            except Undecidable as exc:
-                result.undecided = f"{step.name}: {exc}"
-                _record(result, step.name, exc.output, log_dir)
-                break
-            _record(result, step.name, output, log_dir)
+        _run_steps(plan, steps, gate_env(plan.worktree, home, tools=[str(ruff.parent)]), result)
     finally:
         shutil.rmtree(home, ignore_errors=True)
     return names
+
+
+def _unsafe_scratch(scratch_dir: Path | None) -> bool:
+    places = (str(scratch_dir or tempfile.gettempdir()), os.environ.get("TMPDIR", ""))
+    return any(char.isspace() for place in places for char in place)
+
+
+def _sandbox_for(scratch: Path, sandbox: object) -> Sandbox | None:
+    if isinstance(sandbox, Sandbox):
+        return sandbox
+    return (sandbox or detect_sandbox)(scratch)
 
 
 def check(
@@ -651,34 +847,55 @@ def check(
     *,
     steps: Sequence[Step] | None = None,
     runner: Runner | None = None,
-    ci_started: Callable[[str], str | None] | None = None,
+    ci_started: Callable[[str], Cited] | None = None,
     scratch_dir: Path | None = None,
     step_timeout: float = STEP_TIMEOUT,
     log_dir: Path | None = None,
+    sandbox: Sandbox | Callable[[Path], Sandbox | None] | None = None,
 ) -> Result:
-    """Judge the landing of *head* onto *main* on its composed tree."""
+    """Judge the landing of *head* onto *main* on its composed tree.
+
+    Gates run only inside an OS sandbox (*sandbox*, else ``detect_sandbox``); with
+    none the landing is undecided and no gate runs.
+    """
     if runner is None:
-        runner = functools.partial(run_step, timeout=step_timeout)
+        runner = functools.partial(run_step, timeout=min(step_timeout, STEP_TIMEOUT))
     started = time.monotonic()
+    if _unsafe_scratch(scratch_dir):
+        print(f"[x] {WHITESPACE}")
+        return Result(main=main, head=head, blocked=WHITESPACE)
     result = Result(
         main=git(repo, "rev-parse", f"{main}^{{commit}}"),
         head=git(repo, "rev-parse", f"{head}^{{commit}}"),
     )
     paths = landing_paths(repo, result.main, result.head)
-    result.stale = stale_ci(repo, result.main, result.head, paths, ci_started or green_ci_started)
+    cited = (ci_started or green_ci_run)(result.head)
+    result.stale = stale_ci(repo, result.main, result.head, paths, cited)
     tree = None if result.stale else merged_tree(repo, result.main, result.head)
     if tree is None:
         result.conflict = not result.stale
         result.wall = time.monotonic() - started
         return result
     result.tree = tree
+    result.trimmed = ci_tree_equal(repo, result.main, result.head, tree, cited)
+    if result.trimmed:
+        print(result.trimmed)
+    names: list[str] = []
     scratch = Path(tempfile.mkdtemp(prefix="apm-lander-", dir=scratch_dir))
     try:
-        worktree = _composed_worktree(repo, tree, result.main, result.head, scratch)
-        try:
-            names = _run_gates(worktree, scratch, paths, steps, runner, result, log_dir)
-        finally:
-            _run(["git", "worktree", "remove", "--force", str(worktree)], repo)
+        jail = _sandbox_for(scratch, sandbox)
+        if jail is None:
+            print(f"[x] {NO_SANDBOX}")
+            result.undecided = NO_SANDBOX
+        else:
+            worktree = _composed_worktree(repo, tree, result.main, result.head, scratch)
+            plan = _Plan(
+                worktree, scratch, paths, steps, runner, jail, bool(result.trimmed), log_dir
+            )
+            try:
+                names = _run_gates(plan, result)
+            finally:
+                _run(["git", "worktree", "remove", "--force", str(worktree)], repo)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     result.rcs = {name: result.rcs.get(name, 0) for name in names}
@@ -718,7 +935,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Print the summary line; exit 0 land, 1 red, 2 undecided, 4 fresh CI needed."""
+    """Print the summary line; exit 0 land, 1 red, 2 undecided, 3 unsafe scratch dir,
+    4 fresh CI needed."""
     args = _parse_args(argv)
     repo = args.repo_root.resolve()
     wait_for_load()
