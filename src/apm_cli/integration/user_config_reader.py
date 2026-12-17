@@ -483,27 +483,7 @@ def _reject_symlink_config(
     fail_on_write_error: bool,
 ) -> bool:
     """Reject MCP cleanup through a symlink without reading its target."""
-    protected_markers = {".claude", ".config", ".cursor", ".vscode"}
-    symlink_candidates = {config_path, config_path.parent}
-    parts = config_path.parts
-    for index, part in enumerate(parts):
-        if part in protected_markers:
-            current = Path(*parts[: index + 1])
-            symlink_candidates.add(current)
-            for child in parts[index + 1 :]:
-                current = current / child
-                symlink_candidates.add(current)
-            break
-    from apm_cli.utils.path_security import followed_user_link
-
-    try:
-        # -g writes through a link the user owns (#5578); the writer keeps it.
-        has_symlink = any(
-            path.is_symlink() and not followed_user_link(path) for path in symlink_candidates
-        )
-    except OSError:
-        has_symlink = True
-    if not has_symlink:
+    if not symlinked_mcp_config(config_path):
         return False
     from apm_cli.integration.hook_ownership import named_link
 
@@ -521,6 +501,35 @@ def _reject_symlink_config(
     else:
         _rich_warning(message, symbol="warning")
     return True
+
+
+def symlinked_mcp_config(config_path: Path) -> bool:
+    """Whether MCP cleanup refuses *config_path* as a link (the one owner, #6655).
+
+    A link at the file, its folder, or below a protected folder (``.claude``,
+    ``.config``, ``.cursor``, ``.vscode``) is refused, except one the user owns
+    that a user-scope write keeps (#5578). Audit judges such a config unreadable.
+    """
+    protected_markers = {".claude", ".config", ".cursor", ".vscode"}
+    symlink_candidates = {config_path, config_path.parent}
+    parts = config_path.parts
+    for index, part in enumerate(parts):
+        if part in protected_markers:
+            current = Path(*parts[: index + 1])
+            symlink_candidates.add(current)
+            for child in parts[index + 1 :]:
+                current = current / child
+                symlink_candidates.add(current)
+            break
+    from apm_cli.utils.path_security import followed_user_link
+
+    try:
+        # -g writes through a link the user owns (#5578); the writer keeps it.
+        return any(
+            path.is_symlink() and not followed_user_link(path) for path in symlink_candidates
+        )
+    except OSError:
+        return True
 
 
 def _shown(config_path: Path, label: str) -> str:

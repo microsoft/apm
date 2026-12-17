@@ -147,6 +147,8 @@ def pending_mcp_retirements(check: Callable[..., CheckResult]) -> Callable[..., 
     def checked(manifest: Any, lock: LockFile, **kwargs: Any) -> CheckResult:
         from ..core._deployment_legacy import pending_mcp_rows
 
+        # The audit's scope binds the stray-row remedy even when no claims were judged.
+        user_scope = bool(kwargs.pop("user_scope", False))
         result = check(manifest, lock, **kwargs)
         claims = kwargs.get("claims")
         notes = tuple(
@@ -165,7 +167,7 @@ def pending_mcp_retirements(check: Callable[..., CheckResult]) -> Callable[..., 
         if strays:
             # Install reconciles the user lockfile only at user scope (-g).
             fix = remediation.MCP_ROW_UNCLAIMED
-            if claims is not None and claims.user_scope:
+            if user_scope or (claims is not None and claims.user_scope):
                 fix = fix.with_command("apm install -g")
             result = replace(
                 result,

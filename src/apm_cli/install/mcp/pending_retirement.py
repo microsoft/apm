@@ -88,7 +88,11 @@ def retire_pending_mcp_rows(
 
     hashes = DeploymentLedgerCodec.mcp_native_hashes(written)
     claimed = active_mcp_destinations(
-        written.mcp_target_servers, written.mcp_configs, project_root, user_scope=user_scope
+        written.mcp_target_servers,
+        written.mcp_configs,
+        project_root,
+        user_scope=user_scope,
+        declared_on=pending,
     )
     settled: dict[str, builtins.set] = {}
     for runtime in filter_excluded_mcp_runtimes(sorted(pending), exclude):
@@ -133,7 +137,11 @@ def pending_mcp_verdicts(
 
     hashes = DeploymentLedgerCodec.mcp_native_hashes(lock)
     claimed = active_mcp_destinations(
-        lock.mcp_target_servers, lock.mcp_configs, project_root, user_scope=user_scope
+        lock.mcp_target_servers,
+        lock.mcp_configs,
+        project_root,
+        user_scope=user_scope,
+        declared_on=lock._pending_mcp_retirements,
     )
     verdicts: list[tuple[str, str, str, bool]] = []
     for runtime, names in sorted(lock._pending_mcp_retirements.items()):
@@ -192,7 +200,15 @@ def _read_runtime(runtime: str, project_root: Path, user_scope: bool) -> _Readin
         return None
     if not path:
         return None
-    state, value = read_mcp_config(client, Path(path).absolute())
+    from apm_cli.install.mcp.kept_verdict import UNREADABLE
+    from apm_cli.integration.user_config_reader import symlinked_mcp_config
+
+    config = Path(path).absolute()
+    if symlinked_mcp_config(config):
+        # Install refuses to change a linked config, so audit cannot promise a removal.
+        reason = "it is a symbolic link APM does not change"
+        return _Reading(client, mcp_destination_file(path), UNREADABLE, reason)
+    state, value = read_mcp_config(client, config)
     return _Reading(client, mcp_destination_file(path), state, value)
 
 

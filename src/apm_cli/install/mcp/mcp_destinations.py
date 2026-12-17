@@ -24,18 +24,38 @@ def active_mcp_destinations(
     project_root: Path,
     *,
     user_scope: bool,
+    declared_on: Iterable[str] = (),
 ) -> set[tuple[str, str]]:
     """``(config file, native key)`` of every active MCP claim, on every runtime.
 
     Two claims are the same native entry when they resolve to one file and one
     key, whichever runtime wrote it and whatever name declares it: a pending
-    retirement there is settled, never removed (#6655).
+    retirement there is settled, never removed (#6655). A declaration that
+    selects a runtime in *declared_on* counts as a claim there too, before the
+    install records it (an identical entry it found is up to date, not new).
     """
+    from apm_cli.install.mcp.kept_verdict import declares_runtime
+
+    claims = {runtime: set(names) for runtime, names in target_servers.items()}
+    for runtime in declared_on:
+        claims.setdefault(runtime, set()).update(
+            name for name, declaration in configs.items() if declares_runtime(declaration, runtime)
+        )
+    return _destinations(claims, configs, project_root, user_scope=user_scope)
+
+
+def _destinations(
+    claims: Mapping[str, Iterable[str]],
+    configs: Mapping[str, Any],
+    project_root: Path,
+    *,
+    user_scope: bool,
+) -> set[tuple[str, str]]:
     from apm_cli.factory import ClientFactory
     from apm_cli.install.mcp.ownership import _native_config_key as native_config_key
 
     destinations: set[tuple[str, str]] = set()
-    for runtime, names in sorted(target_servers.items()):
+    for runtime, names in sorted(claims.items()):
         try:
             client = ClientFactory.create_client(
                 runtime, project_root=project_root, user_scope=user_scope

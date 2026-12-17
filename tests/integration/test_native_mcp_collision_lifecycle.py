@@ -1415,21 +1415,32 @@ _PENDING_SHAPES = {
 }
 
 
-@pytest.mark.parametrize("shape", sorted(_PENDING_SHAPES))
+@pytest.mark.parametrize(
+    ("shape", "declared"),
+    [(shape, True) for shape in sorted(_PENDING_SHAPES)]
+    + [("linked-config", False), ("unreadable-config", False)],
+    ids=lambda value: value if isinstance(value, str) else ("declared" if value else "none"),
+)
 def test_audit_s_verdict_on_a_pending_row_is_what_install_then_does(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
     shape: str,
+    declared: bool,
 ) -> None:
     """#6655 class cell: for each shape of a refused deselection's pending claude entry,
     audit --ci's verdict and the next install's outcome agree. A proven entry passes
     audit and is retired; an edited or non-object one fails audit and is kept with a
     warning; an unreadable or linked config fails audit naming it and install stops
-    with its own diagnosis, never reading it as absence; an absent one is nothing."""
+    with its own diagnosis, never reading it as absence, also once no MCP server is
+    declared at all; an absent one is nothing."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     if shape == "linked-config" and scenario.user_scope:
         pytest.skip("APM refuses a linked project .mcp.json; ~/.claude.json is the user's")
     original = _refuse_deselection(scenario, {"url": _PERSONAL})
+    if not declared:
+        scenario.declare([])
+        scenario.install()
+        assert scenario.lock()._pending_mcp_retirements.get("claude") == {"notes"}
     _shape_pending_entry(scenario, shape, original)
     config = scenario.path("claude")
     before = config.read_bytes()
