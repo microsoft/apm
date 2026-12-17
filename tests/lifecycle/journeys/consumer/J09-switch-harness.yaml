@@ -149,30 +149,6 @@ steps:
     exit: 0
     env: {CI: "true"}
     files: [apm_modules/]
-known_cells:
-  # Strict until fixed (J2 SUSPECT 8, #6979): removing a non-last team harness deletes its
-  # merged hook files unnamed, and names the kept edited skill twice, once with a
-  # remedy that re-adds the removed harness.
-  - id: non-last-harness-removal-deletes-hook-files-unnamed
-    law: O6
-    tracking: "#6979"
-    step: 13
-    match: '\.claude/(apm-hooks|settings)\.json changed but no output line announces it'
-  - id: removed-harness-edited-skill-stays-locked
-    law: I1
-    tracking: "#6979"
-    step: 17
-    match: 'recorded hash does not match disk: \.claude/skills/live/SKILL\.md'
-  - id: removed-harness-edited-skill-fails-ci-frozen
-    law: O5
-    tracking: "#6979"
-    step: 17
-    match: "'apm (install --frozen|audit --ci)' exited 1, step expects 0"
-  - id: removed-harness-edited-skill-blocks-the-ci-download
-    law: O9
-    tracking: "#6979"
-    step: 17
-    match: expected change apm_modules/ did not happen
 harness_variants:
   targets: [pi]
   replace:
@@ -189,25 +165,3 @@ harness_variants:
     # So the migration retires no pi-only rule: the cursor rule never existed here.
     8:
       files: [apm.yml, apm.lock.yaml, .agents/skills/live/SKILL.md, .claude/apm-hooks.json, .claude/rules/live.md, .claude/settings.json, .claude/skills/live/SKILL.md, .github/instructions/live.instructions.md]
-  # The same #6979 cells replay under each variant harness.
-  known_cells:
-    - id: non-last-harness-removal-deletes-hook-files-unnamed
-      law: O6
-      tracking: "#6979"
-      step: 13
-      match: '\.claude/(apm-hooks|settings)\.json changed but no output line announces it'
-    - id: removed-harness-edited-skill-stays-locked
-      law: I1
-      tracking: "#6979"
-      step: 17
-      match: 'recorded hash does not match disk: \.claude/skills/live/SKILL\.md'
-    - id: removed-harness-edited-skill-fails-ci-frozen
-      law: O5
-      tracking: "#6979"
-      step: 17
-      match: "'apm (install --frozen|audit --ci)' exited 1, step expects 0"
-    - id: removed-harness-edited-skill-blocks-the-ci-download
-      law: O9
-      tracking: "#6979"
-      step: 17
-      match: expected change apm_modules/ did not happen
