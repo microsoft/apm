@@ -1395,21 +1395,24 @@ def test_a_sealed_hook_bundle_is_every_member_its_pin_binds(tmp_path: Path, drop
 def test_sealing_a_linked_native_plugin_binds_nothing_and_leaves_the_refusal(
     tmp_path: Path,
 ) -> None:
-    """#6802: the seal never follows a link; the native admission refuses the plugin."""
-    from apm_cli.security.trust_fingerprint import seal_native_plugin
-    from apm_cli.utils import sealed_files
+    """#6802: the seal never follows a link; the native admission refuses the plugin.
+
+    Sealed inside a command's invocation scope (#6825 review FfJl8): outside one
+    nothing binds at all, so the cell could not tell a refusal from no seal.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust_fingerprint import native_seal_members, seal_native_plugin
     from apm_cli.utils.sealed_probe import verified_bytes
 
     plugin = _superpowers_plugin(tmp_path / "superpowers")
     (tmp_path / "outside.sh").write_text("echo outside\n", encoding="utf-8")
     (plugin / "linked").symlink_to(tmp_path / "outside.sh")
-    sealed_files.reset()
-    try:
+    with invocation_scope():
         seal_native_plugin(plugin)
         hooks = verified_bytes(plugin / "hooks" / "hooks.json")
-    finally:
-        sealed_files.reset()
+        members = native_seal_members(plugin)
     assert hooks is None
+    assert members is None  # the linked plugin sealed nothing verifiable
     # Nothing was bound or read through the link: the plugin and its target are untouched.
     assert (plugin / "linked").read_text(encoding="utf-8") == "echo outside\n"
     assert (plugin / "hooks" / "hooks.json").exists()
