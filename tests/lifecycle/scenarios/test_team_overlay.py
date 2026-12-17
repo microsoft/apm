@@ -3192,6 +3192,45 @@ def test_a_personal_file_the_overlay_retires_leaves_no_team_ledger_row(tmp_path:
     assert solo not in _receipted(bob, "cursor"), args
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a read-only folder stands in for a refused exclude")
+def test_a_late_exclude_refusal_keeps_a_shared_root_personal_orphan(tmp_path: Path) -> None:
+    # #5955 clause 8 (Copilot on #6862, overlay_policy:79): when a later personal write
+    # cannot update the exclude block, the overlay retires nothing this run, so team
+    # cleanup keeps a dropped shared-root personal skill too (one predicate for both).
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [cursor]\n")
+    for name in ("solo", "keep"):
+        ana.write(f"packages/solo/.apm/skills/{name}/SKILL.md", _SKILL.replace("review", name))
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/solo\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("a cursor-only package")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    assert first.returncode == 0 and solo in _receipted(bob, "cursor"), _args(bob, first)
+    kept = solo.read_bytes()
+    (ana.project / "packages/solo/.apm/skills/solo/SKILL.md").unlink()
+    ana.write("packages/solo/.apm/skills/extra/SKILL.md", _SKILL.replace("review", "extra"))
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("drop solo, add extra")
+    bob.pull()
+    info = bob.project / ".git" / "info"
+    (info / "exclude").chmod(0o444)
+    info.chmod(0o555)
+    try:
+        result = bob.apm("install")  # the new personal skill cannot be excluded
+    finally:
+        info.chmod(0o755)
+        (info / "exclude").chmod(0o644)
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    assert solo.read_bytes() == kept, args
+    assert solo in _receipted(bob, "cursor"), args
+
+
 def test_outside_git_an_undeclared_target_gets_its_mcp_servers_as_before(tmp_path: Path) -> None:
     # #6608 review :857: no overlay outside git, so MCP/LSP keep legacy semantics.
     world = TeamWorld(tmp_path)
