@@ -78,6 +78,9 @@ class ClaudeNativePlugin:
     harnesses: frozenset[str] = frozenset({CLAUDE})
     # Admitted as an Agent Plugin (always native), not a Claude-format plugin.
     agent_plugin: bool = False
+    # The lock status a park records (#6825 review): denied for an org policy
+    # block, pending approval otherwise; None when not parked.
+    parked_status: str | None = None
 
 
 def has_loose_route(plugin: ClaudeNativePlugin, *, user_scope: bool) -> bool:
@@ -646,7 +649,11 @@ def plan_native_claude_plugin(
     # Judged, recorded and copied from one read of the plugin (#6802).
     seal_native_plugin(root)
 
-    def park(why: str, step: str, name: str, fingerprint: str = "") -> ClaudeNativePlugin:
+    from apm_cli.security.executables import TRUST_DENIED, TRUST_GATED
+
+    def park(
+        why: str, step: str, name: str, fingerprint: str = "", status: str = TRUST_GATED
+    ) -> ClaudeNativePlugin:
         return ClaudeNativePlugin(
             package_name,
             name,
@@ -654,6 +661,7 @@ def plan_native_claude_plugin(
             fingerprint,
             parked=f"Parked native plugin {package_name}: {why}\n    {step}",
             harnesses=harnesses,
+            parked_status=status,
         )
 
     intact = _intact_source(root, skill_subset, portable=not user_scope)
@@ -670,6 +678,7 @@ def plan_native_claude_plugin(
             "Ask your org policy owner to allow the server, or remove this dependency",
             name,
             fingerprint,
+            TRUST_DENIED,
         )
     ships_bin = (root / "bin").exists()
     if ships_bin and bin_denied is not None:
@@ -678,6 +687,7 @@ def plan_native_claude_plugin(
             "Ask your org policy owner to allow it, or remove this dependency",
             name,
             fingerprint,
+            TRUST_DENIED,
         )
     warning = None if violation is None else f"Native plugin {package_name}: {violation}"
     parked = None
@@ -708,6 +718,7 @@ def plan_native_claude_plugin(
         warning=warning,
         approved_pin=getattr(verdict, "pin", None) if parked is None else None,
         harnesses=harnesses,
+        parked_status=None if parked is None else verdict.exec_status,
     )
 
 
@@ -748,8 +759,8 @@ def queue_native_claude(
         native_keys.add(package_name)
     if plugin.warning and diagnostics is not None:
         diagnostics.warn(plugin.warning, package=package_name)
-    if whole_package is not None:  # parked or admitted, the native verdict owns the row
-        _settle_whole_plugin(ctx, package_name, whole_package, plugin.source_root)
+    if whole_package is not None:  # parked or admitted, the native outcome owns the row
+        _settle_whole_plugin(ctx, package_name, whole_package, plugin)
     if plugin.parked:
         from dataclasses import replace
 
@@ -770,15 +781,21 @@ def queue_native_claude(
     ctx.claude_native_plugins[package_name] = plugin
 
 
-def _settle_whole_plugin(ctx: Any, package_name: str, package_info: Any, root: Path) -> None:
+def _settle_whole_plugin(ctx: Any, package_name: str, package_info: Any, plugin: Any) -> None:
     """A package that loads whole (:func:`loads_whole`) records the gate's native
     verdict, the one ``--frozen`` and ``audit --ci`` replay (#6825 review): the split
     gate parked a type the whole-plugin pin admits, or passed hook pins while a stale
     whole-plugin pin parks the plugin (``denied`` stays distinct from pending).
-    Deployed, it leaves the pending list.
+    A park's outcome owns the row: the trust verdict only refines a deploy, and
+    can make a park more severe, never ``deployed``. Deployed, it leaves the
+    pending list.
     """
     from apm_cli.install.exec_gate import current_exec_decision
-    from apm_cli.security.executables import TRUST_DEPLOYED
+    from apm_cli.security.executables import (
+        TRUST_DEPLOYED,
+        TRUST_GATED,
+        more_severe_exec_status,
+    )
 
     trust = getattr(ctx, "exec_trust_ctx", None)
     statuses = getattr(ctx, "package_exec_status", None)
@@ -787,6 +804,10 @@ def _settle_whole_plugin(ctx: Any, package_name: str, package_info: Any, root: P
     status, allowed = current_exec_decision(lambda: trust, package_info, package_name, whole=True)
     if status is None:
         return
+    if plugin.parked:
+        park = plugin.parked_status or TRUST_GATED
+        status = park if status == TRUST_DEPLOYED else more_severe_exec_status(status, park)
+        allowed = ()
     statuses[package_name] = status
     allowed_types = getattr(ctx, "package_exec_allowed_types", {})
     if allowed:
@@ -798,5 +819,5 @@ def _settle_whole_plugin(ctx: Any, package_name: str, package_info: Any, root: P
         blocked[:] = [
             decl
             for decl in blocked
-            if not (decl.install_path and Path(decl.install_path).resolve() == root)
+            if not (decl.install_path and Path(decl.install_path).resolve() == plugin.source_root)
         ]
