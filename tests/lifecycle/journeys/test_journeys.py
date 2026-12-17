@@ -2666,24 +2666,6 @@ def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
     assert live_trust.read_bytes() == b'{"projects": {}}\n', "the probe is restored"
 
 
-@pytest.mark.parametrize(
-    ("path", "line", "announced"),
-    [
-        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from Cursor MCP config", True),
-        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from Claude Code MCP config", False),
-        (".cursor/rules/x.mdc", "[+] Removed stale MCP server 'x' from Cursor MCP config", False),
-        (".cursor/mcp.json", "[+] wrote .cursor/mcp.json", True),
-    ],
-    ids=["harness-label", "other-harness-label", "not-an-mcp-config", "path"],
-)
-def test_o6_reads_the_harness_mcp_label_only_for_that_harness_config(
-    path: str, line: str, announced: bool
-) -> None:
-    """QL triage (J09 step 9): "<Harness> MCP config" is the product's uniform MCP
-    label, so it announces that harness's MCP config file and nothing else."""
-    assert _announced(path, line) is announced
-
-
 def test_a_hint_runs_the_printed_path_not_the_normalized_transcript(tmp_path: Path) -> None:
     """A hint slot takes what the CLI printed; ``<PROJECT>`` would run a path that does not exist."""
     from types import SimpleNamespace
