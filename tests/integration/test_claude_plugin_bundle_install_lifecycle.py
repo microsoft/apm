@@ -117,6 +117,7 @@ class _World:
         for args in (("install", "--no-policy"), (*pack, "--archive") if archive else pack):
             result = self.apm(source, *args)
             assert result.returncode == 0, _evidence(result)
+        self.packed = (source, result.stdout + result.stderr)  # the pack's printed output
         (bundle,) = sorted((source / "dist").glob(f"{_PLUGIN}-*"))
         return bundle
 
@@ -474,3 +475,29 @@ def test_the_archive_share_line_runs_as_printed_to_a_native_plugin(
     assert _enabled(consumer / ".claude" / "settings.json"), _evidence(installed)
     listed = world.apm(consumer, "list")
     assert _PLUGIN in listed.stdout, _evidence(listed)
+
+
+def test_a_hookless_bundles_share_line_installs_it_at_user_scope(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """FfeAw (#6823): a hookless bundle ships no .claude-plugin/plugin.json, and the declared
+    route parks such a bundle at -g. Its printed share line is the imperative install, which
+    installs the skill at user scope; followed as printed, nothing is parked."""
+    import re
+    import shlex
+
+    world = _World(tmp_path / "world", apm_binary_path)
+    world.pack(hooked=False)
+    source, said = world.packed
+    match = re.search(r"Share with: (apm install \S+)", said)
+    assert match, f"the share line names no imperative install:\n{said}"
+    argv = shlex.split(match.group(1))[1:]
+    bundle = Path(argv[-1]) if Path(argv[-1]).is_absolute() else (source / argv[-1]).resolve()
+
+    result = world.apm(
+        world.work, *argv[:-1], "-g", "--no-policy", "--target", "claude", str(bundle)
+    )
+
+    assert result.returncode == 0, _evidence(result)
+    assert (world.home / ".claude" / "skills" / "s" / "SKILL.md").is_file(), _evidence(result)
+    assert "Parked" not in result.stdout + result.stderr, _evidence(result)

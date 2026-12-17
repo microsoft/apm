@@ -1803,8 +1803,8 @@
       "catalog": [
         "claude-plugin-bundle-share"
       ],
-      "step": "J11:8",
-      "outcome": "the declared Claude plugin bundle installs: its skill is deployed and apm.lock.yaml records the bundle path"
+      "step": "J11:11",
+      "outcome": "the declared Claude plugin bundle (it ships .claude-plugin/plugin.json) installs: apm.lock.yaml records the bundle path"
     },
     {
       "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm install --target copilot",
@@ -1813,6 +1813,15 @@
       "catalog": [
         "agent-plugin-bundle-consumer"
       ]
+    },
+    {
+      "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm install {bundle_path}",
+      "command": "apm install {bundle_path}",
+      "placeholders": [
+        "{bundle_path}"
+      ],
+      "step": "J11:8",
+      "outcome": "the printed imperative install of a skills-only Claude plugin bundle (no .claude-plugin/plugin.json) deploys its skill: .agents/skills/share/SKILL.md exists and apm.lock.yaml records it"
     },
     {
       "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm unpack {share_arg}",

@@ -850,6 +850,14 @@ def _bundle_size_suffix(bundle_path) -> str:
     return f" ({size / (1024 * 1024):.1f} MiB)"
 
 
+def _ships_plugin_manifest(pack_result) -> bool:
+    """Whether the bundle carries ``.claude-plugin/plugin.json`` (the declared route's anchor)."""
+    return any(
+        str(path).replace("\\", "/").endswith(".claude-plugin/plugin.json")
+        for path in pack_result.files
+    )
+
+
 def _lock_note(pack_result) -> str:
     """Every bundle embeds apm.lock.yaml; name it when the file list omits it (#3994)."""
     return "" if "apm.lock.yaml" in pack_result.files else " plus apm.lock.yaml"
@@ -940,7 +948,13 @@ def _render_bundle_result(
             share_arg = str(share) if share.is_absolute() else f"./{share.as_posix()}"
             # The declared route loads a Claude plugin bundle natively; `apm install
             # <bundle>` registers no plugin (#6823). The lines below are pasted as is.
-            if fmt == BundleFormat.CLAUDE_PLUGIN and archive:
+            if fmt == BundleFormat.CLAUDE_PLUGIN and not _ships_plugin_manifest(pack_result):
+                # No .claude-plugin/plugin.json: the declared route would park it at -g
+                # (#6823 FfeAw); the imperative install deploys it loose at either scope.
+                # Absolute, like the declared block: it runs from any consumer folder.
+                bundle_path = shlex.quote(str(share.resolve()))
+                logger.info(f"Share with: apm install {bundle_path}")
+            elif fmt == BundleFormat.CLAUDE_PLUGIN and archive:
                 # The declared route reads a folder, never an archive (#6823).
                 logger.info(
                     f"Share with: extract {share_arg} with an archive tool, then declare "
