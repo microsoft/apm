@@ -374,3 +374,69 @@ def test_dropping_the_last_dependency_keeps_the_empty_team_source(
         "empty team read as undeclared",
         args,
     )
+
+
+_PREVIEW_WIDENS = KnownFailure(
+    tracking="#6923",
+    reason="a JSON update outside a project prints a preview of every dependency",
+    match=r"preview widened to every dependency",
+)
+
+
+class _Outside:
+    """*dev* run from a folder with no apm.yml (a bot that has not changed directory)."""
+
+    def __init__(self, dev: Dev) -> None:
+        self.__dict__.update(dev.__dict__)
+        self.project = dev.user_cwd
+
+
+@_PREVIEW_WIDENS.mark()
+def test_a_bot_json_update_outside_the_project_previews_only_its_selection(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    """Seed 08 (bugs/6727.json): a bot runs ``apm update <selection> --format json``
+    outside the checkout with a selection no shell prints as typed (an absolute path).
+    The refusal's preview keeps a selection (a ``<packages>`` slot), never the bare form
+    whose 'add --yes to apply' step updates every dependency; run in the project with
+    the slot filled, it previews that one dependency."""
+    import json
+    import re
+    import shlex
+
+    from tests.lifecycle import driver
+
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    _team(world)
+    bot = world.ci("bot")
+    _move(world, KIT, "kit v2")
+    _move(world, NOTES, "notes v2")
+    selection = (bot.project / "packages" / "kit").as_posix()
+
+    refused = driver.run(_Outside(bot), ("update", selection, "--format", "json"))
+
+    args = _args(bot, refused)
+    assert refused.returncode == 1, args
+    message = json.loads(refused.stdout)["errors"][0]["message"]
+    printed = re.search(r"run '(apm update[^']*)' to preview", message)
+    assert printed is not None, (message, args)
+    words = shlex.split(printed.group(1))[2:]
+    operands = (
+        words[words.index("--") + 1 :] if "--" in words else words[: words.index("--dry-run")]
+    )
+    assert operands, (
+        "preview widened to every dependency",
+        printed.group(1),
+        args,
+    )
+    filled = [KIT if word == "<packages>" else word for word in words]
+    before = bot.snapshot()
+
+    preview = bot.apm("update", *filled)
+
+    args = _args(bot, preview)
+    assert preview.returncode == 0, args
+    data = json.loads(preview.stdout)["data"]
+    assert data["selected"] == [KIT] and data["outcome"] == "preview", (data, args)
+    assert [c["package"] for c in data["plan"]["changes"]] == [KIT], (data, args)
+    assert bot.snapshot() == before, args
