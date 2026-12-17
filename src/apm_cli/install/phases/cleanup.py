@@ -355,7 +355,11 @@ def _run_cleanup(
     # Complements the package-level orphan cleanup above, which handles
     # packages that left the manifest entirely.
     # ------------------------------------------------------------------
-    if package_deployed_files:
+    # A declared empty team preserves every prior team record (req-mf-030 (c)): only
+    # the migration or the removal of its dependency deletes one, never a stale pass.
+    from apm_cli.install import empty_team
+
+    if package_deployed_files and not empty_team.declared(ctx):
         frozen_retained: list[str] = []
         for dep_key, new_deployed in package_deployed_files.items():
             # Skip packages whose integration reported errors this run --

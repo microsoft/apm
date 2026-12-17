@@ -2065,6 +2065,15 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/targets.py::_retire_team_outputs | apm targets remove {again}",
+      "command": "apm targets remove {again}",
+      "placeholders": [
+        "{again}"
+      ],
+      "step": "J09:8",
+      "outcome": "the printed removal, run once the hook settings are fixed, retires the team files: .claude/skills/live/SKILL.md is gone and .claude/settings.json no longer runs echo p-exec"
+    },
+    {
       "id": "src/apm_cli/commands/uninstall/cli.py::_hold_native_registration | apm install --global",
       "command": "apm install --global",
       "placeholders": [],

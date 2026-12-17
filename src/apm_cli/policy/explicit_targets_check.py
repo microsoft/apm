@@ -45,7 +45,7 @@ def _declaration_problem(raw_yml: Mapping | None) -> str | None:
 
 
 def check_explicit_targets(raw_yml: Mapping | None, policy: ManifestPolicy) -> CheckResult:
-    """Check: the consumer apm.yml declares valid, non-empty targets when policy requires it."""
+    """Check: the consumer apm.yml declares valid targets (the empty team counts) when required."""
     if not policy.require_explicit_targets:
         return CheckResult(
             name=CHECK_NAME,

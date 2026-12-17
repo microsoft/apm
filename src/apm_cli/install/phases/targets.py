@@ -92,6 +92,16 @@ def _read_yaml_targets(ctx) -> list[str] | None:
     return package_target_declaration(ctx.apm_package).restriction()
 
 
+def _empty_team_targets(ctx):
+    """apm.yml ``targets: []`` selects no team target, never auto-detect (req-mf-030 (a))."""
+    from apm_cli.core.target_detection import ResolvedTargets, declares_empty_team
+
+    decision = getattr(ctx, "target_decision", None)
+    if decision is None or not declares_empty_team(decision):
+        return None
+    return ResolvedTargets(targets=[], source="apm.yml targets: []", auto_create=False)
+
+
 def declared_target_profiles(ctx: InstallContext) -> list[TargetProfile] | None:
     """Return the scope-applied target profiles whose lockfile entries are legitimate.
 
@@ -422,7 +432,7 @@ def _resolve_targets_by_scope(
         return targets
 
     try:
-        _resolved = _resolve_targets_v2(
+        _resolved = _empty_team_targets(ctx) or _resolve_targets_v2(
             ctx.project_root,
             flag=_v2_flag,
             yaml_targets=_v2_yaml,
