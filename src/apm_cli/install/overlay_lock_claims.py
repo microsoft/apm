@@ -14,14 +14,14 @@ from apm_cli.install.overlay_state import lock_claims
 
 
 def lock_claimed(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
-    """The *paths* the team lock claims, by the file or a folder above it, in any case."""
-    from apm_cli.utils.paths import spelling_key
+    """The *paths* the team lock claims, by the file or a folder above it, in any case and
+    any spelling of the same path (through :func:`apm_cli.utils.paths.claim_key`)."""
+    from apm_cli.utils.paths import claim_key
 
-    keys = {spelling_key(claim.strip("/")) for claim in lock_claims(project_root)} - {""}
-    return frozenset(
-        path
-        for path in paths
-        if keys.intersection(
-            spelling_key(path.rsplit("/", up)[0]) for up in range(path.count("/") + 1)
-        )
-    )
+    keys = {claim_key(claim) for claim in lock_claims(project_root)} - {""}
+
+    def claimed(path: str) -> bool:
+        key = claim_key(path)
+        return bool(key) and any(key.rsplit("/", up)[0] in keys for up in range(key.count("/") + 1))
+
+    return frozenset(path for path in paths if claimed(path))
