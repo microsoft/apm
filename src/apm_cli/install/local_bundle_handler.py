@@ -553,6 +553,9 @@ def _parse_legacy_bundle_mcp_servers(
                 continue
             if parsed.username or parsed.password or parsed.fragment:
                 continue
+        if not transport and "command" in spec:
+            # The declared plugin parser's rule (_mcp_servers_to_apm_deps): a command is stdio.
+            spec["transport"] = "stdio"
         spec["name"] = name
         spec["registry"] = False
         try:

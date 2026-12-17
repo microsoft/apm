@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 888,
+  "unmapped_ceiling": 887,
   "ceiling_history": [
     {
       "from": 848,
@@ -1806,13 +1806,6 @@
       "placeholders": [],
       "catalog": [
         "agent-plugin-bundle-consumer"
-      ]
-    },
-    {
-      "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm install {share_arg}",
-      "command": "apm install {share_arg}",
-      "placeholders": [
-        "{share_arg}"
       ]
     },
     {
