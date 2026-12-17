@@ -1662,6 +1662,73 @@ def test_a_target_less_entry_is_held_only_where_install_writes_mcp_config(
     assert removed is (write_set != "written"), output
 
 
+def _bundle_serving(scenario: _Scenario, name: str, entry: dict[str, Any]) -> Path:
+    """Pack a local bundle whose authored .mcp.json ships *entry* as *name* (#3955)."""
+    producer = scenario.isolated.work_root / "mcp-bundle"
+    producer.mkdir(parents=True, exist_ok=True)
+    (producer / "apm.yml").write_text(
+        "name: mcp-bundle\nversion: 1.0.0\ndescription: m\nlicense: MIT\n"
+        "targets: [claude]\ndependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+    (producer / ".mcp.json").write_text(json.dumps({"mcpServers": {name: entry}}), "utf-8")
+    skill = producer / ".apm" / "skills" / "ms" / "SKILL.md"
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    skill.write_text("---\nname: ms\ndescription: s\n---\n\nSkill.\n", encoding="utf-8")
+    (producer / ".claude").mkdir(exist_ok=True)
+    env = scenario.isolated.subprocess_env(overrides={"CLAUDE_CONFIG_DIR": ""})
+    for args in (("install", "--no-policy"), ("pack", "-o", str(producer.parent / "out"))):
+        done = scenario.runner.run(args, cwd=producer, env=env, scenario_id="mcp-bundle")
+        assert done.returncode == 0, done.stdout + done.stderr
+    return producer.parent / "out" / "mcp-bundle-1.0.0"
+
+
+@pytest.mark.parametrize("decoy", [False, True], ids=["no-decoy", "home-apm-yml-decoy"])
+def test_a_retained_only_install_holds_a_bundle_entry_only_where_it_writes(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    decoy: bool,
+) -> None:
+    """#6655 class cell, retained-only run (QL r8): at user scope ~/.apm/apm.yml
+    declares no MCP server (this install integrates none) while a local bundle owns
+    ``notes`` (retained) rendering claude's proven pending entry. ~/.apm/apm.yml has
+    no targets and its scripts name only kiro, so claude (installed) is filtered out
+    of the write set: install removes the pending entry and audit --ci promises it.
+    A decoy $HOME/apm.yml selecting claude never changes that decision."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if not scenario.user_scope:
+        pytest.skip("the retained-only fallback misreads the user scope's manifest")
+    original = _refuse_deselection(scenario, {"url": _PERSONAL})
+    scenario.edit("claude", "notes", original)
+    bundle = _bundle_serving(scenario, "notes", original)
+    _success(scenario.install(str(bundle), targets="kiro"))  # the bundle owns notes elsewhere
+    scenario.edit("claude", "notes", original)
+    scenario.declare([])
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest.pop("targets", None)
+    manifest["scripts"] = {"chat": "kiro chat"}
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    if decoy:
+        dump_yaml(
+            {"name": "decoy", "version": "1.0.0", "targets": ["claude"]},
+            scenario.isolated.home / "apm.yml",
+        )
+    _pin_path(scenario)
+    (scenario.isolated.home / ".claude").mkdir(exist_ok=True)
+    pending = scenario.lock()._pending_mcp_retirements.get("claude")
+
+    audit = scenario.audit("--no-fail-fast")
+    install = scenario.run("install", "--no-policy")
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    output = " ".join((install.stdout + install.stderr).split())
+    assert pending == {"notes"}, (pending, output)
+    assert install.returncode == 0, output
+    removed = "notes" not in scenario.servers("claude")
+    assert (_REMOVES in reported) is removed, (reported, output)
+    assert removed, output
+
+
 @pytest.mark.parametrize("shape", ["proven", "edited"])
 def test_a_user_ledger_without_codex_never_retires_a_codex_entry_held_by_a_target_less_server(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
