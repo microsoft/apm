@@ -10,5 +10,6 @@
   ],
   "regression_tests": [
     "tests/integration/test_prune_generated_local_graphs.py::test_prune_records_the_nearest_parent_install_records_for_seed_946094771"
-  ]
+  ],
+  "component_only": "oracle: the generated-graph oracle is the model for this class; it runs prune and install --no-frozen through the CLI on generated local graphs and compares every recorded lock row, so an installed-CLI replay of one seed would model nothing more"
 }
