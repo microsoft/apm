@@ -1,23 +1,27 @@
 """Manifest-level signature evidence (#6989 step 4).
 
-The cosign CLI and the notation CLI are not available on the authoring host, so
-the envelopes are built by hand from the published formats (cosign simple
+Most envelopes are built by hand from the published formats (cosign simple
 signing payload and ``dev.cosignproject.cosign/signature`` annotation; sigstore
-protobuf-specs bundle v0.3; Notary Project JWS envelope with ``x5c``). Every
-signature is real: keys and certificates are generated in-test.
+protobuf-specs bundle v0.3; Notary Project JWS envelope with ``x5c``); every
+signature is real, with keys and certificates generated in-test. The last
+section verifies bytes made by the cosign and notation CLIs
+(``tests/fixtures/oci/trust/cli/``).
 """
 
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
 pytest.importorskip("cryptography")
 
-from cryptography.hazmat.primitives import hashes
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import (
     Prehashed,
@@ -415,3 +419,105 @@ def test_unavailable_referrers_are_missing_evidence_but_insecure_transport_propa
     with pytest.raises(OciError) as err:
         verify_manifest_evidence(Down(OciOutcome.INSECURE_TRANSPORT), DIGEST, rule)
     assert err.value.outcome is OciOutcome.INSECURE_TRANSPORT
+
+
+# --------------------------------------------------------------------------- CLI-made fixtures
+
+CLI_FIXTURES = Path(__file__).parents[3] / "fixtures" / "oci" / "trust" / "cli"
+CLI_SUBJECT = "sha256:fbe717a3b7b6e9198fa4480e91c9c3e0c5bb21927f6bc2aca96a372bfa76e973"
+CLI_NOW = dt.datetime(2027, 1, 1, tzinfo=dt.UTC).timestamp()
+
+
+class LayoutRegistry:
+    """EvidenceSource over an OCI image layout exported with ``oras cp -r``.
+
+    Referrers are answered as the distribution spec requires: each manifest
+    whose ``subject`` is the digest, with ``artifactType`` falling back to the
+    config media type.
+    """
+
+    def __init__(self, name: str):
+        self.root = CLI_FIXTURES / name
+        self.index = json.loads((self.root / "index.json").read_text(encoding="utf-8"))
+
+    def _blob(self, digest: str) -> bytes:
+        return (self.root / "blobs" / "sha256" / digest.split(":", 1)[1]).read_bytes()
+
+    def list_referrers(self, digest):
+        found = []
+        for path in sorted((self.root / "blobs" / "sha256").iterdir()):
+            raw = path.read_bytes()
+            try:
+                manifest = json.loads(raw)
+            except ValueError:
+                continue
+            if (
+                isinstance(manifest, dict)
+                and (manifest.get("subject") or {}).get("digest") == digest
+            ):
+                found.append(
+                    {
+                        "mediaType": manifest["mediaType"],
+                        "digest": _d(raw),
+                        "size": len(raw),
+                        "artifactType": manifest.get("artifactType")
+                        or manifest["config"]["mediaType"],
+                    }
+                )
+        return found
+
+    def get_manifest(self, digest):
+        return self._blob(digest)
+
+    def get_blob(self, desc):
+        return self._blob(desc["digest"])
+
+    def get_legacy_cosign_signature_manifest(self, digest):
+        tag = "sha256-" + digest.split(":", 1)[1] + ".sig"
+        for desc in self.index["manifests"]:
+            if (desc.get("annotations") or {}).get("org.opencontainers.image.ref.name") == tag:
+                return self._blob(desc["digest"])
+        return None
+
+
+def _cli_cosign_rule() -> tuple[TrustRule, dict]:
+    pem = (CLI_FIXTURES / "cosign.pub").read_bytes()
+    spki = serialization.load_pem_public_key(pem).public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    fp = "sha256:" + hashlib.sha256(spki).hexdigest()
+    return TrustRule("localhost:5000/*", "manifest", keys=(fp,)), {fp: pem}
+
+
+@pytest.mark.parametrize(
+    ("layout", "scheme"),
+    [
+        ("cosign-simplesigning", "cosign-simplesigning-tag"),
+        ("cosign-bundle", "sigstore-bundle-v0.3"),
+    ],
+)
+def test_cosign_cli_signature_verifies(layout, scheme):
+    rule, pems = _cli_cosign_rule()
+
+    ev = verify_manifest_evidence(
+        LayoutRegistry(layout), CLI_SUBJECT, rule, public_keys=pems, now=CLI_NOW
+    )
+
+    assert (ev.outcome, ev.scheme, ev.signer) == (OciOutcome.OK, scheme, rule.keys[0])
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="notation v1.3.2 sets no manifest artifactType (config.mediaType only); "
+    "trust_manifest._check_candidate must fall back to config.mediaType (#6989 step 4)",
+)
+def test_notation_cli_jws_signature_verifies():
+    root = x509.load_pem_x509_certificate((CLI_FIXTURES / "notation-test-root.crt").read_bytes())
+    rule = TrustRule("localhost:5000/*", "manifest", roots=(fingerprint(root),))
+
+    ev = verify_manifest_evidence(
+        LayoutRegistry("notation-jws"), CLI_SUBJECT, rule, anchor_certs=(der(root),), now=CLI_NOW
+    )
+
+    assert (ev.outcome, ev.scheme) == (OciOutcome.OK, "notation-jws")
+    assert ev.signer.startswith("CN=APM Test Signer")
