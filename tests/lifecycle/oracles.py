@@ -1377,9 +1377,11 @@ def _i7_designed_partial_progress(
     """
     if not moved or op.remedy is None:
         return moved
+    # A folder above an owned path is judged by the files under it, each one (QL 23:45).
+    judged = {p for p in moved_paths if not any(own.startswith(p + "/") for own in op.own_writes)}
     problems = designed_partial_progress(
-        _flat_artifacts(before.artifacts, moved_paths),
-        _flat_artifacts(after.artifacts, moved_paths),
+        _flat_artifacts(before.artifacts, judged),
+        _flat_artifacts(after.artifacts, judged),
         own_writes=op.own_writes,
         edited=[f"project:{rel}" for rel in before.user_bytes],
         failure_output=result.stdout + result.stderr,

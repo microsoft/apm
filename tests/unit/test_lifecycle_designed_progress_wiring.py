@@ -7,6 +7,7 @@ pass, and the same moves with a user file changed, or with no remedy run, still 
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,11 +30,21 @@ _FAILED = "[!] Failed to update lockfile. Run 'apm install' to bring apm.lock.ya
 _CONVERGED = RemedyRun(("install",), 0, 0, ())
 
 
-def _checks(root: Path, *, remedy: RemedyRun | None, user_file: bool = False) -> tuple:
-    """(I7 messages, I1 result) after a failed uninstall removed the recorded skill."""
+def _checks(
+    root: Path,
+    *,
+    remedy: RemedyRun | None,
+    user_file: bool = False,
+    extra: tuple = (),
+    drop_folder: bool = False,
+) -> tuple:
+    """(I7 messages, I1 result) after a failed uninstall removed the recorded skill.
+
+    *extra* names more files to create first; *drop_folder* removes ``.claude/skills`` whole.
+    """
     (root / "apm.yml").write_text("name: app\n", encoding="ascii")
     (root / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="ascii")
-    for relative in (_SKILL, "notes.md"):
+    for relative in (_SKILL, "notes.md", *extra):
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         (root / relative).write_text("v1\n", encoding="ascii")
     dependency = LockedDependency(
@@ -54,6 +65,8 @@ def _checks(root: Path, *, remedy: RemedyRun | None, user_file: bool = False) ->
 
     before = observe()
     (root / _SKILL).unlink()
+    if drop_folder:
+        shutil.rmtree(root / ".claude" / "skills")
     if user_file:
         (root / "notes.md").write_text("v2\n", encoding="ascii")
     after = observe()
@@ -90,3 +103,37 @@ def test_without_a_run_remedy_the_moves_fail_i7_and_i1(tmp_path: Path) -> None:
 
     assert i7 == [f"failed uninstall changed durable files: ['project:{_SKILL}']"]
     assert [v.message for v in i1] == [f"recorded file is missing: {_SKILL}"]
+
+
+def test_an_emptied_folder_above_the_owned_skill_is_judged_by_its_files(tmp_path: Path) -> None:
+    """J32:9: removing the last skill removes .claude/skills too; that is owned progress."""
+    i7, i1 = _checks(tmp_path, remedy=_CONVERGED, drop_folder=True)
+
+    assert i7 == []
+    assert i1 is None
+
+
+def test_a_user_file_inside_the_emptied_folder_still_fails_i7(tmp_path: Path) -> None:
+    i7, _ = _checks(
+        tmp_path, remedy=_CONVERGED, extra=(".claude/skills/mine.md",), drop_folder=True
+    )
+
+    assert (
+        "failed uninstall is not designed partial progress: "
+        "(i) changed project:.claude/skills/mine.md, not a write it owns"
+    ) in i7
+
+
+def test_a_deleted_folder_that_held_a_user_file_fails_i7(tmp_path: Path) -> None:
+    i7, _ = _checks(
+        tmp_path,
+        remedy=_CONVERGED,
+        extra=(".claude/skills/user-skill/SKILL.md",),
+        drop_folder=True,
+    )
+
+    problems = [line for line in i7 if "not designed partial progress" in line]
+    assert (
+        "failed uninstall is not designed partial progress: "
+        "(i) changed project:.claude/skills/user-skill, not a write it owns"
+    ) in problems
