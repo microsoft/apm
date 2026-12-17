@@ -302,8 +302,12 @@ def _claim_within(locator, profile, root: Path) -> Path | tuple[Path]:
     from apm_cli.policy.unmanaged_scan import client_roots
     from apm_cli.utils.path_security import PathTraversalError
 
+    def bases():
+        yield root
+        yield from client_roots()  # read only once the scan root refuses the claim
+
     refused: PathTraversalError | None = None
-    for base in (root, *client_roots()):
+    for base in bases():
         try:
             candidate = DeploymentLedgerCodec.resolve_locator(
                 locator, project_root=base, target=profile
