@@ -3122,6 +3122,48 @@ def test_a_personal_target_and_runtime_install_the_team_lsp_like_the_target_alon
     assert len(named) == (1 if "--runtime" in flags and flags[-1] == "claude" else 0), args
 
 
+@pytest.mark.parametrize("harness", ["claude", "cursor"])
+def test_a_lone_personal_runtime_installs_the_team_lsp_like_the_target(
+    tmp_path: Path, harness: str
+) -> None:
+    # #6607 Copilot thread 5 (FdAex, QL ruling a): with team claude and a root LSP server,
+    # a lone `--runtime cursor` resolves exactly as `--target cursor`: the team's claude
+    # serves the server, never a false "no effective target supports LSP" refusal.
+    world = TeamWorld(tmp_path)
+    _lsp_team(world, "claude")
+    bob = world.dev("bob", harness=harness)
+
+    result = bob.apm("install", "--runtime", "cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "no effective target supports LSP" not in result.stdout + result.stderr, args
+    assert (bob.project / ".claude" / "skills" / "apm-lsp").is_dir(), args
+
+
+@pytest.mark.parametrize("harness", ["claude", "cursor"])
+@pytest.mark.parametrize("cursor_file", [False, True], ids=["no-cursor-file", "cursor-file"])
+def test_a_lone_personal_runtime_writes_no_mcp_into_the_team_lock(
+    tmp_path: Path, harness: str, cursor_file: bool
+) -> None:
+    # #6910 Copilot FeBXi (QL): in a git checkout declaring targets [claude], a lone
+    # `--runtime cursor` with an MCP dependency resolves like `--target cursor`: no
+    # Cursor MCP file is written and the team lock records no Cursor MCP deployment.
+    world = TeamWorld(tmp_path)
+    _mcp_team(world, cursor_file=cursor_file)
+    bob = world.dev("bob", harness=harness)
+    cursor_mcp = bob.project / ".cursor" / "mcp.json"
+    before = cursor_mcp.read_bytes() if cursor_mcp.exists() else None
+
+    result = bob.apm("install", "--runtime", "cursor")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (cursor_mcp.read_bytes() if cursor_mcp.exists() else None) == before, args
+    lock = (bob.project / "apm.lock.yaml").read_text("utf-8")
+    assert ".cursor/mcp.json" not in lock and "target: cursor" not in lock, args
+
+
 def test_a_target_policy_judges_where_the_team_lsp_write_lands(tmp_path: Path) -> None:
     # #6608 QL FPpH4 (security): with team copilot, --target claude is personal and the
     # LSP write falls back to copilot (.github/lsp.json); a claude-only policy judges
