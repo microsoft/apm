@@ -960,6 +960,14 @@ def _render_bundle_result(
                     f"then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}.",
                     soft_wrap=True,
                 )
+                # A second `dependencies:` key is rejected (an `apm init` manifest has one).
+                logger.info(
+                    "If the consumer's apm.yml already has a 'dependencies:' key, add only "
+                    f"the '- {entry}' line to its 'apm:' list (create the list if it is "
+                    "missing); paste the block above only when there is no 'dependencies:' "
+                    "key.",
+                    soft_wrap=True,
+                )
             elif fmt == BundleFormat.AGENT_PLUGIN:
                 logger.info(f"Share: consumers {AGENT_PLUGIN_BUNDLE_CONSUMER.clause()}.")
             else:

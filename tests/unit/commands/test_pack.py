@@ -514,6 +514,20 @@ class TestRenderBundleResult:
         )
         assert "Share with: apm install" not in share
 
+    def test_the_share_line_says_how_to_merge_into_existing_dependencies(self) -> None:
+        """FU-6826b (#6826 Copilot pack.py:959): pasting the block into an `apm init`
+        manifest adds a second `dependencies:` key, which the manifest reader rejects. The
+        share output also says to add only the entry line to an existing `dependencies.apm`
+        list, and to paste the whole block only when there is no `dependencies:` key."""
+        logger = _RecordingLogger()
+        result = _pack_result(files=["file.md"], bundle_path="build/my-bundle")
+        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
+        entry = str(Path("build/my-bundle").resolve())
+        merge = [i for i in logger.infos if "already has a 'dependencies:' key" in i]
+        assert len(merge) == 1, logger.infos
+        assert f"add only the '- {entry}' line to its 'apm:' list" in merge[0], merge
+        assert "paste the block above only when" in merge[0], merge
+
     def test_the_share_block_pastes_the_bundle_path_exactly(self) -> None:
         """A path YAML would cut (`#`, `: `) is quoted, so the pasted entry names it (#6823)."""
         import yaml

@@ -71,6 +71,7 @@ steps:
       - "Share with: declare the bundle in the consumer's apm.yml:"
       - "    - <PROJECT>/build/share-pkg-1.0.0"
       - "then run 'apm install' to install the bundle."
+      - "If the consumer's apm.yml already has a 'dependencies:' key, add only the"
   - n: 8
     edit:
       - {replace: apm.yml, old: "  apm: []\n", new: "  apm:\n    - ../producer/build/share-pkg-1.0.0\n"}
