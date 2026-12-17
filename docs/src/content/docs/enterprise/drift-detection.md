@@ -97,7 +97,9 @@ What the replay reports:
 
 What it does not see: files APM never deployed (set `unmanaged_files` in the
 [policy schema](../../reference/policy-schema/#unmanaged_files) to flag files in agent
-folders that no package claims), and changes between runs. Run the check on every pull
+folders that no package claims), changes between runs, and whether a compiled
+`AGENTS.md`, `CLAUDE.md` or `GEMINI.md` is current with its sources (`apm install`
+does not recompile them; run `apm compile` after editing an instruction). Run the check on every pull
 request ([Gate pull requests](../enforce-in-ci/)) and on a schedule against the default
 branch:
 
