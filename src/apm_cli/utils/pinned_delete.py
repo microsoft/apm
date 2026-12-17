@@ -9,8 +9,9 @@ Windows re-reads the folder's final path just before the delete; the window
 left between the two is a named residual.
 
 The file is opened non-blocking and read only when it is a regular file (#6397),
-and just before the delete the name must still be that file: a file swapped in
-after the hash is kept and named.
+and just before the delete the name must still be that file with the stat token
+the hash saw: a file swapped in after the hash is kept as moved, the same inode
+rewritten in place (size, mtime or ctime changed) is kept as edited.
 
 Cost (POSIX): one open and one close per path component, one open, fstat and
 hashed read of the file, one fstatat and one unlinkat, per retired file.
@@ -22,6 +23,8 @@ import hashlib
 import os
 import stat
 from pathlib import Path
+
+from apm_cli.utils.stat_token import stamp_of
 
 _DELETED, _MISSING, _EDITED, _MOVED = "deleted", "missing", "edited", "moved"
 
@@ -50,15 +53,17 @@ def retire_file(project_root: Path, relative: str, expected: str) -> str:
         held = _held_file(parent, name)
         if isinstance(held, str):
             return held
-        current, identity = held
+        current, token = held
         if current != expected:
             return _EDITED
         try:
             named = os.stat(name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
             return _MISSING
-        if (named.st_dev, named.st_ino) != identity:
+        if (named.st_dev, named.st_ino) != token[:2]:
             return _MOVED  # another file took the name after the hash
+        if stamp_of(named) != token:
+            return _EDITED  # the hashed file was rewritten in place after the hash
         os.unlink(name, dir_fd=parent)
         return _DELETED
     finally:
@@ -87,8 +92,8 @@ def _held_parent(project_root: Path, relative: str) -> int | str:
     return descriptor
 
 
-def _held_file(parent: int, name: str) -> tuple[str, tuple[int, int]] | str:
-    """``(sha256, (st_dev, st_ino))`` of the regular file *name* in the held folder, opened
+def _held_file(parent: int, name: str) -> tuple[str, tuple[int, ...]] | str:
+    """``(sha256, stat token)`` of the regular file *name* in the held folder, opened
     non-blocking without following a link; ``"missing"``, or ``"edited"`` for anything a
     retirement must not read or delete (a FIFO, socket, device or link)."""
     try:
@@ -104,7 +109,7 @@ def _held_file(parent: int, name: str) -> tuple[str, tuple[int, int]] | str:
         digest = hashlib.sha256()
         while chunk := os.read(descriptor, 1 << 20):
             digest.update(chunk)
-        return digest.hexdigest(), (info.st_dev, info.st_ino)
+        return digest.hexdigest(), stamp_of(info)
     finally:
         os.close(descriptor)
 
