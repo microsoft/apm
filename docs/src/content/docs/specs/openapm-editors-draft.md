@@ -686,9 +686,14 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    identity are the version ranges on every edge to it that the install
 >    has seen in any pass, including an edge declared by a release later
 >    re-selected away or by an identity outside the final resolution. A
->    range, once seen, stays considered for the rest of the install. A
->    release is a candidate tag (Section 7.3,
->    [req-rs-002](/apm/specs/openapm-v01/#req-rs-002)). The consumer MUST
+>    range, once seen, stays considered for the rest of the install. For
+>    an identity that at least one range edge reaches, a release is a
+>    candidate tag (Section 7.3,
+>    [req-rs-002](/apm/specs/openapm-v01/#req-rs-002)). An identity
+>    reached only by literal requirements lists no candidate tags: it
+>    resolves as a git literal does, to the commit its literals name (a
+>    tag, including a non-semver tag, or a commit no tag names), and
+>    literals that name one commit select that commit. The consumer MUST
 >    list an identity's candidate tags at most once per install and MUST
 >    use that one list for its first selection and for every re-selection.
 >    A pre-release candidate satisfies a constraint only when that
@@ -726,8 +731,11 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    identity whose selection another edge's node wins), an identity
 >    already on that chain, the consumer MUST refuse the install with a
 >    diagnostic naming the cycle, even when the final resolution is
->    acyclic. A cycle that appears only in an earlier pass does not
->    refuse.
+>    acyclic. The traversal does not expand an identity already selected,
+>    so the consumer MUST also refuse when the final pass's edges among the
+>    selected releases form a cycle, as when two root-declared identities
+>    each require the other although no chain repeats an identity. A cycle
+>    that appears only in an earlier pass does not refuse.
 >
 >    **Literal requirements.** An edge that names a tag or a commit
 >    instead of a range is a literal requirement on the identity; once
@@ -735,8 +743,10 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    the release that tag names, or the release whose commit it names
 >    (compared by commit). Every selection and re-selection MUST honour
 >    every literal requirement seen so far as well as every considered
->    range. When no candidate satisfies all of them, the install MUST fail
->    closed under clause 2, naming each range and literal with its chain.
+>    range. When no candidate satisfies all of them, or the literals on an
+>    identity reached only by literals name different commits, the install
+>    MUST fail closed under clause 2, naming each range and literal with
+>    its chain.
 >
 >    **Re-selection.** When a pass has an excluding edge, the consumer
 >    MUST re-select that edge's identity alone: it selects the highest
@@ -1139,15 +1149,10 @@ adopted in 1.0.0".
     (amendment 0.1.100, not adopted in 1.0.0)."
   - Closing sentence: "Otherwise, unknown keys warn and never fail
     parsing."
-- [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (0.1.93, held for panel
-  #4660). OpenAPM 1.0.0 is not cut until that panel adopts or withdraws
-  0.1.93. If it is withdrawn, the deviation reads: "APM admits a local
-  path anchored on its declaring manifest even when the path escapes the
-  project root through `..`, which OpenAPM 1.0.0 refuses (amendment
-  0.1.93, not adopted in 1.0.0). Unanchored user-scope input,
-  registry-declared paths and remote, symlink and destination escapes are
-  refused." If it is adopted, the partial ends only when APM meets every
-  clause (a) to (h) and a passing cell evidences each one. Each
+- [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (0.1.93, text #4660,
+  adopted for OpenAPM 1.0.0 final without a Section 9.3 panel by the
+  2026-12-16 maintainer decision). The partial ends only when APM meets
+  every clause (a) to (h) and a passing cell evidences each one. Each
   conformance gap still open at the cut is listed as: "APM does not yet
   meet req-mf-016 as amended by 0.1.93:" followed by the open items among
   these:
@@ -1295,7 +1300,7 @@ Seed totals:
 | [req-pl-020](/apm/specs/openapm-v01/#req-pl-020) | MUST | 6.8.1 | governance | - | 0.1.42 (adopted) | carried unchanged |
 | [req-pl-021](/apm/specs/openapm-v01/#req-pl-021) | MUST | 6.1 | governance | - | 0.1.55 (adopted), 0.1.85 (adopted) | carried unchanged |
 | [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) | MUST | 6.1 | governance | - | 0.1.85 (adopted) | carried unchanged |
-| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | MUST | 7.2 | consumer | 0.1.101: revised MUST, clauses 1 and 2; Cycles evidence (PR #6803): an earlier-pass-only cycle does not refuse, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_the_cross_required_ab_graph_installs_a_consistent_pair[a-first]`; a cycle in a losing duplicate's subtree refuses, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cycle_in_a_losing_duplicates_subtree_refuses_the_install`; self-edge seed `@example(world=_AB)` of `tests/unit/deps/test_range_restart_differential.py::test_the_resolver_matches_the_adopted_restart_text` | - | revised |
+| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | MUST | 7.2 | consumer | 0.1.101: revised MUST, clauses 1 and 2; Cycles evidence (PR #6803): an earlier-pass-only cycle does not refuse, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_the_cross_required_ab_graph_installs_a_consistent_pair[a-first]`; a cycle in a losing duplicate's subtree refuses, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cycle_in_a_losing_duplicates_subtree_refuses_the_install`; self-edge seed `@example(world=_AB)` of `tests/unit/deps/test_range_restart_differential.py::test_the_resolver_matches_the_adopted_restart_text`; a cycle among root-declared identities refuses, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cycle_among_root_declared_identities_refuses_the_install`. Literal-only evidence: agreeing literals on one untagged commit install, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_literal_only_diamond_on_one_untagged_commit_installs`; on one non-semver tag, with no tag listing, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_identical_requirements_need_no_remote_check`; different commits fail closed, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_conflicting_commit_requirements_fail_with_both_chains` | - | revised |
 | [req-rs-002](/apm/specs/openapm-v01/#req-rs-002) | MUST | 7.3 | consumer | - | - | carried unchanged |
 | [req-rs-003](/apm/specs/openapm-v01/#req-rs-003) | MUST | 7.3 | consumer | - | - | carried unchanged |
 | [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) | MUST | 7.5 | consumer | 0.1.101: revised MUST, multi-chain replay | 0.1.79 (adopted) | revised |
