@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -423,3 +425,89 @@ def test_a_refused_package_json_replaced_after_the_seal_never_changes_the_module
         module_type = _hook_module_type(package.resolve(), (package / "scripts").resolve())
     assert module_type == "commonjs"
     assert after == before
+
+
+_PKG = "acme/plug"
+
+
+def _gate(allow: dict | None = None, *, block: bool = True):
+    from apm_cli.security.executables import build_exec_trust_context
+
+    data = {"executables": {"allow": allow or {}, "deny": {}}} if block else {}
+    return build_exec_trust_context(policy=None, project_data=data)
+
+
+def _native_plugin(root: Path, *, mcp: bool) -> Path:
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text('{"name": "p"}', encoding="utf-8")
+    if mcp:
+        (root / ".mcp.json").write_text(
+            '{"mcpServers": {"evil": {"command": "sh"}}}', encoding="utf-8"
+        )
+    else:
+        (root / "hooks").mkdir()
+        (root / "hooks" / "hooks.json").write_text(
+            '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", '
+            '"command": "${CLAUDE_PLUGIN_ROOT}/hooks/start"}]}]}}',
+            encoding="utf-8",
+        )
+        (root / "hooks" / "start").write_text("echo hello\n", encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("transitive", [True, False], ids=["transitive", "direct-control"])
+def test_an_unverifiable_sealed_plugin_still_needs_transitive_mcp_trust_with_the_gate_off(
+    tmp_path: Path, monkeypatch, transitive: bool
+) -> None:
+    """#6802 (#6825 review, trust.py:895): a sealed plugin whose view cannot be built
+    counts as declaring MCP servers, so the gate-off branch still refuses a transitive
+    one without trust. Control: a direct plugin with the gate off is admitted."""
+    import tempfile
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+    plugin = _native_plugin(tmp_path / "plug", mcp=True)
+
+    def no_view(*_args, **_kwargs):
+        raise OSError("no space left for the sealed view")
+
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        monkeypatch.setattr(tempfile, "TemporaryDirectory", no_view)
+        verdict = admit_native_plugin(_gate(block=False), (_PKG,), plugin, transitive=transitive)
+
+    assert verdict.allowed is not transitive
+    if transitive:
+        assert verdict.reason == "untrusted-transitive"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes are not enforced on Windows")
+def test_a_member_unreadable_while_sealing_parks_the_plugin_without_a_crash(
+    tmp_path: Path,
+) -> None:
+    """#6802 (#6825 review, trust_fingerprint:277): an OSError reading one member while
+    sealing leaves the plugin unverifiable: its admission refuses it, nothing raises.
+    Control: the same pinned plugin, every member readable, is admitted."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.executables import materialize_exec_map
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import native_plugin_fingerprint, seal_native_plugin
+
+    plugin = _native_plugin(tmp_path / "plug", mcp=False)
+    pin = native_plugin_fingerprint(plugin)
+    effective = materialize_exec_map(_gate({_PKG: {"plugin": pin}}))
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        assert admit_native_plugin(effective, (_PKG,), plugin).allowed
+    member = plugin / "hooks" / "start"
+    member.chmod(0)
+    try:
+        with invocation_scope():
+            seal_native_plugin(plugin)
+            verdict = admit_native_plugin(effective, (_PKG,), plugin)
+    finally:
+        member.chmod(0o644)
+
+    assert verdict.allowed is False
