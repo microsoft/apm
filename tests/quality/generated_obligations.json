@@ -1816,6 +1816,7 @@
     "J|J34|4|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J34]",
     "J|J34|4|O5": "tests/lifecycle/journeys/test_journeys.py::test_journey[J34]",
     "J|J34|4|O6": "tests/lifecycle/journeys/test_journeys.py::test_journey[J34]",
+    "J|J34|4|O8a": "tests/lifecycle/journeys/test_journeys.py::test_journey[J34]",
     "J|J34|4|O9": "tests/lifecycle/journeys/test_journeys.py::test_journey[J34]",
     "J|J34|5|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J34]",
     "J|J34|5|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J34]",

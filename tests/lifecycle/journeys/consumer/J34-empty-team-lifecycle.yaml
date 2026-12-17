@@ -50,6 +50,7 @@ steps:
       - git add -A
       - git -c maintenance.auto=false -c gc.auto=0 commit -qm "team CLAUDE.md"
     exit: 0
+    hint: {from: 2, advice: apm compile}
     git_clean: true
     key_lines: ["Generated 1 CLAUDE.md file (imports AGENTS.md)"]
     file_lines: {AGENTS.md: [Hand-written by the team.]}
