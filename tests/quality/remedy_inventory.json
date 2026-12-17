@@ -3789,6 +3789,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/local_bundle_handler.py::_warn_staged_instructions | apm compile",
+      "command": "apm compile",
+      "placeholders": [],
+      "catalog": [
+        "bundle-instructions-staged"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/local_bundle_handler.py::bundle_denied_hint | apm approve {key}",
       "command": "apm approve {key}",
       "placeholders": [
@@ -3810,14 +3818,6 @@
       "command": "apm install <bundle-path>",
       "placeholders": [
         "<bundle-path>"
-      ]
-    },
-    {
-      "id": "src/apm_cli/install/local_bundle_handler.py::install_local_bundle | apm compile",
-      "command": "apm compile",
-      "placeholders": [],
-      "catalog": [
-        "bundle-instructions-staged"
       ]
     },
     {
