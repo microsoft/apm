@@ -163,6 +163,7 @@ from tests.lifecycle.oracles import (
     ExpectedCell,
     Observation,
     _crosses_link,
+    apm_home_snapshot,
     audit_warning_exit,
     check_cross_cutting,
     check_obligation,
@@ -1127,6 +1128,7 @@ class JourneyRun:
             lock=lock,
             managed_paths=frozenset(managed),
             user_bytes=user_bytes,
+            apm_home=apm_home_snapshot(self.world.apm_home),
         )
 
     def _cells(self, n: int) -> dict[str, tuple[ExpectedCell, ...]]:
