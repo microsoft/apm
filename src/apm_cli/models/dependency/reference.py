@@ -479,12 +479,15 @@ class DependencyReference(ProviderCoordinateMixin):
             result = f"{result}#{self.reference}"
         return result
 
-    def _oci_string(self) -> str:
+    def _oci_string(self, *, with_tag: bool = True) -> str:
         from ...deps.oci.reference import format_oci_reference
 
-        return format_oci_reference(
-            self.host or "", self.port, self.repo_url, self.oci_tag, self.reference
-        )
+        tag = self.oci_tag if with_tag else None
+        return format_oci_reference(self.host or "", self.port, self.repo_url, tag, self.reference)
+
+    def oci_lock_url(self) -> str:
+        """The lockfile ``resolved_url`` of an oci:// entry: origin and digest, no tag (#6989)."""
+        return self._oci_string(with_tag=False)
 
     def to_canonical(self) -> str:
         """Return the canonical scheme-free identity string for this dependency.

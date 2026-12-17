@@ -325,6 +325,8 @@ def _materialize_install_path(
     if cache_only:
         _verify_remote_cache_candidate(lock_dep, live_candidate, lockfile)
 
+    if lock_dep.source == "oci":  # #6989: replay goes through the verified OCI fetch only
+        raise CacheMissError(f"oci replay for {lock_dep.repo_url} is not available in this path")
     if lock_dep.source == "registry":
         if registry_resolver is None:
             raise CacheMissError(

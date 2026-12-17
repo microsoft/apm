@@ -567,8 +567,12 @@ def detect_ref_change(
     # satisfies the manifest range. If yes, no drift; if no, drift
     # (the user expanded/contracted the range away from the locked
     # version and we need to re-resolve).
-    if manifest_source == "registry":
-        return registry_selector_mismatch(dep_ref.reference, locked_dep.version)
+    if manifest_source in ("registry", "oci"):  # oci: the manifest digest is the identity (#6989)
+        return (
+            dep_ref.reference != (locked_dep.resolved_hash or locked_dep.resolved_ref)
+            if manifest_source == "oci"
+            else registry_selector_mismatch(dep_ref.reference, locked_dep.version)
+        )
 
     if (getattr(dep_ref, "is_insecure", False) is True) != (
         getattr(selected_locked, "is_insecure", False) is True
@@ -785,7 +789,7 @@ def _refetches_mutable_ref_during_resolution(dep_ref: DependencyReference) -> bo
     if getattr(dep_ref, "is_virtual", False) and dep_ref.is_virtual_file():
         return False
     return not (
-        dep_ref.source == "registry"
+        dep_ref.source in ("registry", "oci")
         or getattr(dep_ref, "is_marketplace", False)
         or getattr(dep_ref, "marketplace_name", None)
     )
@@ -913,6 +917,9 @@ def build_download_ref(
         if locked.source == "registry":
             if not has_complete_registry_pin(locked):
                 raise ValueError("registry source has no complete locked version, URL and hash")
+        elif locked.source == "oci":
+            if not locked.resolved_hash:
+                raise ValueError("oci source has no locked manifest digest")
         elif not is_full_revision_pin(locked.resolved_commit):
             raise ValueError("remote source has no immutable locked commit")
 

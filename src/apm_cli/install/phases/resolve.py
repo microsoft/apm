@@ -20,6 +20,7 @@ from apm_cli.install.helpers.ref_reuse import (
     requires_remote_ref_resolution as _requires_remote_ref_resolution,
 )
 from apm_cli.install.helpers.ref_seed import seed_ref_resolver_from_lockfile
+from apm_cli.install.oci_wiring import stage_oci_dependency
 from apm_cli.install.pipeline_entry import record_preview_resolution
 from apm_cli.install.presentation.resolution import report_resolved_dependencies
 from apm_cli.install.repository_access import not_found_next_step
@@ -492,6 +493,14 @@ def _resolve_dependencies(
                 callback_lock,
                 logger,
             )
+            if dep_ref.source == "oci":  # #6989: status and trust run every time; never git
+                return stage_oci_dependency(
+                    ctx,
+                    dep_ref,
+                    staging_session,
+                    install_path,
+                    (pending_callback_downloads, callback_lock),
+                )
             # Cache reuse stays behind the canonical ref-drift owner.
             if install_path.exists():
                 _locked_for_recheck = (
@@ -517,11 +526,7 @@ def _resolve_dependencies(
                         _tui.task_started(dep_ref.get_unique_key(), f"resolve {_display}")
                     if _tui is None or not _tui.is_animating():
                         logger.resolving_heartbeat(_display)
-            # ─── Registry-sourced dep (design §8) ──────────────────────
-            # Routed before local/git so the registry resolver owns the
-            # download for source=="registry" entries. Lockfile re-installs
-            # may arrive with registry_name=None — look it up by URL prefix
-            # against the configured registries map.
+            # Registry deps (design §8): the registry resolver owns the download.
             if dep_ref.source == "registry":
                 from apm_cli.deps.registry.feature_gate import (
                     require_package_registry_enabled,
@@ -540,41 +545,32 @@ def _resolve_dependencies(
                     registries_map,
                     existing_lockfile=existing_lockfile,
                 )
-                # Registry T5: honor lockfile on apm install (mirrors git T5
-                # at lines below). When the lockfile has full replay data and
-                # the manifest range still covers the locked version, fetch
-                # from the locked URL and verify against the locked hash
-                # (npm install model — no /versions API call).
+                # Registry T5: replay the locked URL + hash when the range still covers it.
                 _locked_reg = (
                     existing_lockfile.get_dependency(dep_ref.get_unique_key())
                     if existing_lockfile
                     else None
                 )
+                from apm_cli.drift import detect_ref_change as _detect_ref_change
+
                 if (
                     not update_refs
                     and _locked_reg
                     and _locked_reg.resolved_url
                     and _locked_reg.resolved_hash
                     and _locked_reg.version
+                    and not _detect_ref_change(dep_ref, _locked_reg, update_refs=False)
                 ):
-                    from apm_cli.drift import detect_ref_change as _detect_ref_change
-
-                    if not _detect_ref_change(dep_ref, _locked_reg, update_refs=False):
-                        registry_resolver.download_from_lockfile(
-                            dep_ref,
-                            replacement_path,
-                            resolved_url=_locked_reg.resolved_url,
-                            resolved_hash=_locked_reg.resolved_hash,
-                            version=_locked_reg.version,
-                        )
-                        with callback_lock:
-                            pending_callback_downloads[replacement_path] = (
-                                dep_ref.get_unique_key(),
-                                None,
-                            )
-                        return replacement_path
-                download_registry_package(ctx, dep_ref, replacement_path, _locked_reg)
-                _annotate_registry_dep_ref(dep_ref, registry_resolver)
+                    registry_resolver.download_from_lockfile(
+                        dep_ref,
+                        replacement_path,
+                        resolved_url=_locked_reg.resolved_url,
+                        resolved_hash=_locked_reg.resolved_hash,
+                        version=_locked_reg.version,
+                    )
+                else:
+                    download_registry_package(ctx, dep_ref, replacement_path, _locked_reg)
+                    _annotate_registry_dep_ref(dep_ref, registry_resolver)
                 # Mark as downloaded so pre-download skips it; registry deps have no SHA.
                 with callback_lock:
                     pending_callback_downloads[replacement_path] = (

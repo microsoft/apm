@@ -382,6 +382,14 @@ _LAZY_COMMANDS: tuple[tuple[str, str, str, str | None, str | None, bool], ...] =
         False,
     ),
     (
+        "trust",
+        "apm_cli.commands.trust",
+        "trust",
+        None,
+        "Pin the keys and roots that may sign OCI dependencies",
+        False,
+    ),
+    (
         "uninstall",
         "apm_cli.commands.uninstall",
         "uninstall",
