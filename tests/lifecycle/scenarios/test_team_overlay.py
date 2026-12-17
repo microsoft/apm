@@ -11,6 +11,7 @@ known reason and turns green when the overlay lands.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -107,10 +108,6 @@ def test_a_personal_harness_gets_the_team_skill_and_names_its_source(tmp_path: P
     assert len(selection) == 1 and "cursor yours" in selection[0], (selection, args)
 
 
-@_known(
-    "an empty declared team set is refused as an empty targets list",
-    r"'targets:' in apm\.yml is empty",
-)
 def test_two_personal_harnesses_both_deploy_beside_an_empty_team_set(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world, declared=())
@@ -1339,6 +1336,98 @@ def test_a_personal_target_names_the_mcp_servers_it_does_not_get(
     assert not [p for p in receipt["receipt"]["files"] if "mcp" in p.lower()], args
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["install", "dry-run"])
+@pytest.mark.parametrize("harness", ["kiro", "cursor"])
+def test_a_detected_personal_harness_names_the_mcp_servers_it_does_not_get(
+    tmp_path: Path, harness: str, dry_run: bool
+) -> None:
+    # #6608 R9 on the implicit path: Bob names no --target; his detected harness is
+    # personal and gets the package's files but no MCP config, which the run names
+    # once, as it does for a personal --target.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+        "      command: /bin/true\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with an mcp server")
+    bob = world.dev("bob", harness=harness)
+
+    result = bob.apm("install", *(["--dry-run"] if dry_run else []))
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    if not dry_run:
+        oracles.harness_receives(bob, harness, ["review"], args=args)
+    text = " ".join((result.stdout + result.stderr).split())
+    assert text.count(f"MCP servers are not configured for {harness}:") == 1, args
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["install", "dry-run"])
+def test_a_personal_harness_without_mcp_to_withhold_gets_no_mcp_hint(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    # Control for #6608 R9: with no MCP dependency nothing is withheld from the
+    # personal harness, so neither the install nor its preview names MCP.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+
+    result = bob.apm("install", *(["--dry-run"] if dry_run else []))
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "MCP servers are not configured" not in result.stdout + result.stderr, args
+
+
+def _repo_state(dev: Dev) -> dict[str, str]:
+    """The checkout plus the overlay state git keeps: .git/info/exclude and .git/apm."""
+    state = dict(dev.snapshot())
+    git = dev.project / ".git"
+    for path in sorted([git / "info" / "exclude", *(git / "apm").rglob("*")]):
+        if path.is_file():
+            state[path.relative_to(dev.project).as_posix()] = hashlib.sha256(
+                path.read_bytes()
+            ).hexdigest()
+    return state
+
+
+@pytest.mark.parametrize("first_run", [True, False], ids=["first-run", "after-install"])
+def test_a_dry_run_naming_withheld_mcp_writes_nothing(tmp_path: Path, first_run: bool) -> None:
+    # #6926 (QL): the dry run makes the personal selection only to name withheld MCP;
+    # the checkout, .git/info/exclude and every .git/apm record stay byte-identical.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+        "      command: /bin/true\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with an mcp server")
+    bob = world.dev("bob", harness="cursor")
+    if not first_run:
+        assert bob.apm("install").returncode == 0
+    before = _repo_state(bob)
+
+    result = bob.apm("install", "--dry-run")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "MCP servers are not configured for cursor:" in result.stdout + result.stderr, args
+    assert _repo_state(bob) == before, args
+
+
 def test_a_personal_mcp_only_target_never_enters_the_team_lock(tmp_path: Path) -> None:
     # #6608 QL 8eVL (I1): --target intellij maps to the personal copilot profile; the
     # MCP decision compares it through that profile, so no JetBrains service record
@@ -1843,6 +1932,23 @@ def _apm_without_git_answers(dev: Dev, failure: str, tmp_path: Path, *args: str)
         return dev.apm(*args)
     empty = tmp_path / "no-git-bin"
     empty.mkdir(exist_ok=True)
+    if failure == "check-ignore":  # git works; only `git check-ignore` cannot answer
+        import shutil
+
+        real = shutil.which("git", path=dev.env.get("PATH"))
+        wrapper = empty / "git"
+        wrapper.write_text(
+            f'#!/bin/sh\nfor a in "$@"; do [ "$a" = check-ignore ] && exit 128; done\n'
+            f'exec "{real}" "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        saved = dev.env.get("PATH")
+        dev.env["PATH"] = f"{empty}{os.pathsep}{saved or ''}"
+        try:
+            return dev.apm(*args)
+        finally:
+            dev.env["PATH"] = saved or ""
     saved = dev.env.get("PATH")
     dev.env["PATH"] = str(empty)
     try:
@@ -1852,6 +1958,29 @@ def _apm_without_git_answers(dev: Dev, failure: str, tmp_path: Path, *args: str)
             dev.env.pop("PATH", None)
         else:
             dev.env["PATH"] = saved
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX git wrapper stands in for check-ignore")
+def test_a_personal_write_git_check_ignore_cannot_vouch_for_is_withheld_and_named(
+    tmp_path: Path,
+) -> None:
+    # #6608 C3f, negative control for (C) #1-#2 (QL): git itself works and only
+    # `git check-ignore` cannot answer, so the check-ignore reason names the withheld
+    # personal file (not the tracking reason), and the file is never written.
+    rel = _personal_rule_path(tmp_path)
+    world = TeamWorld(tmp_path / "team")
+    _rule_team(world, tracked_rule=None)
+    bob = world.dev("bob", harness="cursor")
+
+    result = _apm_without_git_answers(
+        bob, "check-ignore", tmp_path, "install", "--target", "cursor"
+    )
+
+    args = _args(bob, result)
+    assert not (bob.project / rel).exists(), args
+    named = [line for line in (result.stdout + result.stderr).splitlines() if rel in line]
+    assert len(named) == 1 and "git check-ignore works" in named[0], (named, args)
+    assert "git could not report" not in result.stdout + result.stderr, args
 
 
 @pytest.mark.parametrize("failure", ["no-git", "corrupt-index"])
@@ -2341,25 +2470,30 @@ def test_a_personal_output_force_added_to_git_is_never_overwritten(
     assert staged not in " ".join(_tree_personal(result.stdout)), args
 
 
-def test_a_tracked_receipted_leftover_is_kept_by_install_and_by_both_gates(
-    tmp_path: Path,
-) -> None:
-    # #6608 FSN1l (I3): the team drops the package but commits its skill file as its
-    # own. Bob's receipt still proves APM wrote those bytes; install keeps the file
-    # git tracks, so audit --ci and install --frozen must not report it as an orphan
-    # that only another install could clear.
-    world = TeamWorld(tmp_path)
+def _committed_leftover(world: TeamWorld, edit: str = ""):
+    """The team drops review but commits its skill file (plus *edit*); bob pulls."""
     ana = _team_project(world)
     bob = world.dev("bob", harness="claude")
     first = bob.apm("install")
     assert first.returncode == 0, _args(bob, first)
     skill = ".claude/skills/review/SKILL.md"
-    kept = (bob.project / skill).read_text(encoding="utf-8")
+    committed = (bob.project / skill).read_text(encoding="utf-8") + edit
     ana.write("apm.yml", "name: team\nversion: 1.0.0\ntargets: [claude]\n")
     assert ana.apm("install").returncode == 0
-    ana.write(skill, kept)
+    ana.write(skill, committed)
     ana.commit_push("the team keeps the review skill as its own file")
     bob.pull()
+    return bob, skill, committed
+
+
+def test_an_unedited_tracked_leftover_is_retired_and_neither_gate_names_it_after(
+    tmp_path: Path,
+) -> None:
+    # J29 (#6886, QL rule e; was #6608 FSN1l): the team drops the package but commits
+    # its unedited skill file. Teams commit deployed outputs, so tracked is no proof of
+    # adoption: install retires the file APM deployed (I1), and after it neither
+    # audit --ci nor install --frozen names it (I3, one veto).
+    bob, skill, _committed = _committed_leftover(TeamWorld(tmp_path))
 
     installed = bob.apm("install")
     audited = bob.apm("audit", "--ci")
@@ -2367,10 +2501,21 @@ def test_a_tracked_receipted_leftover_is_kept_by_install_and_by_both_gates(
 
     args = tuple(_args(bob, result) for result in (installed, audited, frozen))
     assert installed.returncode == 0, args
-    assert (bob.project / skill).read_text(encoding="utf-8") == kept, args
+    assert not (bob.project / skill).exists(), args
     assert audited.returncode == 0 and skill not in audited.stdout, args
     assert frozen.returncode == 0 and skill not in frozen.stdout + frozen.stderr, args
-    assert (bob.project / skill).read_text(encoding="utf-8") == kept, args
+
+
+def test_an_edited_tracked_leftover_is_kept(tmp_path: Path) -> None:
+    # J29 negative control (QL rule e): a committed leftover the team EDITED is no
+    # longer the bytes APM wrote (the receipt hash guards it): install never deletes it.
+    bob, skill, committed = _committed_leftover(TeamWorld(tmp_path), "\nTeam note.\n")
+
+    installed = bob.apm("install")
+
+    args = _args(bob, installed)
+    assert installed.returncode == 0, args
+    assert (bob.project / skill).read_text(encoding="utf-8") == committed, args
 
 
 def _materialized(dev) -> set[str]:
@@ -2386,24 +2531,13 @@ def _materialized(dev) -> set[str]:
 
 
 @pytest.mark.parametrize("tracking", ["known", "unknown"])
-def test_a_tracked_receipted_leftover_retires_its_receipt_only_when_git_says(
+def test_an_unedited_tracked_leftover_is_retired_with_its_receipt_whatever_git_says(
     tmp_path: Path, tracking: str
 ) -> None:
-    # #6858 FX8GS (FALSE CREDIT): the team commits a dropped package's skill as its own.
-    # Install keeps the tracked bytes; when git positively says it is tracked the file
-    # is the team's, so its materialization receipt is retired too (no later install
-    # may delete it as APM's). When git cannot say, file and receipt both stay.
-    world = TeamWorld(tmp_path)
-    ana = _team_project(world)
-    bob = world.dev("bob", harness="claude")
-    assert bob.apm("install").returncode == 0
-    skill = ".claude/skills/review/SKILL.md"
-    kept = (bob.project / skill).read_text(encoding="utf-8")
-    ana.write("apm.yml", "name: team\nversion: 1.0.0\ntargets: [claude]\n")
-    assert ana.apm("install").returncode == 0
-    ana.write(skill, kept)
-    ana.commit_push("the team keeps the review skill as its own file")
-    bob.pull()
+    # J29 (#6886, QL rule e; was #6858 FX8GS): an unedited team leftover no lock records
+    # is retired, file and receipt, whether git tracks it or cannot say: git's answer
+    # only guards a path a personal receipt claims (8eXZ force-added outputs).
+    bob, skill, _committed = _committed_leftover(TeamWorld(tmp_path))
     assert skill in _materialized(bob)
 
     if tracking == "known":
@@ -2413,8 +2547,8 @@ def test_a_tracked_receipted_leftover_retires_its_receipt_only_when_git_says(
 
     args = _args(bob, installed)
     assert installed.returncode == 0, args
-    assert (bob.project / skill).read_text(encoding="utf-8") == kept, args
-    assert (skill in _materialized(bob)) is (tracking == "unknown"), args
+    assert not (bob.project / skill).exists(), args
+    assert skill not in _materialized(bob), args
 
 
 def test_a_team_force_install_overwrites_when_git_cannot_say(tmp_path: Path) -> None:
@@ -2630,6 +2764,7 @@ def test_force_still_refreshes_an_untracked_personal_rule_apm_wrote(tmp_path: Pa
     assert rule.read_bytes() != old and b"Also q." in rule.read_bytes(), args
 
 
+@pytest.mark.lifecycle_smoke  # pinned after the t4b #6840 regression (bisect 06d56868)
 @pytest.mark.parametrize("enforcement", ["block", "warn", "off"])
 def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(
     tmp_path: Path, enforcement: str
@@ -2710,6 +2845,7 @@ def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(
     assert len(named) == 1 and "unmanaged_files: deny" in named[0], (named, args)
 
 
+@pytest.mark.lifecycle_smoke  # pinned after the t4b #6840 regression (bisect 06d56868)
 @pytest.mark.parametrize("policy", ["none", "deny"])
 @pytest.mark.parametrize("copy", ["identical", "edited"])
 def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(
@@ -2960,6 +3096,7 @@ def test_a_package_move_rebinds_the_teams_unchanged_skill_to_the_new_owner(
     assert again.returncode == 0, (args, _args(bob, again))
 
 
+@pytest.mark.lifecycle_smoke  # pinned after the t4b #6840 regression (bisect 06d56868)
 @pytest.mark.parametrize("promote", ["targets-add", "manifest-edit"])
 def test_widening_the_team_skips_an_edited_personal_file_and_names_it_once(
     tmp_path: Path, promote: str
@@ -4450,6 +4587,11 @@ def test_an_edited_personal_copy_warned_before_a_pull_is_named_once_after_it(
     named = [line for line in output if "[!]" in line and rel in line]
     replaced = _said(result, _REPLACED)
     assert named == replaced and len(replaced) == int(edited), (named, args)
+    # The team's tracked file is never cleaned as APM's (t5a, data loss): not deleted,
+    # and no cleanup line names it.
+    assert bob.git("status", "--porcelain", "--", rel).stdout.strip() == "", args
+    cleaned = [line for line in output if "Cleaned" in line or line.strip() == f"- {rel}"]
+    assert not any(rel in line for line in cleaned), args
     again = bob.apm("install")
     output = (again.stdout + again.stderr).splitlines()
     assert again.returncode == 0, _args(bob, again)
@@ -4751,3 +4893,132 @@ def test_a_detected_choice_is_still_saved_for_the_clone(tmp_path: Path) -> None:
     args = _args(bob, result)
     assert result.returncode == 0, args
     assert _saved_choice(bob) == ["cursor"], args
+
+
+def _deployment_records_name(dev, rel: str) -> bool:
+    """Whether APM's deployment records for this clone (APM home) still name *rel*."""
+    receipts = dev.home / ".apm" / "deployment-receipts"
+    return any(rel in path.read_text(encoding="utf-8") for path in receipts.glob("*.json"))
+
+
+def test_a_replaced_personal_copy_never_erases_the_team_record_j29_retires_later(
+    tmp_path: Path,
+) -> None:
+    """t5a (QL condition 1, end to end): Bob's personal copy differs (his edit) when the
+    team adopts a harness rendering the same path and commits it with the lock. Bob's
+    install names the replaced copy and drops his claim, but never the TEAM deployment
+    record (the lock wins). When the team then drops the package, audit names the
+    leftover and Bob's install retires it (J29): no record was lost on the way."""
+    world = TeamWorld(tmp_path)
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    personal.write_text(personal.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    assert bob.apm("install").returncode == 0  # warns about the edited personal copy
+    team = "name: team\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+    ana.write("apm.yml", team + "dependencies:\n  apm:\n    - path: ./packages/review\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the team adds copilot, rendering the same path")
+    bob.pull()
+
+    adopted = bob.apm("install")
+
+    args = _args(bob, adopted)
+    assert adopted.returncode == 0, args
+    assert rel in (bob.project / "apm.lock.yaml").read_text(encoding="utf-8"), args
+    assert _deployment_records_name(bob, rel), ("the team record was erased", args)
+    committed = (ana.project / rel).read_text(encoding="utf-8")
+    ana.write("apm.yml", team)
+    assert ana.apm("install").returncode == 0
+    ana.write(rel, committed)  # the team drops the package but commits its file (J29)
+    ana.commit_push("the team drops the package and keeps the file")
+    bob.pull()
+
+    retired = bob.apm("install")
+
+    args = _args(bob, retired)
+    assert retired.returncode == 0, args
+    assert not (bob.project / rel).exists(), args
+    assert f" D {rel}" in bob.git("status", "--porcelain").stdout.splitlines(), args
+    folder = rel.rsplit("/", 1)[0]
+    named = [line for line in (retired.stdout + retired.stderr).splitlines() if folder in line]
+    assert len(named) == 1, args
+
+
+_MCP_DEP = (
+    "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+    "      command: /bin/true\n"
+)
+
+
+def _team_with_mcp(world: TeamWorld, *, package: bool) -> None:
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    apm = ""
+    if package:
+        ana.write("packages/review/SKILL.md", _SKILL)
+        apm = "  apm:\n    - path: ./packages/review\n"
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n{apm}{_MCP_DEP}",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with an mcp server")
+
+
+def test_an_unreadable_record_never_aborts_the_dry_run(tmp_path: Path) -> None:
+    # #6926 review (dry_run.py:332): an MCP-only team has no package preview, so the
+    # dry run's personal selection was the first reader of a malformed record and
+    # aborted the command. The record is checked through its owner: named once, the
+    # personal selection skipped, and the team plan still renders.
+    world = TeamWorld(tmp_path)
+    _team_with_mcp(world, package=False)
+    bob = world.dev("bob", harness="cursor")
+    state = _corrupt_record(bob, _CORRUPT["invalid-json"])
+
+    result = bob.apm("install", "--dry-run")
+
+    args = _args(bob, result)
+    warned = _warned(result)
+    assert result.returncode == 0, args
+    assert len(warned) == 1 and "harness-overlay.json" in warned[0], (warned, args)
+    assert "lit" in result.stdout, args
+    assert "MCP servers are not configured" not in result.stdout + result.stderr, args
+    assert state.read_bytes() == _CORRUPT["invalid-json"], args
+
+
+@pytest.mark.parametrize("frozen", [True, False], ids=["frozen", "unfrozen"])
+def test_a_frozen_dry_run_promises_no_withholding_the_frozen_run_skips(
+    tmp_path: Path, frozen: bool
+) -> None:
+    # #6926 review (dry_run.py:337): --frozen detects no personal harness (T7), so its
+    # preview must not name MCP withheld from one; the unfrozen preview still does.
+    world = TeamWorld(tmp_path)
+    _team_with_mcp(world, package=True)
+    bob = world.dev("bob", harness="cursor")
+
+    result = bob.apm("install", "--dry-run", *(["--frozen"] if frozen else []))
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    text = " ".join((result.stdout + result.stderr).split())
+    assert text.count("MCP servers are not configured for cursor:") == (0 if frozen else 1), args
+
+
+def test_an_unreadable_record_is_named_once_when_a_quiet_preview_read_it_first(
+    tmp_path: Path,
+) -> None:
+    # #6926 review (dry_run.py:339): with a package, the hook-retirement preview reads
+    # the record first under a silent logger. It must not use up the "named once"
+    # latch: the dry run still names the unreadable record, exactly once.
+    world = TeamWorld(tmp_path)
+    _team_with_mcp(world, package=True)
+    bob = world.dev("bob", harness="cursor")
+    _corrupt_record(bob, _CORRUPT["invalid-json"])
+
+    result = bob.apm("install", "--dry-run")
+
+    args = _args(bob, result)
+    unreadable = [ln for ln in _warned(result) if "harness-overlay.json" in ln]
+    assert result.returncode == 0, args
+    assert len(unreadable) == 1, (unreadable, args)
+    assert "MCP servers are not configured" not in result.stdout + result.stderr, args

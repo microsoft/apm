@@ -889,7 +889,7 @@ class TestGateProjectScopedRuntimes:
         assert result == []
 
     def test_empty_targets_list_fails_closed(self, tmp_path):
-        # `targets: []` -> EmptyTargetsListError.
+        # `targets: []` is the empty team (req-mf-030): no MCP runtime, no discovery.
         result = self._gate(
             ["claude", "copilot", "codex"],
             user_scope=False,

@@ -979,7 +979,7 @@ _TARGET_DECLARATIONS = {
     "singular-list": ({"target": ["copilot"]}, "satisfied"),
     "absent": ({}, "violation"),
     "legacy-all": ({"targets": ["all"]}, "violation"),
-    "empty-plural": ({"targets": []}, "malformed"),
+    "empty-plural": ({"targets": []}, "satisfied"),  # the explicit empty team (req-mf-030)
     "empty-singular": ({"target": ""}, "malformed"),
     "invalid": ({"targets": ["not-a-harness"]}, "malformed"),
     "conflicting": ({"targets": ["copilot"], "target": "claude"}, "malformed"),
