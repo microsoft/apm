@@ -84,3 +84,41 @@ def test_a_frozen_install_never_prompts_after_the_loop(a_terminal) -> None:
 
     assert saved.call_count == 0
     assert ctx.logger.warning.call_count == 1
+
+
+def test_a_yes_is_staged_until_the_install_commits(
+    a_terminal, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6825 review: a "y" while planning is held for this command (the rebuilt trust
+    context sees it) and saved only once the install commits; a later refusal (a skill
+    preflight collision) leaves the personal config as it was."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    config = tmp_path / "config.json"
+    monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
+    ctx = _frozen_ctx()
+    ctx.frozen = False
+    saved = MagicMock()
+    with (
+        invocation_scope(),
+        patch(
+            "apm_cli.install.exec_gate.check_executable_approval",
+            side_effect=lambda *a, **k: ctx.blocked_executables.append(_DECL),
+        ),
+        patch("apm_cli.security.executables.prompt_executable_approval", return_value=_APPROVED),
+        patch("apm_cli.security.executables.save_user_executables", saved),
+        patch("apm_cli.install.template.effective_allow_map", return_value=_APPROVED),
+    ):
+        ask_trust_before_deploying(ctx, "acme/hooks", SimpleNamespace(), {}, read_only=False)
+        assert saved.call_count == 0  # nothing on disk while the install can still refuse
+
+        from apm_cli.security.executables import load_user_executables
+
+        assert load_user_executables()[0] == _APPROVED  # this run is judged by the grant
+
+        from apm_cli.install.trust_question import persist_staged_trust
+
+        persist_staged_trust()  # what the commit runs
+
+    assert saved.call_count == 1
+    assert saved.call_args.args[0] == _APPROVED
