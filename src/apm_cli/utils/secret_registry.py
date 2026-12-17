@@ -73,10 +73,30 @@ def mask_registered(text: str, mask: str) -> str:
     forms = _longest_first
     if not forms or not text:
         return text
+    # Every occurrence of every form, overlapping ones included ("abcabcabcabc"
+    # holds "abcabcabc" twice), masked as one merged span each.
+    spans: list[tuple[int, int]] = []
     for form in forms:
-        if form in text:
-            text = text.replace(form, mask)
-    return text
+        start = text.find(form)
+        while start != -1:
+            spans.append((start, start + len(form)))
+            start = text.find(form, start + 1)
+    if not spans:
+        return text
+    spans.sort()
+    out, cursor, merged_end = [], 0, -1
+    for begin, end in spans:
+        if begin > merged_end:
+            if merged_end >= 0:
+                out.append(mask)
+            out.append(text[cursor:begin])
+            merged_end = end
+        else:
+            merged_end = max(merged_end, end)
+        cursor = merged_end
+    out.append(mask)
+    out.append(text[cursor:])
+    return "".join(out)
 
 
 def registered_forms() -> tuple[str, ...]:

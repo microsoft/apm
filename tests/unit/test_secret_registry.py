@@ -408,3 +408,54 @@ def test_a_write_that_cannot_end_inside_a_secret_is_forwarded_at_once(monkeypatc
     stream.write("plain progress line\n")
 
     assert out.getvalue() == "plain progress line\n"
+
+
+def test_an_env_credential_never_reaches_the_json_document(monkeypatch):
+    """Copilot json_envelope:269: --json output goes through the one masking owner with
+    the full set; an opaque GITHUB_APM_PAT that no resolver registered is masked by value."""
+    import io
+    import json
+
+    from apm_cli.core import json_envelope
+    from apm_cli.utils.credential_rendering import _MaskingStream
+
+    pat = _random_secret()
+    monkeypatch.setenv("GITHUB_APM_PAT", pat)
+    out = io.StringIO()
+    monkeypatch.setattr("sys.stdout", _MaskingStream(out))
+
+    json_envelope.emit({"errors": [{"message": f"remote replied {pat}"}]})
+
+    shown = out.getvalue()
+    assert pat not in shown, shown
+    assert json.loads(shown)["errors"][0]["message"] == "remote replied [REDACTED]"
+
+
+def _stream_out(writes: list[str]) -> str:
+    import io
+
+    from apm_cli.utils.credential_rendering import _MaskingStream
+
+    out = io.StringIO()
+    stream = _MaskingStream(out)
+    for chunk in writes:
+        stream.write(chunk)
+    stream.drain()
+    return out.getvalue()
+
+
+def test_a_self_overlapping_secret_is_never_split_by_the_holdback(monkeypatch):
+    """Copilot credential_rendering:1280: with "abcabcabc" registered, no write emits
+    any part of it: written whole, split at every offset, repeated or overlapping."""
+    secret = "abcabcabc"
+    _git_credential_fill(monkeypatch, secret)
+
+    whole = _stream_out([secret])
+    split = [_stream_out([secret[:at], secret[at:]]) for at in range(1, len(secret))]
+    repeated = _stream_out(["x ", secret, " y ", secret, " z\n"])
+    overlapping = _stream_out(["pre ", "abcabcabcabc", " post\n"])
+
+    assert whole == "[REDACTED]"
+    assert set(split) == {"[REDACTED]"}, split
+    assert repeated == "x [REDACTED] y [REDACTED] z\n"
+    assert overlapping == "pre [REDACTED] post\n"

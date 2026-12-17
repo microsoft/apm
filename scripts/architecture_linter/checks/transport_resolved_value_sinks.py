@@ -74,7 +74,8 @@ _SINKS = (
     (_CONSOLE, "_rich_echo", "_mask_resolved"),
     (_CONSOLE, "_rich_panel", "_mask_resolved"),
     ("src/apm_cli/core/json_envelope.py", "emit", "mask_json_leaves"),
-    (_OWNER, "mask_json_leaves", "mask_resolved_values"),
+    (_OWNER, "mask_json_leaves", "_mask_all"),
+    (_OWNER, "_mask_all", "mask_resolved_values"),
     # Captured script output persisted to ~/.apm/logs/scripts.log.
     ("src/apm_cli/core/script_executors.py", "_redact_secrets", "redact_secrets"),
     ("src/apm_cli/utils/git_env.py", "redact_git_diagnostic", "mask_diagnostic_userinfo"),

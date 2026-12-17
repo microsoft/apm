@@ -1216,28 +1216,30 @@ def _trailing_secret_prefix(text: str, forms: Iterable[str]) -> int:
     return best
 
 
-def mask_json_leaves(value: Any) -> Any:
-    """*value* (a JSON document) with every string and number leaf, and every key,
-    masked before serialization, so masking never rewrites JSON syntax (#6768).
+def _mask_all(text: str, known: tuple[str, ...]) -> str:
+    """Every value the output stream masks: resolved, declared and APM's env values."""
+    text = mask_declared_values(mask_resolved_values(text))
+    return mask_known_values(text, known) if known else text
 
-    A number whose digits are a resolved value becomes the string ``[REDACTED]``.
-    Cost: one walk of the leaves; the document is serialized once.
+
+def mask_json_leaves(value: Any, known: tuple[str, ...] = ()) -> Any:
+    """*value* (a JSON document) with every string and number leaf, and every key,
+    masked with the output stream's full set before serialization (#6768).
+
+    Masking leaves never rewrites JSON syntax, and the document still goes out
+    through the masking stream (there is no unmasked path). A number whose digits
+    are a credential becomes the string ``[REDACTED]``. *known* is APM's own
+    credential env values. Cost: one walk of the leaves; one serialization.
     """
     if isinstance(value, dict):
-        return {mask_resolved_values(str(k)): mask_json_leaves(v) for k, v in value.items()}
+        return {_mask_all(str(k), known): mask_json_leaves(v, known) for k, v in value.items()}
     if isinstance(value, list | tuple):
-        return [mask_json_leaves(v) for v in value]
+        return [mask_json_leaves(v, known) for v in value]
     if isinstance(value, str):
-        return mask_resolved_values(value)
+        return _mask_all(value, known)
     if isinstance(value, int | float) and not isinstance(value, bool):
-        return REDACTED if mask_resolved_values(str(value)) != str(value) else value
+        return REDACTED if _mask_all(str(value), known) != str(value) else value
     return value
-
-
-def unmasked_stream(stream: Any) -> Any:
-    """The stream under the process masking backstop, for a document already masked
-    leaf by leaf (the backstop must not rewrite its syntax)."""
-    return stream._stream if isinstance(stream, _MaskingStream) else stream
 
 
 class _MaskingStream:
@@ -1273,14 +1275,14 @@ class _MaskingStream:
         if not isinstance(text, str):
             return self._stream.write(self._mask(text))
         with self._lock:
-            combined = self._pending + text
-            hold = _trailing_secret_prefix(combined, self._forms())
-            ready, self._pending = (
-                combined[: len(combined) - hold],
-                combined[len(combined) - hold :],
-            )
+            # Complete forms are masked first (a self-overlapping secret such as
+            # "abcabcabc" is never split), then only a suffix of the masked text
+            # that could still begin a form is held; it holds no complete form.
+            masked = self._mask(self._pending + text)
+            hold = _trailing_secret_prefix(masked, self._forms())
+            ready, self._pending = masked[: len(masked) - hold], masked[len(masked) - hold :]
             if ready:
-                self._stream.write(self._mask(ready))
+                self._stream.write(ready)
         return len(text)
 
     def writelines(self, lines: Iterable[Any]) -> None:
@@ -1292,7 +1294,7 @@ class _MaskingStream:
         with self._lock:
             pending, self._pending = self._pending, ""
         if pending:
-            self._stream.write(self._mask(pending))
+            self._stream.write(pending)  # masked on write; it holds no complete form
             self._stream.flush()
 
     def close(self) -> None:
