@@ -1,0 +1,6 @@
+{
+  "id": "team.ci_judges_team_set_only",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "apm audit --ci, apm install --frozen and apm pack judge only the team contract: a developer's personal harness overlay never fails them and never enters a pack, and CI deploys the team set without a harness."
+}
