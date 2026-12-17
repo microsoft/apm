@@ -47,7 +47,7 @@
     {
       "id": "legacy-mcp-ownership-key-migration",
       "decision": "MCP native connection baseline comparison, actual-write fingerprints, exact-key safe removal (every MCP native-entry removal, including each stale-removal cleaner, is proven by install/mcp/removal_proof.py mcp_removal_conflicts, refused by ownership.py require_removable_mcp_connections, #4792) and deferred claim preservation, plus legacy target ownership migration and adoption; machine-local per-entry MCP write evidence and its use when apm.lock.yaml is absent",
-      "owner": "install/mcp/ownership.py (native_comparison_clients selects compared runtimes; written_native_hash records fingerprints) + install/mcp/fingerprint.py (single owner of an entry fingerprint: MCPClientAdapter.managed_fingerprint, final through adapters/client/fingerprint_final.py, asks managed_fingerprint_of; a row whose entries may hold values resolved at install masks them first, #5911) + install/mcp/write_receipts.py (per-entry write evidence bound like the deployment receipts through DeploymentMaterializationSession.binds/binding; without a lockfile it retires only entries it proves unchanged and keeps and reports the rest, read by apm audit --ci kept-mcp-entries; install/mcp/receipt_removal.py is its one exact-key remover, proven by install/mcp/removal_proof.py proves_recorded_mcp_write; install/mcp/selected_config.py is its lazily imported selected-config side (a record proves a config only when it is the one the runtime selects now, by path identity when containment refuses the lookup, #6472); install/mcp/unowned_writes.py is its #4864 side: with a lockfile, an entry a refused deselection left unclaimed is retired only on that proof, otherwise kept and reported) + integration/config_file_provenance.py (single owner of deleting a native MCP or hook config file APM emptied: delete_emptied_config deletes only a file this machine recorded APM creating, still a bare skeleton, with the record outside any VCS tree; recorded_config_write records creation at each write, #4867) + integration/user_config_reader.py (single owner of parsing a user-owned hook or MCP config APM merges into or cleans: a parse error raises UnparseableUserConfigError naming the file and position and the caller keeps the bytes; a leading UTF-8 BOM is accepted and written back, #5596)",
+      "owner": "install/mcp/ownership.py (native_comparison_clients selects compared runtimes; written_native_hash records fingerprints) + install/mcp/fingerprint.py (single owner of an entry fingerprint: MCPClientAdapter.managed_fingerprint, final through adapters/client/fingerprint_final.py, asks managed_fingerprint_of; a row whose entries may hold values resolved at install masks them first, #5911) + install/mcp/write_receipts.py (per-entry write evidence bound like the deployment receipts through DeploymentMaterializationSession.binds/binding; without a lockfile it retires only entries it proves unchanged and keeps and reports the rest, read by apm audit --ci kept-mcp-entries; install/mcp/receipt_removal.py is its one exact-key remover, proven by install/mcp/removal_proof.py proves_recorded_mcp_write; install/mcp/selected_config.py is its lazily imported selected-config side (a record proves a config only when it is the one the runtime selects now, by path identity when containment refuses the lookup, #6472); install/mcp/unowned_writes.py is its #4864 side: with a lockfile, an entry a refused deselection left unclaimed is retired only on that proof, otherwise kept and reported; install/mcp/cleanup_evidence.py is its lazily imported cleanup side: after a cleanup it drops the records of entries no longer present and of entries kept as the user's; install/mcp/adopted_entries.py is its lazily imported #6408 side: an identical shared user-wide entry install found and did not write is recorded as adopted, never as a write, so it never authorizes removal and only feeds the shared-mcp-entries warning) + integration/config_file_provenance.py (single owner of deleting a native MCP or hook config file APM emptied: delete_emptied_config deletes only a file this machine recorded APM creating, still a bare skeleton, with the record outside any VCS tree; recorded_config_write records creation at each write, #4867) + integration/user_config_reader.py (single owner of parsing a user-owned hook or MCP config APM merges into or cleans: a parse error raises UnparseableUserConfigError naming the file and position and the caller keeps the bytes; a leading UTF-8 BOM is accepted and written back, #5596)",
       "selectors": [
         "src/apm_cli/adapters/client/fingerprint_final.py",
         "src/apm_cli/install/mcp/fingerprint.py",
@@ -59,6 +59,8 @@
         "src/apm_cli/install/mcp/retirement.py",
         "src/apm_cli/install/mcp/selected_config.py",
         "src/apm_cli/install/mcp/unowned_writes.py",
+        "src/apm_cli/install/mcp/adopted_entries.py",
+        "src/apm_cli/install/mcp/cleanup_evidence.py",
         "src/apm_cli/install/mcp/write_receipts.py",
         "src/apm_cli/integration/config_file_provenance.py",
         "src/apm_cli/integration/user_config_reader.py",
@@ -169,6 +171,7 @@
       "owner": "install/pipeline_entry.py (pipeline_preview, PipelinePreview, record_preview_resolution): run_install_pipeline is entered only through install/service.py InstallService, from a closed list of _install_apm_dependencies callers (commands/install.py, update.py, lock.py, deps/cli.py); dry_run=True stops before the first write and the preview projects its plan; install --mcp and apm mcp install hand their server to install/service_integration.py run_service_integrations, whose run_mcp_integration installs and records only that entry (install/mcp/entry_integration.py), so the command keeps no integrator or lockfile writes",
       "selectors": [
         "src/apm_cli/install/diff_apply.py",
+        "src/apm_cli/install/diff_apply_audit.py",
         "src/apm_cli/install/fast_edges.py",
         "src/apm_cli/install/fast_entry.py",
         "src/apm_cli/install/fast_output.py",
@@ -517,7 +520,15 @@
       "id": "explicit-policy-source",
       "decision": "Explicit install/update --policy binding, ordered audit --ci --policy-add sources and the operator-selected APM_POLICY_SOURCE (selected_source.py: replaces discovery, fails closed): tighten-only composition over the selected base and per-source fetch_failure_default routing of a source that cannot be loaded",
       "owner": "policy/explicit_source.py (explicit_policy_scope, active_explicit_policy_source, compose_explicit_policy) composed by policy/discovery.py (discover_policy_with_chain) and routed by policy/outcome_routing.py (route_discovery_outcome)",
-      "selectors": ["src/apm_cli/policy/explicit_source.py", "src/apm_cli/policy/selected_source.py"],
+      "selectors": [
+        "src/apm_cli/policy/explicit_source.py",
+        "src/apm_cli/policy/selected_source.py",
+        "src/apm_cli/policy/admin_source.py",
+        "src/apm_cli/policy/admin_windows.py",
+        "src/apm_cli/policy/_win_security.py",
+        "src/apm_cli/policy/_mac_acl.py",
+        "src/apm_cli/policy/_mac_acl_calls.py"
+      ],
       "guards": ["install-deployment-explicit-policy-source-owner"]
     },
     {
@@ -545,6 +556,13 @@
         "src/apm_cli/policy/content_types_check.py"
       ],
       "guards": ["install-deployment-policy-mcp-transport-projection"]
+    },
+    {
+      "id": "pre-install-deferral",
+      "decision": "When the pre-install lifecycle script fires: apm update after consent, apm install after the resolver's root declaration checks when every root catalog can be read before the script (#6425, #6448)",
+      "owner": "core/lifecycle_scripts.py (DeferredPreInstall, install_defers_pre_install, release_pre_install_after_root_checks, LifecycleScriptRunner.fire_pre_install) bound by install/service.py and commands/update.py, released by deps/root_declarations.py (root_declarations_refused); install/root_primitives.py re-checks the source root's .apm/ after a held pre-install fires",
+      "selectors": ["src/apm_cli/deps/root_declarations.py", "src/apm_cli/install/root_primitives.py"],
+      "guards": ["install-deployment-pre-install-deferral"]
     },
     {
       "id": "policy-violation-subjects",
@@ -615,7 +633,7 @@
       "decision": "How every policy-discovery outcome is handled (enforce, report and skip, or block) for every command that reads org policy, over a closed outcome set where an unknown outcome blocks; including which org policy an executables-trust reader applies when discovery does not return a usable policy, and that a wrongly typed policy field is a malformed policy (#4027, #4084, #4140)",
       "owner": "policy/outcome_routing.py (POLICY_DISCOVERY_OUTCOMES and _OUTCOME_ROUTES; classify_discovery_outcome decides, route_discovery_outcome logs and raises, classify_project_policy and resolve_trust_policy serve readers with policy.fetch_failure_default); consumers: install/phases/policy_gate.py, policy/install_preflight.py, commands/audit.py _audit_ci_gate, commands/approve.py _load_org_policy, commands/update.py _executables_need_reconcile, security/trust.py McpAdmission.for_project, security/executables.py resolve_project_exec_allow_map, install/exec_gate.py ReplayExecAllowMap, install/local_bundle_handler.py effective_bundle_allow_map, commands/audit.py _audit_ci_gate drift replay, commands/audit.py _resolve_fail_on_drift; policy/parser.py validate_policy type-checks every field (_ENUM_FIELDS, _check_enums) so a wrongly typed field routes as malformed, core/lifecycle_scripts.py build_runner_from_context; outcome_routing.py effective_policy_fingerprint is the one fingerprint of a discovery outcome and its merged policy that install render records and the audit drift replay bind to",
       "selectors": ["src/apm_cli/policy/outcome_routing.py"],
-      "guards": ["install-deployment-policy-field-types", "install-deployment-policy-outcome-routing", "install-deployment-trust-policy-outcome"]
+      "guards": ["install-deployment-policy-field-types", "install-deployment-policy-outcome-routing", "install-deployment-trust-policy-outcome", "install-deployment-trust-policy-skip-callers", "install-deployment-trust-policy-skip-wrappers"]
     },
     {
       "id": "unpack-executable-refusal",
@@ -682,7 +700,7 @@
       "id": "personal-harness-overlay",
       "decision": "A developer's personal harness (team adoption S4, #5955): which harnesses are personal and where the choice came from, the joint team + personal plan and its withhold rules, the managed per-worktree .git/info/exclude block, personal receipts and their retirement",
       "owner": "install/harness_overlay.py (personal_choice, personal_targets, plan_personal, reconcile_writes, route_personal_records); its per-clone files in install/overlay_state.py (state_path, sync_exclude, save_receipt, retire_personal), the state file read strictly in install/overlay_state_file.py (load_state, OverlayStateUnreadable); retirement deletes only inside the folder its check saw through utils/pinned_delete.py (unlink_in)",
-      "selectors": ["src/apm_cli/install/harness_overlay.py", "src/apm_cli/install/overlay_rehome.py", "src/apm_cli/install/overlay_state.py", "src/apm_cli/install/overlay_state_file.py", "src/apm_cli/install/overlay_withhold.py", "src/apm_cli/install/overlay_services.py", "src/apm_cli/install/overlay_ignore.py", "src/apm_cli/install/overlay_exclude.py", "src/apm_cli/utils/pinned_delete.py", "src/apm_cli/install/overlay_lock_claims.py"],
+      "selectors": ["src/apm_cli/install/harness_overlay.py", "src/apm_cli/install/overlay_state.py", "src/apm_cli/install/overlay_state_file.py", "src/apm_cli/install/overlay_rehome.py", "src/apm_cli/install/overlay_withhold.py", "src/apm_cli/install/overlay_services.py", "src/apm_cli/install/overlay_ignore.py", "src/apm_cli/install/overlay_exclude.py", "src/apm_cli/utils/pinned_delete.py", "src/apm_cli/install/overlay_lock_claims.py"],
       "guards": ["install-deployment-harness-overlay-owner"]
     }
   ]

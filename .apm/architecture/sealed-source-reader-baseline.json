@@ -24,7 +24,7 @@
     "src/apm_cli/install/manifest_journal.py": 5,
     "src/apm_cli/install/mcp/retired_destinations.py": 1,
     "src/apm_cli/install/mcp/unowned_writes.py": 1,
-    "src/apm_cli/install/mcp/write_receipts.py": 8,
+    "src/apm_cli/install/mcp/write_receipts.py": 6,
     "src/apm_cli/install/overlay_state.py": 1,
     "src/apm_cli/install/overlay_withhold.py": 1,
     "src/apm_cli/install/phases/local_content.py": 1,

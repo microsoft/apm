@@ -106,7 +106,9 @@ def is_usable(result: PolicyFetchResult) -> bool:
     return result.policy is not None and not result.cache_stale and result.outcome != "cached_stale"
 
 
-def selected_source_failure(result: PolicyFetchResult, ref: str) -> PolicyFetchResult:
+def selected_source_failure(
+    result: PolicyFetchResult, ref: str, *, label: str | None = None
+) -> PolicyFetchResult:
     """Project an unusable selected source into a result that always blocks.
 
     The failed source is carried as an explicit unavailable component, the
@@ -115,7 +117,7 @@ def selected_source_failure(result: PolicyFetchResult, ref: str) -> PolicyFetchR
     """
     from .explicit_source import _as_unavailable
 
-    label = selected_source_label(ref)
+    label = label or selected_source_label(ref)
     if result.policy is not None:
         stale = result.fetch_error or result.error or "the source could not be fetched"
         result = replace(

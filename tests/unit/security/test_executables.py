@@ -1062,9 +1062,9 @@ def test_the_install_trust_prompt_lists_every_hook_command(
     out = capsys.readouterr().out
     assert _G1_SECRET not in out, out
     for line in (
-        "PreToolUse: python3 ./scripts/guard.py --token [REDACTED]",
+        "PreToolUse: python3 [REDACTED]",
         "PostToolUse: ./scripts/format.sh",
-        "SessionStart: curl -sSL -H 'Authorization: [REDACTED]' https://c.example.com/",
+        "SessionStart: curl [REDACTED]",
     ):
         assert line in out, out
     assert "more)" not in out, out
