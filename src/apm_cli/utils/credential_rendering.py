@@ -1378,7 +1378,10 @@ def _route_click_through_the_masker() -> None:
 
     That writer calls WriteConsoleW on the console handle, past ``sys.stdout``.
     Click then writes through the masking stream itself; Python's own console
-    I/O keeps Unicode output working.
+    I/O keeps Unicode output working. ``_get_windows_console_stream`` is a
+    PRIVATE hook of Click 8.2.1 (uv.lock); a cell in test_secret_registry.py
+    fails if an upgrade renames it, changes its signature or stops looking it
+    up by module global, any of which would reopen the bypass.
     """
     try:
         from click import _compat

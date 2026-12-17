@@ -608,6 +608,24 @@ def test_click_never_hands_a_masked_stream_to_its_windows_console_writer(monkeyp
     assert out.getvalue() == _sentence("[REDACTED]") + "\n"
 
 
+def test_click_private_console_hook_keeps_the_contract_the_masker_routes():
+    """QL: the masker reroutes click._compat._get_windows_console_stream, a PRIVATE
+    API of the locked Click 8.2.1. A Click upgrade that renames it, changes its
+    signature or stops resolving it by module global from the text-stream getters
+    would silently reopen the WriteConsoleW bypass, so this cell fails loudly."""
+    import inspect
+
+    from click import _compat
+
+    hook = getattr(_compat, "_get_windows_console_stream", None)
+    assert callable(hook), "click._compat._get_windows_console_stream is gone: re-route Click"
+    assert list(inspect.signature(hook).parameters) == ["f", "encoding", "errors"]
+    for name in ("stdout", "stderr"):
+        getter = _compat.text_streams[name]
+        assert getter.__globals__ is vars(_compat), name
+        assert "_get_windows_console_stream" in getter.__code__.co_names, name
+
+
 def test_the_masked_buffer_writes_every_byte_it_does_not_mask(monkeypatch):
     import io
 
