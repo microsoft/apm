@@ -100,6 +100,7 @@ from .local_reanchor import (
     _undo_reanchor,
     discard_set_aside_copies,
 )
+from .manifest_commit import bind_to_lock_commit, drops_unbound_manifest, stage_manifest
 from .profile_scope import report_selected_profile_packages as _report_selected_profile_packages
 from .selection_shrink import (
     _shrink_surviving_selections,
@@ -350,6 +351,7 @@ def _persist_uninstall_lockfile(
         else:
             ensure_lockfile_writable(lockfile_path)
             remove_lockfile(lockfile_path)
+        bind_to_lock_commit(logger)  # apm.yml goes to disk with this lockfile (#6966)
         # Survivors are durable before native registrations change.
         flush_lockfile_writes()
     except LockfileSymlinkError:
@@ -442,6 +444,8 @@ def _persist_lock_then_resync_native(
     """
     saved = None
     moved = ()
+    if not (lock_changed and persist_allowed):
+        bind_to_lock_commit(logger)  # no lockfile to commit: apm.yml is written now
     if lock_changed and persist_allowed:
         moved = _move_reanchored_dirs(still_needed_repairs, modules_dir, logger)
         saved = _persist_reanchored_lockfile(
@@ -1156,6 +1160,7 @@ def _select_packages_or_exit(packages, current_deps, lockfile, *, logger, auth_r
 @serialized_lifecycle
 @keeps_generated_marking
 @lockfile_writer(LockfileWriter.UNINSTALL)
+@drops_unbound_manifest
 def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
     """Remove APM packages from apm.yml and apm_modules (like npm uninstall).
 
@@ -1221,7 +1226,6 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
         logger.start(f"Uninstalling {_count_noun(len(packages), 'package')}...")
 
         # Read current apm.yml
-        from ...install.manifest_journal import write_manifest
         from ...models.manifest_io import load_manifest_roundtrip
 
         apm_yml_path = manifest_path
@@ -1573,7 +1577,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             if not data["devDependencies"] and not had_dev_section:
                 del data["devDependencies"]
         try:
-            write_manifest(apm_yml_path, data)
+            stage_manifest(apm_yml_path, data, modules_dir, user_scope=scope is InstallScope.USER)
             logger.success(f"Updated {manifest_display}")
         except Exception as e:
             logger.error(f"Failed to write {manifest_display}: {e}")

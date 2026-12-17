@@ -2,17 +2,18 @@
   "issue": 6966,
   "pr": 6970,
   "fixed_in": "Unreleased",
-  "summary": "An apm uninstall whose lockfile commit failed exited 1 yet printed '[*] Uninstall complete', after it had already removed the package's files and its apm.yml declaration, and named no command that reconciles them. The success line now prints only once the lockfile commit lands, and the lockfile-failure warning names 'apm install', which brings apm.lock.yaml in line with apm.yml in one run.",
+  "summary": "An apm uninstall whose lockfile commit failed exited 1 yet printed '[*] Uninstall complete', had already written its apm.yml edit, and named no command that reconciles them. The success line now prints only once the lockfile commit lands; the apm.yml edit is staged under the manifest journal install uses and written with the lockfile, so a failed commit leaves apm.yml and apm.lock.yaml byte for byte as they were; and the lockfile-failure warning names 'apm install', which redeploys what the failed run deleted in one run.",
   "failure_modes": [
     "outcome"
   ],
   "properties": [
     "outcome.status_matches_state",
-    "outcome.printed_remedy_converges"
+    "outcome.printed_remedy_converges",
+    "transaction.failed_command_preserves_state"
   ],
   "regression_tests": [
     "tests/integration/test_uninstall_deletion_failure_lifecycle.py::test_a_failed_lockfile_commit_never_reports_uninstall_complete_and_install_converges"
   ],
-  "why_missed": "No uninstall cell failed the lockfile commit: the success line was printed in the outcome report before the command-level lockfile commit, and every uninstall cell committed its lock, so 'Uninstall complete' was never checked against an uncommitted lock (law: the outcome line matches the state; a printed remedy converges in one run). The kept file removal and apm.yml edit (I7) are QL's separate ruling on #6966.",
-  "negative_control": "mutation: src/apm_cli/commands/uninstall/cli.py _report_complete_once_committed calls logger.success(line) at once instead of after_lockfile_commit -> test_a_failed_lockfile_commit_never_reports_uninstall_complete_and_install_converges fails ('Uninstall complete' printed); dropping UNINSTALL_LOCK_UNSAVED from the lockfile-failure warning -> the same cell fails (no remedy line)."
+  "why_missed": "No uninstall cell failed the lockfile commit: the success line was printed in the outcome report before the command-level lockfile commit, uninstall wrote apm.yml directly before its lockfile was even staged, and every uninstall cell committed its lock, so neither 'Uninstall complete' nor apm.yml was ever checked against an uncommitted lock (law: the outcome line matches the state; a failed command preserves state; a printed remedy converges in one run). Restoring deployed files the failed run deleted is out of scope (#6966 record): the printed install redeploys them.",
+  "negative_control": "mutation: src/apm_cli/commands/uninstall/cli.py _report_complete_once_committed calls logger.success(line) at once instead of after_lockfile_commit -> test_a_failed_lockfile_commit_never_reports_uninstall_complete_and_install_converges fails ('Uninstall complete' printed); dropping UNINSTALL_LOCK_UNSAVED from the lockfile-failure warning -> the same cell fails (no remedy line); stage_manifest calling write_manifest without a ManifestJournal (the direct write) -> the same cell fails (apm.yml bytes differ)."
 }
