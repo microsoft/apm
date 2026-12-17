@@ -9,7 +9,7 @@ set (the OpenAPM spec requires a non-empty list; #6609 amends it).
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from apm_cli.core.scope import manifest_file
@@ -50,10 +50,15 @@ def _edit_in_place(declared: list, targets: list[str]) -> None:
     declared.extend(name for name in targets if name not in kept)
 
 
-def _write(project_root: Path, update) -> tuple[list[str], list[str]]:
-    """Apply *update* to the declared list; return ``(team set, names left unchanged)``."""
+def _write(
+    project_root: Path, update, before_write: Callable[[], object] | None = None
+) -> tuple[list[str], list[str]]:
+    """Apply *update* to the declared list; return ``(team set, names left unchanged)``.
+
+    *before_write* runs once the edit is known to be valid and before apm.yml is
+    replaced: apm.yml is always the last write (#6608 FSN2O)."""
     from apm_cli.models.manifest_io import load_manifest_roundtrip
-    from apm_cli.utils.yaml_io import write_yaml_text_atomic, yaml_roundtrip_to_str
+    from apm_cli.utils.yaml_io import write_yaml_text_atomic, yaml_roundtrip_for
 
     path = manifest_file(project_root)
     data = load_manifest_roundtrip(path)
@@ -64,6 +69,8 @@ def _write(project_root: Path, update) -> tuple[list[str], list[str]]:
     targets, unchanged = update(current)
     if not targets:
         raise LastTeamTargetError(current)
+    if before_write is not None:
+        before_write()
     if targets != current or declaration.spelling != "targets":
         data.pop("target", None)  # architecture-authority-exempt: team-set-writer
         declared = data.get("targets")  # architecture-authority-exempt: team-set-writer
@@ -71,7 +78,9 @@ def _write(project_root: Path, update) -> tuple[list[str], list[str]]:
             _edit_in_place(declared, targets)
         else:
             data["targets"] = targets  # architecture-authority-exempt: team-set-writer
-        write_yaml_text_atomic(path, yaml_roundtrip_to_str(data))
+        # Keep the file's own line endings: a CRLF apm.yml stays CRLF (#6608 C2).
+        newline = "\r\n" if b"\r\n" in path.read_bytes() else "\n"
+        write_yaml_text_atomic(path, yaml_roundtrip_for(path, data), newline=newline)
     return targets, unchanged
 
 
@@ -84,11 +93,19 @@ def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str]
             n for n in added if n in current
         ]
 
-    result = _write(project_root, update)
     from apm_cli.install.harness_overlay import promote_personal
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
-    promote_personal(project_root, added)  # R6: a promoted harness leaves the overlay
-    return result
+    def promote() -> None:  # R6: a promoted harness leaves the overlay
+        try:
+            promote_personal(project_root, added, stash=True)
+        except OverlayStateUnreadable as error:  # an unreadable record keeps its bytes
+            name_unreadable(error)
+
+    from apm_cli.install.overlay_state import personal_state_restored
+
+    with personal_state_restored(project_root):  # neither half lands alone (FSN2O)
+        return _write(project_root, update, promote)
 
 
 def remove_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:

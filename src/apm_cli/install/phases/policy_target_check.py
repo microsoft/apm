@@ -115,3 +115,7 @@ def run(ctx: InstallContext) -> None:
         raise PolicyViolationError(
             "Install blocked by org policy (compilation target) -- see violations above"
         )
+    from apm_cli.install.overlay_services import publish_judged_services
+
+    # The service stage writes only the (server, target) pairs judged here (#6608 FPpH4).
+    publish_judged_services(ctx, target_decision.canonical_targets)

@@ -1,0 +1,32 @@
+# apm journey golden v1: J07 step 4
+$ git add -A
+[exit 0]
+--- stdout
+--- stderr
+$ git -c maintenance.auto=false -c gc.auto=0 -c user.name=apm -c user.email=apm@example.invalid commit -qm update
+[exit 0]
+--- stdout
+--- stderr
+$ rm -rf apm_modules .agents .github
+[exit 0]
+--- stdout
+--- stderr
+$ apm install --frozen
+[exit 0]
+--- stdout
+[>] Installing dependencies from apm.yml...
+[>] Resolving acme/live-kit...
+[>] Resolving acme/release-kit...
+[>] Resolving lifecycle/p-skill...
+[i] Targets: copilot  (source: apm.yml)
+  [+] acme/live-kit #main @<SHA8>
+  |-- 1 instruction(s) integrated -> .github/instructions/
+  |-- 1 skill(s) integrated -> .agents/skills/
+  [+] acme/release-kit #<SHA40> @<SHA8>
+  |-- 2 skill(s) integrated -> .agents/skills/
+  [+] lifecycle/p-skill #v1.0.0 @<SHA8>
+  |-- 1 skill(s) integrated -> .agents/skills/
+
+[*] Installed 3 APM dependencies in <DUR>.
+[i] Deployed files verified against apm.lock.yaml.
+--- stderr

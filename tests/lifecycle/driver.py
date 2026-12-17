@@ -114,6 +114,15 @@ def _preload_dir(preload: str) -> Path:
     return _PRELOAD_DIRS[key]
 
 
+def _seed_world_homes(world: DriverWorld) -> None:
+    """A user-scope command runs for a developer who has the world's harnesses."""
+    from tests.lifecycle.world.builder import seed_home_harnesses_once
+    from tests.lifecycle.world.contract import World
+
+    if isinstance(world, World):
+        seed_home_harnesses_once(world.home)
+
+
 def run(
     world: DriverWorld,
     argv: str | Sequence[str],
@@ -128,6 +137,8 @@ def run(
     release's rule, a fault); it always runs the engine, never the binary.
     """
     args = command_args(argv, scope=scope)
+    if scope == "user":
+        _seed_world_homes(world)
     if preload is not None:
         if entry_point is not None:
             raise ValueError("pass entry_point or preload, not both")

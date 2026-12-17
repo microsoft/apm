@@ -1,0 +1,24 @@
+{
+  "issue": 6786,
+  "pr": 6786,
+  "fixed_in": "Unreleased",
+  "summary": "A bug-ledger row could close with only unit or component cells, so the bug's class had no lifecycle model and could recur unseen (#6757, #6765). Every row now names a regression test in an e2e module (the taxonomy owner's marker) or scripts/real_harness, or a component_only '<ci-gate|oracle|pure-function>: <why>'; rows unmodelled today are a baseline that only shrinks against the base revision.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/quality/test_lifecycle_bug_ledger.py::test_every_bug_row_names_a_modelling_cell",
+    "tests/quality/test_lifecycle_bug_ledger.py::test_a_new_unmodelled_row_fails_and_a_modelled_one_passes",
+    "tests/quality/test_lifecycle_bug_ledger.py::test_the_taxonomy_owner_classifies_a_cited_module",
+    "tests/quality/test_lifecycle_bug_ledger.py::test_a_modelled_row_left_in_the_baseline_fails",
+    "tests/quality/test_lifecycle_bug_ledger.py::test_component_only_needs_a_known_kind_and_a_reason",
+    "tests/quality/test_lifecycle_bug_ledger.py::test_a_baseline_entry_added_beside_its_unmodelled_row_fails_the_shrink_only_check",
+    "tests/quality/test_lifecycle_bug_ledger.py::test_a_base_with_the_gate_but_no_baseline_fails_closed"
+  ],
+  "component_only": "ci-gate: a ledger-shape rule over tests/fixtures/lifecycle_bug_ledger and its shrink-only baseline; no CLI behaviour to model",
+  "why_missed": "The ledger checked that a row's regression tests exist, never which tier they drive, so a class proven only by unit or component cells (a CliRunner module under tests/integration) passed as covered.",
+  "negative_control": "With an empty tests/quality/ledger_modelling_baseline.json the gate fails 106 rows on main 0f3d99fc (48 under a path-only rule; the 58 more cite only unit or component modules, e.g. 5763's tests/integration/marketplace/test_pack_lock_commit_check.py); scripts/check_ledger_modelling_baseline.py --base-ref aefa5031 exits 1 naming every id added since that head's 47-entry baseline, and an unreadable base ref exits 2; a base that runs the gate but lacks the baseline file (probe commit 9ef2ccf8, the baseline deleted from 1052cd64) exits 2."
+}

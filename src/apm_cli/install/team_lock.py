@@ -19,8 +19,13 @@ if TYPE_CHECKING:
 def team_records(ctx: InstallContext, records: dict, prior_ledger) -> dict:
     """Keep only the team's deployment records (declared mode)."""
     from apm_cli.core.target_detection import lock_records_for
+    from apm_cli.install.overlay_state import in_git_checkout
     from apm_cli.install.team_split import team_split
 
+    # Outside git there is no team/personal split: the lock records what was
+    # deployed, as before team targets (legacy behaviour, #5955 record).
+    if not in_git_checkout(ctx.project_root):
+        return records
     split = team_split(ctx)
     if split is None:
         return records
@@ -47,5 +52,49 @@ def apply_team_records(
     records = route_personal_records(ctx, records, prior_ledger)
 
     records = team_records(ctx, records, prior_ledger)
+    records = {**records, **_kept_promoted_records(ctx, records)}
     if records or authoritative_empty:
         DeploymentLedgerCodec.apply_to_lockfile(DeploymentLedger(records=records), lockfile)
+
+
+def _kept_promoted_records(ctx: InstallContext, records: dict) -> dict:
+    """Team records for a promoted harness's files the developer edited and the deploy
+    kept (#6608 QL F-C): the lock records the team's render (this run's render, else the
+    receipt's digest of what APM wrote), never the local edit, so a teammate's --frozen
+    replays it (8eW4)."""
+    kept = tuple(getattr(ctx, "promoted_kept", ()) or ())
+    claims = getattr(ctx, "promoted_claims", None) or {}
+    if not kept or not claims:
+        return {}
+    from posixpath import dirname
+
+    from apm_cli.core.deployment_state import DeploymentLocator, DeploymentRecord, LocatorKind
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.install.overlay_state import promoted_harness
+    from apm_cli.models.apm_package import package_target_selection
+
+    package = getattr(ctx, "apm_package", None)
+    if package is None:
+        return {}
+    team = split_declared_targets(package_target_selection(package), None).team
+    taken = {record.locator.value for record in records.values()}
+    added: dict = {}
+    for path in kept:
+        claim = claims.get(path)
+        harness = promoted_harness(ctx.project_root, path, team) if claim else None
+        if not claim or not claim[0] or harness is None:
+            continue
+        owner = claim[0]
+        digest = (getattr(ctx, "promoted_render", None) or {}).get(path, claim[1])
+        entries = [(path, digest)]
+        if path.endswith("/SKILL.md"):
+            entries.append((dirname(path), None))
+        for value, content_hash in entries:
+            if value in taken:
+                continue
+            locator = DeploymentLocator(
+                LocatorKind.PROJECT_RELATIVE, harness, value, None, "project"
+            )
+            added[locator.key] = DeploymentRecord(locator, (owner,), owner, content_hash)
+            taken.add(value)
+    return added

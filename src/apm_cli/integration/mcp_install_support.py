@@ -115,6 +115,7 @@ def _skip_unsupported_remote_transport(
     native_hashes: dict[str, dict[str, str]] | None = None,
     registry_info: bool = False,
     runtime_vars: dict | None = None,
+    declaration: object = None,
 ) -> bool:
     """Warn and skip a remote whose transport *runtime* cannot load (never claimed).
 
@@ -145,7 +146,7 @@ def _skip_unsupported_remote_transport(
         return False
     from apm_cli.mcp_env_reference import refuses_render
 
-    refused = refuses_render(client, server_info, logger.warning, runtime_vars)
+    refused = refuses_render(client, server_info, logger.warning, runtime_vars, declaration)
     transport = None if refused else unsupported_remote_transport(client, server_info)
     if transport is None and not refused:
         if is_frozen_unrecorded_mcp_pair(name, runtime):

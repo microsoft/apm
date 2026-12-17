@@ -962,8 +962,25 @@ def _target_tokens(value: str | Iterable[str] | None) -> tuple[str, ...]:
     )
 
 
+def _deployed_profiles(value: str | Iterable[str] | None) -> tuple[str, ...]:
+    """The harness profiles *value* deploys: aliases resolved, ``all`` expanded.
+
+    The split compares what the run deploys, so ``agents`` is copilot and
+    ``all`` is every harness it installs. An unknown token is kept as written
+    (its own validation reports it).
+    """
+    tokens = _target_tokens(value)
+    if not tokens:
+        return tokens
+    try:
+        profiles = EffectiveTargetDecision(list(tokens), FLAG_TARGET_SOURCE).canonical_targets
+    except (KeyError, ValueError):
+        return tokens
+    return tuple(profiles) if profiles else tokens
+
+
 def _split_against(team_set: tuple[str, ...], requested: tuple[str, ...]):
-    """``(team, outside)`` of *requested* against *team_set*; ``all`` asks for the set."""
+    """``(team, outside)`` of *requested* against *team_set*."""
     if not requested or "all" in requested:
         return team_set, ()
     if "all" in team_set:
@@ -986,12 +1003,14 @@ def split_declared_targets(
     request is kept as-is. A team set is a project-manifest concept: at user
     scope (``-g``) the run is always legacy, whatever ``~/.apm/apm.yml`` declares.
     """
-    requested = _target_tokens(explicit_target)
+    requested = _deployed_profiles(explicit_target)
     flag_source = FLAG_TARGET_SOURCE if requested else None
     if user_scope:
         return TargetSplit(None, requested, (), flag_source or "auto-detect", "legacy")
     if manifest_target is not None:
-        declared = _target_tokens(manifest_target)
+        # ``all`` expands to the harnesses it deploys: personal comparisons and
+        # team-root lookups need names, never the sentinel (#6608 C3d).
+        declared = _deployed_profiles(manifest_target)
         team, outside = _split_against(declared, requested)
         return TargetSplit(
             declared, team, outside, flag_source or MANIFEST_TARGET_SOURCE, "declared"

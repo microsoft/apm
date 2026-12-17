@@ -6,6 +6,7 @@ import ast
 import hashlib
 import os
 import shutil
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -701,6 +702,23 @@ def _locked_project(tmp_path: Path, row: str = "") -> list[str]:
     return sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*"))
 
 
+def _after_racy_window_of(workspace: Path) -> None:
+    """Return once a journal opened now would trust *workspace*'s lockfile (#6383).
+
+    A real install starts well after its lockfile was written; a journal opened in
+    the lockfile's own clock tick (about 15.6 ms on Windows), or within two seconds
+    of a whole-second stamp, is racy and replay keeps it. Waits on the owner's rule.
+    """
+    from apm_cli.install.deploy_replay_state import _racy, lock_stat
+
+    stamp = lock_stat(workspace)
+    assert stamp is not None, f"{workspace} has no lockfile"
+    deadline = time.monotonic() + 5
+    while _racy(stamp, time.time_ns()):
+        assert time.monotonic() < deadline, f"{workspace}'s lockfile stays racy: {stamp}"
+        time.sleep(0.001)
+
+
 def _assert_declines_with(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, before: list[str], reason: str
 ) -> None:
@@ -777,9 +795,9 @@ def test_a_replay_serves_only_the_target_set_the_install_would_choose(
     targets = [KNOWN_TARGETS[recorded]]
     if declines:
         with pytest.raises(Decline, match="target set"):
-            diff_apply._refuse_target_switch(tmp_path, targets)
+            diff_apply._refuse_target_switch(tmp_path, targets, None)
     else:
-        _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets)
+        _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets, None)
         assert resolved.targets == [chosen]  # resolved once, reused by the render
 
 
@@ -863,6 +881,7 @@ def test_an_abandoned_journal_declines_and_the_full_run_recovers_it(
     project = tmp_path / "project"
     project.mkdir()
     _locked_project(project)
+    _after_racy_window_of(project)
     killed = project / ".github" / "prompts" / "killed.prompt.md"
     journal = DeployJournal(tmp_path / "home" / "install-snapshots", root=project)
     journal.record(killed)
@@ -1085,3 +1104,51 @@ def test_a_proven_subdirectory_copy_is_planned_and_a_missing_one_declines(
     shutil.rmtree(copy)
     with pytest.raises(Decline, match="virtual package copy missing"):
         diff_apply._plan_packages(tmp_path, lock)
+
+
+def _personal_clone(tmp_path: Path, team: str, saved: list[str], served: list[str]):
+    """A clone whose team declares *team*, with a saved personal choice and a receipt."""
+    from apm_cli.install.harness_overlay import save_choice
+    from apm_cli.install.overlay_state import ReceiptEntry, file_digest, save_receipt
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    # A git checkout written by hand: a unit module spawns no process.
+    for folder in (".git/objects", ".git/refs/heads"):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (tmp_path / "apm.yml").write_text(
+        f"name: demo\nversion: 1.0.0\ntargets: [{team}]\n", encoding="utf-8"
+    )
+    save_choice(tmp_path, saved)
+    if served:  # each served row's file is on disk with the receipt's bytes
+        rows = {}
+        for name in served:
+            path = tmp_path / f".{name}" / "rules" / "r.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("rule\n", encoding="utf-8")
+            rows[f".{name}/rules/r.md"] = ReceiptEntry(name, file_digest(path))
+        save_receipt(tmp_path, rows)
+    return [KNOWN_TARGETS[team]]
+
+
+@pytest.mark.parametrize(
+    ("saved", "served", "declines"),
+    [
+        # #6608 item 6 (red at 782054ff: the replay served a saved harness it never deployed).
+        (["cursor"], [], True),
+        (["cursor", "codex"], ["cursor"], True),
+        (["cursor"], ["cursor"], False),
+        (["claude"], [], False),  # a team harness is never personal
+        ([], [], False),
+    ],
+)
+def test_a_replay_never_skips_a_newly_saved_personal_harness(
+    tmp_path: Path, saved: list[str], served: list[str], declines: bool
+) -> None:
+    targets = _personal_clone(tmp_path, "claude", saved, served)
+    if declines:
+        with pytest.raises(Decline, match="personal harness"):
+            diff_apply._refuse_target_switch(tmp_path, targets, None)
+    else:
+        _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets, None)
+        assert resolved.targets == ["claude"]

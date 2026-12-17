@@ -23,7 +23,8 @@ _MANIFEST = (
 
 
 def _project(tmp_path: Path, text: str = _MANIFEST) -> Path:
-    (tmp_path / "apm.yml").write_text(text, encoding="utf-8")
+    # LF bytes on every platform: APM writes apm.yml deterministically as LF.
+    (tmp_path / "apm.yml").write_text(text, encoding="utf-8", newline="\n")
     return tmp_path
 
 
@@ -60,17 +61,21 @@ _COMMENTED = (
 )
 
 
-def test_add_then_remove_is_byte_identical_with_inline_comments(tmp_path: Path) -> None:
-    """A block list keeps every comment byte for byte (a flow list's comment column
-    may move; see the test above)."""
-    root = _project(tmp_path, _COMMENTED)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_add_then_remove_is_byte_identical_with_inline_comments(
+    tmp_path: Path, newline: str
+) -> None:
+    """A block list keeps every comment byte for byte, in the file's own line endings
+    (a flow list's comment column may move; see the test above)."""
+    (tmp_path / "apm.yml").write_bytes(_COMMENTED.replace("\n", newline).encode("utf-8"))
+    root = tmp_path
     original = (root / "apm.yml").read_bytes()
 
     add_team_target(root, ["cursor"])
-    added = (root / "apm.yml").read_text(encoding="utf-8")
+    added = (root / "apm.yml").read_bytes().decode("utf-8")
     remove_team_target(root, ["cursor"])
 
-    assert "  - claude  # Ana's harness\n" in added and "  - cursor\n" in added
+    assert f"  - claude  # Ana's harness{newline}" in added and f"  - cursor{newline}" in added
     assert (root / "apm.yml").read_bytes() == original
 
 
@@ -119,8 +124,9 @@ def test_a_bare_add_names_the_fix_and_writes_nothing(tmp_path: Path, monkeypatch
     result = CliRunner().invoke(targets, ["add"])
 
     assert result.exit_code == 2, result.output
-    assert "No harnesses named" in result.output
-    assert "apm targets add <harness>..." in result.output
+    assert "No harnesses named: name at least one to add, for example cursor" in " ".join(
+        result.output.split()
+    ), result.output
     assert (root / "apm.yml").read_bytes() == original
 
 
@@ -184,7 +190,14 @@ def test_removing_the_last_team_harness_is_refused_and_writes_nothing(
     assert result.exit_code == 2, result.output
     assert "A team needs at least one harness" in result.output
     assert "apm.yml targets: empty" in result.output
-    assert "apm targets remove" in result.output and "--local" in result.output
+    # #6608 review :347: a team harness can't be turned off for one clone, so the
+    # remedy names the team-set constraint and never a personal opt-out.
+    text = " ".join(result.output.split())
+    assert (
+        "Add the harness the team uses instead before removing this one; a team "
+        "harness deploys for everyone, so it cannot be turned off for one clone."
+    ) in text, result.output
+    assert "--local" not in result.output, result.output
     assert (root / "apm.yml").read_bytes() == original
 
 
@@ -195,13 +208,6 @@ def test_removing_the_last_team_harness_is_refused_and_writes_nothing(
         pytest.param(None, "cursor", None, (("cursor",), (), "legacy"), id="legacy-flag"),
         pytest.param(["claude"], None, None, (("claude",), (), "declared"), id="declared"),
         pytest.param(["claude"], "cursor", None, ((), ("cursor",), "declared"), id="outside"),
-        pytest.param(
-            ["claude", "copilot"],
-            "all",
-            None,
-            (("claude", "copilot"), (), "declared"),
-            id="declared-all",
-        ),
         pytest.param(
             None,
             None,
@@ -234,3 +240,26 @@ def test_a_user_scope_split_is_legacy_whatever_the_user_manifest_declares() -> N
 
     assert (split.mode, split.team, split.outside) == ("legacy", ("claude",), ())
     assert split_declared_targets(["copilot"], "claude").outside == ("claude",)
+
+
+@pytest.mark.parametrize(
+    ("declared", "flag", "team", "outside"),
+    [
+        (["copilot"], "agents", ("copilot",), ()),
+        (["copilot"], "agy", (), ("antigravity",)),
+        (["claude", "copilot"], "all", ("claude", "copilot"), None),
+    ],
+    ids=["alias-selects-the-team-harness", "alias-outside", "all-is-every-harness"],
+)
+def test_the_split_compares_the_profiles_the_run_deploys(declared, flag, team, outside) -> None:
+    """--target is split by the harnesses it deploys, so the lock never drops a
+    deployed harness's record silently (all) and an alias of a team harness is in."""
+    from apm_cli.core.target_detection import EffectiveTargetDecision, split_declared_targets
+
+    split = split_declared_targets(declared, flag)
+
+    deployed = set(EffectiveTargetDecision([flag], "--target flag").canonical_targets)
+    assert split.team == team
+    assert set(split.team) | set(split.outside) == deployed
+    if outside is not None:
+        assert split.outside == outside

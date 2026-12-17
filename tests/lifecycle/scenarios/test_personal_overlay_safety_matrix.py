@@ -38,7 +38,7 @@ from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
-pytestmark = [pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
+pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
 
 _SKILL = "---\nname: review\ndescription: Review\n---\nReview the change.\n"
 _SKILL_V2 = "---\nname: review\ndescription: Review\n---\nReview the change, twice.\n"
@@ -54,6 +54,13 @@ MODES = ("declared", "inferred")
 def _thread(line: str, why: str, match: str) -> KnownFailure:
     return KnownFailure("#6608", f"review thread {line}: {why}", match, kind="deferred-design")
 
+
+_INFERRED_OFF = KnownFailure(
+    "#5955",
+    "inferred team mode is wired by #6616; on #6608 alone the overlay stays off",
+    r"PRECONDITION the personal overlay did not deploy",
+    kind="deferred-design",
+)
 
 # Observed at #6608 737d80f4: (op, path, mode) -> the thread each red row proves.
 _KNOWN: dict[tuple[str, str, str], KnownFailure] = {}
@@ -370,9 +377,6 @@ def test_a_denied_personal_target_is_refused_like_a_team_target(
 
     args = _args(bob, result)
     text = " ".join((result.stdout + result.stderr).split())
-    violations = []
-    if (bob.project / _PERSONAL_SKILL).exists():
-        violations.append("POLICY a denied personal cursor target deployed")
-    if "cursor" not in text:
-        violations.append("POLICY the refusal does not name the denied cursor target")
-    assert not violations, "\n".join([*violations, repr(args)])
+    deployed = (bob.project / _PERSONAL_SKILL).exists()
+    assert not deployed, ("POLICY a denied personal cursor target deployed", args)
+    assert "cursor" in text, ("POLICY the refusal does not name the denied cursor target", args)

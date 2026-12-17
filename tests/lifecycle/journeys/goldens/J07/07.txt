@@ -1,0 +1,70 @@
+# apm journey golden v1: J07 step 7
+$ apm list
+[exit 0]
+--- stdout
+Agent config for <PROJECT> (project scope) and ~ (user scope) Harnesses: copilot One harness, e.g.: apm list -t copilot   One name, e.g.: apm list live
+
+./.agents/skills (4 copies)
+  NAME     KIND   SCOPE    STATUS                                    PACKAGE@PIN
+  live     skill  project  locked                                  live-kit@main
+  p-skill  skill  project  locked                                 p-skill@v1.0.0
+  review   skill  project  locked                            release-kit@c966356
+  triage   skill  project  locked                            release-kit@c966356
+
+./.github/instructions (1 copy)
+  NAME                  KIND         SCOPE    STATUS                 PACKAGE@PIN
+  live.instructions.md  instruction  project  locked               live-kit@main
+
+[+] 5 copies from APM packages checked: 5 locked, 0 modified, 0 missing.
+    0 untracked (no APM package).
+[>] One name, e.g.:             apm list live
+[>] One folder, e.g.:           apm list ./.agents/skills
+[>] One harness, e.g.:          apm list -t copilot
+[>] Copies compared by content: apm list -v
+[>] A ticket:                   apm list -f json
+[i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible
+--- stderr
+$ apm list triage
+[exit 0]
+--- stdout
+triage (skill): 1 copy
+
+  NAME    KIND   SCOPE    STATUS  FILES
+    PATH                                                             PACKAGE@PIN
+  triage  skill  project  locked  only copy
+    ./.agents/skills/triage                                  release-kit@c966356
+    from acme/release-kit, in ./apm.yml
+
+[i] Which copy a harness loads is up to that harness: see its docs
+[>] Only one harness's folders, e.g.: apm list triage -t copilot
+[i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible
+--- stderr
+$ apm list ./.agents/skills
+[exit 0]
+--- stdout
+Everything in ./.agents/skills (project scope)
+
+./.agents/skills (4 copies)
+  NAME     KIND   SCOPE    STATUS                                    PACKAGE@PIN
+  live     skill  project  locked                                  live-kit@main
+    other copies of this name: none
+  p-skill  skill  project  locked                                 p-skill@v1.0.0
+    other copies of this name: none
+  review   skill  project  locked                            release-kit@c966356
+    other copies of this name: none
+  triage   skill  project  locked                            release-kit@c966356
+    other copies of this name: none
+
+[+] 4 copies from APM packages checked: 4 locked, 0 modified, 0 missing.
+    0 untracked (no APM package).
+[i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible
+--- stderr
+$ apm list -t claude
+[exit 0]
+--- stdout
+Harness: claude. Everything under ~/.claude, plus the folders APM deploys to for claude, in <PROJECT> (project scope) and ~ (user scope)
+
+[i] No copies from APM packages here.
+    0 untracked (no APM package).
+[i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible
+--- stderr

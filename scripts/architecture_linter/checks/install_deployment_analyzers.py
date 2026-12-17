@@ -89,9 +89,11 @@ from scripts.architecture_linter.checks.install_frozen_and_audit import (
     _GUARD_LIFECYCLE_SERIALIZATION,
     _GUARD_MCP_OWNERSHIP,
     _GUARD_UNINSTALL_REACHABILITY,
+    GUARD_LIFECYCLE_LOCK_HOLDER_MARKER,
     check_audit_replay,
     check_frozen,
     check_frozen_flag_reader,
+    check_lifecycle_lock_holder_marker,
     check_lifecycle_serialization,
     check_mcp_ownership_migration,
     check_uninstall_reachability,
@@ -195,6 +197,10 @@ from scripts.architecture_linter.checks.install_policy_cache_pin import (
     check_policy_cache_pin,
 )
 from scripts.architecture_linter.checks.install_policy_intent import EXTRA_RULES
+from scripts.architecture_linter.checks.install_policy_opened_files import (
+    GUARD_POLICY_OPENED_FILES,
+    check_policy_opened_files,
+)
 from scripts.architecture_linter.checks.install_policy_outcome_routing import (
     GUARD_POLICY_FIELD_TYPES,
     GUARD_POLICY_OUTCOME_ROUTING,
@@ -240,9 +246,19 @@ from scripts.architecture_linter.checks.install_request_and_source import (
     check_request_defaults,
     check_source_plan,
 )
+from scripts.architecture_linter.checks.install_same_name_precedence import (
+    GUARD_SAME_NAME_CLAIM_SEED,
+    GUARD_SAME_NAME_PRECEDENCE,
+    check_same_name_claim_seed,
+    check_same_name_precedence,
+)
 from scripts.architecture_linter.checks.install_sealed_registry_probe import (
     GUARD_SEALED_REGISTRY_PROBE,
     check_sealed_registry_probe,
+)
+from scripts.architecture_linter.checks.install_sealed_source_reader import (
+    GUARD_SEALED_SOURCE_READER,
+    check_sealed_source_reader,
 )
 from scripts.architecture_linter.checks.install_selection_merge import (
     GUARD_SELECTION_MERGE,
@@ -286,12 +302,17 @@ from scripts.architecture_linter.checks.install_skills_root_derivation import (
     _GUARD_SKILLS_ROOT,
     check_skills_root_derivation,
 )
+from scripts.architecture_linter.checks.install_stat_token_racy import (
+    GUARD_RACY_STAMP,
+    check_stat_token_racy,
+)
 from scripts.architecture_linter.checks.install_team_inference import (
     GUARD_TEAM_INFERENCE,
     check_team_inference,
 )
 from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_BUNDLE_ADMISSION,
+    GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
     GUARD_BUNDLE_USER_SCOPE_ROOT,
     GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT,
     GUARD_LOCAL_BUNDLE_HOOK_TRUST,
@@ -301,6 +322,7 @@ from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_UPDATE_MARKETPLACE_PROVENANCE,
     GUARD_UPDATE_REGISTRY_INTEGRITY,
     check_bundle_admission_owner,
+    check_bundle_markdown_recheck_once,
     check_bundle_user_scope_root,
     check_local_bundle_hook_retirement,
     check_local_bundle_hook_trust,
@@ -472,6 +494,11 @@ RULES: tuple[Rule, ...] = (
         check_team_inference,
     ),
     _rule(
+        GUARD_RACY_STAMP,
+        "The stat-token racy rule has one owner, utils/stat_token.py (#6608).",
+        check_stat_token_racy,
+    ),
+    _rule(
         GUARD_CARRY_EQUIVALENCE,
         "The unsupported-primitive warning reads carry-equivalence from its one owner.",
         check_carry_equivalence,
@@ -542,6 +569,11 @@ RULES: tuple[Rule, ...] = (
         check_policy_cache_pin,
     ),
     _rule(
+        GUARD_POLICY_OPENED_FILES,
+        "Only policy/opened_files.py records the policy files the loader opened (#6475).",
+        check_policy_opened_files,
+    ),
+    _rule(
         GUARD_TRUST_POLICY_OUTCOME,
         "Executables-trust readers route policy outcomes through resolve_trust_policy.",
         check_trust_policy_outcome,
@@ -570,6 +602,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_LOCAL_BUNDLE_HOOK_TRUST,
         "Local-bundle hooks are re-checked against their recorded approval on every command.",
         check_local_bundle_hook_trust,
+    ),
+    _rule(
+        GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
+        "Only the scope re-check runs the bundle Markdown hook preflight and retirement.",
+        check_bundle_markdown_recheck_once,
     ),
     _rule(
         GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT,
@@ -660,6 +697,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_SEALED_REGISTRY_PROBE,
         "Only utils/sealed_probe.py looks the seal registry up in sys.modules.",
         check_sealed_registry_probe,
+    ),
+    _rule(
+        GUARD_SEALED_SOURCE_READER,
+        "Deploy-path readers read sealed members through utils/sealed_probe.py.",
+        check_sealed_source_reader,
     ),
     _rule(
         _GUARD_DRY_RUN_PLAN,
@@ -832,6 +874,11 @@ RULES: tuple[Rule, ...] = (
         check_lifecycle_serialization,
     ),
     _rule(
+        GUARD_LIFECYCLE_LOCK_HOLDER_MARKER,
+        "A lifecycle script's environment marks the lock-holding APM command.",
+        check_lifecycle_lock_holder_marker,
+    ),
+    _rule(
         GUARD_LIFECYCLE_SERIALIZATION_CLOSED,
         "Every CLI command is classified once: serialized, delegated, exempt, or pending.",
         check_lifecycle_serialization_closed_world,
@@ -850,6 +897,16 @@ RULES: tuple[Rule, ...] = (
         GUARD_SKILL_LAYOUT,
         "Skill layout routes through resolve_skill_layout; rebuilds recover the recorded layout.",
         check_skill_layout,
+    ),
+    _rule(
+        GUARD_SAME_NAME_PRECEDENCE,
+        "Same-name precedence has one authority, install/skill_winners.py PrecedenceIndex.rank.",
+        check_same_name_precedence,
+    ),
+    _rule(
+        GUARD_SAME_NAME_CLAIM_SEED,
+        "The same-name claims map has one writer that seeds it first-reporter-wins.",
+        check_same_name_claim_seed,
     ),
     *EXTRA_RULES,
     *PORTABLE_TRUST_RULES,

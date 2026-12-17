@@ -241,14 +241,29 @@ def _json_shape(value: Any) -> Any:
     return type(value).__name__
 
 
-def u3_exit_parity(baseline: Any, candidate: Any) -> list[str]:
-    """U3: each command exits as under the producer; audit is clean; list JSON keeps its shape."""
-    findings = [
+def _oracle_errors(run: Any) -> list[str]:
+    return [
         f"U3 '{' '.join(args)}' output oracle under {run.engine.label}: {step.oracle_error}"
-        for run in (baseline, candidate)
         for args, step in run.steps.items()
         if step.oracle_error
     ]
+
+
+def _audit_refused(candidate: Any) -> list[str]:
+    audit = candidate.steps.get(("audit", "--ci"))
+    if audit is None or audit.returncode == 0:
+        return []
+    return [f"U3 'audit --ci' exit {audit.returncode}: {audit.output[-800:]}"]
+
+
+def u3_candidate(candidate: Any) -> list[str]:
+    """The U3 findings on the candidate's run alone: its output oracle and a clean audit."""
+    return _oracle_errors(candidate) + _audit_refused(candidate)
+
+
+def u3_exit_parity(baseline: Any, candidate: Any) -> list[str]:
+    """U3: each command exits as under the producer; audit is clean; list JSON keeps its shape."""
+    findings = _oracle_errors(baseline) + _oracle_errors(candidate)
     absent = {args for args, step in baseline.steps.items() if _absent_in_producer(step)}
     for args, step in candidate.steps.items():
         before = baseline.steps.get(args)
@@ -257,9 +272,7 @@ def u3_exit_parity(baseline: Any, candidate: Any) -> list[str]:
                 f"U3 '{' '.join(args)}' exit {step.returncode} under {candidate.engine.label}, "
                 f"{before.returncode} under {baseline.engine.label}: {step.output[-800:]}"
             )
-    audit = candidate.steps.get(("audit", "--ci"))
-    if audit is not None and audit.returncode != 0:
-        findings.append(f"U3 'audit --ci' exit {audit.returncode}: {audit.output[-800:]}")
+    findings += _audit_refused(candidate)
     listing = ("list", "--format", "json")
     if listing in candidate.steps and listing in baseline.steps and listing not in absent:
         findings += _list_shape(baseline.steps[listing].stdout, candidate.steps[listing].stdout)
@@ -282,9 +295,34 @@ def _list_shape(old: str, new: str) -> list[str]:
             f"U3 list schema_version {after.get('schema_version')!r} != "
             f"{before.get('schema_version')!r}"
         )
-    if _json_shape(before) != _json_shape(after):
+    if not _shape_contains(_json_shape(before), _json_shape(after)):
         findings.append("U3 'list --format json' payload shape changed")
     return findings
+
+
+def _shape_contains(old: Any, new: Any) -> bool:
+    """Whether *new* keeps every key path of *old* with the same JSON type (rule (e),
+    QL 07:20): an additive superset under one schema_version is compatible, while a
+    removed or retyped key is not. List elements compare the same way: each element
+    shape of *old* is kept, possibly with keys added, by some element of *new*, and
+    every element of *new* extends some element shape of *old*."""
+    if isinstance(old, dict):
+        return isinstance(new, dict) and all(
+            key in new and _shape_contains(shape, new[key]) for key, shape in old.items()
+        )
+    if isinstance(old, list):
+        if not isinstance(new, list):
+            return False
+        before = [json.loads(shape) for shape in old]
+        after = [json.loads(shape) for shape in new]
+        # Each old element shape is kept by some new element, and (#6608 8eXy) every new
+        # element extends some old shape: one unchanged element never masks a retyped or
+        # removed key in another. An empty old list constrains nothing.
+        return all(any(_shape_contains(shape, other) for other in after) for shape in before) and (
+            not before
+            or all(any(_shape_contains(shape, other) for shape in before) for other in after)
+        )
+    return old == new
 
 
 def _durable(state: Mapping[str, bytes]) -> dict[str, bytes]:

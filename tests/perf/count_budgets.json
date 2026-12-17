@@ -883,10 +883,10 @@
     },
     "uninstall-g-50-skills": {
       "fs.files_written": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "12 -> 11: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
-        "pr": "#5847"
+        "budget": 13,
+        "measured": 13,
+        "reason": "12 -> 13 (measured 11 -> 13, +2): #6717 (#6330) keeps the previous user-scope apm.yml and apm.lock.yaml under ~/.apm/previous/ when uninstall -g changes the user lockfile, the record's two writes (one mkstemp each); measured on composed T-A2 f621b33f + #6717 bbb11dd5, --no-editable",
+        "pr": "#6717"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -951,10 +951,10 @@
     },
     "uninstall-g-50-skills-linked": {
       "fs.files_written": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "12 -> 11: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
-        "pr": "#5847"
+        "budget": 13,
+        "measured": 13,
+        "reason": "12 -> 13 (measured 11 -> 13, +2): #6717 (#6330) keeps the previous user-scope apm.yml and apm.lock.yaml under ~/.apm/previous/ when uninstall -g changes the user lockfile, the record's two writes (one mkstemp each); measured on composed T-A2 f621b33f + #6717 bbb11dd5, --no-editable",
+        "pr": "#6717"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -1213,10 +1213,10 @@
         "pr": "#6346"
       },
       "fs.scandir_calls": {
-        "budget": 1799,
-        "measured": 1713,
-        "reason": "1175 -> 1713: harnesses now enter apm_cli.entrypoint.main through the shipped console (#6295), so the count includes the install verdict record and replay; non-editable Linux PR CI Lifecycle Smoke run 49399015241 at the merge with main 09734022",
-        "pr": "#6346"
+        "budget": 2032,
+        "measured": 1935,
+        "reason": "1713 -> 1935: a sealed plugin image proves every member its deploy plan does not list is still a regular file with no link on the way by listing each folder on the way once per plan build (os.scandir, entry types from d_type; a package's plan is built at up to six sites) instead of lstat-ing every path component, which holds fs.lstat_calls at main's row; a member deleted or swapped after the seal is refused instead of silently left out (#6704 integrity); non-editable Linux PR CI Lifecycle Smoke run 49821436600 at ee6dc1e2 merged with main",
+        "pr": "#6704"
       },
       "fs.stat_calls": {
         "budget": 13052,
@@ -1460,6 +1460,12 @@
         "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
         "pr": "#6311"
       },
+      "git.ls-files": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "#6608 C3a (8eXZ): before receipt-orphan cleanup deletes the retired skills, one batched git ls-files (overlay_state.tracked_or_all from core/receipt_orphans.remove_receipt_orphans) keeps any file git tracks as the team's; one call per install for all orphans (50 here), only when orphans exist and the scope is not user; Lifecycle Smoke Shard 4 run 49842025707",
+        "pr": "#6608"
+      },
       "git.remote": {
         "budget": 3,
         "measured": 2,
@@ -1521,6 +1527,12 @@
         "measured": 2668,
         "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
         "pr": "#6311"
+      },
+      "git.ls-files": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "#6608 C3a (8eXZ): before receipt-orphan cleanup deletes the retired skills, one batched git ls-files (overlay_state.tracked_or_all from core/receipt_orphans.remove_receipt_orphans) keeps any file git tracks as the team's; one call per install for all orphans (50 here), only when orphans exist and the scope is not user; Lifecycle Smoke Shard 4 run 49842025707",
+        "pr": "#6608"
       },
       "git.remote": {
         "budget": 3,
@@ -1740,9 +1752,9 @@
       "measured": 104,
       "measured_by_platform": {
         "linux": 101,
-        "darwin": 104
+        "darwin": 101
       },
-      "reason": "modules 'apm list -f json' imports beyond 'import apm_cli.cli' on the first-run journey (empty project, empty HOME, minimal env). Exact per platform, no slack, shrink-only: linux 101 (#6346: the harness enters through the shipped console), darwin 104 (local). filelock now loads at the first cache lock, not on 'apm list' (-8 modules at filelock 4.2.10, -21 at 4.3.3). The trim to +90: #5817 +1 for core/json_envelope, the one --format json envelope owner apm list now shares with outdated, deps list and update (#2070).",
+      "reason": "modules 'apm list -f json' imports beyond 'import apm_cli.cli' on the first-run journey (empty project, empty HOME, minimal env). Exact per platform, no slack, shrink-only: linux 101 (#6346: the harness enters through the shipped console), darwin 101 (local, re-measured on #6608). filelock now loads at the first cache lock, not on 'apm list' (-8 modules at filelock 4.2.10, -21 at 4.3.3). The trim to +90: #5817 +1 for core/json_envelope, the one --format json envelope owner apm list now shares with outdated, deps list and update (#2070).",
       "pr": "#5817; filelock 4.3.3 bump; #6357"
     }
   }

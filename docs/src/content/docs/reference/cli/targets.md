@@ -61,10 +61,14 @@ apm targets remove copilot       # remove from apm.yml targets:
 ### Team targets and `--target`
 
 `targets:` in `apm.yml` is the team set: every developer's install deploys
-it and `apm.lock.yaml` records only it. A `--target` naming a harness
-outside that set is refused before any write (exit 2) with
-`Run 'apm targets add <name>' ...`, so a one-off personal harness never
-enters the shared lockfile.
+it and `apm.lock.yaml` records only it. In a git checkout, a `--target`
+naming a harness outside that set deploys it as a personal harness (see
+below): it never enters the shared lockfile. Outside a git checkout there
+are no personal harnesses, and `--target` behaves as it did before team
+targets. CI and `--frozen` installs detect no personal harness: only a
+harness named with `--target` deploys for you, `apm.yml` and
+`apm.lock.yaml` stay unchanged, and the next install without that
+`--target` removes its files.
 
 ### Personal harnesses (`--local`)
 
@@ -85,8 +89,16 @@ apm targets remove cursor --local   # removes its deployed files
   home folder, or an untracked harness folder in the project.
 - `remove --local` deletes the files APM deployed for that harness. A file
   you edited is kept and named.
+- A personal harness never fails the team install. If its copy would replace
+  a team file at the same path (for example in `.agents/skills/`), that
+  harness is not deployed and one `[!]` line names the path and
+  `apm targets add <harness>`. Under `unmanaged_files: deny` the install
+  fails instead; the team file is never changed.
 - Outside a git checkout there are no personal harnesses, and
   `--dry-run` previews never save a choice.
+- If this clone's record (`<git-dir>/apm/harness-overlay.json`) cannot be
+  read, one `[!]` line names it, no personal file is written and the team
+  install runs; move it aside with the `mv` command that line prints, then rerun.
 
 ## Options
 
@@ -128,6 +140,7 @@ Sample output in a project with `CLAUDE.md` and `.cursor/`:
   opencode     inactive   needs .opencode/                         .opencode/
   windsurf     inactive   needs .windsurf/                         .windsurf/
   kiro         inactive   needs .kiro/                             .kiro/
+  pi           inactive   needs .pi/                               .pi/
 ```
 
 When `targets:` is declared in `apm.yml`, each declared target shows

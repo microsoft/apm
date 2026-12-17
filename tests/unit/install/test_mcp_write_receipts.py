@@ -1026,10 +1026,7 @@ def test_symlinked_evidence_is_reported_on_a_lockless_install(
 def _recreate_root(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     """Report *root* at another inode, as a container started from a rebuilt image does."""
     import os
-    import sys
 
-    if sys.platform == "win32":
-        pytest.skip("Windows receipts are not rebound")
     real_stat, resolved = Path.stat, root.resolve()
 
     def stat(self: Path, *args, **kwargs) -> os.stat_result:

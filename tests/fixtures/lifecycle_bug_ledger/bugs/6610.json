@@ -1,0 +1,39 @@
+{
+  "issue": 6610,
+  "pr": 6693,
+  "fixed_in": "Unreleased",
+  "summary": "When two dependencies shipped an agent, prompt or instruction with the same name, the first install kept one package and reported APM's own same-run files as unmanaged, and the second install switched to the other; the shallower, then first declared, package now wins on every install, the other copy is skipped with one warning, and audit replay agrees.",
+  "why_missed": "collision cells ran one install, never a repeat install, a reversed declaration order, a named install of the losing package, or an uninstall that rebuilds tied survivors; and the rank rebuild's fallback granted ownership where the refusal owner required a declared rule (a byte-identical second provider was skipped instead of sharing the file); the fast path printed packages in lock order after the full run moved to the same-name integration order, each claim resolved its file path (one realpath per deployed file) and every retained lock path was resolved up front; and a same-name cell still pinned the last declared copy; the lexical retained-claim key was never exercised under a linked ancestor of the project root; and no cell ran a second install after an add with co-shipped identical files; and no cell ran a named install of the losing package when both ship identical bytes; and canvas bundles bypassed the same-name claim gate, so no cell compared the recorded owner with the bytes on disk under --force",
+  "failure_modes": [
+    "outcome",
+    "idempotency",
+    "ownership"
+  ],
+  "properties": [
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_equal_depth_same_name_primitives_keep_one_winner",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_a_declared_package_keeps_its_same_name_primitives_over_its_dependency",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_a_named_install_never_takes_a_path_the_declared_winner_holds",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_an_uninstall_rebuild_keeps_the_declared_winner",
+    "tests/lifecycle/scenarios/test_engine_parity.py::test_reinstall_of_a_converged_project_is_a_noop",
+    "tests/unit/install/test_skill_winners.py::test_a_run_resolves_each_claimed_directory_once",
+    "tests/unit/install/test_skill_winners.py::test_each_run_resolves_a_claimed_folder_afresh",
+    "tests/unit/install/test_skill_winners.py::test_a_retained_lock_claim_costs_a_realpath_only_where_a_claim_lands",
+    "tests/unit/install/test_skill_winners.py::test_a_symlinked_folder_below_the_root_is_refused_or_claimed_as_its_target",
+    "tests/integration/test_local_single_file_matrix.py::test_declaration_rename_and_same_name_conflict_preserve_identity",
+    "tests/unit/install/test_skill_winners.py::test_a_retained_owner_keeps_its_file_when_the_project_is_reached_through_a_link",
+    "tests/integration/test_noop_install_lockfile_identity.py::test_a_noop_install_never_republishes_the_lockfile",
+    "tests/integration/test_audit_drift_records_parity_lifecycle.py::test_a_served_destination_replaced_on_disk_is_refused_by_audit_and_frozen",
+    "tests/unit/install/test_drift_records.py::test_a_changed_served_destination_refuses_the_replay_by_name",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_every_same_name_kind_keeps_one_winner_through_install_reanchor_rebuild_and_replay",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_a_named_install_of_an_identical_loser_keeps_the_recorded_winner",
+    "tests/unit/install/test_skill_winners.py::test_resolving_tied_members_costs_no_per_member_provider_scan",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_a_forced_install_records_the_package_whose_same_name_bytes_are_on_disk",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_a_same_name_warning_in_ci_never_names_an_absolute_local_parent",
+    "tests/unit/install/test_skill_winners.py::test_recorded_skill_owners_cost_one_lock_pass_whatever_the_tied_skills"
+  ],
+  "negative_control": "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_distinct_names_from_two_packages_deploy_both_without_a_warning",
+  "note": "#6693 deleted the drift replay's all-live restart (replay_all_live, _Restarted): no input reaches it once the replay seeds the lock's recorded owners (same-name claims, skills, and the root ranked first); a link, FIFO or directory at a served destination is refused before finish(). finish() now fails closed by name (ServedDestinationChangedError)."
+}
