@@ -274,6 +274,10 @@ def seal_hook_bundle(package_path: Path, hook_file: Path) -> list[Path]:
                 try:
                     data = read_regular_file(ensure_path_within(path, package_path))
                 except (OSError, PathTraversalError):
+                    if path.exists():
+                        # A refused read is frozen too: these bytes read as no
+                        # type, the answer the lookup gave, whatever replaces it.
+                        files[str(path)] = b""
                     continue
             elif path.is_file():
                 data = path.read_bytes()

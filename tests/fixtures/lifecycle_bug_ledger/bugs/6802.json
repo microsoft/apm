@@ -33,7 +33,8 @@
     "tests/unit/security/test_trust_fingerprint.py::test_a_package_json_created_after_the_seal_never_changes_the_module_type",
     "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_yes_admits_a_native_claude_plugin_in_the_same_run[project-yes]",
     "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_yes_admits_a_native_claude_plugin_in_the_same_run[user-yes]",
-    "tests/unit/security/test_trust_fingerprint.py::test_a_sealed_claude_plugin_is_policy_checked_on_its_sealed_servers"
+    "tests/unit/security/test_trust_fingerprint.py::test_a_sealed_claude_plugin_is_policy_checked_on_its_sealed_servers",
+    "tests/unit/security/test_trust_fingerprint.py::test_a_refused_package_json_replaced_after_the_seal_never_changes_the_module_type"
   ],
   "why_missed": "no lifecycle cell drives an interactive prompt under a pty while a phase TUI is live; the cell matrix covered only non-native hook packages; and multi-dependency prompts and marketplace native formats; the approval gate checked admission but not the bytes at write time, per route",
   "negative_control": "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_non_interactive_install_parks_without_a_question"
