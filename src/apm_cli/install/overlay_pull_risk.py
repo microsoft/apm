@@ -170,7 +170,7 @@ def _unfailing(ctx, root: Path, write):
         try:
             write()
         except OSError as exc:
-            folder = root / ".git" / "apm"
+            folder = _state_folder(root, exc)
             logger = getattr(ctx, "logger", None)
             if logger is not None:
                 logger.warning(
@@ -180,6 +180,21 @@ def _unfailing(ctx, root: Path, write):
                 )
 
     return run
+
+
+def _state_folder(root: Path, exc: OSError):
+    """The folder holding this clone's overlay state, from its owner (a linked worktree
+    or a nested project keeps it elsewhere); else the folder of the write that failed."""
+    from apm_cli.install.overlay_state import state_path
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
+    try:
+        located = state_path(root)
+    except (OSError, OverlayStateUnreadable):
+        located = None
+    if located is not None:
+        return located.parent
+    return Path(exc.filename).parent if exc.filename else "this clone's overlay state folder"
 
 
 def warned_pending(project_root: Path, receipt, state: dict) -> bool:
