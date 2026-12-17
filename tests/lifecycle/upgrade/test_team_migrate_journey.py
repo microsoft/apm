@@ -34,7 +34,6 @@ import pytest
 
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import driver
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import LOCKFILE, TeamWorld, harness_home_dir
 from tests.lifecycle.upgrade import producers
 from tests.lifecycle.upgrade.lane import producer_engine
@@ -45,15 +44,6 @@ pytestmark = [
     pytest.mark.promise("P-LAW-team.upgrade_is_seamless", "P-INV-I2", "P-INV-I5"),
 ]
 
-# #6621 retired the .gitattributes write on upgrade. Today Ben's untracked
-# .cursor/ beside the team's committed .claude/ no longer stops install (T3, #6607);
-# it now rewrites the team lockfile, which #6616/#6637 follow (QL walk).
-_SEAMLESS = KnownFailure(
-    "#5955",
-    "an untracked harness folder after an upgrade rewrites the team lockfile",
-    r"cursor entered the lock",
-    kind="deferred-design",
-)
 # The latest release; re-pinning producers.json (0.42.0, ...) moves it forward.
 PRODUCER = max(producers.pins(), key=producers.version_key)
 TEAM = "claude"
@@ -67,6 +57,7 @@ _DURATION = re.compile(r"\d+(\.\d+)?\s*(ms|s)\b")
 _TEAM_SET = re.compile(r"^\[i\].*\b(team|targets?)\b", re.IGNORECASE)
 # T13 counts information lines (QL ruling): an upgrade adds at most one [i] and no [!]/[x].
 _INFORMATION = ("[i]", "[!]", "[x]")
+_SELECTION = "[i] Targets:"
 # [+] lines may change form, but only to the install transcript's documented forms
 # (S7, #6637: install/summary.py and up_to_date_line); durations read as <t>.
 _SUMMARY_FORMS = (
@@ -102,6 +93,20 @@ def _added(stdout: str, baseline: list[str]) -> list[str]:
 
 def _information(lines: list[str]) -> list[str]:
     return [line for line in lines if line.startswith(_INFORMATION)]
+
+
+def _converged_information(stdout: str, baseline: list[str]) -> list[str]:
+    """Information a converged install adds beyond the release's, or the reason it fails.
+
+    QL rule (e) on #6614: the run prints EXACTLY ONE ``[i] Targets:`` line, the run's
+    one selection line (harness_overlay.selection_line). Its text may differ from the
+    release's (a personal harness names its source), which is a replacement, not an
+    addition; every other added information line still counts.
+    """
+    selection = [line for line in _lines(stdout) if line.startswith(_SELECTION)]
+    if len(selection) != 1:
+        return [f"expected exactly one {_SELECTION!r} line, got {selection}"]
+    return [line for line in _information(_added(stdout, baseline)) if line != selection[0]]
 
 
 def _undocumented_summary(lines: list[str]) -> list[str]:
@@ -144,7 +149,6 @@ def _committed(dev) -> dict[str, bytes]:
     }
 
 
-@_SEAMLESS.mark()
 def test_j_migrate_a_released_team_project_upgrades_seamlessly(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     alice, baseline = _released_team_project(world)
@@ -167,7 +171,7 @@ def test_j_migrate_a_released_team_project_upgrades_seamlessly(tmp_path: Path) -
     again = driver.run(alice, ["install"], terminal_stdin=PTY)
     assert again.returncode == 0, (again.stdout, again.stderr)
     added = _added(again.stdout, baseline)
-    repeated = _information(added)
+    repeated = _converged_information(again.stdout, baseline)
     assert repeated == [], f"alice's second install repeated information: {repeated}"
     assert _undocumented_summary(added) == [], f"alice: {_undocumented_summary(added)}"
     assert _committed(alice) == team
@@ -191,7 +195,7 @@ def test_j_migrate_a_released_team_project_upgrades_seamlessly(tmp_path: Path) -
     settled = driver.run(ben, ["install"], terminal_stdin=PTY)
     assert settled.returncode == 0, (settled.stdout, settled.stderr)
     added = _added(settled.stdout, baseline)
-    repeated = _information(added)
+    repeated = _converged_information(settled.stdout, baseline)
     assert repeated == [], f"ben's converged install repeated information: {repeated}"
     assert _undocumented_summary(added) == [], f"ben: {_undocumented_summary(added)}"
     assert (ben.project / LOCKFILE).read_bytes() == team[LOCKFILE]
@@ -237,3 +241,24 @@ def test_j_migrate_control_the_lock_keeps_a_deleted_harness_folder_team(tmp_path
     tracked = [line for line in ben.status() if not line.startswith("??")]
     assert tracked == [], f"ben's install left team files changed: {tracked}"
     assert not (ben.project / KNOWN_TARGETS["cursor"].root_dir).exists()
+
+
+_RELEASED = ["[i] Targets: claude  (source: apm.yml)", "[+] Up to date: 3 packages"]
+_PERSONAL = "[i] Targets: claude, cursor  (source: claude from apm.lock.yaml (team); cursor yours)"
+
+
+@pytest.mark.parametrize(
+    ("stdout", "violations"),
+    [
+        ("\n".join([_PERSONAL, _RELEASED[1]]), 0),
+        ("\n".join([_PERSONAL, "[i] Something new", _RELEASED[1]]), 1),
+        ("\n".join([_PERSONAL, _RELEASED[0], _RELEASED[1]]), 1),
+        (_RELEASED[1], 1),
+    ],
+    ids=["one-replaced-selection-line", "another-added-line", "two-targets-lines", "no-targets"],
+)
+def test_j_migrate_control_the_converged_oracle_allows_only_the_one_selection_line(
+    stdout: str, violations: int
+) -> None:
+    """Negative control (QL rule (e) on #6614): only the run's one Targets line may change."""
+    assert len(_converged_information(stdout, _RELEASED)) == violations
