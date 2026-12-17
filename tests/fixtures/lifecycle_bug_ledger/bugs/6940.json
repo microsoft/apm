@@ -1,5 +1,6 @@
 {
   "issue": 6940,
+  "pr": 6995,
   "fixed_in": "Unreleased",
   "summary": "PERF-EXEC-TYPE-MEMO (tag-hold): a record-writing no-op install of a native plugin re-walked the plugin's skills, bins and manifests once per locked-decision consumer in the baseline audit checks (exec_gate.stale_exec_decisions and withheld_hooks.locked_withheld_hook_files each called security.trust.native_plugin_exec_types), so #6940 added about +68 lstat and +70 stat to install-noop-native-plugin-record-write; the checks now run as one read-only pass that shares ONE walk per plugin root, root identity and seal",
   "failure_modes": [
