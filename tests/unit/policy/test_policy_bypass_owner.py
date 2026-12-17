@@ -13,6 +13,7 @@ fails here.
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
 
 import click
@@ -52,8 +53,21 @@ _REFUSED_SHAPES = {
 }
 
 
+# POSIX file modes make these two shapes; Windows ACL fixtures are a named follow-up.
+_POSIX_MODES = pytest.mark.skipif(
+    sys.platform == "win32", reason="a POSIX file mode makes this shape; Windows needs ACLs"
+)
+
+
 @pytest.mark.parametrize("bypass", ["--no-policy", "APM_POLICY_DISABLE=1"])
-@pytest.mark.parametrize("shape", sorted(_REFUSED_SHAPES))
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "malformed",
+        pytest.param("unreadable", marks=_POSIX_MODES),
+        pytest.param("untrusted", marks=_POSIX_MODES),
+    ],
+)
 def test_a_refused_admin_file_names_its_real_failure_not_required_true(
     shape, bypass, monkeypatch, tmp_path
 ) -> None:
@@ -62,7 +76,7 @@ def test_a_refused_admin_file_names_its_real_failure_not_required_true(
     never "sets required: true", which such a file does not say."""
     import os
 
-    if shape == "unreadable" and os.geteuid() == 0:
+    if shape == "unreadable" and getattr(os, "geteuid", lambda: 1)() == 0:
         pytest.skip("root reads a mode-000 file")
     data, mode, named = _REFUSED_SHAPES[shape]
     folder = tmp_path / "admin"
@@ -87,6 +101,34 @@ def test_a_refused_admin_file_names_its_real_failure_not_required_true(
     assert named in line, line
     assert "sets required: true" not in line, line
     assert line.endswith("Only an administrator can change or remove that file."), line
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows file names refuse control bytes")
+def test_a_refused_admin_files_failure_detail_prints_as_printable_ascii(
+    monkeypatch, tmp_path
+) -> None:
+    """#6835 Copilot (security): the failure detail repeats the seam path raw, so a file
+    name holding ESC and a newline must print as printable escapes, never a control
+    byte or an extra line, in the bypass refusal a command prints."""
+    from apm_cli.cli import cli
+
+    folder = tmp_path / "admin"
+    folder.mkdir()
+    seam = folder / "evil\x1b[2J\nline.yml"
+    seam.write_bytes(b'required: "true"\n')
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(seam))
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, ["audit", "--no-policy"])
+
+    output = result.output
+    assert result.exit_code == 1, output
+    assert "\x1b" not in output and "\r" not in output, repr(output)
+    refusal = [line for line in output.splitlines() if "--no-policy is refused:" in line]
+    assert len(refusal) == 1, repr(output)
+    assert "evil?[2J?line.yml" in refusal[0], repr(refusal)
+    assert refusal[0].endswith("Only an administrator can change or remove that file."), refusal
 
 
 def _callers_of(name: str) -> set[tuple[str, str]]:
