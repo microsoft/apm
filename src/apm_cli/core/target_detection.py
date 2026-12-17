@@ -1259,11 +1259,18 @@ def personal_target_problem(token: str) -> str | None:
 
 def validate_personal_targets(tokens: list[str]) -> None:
     """:func:`validate_manifest_targets`, then refuse each :func:`personal_target_problem`."""
+    validate_manifest_targets(tokens)
+    refuse_personal_problems(tokens)
+
+
+def refuse_personal_problems(tokens: Iterable[str]) -> None:
+    """Refuse each enabled token :func:`personal_target_problem` names (a disabled
+    experimental one is left to install's flag gate, which skips it with the hint)."""
+    from apm_cli.core.apm_yml import is_manifest_target
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.core.remediation import COWORK_PERSONAL_USER_SCOPE
 
-    validate_manifest_targets(tokens)
-    for token in tokens:
+    for token in (t for t in tokens if is_manifest_target(t)):
         problem = personal_target_problem(token)
         if problem == "user-scope only":
             raise TargetResolutionError(
@@ -1277,13 +1284,18 @@ def validate_personal_targets(tokens: list[str]) -> None:
             )
 
 
-def excluded_personal_defaults(names: Iterable[str]) -> list[tuple[str, str]]:
+def excluded_personal_defaults(
+    names: Iterable[str], *, flag_gate: bool = False
+) -> list[tuple[str, str]]:
     """(name, reason) for each inherited name (an `apm config` target default) that a clone
-    may not save as its own: the same checks as an added name (#6912 review)."""
+    may not save as its own: the same checks as an added name (#6912 review). With
+    *flag_gate* a disabled one is left out: install's flag gate names it with its hint."""
     from apm_cli.core.apm_yml import is_manifest_target
 
     out = []
     for name in names:
+        if flag_gate and not is_manifest_target(name):
+            continue
         reason = None if is_manifest_target(name) else "not an enabled target"
         reason = reason or personal_target_problem(name)
         if reason:

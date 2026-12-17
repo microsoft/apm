@@ -233,3 +233,7 @@ def team_read_roots(team: Iterable[str]) -> frozenset[str]:
         if deploy_root:
             roots.add(deploy_root.rstrip("/"))
     return frozenset(roots)
+
+
+def _under(path: str, root: str) -> bool:
+    return path == root or path.startswith(root + "/")

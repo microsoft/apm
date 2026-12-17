@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.install.overlay_services import (  # noqa: F401  (the overlay's public surface)
+    _under,
     is_personal_target,
     policy_decision,
     team_read_roots,
@@ -315,19 +316,16 @@ def personal_targets(split: TargetSplit, choice: PersonalChoice) -> PersonalChoi
         return PersonalChoice((), choice.source)
     # The whole declared team, not this run's narrowed selection: a team harness
     # that --target skipped never turns personal (#6608 thread 8).
-    from apm_cli.core.target_detection import eligible_personal_targets, validate_personal_targets
+    from apm_cli.core.target_detection import excluded_personal_defaults, refuse_personal_problems
 
     team_set = {*split.team, *(split.declared or ())}
     requested = tuple(name for name in split.outside if name not in team_set)
     if requested:
-        validate_personal_targets(list(requested))  # refused as `targets add --local` refuses
+        refuse_personal_problems(requested)  # what can run; a disabled one hits the flag gate
         return PersonalChoice(requested, SOURCE_FLAG)
-    kept = eligible_personal_targets(name for name in choice.harnesses if name not in team_set)
-    return PersonalChoice(tuple(kept), choice.source)
-
-
-def _under(path: str, root: str) -> bool:
-    return path == root or path.startswith(root + "/")
+    names = [name for name in choice.harnesses if name not in team_set]
+    dropped = dict(excluded_personal_defaults(names, flag_gate=True))  # disabled: the flag gate
+    return PersonalChoice(tuple(name for name in names if name not in dropped), choice.source)
 
 
 def plan_personal(
@@ -629,12 +627,12 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     _after_commit(ctx, lambda: promote_personal(ctx.project_root, split.team))
     _remember_left_team(ctx.project_root, split.team)
     saved = read_saved_choice(ctx.project_root)
-    from apm_cli.core.target_detection import excluded_personal_defaults
+    from apm_cli.core.target_detection import eligible_personal_targets, excluded_personal_defaults
 
     choice = personal_choice(ctx.project_root)
     personal = personal_targets(split, choice)
     outside = [n for n in choice.harnesses if n not in {*split.team, *(split.declared or ())}]
-    for name, why in excluded_personal_defaults(outside) if ctx.logger else ():
+    for name, why in excluded_personal_defaults(outside, flag_gate=True) if ctx.logger else ():
         _record_hint(ctx, f"{name} is {why}; not deployed as one of your harnesses")
     if saved is not None and ctx.logger:
         hints = new_harness_hints(
@@ -645,7 +643,8 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     if not personal.harnesses:
         return ()
     if saved is None and personal.source != SOURCE_FLAG:  # kept only if the install commits
-        _after_commit(ctx, lambda h=personal.harnesses: save_choice(ctx.project_root, h))
+        kept = eligible_personal_targets(personal.harnesses)  # never a disabled default
+        _after_commit(ctx, lambda h=kept: save_choice(ctx.project_root, h))
     harnesses = _withhold_tracked_merges(ctx, personal.harnesses)
     if not harnesses:
         return ()
