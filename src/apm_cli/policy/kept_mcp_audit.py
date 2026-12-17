@@ -166,9 +166,9 @@ def pending_mcp_retirements(check: Callable[..., CheckResult]) -> Callable[..., 
         ]
         if strays:
             # Install reconciles the user lockfile only at user scope (-g).
-            fix = remediation.MCP_ROW_UNCLAIMED
-            if user_scope or (claims is not None and claims.user_scope):
-                fix = fix.with_command("apm install -g")
+            fix = remediation.MCP_ROW_UNCLAIMED.for_scope(
+                user_scope=user_scope or (claims is not None and claims.user_scope)
+            )
             result = replace(
                 result,
                 passed=False,

@@ -1207,17 +1207,21 @@ def _check_content_integrity(
         parts.extend(local_drift)
         remedies.append(
             "restore the locked local content, or "
-            + remediation.FROZEN_LOCAL_CONTENT_CHANGED.clause()
+            + remediation.FROZEN_LOCAL_CONTENT_CHANGED.for_scope(user_scope=user_scope).clause()
         )
     if staged_drift:
         parts.append(f"{len(staged_drift)} staged file(s) with hash drift")
-        remedies.append(remediation.STAGED_BUNDLE_DRIFT.clause())
+        remedies.append(remediation.STAGED_BUNDLE_DRIFT.for_scope(user_scope=user_scope).clause())
     if missing_ownership:
         parts.append(f"{len(missing_ownership)} file(s) without deployment ownership")
-        remedies.append(remediation.DEPLOYMENT_OWNERSHIP_MISSING.clause())
+        remedies.append(
+            remediation.DEPLOYMENT_OWNERSHIP_MISSING.for_scope(user_scope=user_scope).clause()
+        )
     if unresolved_hash_paths:
         parts.append(f"{len(unresolved_hash_paths)} unsafe or unresolved deployed path(s)")
-        remedies.append(remediation.MANAGED_PATHS_UNRESOLVED.clause())
+        remedies.append(
+            remediation.MANAGED_PATHS_UNRESOLVED.for_scope(user_scope=user_scope).clause()
+        )
     summary = "; ".join(parts)
     remedy = "; ".join(remedies)
     return CheckResult(
