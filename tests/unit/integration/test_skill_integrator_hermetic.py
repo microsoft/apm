@@ -1234,5 +1234,6 @@ def test_a_promoted_skill_is_planned_under_the_root_the_writer_uses(
     root = profile.skills_deploy_path(home)
     assert planned, planned
     assert all(path.is_relative_to(root) for path in planned), (root, sorted(planned))
+    assert all(source.is_file() for source in planned.values())
     if target == "copilot-cowork":
         assert root == cowork

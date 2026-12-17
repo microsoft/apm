@@ -143,3 +143,4 @@ def test_a_bundle_sibling_link_plans_to_the_configured_cowork_folder(
 
     sibling = root.resolve() / "skills" / "b" / "SKILL.md"
     assert planned.get(sibling) == cowork / "b" / "SKILL.md", dict(planned)
+    assert all(path.is_file() for path in planned)
