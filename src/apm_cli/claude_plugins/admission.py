@@ -631,6 +631,10 @@ def plan_native_claude_plugin(
     if not harnesses:
         return None
     root = Path(package_info.install_path)
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+    # Judged, recorded and copied from one read of the plugin (#6802).
+    seal_native_plugin(root)
 
     def park(why: str, step: str, name: str, fingerprint: str = "") -> ClaudeNativePlugin:
         return ClaudeNativePlugin(
