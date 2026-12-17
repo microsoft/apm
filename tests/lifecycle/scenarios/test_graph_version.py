@@ -150,15 +150,28 @@ def test_user_scope_diamond_deploys_the_shared_child(lifecycle_world) -> None:
 
 
 @pytest.mark.parametrize("tamper", [False, True], ids=["locked-bytes", "tampered"])
-def test_the_commit_oracle_judges_user_scope_deploys(lifecycle_world, tamper: bool) -> None:
+@pytest.mark.parametrize(
+    ("scope", "target", "folder"),
+    [
+        ("user", "copilot", ".agents"),
+        ("user", "claude", ".claude"),
+        ("project", "claude", ".claude"),
+    ],
+    ids=["user-agents", "user-claude", "project-claude"],
+)
+def test_the_commit_oracle_judges_user_scope_deploys(
+    lifecycle_world, tamper: bool, scope: str, target: str, folder: str
+) -> None:
     """#6928 (_kit.py:856, QL false credit): the commit-bytes oracle read only the
-    project, so a user-scope scenario compared nothing and passed whatever the home
-    held. A served git package installed with -g: its locked bytes pass, and tampered
-    bytes in the home deploy fail the scenario's finish."""
+    project and only .agents/skills, so a user-scope or Claude-only scenario compared
+    nothing and passed whatever it deployed. A served git package: its locked bytes
+    pass, and tampered deployed bytes fail the scenario's finish, in every root."""
     specs = {"p-skill": "lifecycle/p-skill#v1.0.0"}
-    scenario = _scenario(lifecycle_world, specs, kinds={"p-skill": ("skill",)}, scope="user")
+    scenario = _scenario(
+        lifecycle_world, specs, kinds={"p-skill": ("skill",)}, scope=scope, targets=(target,)
+    )
     scenario.run("install p-skill")
-    skill = lifecycle_world.home / ".agents" / "skills" / "p-skill" / "SKILL.md"
+    skill = scenario.deploy_root / folder / "skills" / "p-skill" / "SKILL.md"
     assert skill.is_file()
     if not tamper:
         scenario.finish()

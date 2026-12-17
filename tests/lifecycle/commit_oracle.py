@@ -16,13 +16,16 @@ other oracle does: the resolver can pick D while a stale copy of C is deployed.
 from __future__ import annotations
 
 import hashlib
+import re
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
 from apm_cli.deps.lockfile import LockFile
 
-_SKILLS = ".agents/skills/"
+# A harness's skill root at the deploy root (.agents/skills, .claude/skills, ...):
+# every harness deploys a skill at <root>/skills/<name>/ (#6936 Copilot _kit.py:859).
+_SKILL_ROOT = re.compile(r"\A\.[^/]+/skills/")
 # Source layouts a deployed skill is read from: the standard root, then the .apm one.
 _LAYOUTS = ("skills/", ".apm/skills/")
 # Files the oracle compared in this process: a cell asserts it ran (never skipped).
@@ -65,14 +68,15 @@ def _compare(world, user_edited, scope: str) -> tuple[list[str], int, int]:
         if not commit:
             continue
         for deployed in row.deployed_files or ():
-            if not deployed.startswith(_SKILLS) or not (root / deployed).is_file():
+            found = _SKILL_ROOT.match(deployed)
+            if found is None or not (root / deployed).is_file():
                 continue
             deployed_count += 1
             path = root / deployed
             if user_edited.get(path) == hashlib.sha256(path.read_bytes()).hexdigest():
                 compared += 1  # judged: it holds exactly the bytes the user step wrote
                 continue
-            rest = deployed[len(_SKILLS) :]
+            rest = deployed[found.end() :]
             expected = next(
                 (b for b in (_blob(origin, commit, root + rest) for root in _LAYOUTS) if b),
                 None,
