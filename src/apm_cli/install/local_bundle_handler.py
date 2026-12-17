@@ -190,10 +190,14 @@ def install_local_bundle(  # noqa: PLR0913
             archive=bundle_info.is_archive,
             logger=logger,
         )
-        bundle_lsp_deps = (
+        bundle_lsp_deps = refuse_plugin_root_servers(
             _parse_bundle_lsp_servers(bundle_info.source_dir)
             if bundle_info.source_dir is not None
-            else []
+            else [],
+            bundle_arg=bundle_arg,
+            archive=bundle_info.is_archive,
+            logger=logger,
+            kind="LSP",
         )
         bundle_approval_key = _bundle_approval_key(bundle_info, allow_executables)
         bundle_record = _stage_bundle_executables(
