@@ -2644,21 +2644,14 @@ def test_a_pulled_promotion_lists_the_skill_once_as_the_teams_before_install(
     assert state.read_bytes() == state_before
 
 
-_REPLACED_ON_PULL = KnownFailure(
-    "#5955",
-    "an edited personal copy a pull replaced is not named until #6840 lands",
-    r"replaced personal copy not named once",
-)
-
-
 @pytest.mark.parametrize(
     "claim",
     [
         "other-bytes",
         "other-owner",
         "edited-other-bytes",
-        pytest.param("edited-other-owner", marks=_REPLACED_ON_PULL.mark()),
-        pytest.param("edited-tracked-other-bytes", marks=_REPLACED_ON_PULL.mark()),
+        "edited-other-owner",
+        "edited-tracked-other-bytes",
     ],
 )
 def test_a_pulled_lock_claim_for_other_bytes_or_another_owner_wins(
@@ -2670,7 +2663,8 @@ def test_a_pulled_lock_claim_for_other_bytes_or_another_owner_wins(
     # The team's claim wins: Bob gets the team's bytes, rc 0, and the path leaves his
     # receipt and exclude block. Unedited, nothing of his is lost, so no [!]. Edited
     # (QL): the team commits the outputs, the pull replaces his excluded edit, and the
-    # install names that loss exactly once (#6840's clause), never silently. Negative
+    # install names that loss exactly once (#6840's clause) when the team's bytes differ;
+    # another owner's equal bytes leave no trace, a documented limit (rule (e)). Negative
     # control: an edit the pull leaves in place proves no baseline, so today's refusal
     # or warning stands and the edit keeps its bytes.
     edited = claim.startswith("edited-")
@@ -2718,7 +2712,12 @@ def test_a_pulled_lock_claim_for_other_bytes_or_another_owner_wins(
     assert not [line for line in (_exclude_block(bob) or []) if line[1:] == rel], args
     assert "[x]" not in output, args
     warned = [ln for ln in output.splitlines() if rel in ln and "[!]" in ln]
-    if not edited:
+    if not edited or claim == "edited-other-owner":
+        # Rule (e), #6840 t4 (QL): another owner's tracked bytes equal APM's own render, so
+        # after the pull the file proves the receipt. Documented limit: git leaves no trace
+        # when no apm run sits between the edit and the pull, so nothing can name it;
+        # test_an_edited_personal_copy_warned_before_a_pull_is_named_once_after_it names it
+        # once when a run warned before the pull.
         assert warned == [], (warned, args)
         return
     replaced = [ln for ln in warned if "was replaced by a file git now tracks" in ln]
@@ -4056,3 +4055,209 @@ def test_a_package_update_refreshes_an_unedited_personal_copy(tmp_path: Path) ->
     args = (_args(bob, first), _args(bob, result))
     assert result.returncode == 0, args
     assert "Review it twice." in mine.read_text(encoding="utf-8"), args
+
+
+_OVERWRITE_RISK = "a teammate commit at that path would overwrite it on pull"
+_REPLACED = "was replaced by a file git now tracks"
+
+
+def _bob_with_a_personal_skill(world: TeamWorld) -> tuple[Dev, Dev, str]:
+    """Ana's claude team; Bob's personal cursor holds review/SKILL.md under the exclude block."""
+    ana = _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    rel = next(p for p in sorted(state["receipt"]["files"]) if p.endswith("review/SKILL.md"))
+    assert rel in (_exclude_block(bob) or []) or f"/{rel}" in (_exclude_block(bob) or []), rel
+    return ana, bob, rel
+
+
+def _said(result, needle: str) -> list[str]:
+    return [line for line in (result.stdout + result.stderr).splitlines() if needle in line]
+
+
+def _trap_git(dev: Dev, tmp_path: Path) -> Path | None:
+    """Put a logging ``git`` first on *dev*'s PATH; the log path, or None on Windows."""
+    if os.name == "nt":
+        return None
+    real = shutil.which("git", path=dev.env.get("PATH"))
+    assert real, "git is required"
+    trap, log = tmp_path / "git-trap", tmp_path / "git-calls.log"
+    trap.mkdir()
+    (trap / "git").write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nexec "{real}" "$@"\n')
+    (trap / "git").chmod(0o755)
+    dev.env = {**dev.env, "PATH": f"{trap}{os.pathsep}{dev.env.get('PATH', '')}"}
+    return log
+
+
+_REMOTE_VERBS = frozenset({"fetch", "ls-remote", "pull", "clone"})
+
+
+@pytest.mark.parametrize("edited", [True, False], ids=["edited", "unedited-control"])
+def test_an_edited_personal_file_is_warned_before_a_teammate_commit_can_overwrite_it(
+    tmp_path: Path, edited: bool
+) -> None:
+    """#5955 (INT 06:22): git treats an excluded file as expendable, so a teammate commit at
+    that path overwrites it on pull before APM runs. The run BEFORE the pull says so once,
+    naming the path and the source package to edit instead, and leaves the bytes intact."""
+    world = TeamWorld(tmp_path)
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    if edited:
+        personal.write_text(personal.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    before = personal.read_bytes()
+    ana.write(rel, "---\nname: review\ndescription: Team\n---\nThe team's copy.\n")
+    ana.commit_push("team commits the same path")
+    log = _trap_git(bob, tmp_path)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert personal.read_bytes() == before, args
+    if log is not None:  # #5757: a personal install never contacts the remote
+        calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        assert calls, "the git trap saw no call: it is not on the install's PATH"
+        assert [c for c in calls if _REMOTE_VERBS & set(c.split())] == [], calls
+    warned = _said(result, _OVERWRITE_RISK)
+    if not edited:
+        assert warned == [], args
+        return
+    assert len(warned) == 1 and rel in warned[0] and "[!]" in warned[0], (warned, args)
+    assert "review" in warned[0] and "source package" in warned[0], (warned, args)
+
+
+def test_a_dry_run_with_an_edited_personal_file_previews_without_git(tmp_path: Path) -> None:
+    """#6840 :938: a preview never writes and never fails: an edited personal file makes
+    `install --dry-run` name the risk without running the replaced check."""
+    world = TeamWorld(tmp_path)
+    _ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    personal.write_text(personal.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    before = bob.snapshot()
+
+    result = bob.apm("install", "--dry-run")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "Traceback" not in result.stdout + result.stderr, args
+    assert bob.snapshot() == before, args
+
+
+def test_a_deleted_personal_file_is_not_warned_as_edited(tmp_path: Path) -> None:
+    """#6840 :943: a personal file the developer deleted is missing, not edited: no
+    overwrite-risk warning names it (the install restores it)."""
+    world = TeamWorld(tmp_path)
+    _ana, bob, rel = _bob_with_a_personal_skill(world)
+    (bob.project / rel).unlink()
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert _said(result, _OVERWRITE_RISK) == [], args
+
+
+def test_an_edited_file_kept_by_a_local_remove_is_still_warned(tmp_path: Path) -> None:
+    """#6840 targets.py:526: `targets remove --local` keeps an edited personal file (its
+    receipt row and exclude line stay); every later install still names the risk."""
+    world = TeamWorld(tmp_path)
+    _ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    personal.write_text(personal.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    removed = bob.apm("targets", "remove", "cursor", "--local")
+    assert removed.returncode == 0, _args(bob, removed)
+    assert personal.exists(), _args(bob, removed)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    warned = _said(result, _OVERWRITE_RISK)
+    assert len(warned) == 1 and rel in warned[0], (warned, args)
+
+
+def test_a_personal_copy_a_teammate_commit_replaced_on_pull_is_named_once(tmp_path: Path) -> None:
+    """#5955 (INT 06:22): after the pull overwrote the receipted personal copy with a tracked
+    file of other bytes, the next install says the personal copy was replaced, once, and
+    leaves the team's file as git checked it out."""
+    world = TeamWorld(tmp_path)
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    personal.write_text(personal.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    team = "---\nname: review\ndescription: Team\n---\nThe team's copy.\n"
+    ana.write(rel, team)
+    ana.commit_push("team commits the same path")
+    bob.pull()
+    assert personal.read_text(encoding="utf-8") == team  # git overwrote the excluded copy
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert personal.read_text(encoding="utf-8") == team, args
+    replaced = _said(result, _REPLACED)
+    assert len(replaced) == 1 and rel in replaced[0] and "[!]" in replaced[0], (replaced, args)
+    assert _said(result, _OVERWRITE_RISK) == [], args
+    again = bob.apm("install")
+    assert again.returncode == 0 and _said(again, _REPLACED) == [], _args(bob, again)
+
+
+@pytest.mark.parametrize("case", ["edited-same-bytes", "unedited-control"])
+def test_an_edited_personal_copy_warned_before_a_pull_is_named_once_after_it(
+    tmp_path: Path, case: str
+) -> None:
+    """#5955 [edited-other-owner] (QL 04:47): the team's tracked file can hold APM's own
+    render of the skill (a package moved to another owner renders the same bytes), so
+    after the pull nothing on disk proves Bob's edit; the edit the run before the pull
+    warned about does. That run warns once; the run after names the replaced copy once,
+    and the next run names nothing. Control: unedited, no [!] before or after."""
+    world = TeamWorld(tmp_path)
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    render = personal.read_text(encoding="utf-8")
+    edited = case.startswith("edited-")
+    if edited:
+        personal.write_text(render + "my edit\n", encoding="utf-8")
+    team = render  # other bytes: test_a_personal_copy_a_teammate_commit_replaced_on_pull_...
+    before_pull = bob.apm("install")
+    args = _args(bob, before_pull)
+    assert before_pull.returncode == 0, args
+    assert len(_said(before_pull, _OVERWRITE_RISK)) == int(edited), args
+    ana.write(rel, team)
+    ana.commit_push("team commits the same path")
+    bob.pull()
+    assert personal.read_text(encoding="utf-8") == team  # git overwrote the excluded copy
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert personal.read_text(encoding="utf-8") == team, args
+    output = (result.stdout + result.stderr).splitlines()
+    named = [line for line in output if "[!]" in line and rel in line]
+    replaced = _said(result, _REPLACED)
+    assert named == replaced and len(replaced) == int(edited), (named, args)
+    again = bob.apm("install")
+    output = (again.stdout + again.stderr).splitlines()
+    assert again.returncode == 0, _args(bob, again)
+    assert [line for line in output if "[!]" in line and rel in line] == [], _args(bob, again)
+    assert personal.read_text(encoding="utf-8") == team, _args(bob, again)
+
+
+@pytest.mark.parametrize("record", [[], {"files": "junk"}, {"files": {"x": 1}}])
+def test_a_malformed_warned_edit_record_reads_as_none(tmp_path: Path, record) -> None:
+    """#5955 (QL 04:47): an overlay state whose warned-edit record is missing a field or
+    malformed reads as no warned set: the install succeeds and names nothing."""
+    world = TeamWorld(tmp_path)
+    _ana, bob, _rel = _bob_with_a_personal_skill(world)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    data = json.loads(state.read_text("utf-8"))
+    state.write_text(json.dumps({**data, "at_risk": record}), encoding="utf-8")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert [ln for ln in (result.stdout + result.stderr).splitlines() if "[!]" in ln] == [], args
