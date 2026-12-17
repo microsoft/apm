@@ -204,6 +204,10 @@ from scripts.architecture_linter.checks.install_package_target_authorization imp
     _GUARD_PACKAGE_TARGET,
     check_package_target_authorization,
 )
+from scripts.architecture_linter.checks.install_personal_instruction_writer import (
+    GUARD_PERSONAL_INSTRUCTIONS,
+    check_personal_instruction_writer,
+)
 from scripts.architecture_linter.checks.install_policy_cache_pin import (
     GUARD_POLICY_CACHE_PIN,
     check_policy_cache_pin,
@@ -513,6 +517,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_RACY_STAMP,
         "The stat-token racy rule has one owner, utils/stat_token.py (#6608).",
         check_stat_token_racy,
+    ),
+    _rule(
+        GUARD_PERSONAL_INSTRUCTIONS,
+        "A personal harness's local instruction file has one writer (#6672).",
+        check_personal_instruction_writer,
     ),
     _rule(
         GUARD_CARRY_EQUIVALENCE,

@@ -123,6 +123,25 @@ def _report_retained_watch_outputs(
     return True
 
 
+_PERSONAL_TARGET = (
+    "--target names a harness outside 'targets:' in apm.yml now, so this rebuild "
+    "is skipped and the team files stay as they are"
+)
+
+
+def _turned_personal(cli_target: str | list[str] | None) -> bool:
+    """Whether ``--target`` now names a harness outside apm.yml's ``targets:``.
+
+    Judged under each compile's lifecycle lock: a ``targets remove`` can land
+    during a watch session, and its harness is then deployed for you only.
+    """
+    if cli_target is None:
+        return False
+    from .cli import _team_compile_target
+
+    return _team_compile_target(cli_target, Path(".")) != (cli_target, False)
+
+
 class APMFileHandler:
     """Watchdog file-system handler that recompiles APM context on edits.
 
@@ -202,6 +221,9 @@ class APMFileHandler:
         self.logger.progress(f"File changed: {changed_file}", symbol="eyes")
         self.logger.progress("Recompiling...", symbol="gear")
         clear_discovery_cache()
+        if _turned_personal(self.cli_target):
+            self.logger.warning(_PERSONAL_TARGET)
+            return
 
         effective_target = self.effective_target
         if os.path.basename(changed_file) == APM_YML_FILENAME:
@@ -334,6 +356,11 @@ def _watch_mode(
 
         operation = nullcontext() if dry_run else lifecycle_operation()
         with operation:
+            if _turned_personal(cli_target):
+                raise ValueError(
+                    "--watch compiles the team's targets only: --target names a harness "
+                    "outside 'targets:' in apm.yml"
+                )
             config = CompilationConfig.from_apm_yml(
                 output_path=output if output != AGENTS_MD_FILENAME else None,
                 chatmode=chatmode,

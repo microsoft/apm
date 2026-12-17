@@ -422,6 +422,9 @@ class TargetProfile:
     pack_cross_map: tuple[tuple[str, str], ...] = ()
     """Pack-time ``(from, to)`` prefix equivalences for skills and agents (from ``.github/``)."""
 
+    personal_instruction_file: str | None = None
+    """Documented personal, uncommitted project-local instruction file (#6672)."""
+
     governance_dirs: tuple[str, ...] = ()
     """Project dirs the ``unmanaged_files`` policy scans by default."""
 
@@ -789,6 +792,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     "claude": TargetProfile(
         capability=TARGET_CAPABILITIES["claude"],
         root_dir=".claude",
+        personal_instruction_file="CLAUDE.local.md",
         governance_dirs=(".claude",),
         primitives={
             "instructions": PrimitiveMapping(

@@ -3926,6 +3926,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Effective package-target authorization loses its single resolver.",
     ),
     MutationCase(
+        guard_id="install-deployment-personal-instruction-writer",
+        rule_id="install-deployment-personal-instruction-writer",
+        path="src/apm_cli/compilation/agents_compiler.py",
+        old="    def _compile_claude_md(\n",
+        new='    _PERSONAL = "CLAUDE.local.md"\n\n    def _compile_claude_md(\n',
+        intent="The team compile starts writing CLAUDE.local.md beside the one personal writer.",
+    ),
+    MutationCase(
         guard_id="install-deployment-policy-cache-pin",
         rule_id="install-deployment-policy-cache-pin",
         path="src/apm_cli/policy/discovery.py",

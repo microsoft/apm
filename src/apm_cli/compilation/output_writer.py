@@ -34,7 +34,7 @@ Error contract:
 """
 
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from ..security.gate import BLOCK_POLICY, ScanVerdict, SecurityGate
@@ -157,10 +157,18 @@ class CompiledOutputWriter:
     def __init__(self, base_dir: Path | None = None):
         self._base_dir = base_dir
 
-    def prepare(self, outputs: Mapping[Path, str]) -> tuple[dict[Path, str], ScanVerdict]:
-        """Stabilize and scan a complete output batch before mutation."""
+    def prepare(
+        self, outputs: Mapping[Path, str], *, stabilize: bool = True
+    ) -> tuple[dict[Path, str], ScanVerdict]:
+        """Stabilize and scan a complete output batch before mutation.
+
+        ``stabilize=False`` is for a file whose generated section the caller already
+        stabilized: the text around it is the user's and keeps its bytes."""
         prepared: dict[Path, str] = {}
         for path, content in outputs.items():
+            if not stabilize:
+                prepared[path] = content
+                continue
             final = stabilize_build_id(content)
             if BUILD_ID_PLACEHOLDER in final:
                 raise RuntimeError(
@@ -182,20 +190,25 @@ class CompiledOutputWriter:
         outputs: Mapping[Path, str],
         *,
         preserve_line_endings: bool | Mapping[Path, bool] = False,
+        stabilize: bool = True,
+        before_publish: Mapping[Path, Callable[[], bool]] | None = None,
     ) -> ScanVerdict:
         """Validate a batch, then persist it only through atomic writes.
 
         ``preserve_line_endings`` is for managed-section outputs whose
         hand-authored content must retain its original byte representation. A
         mapping selects that behavior per output while preserving a single
-        validate-then-write batch.
+        validate-then-write batch. ``before_publish`` maps an output to the check
+        :func:`atomic_write_text` runs once it is staged; a declined output keeps
+        the file on disk and is not recorded.
         """
         for path in outputs:
             if self._base_dir is not None:
                 _reject_linked_parent(self._base_dir, path)
             # A FIFO, socket, device or directory is never replaced (#5627).
             refuse_unsafe_output(path, self._base_dir or path.parent, managed=False)
-        prepared, verdict = self.prepare(outputs)
+        prepared, verdict = self.prepare(outputs, stabilize=stabilize)
+        published: dict[Path, str] = {}
         for path, final in prepared.items():
             if self._base_dir is not None:
                 # Re-checked right before the write: a directory replaced by a
@@ -209,17 +222,19 @@ class CompiledOutputWriter:
                 if isinstance(preserve_line_endings, Mapping)
                 else preserve_line_endings
             )
-            atomic_write_text(
+            if atomic_write_text(
                 path,
                 final,
                 new_file_mode=umask_file_mode(path),
                 normalize_line_endings=not preserve,
-            )
-        if self._base_dir is not None and prepared:
+                before_publish=(before_publish or {}).get(path),
+            ):
+                published[path] = final
+        if self._base_dir is not None and published:
             from ..core.agents_md_compile_record import record_compiled_outputs
 
             # The re-anchor scan reads every written output, wherever --output put it (#5235).
-            record_compiled_outputs(self._base_dir, prepared)
+            record_compiled_outputs(self._base_dir, published)
         return verdict
 
     def write(
@@ -228,6 +243,13 @@ class CompiledOutputWriter:
         content: str,
         *,
         preserve_line_endings: bool = False,
+        stabilize: bool = True,
+        before_publish: Callable[[], bool] | None = None,
     ) -> ScanVerdict:
         """Validate and persist one compiled output."""
-        return self.write_many({path: content}, preserve_line_endings=preserve_line_endings)
+        return self.write_many(
+            {path: content},
+            preserve_line_endings=preserve_line_endings,
+            stabilize=stabilize,
+            before_publish=None if before_publish is None else {path: before_publish},
+        )
