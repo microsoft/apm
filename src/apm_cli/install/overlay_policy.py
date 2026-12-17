@@ -100,12 +100,29 @@ def _blocking_policy(ctx):
     return policy if policy.enforcement == "block" else None
 
 
+def team_selection(ctx) -> list[str] | None:
+    """The team selection ``enforce`` judges (#6968): the manifest's declared
+    ``targets:`` when it declares one (``[]`` included), else this run's decision.
+
+    A ``--target`` outside the declared team names a personal harness, which
+    ``allow`` alone judges, so it never stands in for the team.
+    """
+    from apm_cli.models.apm_package import package_target_selection
+
+    package = getattr(ctx, "apm_package", None)
+    declared = package_target_selection(package) if package is not None else None
+    if declared is None:
+        decision = getattr(ctx, "target_decision", None)
+        declared = decision.value if decision is not None else None
+    if declared is None:
+        return None
+    return [declared] if isinstance(declared, str) else list(declared)
+
+
 def _refused_beside_team(ctx, names, policy) -> tuple[str, ...]:
     """Of *names*, those *policy* refuses next to the team's targets; none when the team
     set itself is refused (the team check blocks that run)."""
-    decision = getattr(ctx, "target_decision", None)
-    value = decision.value if decision is not None else None
-    named = None if value is None else ([value] if isinstance(value, str) else list(value))
+    named = team_selection(ctx)
     team = None if named is None else [name for name in named if name not in names]
     if not names or _refused(team, (), policy) or not _refused(team, names, policy):
         return ()  # a selection that passes as a whole refuses no member alone (#6915)
@@ -173,7 +190,7 @@ def _rule(policy) -> str:
     )
 
     target = policy.compilation.target
-    enforce = canonical_policy_target_name(target.enforce)
-    if enforce:
-        return f"enforces {enforce}"
-    return f"allows only {', '.join(canonical_policy_target_names(target.allow) or ())}"
+    allow = canonical_policy_target_names(target.allow)
+    if allow is not None:  # a personal harness is refused by allow only (#6968)
+        return f"allows only {', '.join(allow)}"
+    return f"enforces {canonical_policy_target_name(target.enforce)}"

@@ -107,6 +107,56 @@ def test_a_personal_harness_is_judged_by_allow_never_by_enforce(
     assert "Enforced target" not in out, args
     root = bob.project / f".{harness}" / "skills" / "review" / "SKILL.md"
     assert root.is_file() is deployed, args
+    if not deployed:  # the withhold names the rule that refused it: allow, never enforce
+        assert f"Not deploying personal harness {harness}" in out, args
+        assert "allows only copilot, claude" in out and "enforces copilot" not in out, args
+
+
+def _copilot_team(tmp_path: Path, declared: tuple[str, ...], policy_text: str) -> Dev:
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world, declared=declared)
+    bob = world.dev("bob", harness="claude")
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(policy_text, encoding="utf-8")
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+    return bob
+
+
+def test_a_personal_target_flag_is_judged_by_allow_not_enforce(tmp_path: Path) -> None:
+    """E08 step 6: the team [copilot] meets enforce: copilot; `--target claude` names a
+    personal harness, judged by allow only (claude is allowed), so the install deploys it."""
+    bob = _copilot_team(tmp_path, ("copilot",), _PERSONAL_UNDER_ENFORCE)
+
+    result = bob.apm("install", "--target", "claude")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "Enforced target" not in result.stdout + result.stderr, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+
+
+_ENFORCE_COPILOT = (
+    'name: enforce-copilot\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    enforce: copilot\n"
+)
+
+
+def test_a_team_missing_the_enforced_target_names_the_add_that_converges(tmp_path: Path) -> None:
+    """E08 step 8: the team [claude] lacks the enforced copilot. The refusal names
+    `apm targets add copilot` (an alternative to asking the admin, never a contradiction),
+    and running it converges."""
+    bob = _copilot_team(tmp_path, ("claude",), _ENFORCE_COPILOT)
+
+    refused = bob.apm("install")
+
+    args = _args(bob, refused)
+    out = refused.stdout + refused.stderr
+    assert refused.returncode != 0, args
+    assert "apm targets add copilot" in out, args
+    assert ". Contact your policy admin" not in out, args
+    assert bob.apm("targets", "add", "copilot").returncode == 0, args
+    again = bob.apm("install")
+    assert again.returncode == 0, _args(bob, again)
 
 
 def test_control_an_undeclared_team_is_judged_as_before(tmp_path: Path) -> None:

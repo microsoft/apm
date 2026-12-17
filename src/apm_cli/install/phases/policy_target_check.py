@@ -65,8 +65,13 @@ def run(ctx: InstallContext) -> None:
     # enforce judges the team's selection (targets: [] included); this run's personal
     # harnesses are judged by allow only (#6968).
     from apm_cli.core.target_detection import EffectiveTargetDecision
+    from apm_cli.install.overlay_policy import team_selection
+    from apm_cli.models.apm_package import package_target_selection
 
-    team = ctx.target_decision or EffectiveTargetDecision(None, target_decision.source)
+    declared = ctx.apm_package is not None and package_target_selection(ctx.apm_package) is not None
+    team = EffectiveTargetDecision(
+        team_selection(ctx), "apm.yml" if declared else target_decision.source
+    )
     personal = tuple(
         n for n in target_decision.canonical_targets if n not in (team.canonical_targets or ())
     )
@@ -89,8 +94,9 @@ def run(ctx: InstallContext) -> None:
         lockfile=ctx.existing_lockfile,
         policy=policy,
         effective_target=team.canonical_targets,
-        effective_target_source=target_decision.source,
+        effective_target_source=team.source,
         effective_personal_targets=personal,
+        effective_deployed_targets=target_decision.canonical_targets,
         fetch_outcome=ctx.policy_fetch.outcome,
         fail_fast=False,  # ensure target check runs even if dep checks re-pass
         registries=registries_map,

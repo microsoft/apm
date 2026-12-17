@@ -921,6 +921,7 @@ def _check_compilation_target(
     *,
     source: str = "apm.yml",
     personal: tuple[str, ...] = (),
+    deployed: tuple[str, ...] | None = None,
 ) -> CheckResult:
     """Check 11: the selected target profiles match compilation-target policy.
 
@@ -929,7 +930,9 @@ def _check_compilation_target(
     their primitive profile. ``None`` means nothing is selected; an empty tuple
     is a declared empty team (``targets: []``), which ``enforce`` judges (#6968).
     *personal* names this run's personal harnesses: ``allow`` judges them, never
-    ``enforce``.
+    ``enforce``. *deployed*, when given, is the set this run deploys, which ``allow``
+    judges instead of *targets* plus *personal* (a ``--target`` run deploys only its
+    own set, while ``enforce`` still judges the team declaration).
     """
     from ..core.target_detection import (
         EffectiveTargetDecision,
@@ -967,7 +970,11 @@ def _check_compilation_target(
             failures.append(_enforce_failure(enforce, missing, target_list, source, policy))
     # allow is judged whether or not enforce is set (#6968): both can fail.
     if allow is not None:
-        judged = [*target_list, *(name for name in personal if name not in target_list)]
+        judged = (
+            list(deployed)
+            if deployed is not None
+            else [*target_list, *(name for name in personal if name not in target_list)]
+        )
         disallowed = [name for name in judged if name not in allow]
         if disallowed:
             failures.append(_allow_failure(disallowed, judged, allow, source, len(failures)))
@@ -1023,14 +1030,10 @@ def _merged_failures(failures: list[CheckResult]) -> CheckResult:
 def _enforce_failure(
     enforce: str, missing: list[str], target_list: list[str], source: str, policy
 ) -> CheckResult:
-    """The enforce verdict; a declared empty team names the add that declares it (#6968)."""
+    """The enforce verdict, naming the add that declares the missing target (#6968)."""
     from ..core.remediation import TEAM_TARGETS_DECLARE
 
-    remedy = (
-        (TEAM_TARGETS_DECLARE.with_command(f"apm targets add {missing[0]}"),)
-        if not target_list
-        else ()
-    )
+    remedy = (TEAM_TARGETS_DECLARE.with_command(f"apm targets add {missing[0]}"),)
     return CheckResult(
         name="compilation-target",
         passed=False,
@@ -1038,7 +1041,7 @@ def _enforce_failure(
         details=[f"targets: {target_list} (source: {source}), enforced: {enforce}"],
         rule_hits=(value_hit(0, "compilation.target.enforce", policy.target.enforce),),
         remediations=remedy,
-        next_step=remedy[0].sentence() if remedy else "",
+        next_step=remedy[0].sentence(),
     )
 
 
@@ -1696,6 +1699,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     effective_target: tuple[str, ...] | None = None,
     effective_target_source: str = "effective target",
     effective_personal_targets: tuple[str, ...] = (),
+    effective_deployed_targets: tuple[str, ...] | None = None,
     fetch_outcome: str | None = None,
     fail_fast: bool = True,
     manifest_includes=_INCLUDES_NOT_PROVIDED,
@@ -1750,6 +1754,9 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     effective_personal_targets:
         This run's personal harnesses, judged by ``allow`` only, never by
         ``enforce`` (#6968).
+    effective_deployed_targets:
+        The set this run deploys, which ``allow`` judges; ``None`` judges the
+        effective target plus the personal harnesses.
     fetch_outcome:
         Human-readable label for diagnostic context (e.g.
         ``"cached"``, ``"fetched"``).  Currently informational only.
@@ -1904,6 +1911,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
                 policy.compilation,
                 source=effective_target_source,
                 personal=effective_personal_targets,
+                deployed=effective_deployed_targets,
             )
         )
     if manifest_includes is not _INCLUDES_NOT_PROVIDED:
