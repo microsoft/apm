@@ -223,3 +223,28 @@ def test_the_old_tree_lookup_reads_the_statement_at_the_ref() -> None:
     assert has("scripts/seed_replay.py", "from __future__ import annotations")
     assert not has("scripts/seed_replay.py", "assert CHECKED[0] > before")
     assert not has("scripts/no_such_file.py", "from __future__ import annotations")
+
+
+_PARAMETRIZED = """
+import pytest
+
+
+@pytest.mark.parametrize("case", ["null", "empty"])
+def test_cell(case):
+    assert case == "{green}", "law A broke"
+"""
+
+
+def test_a_cell_named_without_params_is_judged_on_its_parametrized_cases(tmp_path: Path) -> None:
+    """A row may name a parametrized test without ``[...]``: pytest reports each case
+    under its own node id, and those cases are the cell (dry-07, dry-08)."""
+    module = _module()
+    seed = module.Seed(**{**_ROW, "cells": _CELL})
+    red_run, red = _cell_run(tmp_path, module, _PARAMETRIZED.replace("{green}", "never"))
+    assert red.returncode == 1, red.stdout
+    leg = module.red_leg(seed, "pre", "a", red_run)
+    assert (leg.ok, leg.why, leg.fired["nodeid"]) == (True, "RED", _CELL[0] + "[null]")
+    body = _PARAMETRIZED.replace('assert case == "{green}"', "assert case")
+    green_run, green = _cell_run(tmp_path, module, body)
+    assert green.returncode == 0, green.stdout
+    assert module.green_leg(seed, "post", "b", green_run).why == "GREEN"

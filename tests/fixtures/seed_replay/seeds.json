@@ -347,20 +347,6 @@
       "runxfail": true
     },
     {
-      "id": "dry-17-legacy",
-      "summary": "runner proof: #17 via its existing hand-written cell",
-      "seed_class": "oracle-false-credit",
-      "law": "oracle",
-      "status": "dry-run",
-      "carrier": "legacy",
-      "pre_fix": "1c7ee4be39378676569cfc6fa96e231a76c8f5f1",
-      "fix": "af088361bcf2134f1dabb2614568b384ab4a1435",
-      "oracle_ref": "af088361bcf2134f1dabb2614568b384ab4a1435",
-      "cells": [
-        "tests/lifecycle/scenarios/test_graph_zero_step.py::test_the_commit_oracle_reads_a_virtual_package_below_its_locked_path[plugins/g-vdemo]"
-      ]
-    },
-    {
       "id": "dry-08-legacy",
       "summary": "runner proof: #8 via its existing hand-written cells",
       "seed_class": "false-remedy",

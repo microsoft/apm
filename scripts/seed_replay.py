@@ -159,8 +159,18 @@ def _signature(failure: dict) -> str:
     return "\n".join(failure.get(key, "") for key in ("message", "crash_line", "test_line"))
 
 
+def _is_cell(nodeid: str, cell: str) -> bool:
+    """*nodeid* is the declared *cell*, or one of its parametrized cases when the
+    cell names the test without ``[...]``."""
+    return nodeid == cell or ("[" not in cell and nodeid.startswith(cell + "["))
+
+
 def _in_cells(failure: dict, cells: tuple[str, ...]) -> bool:
-    return failure.get("nodeid") in cells
+    return any(_is_cell(failure.get("nodeid", ""), cell) for cell in cells)
+
+
+def _unreached(cells: tuple[str, ...], nodeids: set[str] | tuple[str, ...]) -> list[str]:
+    return [cell for cell in cells if not any(_is_cell(node, cell) for node in nodeids)]
 
 
 def red_leg(seed: Seed, name: str, ref: str, run: Run) -> Leg:
@@ -182,7 +192,7 @@ def red_leg(seed: Seed, name: str, ref: str, run: Run) -> Leg:
 
 def green_leg(seed: Seed, name: str, ref: str, run: Run) -> Leg:
     """GREEN: pytest rc 0, nothing failed, and every cell's call passed."""
-    missing = [cell for cell in seed.cells if cell not in run.passed]
+    missing = _unreached(seed.cells, run.passed)
     if run.rc == 0 and not run.failures and not run.collect_errors and not missing:
         return Leg(name, ref, True, "GREEN")
     first = run.failures[0] if run.failures else None
@@ -230,7 +240,7 @@ def false_credit_leg(
     if run.collect_errors or run.rc not in (0, 1):
         return Leg(name, ref, False, f"NO RUN (collection or usage error, rc {run.rc})")
     reached = set(run.passed) | {f["nodeid"] for f in run.failures if f.get("when") == "call"}
-    if any(cell not in reached for cell in seed.cells):
+    if _unreached(seed.cells, reached):
         return Leg(name, ref, False, "NO RUN (a cell never reached its call)")
     fired = [f for f in run.failures if seed.fires and seed.fires in _signature(f)]
     if fired:
