@@ -4642,8 +4642,33 @@ def test_prune_keeps_a_live_personal_file_in_a_shared_folder(tmp_path: Path) -> 
     assert solo.is_file(), "precondition: the personal codex copy exists"
     before = solo.read_bytes()
 
+    preview = bob.apm("prune", "--dry-run")
+    assert ".agents/skills/solo" not in preview.stdout, _args(bob, preview)
     pruned = bob.apm("prune")
 
     args = _args(bob, pruned)
     assert pruned.returncode == 0, args
     assert solo.is_file() and solo.read_bytes() == before, args
+
+
+def test_prune_still_removes_a_personal_output_no_longer_proven(tmp_path: Path) -> None:
+    # Negative control: only a proven personal file is kept. Once its managed exclude
+    # line is gone, git would stage it, so it is no longer this clone's own and prune
+    # cleans it as an unclaimed receipted file (preview and removal agree).
+    _, bob = _solo_world(TeamWorld(tmp_path))
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    exclude = bob.project / ".git" / "info" / "exclude"
+    lines = exclude.read_text(encoding="utf-8").splitlines(keepends=True)
+    exclude.write_text(
+        "".join(line for line in lines if line.strip() != "/.agents/skills/solo/SKILL.md"),
+        encoding="utf-8",
+    )
+    assert "?? .agents/skills/solo/SKILL.md" in bob.status(), "precondition: committable"
+
+    preview = bob.apm("prune", "--dry-run")
+    assert "remove .agents/skills/solo/SKILL.md" in preview.stdout, _args(bob, preview)
+    pruned = bob.apm("prune")
+
+    args = _args(bob, pruned)
+    assert pruned.returncode == 0, args
+    assert not solo.exists(), args

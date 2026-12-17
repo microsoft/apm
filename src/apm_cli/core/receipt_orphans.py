@@ -236,9 +236,26 @@ def _select(
     if not survivors:
         return ()
     claimed = _claimed_spellings(root, values, resolved=True)
+    personal = _live_personal(session)
     return tuple(
-        ReceiptOrphan(rel, held) for path, rel, held in survivors if not _is_claimed(path, claimed)
+        ReceiptOrphan(rel, held)
+        for path, rel, held in survivors
+        if rel not in personal and not _is_claimed(path, claimed)
     )
+
+
+def _live_personal(session: DeploymentMaterializationSession) -> frozenset[str]:
+    """This clone's proven personal files: never orphans, in any folder (#5955 (c), FdAbT).
+
+    The one live-personal exclusion every orphan consumer shares (audit --ci, install
+    --frozen, prune and install cleanup). A personal output whose receipt, exclude
+    line or bytes no longer prove it is not excluded, so it is still cleaned.
+    """
+    if session.scope.value == "user":
+        return frozenset()
+    from apm_cli.install.overlay_state import excluded_personal_files
+
+    return excluded_personal_files(session.root)
 
 
 def receipt_orphans(
@@ -278,13 +295,11 @@ def held_orphan_paths(
     proven personal files are its own, never leftovers (#5955 (c)).
     """
     from apm_cli.core.scope import InstallScope
-    from apm_cli.install.overlay_state import excluded_personal_files
 
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     project = [target for target in targets if target.managed_deploy_root is None]
     orphans = receipt_orphans(deploy_root, scope, lockfile, targets=project)
-    personal = frozenset() if user_scope else excluded_personal_files(deploy_root)
-    held = [orphan for orphan in orphans if orphan.held and orphan.path not in personal]
+    held = [orphan for orphan in orphans if orphan.held]
     return [orphan.path for orphan in _untracked(deploy_root, user_scope, held)]
 
 
