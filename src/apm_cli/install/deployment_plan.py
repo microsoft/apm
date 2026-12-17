@@ -66,8 +66,8 @@ class PackageDeploymentPlan:
     @property
     def projection_targets(self) -> list[TargetProfile]:
         """Keep native bundles out of their unauthorized loose projections."""
-        if self.codex_native is not None:
-            return []
+        if self.codex_native is not None or getattr(self.claude_native, "held", False):
+            return []  # a held native plugin deploys nothing anywhere this run (#6825)
         targets = list(self.target_selection.targets)
         native_target_names = self.claude_native.harnesses if self.claude_native else set()
         return [target for target in targets if target.name not in native_target_names]
@@ -433,6 +433,9 @@ def prepare_package_deployment(  # noqa: PLR0913
         policy=org_policy,
         transitive=transitive,
     )
+    native_skip_bin = resolve_bin_skip(
+        True, trust_bin, non_interactive=not stdout_is_interactive()
+    )[0]
     # The project's own content is never deployed as one of its native plugins.
     native_claude_plugin = (
         None
@@ -445,13 +448,14 @@ def prepare_package_deployment(  # noqa: PLR0913
             skill_subset=native_subset,
             admit=lambda: native_verdict(allow_executables),
             # The whole-plugin verdict approves bin/; only the run's posture applies.
-            skip_bin=resolve_bin_skip(True, trust_bin, non_interactive=not stdout_is_interactive())[
-                0
-            ],
+            skip_bin=native_skip_bin,
             policy=org_policy,
-            deployed_fingerprint=None
-            if trust_bin is not None
-            else deployed_native_fingerprint(ctx, package_name),
+            # Only a copy still deployed intact is kept without --trust-bin (req-sc-014).
+            deployed_fingerprint=deployed_native_fingerprint(ctx, package_name)
+            if native_skip_bin
+            and trust_bin is None
+            and (Path(package_info.install_path) / "bin").exists()
+            else None,
             bin_denied=bin_deploy_denial(package_info, org_policy),
             transitive=transitive,
         )

@@ -840,6 +840,24 @@ def _trust_context(allow_executables: Any) -> ExecTrustContext | None:
     return ctx
 
 
+def _sealed_classification(plugin_root: Path) -> tuple[tuple[str, ...], str | None, str | None]:
+    """``(exec types, APM-owned reference, why unverifiable)`` judged on the sealed bytes
+    the copy publishes (:func:`~.trust_fingerprint.sealed_view`, #6825 review).
+
+    A member the seal cannot verify fails closed: the plugin counts as gated and
+    the admission refuses it as changed.
+    """
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    from .trust_fingerprint import sealed_view
+
+    try:
+        with sealed_view(plugin_root) as judged:
+            return native_plugin_exec_types(judged), apm_owned_reference(judged), None
+    except (SealedImageChangedError, OSError) as exc:
+        return (EXEC_TYPE_HOOKS,), None, str(exc) or "a sealed member could not be verified"
+
+
 def admit_native_plugin(
     allow_executables: Any,
     package_keys: tuple[str, ...],
@@ -874,7 +892,7 @@ def admit_native_plugin(
     gate_on = ctx is not None and ctx.gate_enabled
     if not gate_on and not transitive:
         return Admission(True, None, LAYER_GATE_DISABLED)
-    exec_types = native_plugin_exec_types(plugin_root)
+    exec_types, owned_reference, unverified = _sealed_classification(Path(plugin_root))
     needs_trust = transitive and EXEC_TYPE_MCP in exec_types
     if not gate_on:
         if not needs_trust:
@@ -901,14 +919,14 @@ def admit_native_plugin(
             decision = resolve_exec_decision(ctx, key, exec_type)
             if decision.trust_state == TRUST_DENIED:
                 return Admission(False, REASON_DENIED, decision.deciding_layer)
-    reference = apm_owned_reference(Path(plugin_root)) or unpinned_apm_copy(Path(plugin_root))
+    reference = owned_reference or unpinned_apm_copy(Path(plugin_root))
     if reference is not None:
         return Admission(False, REASON_APM_REFERENCE, LAYER_DEFAULT_DENY, detail=reference)
     from .trust_fingerprint import native_seal_changed
 
-    # The checks above read the live tree; the copy publishes the sealed bytes. They
-    # judge the same content only while the tree still equals its seal (#6802).
-    changed = native_seal_changed(Path(plugin_root))
+    # The checks above read the sealed bytes; the copy publishes them only while the
+    # live tree still equals its seal (#6802).
+    changed = unverified or native_seal_changed(Path(plugin_root))
     if changed is not None:
         return Admission(False, REASON_DEFINITION_CHANGED, LAYER_DEFAULT_DENY, detail=changed)
     if pinned is not None:

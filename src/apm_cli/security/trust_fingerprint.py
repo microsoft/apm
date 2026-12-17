@@ -12,11 +12,14 @@ one affordable. Prefixes are display-only and never matched.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import re
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -294,6 +297,38 @@ def native_seal_members(plugin_root: Path) -> tuple[str, ...] | None:
     snapshots = invocation_memo(_NATIVE_SNAPSHOTS)
     sealed = None if snapshots is None else snapshots.get(_snapshot_key(plugin_root))
     return None if sealed is None else tuple(sorted(sealed))
+
+
+@contextlib.contextmanager
+def sealed_view(plugin_root: Path) -> Iterator[Path]:
+    """*plugin_root* as its seal holds it: a private copy of the sealed bytes, else itself.
+
+    The native type and reference checks read this view, so they judge the bytes
+    the copy publishes, never a live tree changed (or swapped and restored) around
+    them (#6825 review). A member the seal cannot verify raises the sealed-image
+    refusal: the admission fails closed.
+
+    cost: none for an unsealed root; otherwise one owner-only temporary copy of the
+    sealed bytes, served from memory (no extra read), O(plugin bytes) written per
+    sealed native admission.
+    """
+    members = native_seal_members(plugin_root)
+    if members is None:
+        yield Path(plugin_root)
+        return
+    from apm_cli.utils.sealed_files import changed_error
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    with tempfile.TemporaryDirectory(prefix="apm-sealed-view-") as folder:
+        view = Path(folder)
+        for relative in members:
+            data = verified_bytes(Path(plugin_root) / relative)
+            if data is None:
+                raise changed_error(Path(plugin_root) / relative)
+            target = view / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        yield view
 
 
 def native_seal_changed(plugin_root: Path) -> str | None:

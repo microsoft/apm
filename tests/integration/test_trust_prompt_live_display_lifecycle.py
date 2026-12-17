@@ -1036,6 +1036,70 @@ def test_a_denied_or_revoked_plugin_with_a_changed_bin_parks_and_is_not_kept(
     assert row.get("exec_status") != "deployed", row
 
 
+@pytest.mark.parametrize("trust_bin", [False, True], ids=["no-restore", "trust-bin-control"])
+def test_a_non_interactive_install_restores_no_deployed_bin_without_trust_bin(
+    tmp_path: Path, apm_binary_path: Path, trust_bin: bool
+) -> None:
+    """#6825 review Fgqo0 (QL, OpenAPM req-sc-014): an approved plugin whose deployed
+    bin/ is missing is not restored by a non-interactive install without
+    ``--trust-bin``: it parks and one line names ``--trust-bin``. The control: the
+    same run with ``--trust-bin`` restores it."""
+    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    (tool,) = [p for p in _native_tree(cwd) if p.endswith("bin/clawd-tool")]
+    (cwd / tool).unlink()
+
+    run = _apm(apm_binary_path, cwd, env, "install", *(("--trust-bin",) if trust_bin else ()))
+
+    output = " ".join((run.stdout + run.stderr).split())
+    assert run.returncode == 0, output
+    assert (cwd / tool).exists() is trust_bin, output
+    if not trust_bin:
+        assert "--trust-bin" in output, output
+
+
+def test_a_held_plugin_with_loose_targets_writes_no_target(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6825 review FgqqS (QL): a held plugin deploys nothing for ANY target. In a
+    Claude plus OpenCode workspace a non-interactive install of a deployed, approved
+    plugin whose bin/ and skill changed writes no loose OpenCode file and keeps its
+    lock row; one line names ``--trust-bin``."""
+    cwd, env, plugin = _claude_plugin_world(tmp_path, "project")
+    dump_yaml(
+        {
+            "name": "consumer",
+            "version": "1.0.0",
+            "targets": ["claude", "opencode"],
+            "executables": {"allow": {}},
+            "dependencies": {"apm": [str(plugin)]},
+        },
+        cwd / "apm.yml",
+    )
+    skill = plugin / "skills" / "clawd-skill" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: clawd-skill\ndescription: v1\n---\n# v1\n", encoding="ascii")
+    tool = plugin / "bin" / "clawd-tool"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\necho clawd\n", encoding="ascii")
+    tool.chmod(0o755)
+    first = _answering(apm_binary_path, ("install",), cwd, env, b"y\n", (_QUESTION,), _HOLD_S)
+    assert first.code == 0, first.output.decode("utf-8", "replace")
+    loose = cwd / ".opencode"
+    before = {p: p.read_bytes() for p in sorted(loose.rglob("*")) if p.is_file()}
+    (row_before,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
+    tool.write_text("#!/bin/sh\necho changed\n", encoding="ascii")
+    skill.write_text("---\nname: clawd-skill\ndescription: v2\n---\n# v2\n", encoding="ascii")
+
+    run = _apm(apm_binary_path, cwd, env, "install")
+
+    output = " ".join((run.stdout + run.stderr).split())
+    assert run.returncode == 0, output
+    assert {p: p.read_bytes() for p in sorted(loose.rglob("*")) if p.is_file()} == before, output
+    (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
+    assert row == row_before, row
+    assert "--trust-bin" in output, output
+
+
 def _on_pty(binary: Path, args: tuple[str, ...], cwd: Path, env: dict[str, str]) -> _Run:
     """Run the CLI on a pseudo-terminal; any trust question is answered "n"."""
     controller, worker = pty.openpty()

@@ -426,7 +426,8 @@ def integrate_package_primitives(  # noqa: PLR0913
         )
         from apm_cli.claude_plugins.admission import loads_whole, queue_native_claude
 
-        if loads_whole([t.name for t in target_selection.targets], native_target_names):
+        whole = loads_whole([t.name for t in target_selection.targets], native_target_names)
+        if whole or native_claude_plugin.held:  # a held plugin writes no target (#6825)
             queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics, package_info)
             return result
 
