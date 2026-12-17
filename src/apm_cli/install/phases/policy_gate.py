@@ -368,7 +368,13 @@ def _prefetch_policy_refusal(ctx: InstallContext):
         ctx.prefetch_policy_denials.append(dep_ref)
         return True
 
+    def refused_keys(deps) -> set[str]:
+        """Keys refused by identity: the recorded denials and any planned dependency
+        the policy refuses, since a current one never reaches the fetch (#6321)."""
+        return {d.get_unique_key() for d in (*ctx.prefetch_policy_denials, *deps) if denied(d)}
+
     refuse.denied = denied
+    refuse.refused_keys = refused_keys
     return refuse
 
 

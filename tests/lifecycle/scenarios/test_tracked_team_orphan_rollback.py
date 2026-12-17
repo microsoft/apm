@@ -108,11 +108,13 @@ def test_install_and_both_gates_agree_on_a_tracked_team_orphan(tmp_path: Path) -
 
 @pytest.mark.parametrize("then", ["once", "reinstall", "harness-removed"])
 def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path, then: str) -> None:
-    # Negative control (8eXZ): Bob's cursor-only skill on the shared .agents/skills
-    # root is his personal output; force-added to git it is the team's, never retired,
-    # however many installs follow and after Bob drops cursor (Copilot on #6886: the
-    # claim survives personal retirement). [harness-removed] is the red-first case;
-    # [once] and [reinstall] are controls that already passed before that fix.
+    # Negative control (8eXZ): Bob's cursor-only skill in .agents/skills is his personal
+    # output; force-added to git it is the team's, never retired, however many installs
+    # follow and after Bob drops cursor (Copilot on #6886: the claim survives personal
+    # retirement). [harness-removed] is the red-first case; [once] and [reinstall] are
+    # controls. The team declares claude only: a team harness that read .agents (copilot)
+    # would withhold the personal copy before any write (shared roots, #6612 FYmfb, pinned
+    # by test_team_overlay.py::test_a_personal_only_skill_never_lands_on_the_teams_shared_root).
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
     ana.write(".gitignore", "apm_modules/\n")
@@ -122,7 +124,7 @@ def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path, then
     ana.write("packages/solo/.apm/skills/solo/SKILL.md", _skill("solo"))
     ana.write(
         "apm.yml",
-        "name: team\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+        "name: team\nversion: 1.0.0\ntargets: [claude]\n"
         "dependencies:\n  apm:\n    - path: ./packages/kit\n    - path: ./packages/solo\n",
     )
     setup = ana.apm("install")
