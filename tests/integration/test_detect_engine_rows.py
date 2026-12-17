@@ -21,7 +21,7 @@ import pytest
 from apm_cli.core.errors import NoHarnessError
 from apm_cli.core.target_detection import TargetSplit, resolve_targets
 from apm_cli.install import harness_overlay as overlay
-from apm_cli.install import overlay_withhold
+from apm_cli.install import overlay_hints
 
 pytestmark = [
     pytest.mark.component,
@@ -141,8 +141,8 @@ def _check_first_result_kept(world: World) -> None:
     world.home_dir(".codex")  # installed after the first run
     assert world.personal() == overlay.PersonalChoice(("cursor",), overlay.SOURCE_SAVED)
     detected = overlay.detected_choice(world.project)
-    first = overlay_withhold.new_harness_hints(world.project, ("cursor",), ("windsurf",), detected)
-    again = overlay_withhold.new_harness_hints(world.project, ("cursor",), ("windsurf",), detected)
+    first = overlay_hints.new_harness_hints(world.project, ("cursor",), ("windsurf",), detected)
+    again = overlay_hints.new_harness_hints(world.project, ("cursor",), ("windsurf",), detected)
     assert len(first) == 1 and first[0].startswith("Found codex ("), first
     assert "apm targets add codex --local" in first[0], first
     assert again == []
