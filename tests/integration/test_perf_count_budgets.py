@@ -773,7 +773,12 @@ def _assert_within_budget(journey: str, result, locked: bool, observed: dict[str
     assert observed.get("fs.lockfile_reads", 0) > 0, observed
     if _MEASURE:
         pytest.fail("MEASURED " + json.dumps({journey: observed}, sort_keys=True))
-    over, tighten = compare(journey, observed, load_budgets().get(journey, {}))
+    over, tighten = compare(
+        journey,
+        observed,
+        load_budgets().get(journey, {}),
+        readers=getattr(observed, "readers", ()),
+    )
     for note in tighten:
         warnings.warn(note, TightenNote, stacklevel=1)
     fallbacks = _FALLBACKS.get(journey)

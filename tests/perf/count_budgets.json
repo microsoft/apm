@@ -1191,8 +1191,8 @@
       "fs.lockfile_reads": {
         "budget": 25,
         "measured": 25,
-        "reason": "measured 25, recorded as 23 until now: main a574bc13 and the failing CI merge tree both read apm.lock.yaml 25 times, three runs each; the budget stays 25. An overage now names each apm_cli reader. Earlier: 24 -> 23, a verified unchanged local plugin replays its deploy (#5838 8b)",
-        "pr": "#5870"
+        "reason": "measured 25, recorded as 23 until now: main a574bc13 and the failing CI merge tree both read apm.lock.yaml 25 times, three runs each; the budget stays 25. An overage now names each apm_cli reader. Earlier: 24 -> 23, a verified unchanged local plugin replays its deploy (#5838 8b, #5870)",
+        "pr": "#6952"
       },
       "fs.lstat_calls": {
         "budget": 15869,

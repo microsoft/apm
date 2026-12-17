@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 BUDGETS_PATH = Path(__file__).resolve().parents[2] / "perf" / "count_budgets.json"
@@ -97,7 +97,26 @@ _HTTP_COUNTERS = ("requests", "connects")
 # Who read apm.lock.yaml, ``lockfile_read_by.<module>:<function>``: attribution that an
 # over-budget ``fs.lockfile_reads`` line names, never a budgeted counter (rule (b), Smoke 4).
 _READ_BY = "lockfile_read_by."
-READ_BY = f"fs.{_READ_BY}"
+
+
+class FlatCounts(dict):
+    """The budgeted counters (its keys, nothing else) and, apart from them, ``readers``:
+    who read apm.lock.yaml, as (count, ``module:function``) pairs, most first."""
+
+    readers: tuple[tuple[int, str], ...] = ()
+
+
+def readers(counts: Mapping[str, object]) -> tuple[tuple[int, str], ...]:
+    """The apm_cli readers of apm.lock.yaml in *counts*, most reads first."""
+    fs = counts.get("fs") or {}
+    named = [(int(n), k.removeprefix(_READ_BY)) for k, n in fs.items() if k.startswith(_READ_BY)]
+    return tuple(sorted(named, key=_most_first))
+
+
+def _most_first(item: tuple[int, str]) -> tuple[int, str]:
+    return (-item[0], item[1])
+
+
 _PR = re.compile(r"#[1-9]\d*")
 
 
@@ -126,17 +145,18 @@ def counter_slack(counter: str, measured: int) -> int:
     return slack(measured, AA_JITTER.get(counter, 0))
 
 
-def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> dict[str, int]:
+def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> FlatCounts:
     """``git.<verb>``, ``http.<counter>`` and ``fs.<counter>`` from one command's counters."""
     flat = {f"git.{verb}": int(n) for verb, n in (counts.get("git_verbs") or {}).items()}
     flat.update({f"http.{name}": int(traffic.get(name, 0)) for name in _HTTP_COUNTERS})
     fs = counts.get("fs") or {}
     flat.update({f"fs.{name}": int(fs.get(name, 0)) for name in _FS_COUNTERS})
-    flat.update({f"fs.{name}": int(n) for name, n in fs.items() if name.startswith(_READ_BY)})
     # Engine invariants, present only when a journey counts them (#5838).
     calls = counts.get("calls") or {}
     flat.update({f"calls.{name}": int(n) for name, n in calls.items()})
-    return dict(sorted(flat.items()))
+    observed = FlatCounts(sorted(flat.items()))
+    observed.readers = readers(counts)
+    return observed
 
 
 def load_budgets(path: Path = BUDGETS_PATH) -> dict[str, dict[str, dict]]:
@@ -163,15 +183,20 @@ def _pooled_connects(journey: str, value: int, budget: int, requests: int) -> li
 
 
 def compare(
-    journey: str, observed: Mapping[str, int], rows: Mapping[str, Mapping[str, object]]
+    journey: str,
+    observed: Mapping[str, int],
+    rows: Mapping[str, Mapping[str, object]],
+    *,
+    readers: Iterable[tuple[int, str]] = (),
 ) -> tuple[list[str], list[str]]:
-    """(over-budget lines, tighten notes) for *journey*'s *observed* counters."""
+    """(over-budget lines, tighten notes) for *journey*'s *observed* counters.
+
+    *readers* (see :func:`readers`) names who read apm.lock.yaml on an
+    ``fs.lockfile_reads`` overage; it is attribution, never a budgeted counter.
+    """
     over, tighten = [], []
-    readers = sorted(
-        ((n, key.removeprefix(READ_BY)) for key, n in observed.items() if key.startswith(READ_BY)),
-        key=lambda item: (-item[0], item[1]),
-    )
-    for counter in sorted(c for c in set(observed) | set(rows) if not c.startswith(READ_BY)):
+    readers = tuple(readers)
+    for counter in sorted(set(observed) | set(rows)):
         value = observed.get(counter, 0)
         row = rows.get(counter)
         budget = int(row["budget"]) if row else 0
