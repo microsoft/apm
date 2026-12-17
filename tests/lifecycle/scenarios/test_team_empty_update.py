@@ -341,3 +341,36 @@ def test_a_dependency_declaring_an_empty_team_updates_like_an_undeclared_one(
     assert pulled.returncode == 0, args
     assert "empty-kit v2" in personal.read_text(encoding="utf-8"), args
     oracles.team_locks_agree([ana, bot], args=args)
+
+
+_LAST_DEP_PROVENANCE = KnownFailure(
+    tracking="#6968",
+    reason="with targets: [] and no dependency left, install names auto-detection as the source",
+    match=r"empty team read as undeclared",
+)
+
+
+@_LAST_DEP_PROVENANCE.mark()
+def test_dropping_the_last_dependency_keeps_the_empty_team_source(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    """Bob drops the team's only dependency; apm.yml still declares ``targets: []``, so
+    ana's next install names that declaration, never auto-detection from her folders."""
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    ana = _team(world, deps=(KIT,))
+    bob = world.dev("bob", harness="cursor")
+    dropped = bob.apm("uninstall", KIT)
+    assert dropped.returncode == 0, _args(bob, dropped)
+    assert "targets: []" in (bob.project / "apm.yml").read_text(encoding="utf-8")
+    bob.commit_push("drop the last dependency")
+    ana.pull()
+
+    result = ana.apm("install")
+
+    args = _args(ana, result)
+    output = _out(result)
+    assert result.returncode == 0, args
+    assert "auto-detect" not in output and "targets: []" in output, (
+        "empty team read as undeclared",
+        args,
+    )
