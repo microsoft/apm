@@ -4,7 +4,10 @@ For every git dependency row of ``apm.lock.yaml`` served by the world, each depl
 skill file must equal the same path at the row's ``resolved_commit`` in the served
 repository. A mismatch names the dependency, the file and both hashes. Rows the world
 does not serve, files without a package path, and local packages are skipped (they
-carry no commit). This ties the deployed tree to the commit the lock records, which no
+carry no commit). A file whose bytes no longer match the lock's own
+``deployed_file_hashes`` record is a user edit APM preserves by design, not APM's
+deploy, so it is skipped too; a stale release APM itself deployed still matches its own
+record and is caught. This ties the deployed tree to the commit the lock records, which no
 other oracle does: the resolver can pick D while a stale copy of C is deployed.
 """
 
@@ -15,6 +18,7 @@ import subprocess
 from pathlib import Path
 
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.utils.content_hash import compute_file_hash
 
 _SKILLS = ".agents/skills/"
 # Files the oracle compared in this process: a cell asserts it ran (never skipped).
@@ -37,6 +41,9 @@ def commit_mismatches(world) -> list[str]:
             continue
         for deployed in row.deployed_files or ():
             if not deployed.startswith(_SKILLS) or not (world.project / deployed).is_file():
+                continue
+            recorded = (row.deployed_file_hashes or {}).get(deployed)
+            if recorded and recorded != compute_file_hash(world.project / deployed):
                 continue
             source = "skills/" + deployed[len(_SKILLS) :]
             expected = _blob(origin, commit, source)

@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.utils.content_hash import compute_file_hash
 from tests.lifecycle import driver
 from tests.lifecycle.commit_oracle import (
     assert_deployed_bytes_are_the_locked_commits,
@@ -38,6 +39,8 @@ from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
     pytest.mark.lifecycle_smoke,
     pytest.mark.promise("P-LAW-resolution.highest_release_satisfying_every_range"),
 ]
@@ -340,8 +343,10 @@ def test_a_restart_never_reuses_a_staged_copy_for_another_selector(lifecycle_wor
 
 def test_the_commit_oracle_catches_a_planted_mismatch(lifecycle_world) -> None:
     """Negative control for the commit oracle: after a correct install, plant another
-    release's bytes in a deployed skill file. The oracle names the dependency, the file
-    and both hashes; before the plant it reports nothing."""
+    release's bytes in a deployed skill file AND record them in the lock's
+    ``deployed_file_hashes``, as a stale deploy by APM would. The oracle names the
+    dependency, the file and both hashes; before the plant it reports nothing. The same
+    bytes without the lock record are a user edit, which the oracle leaves alone."""
     labels: dict[str, str] = {}
     use_policy(lifecycle_world, "allow")
     (install,) = _remote_diamond(lifecycle_world, labels)
@@ -349,6 +354,20 @@ def test_the_commit_oracle_catches_a_planted_mismatch(lifecycle_world) -> None:
     assert commit_mismatches(lifecycle_world) == []
     deployed = lifecycle_world.project / ".agents" / "skills" / "g-tags" / "SKILL.md"
     deployed.write_text(deployed.read_text(encoding="ascii").replace("v1.9.0", "v1.4.2"), "ascii")
+    assert commit_mismatches(lifecycle_world) == []
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    (row,) = (
+        r
+        for r in LockFile.read(lock_path).get_package_dependencies()
+        if r.repo_url == "lifecycle/g-tags"
+    )
+    key = ".agents/skills/g-tags/SKILL.md"
+    text = lock_path.read_text(encoding="utf-8")
+    recorded = f"{key}: {row.deployed_file_hashes[key]}"
+    assert text.count(recorded) == 1, text
+    lock_path.write_text(
+        text.replace(recorded, f"{key}: {compute_file_hash(deployed)}"), encoding="utf-8"
+    )
 
     problems = commit_mismatches(lifecycle_world)
 
