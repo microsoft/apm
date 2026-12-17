@@ -55,13 +55,6 @@ def _thread(line: str, why: str, match: str) -> KnownFailure:
     return KnownFailure("#6608", f"review thread {line}: {why}", match, kind="deferred-design")
 
 
-_INFERRED_OFF = KnownFailure(
-    "#5955",
-    "inferred team mode is wired by #6616; on #6608 alone the overlay stays off",
-    r"PRECONDITION the personal overlay did not deploy",
-    kind="deferred-design",
-)
-
 # Observed at #6608 737d80f4: (op, path, mode) -> the thread each red row proves.
 _KNOWN: dict[tuple[str, str, str], KnownFailure] = {}
 
