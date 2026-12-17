@@ -248,6 +248,8 @@ class APMDependencyResolver:
         self._update_refs = update_refs
         self._update_intent = update_refs if update_intent is None else update_intent
         self._update_keys = update_keys
+        # The keys the update named; each pass expands its own scope from them.
+        self._requested_update_keys = None if update_keys is None else frozenset(update_keys)
         self._scoped_rechecked: set[str] = set()
         # Marketplace resolution warnings, shown through the install logger (#5635).
         self._marketplace_warnings: list[str] = []

@@ -836,7 +836,9 @@ def _resolve_dependencies(
         downloader,
         update_refs=update_refs,
         failed_keys=callback_failures | {d.get_unique_key() for d in ctx.prefetch_policy_denials},
-        update_keys=update_keys,
+        # The settled pass's update scope: a restart dropped what an abandoned
+        # release added (Copilot range_selection:90).
+        update_keys=getattr(resolver, "_update_keys", update_keys),
         existing_lockfile=existing_lockfile,
         semver_resolutions=ctx.git_semver_resolutions,
     )
