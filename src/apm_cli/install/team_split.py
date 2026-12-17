@@ -183,11 +183,14 @@ def announce_inferred_team(ctx) -> None:
     quiet = getattr(ctx, "dry_run", False) or getattr(ctx, "lockfile_only", False)
     if inferred is None or quiet or logger is None:
         return
-    from apm_cli.core.team_inputs import inferred_team_notice
+    from apm_cli.core.team_inputs import inferred_team_notice, uncommitted_harness_hint
 
-    line = inferred_team_notice(ctx.project_root, inferred)
-    if line:
-        logger.info(line)
+    for line in (
+        inferred_team_notice(ctx.project_root, inferred),
+        uncommitted_harness_hint(ctx.project_root, inferred),
+    ):
+        if line:
+            logger.info(line)
 
 
 def _user_scope(ctx) -> bool:

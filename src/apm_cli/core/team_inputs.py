@@ -15,6 +15,7 @@ from apm_cli.core.deployment_state import DeploymentRecord
 from apm_cli.core.team_inference import InferredTeam
 
 _NOTICE_KEY = "team-inferred"
+_UNCOMMITTED_KEY = "team-uncommitted-folder"
 
 
 def gather_team_inputs(
@@ -103,6 +104,46 @@ def inferred_team_notice(project_root: Path, inferred: InferredTeam | None) -> s
     return (
         f"Team harnesses inferred from {inferred.source}: {names}. Other detected harnesses "
         "stay personal and out of apm.lock.yaml; declare the team with apm targets add."
+    )
+
+
+def uncommitted_harness_hint(project_root: Path, inferred: InferredTeam | None) -> str | None:
+    """Claim this clone's one ``[i]`` line naming an uncommitted harness folder.
+
+    Only a project with no lock anywhere (a new project; never an upgrade, T13): a
+    harness folder git does not track stays the developer's, so the line says how to
+    share it. ``None`` otherwise, or once claimed.
+    """
+    from apm_cli.core.target_detection import SIGNAL_WHITELIST
+    from apm_cli.deps.lockfile import LOCKFILE_NAME
+    from apm_cli.install.overlay_state import git_run
+
+    root = Path(project_root)
+    if inferred is None or (root / LOCKFILE_NAME).exists():
+        return None
+    names = sorted(
+        {
+            target
+            for target, _kind, path in SIGNAL_WHITELIST
+            if target not in inferred.team and (root / path.rstrip("/")).exists()
+        }
+    )
+    if not names:
+        return None
+    committed = git_run(root, "cat-file", "-e", f"HEAD:./{LOCKFILE_NAME}")
+    if committed is None or committed.returncode == 0:
+        return None
+    if not _claim_notice(root, _UNCOMMITTED_KEY):
+        return None
+    from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
+
+    share = TEAM_TARGETS_DECLARE.with_command(f"apm targets add {names[0]}")
+    one = len(names) == 1
+    return (
+        f"{', '.join(names)} {'stays' if one else 'stay'} yours: "
+        f"{'its folder is' if one else 'their folders are'} not committed and this project "
+        f"has no apm.lock.yaml yet. To share {'it' if one else 'them'} with the team, commit "
+        f"the {'folder' if one else 'folders'}, or {share.clause()}."
     )
 
 
