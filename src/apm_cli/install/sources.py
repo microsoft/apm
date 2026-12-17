@@ -225,10 +225,13 @@ class LocalDependencySource(DependencySource):
             # Hash the validated copy before synthesis or integration, as frozen preflight does.
             local_digests = kept if kept is not None else package_digests(ctx, install_path)
             materialize_marketplace_manifest(dep_ref, install_path)
-            validation = validate_apm_package(
-                install_path,
-                source_path=original_src,
-            )
+            from apm_cli.deps.plugin_parser import one_copy_skill_layout
+
+            with one_copy_skill_layout():  # local: raw-hashed above (#5838)
+                validation = validate_apm_package(
+                    install_path,
+                    source_path=original_src,
+                )
             if validation.is_valid and validation.package is not None:
                 local_pkg = validation.package
                 pkg_type = validation.package_type
