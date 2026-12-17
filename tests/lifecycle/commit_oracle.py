@@ -16,6 +16,7 @@ other oracle does: the resolver can pick D while a stale copy of C is deployed.
 from __future__ import annotations
 
 import hashlib
+import json
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
@@ -40,14 +41,20 @@ def commit_mismatches(
     *user_edited* (absolute path -> sha256 of the bytes a user step wrote) is skipped
     only while it still holds those bytes. The lock is read at *manifest_root* and the
     files at *deploy_root* (a scenario's own roots; both default to the project).
-    Without a lock file nothing is team-owned (skills there are the user's own); a
-    lock file that cannot be read fails closed."""
+    Without a lock file a skill only a user wrote passes, while one a deployment
+    receipt records for these roots fails: APM deployed it and no lock speaks for it.
+    A lock file that cannot be read fails closed."""
     user_edited = user_edited or {}
     manifest_root = world.project if manifest_root is None else manifest_root
     deploy_root = manifest_root if deploy_root is None else deploy_root
     lock_path = manifest_root / "apm.lock.yaml"
     if not lock_path.is_file():
-        return []
+        return [
+            f"{deployed}: skills deployed by APM but no lock in {manifest_root}"
+            for deployed in _receipt_recorded_skills(
+                world, (manifest_root, deploy_root), user_edited
+            )
+        ]
     try:
         lock = LockFile.read(lock_path)
     except Exception as exc:  # an unreadable lock never passes as "nothing to check"
@@ -102,6 +109,36 @@ def assert_deployed_bytes_are_the_locked_commits(
     assert not problems, "deployed bytes differ from apm.lock.yaml's commits:\n" + "\n".join(
         problems
     )
+
+
+def _receipt_recorded_skills(
+    world, roots: tuple[Path, Path], user_edited: Mapping[Path, str]
+) -> list[str]:
+    """Skill files a deployment receipt for *roots* records that still hold APM's
+    bytes (not a user step's), under the deploy root."""
+    receipts = Path(getattr(world, "apm_home", world.project)) / "deployment-receipts"
+    wanted = {root.resolve() for root in roots}
+    deploy_root = roots[1]
+    found: set[str] = set()
+    for receipt in sorted(receipts.glob("*.json")) if receipts.is_dir() else ():
+        try:
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        root = data.get("root") if isinstance(data, dict) else None
+        if not isinstance(root, str) or Path(root).resolve() not in wanted:
+            continue
+        for row in data.get("records") or ():
+            value = row.get("value") if isinstance(row, dict) else None
+            if not isinstance(value, str) or not value.startswith(_SKILLS):
+                continue
+            path = deploy_root / value
+            if (
+                path.is_file()
+                and user_edited.get(path) != hashlib.sha256(path.read_bytes()).hexdigest()
+            ):
+                found.add(value)
+    return sorted(found)
 
 
 def _has(origin: Path, commit: str, path: str) -> bool:
