@@ -101,9 +101,23 @@ test_runtime_setup() {
     log_test "README Step 2: apm runtime setup"
     
     # Install GitHub Copilot CLI (recommended default, used by guardrailing hero scenario)
-    echo "Running: $BINARY_PATH runtime setup copilot"
+    # CI may pin the Copilot CLI via APM_RELEASE_VALIDATION_COPILOT_VERSION when an
+    # upstream npm "latest" build is broken on a platform. The setup still runs and
+    # its version check must report exactly the pinned version. Auto-update stays
+    # off and cached builds are cleared, or the CLI re-execs the newest build cached
+    # under ~/.copilot/pkg instead of the pin (github/copilot-cli#4534).
+    local copilot_pin="${APM_RELEASE_VALIDATION_COPILOT_VERSION:-}"
+    local -a copilot_args=(runtime setup copilot)
+    if [[ -n "$copilot_pin" ]]; then
+        copilot_args+=(--version "$copilot_pin")
+        export COPILOT_AUTO_UPDATE=false
+        if [[ -n "${CI:-}" ]]; then
+            rm -rf "$HOME/.copilot/pkg"
+        fi
+    fi
+    echo "Running: $BINARY_PATH ${copilot_args[*]}"
     echo "--- Command Output Start ---"
-    "$BINARY_PATH" runtime setup copilot 2>&1
+    "$BINARY_PATH" "${copilot_args[@]}" 2>&1
     local exit_code=$?
     echo "--- Command Output End ---"
     echo "Exit code: $exit_code"
