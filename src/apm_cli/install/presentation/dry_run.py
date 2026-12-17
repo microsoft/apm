@@ -318,7 +318,10 @@ class _ContextView:
 def preview_personal_mcp(ctx, apm_package, logger, install_mcp: bool) -> None:
     """Name in a dry run the MCP servers its personal harnesses would not get (#6608 R9):
     the overlay owner's own selection, read-only under the preview seam (its mode, git,
-    unreadable-record, CI and --frozen rules), then the one emitter."""
+    unreadable-record, CI and --frozen rules), then the one emitter. A run with no MCP
+    server to name never enters the seam: its audit hook cannot be removed (#5541)."""
+    if not install_mcp or apm_package is None or not apm_package.get_mcp_dependencies():
+        return
     from apm_cli.core.scope import InstallScope
     from apm_cli.install.harness_overlay import select_personal_targets
     from apm_cli.install.overlay_withhold import name_personal_mcp
