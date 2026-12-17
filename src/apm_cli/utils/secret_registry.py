@@ -30,12 +30,12 @@ _longest_first: tuple[str, ...] = ()
 
 
 def secret_forms(value: str, username: str | None = None) -> frozenset[str]:
-    """*value* and the forms APM builds from it: URL-encoded, JSON-escaped and
-    Basic-auth base64."""
+    """*value* and the forms APM builds from it: URL-encoded, JSON-escaped,
+    repr-escaped (``%r`` logging escapes a quote) and Basic-auth base64."""
     import base64
     import json
 
-    forms = {value, quote(value, safe=""), json.dumps(value)[1:-1]}
+    forms = {value, quote(value, safe=""), json.dumps(value)[1:-1], repr(value)[1:-1]}
     for user in {*_BASIC_USERS, username or ""}:
         forms.add(base64.b64encode(f"{user}:{value}".encode()).decode("ascii"))
     return frozenset(form for form in forms if len(form) >= MIN_SECRET_LENGTH)
