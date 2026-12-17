@@ -671,10 +671,15 @@ def report(args: argparse.Namespace) -> int:
     window_text = getattr(args, "control_window", None) or ",".join(map(str, DEFAULT_WINDOW))
     window = tuple(float(x) for x in window_text.split(","))
     meta["instrument"] = instrument(rows, getattr(args, "control", None), window)
+    _void_an_incomplete_control(meta["instrument"], rows, args)
     meta["work_counts"] = work_counts(Path(args.root))
     meta["timers"] = timers(Path(args.root))
-    release_void = False
+    release_void, settled = False, set()
+    budget_code = 0
     text = render(rows, meta)
+    if getattr(args, "budget", None) and not getattr(args, "release", False):
+        print("[x] --budget judges release cells: add --release", file=sys.stderr)
+        return 2
     if getattr(args, "release", False):
         population = getattr(args, "population", "sha")
         expected = (
@@ -685,16 +690,95 @@ def report(args: argparse.Namespace) -> int:
         cells = release_engagement.evaluate(
             _load(Path(args.root)), Path(args.root), population, expected
         )
+        _void_incomplete_cells(cells, rows, args)
         meta["release"] = {"population": population, "cells": cells}
         text += "\n".join(release_engagement.render(cells, population)) + "\n"
-        release_void = not cells or any(c["verdict"] == "VOID" for c in cells)
+        if getattr(args, "budget", None):
+            try:
+                meta["budget"] = _judge_budget(args, rows, cells, meta, population)
+            except (release_engagement.BudgetError, OSError, ValueError, KeyError) as exc:
+                print(f"[x] budget: {exc}", file=sys.stderr)
+                return 2
+            text += "\n".join(release_engagement.render_budget(meta["budget"])) + "\n"
+            budget_code = release_engagement.budget_exit(meta["budget"])
+        # A rerun never re-checks a cell settled in attempt 1: its verdict is carried.
+        settled = release_engagement.carried(meta.get("budget"))
+        release_void = not cells or any(
+            c["verdict"] == "VOID" and _cell(c) not in settled for c in cells
+        )
     print(text, end="")
     if args.json:
         Path(args.json).write_text(
             json.dumps({"meta": meta, "rows": rows}, indent=2) + "\n", encoding="utf-8"
         )
     void = meta["instrument"]["verdict"] == "VOID" or release_void
-    return 1 if void or not rows or any(_incomplete(r, args) for r in rows) else 0
+    live = [r for r in rows if _cell(r) not in settled]
+    return 1 if void or not rows or any(_incomplete(r, args) for r in live) else budget_code
+
+
+def _judge_budget(
+    args: argparse.Namespace, rows: list[dict], cells: list[dict], meta: dict, population: str
+) -> dict:
+    """The #6279 budget verdicts; ``--prior`` makes this report attempt 1's one rerun."""
+    budget = release_engagement.load_budget(Path(args.budget))
+    prior = None
+    if getattr(args, "prior", None):
+        prior = json.loads(Path(args.prior).read_text(encoding="utf-8"))["meta"].get("budget")
+        if prior is None:
+            raise release_engagement.BudgetError(f"{args.prior} carries no budget verdicts")
+    comparison = {"base": meta["base"], "new": meta["new"], "population": population}
+    release_engagement.check_rerun(prior, budget, comparison)
+    return release_engagement.judge(
+        rows, cells, budget, meta["instrument"]["verdict"], population, prior, comparison
+    )
+
+
+def _void_an_incomplete_control(result: dict, rows: list[dict], args: argparse.Namespace) -> None:
+    """A control with a failed sample, unequal outputs or missing pairs proves nothing.
+
+    Checked before rendering and judging, so no cell of such a run is PASS or
+    rerunnable and no later rerun can carry one.
+    """
+    control = result.get("control")
+    if result.get("verdict") != "VALID" or not control:
+        return
+    control_rows = [r for r in rows if r["journey"] == control]
+    if any(_incomplete(r, args) for r in control_rows):
+        result["verdict"] = "VOID"
+        result["reason"] = (
+            f"control journey {control!r} is incomplete (a failed sample, unequal outputs "
+            "or fewer samples than runners x pairs)"
+        )
+    elif str(args.shards).isdigit() and str(args.pairs).isdigit():
+        expected = int(args.shards) * int(args.pairs)
+        paired = min((r.get("paired_n", 0) for r in control_rows), default=0)
+        if paired < expected:  # samples a side can match while pairs do not (ci_bench:744)
+            result["verdict"] = "VOID"
+            result["reason"] = (
+                f"control journey {control!r} has {paired} matched pairs, "
+                f"fewer matched pairs than runners x pairs ({expected})"
+            )
+
+
+def _void_incomplete_cells(cells: list[dict], rows: list[dict], args: argparse.Namespace) -> None:
+    """A cell with a failed sample, unequal outputs or missing samples is VOID.
+
+    Checked before judging and saving, so an invalid measurement is never a PASS a
+    rerun could carry (Copilot ci_bench:694).
+    """
+    incomplete = {_cell(r) for r in rows if _incomplete(r, args)}
+    for cell in cells:
+        key = release_engagement.cell_key(cell["fixture"], cell["journey"], cell["rtt_ms"])
+        if key in incomplete and cell["verdict"] != "VOID":
+            cell["verdict"] = "VOID"
+            cell["reasons"] = [
+                *cell.get("reasons", []),
+                "incomplete measurement (a failed sample, unequal outputs or missing samples)",
+            ]
+
+
+def _cell(row: dict) -> str:
+    return release_engagement.cell_key(row["fixture"], row["journey"], row["rtt_ms"])
 
 
 def _incomplete(row: dict, args: argparse.Namespace) -> bool:
@@ -764,6 +848,16 @@ def main(argv: list[str] | None = None) -> int:
         help="judge the release cells' entrypoint proof (#6279); a VOID cell fails the report",
     )
     rep.add_argument("--population", choices=release_engagement.POPULATIONS, default="sha")
+    rep.add_argument(
+        "--budget",
+        default=None,
+        help="T file: judge each release cell PASS/FAIL/INCONCLUSIVE (#6279); exit 3 = rerun once",
+    )
+    rep.add_argument(
+        "--prior",
+        default=None,
+        help="the INCONCLUSIVE attempt-1 report JSON: this report is its one rerun",
+    )
     args = parser.parse_args(argv)
     return abab(args) if args.command == "abab" else report(args)
 

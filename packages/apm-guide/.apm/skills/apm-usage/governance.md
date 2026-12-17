@@ -15,12 +15,17 @@
   a `policy.hash` mismatch, never falling back to discovery or a stale cache.
   `install`/`update --policy` still tighten on top; `audit --ci --policy-add`
   layers on it; `audit --ci --policy` replaces it and names both; `--no-policy`
-  is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it.
+  is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it and
+  says so once per `-g` command.
+- **User-scope source:** `apm config set policy-source <local file | https:// URL>`
+  is the policy `install -g`, `update -g` and `uninstall -g` enforce, with the same
+  fail-closed and cache rules; `apm policy status -g` shows it; `apm config unset
+  policy-source` removes it.
 
-Org policy governs project installs only: discovery starts from the project's
-git remote. `apm install -g` (user scope) has no git remote, so user-scope
-installs, updates and uninstalls are not governed by org policy today
-(including lifecycle `executables.deny_all`).
+Discovery starts from the project's git remote. `apm install -g` (user scope) has
+no git remote, so without the `policy-source` key user-scope installs, updates and
+uninstalls are not governed by org policy (including lifecycle
+`executables.deny_all`).
 
 - **Machine (admin) policy:** `/etc/apm/policy.yml` (Linux),
   `/Library/Application Support/apm/policy.yml` (macOS) or
@@ -31,6 +36,11 @@ installs, updates and uninstalls are not governed by org policy today
   only a local file (URLs and `owner/repo`/`org` shorthand are refused before
   any fetch). `required: true` refuses `--no-policy` and `APM_POLICY_DISABLE=1`. Recovery is
   administrator-only: edit or remove the file; `apm policy status` prints its path.
+  The discovered org policy, `--policy` and the user-scope source compose on top
+  of it and can only tighten it; `apm policy status` lists every layer (`Layers`).
+- **Client roots outside the project:** `unmanaged_files` judges a client root
+  an environment variable places outside the project (for example `CODEX_HOME`)
+  by its absolute path, in `directories`, `exclude` and the lockfile alike.
 
 Do not embed credentials in direct policy URLs. APM omits URL userinfo, query
 strings, and fragments from policy cache metadata and diagnostics; prefer
