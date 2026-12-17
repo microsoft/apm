@@ -1268,6 +1268,7 @@ def test_a_sealed_hook_bundle_is_every_member_its_pin_binds(tmp_path: Path, drop
     computed from the seal, is unchanged. Sealing all but one member (the
     negative control) lets the disk change through and the pin moves.
     """
+    from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.security.trust_fingerprint import seal_hook_bundle
     from apm_cli.utils import sealed_files
 
@@ -1275,8 +1276,7 @@ def test_a_sealed_hook_bundle_is_every_member_its_pin_binds(tmp_path: Path, drop
     (plugin / "package.json").write_text('{"type": "module"}', encoding="utf-8")
     hook = plugin / "hooks" / "hooks.json"
     pin = hook_file_fingerprint(plugin, hook)
-    sealed_files.reset()
-    try:
+    with invocation_scope():  # a command's scope: seals bind inside it, and are dropped after
         members = seal_hook_bundle(plugin, hook)
         names = {path.relative_to(plugin.resolve()).as_posix() for path in members}
         assert names == {
@@ -1295,8 +1295,6 @@ def test_a_sealed_hook_bundle_is_every_member_its_pin_binds(tmp_path: Path, drop
             if path.is_file():
                 path.write_bytes(b'{"type": "commonjs"}' if path.name == "package.json" else b"x")
         after = hook_file_fingerprint(plugin, hook)
-    finally:
-        sealed_files.reset()
     if dropped is None:
         assert after == pin
     else:
