@@ -112,9 +112,10 @@ O10 (twin fidelity, #6512) compares each served content twin with its
 upstream's recorded primitive layout (``twins.twin_layouts.json``); the
 nightly ``live`` node ``test_twin_fidelity_o10`` keeps that recording equal to
 the real upstream. O11 checks vendor
-files against ``_VENDOR_SHAPES``. On a command-less (manual) step it checks every
-vendor file the project holds, but no CLI result anchors a receipt there, so that
-step stays uncredited until a command names the files (#6513).
+files against ``_VENDOR_SHAPES``: the files a step writes, plus those under a
+project folder its command output names (J05 step 4 runs ``apm deps list``, which
+names ``.agents/plugins``, #6513). On a command-less (manual) step it checks every
+vendor file the project holds, but no CLI result anchors a receipt there.
 
 Harness variants: a journey file's ``harness_variants`` block replays the journey
 for each listed registry target (``test_journey_harness_variant``, release tier;
@@ -207,7 +208,7 @@ _STEP_KEYS = {
     "n", "run", "exit", "edit", "cold_cache", "chdir", "cwd", "converged", "drift", "git_clean",
     "files", "key_lines", "forbidden_lines", "docs", "help_docs", "remediate", "rerun",
     "remediate_from", "note", "scope", "env", "file_lines", "diagnose", "fresh_home",
-    "promises", "hint", "seam", "user_writes", "advice_in_step",
+    "promises", "hint", "seam", "user_writes", "advice_in_step", "vendor_files",
 }  # fmt: skip
 _KILL_AFTER_SEAL = (
     "import os\n"
@@ -1239,18 +1240,31 @@ class JourneyRun:
     def _o11(self, facts: _StepFacts) -> list[str]:
         """Vendor files match the recorded vendor shape (``_VENDOR_SHAPES``).
 
-        A step with commands checks the vendor files it wrote; a command-less
-        (manual) step checks every vendor file the project holds.
+        A step with commands checks the vendor files it wrote and those under a
+        project folder its output names (an inspecting command such as ``apm deps
+        list``, #6513); a command-less (manual) step checks every vendor file the
+        project holds. Each file the step declares in ``vendor_files`` must exist and
+        is checked too, so a partial layout never credits O11 (#6839 review).
         """
         project = self.world.project
+        declared = list(facts.step.get("vendor_files", ()))
         if facts.commands:
-            candidates = sorted(set(_added(facts)) | _changed(facts))
+            candidates = sorted(
+                set(_added(facts))
+                | _changed(facts)
+                | _named_folder_files(project, facts.text)
+                | {r for r in declared if (project / r).is_file()}
+            )
         else:
             candidates = sorted(
                 p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file()
             )
         checked: list[str] = []
-        found: list[str] = []
+        found: list[str] = [
+            f"{r}: the step declares this vendor file, but it is missing"
+            for r in declared
+            if not (project / r).is_file()
+        ]
         for relative in candidates:
             if relative.split("/")[0] in (*_UNTRACKED_ROOTS, "apm_modules"):
                 continue
@@ -1897,6 +1911,10 @@ def _markdown_shape(required: frozenset[str], allowed: frozenset[str] | None):
     return check
 
 
+_CLAUDE_COMMAND_SHAPE = _markdown_shape(
+    frozenset(), frozenset({"allowed-tools", "argument-hint", "description", "input", "model"})
+)
+_CLAUDE_AGENT_SHAPE = _markdown_shape(frozenset({"name", "description"}), None)
 _VENDOR_SHAPES = (
     ("*.sarif", _sarif_shape),
     ("*.claude-plugin/marketplace.json", _claude_marketplace_shape),
@@ -1904,14 +1922,12 @@ _VENDOR_SHAPES = (
     (".mcp.json", _mcp_json_shape),
     # Agent Skills: SKILL.md needs name and description.
     ("*skills/*/SKILL.md", _markdown_shape(frozenset({"name", "description"}), None)),
-    (
-        ".claude/commands/*.md",
-        _markdown_shape(
-            frozenset(),
-            frozenset({"allowed-tools", "argument-hint", "description", "input", "model"}),
-        ),
-    ),
-    (".claude/agents/*.md", _markdown_shape(frozenset({"name", "description"}), None)),
+    (".claude/commands/*.md", _CLAUDE_COMMAND_SHAPE),
+    (".claude/agents/*.md", _CLAUDE_AGENT_SHAPE),
+    # A native Claude plugin keeps the same command and agent shapes in its own tree
+    # (#6513: O11 checks the plugin folder an inspecting command names).
+    (".agents/plugins/*/commands/*.md", _CLAUDE_COMMAND_SHAPE),
+    (".agents/plugins/*/agents/*.md", _CLAUDE_AGENT_SHAPE),
 )
 
 
@@ -2250,6 +2266,18 @@ def _help_root(facts: _StepFacts) -> bool:
     return any(driver.command_args(c.line) == ("--help",) for c in facts.apm)
 
 
+def _named_folder_files(project: Path, text: str) -> set[str]:
+    """Files under each project folder a command's output names (``.agents/plugins``)."""
+    found: set[str] = set()
+    for token in re.findall(r"(?<![\w./-])(\.?[\w-]+(?:/[\w.-]+)+)/?", text):
+        folder = project / token.rstrip("/.:")
+        if folder.is_dir() and not folder.is_symlink():
+            found.update(
+                p.relative_to(project).as_posix() for p in folder.rglob("*") if p.is_file()
+            )
+    return found
+
+
 def _added(facts: _StepFacts) -> list[str]:
     diff = facts.before.snapshot("project").diff(facts.after.snapshot("project"))
     return sorted(p for p in diff.added if p.split("/")[0] not in _UNTRACKED_ROOTS)
@@ -2334,12 +2362,7 @@ _NODE = "tests/lifecycle/journeys/test_journeys.py::test_journey[{}]"
 # known-failing id citing the open issue that makes it checkable. journey_witnesses
 # refuses a row the runner now credits (drop the row when its issue lands) and a
 # row that names no catalogue cell.
-_UNCHECKED: dict[str, str] = {
-    # #6513: O11 on a manual harness-check step. The runner checks the deployed vendor
-    # files there, but no apm command names them (apm list shows the plugin's settings
-    # entry only), so no CLI result anchors a receipt; the real-harness lane credits it.
-    "J|J05|4|O11": "#6513",
-}
+_UNCHECKED: dict[str, str] = {}
 
 
 def _credited(step: dict, law: str) -> bool:

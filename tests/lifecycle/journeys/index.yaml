@@ -665,11 +665,18 @@ journeys:
     - O6
     - O9
   - n: 4
-    cmd: 'harness check: Claude /plugin listing or recorded vendor sample'
-    kind: manual
+    cmd: apm deps list
+    argv:
+    - - apm
+      - deps
+      - list
+    kind: apm
     exit: 0
-    key_lines: []
-    forbidden_lines: []
+    key_lines:
+    - '[i] 1 native plugin(s) activated from .agents/plugins: commit-commands'
+    forbidden_lines:
+    - '[!]'
+    - '[x]'
     files: []
     oracles:
     - O11
