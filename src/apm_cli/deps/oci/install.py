@@ -1,0 +1,264 @@
+"""Fetch and verify one OCI dependency, in memory, before anything is written (#6989).
+
+Order (each step fails closed, nothing reaches disk until :func:`materialize`):
+
+1. trust rule for the canonical origin (no rule: ``missing-evidence``);
+2. withdrawal status (a withdrawn digest costs zero blob downloads);
+3. manifest by digest, from the first reachable endpoint (mirrors, then origin);
+4. APS manifest profile;
+5. ``manifest`` evidence rules: the signature, before config or layer are fetched;
+6. config and layer by descriptor, APS config and payload checks in memory;
+7. ``oms-payload`` evidence rules: the in-payload signature over the files.
+
+Evidence is discovered at the endpoint that serves the bytes, every time.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
+
+from .client import Descriptor, FetchLimits, OciClient, RegistryEndpoint
+from .outcomes import OciError, OciOutcome
+from .profile import ApsArtifact, extract_payload, parse_manifest, validate_config
+from .reference import OciReference
+from .status import (
+    StatusDecision,
+    StatusPolicy,
+    StatusResult,
+    StatusSource,
+    StatusStore,
+    check_status,
+)
+from .trust import CryptoResultCache, Evidence, TrustRule
+
+OMS_SIGNATURE_PATH = "skill.oms.sig"
+
+
+@dataclass(frozen=True)
+class Override:
+    """A local, recorded waiver of one outcome for one digest (never travels)."""
+
+    code: OciOutcome
+    digest: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class OciSettings:
+    """Everything policy and user configuration decide for an OCI install."""
+
+    trust_rules: Sequence[TrustRule] = ()
+    public_keys: Mapping[str, bytes] = field(default_factory=dict)
+    anchor_certs: tuple[bytes, ...] = ()
+    status_source: StatusSource | None = None
+    status_store: StatusStore | None = None
+    status_policy: StatusPolicy = field(default_factory=StatusPolicy)
+    status_verify: Callable[[str, bytes, bytes], bool] | None = None
+    mirrors: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    fallback_to_origin: bool = True
+    overrides: Sequence[Override] = ()
+    offline: bool = False
+    credentials: object | None = None
+    allow_host: Callable[[str], bool] | None = None
+    limits: FetchLimits = field(default_factory=FetchLimits)
+    cache: CryptoResultCache | None = None
+
+
+@dataclass
+class OciFetch:
+    """A verified artifact, held in memory, plus what was decided about it."""
+
+    reference: OciReference
+    artifact: ApsArtifact
+    evidence: Evidence
+    status: StatusDecision
+    served_by: str
+    override: Override | None = None
+    requests: int = 0
+
+
+class _EvidenceAdapter:
+    """Presents an :class:`OciClient` as the trust module's evidence source."""
+
+    def __init__(self, client: OciClient) -> None:
+        self._client = client
+
+    def list_referrers(self, digest: str) -> list[dict]:
+        return [
+            {
+                "mediaType": d.media_type,
+                "digest": d.digest,
+                "size": d.size,
+                "artifactType": d.artifact_type,
+                "annotations": dict(d.annotations),
+            }
+            for d in self._client.list_referrers(digest)
+        ]
+
+    def get_manifest(self, digest: str) -> bytes:
+        return self._client.get_manifest(digest)
+
+    def get_blob(self, descriptor: dict) -> bytes:
+        return self._client.get_blob(_descriptor(descriptor))
+
+    def get_legacy_cosign_signature_manifest(self, digest: str) -> bytes | None:
+        return self._client.get_legacy_cosign_signature_manifest(digest)
+
+
+def _descriptor(raw: Mapping) -> Descriptor:
+    if isinstance(raw, Descriptor):
+        return raw
+    get = raw.get if isinstance(raw, Mapping) else lambda k, d=None: getattr(raw, k, d)
+    return Descriptor(
+        media_type=get("mediaType") or get("media_type"),
+        digest=get("digest"),
+        size=int(get("size")),
+        artifact_type=get("artifactType") or get("artifact_type"),
+    )
+
+
+def trust_rule_for(origin: str, rules: Sequence[TrustRule]) -> TrustRule:
+    """The first rule whose glob matches *origin*; refuse when none does."""
+    for rule in rules:
+        if rule.matches(origin):
+            return rule
+    raise OciError(
+        OciOutcome.MISSING_EVIDENCE,
+        f"no trust rule covers {origin}; add one with 'apm trust add' (user or org policy)",
+    )
+
+
+def _endpoint(authority: str) -> RegistryEndpoint:
+    scheme, _, rest = authority.rpartition("://")
+    host, _, port = rest.rpartition(":") if rest.count(":") == 1 else (rest, "", "")
+    return RegistryEndpoint(
+        host=host or rest, port=int(port) if port else None, scheme=scheme or "https"
+    )
+
+
+def endpoints_for(ref: OciReference, settings: OciSettings) -> list[str]:
+    """Mirrors for the registry first, then the origin unless fallback is off."""
+    from ...utils.net import is_loopback_host
+
+    mirrors = list(settings.mirrors.get(ref.registry, ()))
+    if not mirrors or settings.fallback_to_origin:
+        scheme = "http" if is_loopback_host(ref.host) else "https"
+        mirrors.append(f"{scheme}://{ref.registry}")
+    return mirrors
+
+
+def _override_for(code: OciOutcome, digest: str, settings: OciSettings) -> Override | None:
+    for item in settings.overrides:
+        if item.code is code and item.digest == digest:
+            return item
+    return None
+
+
+def check_withdrawal(
+    ref: OciReference, settings: OciSettings, now: datetime
+) -> tuple[StatusDecision, Override | None]:
+    """Status first: a blocked digest never downloads a blob."""
+    if settings.status_store is None:
+        raise OciError(OciOutcome.UNKNOWN, "no status store available")
+    verify = settings.status_verify or (lambda _authority, _payload, _sig: False)
+    decision = check_status(
+        settings.status_source,
+        ref.origin,
+        ref.digest,
+        store=settings.status_store,
+        now=now,
+        policy=settings.status_policy,
+        verify=verify,
+        offline=settings.offline,
+    )
+    if not decision.hard:
+        return decision, None
+    code = OciOutcome.WITHDRAWN if decision.result is StatusResult.WITHDRAWN else OciOutcome.UNKNOWN
+    override = _override_for(code, ref.digest, settings) if decision.overridable else None
+    if override is None:
+        raise OciError(code, decision.detail)
+    return decision, override
+
+
+def _open_first(ref: OciReference, settings: OciSettings) -> tuple[OciClient, bytes, str]:
+    failures: list[str] = []
+    for authority in endpoints_for(ref, settings):
+        client = OciClient(
+            _endpoint(authority),
+            ref.repository,
+            credentials=settings.credentials,
+            limits=settings.limits,
+            offline=settings.offline,
+            allow_host=settings.allow_host,
+        )
+        try:
+            return client, client.get_manifest(ref.digest), authority
+        except OciError as exc:
+            if exc.outcome in (OciOutcome.DIGEST_MISMATCH, OciOutcome.INSECURE_TRANSPORT):
+                raise
+            failures.append(f"{authority}: {exc}")
+    raise OciError(OciOutcome.NETWORK, "; ".join(failures) or "no endpoint")
+
+
+def fetch_verified(
+    ref: OciReference, settings: OciSettings, *, now: datetime | None = None
+) -> OciFetch:
+    """Fetch and verify *ref* entirely in memory; raise :class:`OciError` on refusal."""
+    from .trust_manifest import verify_manifest_evidence
+    from .trust_oms import verify_oms_payload
+
+    now = now or datetime.now(UTC)
+    rule = trust_rule_for(ref.origin, settings.trust_rules)
+    status, override = check_withdrawal(ref, settings, now)
+    client, manifest_bytes, served_by = _open_first(ref, settings)
+    manifest, config_desc, layer_desc = parse_manifest(manifest_bytes)
+    evidence = None
+    if rule.evidence == "manifest":
+        evidence = verify_manifest_evidence(
+            _EvidenceAdapter(client),
+            ref.digest,
+            rule,
+            public_keys=dict(settings.public_keys),
+            anchor_certs=settings.anchor_certs,
+            cache=settings.cache,
+            now=now.timestamp(),
+        )
+        evidence.raise_for_outcome()
+    config = validate_config(client.get_blob(_descriptor(config_desc)), manifest)
+    artifact = extract_payload(client.get_blob(_descriptor(layer_desc)), config, manifest=manifest)
+    if evidence is None:
+        evidence = verify_oms_payload(
+            artifact.files,
+            artifact.files.get(OMS_SIGNATURE_PATH),
+            rule,
+            subject_name=artifact.payload_id,
+            anchor_certs=settings.anchor_certs,
+            cache=settings.cache,
+            now=now.timestamp(),
+        )
+        evidence.raise_for_outcome()
+    return OciFetch(ref, artifact, evidence, status, served_by, override, client.requests_made)
+
+
+def materialize(artifact: ApsArtifact, target: Path) -> list[str]:
+    """Write the verified payload under *target* (a fresh staging directory)."""
+    root = target.resolve()
+    written = []
+    for rel, data in sorted(artifact.files.items()):
+        parts = PurePosixPath(rel).parts
+        if not parts or any(p in ("", ".", "..") for p in parts):
+            raise OciError(OciOutcome.UNSAFE_ARCHIVE, f"refusing payload path {rel!r}")
+        path = root.joinpath(*parts)
+        if root not in path.resolve().parents:
+            raise OciError(OciOutcome.UNSAFE_ARCHIVE, f"payload path escapes the target: {rel!r}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        if rel in artifact.executable:
+            # Owner-only execute, matching the declared executable bit (APS 8.3).
+            os.chmod(path, path.stat().st_mode | 0o100)
+        written.append(rel)
+    return written
