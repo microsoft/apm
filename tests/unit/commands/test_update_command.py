@@ -2034,6 +2034,9 @@ def test_json_update_keeps_stray_stdout_before_the_run_off_the_document(tmp_path
     assert "stray notice" in result.stderr
 
 
+_PLACEHOLDER_PREVIEW = ["apm", "update", "<packages>", "--dry-run", "--format", "json"]
+
+
 @pytest.mark.parametrize(
     ("selection", "printed"),
     [
@@ -2042,29 +2045,41 @@ def test_json_update_keeps_stray_stdout_before_the_run_off_the_document(tmp_path
             ["apm", "update", "acme/release-kit", "acme/tools", "--dry-run", "--format", "json"],
         ),
         ([], ["apm", "update", "--dry-run", "--format", "json"]),
-        # A word any shell would expand or split is never printed, on any OS: the
-        # remedy falls back to the plain form instead of quoting it.
-        (["acme/kit$HOME"], ["apm", "update", "--dry-run", "--format", "json"]),
-        (["acme/kit`x"], ["apm", "update", "--dry-run", "--format", "json"]),
-        (["acme/release-kit", "acme/my kit"], ["apm", "update", "--dry-run", "--format", "json"]),
+        # A word any shell would expand or split is never printed, on any OS, and is
+        # never dropped either: the preview names a <packages> placeholder. The old
+        # pin printed the bare form, whose "add --yes to apply" step updates EVERY
+        # dependency when the user named one (#6923 Copilot, a destructive widening).
+        (["acme/kit$HOME"], _PLACEHOLDER_PREVIEW),
+        (["acme/kit`x"], _PLACEHOLDER_PREVIEW),
+        (["acme/release-kit", "acme/my kit"], _PLACEHOLDER_PREVIEW),
         # A local path the JSON sanitizer would mask as [local-path] is never printed.
-        (["/work/local-kit"], ["apm", "update", "--dry-run", "--format", "json"]),
-        (["C:/work/local-kit"], ["apm", "update", "--dry-run", "--format", "json"]),
+        (["/work/local-kit"], _PLACEHOLDER_PREVIEW),
+        (["C:/work/local-kit"], _PLACEHOLDER_PREVIEW),
+        # An option-like operand keeps the "--" that made it an operand, so the
+        # preview runs as printed instead of failing as an unknown option.
+        (["--", "-weird"], ["apm", "update", "--dry-run", "--format", "json", "--", "-weird"]),
+        (
+            ["--", "acme/kit", "-weird"],
+            ["apm", "update", "--dry-run", "--format", "json", "--", "acme/kit", "-weird"],
+        ),
     ],
     ids=[
         "two-packages",
         "no-selection",
-        "dollar-falls-back",
-        "backtick-falls-back",
-        "space-falls-back",
-        "absolute-posix-path-falls-back",
-        "absolute-windows-path-falls-back",
+        "dollar-names-a-placeholder",
+        "backtick-names-a-placeholder",
+        "space-names-a-placeholder",
+        "absolute-posix-path-names-a-placeholder",
+        "absolute-windows-path-names-a-placeholder",
+        "option-like-operand-keeps-double-dash",
+        "mixed-selection-keeps-double-dash",
     ],
 )
 def test_a_json_update_outside_a_project_prints_its_own_selection(
     tmp_path, monkeypatch, selection, printed
 ):
-    """The no-project refusal's preview keeps the packages the user named, word for word."""
+    """The no-project refusal's preview keeps the packages the user named, word for
+    word, or names a placeholder; it never widens to every dependency (#6923)."""
     import json
     import re
     import shlex
@@ -2074,15 +2089,20 @@ def test_a_json_update_outside_a_project_prints_its_own_selection(
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.chdir(outside)
 
-    result = CliRunner().invoke(cli, ["update", *selection, "--dry-run", "--format", "json"])
+    def preview(argv: list[str]) -> list[str]:
+        result = CliRunner().invoke(cli, argv)
+        assert result.exit_code == 1, result.output
+        error = json.loads(result.stdout)["errors"][0]
+        assert error["code"] == "project-scope-required"
+        command = re.search(r"run '(apm update[^']*)' to preview", error["message"])
+        assert command is not None, error["message"]
+        assert not set('"$`') & set(error["message"])
+        assert "[local-path]" not in error["message"]
+        # Following the apply step must apply: it drops --dry-run, it does not keep it.
+        assert error["message"].endswith("then remove --dry-run and add --yes to apply."), error
+        return shlex.split(command.group(1))
 
-    assert result.exit_code == 1, result.output
-    error = json.loads(result.stdout)["errors"][0]
-    assert error["code"] == "project-scope-required"
-    command = re.search(r"run '(apm update[^']*)' to preview", error["message"])
-    assert command is not None, error["message"]
-    assert shlex.split(command.group(1)) == printed
-    assert not set('"$`') & set(error["message"])
-    assert "[local-path]" not in error["message"]
-    # Following the apply step must apply: it drops --dry-run, it does not keep it.
-    assert error["message"].endswith("then remove --dry-run and add --yes to apply."), error
+    shown = preview(["update", "--dry-run", "--format", "json", *selection])
+    assert shown == printed
+    # Run as printed, the preview selects what the user selected: it prints itself.
+    assert preview(shown[1:]) == printed
