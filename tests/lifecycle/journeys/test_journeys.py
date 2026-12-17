@@ -2335,10 +2335,31 @@ def _matches(path: str, pattern: str) -> bool:
 
 
 def _announced(path: str, text: str) -> bool:
-    """An output line names *path* or one of its parent directories."""
+    """An output line names *path* or one of its parent directories, or (for a harness's
+    MCP config file) names it as "<Harness> MCP config", the product's uniform MCP label
+    (mcp_integrator.py; QL triage, J09 step 9)."""
     parts = path.split("/")
     names = [path] + ["/".join(parts[:k]) + "/" for k in range(2, len(parts))]
-    return any(name in text for name in names)
+    return any(name in text for name in names) or any(
+        label in text for label in _mcp_config_labels(path)
+    )
+
+
+def _mcp_config_labels(path: str) -> list[str]:
+    """The "<Harness> MCP config" labels of the harnesses whose project root holds the
+    MCP config file *path*; none for any other file."""
+    from apm_cli.adapters.client._remote_shapes import harness_label
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    root, _, name = path.rpartition("/")
+    if not (name.startswith("mcp") and name.endswith(".json")):
+        return []
+    top = root.split("/", 1)[0]
+    return [
+        f"{harness_label(target)} MCP config"
+        for target, profile in KNOWN_TARGETS.items()
+        if profile.root_dir == top
+    ]
 
 
 def _declared(path: str, step: dict) -> bool:
