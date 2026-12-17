@@ -879,6 +879,8 @@ class InstallLogger(CommandLogger):
         """Name receipt-bound orphan cleanup at default verbosity and count it (#3188)."""
         count = super().receipt_orphan_cleanup(cleanup)
         self._stale_cleaned_total += count
+        # An edited leftover cleanup kept and named: the summary never says unchanged.
+        self.record_kept_edited(cleanup.skipped_user_edit)
         return count
 
     def hook_entries_retired(self, dep_key: str, entries: Sequence[tuple[str, str, str]]) -> int:
