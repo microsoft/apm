@@ -195,9 +195,10 @@ jobs:
             # #5749 (journey J29): v1 -> update v2 -> edit -> rollback, a session per step.
             python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
               --scope project --env upgrade
-            # #5752: the probe plugin packed with apm pack, the exact bundle installed.
+            # #5752: the probe plugin packed with apm pack, the exact bundle installed;
+            # #6823: packed-declared installs it the way apm pack's share line says.
             python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
-              --env packed
+              --env packed --env packed-declared
           fi
           if [ "$HARNESS" = claude ]; then
             python3 scripts/real_harness/probe.py run --harness claude --out "$RUNNER_TEMP/rh" \

@@ -1286,7 +1286,7 @@ def install(  # noqa: PLR0913
         # Every entry, before it writes: replay what a killed install left (#4863).
         replay_before_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
 
-        if len(packages) == 1 and not mcp_name and (_probe := Path(packages[0])).exists():
+        if len(packages) == 1 and not mcp_name and (_probe := _source_root / packages[0]).exists():
             from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
 
             try:
