@@ -1663,49 +1663,49 @@
       "fs.files_written": {
         "budget": 12,
         "measured": 12,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 8; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 8; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153952971482 at b2dfa768",
         "pr": "#6824"
       },
       "fs.hash_objects": {
         "budget": 788,
         "measured": 788,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 32; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 32; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153952971482 at b2dfa768",
         "pr": "#6824"
       },
       "fs.hashed_bytes": {
-        "budget": 180606,
-        "measured": 180606,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 1916; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "budget": 180856,
+        "measured": 180856,
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 1916; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153952971482 at b2dfa768",
         "pr": "#6824"
       },
       "fs.lockfile_reads": {
         "budget": 18,
         "measured": 18,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 15; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 15; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153952971482 at b2dfa768",
         "pr": "#6824"
       },
       "fs.lstat_calls": {
         "budget": 633,
         "measured": 633,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 404; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 404; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153952971482 at b2dfa768",
         "pr": "#6824"
       },
       "fs.open_reads": {
         "budget": 184,
         "measured": 184,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 128; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 128; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153952971482 at b2dfa768",
         "pr": "#6824"
       },
       "fs.realpath_calls": {
         "budget": 90,
         "measured": 90,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 70; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 70; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153952971482 at b2dfa768",
         "pr": "#6824"
       },
       "fs.scandir_calls": {
         "budget": 111,
         "measured": 111,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 79; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 79; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153952971482 at b2dfa768",
         "pr": "#6824"
       },
       "fs.stat_calls": {

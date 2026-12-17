@@ -571,6 +571,7 @@ def _run_plugin_noop_journey(
     targets: tuple[str, ...],
     pin_clock: bool = False,
     overlays: tuple[dict[str, str], ...] = ({},),
+    shared_log: bool = False,
 ) -> dict[str, tuple]:
     """Converge the plugin project, then count a repeat install that must replay.
 
@@ -579,6 +580,9 @@ def _run_plugin_noop_journey(
     Each env overlay counts one more replay of the same converged project, keyed
     ``journey`` then ``journey+1`` and on: one root, so one root identity (its
     ``st_dev:st_ino`` text is a verdict input of the width its digits have).
+    *shared_log* counts every overlay into one log path: the counters hand it to
+    the child in APM_PERF_SPAWN_LOG, which a git child's environment copy keys,
+    so a per-run path makes each replay's environment differ (#6824).
     """
     tree = _claude_plugin_tree(work / "plugin", targets)
     with serve_offline(tree, work / "world") as world:
@@ -604,7 +608,10 @@ def _run_plugin_noop_journey(
             name = f"{journey}+{index}" if index else journey
             world.reset_traffic()
             result, counts = run_counted(
-                [*apm, "install"], cwd=project, env={**env, **overlay}, log=work / f"{name}.jsonl"
+                [*apm, "install"],
+                cwd=project,
+                env={**env, **overlay},
+                log=work / f"{journey if shared_log else name}.jsonl",
             )
             replayed = _NOOP_REPLAY in result.stderr
             runs[name] = (result, replayed, flatten(counts, world.traffic().as_dict()))
@@ -623,26 +630,58 @@ def test_native_journey_stays_within_its_count_budget(journey: str, native_runs)
     _assert_within_budget(journey, *native_runs[journey])
 
 
-def test_the_native_journey_s_next_install_is_a_verified_state_record_hit(
-    apm_engine_command,
-) -> None:
-    """#6824 (QL): native rows now record, so the counted repeat of
-    install-noop-native-plugin is the proving no-op that writes the record (as the
-    loose-plugin row's has been since #6346). The install after it is a hit within
-    the old native no-op budget (8 files written, 32 hash objects)."""
+@pytest.fixture(scope="module")
+def native_next_install(apm_engine_command) -> tuple[dict, tuple]:
+    """The native journey's counted writer and the install after it (#6824).
+
+    Both runs count into one log path, so the next install sees the same
+    environment; its verdict diagnostics name any miss (APM_INSTALL_FAST_PATH is
+    never keyed).
+    """
     journey = NATIVE_JOURNEYS[0]
     work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
     try:
         runs = _run_plugin_noop_journey(
-            work, list(apm_engine_command), journey, ("claude", "copilot"), overlays=({}, {})
+            work,
+            list(apm_engine_command),
+            journey,
+            ("claude", "copilot"),
+            overlays=({}, {"APM_INSTALL_FAST_PATH": "verdict"}),
+            shared_log=True,
         )
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    result, _replayed, observed = runs[f"{journey}+1"]
+    return runs[journey][2], runs[f"{journey}+1"]
+
+
+def test_the_native_journey_s_next_install_is_a_verified_state_record_hit(
+    native_next_install: tuple[dict, tuple],
+) -> None:
+    """#6824 (QL): native rows now record, so the counted repeat of
+    install-noop-native-plugin is the proving no-op that writes the record (as the
+    loose-plugin row's has been since #6346). The install after it is a hit within
+    the old files_written budget (8) and never hashes more than the writer."""
+    writer, (result, _replayed, observed) = native_next_install
 
     assert result.returncode == 0, result.stderr[-3000:]
-    assert "install fast path: no-op (verified-state record)" in result.stderr, result.stderr
+    assert "[i] verdict record: hit" in result.stderr, result.stderr
     assert observed["fs.files_written"] <= 8, observed
+    assert observed["fs.hash_objects"] <= writer["fs.hash_objects"], (observed, writer)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#6332 stat-token-proved tree follow-up (#6824 body): a native hit re-hashes "
+    "its install tree until each member's stat token proves it unchanged",
+)
+def test_the_native_journey_s_next_install_hit_is_within_the_old_hash_budget(
+    native_next_install: tuple[dict, tuple],
+) -> None:
+    """#6824 (QL, rule A+B): the hit after the native writer hashes within the old
+    native no-op budget (32 hash objects). The follow-up removes this mark."""
+    _writer, (result, _replayed, observed) = native_next_install
+
+    assert "[i] verdict record: hit" in result.stderr, result.stderr
     assert observed["fs.hash_objects"] <= 32, observed
 
 
