@@ -1573,6 +1573,15 @@ class BaseIntegrator:
                     self.link_resolver.deployment_frame = getattr(
                         package_info, "deployment_frame", None
                     )
+                    from apm_cli.models.apm_package import PackageType
+
+                    if (
+                        getattr(package_info, "package_type", None)
+                        is PackageType.MARKETPLACE_PLUGIN
+                    ):
+                        from apm_cli.deps.plugin_parser import skill_mirror_source
+
+                        self.link_resolver.skill_mirror_source = skill_mirror_source(install_path)
                     if target is not None:
                         from apm_cli.integration.skill_preflight import planned_skill_files
 

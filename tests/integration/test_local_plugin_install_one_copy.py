@@ -275,3 +275,40 @@ def test_a_root_declared_native_skill_deploys_no_generated_file(apm_engine_comma
             deployed
         )
         assert not [p for p in deployed if "/.apm" in p or p.startswith(".apm")], deployed
+
+
+def test_update_plan_indexes_the_receipt_children_of_a_root_skill_plugin(
+    apm_engine_command,
+) -> None:
+    """Copilot :325 (FX-XZ): the update plan indexes receipt children as deployment
+    does: an edited skills/child of a root-SKILL.md plugin is never -child, and a
+    child added next to it is +fresh."""
+    work = Path(os.path.realpath(tempfile.mkdtemp(prefix="apm-5838-update-")))
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        plugin = _root_skill_plugin(isolated.package_root)
+        (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "plug"}\n', "utf-8")
+        child = plugin / "skills" / "child" / "SKILL.md"
+        child.parent.mkdir(parents=True)
+        child.write_text("---\nname: child\ndescription: child\n---\n# child\n", "utf-8")
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        assert _install_g(apm_engine_command, isolated, env, plugin).returncode == 0
+        child.write_text("---\nname: child\ndescription: child\n---\n# child v2\n", "utf-8")
+        fresh = plugin / "skills" / "fresh" / "SKILL.md"
+        fresh.parent.mkdir(parents=True)
+        fresh.write_text("---\nname: fresh\ndescription: fresh\n---\n# fresh\n", "utf-8")
+
+        preview = subprocess.run(
+            [*apm_engine_command, "update", "-g", "--dry-run", "--target", "opencode"],
+            cwd=isolated.home,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        assert preview.returncode == 0, preview.stdout[-2000:] + preview.stderr[-2000:]
+        lines = [line.strip() for line in preview.stdout.splitlines()]
+        assert "skills: +fresh" in lines, preview.stdout[-2000:]
+        assert not [line for line in lines if "-child" in line], preview.stdout[-2000:]

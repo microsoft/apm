@@ -408,6 +408,32 @@ def receipt_skill_children(package_path: Path) -> dict[str, Path]:
     return sources
 
 
+def skill_mirror_source(package_path: Path) -> Callable[[Path], Path | None]:
+    """Map a path under ``.apm/skills/<name>/`` to the receipt source the one-copy
+    layout keeps in its place (#5838), else ``None``.
+
+    In-package links written against the mirror (``../skills/x`` from ``.apm/agents``)
+    resolve to the skill's source. cost: nothing until a path under the mirror is
+    asked; then one realpath and one receipt read per package.
+    """
+    found: dict[str, Any] = {}
+
+    def lookup(path: Path) -> Path | None:
+        if ".apm" not in path.parts:
+            return None
+        if not found:
+            found["mirror"] = Path(os.path.realpath(package_path)) / ".apm" / "skills"
+            found["children"] = receipt_skill_children(package_path)
+        try:
+            name, *rest = path.relative_to(found["mirror"]).parts
+        except ValueError:
+            return None
+        source = found["children"].get(name)
+        return None if source is None else source.joinpath(*rest)
+
+    return lookup
+
+
 def _retire_legacy_skill_copy(
     plugin_path: Path, copy: Path, source: Path, declared: set[Path]
 ) -> None:
