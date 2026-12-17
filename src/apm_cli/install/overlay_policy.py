@@ -86,13 +86,16 @@ def cleanup_withheld(ctx) -> tuple[str, ...]:
 
 
 def save_unwithheld(ctx, harnesses: Iterable[str]) -> None:
-    """Save the detected choice once the install commits, unless policy withheld part of it:
-    a refused harness leaves no personal state behind (#6608 FDbGS)."""
-    if getattr(ctx, "policy_withheld", ()):
+    """Save the detected choice once the install commits, less what policy withheld: a
+    refused harness leaves no personal state behind (#6608 FDbGS), and an allowed one
+    detected beside it is saved, so a later install keeps deploying it (#6880)."""
+    withheld = set(getattr(ctx, "policy_withheld", ()))
+    admitted = [name for name in harnesses if name not in withheld]
+    if withheld and not admitted:
         return
     from apm_cli.install.harness_overlay import save_choice
 
-    save_choice(ctx.project_root, harnesses)
+    save_choice(ctx.project_root, admitted)
 
 
 def _drop_created_roots(ctx, profiles) -> None:

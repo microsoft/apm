@@ -113,3 +113,25 @@ def test_an_allowed_harness_detected_beside_a_refused_one_stays_deployed(
     kept = sorted(p for p, e in _receipt(bob).items() if e.get("harness") == "opencode")
     assert kept == mine, (kept, args)
     assert not [p for p, e in _receipt(bob).items() if e.get("harness") == "cursor"], args
+
+
+def test_control_an_allowed_personal_harness_still_gets_its_exclude_block(
+    tmp_path: Path,
+) -> None:
+    # #6880 negative control: with the harness allowed, the personal setup still runs:
+    # the missing exclude file is created with APM's block and cursor deploys, receipted.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    _with_policy(
+        bob, tmp_path, _CLAUDE_ONLY.replace("      - claude\n", "      - claude\n      - cursor\n")
+    )
+    exclude = bob.project / ".git" / "info" / "exclude"
+    exclude.unlink(missing_ok=True)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "APM-managed personal harness files" in exclude.read_text("utf-8"), args
+    assert [p for p, e in _receipt(bob).items() if e.get("harness") == "cursor"], args
