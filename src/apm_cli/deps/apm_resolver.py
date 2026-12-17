@@ -670,7 +670,6 @@ class APMDependencyResolver:
             MARKETPLACE_LOCAL_CATALOG,
             catalog_metadata_refusal,
             frozen_marketplace_refusal,
-            in_update_scope,
             local_catalog_refusal,
             locked_marketplace_replay,
         )
@@ -687,7 +686,7 @@ class APMDependencyResolver:
             dep_ref,
             self._existing_lockfile,
             # A targeted update replays an unselected sibling's lock row (#6271).
-            update_refs=self._update_refs and in_update_scope(dep_ref, self._update_keys),
+            update_refs=self._updates(dep_ref),
             modules_dir=self._apm_modules_dir,
         )
         if decision.reference is not None:
@@ -835,6 +834,7 @@ class APMDependencyResolver:
         root_apm_yml: Path,
         *,
         root_package: APMPackage | None = None,
+        _reselect: tuple[dict, dict] | None = None,
     ) -> DependencyTree:
         """Build complete tree of all dependencies and sub-dependencies.
 
@@ -874,12 +874,16 @@ class APMDependencyResolver:
         self.replacement_index = build_replacement_index(root_package.replace_rules or [])
         consumer_root = root_package.source_path or root_apm_yml.parent
         modules_dir = self._apm_modules_dir or root_apm_yml.parent / "apm_modules"
+        from .range_selection import apply_range_picks, ranges_hold, reselection_state  # lazy
+
         requirements = ImmutableRequirements(
             root_package.name,
             self._reference_resolver,
             self._existing_lockfile,
             frozen=self._frozen,
             update_refs=self._update_refs,
+            update_scope=self._updates,
+            **reselection_state(self, root_package, _reselect),
         )
 
         # Queue for breadth-first traversal: (dependency_ref, depth, parent_node, is_dev)
@@ -1076,6 +1080,7 @@ class APMDependencyResolver:
                 for item in work_items
                 if winner_ids[item[1].get_unique_key()] == item[0].get_id()
             ]
+            apply_range_picks(tree, requirements, work_items)
             if self._reject_shared_slots(tree, slots, ((item[1], item[2]) for item in work_items)):
                 return tree
 
@@ -1228,26 +1233,15 @@ class APMDependencyResolver:
                             processing_queue.append((sub_dep, node.depth + 1, node, is_dev))
                             queued_keys.add(queue_key)
 
-        if not self._ranges_hold(tree, requirements, winner_ids):
-            return tree
+        settled = ranges_hold(
+            self, tree, requirements, winner_ids, (root_apm_yml, root_package, _reselect)
+        )
+        if settled is not None:
+            return settled
         self._propagate_production(tree)
         self._apply_edge_selections(tree)
         tree.resolution_warnings.extend(dict.fromkeys(self._marketplace_warnings))
         return tree
-
-    @staticmethod
-    def _ranges_hold(
-        tree: DependencyTree,
-        requirements: ImmutableRequirements,
-        winner_ids: dict[str, str],
-    ) -> bool:
-        """Record a version-range conflict among the selected nodes (req-rs-001)."""
-        try:
-            requirements.require_ranges(winner_ids)
-        except ImmutableRequirementError as exc:
-            tree.resolution_errors.append(str(exc))
-            return False
-        return True
 
     def _propagate_production(self, tree: DependencyTree) -> None:
         """Mark every node a production node declares production (prod wins over dev).
@@ -1514,9 +1508,18 @@ class APMDependencyResolver:
                 return (item, None, exc)
             raise
 
+    def _updates(self, dep_ref: DependencyReference) -> bool:
+        """The one update-scope decision: this run's update reaches *dep_ref*."""
+        from apm_cli.drift import in_update_scope
+
+        return self._update_refs and in_update_scope(dep_ref, self._update_keys)
+
     def _should_force_recheck(self, dep_ref: DependencyReference) -> bool:
         """Delegate existing-path recheck policy to the canonical drift owner."""
         from apm_cli.drift import should_force_ref_recheck
+
+        if dep_ref.get_unique_key() in getattr(self, "_repick_keys", ()):
+            return True  # a re-selection pass fetches the lower release (#6797)
 
         locked_dep = (
             self._existing_lockfile.get_dependency(dep_ref.get_unique_key())
@@ -1745,12 +1748,15 @@ class APMDependencyResolver:
             PackageType.SKILL_BUNDLE,
             PackageType.HOOK_PACKAGE,
         ):
-            validation = validate_apm_package(
+            from apm_cli.deps.resolved_package_validation import validate_resolved_package
+
+            validation = validate_resolved_package(
                 install_path,
+                dep_ref,
                 source_path=dep_source_path,
                 read_only=self._read_only,
                 create_config=self._create_config,
-                detected=detected,  # nothing is written to install_path in between (#5838)
+                detected=detected,
             )
             if not validation.is_valid:
                 self._raise_downloaded_package_error(

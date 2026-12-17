@@ -34,7 +34,7 @@
       "id": "immutable-dependency-requirements",
       "decision": "Commit-based compatibility of immutable dependency edges and frozen lock pins before hoisting",
       "owner": "deps/immutable_requirements.py (ImmutableRequirements)",
-      "selectors": ["src/apm_cli/deps/immutable_requirements.py"],
+      "selectors": ["src/apm_cli/deps/immutable_requirements.py", "src/apm_cli/deps/range_selection.py"],
       "guards": ["install-deployment-immutable-requirements"]
     },
     {
@@ -228,15 +228,19 @@
         "src/apm_cli/install/deploy_state.py",
         "src/apm_cli/install/journal_modes.py",
         "src/apm_cli/install/manifest_journal.py",
+        "src/apm_cli/install/manifest_restore.py",
+        "src/apm_cli/install/unfinished_install.py",
+        "src/apm_cli/install/unfinished_marker.py",
         "src/apm_cli/utils/name_service.py",
         "src/apm_cli/adapters/client/config_journal.py",
         "src/apm_cli/install/mcp/collision_preflight.py",
         "src/apm_cli/install/transaction.py",
+        "src/apm_cli/install/transaction_journal.py",
         "src/apm_cli/integration/write_seam.py",
         "src/apm_cli/policy/depth_check.py",
         "src/apm_cli/policy/unmanaged_scan.py"
       ],
-      "guards": ["install-deployment-install-commit-order", "install-deployment-install-transactional-pipeline", "install-deployment-deploy-write-seam", "install-deployment-install-lockfile-preflight", "install-deployment-uninstall-preflight", "install-deployment-uninstall-preflight-consent-kept-link-route", "install-deployment-uninstall-preflight-hook-sync-consent-route", "install-deployment-uninstall-preflight-hook-sync-route", "install-deployment-unfinished-gate-liveness"]
+      "guards": ["install-deployment-install-commit-order", "install-deployment-install-transactional-pipeline", "install-deployment-deploy-write-seam", "install-deployment-install-lockfile-preflight", "install-deployment-uninstall-preflight", "install-deployment-uninstall-preflight-consent-kept-link-route", "install-deployment-uninstall-preflight-hook-sync-consent-route", "install-deployment-uninstall-preflight-hook-sync-route", "install-deployment-unfinished-gate-liveness", "install-deployment-journal-fs-safety"]
     },
     {
       "id": "authorized-deployable-source-paths",

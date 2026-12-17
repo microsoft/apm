@@ -289,18 +289,20 @@ def held_orphan_paths(
 
 
 def _untracked(deploy_root: Path, user_scope: bool, orphans):
-    """*orphans* minus every file git tracks: the one tracked-path veto (#6608 8eXZ, FSN1l).
+    """*orphans* minus each personal output force-added to git: the one tracked-path veto
+    (#6608 8eXZ, FSN1l, J29).
 
-    A tracked file is the team's (a personal output since force-added, or a file the
-    team committed as its own), never a leftover: install keeps it, so audit --ci and
-    install --frozen never report it. When git cannot say, every path counts as tracked.
+    A tracked file this clone's personal receipt claims is the team's now, never a
+    leftover: install keeps it, so audit --ci and install --frozen never report it. A
+    team file no lock records is a leftover, tracked or not (I1). An unreadable personal
+    record, or git that cannot say, keeps every path it might cover (fail closed).
     """
     if not orphans or user_scope:
         return list(orphans)
-    from apm_cli.install.overlay_state import tracked_or_all
+    from apm_cli.install.overlay_pull_risk import cleanup_keeps  # the one predicate
 
-    tracked = tracked_or_all(deploy_root, [orphan.path for orphan in orphans])
-    return [orphan for orphan in orphans if orphan.path not in tracked]
+    kept = cleanup_keeps(deploy_root, [orphan.path for orphan in orphans])
+    return [orphan for orphan in orphans if orphan.path not in kept]
 
 
 def lockless_leftovers(
@@ -419,13 +421,6 @@ def remove_receipt_orphans(
         # A receipt for a file the user moved aside is stale: identical bytes the
         # user writes there later are theirs, never APM's to delete (I1).
         session.retire(missing)
-    if orphans and not user_scope:
-        from apm_cli.install.overlay_state import tracked_if_known
-
-        # A file git positively tracks is the team's: its bytes stay and APM's claim
-        # on them goes (#6858 FX8GS). When git cannot say, both stay.
-        known = tracked_if_known(deploy_root, [orphan.path for orphan in orphans])
-        session.retire([session.root / path for path in sorted(known)])
     orphans = _untracked(deploy_root, user_scope, orphans)
     if orphans and not user_scope:
         # A *withheld* (policy-refused) harness's receipted personal file is the overlay
@@ -490,3 +485,33 @@ def _shared_root_paths(paths: list[str]) -> frozenset[str]:
     return frozenset(
         path for path in paths if sum(path.startswith(prefixes) for prefixes in owners) > 1
     )
+
+
+def release_team_replaced(project_root: Path, paths: list[str]) -> frozenset[str]:
+    """Forget APM's deployment records of personal outputs a teammate commit replaced
+    (#5955 t5a): APM no longer treats those files as its own, so no later cleanup
+    retires the team's tracked file, whatever bytes it holds.
+
+    A path the team lock claims keeps its records: the lock wins, so J29 still retires
+    the team's leftover once the team drops the package. An unreadable lock releases
+    nothing (fail closed: a kept record never deletes a file the predicate keeps).
+
+    Returns the *paths* whose personal claim may drop: those released, and those the
+    lock claims (the lock wins). After an unreadable lock, none: every claim stays."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.overlay_lock_claims import LockUnreadableError, lock_claimed
+
+    if not paths:
+        return frozenset()
+    try:
+        team = lock_claimed(project_root, paths, strict=True)
+    except LockUnreadableError:
+        return frozenset()
+    own = [path for path in paths if path not in team]
+    if not own:
+        return frozenset(paths)
+    session = _bound_session(project_root, InstallScope.PROJECT)
+    if session is None:  # the records cannot be read: only the lock-claimed claims drop
+        return frozenset(team)
+    session.retire([project_root / path for path in own])
+    return frozenset(paths)

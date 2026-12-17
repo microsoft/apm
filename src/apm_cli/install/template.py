@@ -754,11 +754,11 @@ def _integrate_materialization(
     if m.package_info is None or not ctx.targets:
         return deltas
 
+    from apm_cli.install.empty_team import native_run_targets
     from apm_cli.native_plugins.scopes import carried_native_row
 
-    carried = carried_native_row(
-        ctx.existing_lockfile, dep_key, dep_ref.target_subset, [t.name for t in ctx.targets]
-    )
+    run_targets = native_run_targets(ctx, (t.name for t in ctx.targets))
+    carried = carried_native_row(ctx.existing_lockfile, dep_key, dep_ref.target_subset, run_targets)
     if carried is not None:
         from apm_cli.claude_plugins.admission import refuse_disallowed_carried_native
 

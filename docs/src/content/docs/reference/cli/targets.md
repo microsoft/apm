@@ -55,8 +55,12 @@ apm targets remove copilot       # remove from apm.yml targets:
   is a bare `apm targets add` with no names. An experimental harness is
   accepted once its flag is enabled; until then the refusal prints the
   `apm experimental enable <flag>` command.
-- Removing the last team harness is refused (exit 2): `targets:` must name
-  at least one harness.
+- Removing the last team harness writes `targets: []`: the team commits no
+  harness files. It also migrates the lockfile: each team file APM can prove
+  it deployed unchanged is deleted, each edited file is kept and named once,
+  and `apm.lock.yaml` keeps the dependencies with no harness output. Editing
+  `apm.yml` to `targets: []` by hand changes no file until you run this.
+- With no `targets:` declared there is nothing to remove (exit 2).
 
 ### Team targets and `--target`
 
@@ -204,7 +208,7 @@ Notes:
 |------|---------|
 | 0 | Table or JSON printed (including the all-inactive case). |
 | 1 | `apm targets add` / `remove`: no `apm.yml` in the current directory. |
-| 2 | `apm targets add` / `remove`: an unknown or missing harness name, or removing the last team harness. |
+| 2 | `apm targets add` / `remove`: an unknown or missing harness name, or `remove` with no `targets:` declared in `apm.yml`. |
 
 ## Related
 

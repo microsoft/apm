@@ -1,0 +1,15 @@
+{
+  "issue": 6875,
+  "summary": "After prune, a local package two survivors declare keeps its deeper recorded parent, while a fresh install of the same pruned project records the nearer one, so the lockfile depends on which command wrote it.",
+  "why_missed": "The generated-graph oracle compares prune's lock with a fresh resolve on fixed seeds only; no fixed seed gave a shared descendant two surviving parents at different depths, and the printed random seed 946094771 was the first to draw one.",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "reference.depth_reuses_canonical_shallowest_node_identity"
+  ],
+  "regression_tests": [
+    "tests/integration/test_prune_generated_local_graphs.py::test_prune_records_the_nearest_parent_install_records_for_seed_946094771"
+  ],
+  "component_only": "oracle: the generated-graph oracle is the model for this class; it runs prune and install --no-frozen through the CLI on generated local graphs and compares every recorded lock row, so an installed-CLI replay of one seed would model nothing more"
+}

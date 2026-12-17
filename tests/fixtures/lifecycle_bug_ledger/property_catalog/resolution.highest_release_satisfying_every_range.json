@@ -1,0 +1,6 @@
+{
+  "id": "resolution.highest_release_satisfying_every_range",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Resolution picks the highest release satisfying every collected range and literal pin for a package and materializes that release's own commit, which the lock records; with none, it fails closed naming every requirement."
+}
