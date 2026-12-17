@@ -191,3 +191,21 @@ def test_a_link_at_the_name_is_never_followed_by_the_recheck(tmp_path: Path) -> 
 
     assert pinned_delete._changed_since(link, token) == "moved"
     assert link.is_symlink() and real.read_bytes() == b"receipted bytes\n"
+
+
+@pytest.mark.parametrize(
+    ("tag", "refused"),
+    [
+        (0xA000000C, True),  # IO_REPARSE_TAG_SYMLINK
+        (0xA0000003, True),  # IO_REPARSE_TAG_MOUNT_POINT (junction)
+        (0x9000001A, False),  # IO_REPARSE_TAG_CLOUD_6 (a OneDrive placeholder)
+        (0x80000013, False),  # IO_REPARSE_TAG_DEDUP
+    ],
+    ids=["symlink", "mount-point", "cloud-file", "dedup"],
+)
+def test_only_a_name_surrogate_reparse_point_is_refused(tag: int, refused: bool) -> None:
+    """#6911 review (QL): the recheck's handle refuses a link (symlink, junction), so a
+    swapped-in link stays 'moved'; a OneDrive cloud file or a deduplicated file is the
+    receipted file itself and still retires. 0x400 is FILE_ATTRIBUTE_REPARSE_POINT."""
+    assert pinned_delete._name_surrogate(0x400 | 0x20, tag) is refused
+    assert pinned_delete._name_surrogate(0x20, tag) is False  # not a reparse point at all

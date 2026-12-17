@@ -179,8 +179,10 @@ def _open_no_follow(path: Path) -> int:
     """A read descriptor of *path* that never follows a link at the name.
 
     POSIX opens with ``O_NOFOLLOW``. Windows has no such flag: it opens the name
-    itself (``FILE_FLAG_OPEN_REPARSE_POINT``) and refuses a reparse point on that
-    same handle. A link raises ``OSError`` with ``errno.ELOOP``.
+    itself (``FILE_FLAG_OPEN_REPARSE_POINT``) and reads the reparse tag on that same
+    handle; only a name surrogate (a symlink or junction) is refused, so a OneDrive
+    cloud file or a deduplicated file still retires. A link raises ``OSError`` with
+    ``errno.ELOOP``.
     """
     if os.name != "nt":
         return os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -204,7 +206,14 @@ def _open_no_follow(path: Path) -> int:
         wintypes.DWORD,
         wintypes.HANDLE,
     )
-    information = api("GetFileInformationByHandle", wintypes.BOOL, wintypes.HANDLE, wintypes.LPVOID)
+    information = api(
+        "GetFileInformationByHandleEx",
+        wintypes.BOOL,
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    )
     close = api("CloseHandle", wintypes.BOOL, wintypes.HANDLE)
     handle = create(
         str(path),
@@ -220,15 +229,22 @@ def _open_no_follow(path: Path) -> int:
         if code in (2, 3):  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
             raise FileNotFoundError(errno.ENOENT, "not found", str(path))
         raise ctypes.WinError(code)
-    info = (wintypes.DWORD * 13)()  # BY_HANDLE_FILE_INFORMATION: attributes first
-    if not information(handle, ctypes.byref(info)):
+    info = (wintypes.DWORD * 2)()  # FILE_ATTRIBUTE_TAG_INFO: attributes, reparse tag
+    if not information(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):  # 9: tag info
         code = ctypes.get_last_error()
         close(handle)
         raise ctypes.WinError(code)
-    if info[0] & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT: a link at the name
+    if _name_surrogate(info[0], info[1]):
         close(handle)
         raise OSError(errno.ELOOP, "a link took the name", str(path))
     return msvcrt.open_osfhandle(handle, os.O_RDONLY)
+
+
+def _name_surrogate(attributes: int, reparse_tag: int) -> bool:
+    """Whether a Windows handle's attributes and reparse tag name another file: a
+    symlink (``IO_REPARSE_TAG_SYMLINK``) or a junction (``IO_REPARSE_TAG_MOUNT_POINT``),
+    both name surrogates. A cloud-file or deduplication tag is the file itself."""
+    return bool(attributes & 0x400) and bool(reparse_tag & 0x20000000)
 
 
 def prune_empty_parents(project_root: Path, folder: Path) -> None:
