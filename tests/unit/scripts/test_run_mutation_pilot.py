@@ -830,3 +830,21 @@ def test_the_diff_digest_ignores_paths_and_offsets_but_not_the_change(
     assert pilot.mutant_diff_digest(_DIFF.replace("None", "True")) != pilot.mutant_diff_digest(
         _DIFF
     )
+
+
+def test_a_rebaselined_floor_is_the_adjusted_rate_so_the_negative_control_enforces(
+    pilot: ModuleType,
+) -> None:
+    """#6917 review (baseline.json:165): a floor recorded from the raw rate sits below
+    the adjusted rate a pinned equivalent leaves, so losing one kill never failed it.
+    --update-baseline records the adjusted rate, and the control enforces."""
+    digest = pilot.mutant_diff_digest(_DIFF)
+    reports = _reports(pilot, update_survivors=[_EQUIVALENT])
+    reports["update-plan"]["survivor_digests"] = {_EQUIVALENT: digest}
+    reason = {"reason": "f treats None and False alike.", "diff_sha256": digest}
+    previous = {"update-plan": {"equivalent_survivors": {_EQUIVALENT: reason}}}
+
+    baseline = pilot._validate_baseline(pilot._baseline_payload(reports, previous))
+
+    assert baseline["update-plan"]["kill_rate_floor"] == 1.0
+    assert pilot.negative_control(reports["update-plan"], baseline["update-plan"]) is True
