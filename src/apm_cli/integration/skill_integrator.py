@@ -1172,8 +1172,10 @@ class SkillIntegrator(BaseIntegrator):
         )
         if unfiltered:
             name_filter = skill_subset = skill_pairing = None
-        if not sub_skills_dir.is_dir() and not has_skill_selection(skill_subset):
-            return 0, []
+        # Receipt-backed source_paths need no .apm/skills mirror (#6828).
+        if source_paths is None and not sub_skills_dir.is_dir():
+            if not has_skill_selection(skill_subset):
+                return 0, []
 
         if targets is None:
             from apm_cli.integration.targets import active_targets
