@@ -20,6 +20,10 @@ MIN_SECRET_LENGTH = 8
 # GitLab, and an empty user for Azure DevOps PATs.
 _BASIC_USERS = ("x-access-token", "oauth2", "")
 
+# Placeholder passwords a token username is sent beside (``<token>:x-oauth-basic@``):
+# the one list that makes a URL username a secret whatever its shape (#6770 FXzuI).
+_DUMMY_PASSWORDS = ("", "x-oauth-basic")
+
 _lock = threading.Lock()
 _forms: frozenset[str] = frozenset()
 _longest_first: tuple[str, ...] = ()
@@ -48,15 +52,26 @@ def register_userinfo(user: str, password: str) -> None:
     """Register URL userinfo. Either half may be the secret: a username-only
     credential (``https://<token>@host``) or a token username beside a dummy
     password (``<token>:x-oauth-basic@host``) is sent as Basic
-    ``base64("<user>:<password>")``. APM's well-known Basic users are not secret."""
+    ``base64("<user>:<password>")``. A username is a secret only beside an empty
+    or dummy password, or when it is token-shaped: an account name beside its
+    real password stays readable. APM's well-known Basic users are not secret."""
     if password:
         register_secret(password, username=user)
     if len(user) < MIN_SECRET_LENGTH or user in _BASIC_USERS:
+        return
+    if password not in _DUMMY_PASSWORDS and not _token_shaped(user):
         return
     import base64
 
     sent = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
     _register_forms(secret_forms(user) | {sent})
+
+
+def _token_shaped(value: str) -> bool:
+    """True when the redaction owner's shape rule recognises *value* as a token."""
+    from apm_cli.utils.credential_rendering import SECRET_RE
+
+    return SECRET_RE.search(value) is not None
 
 
 def _register_forms(forms: frozenset[str]) -> None:
