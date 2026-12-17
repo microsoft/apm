@@ -25,7 +25,8 @@
 Discovery starts from the project's git remote. `apm install -g` (user scope) has
 no git remote, so without the `policy-source` key user-scope installs, updates and
 uninstalls are not governed by org policy (including lifecycle
-`executables.deny_all`).
+`executables.deny_all`). The machine (admin) policy below still applies to them
+with no opt-in, including lifecycle `executables.deny_all`.
 
 - **Machine (admin) policy:** `/etc/apm/policy.yml` (Linux),
   `/Library/Application Support/apm/policy.yml` (macOS) or
