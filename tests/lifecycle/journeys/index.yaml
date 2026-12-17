@@ -3442,6 +3442,117 @@ journeys:
     oracles:
     - O5
     - O8a
+- id: E07
+  persona: enterprise
+  title: Consent covers deploy
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/approve-executables.mdx
+  - reference/cli/approve.md
+  - reference/cli/deny.md
+  fixtures:
+  - git package with a hook, a stdio MCP server, a root bin/ and a skill with its own bin/
+  steps:
+  - n: 1
+    cmd: 'serve a skill with bin/; declare executables: {}; apm install'
+    kind: edit
+    exit: 0
+    key_lines:
+    - executables parked pending approval
+    forbidden_lines:
+    - skill bin/ deployed unapproved
+    files: []
+    oracles:
+    - O4
+    - O6
+    - I4
+  - n: 2
+    cmd: apm approve --pending
+    argv:
+    - - apm
+      - approve
+      - --pending
+    kind: apm
+    exit: 0
+    key_lines:
+    - the skill bin/ is disclosed
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 3
+    cmd: apm approve <pkg>; apm install --trust-bin
+    argv:
+    - - apm
+      - approve
+      - <pkg>
+    - - apm
+      - install
+      - --trust-bin
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - hook, MCP entry and skill bin/ deployed
+    oracles:
+    - O9
+  - n: 4
+    cmd: upstream changes the hook; apm update --yes
+    kind: edit
+    exit: 0
+    key_lines:
+    - changed hook re-parked
+    forbidden_lines: []
+    files:
+    - changed hook never deploys
+    oracles:
+    - O6
+    - I4
+  - n: 5
+    cmd: upstream ships a forged skill-sources receipt; apm update --yes; apm approve <pkg>; apm install --trust-bin
+    kind: edit
+    exit: 0
+    key_lines:
+    - the skill bin/ stays disclosed and pinned
+    forbidden_lines: []
+    files:
+    - only pinned executables deploy
+    oracles:
+    - O6
+    - I4
+  - n: 6
+    cmd: apm deny <pkg>; apm install
+    argv:
+    - - apm
+      - deny
+      - <pkg>
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - every executable retired
+    oracles:
+    - O6
+    - I4
+  - n: 7
+    cmd: apm policy explain <pkg>
+    argv:
+    - - apm
+      - policy
+      - explain
+      - <pkg>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
 - id: J26
   persona: consumer
   title: Update bot on a lockfile a newer APM wrote
