@@ -520,7 +520,7 @@ def run(ctx: InstallContext) -> None:
 
         _explicit = list(expand_all("install"))
     from apm_cli.install.harness_overlay import select_personal_targets
-    from apm_cli.install.overlay_withhold import personal_state_present, warn_personal_at_risk
+    from apm_cli.install.overlay_pull_risk import personal_state_present, warn_personal_at_risk
 
     personal = select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER)
     if ctx.scope is not InstallScope.USER and (

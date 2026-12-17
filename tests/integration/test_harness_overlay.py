@@ -228,7 +228,7 @@ def test_an_install_without_overlay_state_reads_nothing_for_the_pull_risk_warnin
     import builtins
     import os
 
-    from apm_cli.install.overlay_withhold import personal_state_present
+    from apm_cli.install.overlay_pull_risk import personal_state_present
 
     repo = _repo(tmp_path / "repo")
     apm_dir = os.fspath(repo / ".git" / "apm")
