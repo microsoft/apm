@@ -23,6 +23,7 @@ from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [
+    pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.promise("P-INV-I5", "P-INV-I7", "P-LAW-team.ci_judges_team_set_only"),
 ]
