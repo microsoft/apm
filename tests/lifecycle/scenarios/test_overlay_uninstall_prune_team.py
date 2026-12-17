@@ -43,13 +43,13 @@ _EDIT = "my personal edit\n"
 # J36 (a)+(b): an edited receipt-owned file withholds the whole personal harness, so
 # the install retires no orphan of a package a teammate dropped.
 _WITHHELD = KnownFailure(
-    "#5955",
+    "#6972",
     "an edited personal file withholds the whole harness, so a dropped package's personal copies never retire",
     r"PERSONAL-ORPHAN",
 )
 # J36 (c): an unrelated uninstall retires every dead-owner personal entry, unnamed.
 _UNINSTALL_SWEEPS = KnownFailure(
-    "#5955",
+    "#6972",
     "uninstall retires another package's orphaned personal files without naming them",
     r"UNINSTALL-SWEEP",
 )

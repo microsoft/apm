@@ -169,21 +169,21 @@ steps:
 known_cells:
   - id: overlay-edit-withholds-harness-skips-retire
     law: O9
-    tracking: "#0"
+    tracking: "#6972"
     step: 6
     match: 'expected change \.claude/(rules/live\.md|skills/live/SKILL\.md) did not happen'
   - id: overlay-edit-withholds-whole-harness
     law: FORBID
-    tracking: "#0"
+    tracking: "#6972"
     step: 6
     match: Not deploying your claude
   - id: uninstall-retires-another-packages-personal-orphan
     law: O9
-    tracking: "#0"
+    tracking: "#6972"
     step: 7
     match: 'unexpected change \.claude/(rules/live\.md|skills/live/SKILL\.md)'
   - id: uninstall-retires-another-packages-personal-orphan-unannounced
     law: O6
-    tracking: "#0"
+    tracking: "#6972"
     step: 7
     match: '\.claude/(rules/live\.md|skills/live/SKILL\.md) changed but no output line announces it'
