@@ -431,7 +431,9 @@ def _remember_cover(root: Path, located, text: str) -> None:
         *(pattern for old in moved for pattern in block_patterns(text, old)),
         *map(exclude_pattern, rehomed_paths(root)),
     }
-    state = {"located": located, "paths": paths, "kept": sorted(kept)}
+    # Lines the block lacks yet (a re-home or a moved block): the first cover writes them.
+    pending = not kept <= block_patterns(text, located[1])
+    state = {"located": located, "paths": paths, "kept": sorted(kept), "pending": pending}
     memo[os.fspath(root)] = memo[os.fspath(root.resolve())] = state
 
 
@@ -441,19 +443,23 @@ def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
     only over-exclusion, which that publish settles to the receipted lines. Never a
     folder line: it would outrank a ``.gitignore`` negation (C3d). Returns why the block
     cannot take them, else ``None``. cost: one exclude read and write per batch (a
-    skill folder, or one other file) holding a path the block lacks; none otherwise."""
+    skill folder, or one other file) holding a path the block lacks, or once while lines
+    the cover keeps are not yet in the block (#6858 review); none otherwise."""
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.install.overlay_state import sync_exclude
 
     memo = invocation_memo(_COVER) or {}
     state = memo.get(os.fspath(root)) or memo.get(os.fspath(root.resolve()))
-    if state is None or not (new := set(keys) - state["paths"]):
+    if state is None:
+        return None
+    if not (new := set(keys) - state["paths"]) and not state.get("pending"):
         return None
     state["paths"] |= new
     try:
         sync_exclude(root, state["paths"], state["located"], keep=state.get("kept", ()))
     except (OSError, ValueError) as error:
         return exclude_failure(error)
+    state["pending"] = False
     return None
 
 
