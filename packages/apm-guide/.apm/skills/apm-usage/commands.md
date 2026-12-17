@@ -1028,7 +1028,7 @@ Use `apm experimental enable openclaw` to turn on OpenClaw agent runtime skill d
 
 ### Cross-client skills (`agent-skills`)
 
-Use `--target agent-skills` to deploy skills to `.agents/skills/` -- the cross-tool standard directory. This is useful when multiple clients (Codex, future tools) read from `.agents/skills/`. Unlike `--target all`, `agent-skills` must be requested explicitly: `apm install --target agent-skills` or `apm install --target all,agent-skills` for both. `apm compile --target agent-skills` is a no-op (skills-only target).
+Use `--target agent-skills` to deploy skills to `.agents/skills/` -- the cross-tool standard directory. This is useful when multiple clients (Codex, future tools) read from `.agents/skills/`. Unlike `--target all`, `agent-skills` must be requested explicitly in a project: `apm install --target agent-skills` or `apm install --target all,agent-skills` for both. With `apm install -g`, an existing `~/.agents/skills/` selects it alongside the other detected harnesses. `apm compile --target agent-skills` is a no-op (skills-only target).
 
 > **Note:** `--target agents` is **deprecated** -- it maps to `copilot` (`.github/`), not `.agents/`. Use `--target copilot` or `--target agent-skills` instead.
 
