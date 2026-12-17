@@ -15,6 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 _NAMED = "overlay-state-unreadable"
+_READS = "overlay-state-reads"
 
 
 class OverlayStateUnreadable(Exception):
@@ -150,7 +151,7 @@ def _read_state(project_root: Path) -> dict:
 
     try:
         path = state_path(project_root)
-        return {} if path is None else load_state(path)[0]
+        return {} if path is None else _remembered_state(path)
     except OverlayStateUnreadable as error:
         if _named(error.path):
             return {}
@@ -183,3 +184,31 @@ def _write_state(project_root: Path, key: str, value: object) -> Path | None:
     state_path(project_root, create=True)
     atomic_write_text(path, text)
     return path
+
+
+def _remembered_state(path: Path) -> dict:
+    """The state at *path*, read once per command while its bytes stay put (#6840: the
+    pull-risk warning reuses the receipt the overlay already read, 0 extra reads).
+
+    The memo is keyed by the file's stat token (a write replaces the file, so it misses);
+    an absent file is answered by the stat alone. Each caller gets its own copy.
+    """
+    import copy
+
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_READS)
+    if memo is None:
+        return load_state(path)[0]
+    try:
+        status = os.stat(path)
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return load_state(path)[0]
+    token = (status.st_ino, status.st_size, status.st_mtime_ns)
+    cached = memo.get(os.fspath(path))
+    if cached is None or cached[0] != token:
+        cached = (token, load_state(path)[0])
+        memo[os.fspath(path)] = cached
+    return copy.deepcopy(cached[1])
