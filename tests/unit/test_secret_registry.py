@@ -576,6 +576,26 @@ def test_a_well_known_basic_user_beside_a_password_is_never_masked(monkeypatch):
     assert _redact("user x-access-token") == "user x-access-token"
 
 
+def test_an_account_name_beside_a_real_password_stays_visible(monkeypatch):
+    """QL on #6770 FXzuI: only a username beside an empty or known-dummy password, or a
+    token-shaped one, is a secret; an account name beside its real password is not."""
+    from apm_cli.utils.secret_registry import register_userinfo
+
+    password = _random_secret()
+    register_userinfo("danielmeppiel", password)
+
+    assert _redact(f"user danielmeppiel pass {password}") == "user danielmeppiel pass [REDACTED]"
+
+
+def test_a_token_shaped_username_beside_a_real_password_is_masked(monkeypatch):
+    from apm_cli.utils.secret_registry import register_userinfo
+
+    token = "ghp_" + secrets.token_hex(18)
+    register_userinfo(token, _random_secret())
+
+    assert token not in _redact(f"user {token}")
+
+
 def test_click_echo_over_an_ascii_stream_never_writes_a_secret(monkeypatch):
     """Copilot credential_rendering:1330: Click rebuilds an ASCII stdout over its buffer."""
     import io
