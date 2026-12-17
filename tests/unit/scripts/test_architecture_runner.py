@@ -640,6 +640,7 @@ contracts-tooling-policy-content-hash
 contracts-tooling-policy-identity
 contracts-tooling-project-yaml-write-delegation
 contracts-tooling-python-artifact-membership
+contracts-tooling-recreated-root-proof-every-os
 contracts-tooling-remediation-advice
 contracts-tooling-remediation-drift-kinds
 contracts-tooling-remediation-part-importers
