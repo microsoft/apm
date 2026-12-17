@@ -77,6 +77,7 @@ class InPlaceClaim:
     path: str
     source: Source
     evidence_source: str
+    pin: bool = False  # an init pin of a skill folder: listed even if no reader saw it
 
 
 @dataclass(frozen=True)
@@ -905,16 +906,53 @@ def _in_place_claims(
     claims = []
     for key, dependency in lockfile.dependencies.items():
         local_path = getattr(dependency, "local_path", None)
-        parts = _confined_parts(local_path) if isinstance(local_path, str) else None
+        # A transitive row's local_path is relative to the package that declared it,
+        # never to the project root (deps/path_anchoring.py): it claims no root folder.
+        if getattr(dependency, "resolved_by", None) or not isinstance(local_path, str):
+            continue
+        parts = _confined_parts(local_path)
         if parts:
+            from apm_cli.deps.lockfile_pins import is_init_pin
+
+            folder = ctx.deploy_root.joinpath(*parts)
             claims.append(
                 InPlaceClaim(
-                    path=str(ctx.deploy_root.joinpath(*parts)),
+                    path=str(folder),
                     source=_apm_source(lockfile, key, ctx.scope, declared_in),
                     evidence_source=lock_path,
+                    pin=is_init_pin(dependency, lockfile) and (folder / "SKILL.md").is_file(),
                 )
             )
     return tuple(sorted(claims, key=lambda claim: claim.path))
+
+
+def in_place_item(claim: InPlaceClaim, cwd: str | None, harnesses: tuple) -> Item:
+    """An init-pinned skill folder no native reader emitted (a nested one, #6550)."""
+    path = Path(claim.path)
+    evidence = Evidence(
+        declared="yes",
+        present="yes" if path.is_dir() else "no",
+        content="not-checked",
+        evidence_source=claim.evidence_source,
+        reason=_IN_PLACE_REASON,
+    )
+    where = None
+    if cwd is not None and path.parent.is_relative_to(cwd):
+        where = path.parent.relative_to(cwd).as_posix()
+    location = Location(
+        path=claim.path, entry=None, harnesses=harnesses, targets=(), evidence=evidence
+    )
+    return Item(
+        kind="skill",
+        name=_printable(path.name),
+        scope="project",
+        source=replace(claim.source, where=where),
+        state=verdict.state(evidence),
+        locations=(location,),
+    )
+
+
+_IN_PLACE_REASON = "recorded in place by init; no install has recorded its files yet"
 
 
 def claimed_in_place(item: Item, claim: InPlaceClaim) -> Item:
@@ -932,7 +970,7 @@ def claimed_in_place(item: Item, claim: InPlaceClaim) -> Item:
                 declared="yes",
                 content="not-checked",
                 evidence_source=claim.evidence_source,
-                reason="recorded in place by init; no install has recorded its files yet",
+                reason=_IN_PLACE_REASON,
             ),
         )
         for location in item.locations

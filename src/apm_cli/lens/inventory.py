@@ -27,7 +27,14 @@ from pathlib import Path
 from typing import Any
 
 from . import verdict
-from .apm_layers import ApmLayer, PluginClaim, ScopeContext, claimed_in_place, read_layer
+from .apm_layers import (
+    ApmLayer,
+    PluginClaim,
+    ScopeContext,
+    claimed_in_place,
+    in_place_item,
+    read_layer,
+)
 from .model import (
     APM_LAYERS,
     CoverageCell,
@@ -209,6 +216,7 @@ def join(
     in_place = {
         (layer.scope, _norm(claim.path)): claim for layer in layers for claim in layer.in_place
     }
+    matched: set[int] = set()
     for native in scan.items:
         if native.source.layer in APM_LAYERS:
             continue  # only the ledger makes an APM claim
@@ -230,9 +238,16 @@ def join(
             ),
             None,
         )
+        if pin is not None:
+            matched.add(id(pin))
         items.append(
             claimed_in_place(item, pin) if pin else _judged(item, native, plugins, unreadable)
         )
+    # A pin no reader saw (a nested skill folder) is still the package's item (#6550).
+    for (scope, _), claim in in_place.items():
+        if claim.pin and id(claim) not in matched:
+            refs = _harness_refs(claim.path, scope, readers, scan_ctx or {}, seen_detected)
+            items.append(in_place_item(claim, (scan_ctx or {}).get("cwd"), refs))
     return items
 
 
