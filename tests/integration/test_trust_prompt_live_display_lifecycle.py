@@ -394,6 +394,34 @@ def test_a_yes_admits_a_native_claude_plugin_in_the_same_run(
         assert "Parked native plugin" in text
 
 
+def _claude_bin_world_after_a_yes(
+    tmp_path: Path, apm_binary_path: Path
+) -> tuple[Path, dict[str, str], Path, str]:
+    """A Claude-only plugin with bin/, installed with a yes to its whole-plugin pin."""
+    cwd, env, plugin = _claude_plugin_world(tmp_path, "project")
+    tool = plugin / "bin" / "clawd-tool"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\necho clawd\n", encoding="ascii")
+    tool.chmod(0o755)
+    run = _answering(apm_binary_path, ("install",), cwd, env, b"y\n", (_QUESTION,), _HOLD_S)
+    text = " ".join(_ANSI.sub(b"", run.output).decode("utf-8", "replace").split())
+    assert run.code == 0, text
+    return cwd, env, plugin, text
+
+
+def _apm(binary: Path, cwd: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        (str(binary), *args),
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+
+
 def test_a_yes_to_a_claude_only_plugin_with_bin_records_it_deployed_not_parked(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -403,16 +431,8 @@ def test_a_yes_to_a_claude_only_plugin_with_bin_records_it_deployed_not_parked(
     ``gated_pending_approval`` and the summary said the executables were parked while
     Claude had them enabled. The final native verdict owns the lock row and summary.
     """
-    cwd, env, plugin = _claude_plugin_world(tmp_path, "project")
-    tool = plugin / "bin" / "clawd-tool"
-    tool.parent.mkdir()
-    tool.write_text("#!/bin/sh\necho clawd\n", encoding="ascii")
-    tool.chmod(0o755)
+    cwd, _env, _plugin, text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
 
-    run = _answering(apm_binary_path, ("install",), cwd, env, b"y\n", (_QUESTION,), _HOLD_S)
-
-    text = " ".join(_ANSI.sub(b"", run.output).decode("utf-8", "replace").split())
-    assert run.code == 0, text
     declared = json.loads((cwd / ".claude" / "settings.json").read_text(encoding="utf-8"))
     enabled = {
         key: value
@@ -423,6 +443,46 @@ def test_a_yes_to_a_claude_only_plugin_with_bin_records_it_deployed_not_parked(
     (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
     assert row.get("exec_status") == "deployed", row
     assert "parked" not in text.lower(), text
+
+
+def test_a_frozen_replay_accepts_the_whole_claude_plugin_lock_it_wrote(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6825 review (FcO7P): install and replay take ONE routing decision.
+
+    The yes records the Claude-only plugin deployed; an unchanged ``--frozen``
+    replay must reach the same verdict and keep the lock byte for byte. A bin/
+    change after the pin is still stale: the pin stays bound to the content.
+    """
+    cwd, env, plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    lock = cwd / "apm.lock.yaml"
+    before = lock.read_bytes()
+
+    frozen = _apm(apm_binary_path, cwd, env, "install", "--frozen")
+
+    assert frozen.returncode == 0, frozen.stdout + frozen.stderr
+    assert lock.read_bytes() == before
+
+    (plugin / "bin" / "clawd-tool").write_text("#!/bin/sh\necho changed\n", encoding="ascii")
+    changed = _apm(apm_binary_path, cwd, env, "install", "--frozen")
+
+    assert changed.returncode != 0, changed.stdout + changed.stderr
+    assert lock.read_bytes() == before
+
+
+def test_audit_ci_accepts_the_whole_claude_plugin_lock_install_wrote(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6825 review (FcO7P): ``audit --ci`` is the other replay of the recorded verdict.
+
+    Policy is consulted (no ``--no-policy``): only then does audit compare the
+    locked exec status with the gate's decision now.
+    """
+    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+
+    audit = _apm(apm_binary_path, cwd, env, "audit", "--ci")
+
+    assert audit.returncode == 0, audit.stdout + audit.stderr
 
 
 def test_a_hook_parked_at_the_write_never_downgrades_a_deny_in_the_lock(

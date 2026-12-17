@@ -52,8 +52,10 @@
     "tests/unit/copilot_plugins/test_pr2705_folds.py::test_a_late_native_deny_records_denied_never_pending",
     "tests/unit/install/test_claude_native_registration.py::test_a_sealed_image_refusal_mid_registration_restores_earlier_changes",
     "tests/unit/install/test_write_time_exec_status.py::test_a_write_time_rebuild_never_plans_a_file_the_preflight_never_saw",
-    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_yes_to_a_claude_only_plugin_with_bin_records_it_deployed_not_parked"
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_yes_to_a_claude_only_plugin_with_bin_records_it_deployed_not_parked",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_frozen_replay_accepts_the_whole_claude_plugin_lock_it_wrote",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_audit_ci_accepts_the_whole_claude_plugin_lock_install_wrote"
   ],
-  "why_missed": "no lifecycle cell drives an interactive prompt under a pty while a phase TUI is live; the cell matrix covered only non-native hook packages; and multi-dependency prompts and marketplace native formats; the approval gate checked admission but not the bytes at write time, per route",
+  "why_missed": "no lifecycle cell drives an interactive prompt under a pty while a phase TUI is live; the cell matrix covered only non-native hook packages; and multi-dependency prompts and marketplace native formats; the approval gate checked admission but not the bytes at write time, per route; replay re-derived the routing decision independently of install, so no oracle compared the recorded exec status with the replayed one (#6825)",
   "negative_control": "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_non_interactive_install_parks_without_a_question"
 }
