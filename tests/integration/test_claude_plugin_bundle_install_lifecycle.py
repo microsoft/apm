@@ -380,26 +380,34 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
 
 
 _SHARE = re.compile(
-    r"apm\.yml:\n(?P<block>  dependencies:\n    apm:\n      - (?P<entry>\S+))\n"
+    r"apm\.yml:\n(?P<block>  dependencies:\n    apm:\n      - [^\n]+)\n"
     r"then run '(?P<command>apm install)' to install the bundle\.$",
     re.MULTILINE,
 )
+_ARCHIVE_SHARE = re.compile(
+    r"Share with: extract (?P<archive>\S+) with an archive tool, then declare the extracted "
+    r"folder that holds plugin\.json under dependencies\.apm in the consumer's apm\.yml; "
+    r"then run '(?P<command>apm install)' to install the bundle\."
+)
 
 
+@pytest.mark.parametrize("out_dir", ["shared", "release #1"])
 def test_the_pack_share_line_runs_verbatim_to_a_native_plugin(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, out_dir: str
 ) -> None:
     """#6823: `apm pack --format claude-plugin` prints the declared route. Its apm.yml lines,
-    pasted as printed, and its command, run as printed, load a native, listed plugin."""
+    pasted as printed, and its command, run as printed, load a native, listed plugin; a
+    path YAML would cut at `#` is printed quoted (#6873)."""
     world = _World(tmp_path / "world", apm_binary_path)
     source = world.work / "source"
     world.pack(hooked=True)  # writes the source project
-    shared = world.work / "shared"
+    shared = world.work / out_dir
     packed = world.apm(source, "pack", "--format", "claude-plugin", "-o", str(shared))
     assert packed.returncode == 0, _evidence(packed)
     share = _SHARE.search(packed.stdout + packed.stderr)
     assert share, _evidence(packed)
-    assert Path(share["entry"]).is_dir(), share["entry"]
+    (entry,) = yaml.safe_load(share["block"])["dependencies"]["apm"]
+    assert Path(entry).is_dir(), entry
     consumer = world.project("consumer")
     manifest = consumer / "apm.yml"
     manifest.write_text(
@@ -416,6 +424,42 @@ def test_the_pack_share_line_runs_verbatim_to_a_native_plugin(
     assert (
         "pack-mcp" in json.loads((plugin / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
     )
+    assert _enabled(consumer / ".claude" / "settings.json"), _evidence(installed)
+    listed = world.apm(consumer, "list")
+    assert _PLUGIN in listed.stdout, _evidence(listed)
+
+
+def test_the_archive_share_line_runs_as_printed_to_a_native_plugin(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6873: `--archive` prints the extract-then-declare route, never the archive as a
+    dependency. Followed as printed, it loads a native, listed plugin."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    source = world.work / "source"
+    world.pack(hooked=True)
+    packed = world.apm(
+        source, "pack", "--format", "claude-plugin", "--archive", "-o", str(world.work / "shared")
+    )
+    assert packed.returncode == 0, _evidence(packed)
+    share = _ARCHIVE_SHARE.search(" ".join(f"{packed.stdout}\n{packed.stderr}".split()))
+    assert share, _evidence(packed)
+    assert "dependencies:" not in packed.stdout + packed.stderr, _evidence(packed)
+    consumer = world.project("consumer")
+    extracted = world.work / "extracted"
+    with zipfile.ZipFile(share["archive"]) as archive:  # "extract with an archive tool"
+        archive.extractall(extracted)
+    (marker,) = extracted.rglob(".claude-plugin/plugin.json")
+    folder = marker.parent.parent  # "the extracted folder that holds plugin.json"
+    manifest = consumer / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.setdefault("dependencies", {})["apm"] = [str(folder)]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+    installed = world.apm(consumer, *share["command"].split()[1:])
+
+    assert installed.returncode == 0, _evidence(installed)
+    plugin = consumer / ".agents" / "plugins" / _PLUGIN
+    assert (plugin / "skills" / "s" / "SKILL.md").is_file(), _evidence(installed)
     assert _enabled(consumer / ".claude" / "settings.json"), _evidence(installed)
     listed = world.apm(consumer, "list")
     assert _PLUGIN in listed.stdout, _evidence(listed)
