@@ -139,7 +139,7 @@ _ON_WINDOWS_RELEASED_0_40 = (
 WINDOWS_FAULT_BASELINE = KnownFailure(
     "#6332",
     "on Windows the producer baseline refuses on a recreated root, so exit parity hides U3",
-    r"producer baseline 'install' by \S+ exit 1",
+    r"(?s)producer baseline 'install' by \S+ exit 1:.*appears to have been recreated",
 )
 _ON_WINDOWS_FAULT_AS_U2 = (
     WINDOWS_FAULT_BASELINE.mark() if sys.platform == "win32" else (lambda test: test)
@@ -291,9 +291,21 @@ def test_a_candidate_that_needs_git_from_home_turns_the_home_cell_red(tmp_path: 
 
 
 def _fault_control_message(cell: Cell, problems: list[str]) -> str:
-    """Why the fault's U3 'install' finding is missing: the producer baseline's exit."""
+    """Why the fault's U3 'install' finding is missing. The producer baseline is named,
+    with its output, only when it refused its recreated root (#6332) and the output
+    oracle passed it; any other exit leaves the #6332 cell unmatched, so it turns red."""
     baseline = cell.baseline.step("install")
-    head = f"producer baseline 'install' by {cell.producer.label} exit {baseline.returncode}"
+    if (
+        baseline.returncode != 0
+        and baseline.oracle_error is None
+        and "appears to have been recreated" in baseline.output
+    ):
+        head = (
+            f"producer baseline 'install' by {cell.producer.label} exit {baseline.returncode}:"
+            f" {baseline.output}"
+        )
+    else:
+        head = f"no #6332 baseline refusal (baseline 'install' exit {baseline.returncode})"
     return "\n".join([head, *problems])
 
 
