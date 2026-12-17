@@ -23,17 +23,31 @@ def gather_team_inputs(
     """Return ``(lock_records, tracked_root_markers)`` for *project_root*.
 
     ``(None, None)`` outside git. ``lock_records`` is ``None`` when ``HEAD``
-    holds no readable ``apm.lock.yaml`` (uncommitted, unborn ``HEAD``, or a
-    lock this APM cannot parse); the regular lock gate still judges the
-    working-tree lock, so callers keep today's behaviour.
+    holds no ``apm.lock.yaml`` (uncommitted, or an unborn ``HEAD``); the regular
+    lock gate still judges the working-tree lock, so callers keep today's behaviour.
+
+    Raises :class:`TeamInputsUnknown` when the inputs exist but cannot be read: a
+    checkout (a ``.git`` is there) where git cannot run or report what it tracks,
+    or a committed lock this APM cannot parse. The team is then unknown, never
+    guessed from what could be read (QL on #6616).
     """
     from apm_cli.core.target_detection import SIGNAL_WHITELIST
-    from apm_cli.install.overlay_state import git_dir, tracked_paths
+    from apm_cli.install.overlay_state import TrackingUnknownError, git_dir, tracked_paths
+    from apm_cli.utils.paths import nearest_git_entry
 
     if git_dir(project_root) is None:
+        if nearest_git_entry(Path(project_root).resolve()) is not None:
+            raise TeamInputsUnknown("git could not run in this checkout")
         return None, None
-    markers = tracked_paths(project_root, (path for _target, _kind, path in SIGNAL_WHITELIST))
+    try:
+        markers = tracked_paths(project_root, (path for _target, _kind, path in SIGNAL_WHITELIST))
+    except TrackingUnknownError as unknown:
+        raise TeamInputsUnknown(f"git could not report what it tracks ({unknown})") from unknown
     return _committed_lock_records(project_root), markers
+
+
+class TeamInputsUnknown(Exception):
+    """The team's inputs exist but cannot be read: the team set is unknown (#5955)."""
 
 
 def _committed_lock_records(project_root: Path) -> dict[str, DeploymentRecord] | None:
@@ -47,8 +61,8 @@ def _committed_lock_records(project_root: Path) -> dict[str, DeploymentRecord] |
         return None
     try:
         lock = LockFile.from_yaml(done.stdout.decode("utf-8"))
-    except (ValueError, LockfileRefusal):
-        return None
+    except (ValueError, LockfileRefusal) as error:
+        raise TeamInputsUnknown("the committed apm.lock.yaml cannot be read") from error
     ledger = lock.deployment_ledger
     return dict(ledger.records) if ledger is not None else {}
 

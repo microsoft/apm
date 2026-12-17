@@ -51,13 +51,37 @@ def _split(project_root, package, explicit, *, user_scope: bool):
     inferred = None
     if manifest_target is None and project_root is not None and not user_scope:
         from apm_cli.core.team_inference import infer_team_set
-        from apm_cli.core.team_inputs import gather_team_inputs
+        from apm_cli.core.team_inputs import TeamInputsUnknown, gather_team_inputs
 
-        inferred = infer_team_set(*gather_team_inputs(Path(project_root)))
+        try:
+            inferred = infer_team_set(*gather_team_inputs(Path(project_root)))
+        except TeamInputsUnknown as unknown:
+            # Never a guessed team: legacy mode has no personal harness, so no
+            # personal file is written this run (QL condition 2 on #6616).
+            _name_unknown_team(Path(project_root), str(unknown))
     split = split_declared_targets(
         manifest_target, explicit, inferred=inferred, user_scope=user_scope
     )
     return inferred, split
+
+
+_NAMED_UNKNOWN: set[str] = set()
+
+
+def _name_unknown_team(project_root: Path, reason: str) -> None:
+    """Say once per project and process that the team could not be inferred."""
+    key = project_root.resolve().as_posix()
+    if key in _NAMED_UNKNOWN:
+        return
+    _NAMED_UNKNOWN.add(key)
+    from apm_cli.utils.console import _rich_warning
+
+    _rich_warning(
+        f"The team's harnesses could not be inferred ({reason}), so no personal "
+        "harness files are written this run. Declare the team in apm.yml targets:, "
+        "or let git read the checkout, then install again.",
+        symbol="warning",
+    )
 
 
 def manifest_split(
