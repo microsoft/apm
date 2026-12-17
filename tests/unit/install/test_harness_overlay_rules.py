@@ -570,3 +570,18 @@ def test_a_failed_personal_edit_never_restores_into_a_linked_info_folder(tmp_pat
 
     assert (elsewhere / "exclude").read_bytes() == b"# edited elsewhere\n"
     assert sorted(p.name for p in elsewhere.iterdir()) == ["exclude"]
+
+
+def test_a_folder_is_tracked_only_when_git_lists_a_file_under_it() -> None:
+    """#6836 FWc7j: the tracked set is judged by folder membership built once; a folder
+    holding a listed file is tracked, a look-alike sibling prefix never is."""
+    from apm_cli.install.overlay_state import tracked_among
+
+    listed = {".cursor/rules/a.mdc", ".agents/skills/review/SKILL.md"}
+    wanted = [".cursor/rules", ".cursor/rule", ".agents/skills/", ".cursor/rules/a.mdc", ".codex/x"]
+
+    assert tracked_among(wanted, listed) == {
+        ".cursor/rules",
+        ".agents/skills/",
+        ".cursor/rules/a.mdc",
+    }

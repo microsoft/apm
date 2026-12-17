@@ -132,11 +132,18 @@ def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     listed = _ls_files(project_root, wanted)
     if listed is None:
         return frozenset()  # outside any repository nothing is tracked
-    return frozenset(
-        path
-        for path in wanted
-        if path in listed or any(item.startswith(path.rstrip("/") + "/") for item in listed)
-    )
+    return tracked_among(wanted, listed)
+
+
+def tracked_among(wanted, listed) -> frozenset[str]:
+    """The *wanted* paths git *listed*: a file listed itself, or a folder holding a listed
+    file (#6836 FWc7j). cost: the listed paths' folders are built once, then one set
+    lookup per candidate (was a scan of every listed path per candidate)."""
+    folders: set[str] = set()
+    for item in listed:
+        parts = item.split("/")[:-1]
+        folders.update("/".join(parts[:end]) for end in range(1, len(parts) + 1))
+    return frozenset(path for path in wanted if path in listed or path.rstrip("/") in folders)
 
 
 class TrackingUnknownError(Exception):
