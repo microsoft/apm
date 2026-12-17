@@ -807,18 +807,28 @@ def apm_owned_reference(plugin_root: Path) -> str | None:
 
 
 def _sealed_apm_owned_reference(root: Path, members: tuple[str, ...]) -> str | None:
-    """:func:`apm_owned_reference` over the sealed *members*, surface by surface."""
+    """:func:`apm_owned_reference` over the sealed *members*, surface by surface.
+
+    Each member is read from its seal: the plugin's own binding, else the image seal
+    that verified it (a change since raises the sealed-image refusal). A listed member
+    with neither is unproven and refuses the plugin, never skipped and never read live.
+    """
     from apm_cli.utils.sealed_files import sealed
+    from apm_cli.utils.sealed_probe import verified_bytes
 
     relatives = sorted(Path(member).as_posix() for member in members)
     for name in _NATIVE_SURFACES:
         for relative in (r for r in relatives if r == name or r.startswith(f"{name}/")):
             data = sealed(root / relative)
+            if data is None:
+                data = verified_bytes(root / relative)
+            if data is None:
+                return f"sealed bytes missing for {relative}"
             try:
-                text = data.decode("utf-8") if data is not None else None
+                text = data.decode("utf-8")
             except UnicodeDecodeError:
                 continue
-            match = None if text is None else _APM_OWNED_REFERENCE.search(text)
+            match = _APM_OWNED_REFERENCE.search(text)
             if match:
                 return f"{relative} references '{match.group(1)}'"
     return None

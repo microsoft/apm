@@ -6,6 +6,7 @@ decision for one dependency-declared MCP server or hook file.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -1478,3 +1479,47 @@ def test_an_apm_owned_reference_parks_and_a_benign_pinned_plugin_admits(
     # Judging never touches either source tree.
     assert (plugin / "hooks" / "run-hook.cmd").read_text(encoding="utf-8") == _SEALED_HOOK
     assert (benign / "hooks" / "run-hook.cmd").read_text(encoding="utf-8") == "exec true\n"
+
+
+def test_an_image_sealed_plugin_is_classified_on_its_verified_members(tmp_path: Path) -> None:
+    """#6910 review (L1): a plugin already under an image seal binds no bytes of its own
+    (the image seal verifies them), so the classifier reads each member through the
+    image seal; a member it cannot verify is never skipped."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+    from apm_cli.utils import sealed_files
+
+    plugin, hook, effective = _sealed_pinned_plugin(tmp_path)
+    digests = {
+        path.relative_to(plugin).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in plugin.rglob("*")
+        if path.is_file()
+    }
+    with invocation_scope():
+        sealed_files.seal_image(plugin, {}, digests, owner="probe")
+        seal_native_plugin(plugin)
+        verdict = admit_native_plugin(effective, (PKG,), plugin)
+
+    assert hook.read_text(encoding="utf-8") == _SEALED_HOOK
+    assert (verdict.allowed, verdict.reason) == (False, "apm-owned-reference"), verdict
+
+
+def test_a_sealed_member_without_sealed_bytes_is_refused_not_skipped(tmp_path: Path) -> None:
+    """#6910 review (QL, defence in depth): the seal lists a member whose verified bytes
+    are gone (the store was reset after the seal). The classifier never skips it and
+    never falls back to a live read: the plugin is refused, naming the member."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+    from apm_cli.utils import sealed_files
+
+    plugin, hook, effective = _sealed_pinned_plugin(tmp_path, "exec true\n")
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        sealed_files.reset()  # the bytes store diverges from the seal's member list
+        verdict = admit_native_plugin(effective, (PKG,), plugin)
+
+    assert hook.read_text(encoding="utf-8") == "exec true\n"
+    assert verdict.allowed is False, verdict
+    assert "sealed bytes missing for" in (verdict.detail or ""), verdict
