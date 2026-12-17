@@ -149,9 +149,11 @@ def _rendered_exclude(
 ) -> tuple[str, str, list]:
     """The exclude file's text now, its text with this worktree's block set to *files*,
     and the worktree roots this checkout was saved under before a move."""
+    from apm_cli.compilation.personal_instructions import PERSONAL_INSTRUCTIONS_KEY
     from apm_cli.install.overlay_state import (
         _moved_worktrees,
         _owned_by,
+        _read_state,
         _receipt_files,
         _root_identity,
     )
@@ -171,7 +173,13 @@ def _rendered_exclude(
         from apm_cli.install.overlay_rehome import orphan_paths
 
         others += orphan_paths(project_root, identity, offset)
-    rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
+    # The personal instruction files compile writes (#6672), kept by worktree path.
+    section = _read_state(project_root).get(PERSONAL_INSTRUCTIONS_KEY)
+    recorded = section.get("files") if isinstance(section, dict) else None
+    instructions = set(recorded) if isinstance(recorded, dict) else set()
+    rooted = sorted(
+        {*others, *instructions, *(path if offset == "." else f"{offset}/{path}" for path in files)}
+    )
     try:  # no newline translation, no decode loss: foreign bytes keep every byte (FERjR)
         data = exclude_bytes(exclude)  # a linked info folder or file is refused (FN7M0)
         existing = data.decode("utf-8", errors="surrogateescape")
