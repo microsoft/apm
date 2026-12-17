@@ -50,7 +50,6 @@ steps:
       - git add -A
       - git -c maintenance.auto=false -c gc.auto=0 commit -qm "team CLAUDE.md"
     exit: 0
-    hint: {from: 2, advice: apm compile}
     git_clean: true
     key_lines: ["Generated 1 CLAUDE.md file (imports AGENTS.md)"]
     file_lines: {AGENTS.md: [Hand-written by the team.]}
@@ -317,12 +316,6 @@ known_cells:
     tracking: "#6976"
     step: 10
     match: '\.gitattributes'
-  # S4
-  - id: install-hint-names-a-refused-compile
-    law: FORBID
-    tracking: "#6976"
-    step: 10
-    match: 'Run ''apm compile'''
   # stopgap #6609: owner F2 (J35 PR); re-point to the fix PR when it opens
   - id: bot-targets-line-names-nothing
     law: KEY
@@ -377,12 +370,6 @@ known_cells:
     tracking: "#6609"
     step: 30
     match: 'style\.md'
-  # S4
-  - id: uninstall-hint-names-a-refused-compile
-    law: FORBID
-    tracking: "#6976"
-    step: 30
-    match: 'Run ''apm compile'''
   # stopgap #6609: owner F1b (dead-owner PR); re-point to the fix PR when it opens
   - id: teammate-install-never-retires-personal-copies-after-uninstall
     law: O9
