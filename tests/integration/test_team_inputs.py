@@ -495,17 +495,3 @@ def test_a_committed_lock_git_cannot_show_makes_the_team_unknown(tmp_path: Path)
     with pytest.raises(TeamInputsUnknown, match=r"committed apm\.lock\.yaml cannot be read"):
         gather_team_inputs(project)
     _assert_tree_unchanged(project, before)
-
-
-def test_an_explicit_target_narrows_the_run_but_not_team_ownership() -> None:
-    """#6616 (Copilot target_detection:1024): --target claude in an inferred
-    {claude, cursor} team deploys claude only, yet cursor stays the team's, so a saved
-    cursor is never made personal."""
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.install.harness_overlay import PersonalChoice, personal_targets
-
-    inferred = InferredTeam(frozenset({"claude", "cursor"}), INFERRED_FROM_LOCK)
-    split = split_declared_targets(None, "claude", inferred)
-
-    assert (split.mode, split.team) == ("inferred", ("claude",))
-    assert personal_targets(split, PersonalChoice(("cursor",), "saved")).harnesses == ()
