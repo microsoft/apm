@@ -1274,6 +1274,46 @@ def test_the_pre_write_cover_after_a_folder_swap_covers_the_other_projects_files
     assert "b/.cursor/only-p.mdc" not in status and "b/.cursor/x.mdc" not in status, status
 
 
+def test_the_pre_write_cover_after_a_folder_swap_covers_the_installing_projects_own_files(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6858 review, FYW7o): P (a/) and Q (b/) swap folders, and Q holds a file P
+    never had. Q's run only rewrites its already-receipted files (no new name), so the
+    cover must still write Q's own lines at its new folder: Q's unique file is excluded
+    before Q's receipt is published, and a run that stops there leaves nothing stageable."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name, only_q = ".cursor/x.mdc", ".cursor/only-q.mdc"
+    overlay.save_receipt(p_dir, {name: _written(p_dir, name)})
+    q_entries = {
+        name: _written(q_dir, name, "theirs\n"),
+        only_q: _written(q_dir, only_q, "q only\n"),
+    }
+    overlay.save_receipt(q_dir, q_entries)
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    q_now = repo / "a"
+    from types import SimpleNamespace
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
+
+    with invocation_scope():  # Q's install rewrites only its receipted files, then stops
+        assert establish_exclude(SimpleNamespace(project_root=q_now)) is None
+        assert cover_personal(q_now, [name, only_q]) is None
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "a/.cursor/only-q.mdc" not in status and "a/.cursor/x.mdc" not in status, status
+
+
 def test_an_interrupted_install_then_a_checkout_move_keeps_the_covered_file_excluded(
     tmp_path: Path, home: Path
 ) -> None:
