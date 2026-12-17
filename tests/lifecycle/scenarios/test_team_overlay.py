@@ -3833,3 +3833,29 @@ def test_a_moved_monorepo_clone_still_retires_the_sibling_projects_personal_file
     assert removed.returncode == 0, args
     left = [p for p in api_files if (moved / p).exists()]
     assert left == [], (left, args)
+
+
+def test_a_regular_file_at_the_state_folder_never_hangs_the_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #6836 FWc72 (#6628 item 5): with .git/apm a regular file, no aside name beside the
+    # record can be examined. The search is bounded and offers no command; the install
+    # continues with the personal layer disabled under one [!], and nothing is moved.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    state_dir = bob.project / ".git" / "apm"
+    if state_dir.exists():
+        shutil.rmtree(state_dir)
+    state_dir.write_bytes(b"not a folder\n")
+    monkeypatch.setattr(driver, "TIMEOUT_SECONDS", 60.0)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    warned = _warned(result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert len(warned) == 1, (warned, args)
+    assert state_dir.read_bytes() == b"not a folder\n", args
+    assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
