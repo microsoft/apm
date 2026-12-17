@@ -1032,6 +1032,48 @@ def test_an_install_refused_after_the_team_adds_claude_keeps_its_personal_file(
     assert personal.instruction_paths(project) == []
 
 
+def test_a_returning_projects_remove_keeps_its_orphaned_files_and_names_them_once(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """QL on #6841 (FVv27): P's rows were orphaned while it was away; back at c/, its
+    receipt carries them (load) and `targets remove --local` (a retire keeping nothing)
+    keeps every orphaned file, still git-excluded, named once, never silently dropped."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    shared, only_p = ".cursor/x.mdc", ".cursor/only-p.mdc"
+    p_shared, p_only = _written(p_dir, shared), _written(p_dir, only_p, "only mine\n")
+    q_shared = _written(q_dir, shared, "theirs\n")
+    overlay.save_receipt(p_dir, {shared: p_shared, only_p: p_only})
+    overlay.save_receipt(q_dir, {shared: q_shared})
+    away = tmp_path / "away"
+    p_dir.rename(away)
+    q_dir.rename(repo / "a")
+    overlay.save_receipt(repo / "a", {shared: q_shared})  # Q orphans P's rows
+    away.rename(repo / "c")
+    p_now = repo / "c"
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    capsys.readouterr()
+
+    loaded = overlay.load_receipt(p_now)
+    result = overlay.retire_personal(p_now, keep=[])
+    again = overlay.retire_personal(p_now, keep=list(overlay.load_receipt(p_now)))
+
+    assert set(loaded) == {shared, only_p}
+    assert result.deleted == () and again.deleted == ()
+    assert (p_now / shared).read_text(encoding="utf-8") == "mine\n"
+    assert (p_now / only_p).read_text(encoding="utf-8") == "only mine\n"
+    text = state.read_text(encoding="utf-8")
+    assert p_shared.sha256 in text and p_only.sha256 in text, text
+    for path in ("c/.cursor/x.mdc", "c/.cursor/only-p.mdc"):
+        ignored = subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", path])
+        assert ignored.returncode == 0, path
+    out = capsys.readouterr()
+    said = [line for line in (out.out + out.err).splitlines() if "Kept" in line]
+    assert len(said) == 1 and only_p in said[0] and shared in said[0], (out.out, out.err)
+
+
 def test_two_monorepo_projects_that_swap_folders_each_keep_rows_identity_and_exclusion(
     tmp_path: Path, home: Path
 ) -> None:
