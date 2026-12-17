@@ -1661,52 +1661,52 @@
     },
     "install-noop-native-plugin": {
       "fs.files_written": {
-        "budget": 8,
-        "measured": 7,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 8; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 12,
+        "measured": 12,
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 8; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "pr": "#6824"
       },
       "fs.hash_objects": {
-        "budget": 32,
-        "measured": 30,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 37; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 788,
+        "measured": 788,
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 32; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "pr": "#6824"
       },
       "fs.hashed_bytes": {
-        "budget": 1916,
-        "measured": 1824,
-        "reason": "1736 -> 1824: harnesses enter apm_cli.entrypoint.main through the shipped console (#6346), so the count includes the entrypoint's verified-state record and replay (apm_cli/entrypoint.py verdict_record.replay/recording); this row landed in parallel with #6346 and was measured without it; non-editable Linux PR CI Lifecycle Smoke Shard 2 job 152683226280 at main 48fbefd16",
-        "pr": "#6346"
+        "budget": 180606,
+        "measured": 180606,
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 1916; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "pr": "#6824"
       },
       "fs.lockfile_reads": {
-        "budget": 15,
-        "measured": 14,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 17; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 18,
+        "measured": 18,
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 15; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "pr": "#6824"
       },
       "fs.lstat_calls": {
-        "budget": 404,
-        "measured": 384,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 431; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 633,
+        "measured": 633,
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 404; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "pr": "#6824"
       },
       "fs.open_reads": {
-        "budget": 128,
-        "measured": 121,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 152; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 184,
+        "measured": 184,
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 128; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "pr": "#6824"
       },
       "fs.realpath_calls": {
-        "budget": 70,
-        "measured": 66,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 74; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 90,
+        "measured": 90,
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 70; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "pr": "#6824"
       },
       "fs.scandir_calls": {
-        "budget": 79,
-        "measured": 75,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 115; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 111,
+        "measured": 111,
+        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); was budget 79; the next install is a record hit within the old budget (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); #6332 item 3 cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153934310914 at 3600dffe",
+        "pr": "#6824"
       },
       "fs.stat_calls": {
         "budget": 626,
