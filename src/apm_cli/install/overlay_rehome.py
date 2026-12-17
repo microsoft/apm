@@ -31,9 +31,12 @@ def rehome_displaced(
     project's rows and root move there, so this save neither overwrites its row
     nor drops its root or exclude line.
 
+    A verified swap re-homes the other project even when this save is empty (its last
+    output retired), so that project's files never drop out of the exclude block.
     A displaced project found anywhere else is never dropped: when this save is
     *writing* rows (so it takes that root), its rows and root become *orphans*, kept with their exclude lines (over-excluding is the safe
-    side) and named once; its own next save reclaims them by root identity.
+    side) and named once; its own next save reclaims them by root identity. An empty
+    save claims no root, so it leaves an unverified displacement as it is.
 
     cost: one stat, only on the first save after a move into a recorded folder.
     """
@@ -42,7 +45,7 @@ def rehome_displaced(
     kept = [o for o in orphans or () if isinstance(o, dict) and o.get("root") != identity]
     here = project_root.resolve().as_posix()
     displaced = [ident for root, ident in roots.items() if root == here and ident != identity]
-    if not displaced or not writing:  # an empty save claims no root (it keeps theirs)
+    if not displaced:
         return dict(previous), dict(roots), kept
     moved = None
     if recorded is not None and recorded != offset:
@@ -55,6 +58,8 @@ def rehome_displaced(
         except OSError:
             moved = None
     if moved is None:
+        if not writing:  # an empty save claims no root (it keeps theirs)
+            return dict(previous), dict(roots), kept
         return _orphaned(previous, roots, displaced, kept, here)
     old = "" if offset == "." else offset + "/"
     new = "" if recorded == "." else recorded + "/"
