@@ -87,3 +87,38 @@ def test_an_absent_receipted_file_is_missing_on_windows(tmp_path: Path) -> None:
     outcome = pinned_delete._retire_windows(tmp_path / "gone.md", "0" * 64)
 
     assert outcome == "missing"
+
+
+def test_an_unchanged_file_is_deleted_when_the_path_stat_lags_the_handle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6868 (t4a Windows red): on NTFS a path stat may come from a lazily updated
+    directory entry. The recheck compares a handle stat with the handle stat the
+    token came from, so an unchanged file is retired, never kept as 'edited'."""
+    import os
+
+    target = tmp_path / "SKILL.md"
+    target.write_bytes(b"receipted bytes\n")
+    real_lstat = os.lstat
+
+    class _Stale:
+        def __init__(self, status: os.stat_result) -> None:
+            self._status = status
+
+        def __getattr__(self, name: str):
+            if name == "st_mtime_ns":
+                return self._status.st_mtime_ns - 1_000_000_000  # the lagging entry
+            return getattr(self._status, name)
+
+    def lagging_lstat(path, *args, **kwargs):
+        status = real_lstat(path, *args, **kwargs)
+        return _Stale(status) if os.fspath(path) == os.fspath(target) else status
+
+    monkeypatch.setattr(os, "lstat", lagging_lstat)
+
+    outcome = pinned_delete._retire_windows(
+        target, hashlib.sha256(b"receipted bytes\n").hexdigest()
+    )
+
+    assert outcome == "deleted"
+    assert not target.exists()
