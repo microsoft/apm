@@ -3726,3 +3726,31 @@ def test_a_home_harness_installed_after_a_team_only_install_is_never_replayed_pa
     (bob.home / ".cursor").mkdir()
 
     assert _replay_refusal(bob, policy_constrains=False) == "personal harness detected"
+
+
+@pytest.mark.parametrize("command", ["list", "audit"])
+def test_a_fifo_commondir_never_hangs_the_personal_receipt_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    # #6628 FTFQi (#6608 follow-up): a linked worktree's <git-dir>/commondir replaced by a
+    # FIFO. The receipt read (overlay_state._git_identity) opens it non-blocking and
+    # regular-only, so the command finishes instead of hanging; the driver timeout bounds
+    # the red run.
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs are POSIX")
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    assert bob.apm("install").returncode == 0
+    wt = _linked_worktree(bob, tmp_path)
+    assert wt.apm("install").returncode == 0
+    own = wt.project / wt.git("rev-parse", "--git-dir").stdout.strip()
+    (own / "commondir").unlink()
+    os.mkfifo(own / "commondir")
+    monkeypatch.setattr(driver, "TIMEOUT_SECONDS", 60.0)
+
+    result = wt.apm(command)
+
+    args = _args(wt, result)
+    assert result.returncode == 0, args
+    assert "Traceback" not in result.stdout + result.stderr, args
