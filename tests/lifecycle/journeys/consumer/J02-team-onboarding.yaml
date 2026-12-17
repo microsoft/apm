@@ -24,7 +24,7 @@ steps:
       commands: [apm install --frozen]
       output: ["[i] Deployed files verified against apm.lock.yaml."]
     files: [apm_modules/]
-    key_lines: ["[*] Installed 2 APM dependencies", "[i] Deployed files verified against apm.lock.yaml."]
+    key_lines: ["[+] Up to date: 2 packages -> claude (team), copilot (team)", "[i] Deployed files verified against apm.lock.yaml."]
     forbidden_lines: ["[!]", Skipped inactive experimental resolver]
   - n: 3
     run: [apm audit]
@@ -57,3 +57,9 @@ harness_variants:
     # The frozen replay repeats the unsupported-primitive report for the package's agents.
     2:
       forbidden_lines: ["[x]", Skipped inactive experimental resolver]
+      # A held warning keeps the compact transcript, never the one-liner (S7).
+      key_lines:
+        - "[+] 2 packages from apm.lock.yaml (lockfile unchanged)"
+        - "{harness}  committed by team, up to date"
+        - "[!] {harness} target does not support these primitives; microsoft/apm-sample-package (agents) will not deploy them"
+        - "[i] Deployed files verified against apm.lock.yaml."

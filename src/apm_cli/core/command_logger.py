@@ -7,6 +7,7 @@ from apm_cli.utils.console — no new output primitives.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -142,6 +143,7 @@ class CommandLogger:
         if self._targets_announced:
             return
         self._targets_announced = True
+        self._selection_line = line
         _rich_info(line, symbol="info")
 
     def mcp_lookup_heartbeat(self, count: int, registry: str | None = None):
@@ -442,6 +444,141 @@ class InstallLogger(CommandLogger):
         self._adding: frozenset[str] = frozenset()
         # Policy banners already shown; the package and MCP phases share them.
         self._policy_banners: set[tuple[str, ...]] = set()
+        # The team transcript of a locked replay (S7, #5955): detail lines are
+        # held until the lock is known unchanged, then one short transcript.
+        self._hold = None
+        self._selection_line: str | None = None
+        self._harness_rows: tuple = ()
+        self._locked_packages: int | None = None
+        self._writes_reported = False
+        self._withheld: list[tuple[str, str, str, int]] = []
+        self._exclude_notice: str | None = None
+        self._hints: dict[str, None] = {}
+
+    # --- Team transcript (locked replay, S7) ---
+
+    def begin_locked_replay(self) -> None:
+        """Hold this install's stdout detail; ``settle_transcript`` decides its fate."""
+        if self.verbose or self.dry_run or self.partial or self._hold is not None:
+            return
+        from apm_cli.utils.console import hold_output
+
+        self._hold = hold_output()
+
+    def record_harness_rows(self, rows, *, reported_only: bool = False) -> None:
+        """What each harness received; *reported_only*: every write is in a row, none removed."""
+        self._harness_rows = tuple(rows)
+        self._writes_reported = reported_only
+
+    def record_withheld(self, harness: str, path: str, kind: str, count: int) -> None:
+        """A personal harness's *kind* ("mcp"/"hooks") was kept out of team file *path*."""
+        self._withheld.append((harness, path, kind, count))
+
+    def record_hint(self, text: str) -> None:
+        """An actionable hint (a harness found later); printed once, compact or not."""
+        self._hints[text] = None
+
+    def record_exclude_notice(self, where: str) -> None:
+        """This run hid personal files from git in this clone; *where* names the file
+        (the harness overlay owner words it)."""
+        self._exclude_notice = where
+
+    def _render_notices(self) -> None:
+        """The withheld and exclude notices, each said once with its fix."""
+        from apm_cli.adapters.client._remote_shapes import harness_label
+        from apm_cli.install.overlay_withhold import share_remedy
+
+        for harness, path, kind, count in self._withheld:
+            label = harness_label(harness)
+            if kind == "mcp":
+                noun = "MCP server" if count == 1 else "MCP servers"
+                what, where = f"{count} {noun} not added for you", "MCP"
+            elif kind == "hooks-import":
+                what, where = f"your {harness} hooks ({count}) not added", "hook"
+            else:
+                what, where = f"your {harness} hooks not added", "hook"
+            # The share remedy ends the line so it runs as printed (overlay owner words it).
+            remedy = share_remedy(harness, "to share {name} with the team")
+            _rich_warning(
+                f"{path} is committed by the team; {what}\n"
+                f"Fix: use {label}'s user {where} settings, or {remedy}",
+                symbol="warning",
+            )
+        if self._exclude_notice:
+            _rich_info(
+                f"Personal files are ignored only in this clone ({self._exclude_notice})",
+                symbol="info",
+            )
+        for hint in self._hints:
+            _rich_info(hint, symbol="info")
+        self._withheld, self._exclude_notice, self._hints = [], None, {}
+
+    def record_lock_unchanged(self, dependencies) -> None:
+        """The run left apm.lock.yaml as it was, locking these *dependencies*."""
+        self._locked_packages = len(dependencies)
+
+    def _cleanup_changed_state(self) -> bool:
+        return bool(
+            self._local_content_updated
+            or self._stale_cleaned_total
+            or self._hook_entries_retired
+            or self._mcp_removed
+        )
+
+    def release_transcript(self) -> None:
+        """Print every held line as it would have printed (a run that changed things)."""
+        hold, self._hold = self._hold, None
+        if hold is not None:
+            hold.replay()
+
+    def settle_transcript(self, *, succeeded: bool, diagnostics, elapsed_seconds) -> bool:
+        """Print the team transcript when the locked replay kept its lock; True if printed.
+
+        Otherwise the held detail replays unchanged and the caller prints the
+        full summary. Held warnings are never dropped.
+        """
+        hold = self._hold
+        compact = (
+            hold is not None
+            and succeeded
+            and self._locked_packages is not None
+            and not self._lockfile_written
+            # Only writes the harness rows report, nothing removed (the deploy journal);
+            # cleanup and local-content changes keep their own summary line.
+            and self._writes_reported
+            and not self._cleanup_changed_state()
+        )
+        if not compact:
+            self.release_transcript()
+            self._render_notices()
+            return False
+        self._hold = None
+        hold.stop()
+        # A converged run restates nothing: the withheld notice was said when it first applied.
+        quiet = not (hold.has_warnings or self._exclude_notice or self._hints)
+        if quiet and not (diagnostics is not None and diagnostics.has_diagnostics):
+            if not any(row.written for row in self._harness_rows):
+                hold.replay_warnings()
+                render_up_to_date(self._locked_packages, self._harness_rows, elapsed_seconds)
+                return True
+        if self._selection_line:
+            _rich_info(self._selection_line, symbol="info")
+        count = self._locked_packages
+        noun = "package" if count == 1 else "packages"
+        _rich_echo(
+            f"{count} {noun} from apm.lock.yaml (lockfile unchanged)",
+            color="green",
+            symbol="check",
+        )
+        for row in self._harness_rows:
+            _rich_echo(f"  {row.text()}")
+        self._render_notices()
+        hold.replay_warnings()
+        if diagnostics is not None and diagnostics.has_diagnostics:
+            diagnostics.render_summary()
+        if elapsed_seconds is not None:
+            _rich_echo(f"Done in {elapsed_seconds:.1f}s")
+        return True
 
     def failed_install_residue(self, residue: FailedInstallResidue) -> None:
         """List native target output a failed install left behind, with one next step.
@@ -1453,10 +1590,7 @@ class InstallLogger(CommandLogger):
                 symbol="info",
             )
         else:
-            _rich_info(
-                f"No changes -- install state already up to date{timing_suffix}.",
-                symbol="info",
-            )
+            render_up_to_date(self._locked_packages, self._harness_rows, elapsed_seconds)
 
     def install_interrupted(self, elapsed_seconds: float):
         """Log a minimal elapsed-time line when the normal summary did
@@ -1467,6 +1601,7 @@ class InstallLogger(CommandLogger):
         (F5, microsoft/apm#1116). Best-effort: callers swallow any
         exception so a render failure cannot mask the original error.
         """
+        self.release_transcript()
         _rich_warning(
             f"Install interrupted after {elapsed_seconds:.1f}s.",
             symbol="warning",
@@ -1474,7 +1609,51 @@ class InstallLogger(CommandLogger):
 
     def install_failed(self, elapsed_seconds: float) -> None:
         """Render a handled terminal failure when no full summary ran."""
+        self.release_transcript()
         _rich_error(
             f"Install failed after {elapsed_seconds:.1f}s.",
             symbol="error",
         )
+
+
+_OWNER_LABEL = r"[\w-]+ \((?:team|yours|user)\)"
+#: Every ``[+]`` summary form the install transcript prints (S7, #6637); a line
+#: of each fullmatches one pattern. Journeys and goldens import this, never a copy.
+DOCUMENTED_SUMMARY_FORMS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[\+\] \d+ packages? from apm\.lock\.yaml \(lockfile unchanged\)"),
+    re.compile(
+        r"\[\+\] Up to date(?:: \d+ packages?)?"
+        rf"(?: -> {_OWNER_LABEL}(?:, {_OWNER_LABEL})*)?"
+        r"(?:  \d+(?:\.\d+)?s)?"
+    ),
+)
+
+
+def up_to_date_line(packages: int | None, rows, elapsed_seconds: float | None) -> str:
+    """The one line of a converged install: what is locked, where it went, how long.
+
+    *rows* are ``(harness, personal)`` pairs or ``install.transcript_rows``
+    rows. Every no-op install prints this line, through this function only.
+    A user-scope (``-g``) row is the user's: it never reads "team".
+    """
+    text = "Up to date"
+    if packages is not None:
+        text += f": {packages} {'package' if packages == 1 else 'packages'}"
+    names = []
+    for row in rows:
+        if isinstance(row, tuple):
+            harness, label = row[0], "yours" if row[1] else "team"
+        else:
+            harness = row.harness
+            label = "user" if getattr(row, "user", False) else "yours" if row.personal else "team"
+        names.append(f"{harness} ({label})")
+    if names:
+        text += " -> " + ", ".join(names)
+    if elapsed_seconds is not None:
+        text += f"  {elapsed_seconds:.1f}s"
+    return text
+
+
+def render_up_to_date(packages: int | None, rows, elapsed_seconds: float | None) -> None:
+    """Print the converged install's one line (``up_to_date_line``)."""
+    _rich_echo(up_to_date_line(packages, rows, elapsed_seconds), color="green", symbol="check")

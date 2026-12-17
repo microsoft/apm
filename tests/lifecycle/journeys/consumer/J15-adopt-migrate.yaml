@@ -98,7 +98,8 @@ steps:
     files: []
     key_lines:
       - "Found codex (installed in your home folder); to deploy to it too, run: apm targets add codex --local"
-      - "Not writing your cursor MCP servers: git tracks .cursor/mcp.json, and APM never writes your entries into a shared file. To share cursor with the team, run: apm targets add cursor"
+      - "[!] .cursor/mcp.json is committed by the team; 1 MCP server not added for you"
+      - "Fix: use Cursor's user MCP settings, or to share cursor with the team, run: apm targets add cursor"
     forbidden_lines: ["[x]"]
   # Step 11 runs step 10's found-harness hint as printed: the clone's saved choice gains codex.
   - n: 11

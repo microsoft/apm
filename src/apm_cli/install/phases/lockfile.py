@@ -433,6 +433,9 @@ class LockfileBuilder:
                 continue
             canonical_records.update(ledger.records)
             authoritative_empty |= completed is not None and not files
+        from apm_cli.install.transcript_rows import record_rows
+
+        record_rows(self.ctx, canonical_records, prior_ledger)  # before personal routing (S7)
         from apm_cli.install.team_lock import apply_team_records
 
         apply_team_records(self.ctx, lockfile, canonical_records, prior_ledger, authoritative_empty)
@@ -917,6 +920,7 @@ class LockfileBuilder:
         if existing_lockfile and lockfile.is_semantically_equivalent(existing_lockfile):
             if self.ctx.logger:
                 self.ctx.logger.verbose_detail("apm.lock.yaml unchanged -- skipping write")
+                getattr(self.ctx.logger, "record_lock_unchanged", len)(lockfile.dependencies)
         else:
             persisted = lockfile.save(lockfile_path, existing_lockfile=existing_lockfile)
             if persisted:

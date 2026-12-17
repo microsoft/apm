@@ -10,6 +10,6 @@ $ apm install --frozen --target claude,copilot
   |-- (files unchanged)
 [i] Instructions installed for claude. Run 'apm compile' to update AGENTS.md / CLAUDE.md.
 
-[i] No changes -- install state already up to date in <DUR>.
+[+] Up to date: 2 packages  <DUR>
 [i] Deployed files verified against apm.lock.yaml.
 --- stderr

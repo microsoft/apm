@@ -306,6 +306,10 @@ from scripts.architecture_linter.checks.install_stat_token_racy import (
     GUARD_RACY_STAMP,
     check_stat_token_racy,
 )
+from scripts.architecture_linter.checks.install_team_transcript import (
+    GUARD_TEAM_TRANSCRIPT,
+    check_team_transcript,
+)
 from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_BUNDLE_ADMISSION,
     GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
@@ -747,6 +751,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_SKILL_DISCOVERY,
         "Where a package's skills are found comes from integration/skill_discovery.py.",
         check_skill_discovery,
+    ),
+    _rule(
+        GUARD_TEAM_TRANSCRIPT,
+        "The install transcript's lines are rendered only by core/command_logger.py.",
+        check_team_transcript,
     ),
     _rule(
         GUARD_EFFECTIVE_SELECTION,

@@ -19,7 +19,7 @@ from apm_cli.install.outcome import (
     diagnostic_error_count,
     finalize_install_result,
 )
-from apm_cli.models.results import InstallResult
+from apm_cli.models.results import InstallDisposition, InstallResult
 from apm_cli.utils.themed_console import _rich_blank_line
 
 
@@ -112,11 +112,6 @@ def render_post_install_summary(
     Returns:
         Structured completion state for the command adapter.
     """
-    if apm_diagnostics and apm_diagnostics.has_diagnostics:
-        apm_diagnostics.render_summary()
-    else:
-        _rich_blank_line()
-
     error_count = _error_count(apm_diagnostics)
     if result is None:
         result = classify_post_install_result(
@@ -124,6 +119,28 @@ def render_post_install_summary(
             apm_diagnostics=apm_diagnostics,
             force=force,
         )
+    settle = getattr(logger, "settle_transcript", None)
+    # Only InstallLogger's own True settles the transcript; any other logger
+    # gets the full summary.
+    if settle is not None and (
+        settle(
+            # Configured MCP or LSP servers are a change the full summary reports.
+            succeeded=result.disposition is InstallDisposition.SUCCESS
+            and error_count == 0
+            and not mcp_count
+            and not lsp_count,
+            diagnostics=apm_diagnostics,
+            elapsed_seconds=elapsed_seconds,
+        )
+        is True
+    ):
+        apply_install_command_outcome(result)
+        return result
+    if apm_diagnostics and apm_diagnostics.has_diagnostics:
+        apm_diagnostics.render_summary()
+    else:
+        _rich_blank_line()
+
     apply_install_command_outcome(result)
     logger.install_summary(
         apm_count=apm_count,

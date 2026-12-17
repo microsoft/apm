@@ -164,10 +164,11 @@ def try_noop(options: dict[str, Any], argv: list[str] | None, project_root: Path
             return False
     except Exception:
         return False
-    from apm_cli.utils.console import _rich_info
+    from apm_cli.core.command_logger import render_up_to_date
+    from apm_cli.install.transcript_rows import locked_harnesses
 
-    elapsed = time.perf_counter() - started
-    _rich_info(f"No changes -- install state already up to date in {elapsed:.1f}s.", symbol="info")
+    packages, harnesses = locked_harnesses(project_root)
+    render_up_to_date(packages, harnesses, time.perf_counter() - started)
     return True
 
 

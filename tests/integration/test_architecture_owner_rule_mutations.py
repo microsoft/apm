@@ -4255,6 +4255,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Target-scoped deployed-file contraction loses its canonical owner.",
     ),
     MutationCase(
+        guard_id="install-deployment-team-transcript",
+        rule_id="install-deployment-team-transcript",
+        path="src/apm_cli/install/noop_diff.py",
+        old="    render_up_to_date(packages, harnesses, time.perf_counter() - started)\n",
+        new='    print(f"Up to date: {packages}  {time.perf_counter() - started:.1f}s")\n',
+        intent="The no-op fast path renders its own converged line beside the transcript owner.",
+    ),
+    MutationCase(
         guard_id="install-deployment-trust-fingerprint",
         rule_id="install-deployment-trust-fingerprint",
         path="src/apm_cli/integration/mcp_config_view.py",
