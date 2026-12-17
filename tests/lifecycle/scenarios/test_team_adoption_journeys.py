@@ -16,6 +16,7 @@ their harness reads), so a cell never passes or fails because nothing ran.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -158,6 +159,41 @@ def test_t3_an_untracked_root_harness_stays_out_of_the_team_lock(tmp_path: Path)
     assert "cursor" not in mine, (
         f"T3: an untracked root harness entered the team lock {sorted(team)} -> {sorted(mine)}"
     )
+
+
+# QL (#6607 fold, ruling B): #6607 composes only after #6616's inferred team set.
+def test_t3_an_untracked_cursor_folder_is_personal_under_a_committed_lock(
+    tmp_path: Path,
+) -> None:
+    """No targets:, a committed lock with claude rows; Bob (no home harness) clones,
+    adds an untracked .cursor/ and runs plain `apm install`: exit 0, claude stays the
+    team, cursor deploys as personal, and the lock is byte-equal (never an ambiguity
+    refusal, never a team write)."""
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    team = _recorded_targets(world.lock_bytes(ana))
+    assert team == {"claude"}, team
+    bob = world.dev("bob")
+    before = world.lock_bytes(bob)
+    attributes = bob.project / ".gitattributes"
+    marked = attributes.read_bytes() if attributes.is_file() else None
+    (bob.project / ".cursor").mkdir()
+
+    evidence = _installed(bob, "install")
+
+    assert world.lock_bytes(bob) == before, (
+        f"T3: bob's untracked .cursor/ changed the team lock {sorted(team)} -> "
+        f"{sorted(_recorded_targets(world.lock_bytes(bob)))}",
+        evidence,
+    )
+    after = attributes.read_bytes() if attributes.is_file() else None
+    assert after == marked, ("T3: bob's untracked .cursor/ changed .gitattributes", evidence)
+    output = evidence[3]
+    assert re.search(r"Targets: claude, cursor\s+\(source: claude from .*; cursor yours", output), (
+        evidence
+    )
+    assert "personal file" in output, evidence
+    assert ".cursor" not in bob.git("ls-files").stdout, evidence
 
 
 @_breaks("T4", r"T4: recorded team targets moved")
