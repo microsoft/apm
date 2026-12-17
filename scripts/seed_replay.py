@@ -13,6 +13,9 @@ node id, phase, law/promise markers, assertion line and message. A RED counts
 only when pytest exits 1 with nothing failing to collect, a cell fails in its
 call (never a setup error), and that failure carries the row's declared check
 (``fires``, required on blocking rows). The fired record is printed per leg.
+The probe blocks the lifecycle receipts plugin (obligation bookkeeping keyed to
+the oracle tree's src, which only ever fails a passing cell for a missing
+receipt), so an older ``src/`` meets the cells, not the newer catalog.
 
 ``overlay`` picks what varies. ``src`` (default): the oracle ref's tests against
 the pre-fix ``src/`` (RED) and the fix ``src/`` (GREEN). ``tests`` (oracle false
@@ -64,6 +67,9 @@ _FIELDS = ("id", "summary", "seed_class", "law", "status", "pre_fix", "fix")
 _STATUSES = ("blocking", "dry-run")
 _LAWS = ("A", "B", "C", "R2", "R4", "oracle", "remedy")
 _OVERLAYS = ("src", "tests")
+# Session plugins the probe blocks: bookkeeping keyed to the oracle tree's own
+# src (the lifecycle obligation receipts), never a cell's verdict.
+_BLOCKED = "lifecycle-receipts"
 # Kept from the caller's environment; everything else (every GIT_* variable
 # included) is dropped. The CA and proxy settings let uv reach the index.
 _PASSTHROUGH = (
@@ -349,7 +355,7 @@ def run_variant(tree: Path, cells: tuple[str, ...], env: dict[str, str], user: s
     script = f"cd {shlex.quote(str(tree))} && {shlex.join(sync)} && {shlex.join(run)}"
     done = subprocess.run(
         _as_user(["sh", "-c", script], user),
-        env={**env, "SEED_REPLAY_REPORT": str(report)},
+        env={**env, "SEED_REPLAY_REPORT": str(report), "SEED_REPLAY_BLOCK": _BLOCKED},
         capture_output=True,
         text=True,
     )

@@ -72,12 +72,12 @@
         "tests/lifecycle/scenarios/test_team_empty.py::test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile[lockfile]",
         "tests/lifecycle/scenarios/test_team_empty.py::test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile[migration]"
       ],
-      "notes": "bugs/6613.json",
+      "notes": "bugs/6613.json; seed replay 2026-12-17 on c1890715 (receipts plugin blocked): ADEQUATE, 105s; repointed to the #6974 head f1d305ec; blocking once Law B (#6974) lands",
       "status": "pending-law:B",
       "cells": [
         "tests/lifecycle/crash/test_edit_points.py::test_a_save_at_an_edit_point_survives_the_command[apm_cli.deps.lockfile_write_authority:_commit:before:targets-remove:faults]"
       ],
-      "oracle_ref": "c189071589d62db784f54536b4ffe1a4f12a815b",
+      "oracle_ref": "f1d305ecfa255295b637097fd5f3d3bbfffadf0b",
       "fires": "the user's save to project/apm.yml was overwritten or lost"
     },
     {
@@ -143,12 +143,12 @@
       "reference_cells": [
         "tests/lifecycle/crash/test_failed_command_keeps_user_manifest_edit.py::test_a_failed_command_keeps_the_apm_yml_edit_the_user_saved_while_it_ran"
       ],
-      "notes": "#6664 (bugs/6664.json via #6467); pre-fix = red-cells commit 54cb47f1; later fix e9875178",
+      "notes": "#6664 (bugs/6664.json via #6467); pre-fix = red-cells commit 54cb47f1; later fix e9875178; seed replay 2026-12-17 on c1890715 (receipts plugin blocked): ADEQUATE, 45s; repointed to the #6974 head f1d305ec; blocking once Law B (#6974) lands",
       "status": "pending-law:B",
       "cells": [
         "tests/lifecycle/crash/test_edit_points.py::test_a_save_at_an_edit_point_survives_the_command[apm_cli.install.deploy_snapshot:DeployJournal.record:after:install:faults]"
       ],
-      "oracle_ref": "c189071589d62db784f54536b4ffe1a4f12a815b",
+      "oracle_ref": "f1d305ecfa255295b637097fd5f3d3bbfffadf0b",
       "fires": "the user's save to project/apm.yml was overwritten or lost"
     },
     {
@@ -315,12 +315,12 @@
       "pre_fix": "db36bd5bca160f7d0388196443e85bbf66dd4548",
       "fix": "799f72592969430521446fc934539b80d1297b94",
       "reference_cells": [],
-      "notes": "#6664; found by the Law B edit seam alone; shipped in v0.42.0 f91af172; fix lands via 799f7259; bugs/6664.json; replay fix = 799f7259 (the commit landing e908749e on db36bd5b's line): e908749e shares no history with db36bd5b, and its src under the c1890715 tests crashes the obligations plugin (rc 3, KeyError HC-DEPLOY-01). Seed replay 2026-12-17: ADEQUATE, 37s",
+      "notes": "#6664; found by the Law B edit seam alone; shipped in v0.42.0 f91af172; fix lands via 799f7259; bugs/6664.json; replay fix = 799f7259 (the commit landing e908749e on db36bd5b's line): e908749e shares no history with db36bd5b, and its src under the c1890715 tests crashes the obligations plugin (rc 3, KeyError HC-DEPLOY-01).; seed replay 2026-12-17 on c1890715 (receipts plugin blocked): ADEQUATE, 36s; repointed to the #6974 head f1d305ec; blocking once Law B (#6974) lands",
       "status": "pending-law:B",
       "cells": [
         "tests/lifecycle/crash/test_edit_points.py::test_a_save_at_an_edit_point_survives_the_command[apm_cli.install.deploy_snapshot:DeployJournal.record:after:install:faults]"
       ],
-      "oracle_ref": "c189071589d62db784f54536b4ffe1a4f12a815b",
+      "oracle_ref": "f1d305ecfa255295b637097fd5f3d3bbfffadf0b",
       "fires": "the user's save to project/apm.yml was overwritten or lost"
     },
     {

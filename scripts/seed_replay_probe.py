@@ -6,6 +6,12 @@ markers, the crash location and its source line, the deepest traceback line in
 the test module, the assertion message), every collection error, and the node
 ids whose call passed. Standard library only: it runs in the replayed tree's
 venv, whatever that tree pins.
+
+It also blocks the session plugins named in ``SEED_REPLAY_BLOCK`` (comma
+separated): the lifecycle receipts plugin reads the oracle tree's obligation
+catalog, which an older ``src/`` cannot satisfy (a session-level KeyError before
+any cell is judged). It only turns passes into failures for missing receipts,
+never a failure into a pass, so blocking it leaves each cell's own verdict.
 """
 
 from __future__ import annotations
@@ -16,6 +22,11 @@ import os
 
 _MARKERS: dict[str, list[str]] = {}
 _REPORT: dict[str, list] = {"failures": [], "collect_errors": [], "passed": []}
+
+
+def pytest_addoption(parser, pluginmanager) -> None:
+    for name in filter(None, os.environ.get("SEED_REPLAY_BLOCK", "").split(",")):
+        pluginmanager.set_blocked(name.strip())
 
 
 def _marker(mark) -> str:

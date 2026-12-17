@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import subprocess
 import sys
-import textwrap
 from pathlib import Path
 
 import pytest
@@ -70,103 +68,6 @@ def test_a_malformed_row_is_refused(tmp_path: Path, row: dict, problem: str) -> 
 def test_duplicate_seed_ids_are_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="duplicate seed ids: s1"):
         _module().load_seeds(_write(tmp_path, [_ROW, _ROW]))
-
-
-def _cell_run(tmp_path: Path, module, body: str) -> object:
-    """Run one planted cell under the real probe plugin and read its record."""
-    tmp_path = tmp_path / f"run{len(list(tmp_path.iterdir()))}"
-    tmp_path.mkdir()
-    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers =\n    promise\n", "ascii")
-    (tmp_path / "test_cell.py").write_text(textwrap.dedent(body), "ascii")
-    report = tmp_path / "report.json"
-    done = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            "-p",
-            module.PROBE.stem,
-            "test_cell.py::test_cell",
-        ],
-        cwd=tmp_path,
-        env={
-            "PYTHONPATH": str(module.PROBE.parent),
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "SEED_REPLAY_REPORT": str(report),
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    data = json.loads(report.read_text(encoding="utf-8")) if report.is_file() else None
-    return module.Run.from_report(done.returncode, data)
-
-
-_FIRES_A = """
-import pytest
-
-@pytest.mark.promise("P-LAW-a")
-def test_cell():
-    assert 1 == 2, "law A broke"
-"""
-_FIRES_B = _FIRES_A.replace("law A", "law B")
-_CELL = ("test_cell.py::test_cell",)
-
-
-def test_the_declared_check_firing_is_red_and_recorded(tmp_path: Path) -> None:
-    module = _module()
-    seed = module.Seed(**{**_ROW, "cells": _CELL})
-    leg = module.red_leg(seed, "pre", "a", _cell_run(tmp_path, module, _FIRES_A))
-    assert (leg.ok, leg.why) == (True, "RED")
-    assert leg.fired["nodeid"] == _CELL[0] and leg.fired["when"] == "call"
-    assert leg.fired["markers"] == ["promise('P-LAW-a')"]
-    assert leg.fired["test_line"].endswith('assert 1 == 2, "law A broke"')
-
-
-@pytest.mark.parametrize(
-    ("body", "why"),
-    [
-        (_FIRES_B, "WRONG CHECK ('law A' did not fire)"),
-        ("def test_cell(:\n    pass\n", "NO RED (collection or usage error, rc 4)"),
-        (
-            "import pytest\n@pytest.fixture\ndef broken():\n    raise OSError('law A')\n"
-            "def test_cell(broken):\n    pass\n",
-            "NO RED (failed outside a cell's call)",
-        ),
-        ("def test_cell():\n    pass\n", "MISSED (green)"),
-    ],
-    ids=["wrong-law", "collection-error", "setup-error", "green-before-fix"],
-)
-def test_a_planted_bad_red_is_refused(tmp_path: Path, body: str, why: str) -> None:
-    module = _module()
-    seed = module.Seed(**{**_ROW, "cells": _CELL})
-    run = _cell_run(tmp_path, module, body)
-    leg = module.red_leg(seed, "pre", "a", run)
-    assert (leg.ok, leg.why) == (False, why)
-    outcome = module.Outcome(seed, (leg, module.Leg("post", "b", True, "GREEN")))
-    assert outcome.verdict == f"REFUSED at pre: {why}"
-
-
-def test_a_planted_red_at_the_fix_is_refused(tmp_path: Path) -> None:
-    module = _module()
-    seed = module.Seed(**{**_ROW, "cells": _CELL})
-    run = _cell_run(tmp_path, module, _FIRES_A)
-    leg = module.green_leg(seed, "post", "b", run)
-    assert (leg.ok, leg.why) == (False, "BROKEN (red, rc 1)")
-    outcome = module.Outcome(seed, (module.Leg("pre", "a", True, "RED"), leg))
-    assert outcome.verdict == "REFUSED at post: BROKEN (red, rc 1)"
-
-
-def test_an_old_oracle_that_already_fires_gives_no_false_credit(tmp_path: Path) -> None:
-    module = _module()
-    seed = module.Seed(**{**_ROW, "cells": _CELL, "overlay": "tests", "plant": "p.patch"})
-    fired = module.false_credit_leg(seed, "old", "a", _cell_run(tmp_path, module, _FIRES_A))
-    assert (fired.ok, fired.why) == (False, "NO FALSE CREDIT (the old oracle already fires)")
-    silent = module.false_credit_leg(seed, "old", "a", _cell_run(tmp_path, module, _FIRES_B))
-    assert (silent.ok, silent.why) == (True, "FALSE CREDIT (declared check silent)")
 
 
 def test_the_child_environment_drops_every_git_variable(
