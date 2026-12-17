@@ -424,6 +424,7 @@ def remove_receipt_orphans(
     prior: LockFile | None = None,
     deployed: Iterable[str] = (),
     retires_personal: bool = True,
+    withheld: Iterable[str] = (),
 ) -> CleanupResult:
     """Delete receipted files nothing current claims and that hold their receipted bytes.
 
@@ -458,6 +459,11 @@ def remove_receipt_orphans(
         # user writes there later are theirs, never APM's to delete (I1).
         session.retire(missing)
     orphans = _untracked(deploy_root, user_scope, orphans)
+    if orphans and not user_scope:
+        # A *withheld* (policy-refused) harness's receipted personal file is the overlay
+        # owner's to keep, never a team orphan (#5955 clause 8); any other is cleaned.
+        kept = _withheld_personal(deploy_root, [o.path for o in orphans], withheld)
+        orphans = [orphan for orphan in orphans if orphan.path not in kept]
     if not orphans:
         return CleanupResult(user_scope=user_scope)
     root = session.root
@@ -481,6 +487,41 @@ def remove_receipt_orphans(
     )
     BaseIntegrator.cleanup_empty_parents(result.deleted_targets, stop_at=root)
     return result
+
+
+def _withheld_personal(
+    project_root: Path, paths: list[str], withheld: Iterable[str]
+) -> frozenset[str]:
+    """The *paths* this clone's personal receipt claims for a *withheld* harness (its
+    writer or a shared reader); none when nothing is withheld (no receipt read). When the
+    record is unreadable (even once this command named it: unreadable_state reads past
+    the memo), every shared-root path."""
+    harnesses = frozenset(withheld)
+    if not harnesses:
+        return frozenset()
+    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_state
+
+    if unreadable_state(project_root) is not None:
+        return _shared_root_paths(paths)
+    try:
+        receipt = load_receipt(project_root)
+    except OverlayStateUnreadable:  # nothing proves a shared-root path is not personal
+        return _shared_root_paths(paths)
+    return frozenset(
+        path for path in paths if path in receipt and receipt[path].consumers & harnesses
+    )
+
+
+def _shared_root_paths(paths: list[str]) -> frozenset[str]:
+    """The *paths* under a root more than one harness deploys into: only there can a
+    personal file sit among the team's. A root one harness owns is the team's (QL)."""
+    from apm_cli.integration.targets import KNOWN_TARGETS, get_integration_prefixes
+
+    owners = [get_integration_prefixes([profile]) for profile in KNOWN_TARGETS.values()]
+    return frozenset(
+        path for path in paths if sum(path.startswith(prefixes) for prefixes in owners) > 1
+    )
 
 
 def release_team_replaced(project_root: Path, paths: list[str]) -> frozenset[str]:
