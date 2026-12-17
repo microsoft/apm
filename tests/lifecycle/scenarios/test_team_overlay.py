@@ -1339,6 +1339,56 @@ def test_a_personal_target_names_the_mcp_servers_it_does_not_get(
     assert not [p for p in receipt["receipt"]["files"] if "mcp" in p.lower()], args
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["install", "dry-run"])
+@pytest.mark.parametrize("harness", ["kiro", "cursor"])
+def test_a_detected_personal_harness_names_the_mcp_servers_it_does_not_get(
+    tmp_path: Path, harness: str, dry_run: bool
+) -> None:
+    # #6608 R9 on the implicit path: Bob names no --target; his detected harness is
+    # personal and gets the package's files but no MCP config, which the run names
+    # once, as it does for a personal --target.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+        "      command: /bin/true\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with an mcp server")
+    bob = world.dev("bob", harness=harness)
+
+    result = bob.apm("install", *(["--dry-run"] if dry_run else []))
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    if not dry_run:
+        oracles.harness_receives(bob, harness, ["review"], args=args)
+    text = " ".join((result.stdout + result.stderr).split())
+    assert text.count(f"MCP servers are not configured for {harness}:") == 1, args
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["install", "dry-run"])
+def test_a_personal_harness_without_mcp_to_withhold_gets_no_mcp_hint(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    # Control for #6608 R9: with no MCP dependency nothing is withheld from the
+    # personal harness, so neither the install nor its preview names MCP.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+
+    result = bob.apm("install", *(["--dry-run"] if dry_run else []))
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "MCP servers are not configured" not in result.stdout + result.stderr, args
+
+
 def test_a_personal_mcp_only_target_never_enters_the_team_lock(tmp_path: Path) -> None:
     # #6608 QL 8eVL (I1): --target intellij maps to the personal copilot profile; the
     # MCP decision compares it through that profile, so no JetBrains service record
