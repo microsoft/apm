@@ -1193,6 +1193,7 @@ def test_unmanaged_files_deny_counts_the_lsp_config_an_install_creates(
     world = lifecycle_world
     use_policy(world, "unmanaged-deny-lsp")
     _seed(world)
+    _team_declares(world, target)
     args = _lsp_entry_args(world, entry, target)
 
     text = _assert_refused(world, _UNMANAGED, *args)
@@ -1200,6 +1201,29 @@ def test_unmanaged_files_deny_counts_the_lsp_config_an_install_creates(
     assert _LSP_CONFIGS[target] in text, text
     assert "unmanaged_files.exclude" in text, text
     assert not (world.project / _LSP_CONFIGS[target]).exists()
+
+
+@pytest.mark.parametrize("target", ["claude", "opencode"])
+def test_unmanaged_files_deny_names_the_team_lsp_config_a_personal_target_leaves_out(
+    lifecycle_world: World,  # noqa: F811
+    target: str,
+) -> None:
+    # #6608 item 5: an undeclared --target is personal and the LSP write serves the
+    # team (copilot), so the deny names the file the install would create, never the
+    # personal harness's LSP file it never writes.
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+    _team_declares(world, "copilot")
+    args = _lsp_entry_args(world, "pipeline", target)
+
+    text = _assert_refused(world, _UNMANAGED, *args)
+
+    assert _COPILOT_LSP in text, text
+    assert "unmanaged_files.exclude" in text, text
+    assert _LSP_CONFIGS[target] not in text, text
+    assert not (world.project / _LSP_CONFIGS[target]).exists()
+    assert not (world.project / _COPILOT_LSP).exists()
 
 
 def _audit_unmanaged_details(world: World) -> str:

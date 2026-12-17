@@ -14,7 +14,9 @@ replay claims nothing.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +26,7 @@ def adopt_personal_receipts(
     claims: Mapping[str, tuple],
     targets: Sequence[Any],
     kept: set[str] | None = None,
+    refused: set[str] | None = None,
 ) -> frozenset[str]:
     """Claim *claims* (project-relative path -> (owner, ``sha256:`` digest, stat token,
     verified_at)); return the lock values claimed, with their skill folders. They
@@ -33,7 +36,7 @@ def adopt_personal_receipts(
     overlay recorded with its digest and that token had aged out of the racy window
     (:mod:`apm_cli.utils.stat_token`); otherwise the file is hashed once. A locked
     path whose receipted copy the developer edited is bound and added to *kept*;
-    with *kept* ``None`` it is left unbound.
+    with *kept* ``None`` it is left unbound and added to *refused*.
     """
     from apm_cli.install.deployed_paths import deployed_path_entry, skill_dir_entry
 
@@ -75,13 +78,27 @@ def adopt_personal_receipts(
             session._migrated[key], session._dirty = value, True
         if held:
             adopted.add(value)
-        elif locked and kept is not None and os.path.lexists(path):
-            kept.add(value)
+        elif locked and _not_absent(path):
+            if kept is not None:
+                kept.add(value)
+            elif refused is not None:
+                refused.add(value)  # deny: unbound, and its refusal names the policy
         # A skill folder is APM's while each receipted member in it is unedited or gone
         # (a gone member is redeployed); one edited member keeps the folder the user's.
         for folder in skill_dir_entry(path, session.root, record.locator.target, targets):
-            folders[folder] = folders.get(folder, True) and (held or not os.path.lexists(path))
+            folders[folder] = folders.get(folder, True) and (held or not _not_absent(path))
     return frozenset(adopted | {folder for folder, apm in folders.items() if apm})
+
+
+def _not_absent(path: Path) -> bool:
+    """Only a missing entry is gone: one that cannot be examined is kept as the user's."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass
+    return True
 
 
 def _same_claim(entry: Any, owner: str, content_hash: str) -> bool:
@@ -99,3 +116,273 @@ def _token_holds(path: Path, stamp: tuple[int, ...], verified_at: int) -> bool:
         return stamp_of(os.lstat(path)) == tuple(stamp)
     except OSError:
         return False
+
+
+_DENY_REFUSED = "_deny_refused_personal"
+
+
+def deny_edit_refusal(path: str) -> str:
+    """The one refusal line for an edited file ``unmanaged_files: deny`` will not keep (#6608).
+
+    Both refusal branches render it (a skill conflict at preflight, and the deploy's
+    overwrite gate for any other file), so the line itself names the path and policy.
+    """
+    return (
+        f"Refused {path}: you edited it since APM deployed it, and policy "
+        "unmanaged_files: deny does not let the team's install keep an edited file."
+    )
+
+
+def refuse_personal_edits(session: Any, paths: set[str]) -> None:
+    """Mark this clone's edited personal copies that deny leaves unbound: on *session*
+    and for the whole install (an instruction's gate holds another session)."""
+    if not paths:
+        return
+    if session is not None:
+        refused = getattr(session, _DENY_REFUSED, frozenset())
+        setattr(session, _DENY_REFUSED, refused | frozenset(paths))
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_DENY_REFUSED)
+    if memo is not None:
+        memo.update(dict.fromkeys(paths, True))
+
+
+def personal_edit_refusal(session: Any, claim: str) -> str | None:
+    """The deny refusal for *claim* when this install marked it, else ``None``."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    refused = set(getattr(session, _DENY_REFUSED, frozenset()) if session is not None else ())
+    refused |= set(invocation_memo(_DENY_REFUSED) or ())
+    claim = claim.replace("\\", "/")
+    return deny_edit_refusal(claim) if claim in refused else None
+
+
+_TRACKED_PERSONAL = "personal-tracked-outputs"
+_WRITER: ContextVar[tuple[str, ...]] = ContextVar("apm_personal_writer", default=())
+
+
+@contextmanager
+def writing_for(*targets: str) -> Iterator[None]:
+    """Name the harnesses whose files the enclosed deploy writes (#6608 F-E): the
+    tracked-file keep is the writer's, never the path's. A skills root several targets
+    share is a personal write only when every one of them is personal."""
+    token = _WRITER.set(tuple(targets))
+    try:
+        yield
+    finally:
+        _WRITER.reset(token)
+
+
+def personal_force_replaced(rel_path: str, target_path: Path | None = None) -> str | None:
+    """The one line naming a file a personal harness's --force write replaces (#6608 J
+    note 1): --force may overwrite an untracked file the developer wrote, never silently.
+    Named once per file: a skill folder is named by its SKILL.md."""
+    if not personal_writer(*_WRITER.get()):
+        return None
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    key = rel_path.replace(chr(92), "/")
+    if target_path is not None and target_path.is_dir() and (target_path / "SKILL.md").is_file():
+        key = f"{key}/SKILL.md"
+    named = invocation_memo("personal-force-replaced")
+    if named is not None:
+        if key in named:
+            return None
+        named[key] = True
+    return f"Replaced your {key} (--force)."
+
+
+def line_break_personal_refusal(rel_path: str) -> str | None:
+    """The one line for a personal file whose name holds CR or LF, else ``None`` (#6608
+    FK1qS): such a name is no single exact exclude line, so a personal harness never
+    writes it (split, its middle line would hide an unrelated file)."""
+    if "\n" not in rel_path and "\r" not in rel_path:
+        return None
+    if not personal_writer(*_WRITER.get()):
+        return None
+    shown = rel_path.replace("\\", "/").replace("\r", "\\r").replace("\n", "\\n")
+    return (
+        f"Not writing {shown} for you: its name holds a line break, so APM cannot keep "
+        "a personal copy of it out of commits. Rename the file in its package."
+    )
+
+
+def negated_personal_refusal(rel_path: str, target_path: Path) -> str | None:
+    """The one line for a personal file a git ignore negation re-includes, else ``None``
+    (#6608 C3d clause (e)): the exclude block cannot keep it out of git, so a personal
+    harness never writes it. Asked before the write (install/overlay_ignore)."""
+    if not personal_writer(*_WRITER.get()):
+        return None
+    key = rel_path.replace("\\", "/")
+    parts = Path(key).parts
+    if not parts or Path(key).is_absolute() or target_path.parts[-len(parts) :] != parts:
+        return None
+    from apm_cli.install.overlay_ignore import CANNOT_SAY, negating_rule
+
+    rule = negating_rule(target_path.parents[len(parts) - 1], key)
+    if rule is None:
+        return None
+    if rule == CANNOT_SAY:
+        return (
+            f"Not writing {key} for you: git could not say whether an ignore rule "
+            "re-includes it, so git might stage a personal copy. Run the install again "
+            "once git check-ignore works."
+        )
+    return (
+        f"Not writing {key} for you: {rule[0]}:{rule[1]}:{rule[2]} re-includes it, so git "
+        "would stage a personal copy. Drop that negation to get the file."
+    )
+
+
+def tracked_mark(rel_path: str) -> bool:
+    """Whether git tracks *rel_path* under this run's personal roots (the F-E marks)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_TRACKED_PERSONAL)
+    return memo is not None and rel_path in memo.get("paths", ())
+
+
+def personal_writer(*targets: str) -> bool:
+    """Whether every one of *targets* is this install's personal harness (#6608 R5): its
+    writes are named on the package's personal line, never counted as the team's."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_TRACKED_PERSONAL)
+    return bool(targets) and memo is not None and set(targets) <= memo.get("writers", set())
+
+
+def protect_tracked_personal(
+    paths: Iterable[str],
+    harnesses: Iterable[str],
+    *,
+    unknown: str | None = None,
+    refused: str | None = None,
+) -> None:
+    """Mark the files git tracks where this install's personal *harnesses* deploy
+    (#6608 F-E): no write for one of them goes over such a file, --force or not.
+    *unknown* is why git could not say: then every existing file is kept (QL).
+    *refused* is why the exclude block could not be established: then every personal
+    destination is withheld, APM's own records too (FN7M0, FPpIu)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_TRACKED_PERSONAL)
+    if memo is not None:
+        memo.setdefault("paths", set()).update(paths)
+        memo.setdefault("writers", set()).update(harnesses)
+        if unknown is not None:
+            memo["unknown"] = unknown
+        if refused is not None:
+            memo["refused"] = refused
+
+
+def exclude_refused() -> str | None:
+    """Why this install could not keep its personal files out of git, else ``None``."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    return (invocation_memo(_TRACKED_PERSONAL) or {}).get("refused")
+
+
+def exclude_before_write(entries: Iterable[tuple[str, Path]]) -> None:
+    """Cover each personal ``(project-relative path, destination)`` in the exclude
+    block before its bytes are written (#6608 FPpIu). A block that cannot take them
+    withholds this and every later personal write, named once. Team writes pass."""
+    if not personal_writer(*_WRITER.get()) or exclude_refused() is not None:
+        return
+    from apm_cli.install.overlay_withhold import cover_personal
+
+    batches: dict[Path, list[str]] = {}
+    for rel_path, target_path in entries:
+        key = rel_path.replace("\\", "/")
+        parts = Path(key).parts
+        if (
+            not parts
+            or Path(key).is_absolute()
+            or "\n" in key
+            or "\r" in key
+            or target_path.parts[-len(parts) :] != parts
+            or target_path.is_dir()
+        ):
+            continue  # a line-break name is refused by its own gate; a folder never listed
+        batches.setdefault(target_path.parents[len(parts) - 1], []).append(key)
+    for root, keys in batches.items():
+        if (refused := cover_personal(root, keys)) is not None:
+            from apm_cli.utils.console import _rich_warning
+
+            protect_tracked_personal((), (), refused=refused)
+            _rich_warning(f"Not writing your personal files: {refused}.")
+            return
+
+
+def tracked_personal_refusal(
+    rel_path: str, target_path: Path | None = None, *, force: bool = False, managed: bool = False
+) -> str | None:
+    """The one line for a tracked file a personal harness's write keeps, else ``None``;
+    ``""`` withholds a personal write the run already named (no exclude block).
+
+    A team write keeps its own --force semantics. With no invocation scope the marks
+    cannot exist, so the guard fails closed (QL): under --force it asks git directly.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_TRACKED_PERSONAL)
+    key = rel_path.replace("\\", "/")
+    # A tracked file deleted from the tree is still marked: its pending deletion is kept.
+    present = target_path is None or target_path.exists()
+    writers = memo.get("writers", set()) if memo is not None else set()
+    if memo is not None and memo.get("refused") and set(_WRITER.get() or {""}) <= writers:
+        return ""  # no exclude block: the run named it once (FN7M0, FPpIu)
+    if managed and (memo is None or memo.get("unknown") is not None):
+        return None  # APM's own record: only a path git now tracks is refused (8eXZ)
+    if memo is None:  # an absent path is probed too: a pending deletion is git's (FN7Lz)
+        if not force or target_path is None or not _git_tracks(target_path):
+            return None
+    elif not (writer := _WRITER.get()) or not set(writer) <= memo.get("writers", set()):
+        return None
+    elif (reason := memo.get("unknown")) is not None:
+        # Not APM's own record; an absent one may be a pending deletion, or a new file git
+        # cannot be asked to ignore: every such destination is withheld (QL, FN7Lz).
+        held = "leaves existing files alone" if present else "writes no file git cannot vouch for"
+        return (
+            f"Not writing {key}: git could not report which files it tracks ({reason}), "
+            f"so a personal harness {held}."
+        )
+    elif not _marked(memo["paths"], key):
+        return None
+    return (
+        f"Not writing {key} for you: git tracks it, and a personal harness never "
+        "writes over a tracked file, even with --force."
+    )
+
+
+def _marked(paths: set[str], key: str) -> bool:
+    """*key* is a marked file, or a folder holding one (a skill's directory)."""
+    folder = key.rstrip("/") + "/"
+    return key in paths or any(path.startswith(folder) for path in paths)
+
+
+def _git_tracks(path: Path) -> bool:
+    """Whether git tracks *path* (one unmemoised probe; any doubt answers yes)."""
+    import subprocess
+
+    from apm_cli.cache.cached_repo import inert_git_args
+    from apm_cli.utils.git_env import get_git_executable, git_subprocess_env
+
+    base = path.parent  # an absent path is asked from its nearest existing folder
+    while not base.is_dir() and base != base.parent:
+        base = base.parent
+    try:
+        command = [get_git_executable(), *inert_git_args(), "-C", str(base)]
+        done = subprocess.run(
+            [*command, "ls-files", "-z", "--", path.relative_to(base).as_posix()],
+            capture_output=True,
+            check=False,
+            timeout=30,
+            env=git_subprocess_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if done.returncode != 0:
+        # Outside any repository nothing is tracked; any other failure keeps the file.
+        return b"not a git repository" not in done.stderr
+    return bool(done.stdout)  # a clean answer naming nothing means untracked

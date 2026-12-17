@@ -143,7 +143,9 @@ effect on JSON.
 - Each location carries `status`, `package`, `files` (the comparison label,
   never a content digest), `lock_target` (the targets APM's lockfile recorded
   for it, or `null`) and `origin` (`apm-lock-record` or `unknown`).
-- `summary.copies` counts copies and equals the text footer numbers.
+- `summary.copies` counts copies and equals the text footer numbers. Its
+  `personal` key counts personal-harness copies (`0` without a personal
+  harness); it is an additive key, so `schema_version` stays `1`.
 - MCP entries carry only key names and counts (`transport`, `arg_count`,
   `env_keys`, `url_origin`, `header_keys`), never values.
 - Errors keep the envelope with `"ok": false` and an `errors` list.

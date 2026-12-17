@@ -4906,6 +4906,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The overlay makes the per-clone <git-dir>/apm folder itself, beside the store.",
     ),
     MutationCase(
+        guard_id="registry-delegation-checkout-state-owner-released-sources",
+        rule_id="registry_delegation.checkout_state_owner",
+        path="src/apm_cli/core/released_sources.py",
+        old='            return checkout_state_file(\n                checkout.git_dir, f"released-sources/{key}", refuse_links=refuse_links\n            )\n',
+        new='            return checkout.git_dir / "apm" / "released-sources" / f"{key}.json"\n',
+        intent="The released-sources record builds its own <git-dir>/apm path again.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-cli-startup-import-budget",
         rule_id="registry_delegation.cli_startup_imports",
         path="src/apm_cli/cli.py",
@@ -4942,6 +4950,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='_rich_echo(f"  [x] {error}", color="red")',
         new='click.echo(f"  [x] {error}")',
         intent="A command prints an error line on stdout outside the console stream owner.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-deny-refusal-owner",
+        rule_id="registry_delegation.deny_refusal_owner",
+        path="src/apm_cli/install/harness_overlay.py",
+        old="    return replace(conflict, reason=deny_edit_refusal(conflict.path))",
+        new=(
+            '    return replace(conflict, reason=f"Refused {conflict.path}: policy "\n'
+            '        "unmanaged_files: deny does not let the team\'s install keep it.")'
+        ),
+        intent="A second module spells the deny refusal of an edited file by hand (R17c).",
     ),
     MutationCase(
         guard_id="registry-delegation-deprecation-catalog",
@@ -5172,6 +5191,18 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    request_termination()\n",
         new="    raise KeyboardInterrupt\n",
         intent="The SIGTERM handler stops recording the request, so a dropped interrupt is lost.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-skill-copy-collision",
+        rule_id="registry_delegation.skill_copy_collision",
+        path="src/apm_cli/integration/skill_integrator.py",
+        old=(
+            "                    if force and BaseIntegrator.check_collision(\n"
+            "                        target, rel_path, set(), True, diagnostics=diagnostics\n"
+            "                    ):\n"
+        ),
+        new="                    if False:\n",
+        intent="A sub-skill copy skips the writer-keyed tracked-file keep under --force (F-E).",
     ),
     MutationCase(
         guard_id="registry-delegation-target-vocabulary",

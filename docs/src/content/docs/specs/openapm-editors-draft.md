@@ -464,7 +464,6 @@ ignores the personal choice and deploys the team set only. APM ships
 this ahead of adoption (ruling R-AHEAD): CONFORMANCE reports req-tg-001
 partial with an amendment-ahead 0.1.94 note until the cut adopts it.
 
-
 ### 0.1.96 (errata): Section 7.3.1 comma range list
 
 [Section 7.3.1](/apm/specs/openapm-v01/#731-semver-dialect-normative) of

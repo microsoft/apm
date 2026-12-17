@@ -242,6 +242,151 @@ def test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones(
     assert "/.cursor/rules/b.mdc" in _exclude(project).read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
+def test_a_personal_file_retirement_cannot_read_is_kept_never_dropped_as_missing(
+    tmp_path: Path, home: Path
+) -> None:
+    """#6608 QL FSN04 (data): a denied read is not "missing". The file, its receipt row
+    and its exclude line stay, and the kept file is named; only ENOENT means missing."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    (project / target).chmod(0)
+    try:
+        result = overlay.retire_personal(project, keep=[])
+    finally:
+        (project / target).chmod(0o644)
+
+    assert (project / target).is_file()
+    assert target not in result.deleted
+    assert target in overlay.load_receipt(project)
+    assert f"/{target}" in _exclude(project).read_text(encoding="utf-8")
+    assert target in (*result.kept_edited, *result.kept_moved)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX")
+def test_a_fifo_at_a_receipted_path_never_blocks_retirement(tmp_path: Path, home: Path) -> None:
+    """#6608 C3f (L1): the held-folder hash opened the file before checking its type, so
+    a FIFO where a receipted file was blocked retirement forever. It opens non-blocking:
+    the FIFO is not APM's regular file, so it is kept, and the run goes on."""
+    import threading
+
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    (project / target).unlink()
+    os.mkfifo(project / target)
+    done: list = []
+    worker = threading.Thread(
+        target=lambda: done.append(overlay.retire_personal(project, keep=[])), daemon=True
+    )
+
+    worker.start()
+    worker.join(timeout=20)
+
+    assert done, "retirement blocked on a FIFO"
+    assert (project / target).exists() and not (project / target).is_file()
+    assert target not in done[0].deleted
+    # Kept and named like an edited file (QL), and still recorded for the next run.
+    assert target in done[0].kept_edited, done[0]
+    assert set(overlay.load_receipt(project)) == {target}, done[0]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands in for a junction")
+@pytest.mark.parametrize("swap_at", range(9), ids=lambda n: f"swap-at-{n}" if n else "control")
+def test_a_folder_swapped_for_a_link_mid_retirement_never_deletes_outside(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, swap_at: int
+) -> None:
+    """#6608 C3e/C3f (QL, security): retirement checks containment and the hash, then
+    deletes. A folder on the way (the parent, or an ancestor such as .cursor) swapped
+    for a link between those steps redirected the delete to a same-named file outside
+    the project. The swap is injected at the Nth filesystem call on that chain
+    (os.lstat / os.open, the I/O boundary), so every check-then-act window is tried:
+    the outside file always survives byte-identical, and the project's own file is
+    either deleted or kept and named. Control (no swap): removed. Cost: one open per
+    path component plus one hashed read, per retired file."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    outside = tmp_path / "outside"
+    (outside / "rules").mkdir(parents=True)
+    (outside / "rules" / "a.mdc").write_text("mine\n", encoding="utf-8")
+    calls, real_lstat, real_open = [0], os.lstat, os.open
+
+    def on_chain(path) -> bool:
+        text = os.fsdecode(path) if isinstance(path, (str, bytes, os.PathLike)) else ""
+        return ".cursor" in text or os.path.basename(text) in {"rules", "a.mdc"}
+
+    def counted(real):
+        def call(path, *args, **kwargs):
+            if swap_at and on_chain(path):
+                calls[0] += 1
+                if calls[0] == swap_at:
+                    (project / ".cursor").rename(project / ".cursor.moved")
+                    (project / ".cursor").symlink_to(outside, target_is_directory=True)
+            return real(path, *args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(os, "lstat", counted(real_lstat))
+    monkeypatch.setattr(os, "open", counted(real_open))
+
+    result = overlay.retire_personal(project, keep=[])
+
+    monkeypatch.undo()
+    assert (outside / "rules" / "a.mdc").read_text(encoding="utf-8") == "mine\n", result
+    named = [*result.deleted, *result.kept_edited, *result.kept_moved]
+    assert named == [target], result
+    if not swap_at:
+        assert result.deleted == (target,) and not (project / target).exists(), result
+    elif target not in result.deleted:
+        assert set(overlay.load_receipt(project)) == {target}, result
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX unlinkat through a held folder")
+@pytest.mark.parametrize("replaced", [True, False], ids=["replaced-after-hash", "control"])
+def test_a_file_replaced_between_the_hash_and_the_delete_is_kept_and_named(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    """#6608 C3f (QL tightening): the delete runs inside the held folder, but the name
+    could point at another file by then. Right before unlinkat the name's (st_dev,
+    st_ino) must be the hashed file's; a file swapped in after the hash is kept and
+    named, never deleted. Control: removed. Cost: one fstatat per retired file."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    hashed: set[int] = set()
+    real_open, real_close = os.open, os.close
+
+    def open_(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if os.fsdecode(path) == "a.mdc" and kwargs.get("dir_fd") is not None:
+            hashed.add(fd)
+        return fd
+
+    def close(fd):
+        real_close(fd)
+        if replaced and fd in hashed:
+            hashed.clear()
+            swap = project / ".cursor" / "rules" / "other.mdc"
+            swap.write_text("theirs\n", encoding="utf-8")
+            swap.replace(project / target)
+
+    monkeypatch.setattr(os, "open", open_)
+    monkeypatch.setattr(os, "close", close)
+
+    result = overlay.retire_personal(project, keep=[])
+
+    monkeypatch.undo()
+    if not replaced:
+        assert result.deleted == (target,) and not (project / target).exists(), result
+        return
+    assert result.deleted == (), result
+    assert (project / target).read_text(encoding="utf-8") == "theirs\n"
+    assert result.kept_moved == (target,), result
+    assert [line for line in result.unknown_lines() if target in line], result
+
+
 def test_retire_prunes_only_folders_it_emptied(tmp_path: Path, home: Path) -> None:
     project = _repo(tmp_path / "p")
     overlay.save_receipt(project, {".cursor/rules/a.mdc": _written(project, ".cursor/rules/a.mdc")})
@@ -484,7 +629,7 @@ def test_a_linked_worktree_keeps_overlay_and_profile_state_side_by_side(
     store.write_record(checkout, store.Record())  # reset: the record goes, overlay state stays
 
     assert saved == store.checkout_state_file(checkout, "harness-overlay")
-    assert saved.parent == checkout.git_dir / store.RECORD_DIRNAME
+    assert saved.parent == checkout.git_dir / "apm"
     assert "worktrees" in saved.parts and not record.exists()
     assert overlay.read_saved_choice(linked) == ("cursor",)
     assert overlay.read_saved_choice(project) is None  # the main worktree has its own

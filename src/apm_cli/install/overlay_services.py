@@ -40,9 +40,12 @@ def team_service_decision(ctx, decision, package):
         user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
     )
     outside = {*split.outside, *(getattr(ctx, "personal_targets", ()) or ())}
-    if split.mode == "legacy" or not outside & set(names):
+    # A service-only target (intellij) is judged through its primitive profile (copilot,
+    # #6608 8eVL): a personal profile never puts its service records in the team lock.
+    personal = {name for name in names if name in outside or _profile(name) in outside}
+    if split.mode == "legacy" or not personal:
         return decision
-    kept = [name for name in names if name not in outside]
+    kept = [name for name in names if name not in personal]
     if kept:
         return EffectiveTargetDecision(kept, decision.source)
     from apm_cli.core.target_detection import resolve_package_target_decision
@@ -55,6 +58,31 @@ def team_service_decision(ctx, decision, package):
     )
 
 
+def service_preflight_decision(ctx):
+    """The decision the MCP/LSP preflights judge: the service write's own projection.
+
+    Projected once per target decision, so the collision and projected-write
+    preflights reach the destinations the service write uses (#6608 C3d).
+    """
+    decision = ctx.target_decision
+    memo = getattr(ctx, "_service_preflight_decision", None)
+    if isinstance(memo, tuple) and memo[0] is decision:
+        return memo[1]
+    projected = team_service_decision(ctx, decision, getattr(ctx, "apm_package", None))
+    ctx._service_preflight_decision = (decision, projected)
+    return projected
+
+
+def _profile(name: str) -> str:
+    """The primitive profile *name* deploys with (itself for a harness target)."""
+    from apm_cli.core.target_catalog import get_target_capability
+
+    try:
+        return get_target_capability(name).primitive_profile or name
+    except (KeyError, ValueError):
+        return name
+
+
 def policy_decision(ctx, decision):
     """The target decision policy judges: the team's plus this run's personal harnesses."""
     personal = tuple(getattr(ctx, "personal_targets", ()) or ())
@@ -65,9 +93,80 @@ def policy_decision(ctx, decision):
     value = decision.value if decision is not None else None
     team = [] if value is None else ([value] if isinstance(value, str) else list(value))
     names = [*team, *(name for name in personal if name not in team)]
+    if _declares_services(ctx):
+        # The MCP/LSP write may fall back to the team set: policy judges where it lands
+        # (#6608 FPpH4). cost: one projection, only for a personal run with services.
+        service = service_preflight_decision(ctx)
+        landed = (service.canonical_targets or ()) if service is not None else ()
+        names += [name for name in landed if name not in names]
     return EffectiveTargetDecision(names, decision.source if decision else "personal")
+
+
+def _declares_services(ctx) -> bool:
+    """Whether this run writes MCP or LSP config: the manifest declares a server, or the
+    lock already records one."""
+    return bool(_judged_names(ctx))
+
+
+def _judged_names(ctx) -> set:
+    """The servers the target policy check knows of: the root manifest's and the lock's."""
+    package, lock = getattr(ctx, "apm_package", None), getattr(ctx, "existing_lockfile", None)
+    names = {
+        *(getattr(lock, "mcp_servers", None) or ()),
+        *(getattr(lock, "lsp_servers", None) or ()),
+    }
+    for reader in ("get_all_mcp_dependencies", "get_lsp_dependencies"):
+        declared = getattr(package, reader, None)  # a stand-in without it declares none
+        names.update(getattr(dep, "name", dep) for dep in (declared() if declared else ()))
+    return names
 
 
 def is_personal_target(ctx, name: str) -> bool:
     """Whether *name* is a personal (non-team) target of this install run."""
     return name in (getattr(ctx, "personal_targets", ()) or ())
+
+
+_JUDGED = "policy-judged-service-writes"
+
+
+def publish_judged_services(ctx, targets) -> None:
+    """Record the (server, target) pairs the target policy judged for a personal run.
+
+    The service stage writes a server only to a judged pair (#6608 FPpH4): one a
+    dependency's manifest declares is unknown here on a first install.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_JUDGED)
+    if memo is None or not getattr(ctx, "personal_targets", None):
+        return
+    names = _judged_names(ctx)
+    memo["pairs"] = frozenset((name, target) for name in names for target in targets or ())
+
+
+def judged_service_writes(dependencies, decision, logger, kind: str):
+    """*dependencies* without a server whose landing the target policy never judged.
+
+    Unchanged unless the policy check published its pairs. Each dropped *kind*
+    server gets one warning and is not written; a run whose apm.yml or lock
+    names it judges it.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_JUDGED)
+    pairs = memo.get("pairs") if memo is not None else None
+    if pairs is None or not dependencies:
+        return dependencies
+    landing = tuple((decision.canonical_targets or ()) if decision is not None else ())
+    kept = []
+    for dep in dependencies:
+        name = getattr(dep, "name", dep)
+        # cost: one set lookup per server write.
+        if all((name, target) in pairs for target in landing):
+            kept.append(dep)
+        elif logger is not None:
+            logger.warning_once(
+                f"Skipped {kind} server '{name}': the org target policy did not judge its "
+                f"target ({', '.join(landing)}); declare it in apm.yml so the policy judges it"
+            )
+    return kept

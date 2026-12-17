@@ -10,13 +10,12 @@ recorded personal copies (``security/file_scanner.py``, #6490) and the
 ``personal`` package itself import ``apm_cli.personal``, and only
 ``lens/inventory.py`` imports the personal layer.
 
-The per-clone state folder ``<git-dir>/apm/`` has one owner,
-``personal/store.py``: other per-clone state (the personal harness overlay,
-once-per-clone notices) is a file there reached only through
-``checkout_state_file``. So no other module builds a ``<git-dir>/apm`` path,
-and the overlay may import only that accessor and ``find_checkout``. The one
-named exception is the released-sources record (``core/released_sources.py``,
-#6571), which keeps its own ``released-sources/`` subfolder there.
+The per-clone state folder ``<git-dir>/apm/`` has one path owner,
+``core/git_checkout.py``'s ``checkout_state_file(git_dir, name)``: the personal
+skill record (``personal/store.py``), the personal harness overlay, once-per-clone
+notices and the released-sources record (``released-sources/<key>``, #6571) all
+reach their file through it. So no other module builds a ``<git-dir>/apm`` path,
+and the overlay may import only the store's accessor and ``find_checkout``.
 """
 
 from __future__ import annotations
@@ -47,11 +46,9 @@ _LAYER_READERS = frozenset({"src/apm_cli/lens/inventory.py"})
 _STATE_FILE_USERS = frozenset({"src/apm_cli/install/overlay_state.py"})
 _STATE_FILE_NAMES = frozenset({"ProfileError", "checkout_state_file", "find_checkout"})
 _STATE_RULE_ID = "registry_delegation.checkout_state_owner"
-_STORE = "src/apm_cli/personal/store.py"
-# Closed world: personal/store.py owns the files in <git-dir>/apm/; the released-
-# sources record (#6571) keeps its own subfolder, released-sources/, reached
-# through the core checkout owner. No other module builds a path there.
-_STATE_DIR_BUILDERS = frozenset({_STORE, "src/apm_cli/core/released_sources.py"})
+# Closed world: core/git_checkout.py's checkout_state_file is the one builder of a
+# path in <git-dir>/apm/; the store, the overlay and released_sources call it.
+_STATE_DIR_BUILDERS = frozenset({"src/apm_cli/core/git_checkout.py"})
 _STATE_IMPORT = re.compile(r"^\s*from\s+apm_cli\.personal\.store\s+import\s+([\w\s,]+)$")
 
 _PERSONAL_IMPORT = re.compile(
@@ -134,8 +131,8 @@ def _builds_checkout_state(node: ast.AST) -> bool:
 
 
 def _check_checkout_state_owner(provider: FactsProvider) -> Iterable[Violation]:
-    """Only personal/store.py (and #6571's released-sources record) builds a path
-    under ``<git-dir>/apm/``."""
+    """Only core/git_checkout.py's checkout_state_file builds a path under
+    ``<git-dir>/apm/``."""
     findings: list[Violation] = []
     for path in _python_paths(provider, under=_SRC):
         if path in _STATE_DIR_BUILDERS:
@@ -152,13 +149,91 @@ def _check_checkout_state_owner(provider: FactsProvider) -> Iterable[Violation]:
             violation(
                 _STATE_RULE_ID,
                 path,
-                "<git-dir>/apm/ is per-clone state owned by personal/store.py; reach a "
-                "file there through checkout_state_file",
+                "<git-dir>/apm/ is per-clone state whose paths only "
+                "core/git_checkout.checkout_state_file builds; reach a file there through it",
                 line=node.lineno,
             )
             for node in ast.walk(tree)
             if _builds_checkout_state(node)
         )
+    return tuple(findings)
+
+
+_DENY_RULE_ID = "registry_delegation.deny_refusal_owner"
+_DENY_OWNER = "src/apm_cli/core/deployment_personal.py"
+_DENY_LINE = re.compile(r"unmanaged_files: deny does not let")
+
+
+def _check_deny_refusal_owner(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Only core/deployment_personal.deny_edit_refusal spells the deny refusal (#6608 R17c)."""
+    from scripts.architecture_linter.checks.contracts_remediation_advice import literal_text
+
+    findings: list[Violation] = []
+    for path in _python_paths(provider, under=_SRC):
+        if path == _DENY_OWNER:
+            continue
+        facts, failures = checked_facts(provider, path, _DENY_RULE_ID, require_python=True)
+        if failures:
+            findings.extend(failures)
+            continue
+        index = facts.tree_index
+        findings.extend(
+            violation(
+                _DENY_RULE_ID,
+                path,
+                "the unmanaged_files: deny refusal of an edited file has one renderer, "
+                "core/deployment_personal.deny_edit_refusal; ask personal_edit_refusal for it",
+                line=node.lineno,
+            )
+            for node in (() if index is None else index.nodes)
+            if _DENY_LINE.search(literal_text(node) or "")
+            and not isinstance(index.parent(node), ast.JoinedStr | ast.Expr)
+        )
+    return tuple(findings)
+
+
+_SKILL_COPY_RULE_ID = "registry_delegation.skill_copy_collision"
+_SKILL_INTEGRATOR = "src/apm_cli/integration/skill_integrator.py"
+# A public helper outside install: no personal writer reaches it.
+_SKILL_COPY_EXEMPT = frozenset({"copy_skill_to_target"})
+
+
+def _calls(node: ast.AST, name: str) -> list[ast.Call]:
+    return [
+        call
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == name
+    ]
+
+
+def _check_skill_copy_collision(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Every skill copy route asks check_collision first (#6608 F-E): the one writer-keyed
+    decision that keeps a tracked file from a personal harness, --force or not."""
+    facts, failures = checked_facts(
+        provider, _SKILL_INTEGRATOR, _SKILL_COPY_RULE_ID, require_python=True
+    )
+    if failures:
+        return tuple(failures)
+    tree = facts.tree_index.root if facts.tree_index is not None else None
+    findings: list[Violation] = []
+    for node in ast.walk(tree) if tree is not None else ():
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if node.name in _SKILL_COPY_EXEMPT or not _calls(node, "_copy_skill_bundle"):
+            continue
+        if not _calls(node, "check_collision"):
+            findings.extend(
+                violation(
+                    _SKILL_COPY_RULE_ID,
+                    _SKILL_INTEGRATOR,
+                    f"{node.name} copies a skill without asking check_collision, the "
+                    "writer-keyed keep for a tracked file (F-E)",
+                    line=call.lineno,
+                )
+                for call in _calls(node, "_copy_skill_bundle")
+            )
     return tuple(findings)
 
 
@@ -179,12 +254,35 @@ RULES: tuple[Rule, ...] = (
     Rule(
         id=_STATE_RULE_ID,
         group=GROUP,
-        guard_ids=("registry-delegation-checkout-state-owner",),
+        guard_ids=(
+            "registry-delegation-checkout-state-owner",
+            "registry-delegation-checkout-state-owner-released-sources",
+        ),
         description=(
-            "Per-clone state under <git-dir>/apm/ has one owner, personal/store.py; other "
-            "state files there are reached only through checkout_state_file."
+            "Per-clone state under <git-dir>/apm/ has one path owner, "
+            "core/git_checkout.checkout_state_file; every state file there is reached through it."
         ),
         check=_check_checkout_state_owner,
+    ),
+    Rule(
+        id=_DENY_RULE_ID,
+        group=GROUP,
+        guard_ids=("registry-delegation-deny-refusal-owner",),
+        description=(
+            "The unmanaged_files: deny refusal of an edited file is rendered only by "
+            "core/deployment_personal.deny_edit_refusal; every refusal branch asks it."
+        ),
+        check=_check_deny_refusal_owner,
+    ),
+    Rule(
+        id=_SKILL_COPY_RULE_ID,
+        group=GROUP,
+        guard_ids=("registry-delegation-skill-copy-collision",),
+        description=(
+            "Every skill copy route in the skill integrator asks check_collision first, so "
+            "a personal harness never writes over a tracked file, --force or not."
+        ),
+        check=_check_skill_copy_collision,
     ),
 )
 

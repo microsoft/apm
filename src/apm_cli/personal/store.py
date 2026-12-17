@@ -25,12 +25,12 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from ..core.git_checkout import CheckoutError, find_git_checkout
+from ..core.git_checkout import checkout_state_file as _state_path
 from ..core.git_checkout import norm_path as _norm
 from ..core.git_checkout import read_small as _read_small
 
 PROFILES_DIRNAME = "profiles"
-RECORD_DIRNAME = "apm"
-RECORD_FILENAME = "personal-skills.json"
+RECORD_NAME = "personal-skills"
 RECORD_SCHEMA = "apm-personal-skills/1"
 STATE_APPLYING = "applying"
 STATE_APPLIED = "applied"
@@ -163,7 +163,7 @@ class Checkout:
 
     @property
     def record_path(self) -> Path:
-        return self.git_dir / RECORD_DIRNAME / RECORD_FILENAME
+        return _state_path(self.git_dir, RECORD_NAME, refuse_links=False)
 
 
 def find_checkout(project: Path) -> Checkout | None:
@@ -337,13 +337,12 @@ def checkout_state_file(checkout: Checkout, name: str, *, create: bool = False) 
     *name* is one of :data:`CHECKOUT_STATE_NAMES`. With *create*, the folder is
     made through the private-folder owner (0700). A link on the path is refused.
     """
-    from ..utils.path_security import has_symlink_component
-
     if name not in CHECKOUT_STATE_NAMES:
         raise ValueError(f"unknown per-clone state {name!r}")
-    path = checkout.git_dir / RECORD_DIRNAME / f"{name}.json"
-    if has_symlink_component(checkout.git_dir, path):
-        raise ProfileError(f"A link sits on the per-clone state path {path}; it is not followed.")
+    try:
+        path = _state_path(checkout.git_dir, name)
+    except CheckoutError as exc:
+        raise ProfileError(str(exc)) from exc
     if create:
         _private_folder(path.parent)
     return path
@@ -360,8 +359,13 @@ def read_record(checkout: Checkout) -> Record:
     path = checkout.record_path
     if _record_linked(checkout):
         return Record(problem="linked")
-    if not os.path.lexists(path):
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
         return Record()
+    except OSError:
+        # Only a missing record is absent: one that cannot be examined is (#6608 A1).
+        return Record(problem="unreadable")
     try:
         if path.stat().st_size > _MAX_RECORD_BYTES:
             raise ValueError("too large")

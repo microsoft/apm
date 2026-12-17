@@ -18,23 +18,51 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from apm_cli.install.overlay_withhold import exclude_bytes
+from apm_cli.utils.pinned_delete import prune_empty_parents, retire_file
+
 _STATE_NAME = "harness-overlay"
 
 
-def git_run(project_root: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
+def git_run(
+    project_root: Path, *args: str, stdin: bytes | None = None
+) -> subprocess.CompletedProcess[bytes] | None:
     """Run git in *project_root* with inert arguments; ``None`` when git cannot run."""
     from apm_cli.cache.cached_repo import inert_git_args
-    from apm_cli.utils.git_env import get_git_executable
+    from apm_cli.utils.git_env import get_git_executable, git_subprocess_env
 
     try:
+        # The scrubbed env: an inherited GIT_INDEX_FILE / GIT_DIR / GIT_WORK_TREE never
+        # redirects what this checkout tracks or excludes (#6608 9ZhD).
         return subprocess.run(
             [get_git_executable(), *inert_git_args(), "-C", str(project_root), *args],
             capture_output=True,
             check=False,
             timeout=30,
+            env=git_subprocess_env(),
+            input=stdin,
         )
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+def tracked_or_all(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
+    """:func:`tracked_paths`, failing closed: when git cannot answer, every path counts
+    as tracked (the team's), so nothing is selected, written or adopted as personal."""
+    wanted = frozenset(paths)
+    try:
+        return tracked_paths(project_root, wanted)
+    except TrackingUnknownError:
+        return wanted
+
+
+def tracked_if_known(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
+    """:func:`tracked_paths`, or none when git cannot answer: for a merged file whose
+    withhold line names a tracked path, so an unknown state never claims it is tracked."""
+    try:
+        return tracked_paths(project_root, paths)
+    except TrackingUnknownError:
+        return frozenset()
 
 
 def git_dir(project_root: Path) -> Path | None:
@@ -45,22 +73,74 @@ def git_dir(project_root: Path) -> Path | None:
     return Path(done.stdout.decode("utf-8").strip())
 
 
+# Characters of paths per `git ls-files` call: far below Windows' 32767-char command
+# line, whatever the path lengths (`ls-files` reads no pathspec from stdin).
+_LS_FILES_ARGV_CHARS = 8000
+
+
+def _ls_files(project_root: Path, wanted: list[str]) -> set[str] | None:
+    """Every path ``git ls-files -z -- <wanted>`` lists, in argv-bounded batches.
+
+    ``None`` outside any repository; raises :class:`TrackingUnknownError` when any
+    batch fails, so a partial answer is never read as complete (FGRHM).
+    """
+    listed: set[str] = set()
+    batch: list[str] = []
+    size = 0
+    for index, path in enumerate(wanted):
+        batch.append(path)
+        size += len(path) + 1
+        if index + 1 < len(wanted) and size + len(wanted[index + 1]) < _LS_FILES_ARGV_CHARS:
+            continue
+        done = git_run(project_root, "ls-files", "-z", "--", *batch)
+        batch, size = [], 0
+        if done is None:
+            raise TrackingUnknownError("git could not run")
+        if done.returncode != 0:
+            if b"not a git repository" in done.stderr:
+                return None
+            raise TrackingUnknownError(f"git ls-files exited {done.returncode}")
+        listed |= {item for item in done.stdout.decode("utf-8").split("\0") if item}
+    return listed
+
+
 def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
-    """The subset of project-relative *paths* git tracks (one batched call)."""
+    """The subset of project-relative *paths* git tracks (one batched call).
+
+    Raises :class:`TrackingUnknownError` when git cannot answer: "unknown" is never
+    "nothing tracked" (#6608 8eWO), so no caller deletes or adopts on a failure.
+    """
     wanted = sorted(set(paths))
     if not wanted:
         return frozenset()
     # Paths relative to the project, not the repository root: a project in a
     # monorepo subfolder compares like for like.
-    done = git_run(project_root, "ls-files", "-z", "--", *wanted)
-    if done is None or done.returncode != 0:
-        return frozenset()
-    listed = {path for path in done.stdout.decode("utf-8").split("\0") if path}
+    listed = _ls_files(project_root, wanted)
+    if listed is None:
+        return frozenset()  # outside any repository nothing is tracked
     return frozenset(
         path
         for path in wanted
         if path in listed or any(item.startswith(path.rstrip("/") + "/") for item in listed)
     )
+
+
+class TrackingUnknownError(Exception):
+    """Git could not report which files it tracks: never read as "nothing tracked"."""
+
+
+def tracked_under(project_root: Path, roots: Iterable[str]) -> frozenset[str]:
+    """Every file git tracks under the project-relative *roots* (one batched call).
+
+    Raises :class:`TrackingUnknownError` (with the reason) when git cannot answer.
+    """
+    wanted = sorted({root.rstrip("/") for root in roots if root})
+    if not wanted:
+        return frozenset()
+    listed = _ls_files(project_root, wanted)
+    if listed is None:
+        raise TrackingUnknownError("not a git repository")
+    return frozenset(listed)
 
 
 def state_path(project_root: Path, *, create: bool = False) -> Path | None:
@@ -79,23 +159,15 @@ def state_path(project_root: Path, *, create: bool = False) -> Path | None:
 def _checkout(project_root: Path):
     """This project's checkout, read without running git; ``None`` outside git or on a link.
 
-    One ``.git`` walk per project per command: the state file, the receipt and its
-    identity all ask for the same checkout.
+    The ``.git`` walk is kept once per command by its owner
+    (:func:`apm_cli.core.git_checkout.find_git_checkout`).
     """
-    from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.personal.store import ProfileError, find_checkout
 
-    memo = invocation_memo("overlay-checkout")
-    key = os.fspath(project_root)
-    if memo is not None and key in memo:
-        return memo[key]
     try:
-        checkout = find_checkout(project_root)
+        return find_checkout(project_root)
     except ProfileError:
-        checkout = None
-    if memo is not None:
-        memo[key] = checkout
-    return checkout
+        return None
 
 
 def in_git_checkout(project_root: Path) -> bool:
@@ -111,7 +183,8 @@ def _read_state(project_root: Path) -> dict:
 
     try:
         # Only a regular file: a FIFO or device there never blocks audit or install.
-        data = json.loads(read_regular_file(path).decode("utf-8"))
+        raw = read_regular_file(path)  # sealed-source-exempt: APM's overlay state file
+        data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -135,10 +208,15 @@ def _write_state(project_root: Path, key: str, value: object) -> Path | None:
     state["version"] = 1
     state[key] = value
     text = json.dumps(state, indent=2, sort_keys=True) + "\n"
+    from apm_cli.utils.path_security import read_regular_file
+
     try:
-        if path.read_text(encoding="utf-8") == text:
+        # Only a regular file is compared (a FIFO there never blocks the save, 9Zjb);
+        # only absence proceeds to publication, any other error refuses it.
+        raw = read_regular_file(path)  # sealed-source-exempt: APM's overlay state file
+        if raw.decode("utf-8", errors="replace") == text:
             return path
-    except OSError:
+    except FileNotFoundError:
         pass
     state_path(project_root, create=True)
     atomic_write_text(path, text)
@@ -194,7 +272,13 @@ def stageable_reason(project_root: Path, relative: str) -> str | None:
 
 
 def exclude_pattern(relative: str) -> str:
-    """An exact, anchored gitignore pattern for one repository-relative file."""
+    """An exact, anchored gitignore pattern for one repository-relative file.
+
+    A name holding CR or LF has no single-line pattern: it is refused, never split
+    (#6608 FK1qS), so publication fails closed and no receipt is written.
+    """
+    if "\n" in relative or "\r" in relative:
+        raise ValueError(f"cannot exclude a file whose name holds a line break: {relative!r}")
     escaped = "".join(f"\\{char}" if char in _PATTERN_SPECIALS else char for char in relative)
     if escaped.endswith(" "):
         escaped = escaped[:-1] + "\\ "
@@ -240,13 +324,13 @@ def render_exclude(existing: str, worktree: Path, files: Iterable[str]) -> str:
     return prefix + "".join(block)
 
 
-def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
+def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path | None:
     """Set this worktree's managed block to exactly *files*; ``None`` outside git.
 
     *files* are paths relative to *project_root*; they are written relative to
     the worktree root. The file is rewritten only when its bytes change.
     """
-    located = exclude_target(project_root)
+    located = located or exclude_target(project_root)  # a run's pre-write cover keeps one
     if located is None:
         return None
     exclude, worktree = located
@@ -266,8 +350,9 @@ def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
     rooted = sorted(
         {*others, *instructions, *(path if offset == "." else f"{offset}/{path}" for path in files)}
     )
-    try:  # no newline translation: foreign lines and sibling blocks keep every byte
-        existing = exclude.read_bytes().decode("utf-8")
+    try:  # no newline translation, no decode loss: foreign bytes keep every byte (FERjR)
+        data = exclude_bytes(exclude)  # a linked info folder or file is refused (FN7M0)
+        existing = data.decode("utf-8", errors="surrogateescape")
     except FileNotFoundError:
         existing = ""
     updated = render_exclude(existing, worktree, rooted)
@@ -275,7 +360,7 @@ def sync_exclude(project_root: Path, files: Iterable[str]) -> Path | None:
         from apm_cli.utils.atomic_io import atomic_write_text
 
         exclude.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(exclude, updated, normalize_line_endings=False)
+        atomic_write_text(exclude, updated, normalize_line_endings=False, errors="surrogateescape")
     return exclude
 
 
@@ -305,6 +390,18 @@ class ReceiptEntry:
 class RetireResult:
     deleted: tuple[str, ...] = ()
     kept_edited: tuple[str, ...] = ()
+    kept_unknown: tuple[str, ...] = ()  # kept because git could not say what it tracks
+    unknown: str = ""
+    kept_moved: tuple[str, ...] = ()  # its folder changed between the check and the delete
+
+    def unknown_lines(self) -> list[str]:
+        """One kept line per file retirement kept for a reason other than an edit (#6608)."""
+        from apm_cli.core.remediation import kept_note
+
+        return [
+            kept_note(path, f"git could not say whether it is tracked ({self.unknown})")
+            for path in self.kept_unknown
+        ] + [kept_note(path, "its folder changed while APM checked it") for path in self.kept_moved]
 
 
 def _root_identity(project_root: Path) -> list:
@@ -324,7 +421,8 @@ def _git_identity(project_root: Path) -> list:
         return []
     own = checkout.git_dir
     try:
-        pointer = (own / "commondir").read_text(encoding="utf-8").strip()
+        pointer = (own / "commondir").read_text(encoding="utf-8")
+        pointer = pointer.strip()
         common = (own / pointer).resolve() if pointer else own
     except OSError:
         common = own
@@ -339,7 +437,8 @@ def file_digest(path: Path) -> str | None:
     """sha256 of a regular file, or ``None`` when it is absent or not a regular file."""
     if path.is_symlink() or not path.is_file():
         return None
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    data = path.read_bytes()  # sealed-source-exempt: a deployed output, not a package source
+    return hashlib.sha256(data).hexdigest()
 
 
 def _with_consumer(entry, harness: str, digest: str, owner: str, token=None):
@@ -391,12 +490,13 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
         return frozenset()
     exclude, worktree = located
     try:
-        listed = _block_patterns(exclude.read_bytes().decode("utf-8"), worktree)
+        data = exclude_bytes(exclude)
+        listed = _block_patterns(data.decode("utf-8", "surrogateescape"), worktree)
         offset = project_root.resolve().relative_to(worktree).as_posix()
     except (OSError, UnicodeDecodeError, ValueError):
         return frozenset()
     locked = lock_claims(project_root)  # a lock claim always wins: never personal
-    return frozenset(
+    candidates = sorted(
         name
         for name, entry in receipt.items()
         if name not in locked
@@ -404,6 +504,44 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
         and contained_file(project_root, name)
         and _bytes_held(project_root / name, entry)
     )
+    return _effectively_ignored(project_root, candidates)
+
+
+def _effectively_ignored(project_root: Path, candidates: list[str]) -> frozenset[str]:
+    """The *candidates* git itself ignores (#6608 _heD): an exclude line is not proof, as
+    a ``.gitignore`` negation or a force-added (tracked) path keeps it while git stages
+    the file. Any failure counts none."""
+    rules = ignore_rules(project_root, candidates) or {}
+    return frozenset(name for name in candidates if not stageable_rule(rules.get(name)))
+
+
+def stageable_rule(rule: tuple[str, str, str] | None) -> bool:
+    """Whether git would stage a path whose last matching ignore *rule* this is."""
+    return rule is None or not rule[2] or rule[2].startswith("!")
+
+
+def ignore_rules(project_root: Path, candidates: list[str]) -> dict | None:
+    """Git's last matching ignore rule ``(source, line, pattern)`` for each candidate,
+    empty fields when none matches or git tracks it; ``None`` when git cannot say.
+    One batched ``check-ignore`` per invocation and candidate set (#6608 _heD, C3d)."""
+    if not candidates:
+        return {}
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("overlay-check-ignore")
+    key = (os.fspath(project_root), tuple(candidates))
+    if memo is not None and key in memo:
+        return memo[key]
+    # The paths go through stdin, NUL-separated: no command-line limit (Windows argv).
+    stdin = b"".join(name.encode("utf-8") + b"\0" for name in candidates)
+    done = git_run(project_root, "check-ignore", "--stdin", "-z", "-v", "-n", stdin=stdin)
+    found: dict | None = None  # unknown: the checks report the files
+    if done is not None and done.returncode in (0, 1):
+        fields = done.stdout.decode("utf-8", errors="replace").split("\0")
+        found = {fields[i + 3]: tuple(fields[i : i + 3]) for i in range(0, len(fields) - 3, 4)}
+    if memo is not None:
+        memo[key] = found
+    return found
 
 
 def _block_patterns(existing: str, worktree: Path) -> frozenset[str]:
@@ -524,7 +662,7 @@ def lock_claims(project_root: Path) -> frozenset[str]:
 def personal_entries(project_root: Path, produced: Mapping[str, ReceiptEntry]) -> dict:
     """*produced* without the team's paths (git-tracked or recorded in the lock, e.g. a
     shared .agents/skills root) or one a link reaches: those are never personal."""
-    tracked = tracked_paths(project_root, produced) | lock_claims(project_root)
+    tracked = tracked_or_all(project_root, produced) | lock_claims(project_root)
     return {
         path: entry
         for path, entry in produced.items()
@@ -619,11 +757,10 @@ def _root_offset(project_root: Path, root: str) -> str | None:
 
 def _worktree_root(project_root: Path) -> Path:
     """The working tree holding *project_root*: the nearest folder with a ``.git``."""
+    from apm_cli.utils.paths import nearest_git_entry
+
     project = project_root.resolve()
-    for candidate in (project, *project.parents):
-        if os.path.lexists(candidate / ".git"):
-            return candidate
-    return project
+    return nearest_git_entry(project) or project  # unexaminable is not absent
 
 
 def _offset(project_root: Path) -> str:
@@ -714,10 +851,10 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
         },
         "files": dict(sorted(merged.items())),
     }
-    path = _write_state(project_root, "receipt", payload)
-    if path is not None:
-        sync_exclude(project_root, files)
-    return path
+    # The ignore block first: a receipt is never published beside personal files git
+    # could stage; if the exclude write fails, nothing is published (FERjR).
+    sync_exclude(project_root, files)
+    return _write_state(project_root, "receipt", payload)
 
 
 def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
@@ -731,10 +868,15 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     """
     receipt = load_receipt(project_root)
     wanted = set(keep)
-    tracked = tracked_paths(project_root, receipt) | lock_claims(project_root)
+    try:
+        tracked = tracked_paths(project_root, receipt) | lock_claims(project_root)
+    except TrackingUnknownError as unknown:  # git cannot say what it tracks: delete nothing
+        held = tuple(sorted(name for name in receipt if name not in wanted))
+        return RetireResult((), (), held, str(unknown))
     remaining: dict[str, ReceiptEntry] = {}
     deleted: list[str] = []
     edited: list[str] = []
+    moved: list[str] = []
     for name, entry in sorted(receipt.items()):
         if name in tracked:
             continue
@@ -746,29 +888,18 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
             edited.append(name)
             remaining[name] = entry
             continue
-        current = file_digest(path)
-        if current is None:
+        # Hashed and deleted inside the folder held from the root down (C3e, C3f).
+        outcome = retire_file(project_root, name, entry.sha256)
+        if outcome == "missing":
             continue
-        if current != entry.sha256:
-            edited.append(name)
+        if outcome != "deleted":
+            (edited if outcome == "edited" else moved).append(name)
             remaining[name] = entry
             continue
-        path.unlink()
         deleted.append(name)
-        _prune_empty_parents(project_root, path.parent)
+        prune_empty_parents(project_root, path.parent)
     save_receipt(project_root, remaining)
-    return RetireResult(tuple(deleted), tuple(edited))
-
-
-def _prune_empty_parents(project_root: Path, folder: Path) -> None:
-    root = project_root.resolve()
-    current = folder
-    while current.resolve() != root and root in current.resolve().parents:
-        try:
-            current.rmdir()
-        except OSError:
-            return
-        current = current.parent
+    return RetireResult(tuple(deleted), tuple(edited), kept_moved=tuple(moved))
 
 
 def live_owners(lockfile) -> set[str]:
@@ -818,7 +949,7 @@ def retire_uninstalled(project_root: Path, lockfile) -> list[str]:
             "Delete it yourself if you no longer need it.",
         )
         for path in result.kept_edited
-    ]
+    ] + result.unknown_lines()
 
 
 def _lock_roots(project_root: Path) -> frozenset[str]:
@@ -854,3 +985,33 @@ def _receipt_roots(project_root: Path) -> frozenset[str]:
         except (ValueError, OSError):
             continue
     return frozenset(roots)
+
+
+def promoted_harness(project_root: Path, path: str, team: Iterable[str]) -> str | None:
+    """The team harness a promoted personal *path* belonged to: its receipt's consumer
+    (kept until the install commits), else the ``apm targets add`` stash."""
+    current = set(team)
+    entry = load_receipt(project_root).get(path)
+    if entry is not None and entry.consumers & current:
+        return sorted(entry.consumers & current)[0]
+    section = _read_state(project_root).get("promoted") or {}
+    stashed = (section.get("files") or {}).get(path) if isinstance(section, dict) else None
+    harness = stashed.get("harness") if isinstance(stashed, dict) else None
+    return harness if harness in current else None
+
+
+def name_shared_exclusion(ctx, added: list[str]) -> None:
+    """Linked worktrees share one exclude file, so a newly excluded personal path is
+    ignored in every other worktree too (#6608 FDbE3): never silent, one [!] line."""
+    if not added or not getattr(ctx, "logger", None):
+        return
+    done = git_run(ctx.project_root, "worktree", "list", "--porcelain")
+    if done is None or done.returncode != 0:
+        return
+    if done.stdout.decode("utf-8", "replace").count("worktree ") < 2:
+        return
+    verb = "is" if len(added) == 1 else "are"
+    ctx.logger.warning(
+        f"{', '.join(added)} {verb} also ignored in this repo's other worktrees "
+        f"(they share {EXCLUDE_DISPLAY})."
+    )

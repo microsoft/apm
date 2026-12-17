@@ -1393,6 +1393,9 @@ class InstallLogger(CommandLogger):
             summary = " and ".join(parts)
             if self._local_content_updated:
                 summary = f"{summary} and updated local content"
+            if self._personal_changed:  # personal writes are named too (#6608 R5)
+                noun = "file" if self._personal_changed == 1 else "files"
+                summary = f"{summary} and updated {self._personal_changed} personal {noun}"
             if errors > 0:
                 _rich_warning(
                     f"Installed {summary}{cleanup_suffix}{timing_suffix} with {errors} error(s).",

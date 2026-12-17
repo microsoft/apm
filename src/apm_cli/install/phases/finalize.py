@@ -569,6 +569,7 @@ def _report_kept_overwrites(ctx: InstallContext) -> None:
     """
     if not ctx.kept_overwrites:
         return
+    from apm_cli.core.deployment_personal import personal_edit_refusal
     from apm_cli.core.scope import InstallScope
     from apm_cli.integration.base_integrator import kept_edit_message
 
@@ -577,7 +578,10 @@ def _report_kept_overwrites(ctx: InstallContext) -> None:
     blocking = 0
     for owner, entry in ctx.kept_overwrites:
         kind = kinds.get(entry)
-        message = kept_edit_message(entry, user_scope=user_scope, proven_edit=kind is not None)
+        # Under deny, the one refusal line names the policy (#6608 R17c, E2 7e001634).
+        message = personal_edit_refusal(None, entry) or kept_edit_message(
+            entry, user_scope=user_scope, proven_edit=kind is not None
+        )
         if kind == "drift":
             # A user edit with nothing new to deploy: kept and reported, not a failure.
             ctx.diagnostics.warn(message, package=owner)

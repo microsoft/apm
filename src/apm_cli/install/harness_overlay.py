@@ -63,6 +63,8 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
     stamped_digest,
     state_path,
     sync_exclude,
+    tracked_if_known,
+    tracked_or_all,
     tracked_paths,
 )
 from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's public surface)
@@ -72,17 +74,22 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     _record_withheld,
     _withhold_imported_hooks,
     _write_hinted,
+    kept_render,
     local_remedy,
     merged_config_files,
     name_conflict_withholds,
     name_kept_personal,
+    name_personal_mcp,
     name_stated_override,
     new_harness_hints,
     note_personal_changes,
     note_withheld_hooks,
+    planned_harness,
+    protect_tracked_outputs,
     retire_unstated,
     share_remedy,
     unstated_personal,
+    unteamed_local,
     withheld_kinds,
 )
 
@@ -257,14 +264,12 @@ def detected_choice(
     """Harnesses found on this machine: the session the command runs in, harness
     folders in the home folder, then untracked harness folders in the project.
 
-    A tracked project folder is the team's signal and never counts. Without
-    *probe_untracked* (a dry run spawns no git) project folders are not read.
+    A tracked folder is the team's; without *probe_untracked* (a dry run) none is read.
     """
     env = os.environ if env is None else env
     names = _known_harnesses()
     in_home = tuple(name for name in names if _installed_in_home(name, home))
-    # A session marker counts only for a harness installed here: a stray
-    # environment variable alone never adds a personal target.
+    # A session marker counts only for a harness installed here, never a stray variable.
     session = tuple(
         name for name in in_home if any(env.get(var) for var in _SESSION_MARKERS.get(name, ()))
     )
@@ -279,11 +284,13 @@ def detected_choice(
     }
     if not probe_untracked:
         return PersonalChoice((), NOT_CHECKED_IN_DRY_RUN if present else SOURCE_UNTRACKED)
-    tracked = tracked_paths(project_root, present.values())
-    # A folder APM itself deployed (the lock records it, or this installation's
-    # receipts prove its unchanged bytes) is no developer's signal: a harness the team
-    # dropped never turns personal through its own outputs, a lost lock included.
-    recorded = _lock_roots(project_root) | _receipt_roots(project_root)
+    if not in_git_checkout(project_root):  # outside git nothing is untracked: no probe
+        return PersonalChoice((), SOURCE_UNTRACKED)
+    # APM's own folders are no signal: the lock's first, receipts and git only past it.
+    recorded = _lock_roots(project_root)
+    if unrecorded := [f for f in present.values() if f not in recorded]:
+        recorded |= _receipt_roots(project_root)
+    tracked = tracked_or_all(project_root, [f for f in unrecorded if f not in recorded])
     left = set(_read_state(project_root).get("left_team") or ())
     untracked = tuple(
         name
@@ -547,7 +554,7 @@ def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 
     files = {name: merged_config_files(ctx.project_root, name) for name in harnesses}
-    tracked = tracked_paths(ctx.project_root, [f for names in files.values() for f in names])
+    tracked = tracked_if_known(ctx.project_root, [f for names in files.values() for f in names])
     withheld: dict[str, frozenset[str]] = {}
     for name in harnesses:
         for path in sorted(f for f in files[name] if f in tracked):
@@ -556,6 +563,8 @@ def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]
             if ctx.logger:
                 _record_withheld(ctx, name, path, kind)
     ctx.personal_withheld = withheld
+    harnesses = protect_tracked_outputs(ctx, harnesses)
+    name_personal_mcp(ctx, [name for name in harnesses if "mcp" not in withheld.get(name, ())])
     return harnesses
 
 
@@ -641,8 +650,8 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
             _record_hint(ctx, hint)
     if not personal.harnesses:
         return ()
-    if saved is None and personal.source != SOURCE_FLAG:
-        save_choice(ctx.project_root, personal.harnesses)
+    if saved is None and personal.source != SOURCE_FLAG:  # kept only if the install commits
+        _after_commit(ctx, lambda h=personal.harnesses: save_choice(ctx.project_root, h))
     harnesses = _withhold_tracked_merges(ctx, personal.harnesses)
     if not harnesses:
         return ()
@@ -784,7 +793,7 @@ def keep_edited_promoted(ctx, conflicts) -> list:
     denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
     if not promoted:
         return list(conflicts)
-    remaining, kept = [], []
+    remaining, kept, named = [], [], []
     for conflict in conflicts:
         claim = promoted.get(conflict.path)
         current = file_digest(ctx.project_root / conflict.path) if claim else None
@@ -796,12 +805,17 @@ def keep_edited_promoted(ctx, conflicts) -> list:
         if claim is None or current is None or claim[1] == f"sha256:{current}":
             remaining.append(conflict)
         elif conflict.path not in kept:
-            kept.append(conflict.path)
-    # The deploy keeps each one with its own single "Kept ... edited" line, so the
-    # generic skipped-files count never names it again and the summary counts it (R8b).
+            kept.append(kept_render(ctx, conflict))
+            named.append((conflict.path, conflict.package))
+    # Each keeps its one "Kept ... edited" line here: the lock records the team's render
+    # (F-C), cleanup and the skipped-files count never name it; the summary does (R8b).
     ctx.promoted_kept = (*getattr(ctx, "promoted_kept", ()), *kept)
     if kept and ctx.diagnostics is not None:
+        from apm_cli.integration.cleanup_verdict import kept_file_line
+
         ctx.diagnostics.retract_skips(kept)
+        for path, package in named:
+            ctx.diagnostics.warn(kept_file_line(path, "edited"), package=package)
     if kept and ctx.logger is not None and hasattr(ctx.logger, "record_kept_edited"):
         ctx.logger.record_kept_edited(kept)
     return remaining
@@ -810,13 +824,11 @@ def keep_edited_promoted(ctx, conflicts) -> list:
 def _denied_edit(conflict, claim, current):
     from dataclasses import replace
 
+    from apm_cli.core.deployment_personal import deny_edit_refusal
+
     if claim is None or current is None or claim[1] == f"sha256:{current}":
         return conflict
-    return replace(
-        conflict,
-        reason=f"Refused {conflict.path}: you edited it since APM deployed it, and policy "
-        "unmanaged_files: deny does not let the team's install keep an edited file.",
-    )
+    return replace(conflict, reason=deny_edit_refusal(conflict.path))
 
 
 def _team_root_owners(ctx) -> dict[str, str]:
@@ -859,31 +871,30 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
 
     team: dict = {}
     produced: dict[str, ReceiptEntry] = {}
-    owners = _team_root_owners(ctx)
-    team_names = set(owners.values())
+    harness_of = planned_harness(ctx, _team_root_owners(ctx), personal)
     for key, record in records.items():
         target = canonical_target_token(record.locator.target)
-        owner = None if target in team_names else _team_owner(record.locator.value, owners)
-        if owner is None and target not in personal:
+        writer = harness_of(record, target)
+        if writer == target and target not in personal:
             team[key] = record
             continue
-        if owner is not None:
-            # P3: a path a current team harness claims (a shared root such as
-            # .agents/skills) is the team's, recorded for that team harness.
-            claimed = _retarget(record, owner)
+        if writer not in personal:
+            # P3: a team-planned path on a team root (e.g. .agents/skills) is the team's.
+            claimed = _retarget(record, writer)
             team.setdefault(claimed.locator.key, claimed)
             continue
         digest, stamp, at = stamped_digest(ctx.project_root / record.locator.value)
         if digest is not None:
             produced[record.locator.value] = _with_consumer(
-                produced.get(record.locator.value), target, digest, record.active_owner, (stamp, at)
+                produced.get(record.locator.value), writer, digest, record.active_owner, (stamp, at)
             )
     produced = _with_readers(produced, personal)
     root = ctx.project_root
     local = set(getattr(ctx, "local_deployed_files", ()) or ())
     _note_exclude(ctx, produced)
-
-    reconciled = {record.active_owner for record in records.values()}
+    reconciled = {r.active_owner for r in records.values()} | set(
+        ctx.package_completed_reintegrations
+    )
 
     def publish() -> None:
         previous = load_receipt(root)
@@ -900,7 +911,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
         }
         # Local .apm/ outputs of this run are routed next (route_personal_local).
         retired = retire_personal(root, keep | local | set(produced))
-        name_kept_personal(ctx, retired.kept_edited)
+        name_kept_personal(ctx, retired)
         current = load_receipt(root)
         current.update(personal_entries(root, produced))
         save_receipt(root, current)
@@ -946,8 +957,8 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
     Returns ``(files, hashes, ledger)`` without the personal paths.
     """
     personal = set(getattr(ctx, "personal_targets", ()) or ())
-    if not personal or ledger is None:
-        return files, hashes, ledger
+    if not personal or ledger is None:  # targets: [] still locks no new output (FRj1u)
+        return unteamed_local(ctx, files, hashes, ledger, prior_ledger)
     from dataclasses import replace
 
     from apm_cli.core.target_detection import canonical_target_token
