@@ -886,6 +886,7 @@ class APMDependencyResolver:
             self._existing_lockfile,
             frozen=self._frozen,
             update_refs=self._update_refs,
+            update_keys=self._update_keys,
             **reselection_state(self, root_package, _reselect),
         )
 

@@ -442,6 +442,36 @@ def test_a_failed_fetch_discarded_by_a_restart_fails_nothing(lifecycle_world) ->
     assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
 
 
+def _lock_row(lock_text: str, slug: str) -> str:
+    """The lock's row for *slug*, as written (the byte span between list items)."""
+    rows = re.split(r"(?m)^(?=- repo_url: )", lock_text)
+    (row,) = (r for r in rows if r.startswith(f"- repo_url: {slug}\n"))
+    return row
+
+
+def test_a_targeted_update_replays_an_unselected_diamond_offline(lifecycle_world) -> None:
+    """#6797 (Copilot immutable_requirements:497): ``apm update lifecycle/g-x`` re-resolves
+    only g-x's subtree. The unselected g-tags diamond (g-p1 ``^1.2.0``, g-p2
+    ``>=1.2.0 <2.0.0``) replays its lock row: its repository is unreachable, the update
+    still exits 0, and g-tags' lock row is byte-identical."""
+    labels: dict[str, str] = {}
+    _remote_diamond(lifecycle_world, labels)
+    _repo(lifecycle_world, "g-x", {"v1.0.0": ()}, labels)
+    use_policy(lifecycle_world, "allow")
+    install = ("install", "lifecycle/g-p1#v1.0.0", "lifecycle/g-p2#v1.0.0", "lifecycle/g-x")
+    assert driver.run(lifecycle_world, install).returncode == 0
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    before = _lock_row(lock_path.read_text(encoding="utf-8"), "lifecycle/g-tags")
+    lifecycle_world.services.unserve("lifecycle/g-tags")
+
+    result = driver.run(lifecycle_world, ("update", "lifecycle/g-x", "--yes"))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _lock_row(lock_path.read_text(encoding="utf-8"), "lifecycle/g-tags") == before
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
 def test_a_denied_edge_discarded_by_a_restart_refuses_nothing(lifecycle_world) -> None:
     """#6797 class B (Copilot range_selection:82): roots g-p then g-x ``^1.2.0``; g-p
     needs g-x ``<1.5``; g-x@1.9 requires g-tags, which org policy denies; g-x@1.4 has no

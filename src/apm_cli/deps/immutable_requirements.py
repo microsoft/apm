@@ -131,6 +131,7 @@ class ImmutableRequirements:
         *,
         frozen: bool = False,
         update_refs: bool = False,
+        update_keys: set[str] | None = None,
         forced: Mapping[str, RangePick] | None = None,
         carried: Mapping[str, list] | None = None,
         releases: dict | None = None,
@@ -156,6 +157,8 @@ class ImmutableRequirements:
         self._lockfile = lockfile
         self._frozen = frozen
         self._update_refs = update_refs
+        # A targeted update re-resolves only the selected subtree's keys (#3649, #6271).
+        self._update_keys = update_keys
         self._first: dict[str, _Requirement] = {}
         # Literal tag/commit requirements per package, each with its queue position.
         self._literals: dict[str, list[tuple[int, _Requirement]]] = {}
@@ -493,10 +496,11 @@ class ImmutableRequirements:
         is spelled: an agreeing pair stays, a mismatched pair is repaired, and no remote
         listing runs (req-lk-009, #6809:843; ``--update`` re-resolves)."""
         locked = self._lockfile.get_dependency(key) if self._lockfile else None
-        if locked is None or (self._update_refs and not self._frozen) or not locked.version:
-            return None
         if not ranges:
             return None  # a literal-only re-selection has no range to attribute (Copilot :489)
+        updating = self._updating(ranges[0].dependency)
+        if locked is None or (updating and not self._frozen) or not locked.version:
+            return None  # an unselected identity replays its lock under `update X` (:497)
         if not locked.resolved_commit:
             return None  # a row without its commit is never a replay: it re-resolves
         if not all(locked.matches_replacement(r.dependency) for r in ranges):
@@ -788,11 +792,17 @@ class ImmutableRequirements:
         self._commits[key] = commit
         return commit
 
+    def _updating(self, dep: DependencyReference) -> bool:
+        """Whether this run's update reaches *dep* (the drift owner's update scope)."""
+        from apm_cli.drift import in_update_scope
+
+        return self._update_refs and in_update_scope(dep, self._update_keys)
+
     def _resolve_commit(self, dep: DependencyReference) -> str | None:
         ref_type, ref = parse_git_reference(dep.reference)
         locked = self._lockfile.get_dependency(dep.get_unique_key()) if self._lockfile else None
         if (
-            not self._update_refs
+            not self._updating(dep)
             and locked
             and locked.matches_replacement(dep)
             and locked.resolved_ref == dep.reference
