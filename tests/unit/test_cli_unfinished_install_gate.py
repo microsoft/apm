@@ -597,9 +597,10 @@ def test_the_gate_pre_check_probes_apm_home_only_for_a_command_that_reads_it(
     user.mkdir(parents=True)
     (user / UNFINISHED_MARKER).write_text("", encoding="utf-8")
 
-    for verb, args in (("list", []), ("compile", []), ("audit", ["--ci"]), ("deps", ["list"])):
+    for verb, args in (("list", []), ("audit", ["--ci"]), ("deps", ["list"])):
         assert not _may_read_marked(verb, args, str(project)), (verb, args)
     for verb, args in (
+        ("compile", []),  # its pre-compile scripts read the user apm.yml (#6649 review)
         ("deps", ["list", "-g"]),
         ("deps", ["list", "-gf", "json"]),
         ("deps", ["list", "--all"]),
@@ -615,6 +616,46 @@ def test_the_gate_pre_check_probes_apm_home_only_for_a_command_that_reads_it(
     for name in CI_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
     assert _may_read_marked("list", [], str(project)), "outside CI, apm list reads both scopes"
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["user-marked", "nothing-marked"])
+def test_plain_compile_stops_on_an_unfinished_user_install_before_its_scripts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marked: bool
+) -> None:
+    """#6649 review (scope.py:490): plain ``apm compile`` fires pre-compile scripts,
+    which read ``$APM_HOME/apm.yml``. With only an install in the user workspace
+    unfinished, it stops before any script runs; with nothing marked it is not stopped."""
+    from apm_cli.cli import cli
+    from apm_cli.install.manifest_journal import manifest_record_path
+    from apm_cli.install.unfinished_marker import marker_path
+
+    home, project = tmp_path / "home", tmp_path / "project"
+    for folder in (home, project):
+        folder.mkdir()
+    monkeypatch.setenv("APM_HOME", str(home))
+    monkeypatch.setenv("CI", "true")
+    ran = tmp_path / "user-script-ran"
+    (home / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\n"
+        "lifecycle:\n  pre-compile:\n    - type: command\n"
+        f'      run: "touch {ran.as_posix()}"\n',
+        encoding="utf-8",
+    )
+    (project / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    if marked:
+        record = manifest_record_path(home)
+        record.parent.mkdir(parents=True)
+        record.write_text("{not json", encoding="utf-8")
+        marker_path(home).parent.mkdir(parents=True)
+        marker_path(home).touch()
+    monkeypatch.chdir(project)
+
+    result = CliRunner().invoke(cli, ["compile"])
+
+    assert ("An interrupted" in result.output) is marked, result.output
+    if marked:
+        assert result.exit_code == 1, result.output
+        assert not ran.exists(), result.output
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
