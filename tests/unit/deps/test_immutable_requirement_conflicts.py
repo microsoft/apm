@@ -666,8 +666,9 @@ def test_a_reselection_never_moves_off_a_literal_tag(tmp_path: Path, literal: st
     diagnostic = "\n".join(graph.resolution_errors)
     assert "conflicting version ranges" in diagnostic, diagnostic
     assert "consumer -> org/parent@HEAD -> org/shared@<1.5" in diagnostic, diagnostic
-    # The fetched release is the range's download, never the unfetched literal's node
-    # (#6891): a tag and a commit are both named as requirements no release satisfies.
+    # Rule (e), #6891: the fetched release is the range's download, never the unfetched
+    # literal's node, so a tag and a commit are both named as requirements no release
+    # satisfies (formerly "Selected v1.9.0, which does not satisfy <1.5" for a tag).
     assert f"consumer -> org/other@HEAD -> org/shared@{literal}\n" in diagnostic, diagnostic
     assert f"No release satisfies every range (^1.2.0, <1.5, {literal})" in diagnostic, diagnostic
     assert not (tmp_path / "apm.lock.yaml").exists(), "a refused resolution writes no lock"
