@@ -1833,10 +1833,10 @@
         "pr": "#6578"
       },
       "fs.hashed_bytes": {
-        "budget": 216099,
-        "measured": 205808,
-        "reason": "baseline: the first no-op writes the verified-state record (per-input tags computed once, at record time); built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
-        "pr": "#6578"
+        "budget": 227329,
+        "measured": 216503,
+        "reason": "the verified-state record hashes the wheel RECORD as code identity: +449 B of RECORD lines for five modules t4b adds (apm_cli/adopt/lock_pin.py, apm_cli/deps/lockfile_pins.py, apm_cli/install/ci_frozen.py, apm_cli/install/helpers/gitattributes_claims.py, apm_cli/policy/lock_mirror_check.py); no open/read/lstat growth; built wheel console script, loose-plugin world (opencode), measured by CI job 154142335737 on train-t4b 6510506d, Linux",
+        "pr": "#6898"
       },
       "fs.lockfile_reads": {
         "budget": 18,

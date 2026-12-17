@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 
 import pytest
 
@@ -106,3 +107,147 @@ def test_evidence_fingerprint_is_byte_identical_to_0_36() -> None:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     expected = "sha256:" + hashlib.sha256(encoded.encode("ascii")).hexdigest()
     assert evidence_fingerprint(payload) == expected
+
+
+def _hook_package(root, *, package_json: str | None = None):
+    """A package whose hook runs one script; *package_json* is its root package.json."""
+    hooks = root / ".apm" / "hooks"
+    hooks.mkdir(parents=True)
+    command = '"${CLAUDE_PLUGIN_ROOT}/scripts/run.js"'
+    document = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}
+    (hooks / "guard.json").write_text(json.dumps(document), encoding="utf-8")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "run.js").write_text("console.log(1)\n", encoding="utf-8")
+    if package_json is not None:
+        (root / "package.json").write_text(package_json, encoding="utf-8")
+    return hooks / "guard.json"
+
+
+def test_sealing_reads_module_metadata_only_inside_the_package(tmp_path) -> None:
+    """#6802: a package.json that links outside the package is never sealed or read.
+
+    The pin is the same before and after the seal: the metadata stays contained.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust_fingerprint import hook_file_fingerprint, seal_hook_bundle
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"type": "module"}', encoding="utf-8")
+    hook = _hook_package(package)
+    (package / "package.json").symlink_to(outside)
+    before = hook_file_fingerprint(package, hook)
+    with invocation_scope():
+        seal_hook_bundle(package, hook)
+        after = hook_file_fingerprint(package, hook)
+    assert after == before
+
+
+def test_binding_never_replaces_an_image_seal_digest(tmp_path) -> None:
+    """#6802: an approved-bytes binding keeps a sealed image member's verified digest."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils import sealed_files
+
+    image = tmp_path / "image"
+    image.mkdir()
+    member = image / "hooks.json"
+    member.write_bytes(b"approved\n")
+    digest = hashlib.sha256(b"approved\n").hexdigest()
+    with invocation_scope():
+        sealed_files.seal_image(image, {}, {"hooks.json": digest}, owner="probe")
+        member.write_bytes(b"changed\n")
+        sealed_files.bind_files({str(member): b"changed\n"})
+        with pytest.raises(sealed_files.SealedImageChangedError):
+            sealed_files.read_sealed(member)
+
+
+def test_an_absence_claim_never_hides_a_verified_image_member(tmp_path) -> None:
+    """#6802 (#6825 FY0JH): a verified image member deleted from disk is refused.
+
+    The package.json chain records absent levels, but a level an image seal
+    already verified is never recorded absent: the module-type lookup reaches the
+    seal, which refuses the missing member instead of silently reading commonjs.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.hook_bundle import _hook_module_type
+    from apm_cli.utils import sealed_files
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    _hook_package(package, package_json='{"type": "module"}')
+    digests = {
+        path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in package.rglob("*")
+        if path.is_file()
+    }
+    member = package / "package.json"
+    with invocation_scope():
+        sealed_files.seal_image(package, {}, digests, owner="probe")
+        member.unlink()
+        sealed_files.bind_absent([member])
+        assert not sealed_files.sealed_absent(member)
+        with pytest.raises(sealed_files.SealedImageChangedError):
+            _hook_module_type(package.resolve(), (package / "scripts").resolve())
+
+
+@pytest.mark.parametrize("level", ["package-root", "bundle-root"])
+def test_a_package_json_created_after_the_seal_never_changes_the_module_type(
+    tmp_path, level: str
+) -> None:
+    """#6802: which package.json governs a hook is sealed, absent levels included.
+
+    A package.json created at any level of the lookup after the pin check never
+    makes the approved script run as an ES module: the copy keeps the sealed
+    resolution. Outside the bundle the pin is unchanged; inside it the new file
+    is a new bundle member, so the pin moves and the hook is parked.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.hook_bundle import _hook_module_type
+    from apm_cli.security.trust_fingerprint import hook_file_fingerprint, seal_hook_bundle
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    hook = _hook_package(package)
+    created = {"package-root": package, "bundle-root": package / "scripts"}[level]
+    before = hook_file_fingerprint(package, hook)
+    with invocation_scope():
+        seal_hook_bundle(package, hook)
+        (created / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+        after = hook_file_fingerprint(package, hook)
+        module_type = _hook_module_type(package.resolve(), (package / "scripts").resolve())
+    assert module_type == "commonjs"
+    assert (after == before) is (level == "package-root")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_refused_package_json_replaced_after_the_seal_never_changes_the_module_type(
+    tmp_path,
+) -> None:
+    """#6802: a package.json the contained read refused is sealed as refused.
+
+    The root package.json links outside the package, so the lookup reads it as
+    no type (commonjs). Replacing the link with a regular {"type": "module"}
+    file after the pin check keeps the sealed answer: the pin and the module
+    type the copy emits are unchanged.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.hook_bundle import _hook_module_type
+    from apm_cli.security.trust_fingerprint import hook_file_fingerprint, seal_hook_bundle
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    hook = _hook_package(package)
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"type": "module"}', encoding="utf-8")
+    root_json = package / "package.json"
+    root_json.symlink_to(outside)
+    before = hook_file_fingerprint(package, hook)
+    with invocation_scope():
+        seal_hook_bundle(package, hook)
+        root_json.unlink()
+        root_json.write_text('{"type": "module"}', encoding="utf-8")
+        after = hook_file_fingerprint(package, hook)
+        module_type = _hook_module_type(package.resolve(), (package / "scripts").resolve())
+    assert module_type == "commonjs"
+    assert after == before

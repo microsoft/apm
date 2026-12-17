@@ -51,7 +51,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | Producer | 8 | 1 | 0 | 0 | 3 | 0 |
 | Consumer | 107 | 6 | 2 | 0 | 3 | 0 |
 | Registry | 0 | 0 | 0 | 0 | 1 | 0 |
-| Governance | 21 | 1 | 0 | 0 | 0 | 0 |
+| Governance | 20 | 2 | 0 | 0 | 0 | 0 |
 
 ## Per-requirement coverage
 
@@ -123,7 +123,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | [req-na-005](docs/src/content/docs/specs/openapm-v0.1.md#req-na-005) | MUST | 8.5.11 | consumer | active | 2 / 2 | - |
 | [req-na-006](docs/src/content/docs/specs/openapm-v0.1.md#req-na-006) | MUST | 8.5.11 | consumer | skipped | 0 / 1 | - |
 | [req-na-007](docs/src/content/docs/specs/openapm-v0.1.md#req-na-007) | MUST | 8.5.11 | consumer | active | 2 / 2 | - |
-| [req-pl-001](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-001) | MUST | 6.1 | governance | active | 5 / 6 | - |
+| [req-pl-001](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-001) | MUST | 6.1 | governance | partial | 6 / 7 | - |
 | [req-pl-002](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-002) | MUST | 6.2 | governance | active | 3 / 4 | - |
 | [req-pl-003](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-003) | MUST | 6.4 | governance | active | 2 / 3 | - |
 | [req-pl-004](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-004) | MUST | 6.4 | governance | active | 5 / 6 | - |
@@ -221,6 +221,9 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 
 ### req-mf-016
 - amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path anchored on its declaring manifest is admitted even outside the project root, where the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clauses (e)(2) and (e)(4), the clause (e) diagnostic and exit, and the clause (h) disclosure (#6781; (e)(2) #6818); no passing cell yet evidences marketplace classification through marketplace resolution (clause (e)(3)) or frozen anchor recompute (clause (h))
+
+### req-pl-001
+- amendment-ahead 0.1.95: user-scope (-g) operations also take an operator-selected policy source, the apm config policy-source key (never APM_POLICY_SOURCE), which replaces discovery and fails closed; pinned by tests/lifecycle/security/test_user_scope_policy_source.py
 
 ### req-pl-009
 - unknown keys warn and never fail parsing, except in a policy that sets schema_required: true with an accepted $schema pin, which fails closed on any unknown top-level or nested key (vendor-extension keys excepted) and is refused when $schema names a newer policy schema version than APM reads; schema_required without $schema is invalid. A malformed, foreign-kind, unknown-major or null $schema, a major-1 identity with a v prefix or without PATCH whatever its order (req-sid-002 (a)), and a published-form major-1 identity that is not published and orders at or below the newest version APM reads (req-sid-002 (b)) fail closed whether or not schema_required is set; any other well-formed pin, including major 0 and a later major-1 identity in the published form, is accepted (amendment ahead: proposed 0.1.92 and 0.1.100 in the editor's draft; pinned by tests/unit/policy/test_policy_schema_pin.py and tests/unit/policy/test_policy_schema_id_owner.py)
