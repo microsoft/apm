@@ -76,7 +76,8 @@ def is_home_or_above(directory: Path, home: Path) -> bool:
     and a #5418 lockfile identity never climbs to it. A spelling that differs
     only in case or Unicode normalization is the same directory where the
     volume folds: ``samefile`` decides, so a case-sensitive volume never
-    merges two directories.
+    merges two directories; when it cannot (an OSError), such a spelling is home.
+    cost: one ``samefile`` per HOME-chain spelling match; none otherwise.
     """
     if directory == home or directory in home.parents:
         return True
@@ -90,7 +91,10 @@ def is_home_or_above(directory: Path, home: Path) -> bool:
             if os.path.samefile(directory, candidate):
                 return True
         except OSError:
-            continue
+            # Fail closed (#5500): a spelling of HOME or a HOME parent whose identity
+            # cannot be checked (a stat racing a permission change or a delete) is
+            # treated as the ceiling, never as a project root below it.
+            return True
     return False
 
 
