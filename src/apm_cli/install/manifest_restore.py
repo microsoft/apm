@@ -134,3 +134,99 @@ def keep_unrestored_snapshot(manifest_path: Path, snapshot: bytes, logger: Any) 
             f"started, so it was not restored. "
             f"Its previous content is kept at {printable_ascii_text(kept)}."
         )
+
+
+def _kept_line(name: str) -> str:
+    return (
+        f"{name} changed while this command ran, so it was not restored and your save was "
+        f"kept. Check that {name} declares what you want, then run the command again."
+    )
+
+
+def keep_user_save(manifest_path: Path, logger: Any) -> None:
+    """Keep the save the user made of *manifest_path* while this command ran, and name it
+    once: every later restore this command runs leaves it as the user wrote it (#6664)."""
+    from apm_cli.install.manifest_journal import _KEPT_FOR_USER
+
+    named = Path(os.path.abspath(manifest_path))
+    if named in _KEPT_FOR_USER:
+        return  # already kept and named (the commit point, or an earlier restore)
+    _KEPT_FOR_USER.add(named)
+    if logger is not None:
+        logger.warning(_kept_line(named.name))
+    else:
+        from apm_cli.utils.console import _rich_warning
+
+        _rich_warning(_kept_line(named.name), symbol="warning")
+
+
+def report_dropped(journal: Any, logger: Any) -> None:
+    """The outcome line of a dropped staged apm.yml (#6664): restored only while the
+    file still holds the bytes the attempt found. A save the user made meanwhile is
+    kept and named; a re-pointed link keeps the prior bytes as recovery data (#5707)."""
+    import base64
+
+    from apm_cli.install.manifest_journal import (
+        _KEPT_FOR_USER,
+        _regular_or_none,
+        manifest_link_identity,
+    )
+
+    journal.discard()
+    path, record = journal.manifest_path, journal._record
+    prior = base64.b64decode(record["prior"]) if record["prior"] is not None else None
+    link, referent = manifest_link_identity(path)
+    if link != record.get("link") or (link is not None and referent != record.get("resolved")):
+        keep_unrestored_snapshot(path, prior or b"", logger)
+        _KEPT_FOR_USER.add(Path(os.path.abspath(path)))  # named once: no later restore
+        return
+    try:
+        current = _regular_or_none(path)
+    except OSError:
+        current = None
+    if current != prior:
+        keep_user_save(path, logger)
+    elif logger is not None:
+        logger.progress("apm.yml restored to its previous state.")
+
+
+def _owner_of(path: Any) -> Any:
+    """The live install transaction (it holds the lifecycle lock) that owns *path*."""
+    from apm_cli.install.manifest_journal import _OWNERS
+
+    named = Path(os.path.abspath(path))
+    for ref in reversed(_OWNERS):
+        owner = ref()
+        if owner is not None and Path(os.path.abspath(owner.manifest_path)) == named:
+            return owner
+    return None
+
+
+def note_direct_write(path: Any) -> bool:
+    """A writer is about to write apm.yml outside the journal: its owner stops treating a
+    changed apm.yml as the user's (#6664). ``False``: the caller writes it, as before."""
+    owner = _owner_of(path)
+    if owner is not None:
+        owner.manifest_written_directly = True
+    return False
+
+
+def kept_unjournaled_save(manifest_path: Path, snapshot: bytes, logger: Any) -> bool:
+    """Whether the apm.yml a failed command never wrote holds the user's save (#6664).
+
+    True, and the save is kept and named, when the live owner of *manifest_path*
+    journaled nothing and no writer wrote it directly, yet its bytes differ from the
+    *snapshot* the command started from: nobody but the user changed them.
+    """
+    from apm_cli.install.manifest_journal import _regular_or_none
+
+    owner = _owner_of(manifest_path)
+    if owner is None or getattr(owner, "manifest_written_directly", False):
+        return False
+    try:
+        if _regular_or_none(manifest_path) == snapshot:
+            return False
+    except OSError:
+        return False
+    keep_user_save(manifest_path, logger)
+    return True

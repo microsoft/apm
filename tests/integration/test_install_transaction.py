@@ -85,13 +85,22 @@ def _transaction(
     )
 
 
+def _command_writes(manifest: Path, data: bytes) -> None:
+    """apm.yml written by the command outside the journal, as its direct writers do: they
+    tell the owner first, so a rollback restores over it (a user's save stays, #6664)."""
+    from apm_cli.install.manifest_restore import note_direct_write
+
+    note_direct_write(manifest)
+    manifest.write_bytes(data)
+
+
 def test_total_validation_failure_rolls_back(tmp_path: Path) -> None:
     """An all-invalid batch is a failed validation, not a successful no-op."""
     transaction = _transaction(
         tmp_path,
         _ValidationOutcome(valid=[], invalid=[("bad", "not found")]),
     )
-    transaction.manifest_path.write_text("changed\n", encoding="ascii")
+    _command_writes(transaction.manifest_path, b"changed\n")
 
     result = transaction.validation_result()
 
@@ -431,7 +440,7 @@ def test_manifest_restore_is_byte_exact(tmp_path: Path) -> None:
     """Rollback restores the exact bytes captured before validation."""
     transaction = _transaction(tmp_path)
     original = transaction.manifest_path.read_bytes()
-    transaction.manifest_path.write_bytes(b"name: changed\n")
+    _command_writes(transaction.manifest_path, b"name: changed\n")
 
     transaction.rollback()
 
