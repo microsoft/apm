@@ -4428,7 +4428,17 @@ def test_a_disabled_experimental_harness_is_never_deployed_personally(
     # #6912 review (harness_overlay:323/638, red at 0cd6acea): the run is not refused, the
     # flag gate's hint is the one line about grok-cloud, and the clone never saves it.
     assert "not an enabled target" not in text and "Unknown target" not in text, args
-    assert "grok-cloud" not in (_saved_choice(bob) or []), args
+    if spelling == "flag":
+        assert "grok-cloud" not in (_saved_choice(bob) or []), args
+        return
+    # #6912 review (harness_overlay:647, red at f3028bf8: `choice: []` saved): no choice is
+    # saved, so once the flag is on the configured default deploys on the next install.
+    assert _saved_choice(bob) is None, args
+    assert bob.apm("experimental", "enable", "grok-cloud").returncode == 0
+    retried = bob.apm("install")
+    deployed = sorted(p for p in grok.rglob("*") if p.is_file()) if grok.exists() else []
+    assert retried.returncode == 0, _args(bob, retried)
+    assert deployed, _args(bob, retried)
 
 
 def test_a_home_harness_installed_after_a_team_only_install_is_never_replayed_past(
