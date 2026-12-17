@@ -62,6 +62,39 @@ def _missing_asset(command: str, stage: Path) -> str | None:
     return None
 
 
+def markdown_plugin_root_skip(rel: str, source: Path, fix: str) -> str | None:
+    """The skip line for a packed Markdown file whose frontmatter hook runs from
+    ``${CLAUDE_PLUGIN_ROOT}``, or ``None`` (FU-6826a).
+
+    The loose bundle route sets no plugin root and never rewrites Markdown, so such a
+    file would deploy a hook that cannot run. Frontmatter that cannot be read is the
+    approval gate's to judge (it counts as declaring hooks), not this check's.
+    """
+    import yaml
+
+    from ..hook_contract import walk_hook_commands
+    from ..utils.yaml_io import loads_frontmatter, read_frontmatter_block
+
+    try:
+        metadata = loads_frontmatter(read_frontmatter_block(source)).metadata
+    except (OSError, UnicodeError, ValueError, yaml.YAMLError):
+        return None
+    hooks = metadata.get("hooks") if isinstance(metadata, dict) else None
+    if not isinstance(hooks, dict):
+        return None
+    for declaration in walk_hook_commands({"hooks": hooks}):
+        command = normalize_quoted_plugin_root(declaration.command)
+        if next(iter_plugin_root_paths(command), None) or unresolved_plugin_root_references(
+            command
+        ):
+            return (
+                f"Skipped packed bundle file {_shown_name(rel)}: its frontmatter hook "
+                f"'{_shown(declaration.command)}' runs from ${{CLAUDE_PLUGIN_ROOT}}, which "
+                f"this install can neither set nor rewrite. {fix}"
+            )
+    return None
+
+
 def _hook_configs(stage: Path) -> list[Path]:
     """Every hook file the integrator selects from *stage*, after normalization (#6823).
 
