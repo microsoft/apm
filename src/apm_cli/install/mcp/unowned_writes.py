@@ -221,6 +221,7 @@ def retire_unowned_mcp_writes(
         project_root,
         user_scope=user_scope,
         declared_on=set(written.manifest_targets or ()) | set(claimed),
+        manifest_targets=written.manifest_targets,
     )
     retire_unclaimed_mcp_writes(
         claimed, configs, project_root, user_scope, exclude, logger, owned=owned

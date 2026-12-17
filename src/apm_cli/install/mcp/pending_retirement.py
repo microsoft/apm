@@ -93,6 +93,7 @@ def retire_pending_mcp_rows(
         project_root,
         user_scope=user_scope,
         declared_on=pending,
+        manifest_targets=written.manifest_targets,
     )
     settled: dict[str, builtins.set] = {}
     for runtime in filter_excluded_mcp_runtimes(sorted(pending), exclude):
@@ -142,6 +143,7 @@ def pending_mcp_verdicts(
         project_root,
         user_scope=user_scope,
         declared_on=lock._pending_mcp_retirements,
+        manifest_targets=lock.manifest_targets,
     )
     verdicts: list[tuple[str, str, str, bool]] = []
     for runtime, names in sorted(lock._pending_mcp_retirements.items()):

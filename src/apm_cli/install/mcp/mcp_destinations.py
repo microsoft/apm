@@ -25,6 +25,7 @@ def active_mcp_destinations(
     *,
     user_scope: bool,
     declared_on: Iterable[str] = (),
+    manifest_targets: Iterable[str] | None = None,
 ) -> set[tuple[str, str]]:
     """``(config file, native key)`` of every active MCP claim, on every runtime.
 
@@ -32,16 +33,30 @@ def active_mcp_destinations(
     key, whichever runtime wrote it and whatever name declares it: a pending
     retirement there is settled, never removed (#6655). A declaration that
     selects a runtime in *declared_on* counts as a claim there too, before the
-    install records it (an identical entry it found is up to date, not new).
+    install records it (an identical entry it found is up to date, not new). A
+    declaration without ``targets:`` selects the manifest's targets
+    (*manifest_targets*), never every runtime: after a harness switch it no
+    longer selects the runtime its pending row was written for.
     """
-    from apm_cli.install.mcp.kept_verdict import declares_runtime
-
+    selected = None if manifest_targets is None else set(manifest_targets)
     claims = {runtime: set(names) for runtime, names in target_servers.items()}
     for runtime in declared_on:
         claims.setdefault(runtime, set()).update(
-            name for name, declaration in configs.items() if declares_runtime(declaration, runtime)
+            name
+            for name, declaration in configs.items()
+            if _selects(declaration, runtime, selected)
         )
     return _destinations(claims, configs, project_root, user_scope=user_scope)
+
+
+def _selects(declaration: Any, runtime: str, manifest_targets: set[str] | None) -> bool:
+    """Whether *declaration* deploys to *runtime*: its ``targets:``, else the manifest's."""
+    if not isinstance(declaration, Mapping):
+        return False
+    targets = declaration.get("targets")  # architecture-authority-exempt: dependency-target-subset
+    if isinstance(targets, list):
+        return runtime in targets
+    return manifest_targets is not None and runtime in manifest_targets
 
 
 def _destinations(
