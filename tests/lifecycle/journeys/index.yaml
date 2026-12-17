@@ -5340,6 +5340,121 @@ journeys:
     - O5
     - O6
     - O9
+  - n: 35
+    cmd: mkdir ../agents-team
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 36
+    cmd: git init -q --initial-branch=main && git remote add origin https://github.com/policy-explicit-targets/consumer.git && apm install && apm compile && git add -A && git -c maintenance.auto=false -c
+      gc.auto=0 commit -qm "team compiles its managed AGENTS.md block"
+    argv:
+    - - apm
+      - install
+    - - apm
+      - compile
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml
+    - apm_modules/
+    - .agents/*
+    - .claude/*
+    - .gitignore
+    - .gitattributes
+    - AGENTS.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 37
+    cmd: git -c maintenance.auto=false -c gc.auto=0 commit -qam "edit an instruction, no recompile"
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 38
+    cmd: apm audit --ci
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines:
+    - agents-md-current
+    - AGENTS.md is out of date with its sources. Run 'apm compile' to update AGENTS.md.
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 39
+    cmd: apm compile && git -c maintenance.auto=false -c gc.auto=0 commit -qam "recompile AGENTS.md"
+    argv:
+    - - apm
+      - compile
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - AGENTS.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 40
+    cmd: apm audit --ci
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 41
+    cmd: git -c maintenance.auto=false -c gc.auto=0 commit -qam "edit the hand-written part" && apm audit --ci
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
 - id: J35
   persona: consumer
   title: Empty team updates with bots, a preview and a teammate
