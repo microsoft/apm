@@ -1003,6 +1003,124 @@ def test_a_store_holding_its_owner_lock_is_listed_and_replayed_like_one_without_
     assert list(snapshots.glob("deploy-*")) == [], sorted(snapshots.iterdir())
 
 
+# -- #6403 staged deploy: strict cells (red until publish lands) and directory controls --
+
+
+def _dirs(world: FaultWorld) -> set[str]:
+    """Every directory in the project outside APM's own bookkeeping."""
+    return {
+        path.relative_to(world.project).as_posix()
+        for path in world.project.rglob("*")
+        if path.is_dir()
+        and not path.is_symlink()
+        and not _NOISE.intersection(path.relative_to(world.project).parts)
+    }
+
+
+def _created_dirs(tmp_path: Path, apm_binary_path: Path) -> list[str]:
+    """The directories an uninterrupted install of :func:`_world` creates, shallowest first."""
+    control = _world(tmp_path / "control", apm_binary_path)
+    before = _dirs(control)
+    finished = control.install()
+    assert finished.returncode == 0, evidence(finished)
+    created = sorted(_dirs(control) - before, key=lambda rel: (rel.count("/"), rel))
+    assert created, "the install created no directory to observe"
+    return created
+
+
+def _failed_lock_write(world: FaultWorld) -> None:
+    """An install whose lockfile write fails after every file is deployed; it rolls back.
+
+    The injected fault's own message must be in the output: an unrelated earlier error
+    also exits non-zero with an unchanged tree and no lockfile, and would prove nothing
+    about rollback (#6577 review)."""
+    failed = _install_faulted(world, APM_TEST_FAIL_PHASE=_FAILED_LOCK_WRITE)
+    assert failed.returncode not in (0, _KILLED_EXIT), (failed.args, failed.stdout, failed.stderr)
+    said = failed.stdout + failed.stderr
+    assert f"injected failure instead of {_FAILED_LOCK_WRITE}" in said, evidence(failed)
+
+
+class _PostKillTreeMismatch(Exception):
+    """The one known #6403 gap: the tree after the kill differs from the pre-state."""
+
+
+@pytest.mark.xfail(
+    strict=True, raises=_PostKillTreeMismatch, reason="#6403: deploy writes are not staged yet"
+)
+def test_a_kill_before_the_rollback_of_a_failed_lock_write_leaves_the_pre_state(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Strict (#6403): the lockfile write is publish's first step, so when it fails no
+    target was touched, and a kill before the rollback leaves the project as it was.
+    Only the post-kill tree mismatch is the expected failure; a missed kill or a lockfile
+    that reached disk fails the test outright (#6577 review)."""
+    world = _world(tmp_path / "killed", apm_binary_path)
+    before, before_dirs = _state(world), _dirs(world)
+    _install_killed(
+        world,
+        APM_TEST_FAIL_PHASE=_FAILED_LOCK_WRITE,
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
+    )
+    assert not (world.project / "apm.lock.yaml").exists(), "the failed lockfile write landed"
+    after = (_state(world), _dirs(world))
+    if after != (before, before_dirs):
+        raise _PostKillTreeMismatch("the killed rollback left the deploy's files")
+    assert after == (before, before_dirs)
+
+
+def test_a_rolled_back_install_leaves_no_directory_it_created(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Guard (#6403): an in-process rollback removes every directory the install created."""
+    world = _world(tmp_path / "failed", apm_binary_path)
+    before, before_dirs = _state(world), _dirs(world)
+    _failed_lock_write(world)
+    assert not (world.project / "apm.lock.yaml").exists(), "the failed lockfile write landed"
+    assert (_state(world), _dirs(world)) == (before, before_dirs)
+
+
+def test_a_rollback_keeps_an_empty_directory_that_existed_before_the_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control (#6403): only directories the install created may go; an empty one the
+    project already had stays."""
+    kept = _created_dirs(tmp_path, apm_binary_path)[0]
+    world = _world(tmp_path / "failed", apm_binary_path)
+    (world.project / kept).mkdir(parents=True)
+    before = _state(world)
+    _failed_lock_write(world)
+    assert (world.project / kept).is_dir()
+    assert not any((world.project / kept).iterdir())
+    assert _state(world) == before
+
+
+def test_a_rollback_keeps_a_created_directory_the_user_filled_during_the_kill_window(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control (#6403): a directory the install created stays, with what the user put in
+    it, when the next install rolls the killed one back and fails its own lockfile write."""
+    created = _created_dirs(tmp_path, apm_binary_path)
+    world = _world(tmp_path / "killed", apm_binary_path)
+    before = _state(world)
+    _install_killed(
+        world,
+        APM_TEST_FAIL_PHASE=_FAILED_LOCK_WRITE,
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
+    )
+    left = [rel for rel in created if (world.project / rel).is_dir()]
+    # Once deploy writes are staged (#6403) this kill window leaves no created folder:
+    # the control then moves to the publish-rename-rollback fault point.
+    assert left, (
+        "no created directory in this kill window; move this control to the publish-rename-rollback fault point"
+    )
+    filled = left[0]
+    note = world.project / filled / "user-notes.md"
+    note.write_text("mine\n", encoding="utf-8")
+    _failed_lock_write(world)  # replays the killed journal, then rolls its own attempt back
+    assert note.read_text(encoding="utf-8") == "mine\n"
+    assert _state(world) == {**before, f"{filled}/user-notes.md": b"mine\n"}
+
+
 # -- QL rulings on the #6467 review: the gate reads where the command reads apm.yml --
 
 
@@ -1555,3 +1673,47 @@ def test_a_recovered_bootstrap_ending_without_an_apm_yml_leaves_no_marker(
     assert recovered.returncode == 1 and "No apm.yml found" in output, evidence(recovered)
     assert not _records(world)
     assert not _marker(world.project).exists()
+
+
+# -- #6403 staged deploy, Quality's budget: a no-op install touches nothing --
+
+
+def _entries(root: Path) -> dict[str, tuple[int, int, bool]]:
+    """Every entry under *root* but ``.git`` (links not followed): inode, mtime, folder."""
+    if not root.is_dir():
+        return {}
+    found: dict[str, tuple[int, int, bool]] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root)
+        if ".git" in rel.parts:
+            continue  # git may refresh its own index; APM's state there is the overlay's
+        status = path.lstat()
+        found[rel.as_posix()] = (status.st_ino, status.st_mtime_ns, path.is_dir())
+    return found
+
+
+def test_a_no_op_install_renames_creates_and_stages_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Guard (#6403, Quality's staged-deploy budget): an install with nothing to change
+    renames no file, creates no folder, stages nothing and leaves APM home's journal
+    store as it found it. Every entry of the project (apm_modules included) and of
+    install-snapshots keeps its inode and mtime, so a rename, a rewrite, a new folder or
+    a stage left behind all fail it."""
+    world = _world(tmp_path / "noop", apm_binary_path)
+    first = world.install()
+    assert first.returncode == 0, evidence(first)
+    snapshots = world.isolated.config_root / "install-snapshots"
+    before = (_entries(world.project), _entries(snapshots))
+
+    again = world.install()
+
+    assert again.returncode == 0, evidence(again)
+    after = (_entries(world.project), _entries(snapshots))
+    changed = sorted(
+        key
+        for side_before, side_after in zip(before, after, strict=True)
+        for key in side_before.keys() | side_after.keys()
+        if side_before.get(key) != side_after.get(key)
+    )
+    assert not changed, (changed, evidence(again))
