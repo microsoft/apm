@@ -67,31 +67,7 @@ _REVIEW_BY = "2027-03-31"
 
 KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
     (f"{_DEPLOY}:DeployJournal.restore", "before"): (
-        KnownFailure("#6383", "deployed files without apm.lock.yaml before rollback", _SIGNATURE),
-        _REVIEW_BY,
-    ),
-    (f"{_MANIFEST}:ManifestJournal.publish", "after"): (
-        KnownFailure(
-            "#6383",
-            "apm.yml names the package, nothing deployed",
-            _SIGNATURE,
-        ),
-        _REVIEW_BY,
-    ),
-    (f"{_MANIFEST}:ManifestJournal.seal", "before"): (
-        KnownFailure(
-            "#6383",
-            "apm.yml names the package, nothing deployed",
-            _SIGNATURE,
-        ),
-        _REVIEW_BY,
-    ),
-    (f"{_MANIFEST}:ManifestJournal.seal", "after"): (
-        KnownFailure(
-            "#6383",
-            "apm.yml names the package, nothing deployed",
-            _SIGNATURE,
-        ),
+        KnownFailure("#6403", "deployed files without apm.lock.yaml before rollback", _SIGNATURE),
         _REVIEW_BY,
     ),
     (f"{_DEPLOY}:DeployJournal.record", "before"): (
@@ -115,7 +91,7 @@ KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
         _REVIEW_BY,
     ),
 }
-KNOWN_RED_CEILING = 9
+KNOWN_RED_CEILING = 6
 # Every change of the ceiling, oldest first. It only shrinks, except the one
 # raise QL ruled for residue the crash law could not see before (directories).
 KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
@@ -126,4 +102,5 @@ KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
         "(directory capture, PRRT_kwDOPyZEpc7EK8aG, #6464)",
     ),
     (9, "#6398 closes the four mark_commit windows of #6383"),
+    (6, "#6467 publishes apm.yml with the lockfile: the publish and seal cells of #6383"),
 )

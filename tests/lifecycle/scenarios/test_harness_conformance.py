@@ -46,6 +46,7 @@ from tests.lifecycle.harness_ratchet import load_ratchet
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.oracles import Evidence, check_obligation
 from tests.lifecycle.world import World, use_policy
+from tests.lifecycle.world.builder import HOME_HARNESSES
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.local_package import LocalPackageFactory
@@ -83,8 +84,113 @@ def _skill_path(profile) -> str:
     return f"{mapping.deploy_root or profile.root_dir}/{mapping.subdir}/{_SKILL}/SKILL.md"
 
 
+def _receipt(world: World) -> dict:
+    """``receipt.files`` of the clone's overlay state (``<git-dir>/apm/harness-overlay.json``)."""
+    git_dir = subprocess.run(
+        ["git", "-C", str(world.project), "rev-parse", "--absolute-git-dir"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    path = Path(git_dir) / "apm" / "harness-overlay.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return (data.get("receipt") or {}).get("files") or {}
+
+
 @pytest.mark.parametrize("target", _cells("HC-DEPLOY-01.skills", harness_contract.PROJECT))
 def test_a_skill_deploys_to_the_target_skills_root(lifecycle_world: World, target: str) -> None:
+    """Declared world (``targets: [copilot]``, #6608): a harness outside the team deploys
+    personally, recorded in the clone's overlay receipt, and never changes the lock."""
+    world = lifecycle_world
+    team = (yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8")) or {}).get(
+        "targets"
+    )
+    if target in team:  # the team's own harness deploys and locks, as before
+        _a_skill_deploys_and_locks(world, target)
+        return
+    subprocess.run(["git", "init", "-q", str(world.project)], check=True)  # receipt home
+    profile = KNOWN_TARGETS[target]
+    _enable_flag(world, profile)
+    expected = _skill_path(profile)
+    spec = world.packages[f"{_SKILL}:git"].spec
+    team_install = driver.run(world, ("install", spec))
+    assert team_install.returncode == 0, team_install.stdout + team_install.stderr
+    lock_before = (world.project / "apm.lock.yaml").read_bytes()
+    roots = {"project": world.project}
+    before = ArtifactSnapshotSet.capture(roots)
+
+    result = driver.run(world, ("install", spec, "--target", target))
+
+    after = ArtifactSnapshotSet.capture(roots)
+    receipt = _receipt(world)
+    if expected in lock_before.decode("utf-8"):  # a skills root the team shares: the team's file
+        assert expected not in receipt, f"the team's {expected} was recorded as personal"
+    else:
+        assert (receipt.get(expected) or {}).get("harness") == target, (
+            f"{expected} not in the overlay receipt for {target}: {sorted(receipt)}\n"
+            f"{result.stdout}{result.stderr}"
+        )
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_before, (
+        f"a personal {target} install changed apm.lock.yaml\n{result.stdout}{result.stderr}"
+    )
+    check_obligation(
+        harness_contract.cell_id("HC-DEPLOY-01.skills", target, harness_contract.PROJECT),
+        strength=harness_contract.STRENGTH,
+        before=before,
+        after=after,
+        result=result,
+        evidence=Evidence(present={"project": [expected]}, exit=0),
+    )
+
+
+@pytest.mark.parametrize("target", _cells("HC-DEPLOY-01.skills", harness_contract.PROJECT))
+def test_a_skill_deploys_and_locks_with_no_declared_targets(
+    lifecycle_world: World, target: str
+) -> None:
+    """Negative control (#6608, rule (e)): no ``targets:`` key, the old row verbatim."""
+    manifest = lifecycle_world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data.pop("targets", None)
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    _a_skill_deploys_and_locks(lifecycle_world, target)
+
+    lock = (lifecycle_world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert _skill_path(KNOWN_TARGETS[target]) in lock
+
+
+def test_outside_git_a_declared_project_deploys_and_locks_any_target(
+    lifecycle_world: World,
+) -> None:
+    """#6608 item (4) cell (a): outside git a project is legacy, so a --target the
+    declared targets do not name deploys and locks as on main, and no personal state
+    exists anywhere (cell (b), inside git, is the declared skill row above)."""
+    world = lifecycle_world
+    declared = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))["targets"]
+    target = next(
+        param.values[0]
+        for param in _cells("HC-DEPLOY-01.skills", harness_contract.PROJECT)
+        if param.values[0] not in declared
+    )
+    profile = KNOWN_TARGETS[target]
+    _enable_flag(world, profile)
+    expected = _skill_path(profile)
+
+    result = driver.run(
+        world, ("install", world.packages[f"{_SKILL}:git"].spec, "--target", target)
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert (world.project / expected).is_file(), output
+    lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert expected in lock, f"outside git the lock must record {expected}\n{output}"
+    assert not (world.project / ".git").exists()
+    assert not list(world.root.rglob("harness-overlay.json")), "personal state outside git"
+
+
+def _a_skill_deploys_and_locks(lifecycle_world: World, target: str) -> None:
+    """The pre-#6608 row: the install deploys the skill and the lock records it."""
     world = lifecycle_world
     profile = KNOWN_TARGETS[target]
     _enable_flag(world, profile)
@@ -540,7 +646,52 @@ def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
 
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01"))
 def test_hc_all_01(lifecycle_world: World, target, scope) -> None:
+    """#6608 (rule (e)): at project scope apm.yml declares ``targets: [<target>]`` inside
+    use_policy's git checkout, so ``--target all`` keeps the team's rows locked exactly as a
+    team install locks them (the lock byte-identical) and every other harness's files are
+    personal: in the clone's overlay receipt, never in the lock. User scope as before."""
     scene = _scene(lifecycle_world, target, scope)
+    if scope == harness_contract.PROJECT:
+        team = scene.apm("install", scene.spec)
+        assert team.returncode == 0, _flat(team)
+    lock_path = scene.manifest_root / "apm.lock.yaml"
+    team_lock = lock_path.read_bytes() if lock_path.is_file() else None
+    before = scene.snapshot()
+
+    result = scene.apm("install", scene.spec, "--target", "all")
+
+    assert result.returncode == 0, _flat(result)
+    skill = scene.primitive_path("skills", SKILL)
+    assert skill in scene.deployed(), f"--target all did not deploy {skill}: {scene.deployed()}"
+    if scope == harness_contract.PROJECT:
+        assert lock_path.read_bytes() == team_lock, (
+            f"--target all changed the lock\n{_flat(result)}"
+        )
+        receipt = _receipt(lifecycle_world)
+        team_files = [p for p, e in receipt.items() if e.get("harness") == target]
+        assert not team_files, f"the team's {target} files were recorded as personal: {team_files}"
+        locked = [p for p in receipt if p in team_lock.decode("utf-8")]
+        assert not locked, f"personal files are in the lock: {locked}"
+    scene.witness("HC-ALL-01", before, result, Evidence(exit=0, present={scene.root_id: [skill]}))
+
+
+@pytest.mark.home_harnesses  # QL (#6608): home detection stays covered beside the default
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01", scope=harness_contract.PROJECT))
+def test_hc_all_01_with_home_harnesses(lifecycle_world: World, target, scope) -> None:
+    """The same cell with the developer's harness homes present (personal targets)."""
+    homes = [lifecycle_world.home / name for name in HOME_HARNESSES]
+    assert all(home.is_dir() for home in homes), "the world keeps its harness homes"
+    test_hc_all_01(lifecycle_world, target, scope)
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-ALL-01", scope=harness_contract.PROJECT))
+def test_hc_all_01_with_no_declared_targets(lifecycle_world: World, target, scope) -> None:
+    """Negative control (#6608, rule (e)): no ``targets:`` key, the old row verbatim."""
+    scene = _scene(lifecycle_world, target, scope)
+    manifest = scene.manifest_root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data.pop("targets", None)
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     before = scene.snapshot()
 
     result = scene.apm("install", scene.spec, "--target", "all")

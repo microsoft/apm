@@ -16,6 +16,7 @@ Public API::
 """
 
 import copy
+import sys
 import threading
 from io import StringIO
 from pathlib import Path
@@ -415,8 +416,20 @@ def sealed_bytes(path: str | Path) -> bytes | None:
     """
     from .sealed_probe import loaded_sealed_files
 
+    journal = sys.modules.get("apm_cli.install.manifest_journal")
+    staged = None if journal is None else journal.staged_manifest_bytes(path)
+    if staged is not None:  # an apm.yml install staged for its commit point (#6383)
+        return staged
     registry = loaded_sealed_files()
     return None if registry is None else registry.sealed(path)
+
+
+def read_served_text(path: str | Path) -> str:
+    """``Path(path).read_text(encoding="utf-8")``, as this command serves it (:func:`sealed_bytes`)."""
+    served = sealed_bytes(path)
+    if served is None:
+        return Path(path).read_text(encoding="utf-8")
+    return served.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")  # as read_text
 
 
 def load_yaml(path: str | Path) -> dict[str, Any] | None:
@@ -1089,20 +1102,25 @@ def write_yaml_text_atomic(
     content: str,
     *,
     tmp_suffix: str = ".tmp",
+    newline: str = "\n",
 ) -> None:
     """Atomically replace a YAML file with already-rendered text.
 
     The canonical atomic writer creates the replacement beside the target
     before moving it into place. If the write or replace fails, the original
     file remains untouched. Its deterministic LF policy keeps the on-disk
-    bytes identical on every OS.
+    bytes identical on every OS; ``newline="\r\n"`` instead keeps a user's
+    CRLF file in CRLF when an edit rewrites it in place.
     """
     from .atomic_io import atomic_write_text
 
     target = Path(path)
+    if newline == "\r\n":
+        content = content.replace("\r\n", "\n").replace("\n", "\r\n")
     atomic_write_text(
         target,
         content,
         temp_prefix=f".{target.name}.",
         temp_suffix=tmp_suffix,
+        normalize_line_endings=newline != "\r\n",
     )

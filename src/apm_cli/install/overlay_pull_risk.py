@@ -1,0 +1,226 @@
+"""Name an edited personal file a pull can destroy: before the pull, and once after (#5955).
+
+Git treats an excluded file as expendable: a teammate commit at the same path
+overwrites it on pull, before APM runs. So APM names an edited, excluded personal
+file before any write, and records the edit it named in this clone's overlay state
+(``.git/apm``, never the lock). After a pull, a named file git now tracks whose
+bytes are no longer the named edit is named once as replaced, even when the
+teammate's bytes equal APM's own render. A limit: when no APM run sits between the
+edit and the pull, git leaves no trace of the edit, so nothing can name it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+from pathlib import Path
+
+PERSONAL_OVERWRITE_RISK = (
+    "Your edited personal file {path} is kept out of git by APM's exclude block, so a "
+    "teammate commit at that path would overwrite it on pull. Edit its source package "
+    "({owner}) instead."
+)
+PERSONAL_REPLACED = (
+    "Your personal copy of {path} was replaced by a file git now tracks (a teammate "
+    "commit you pulled). APM leaves that file as git checked it out and no longer "
+    "treats it as yours."
+)
+_WARNED = "at_risk"  # overlay state section: {"files": {path: sha256 of the named edit}}
+
+
+def personal_state_present(project_root: Path) -> bool:
+    """Whether this clone has an overlay state file (one stat, no read): only then can a
+    receipt name a personal file at risk when no personal harness is selected."""
+    from apm_cli.install.overlay_state import state_path
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+    from apm_cli.integration.write_seam import is_previewing
+
+    if is_previewing():  # the warning names nothing in a preview, and spawns no git
+        return False
+    try:
+        path = state_path(project_root)
+    except OverlayStateUnreadable:  # already named once; never blocks the team install
+        return False
+    return path is not None and path.is_file()
+
+
+def _warned(state: dict) -> dict[str, str]:
+    """The edits this clone named at risk; a missing or malformed section names none."""
+    section = state.get(_WARNED)
+    files = section.get("files") if isinstance(section, dict) else None
+    if not isinstance(files, dict):
+        return {}
+    return {k: v for k, v in files.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def _excluded(root: Path, names) -> set[str]:
+    """The *names* APM's exclude block lists for this project."""
+    from apm_cli.install.overlay_exclude import block_patterns
+    from apm_cli.install.overlay_state import exclude_pattern, exclude_target
+    from apm_cli.install.overlay_withhold import exclude_bytes
+
+    located = exclude_target(root) if names else None
+    if located is None:
+        return set()
+    exclude, worktree = located
+    try:
+        listed = block_patterns(exclude_bytes(exclude).decode("utf-8", "surrogateescape"), worktree)
+        offset = root.resolve().relative_to(worktree).as_posix()
+    except (OSError, UnicodeDecodeError, ValueError):
+        return set()
+    return {n for n in names if exclude_pattern(n if offset == "." else f"{offset}/{n}") in listed}
+
+
+def warn_personal_at_risk(ctx) -> None:
+    """Name, before any write, the personal files a pull can destroy or already did (#5955).
+
+    A receipted personal file the developer edited, still under APM's exclude block, is
+    named once per run with the risk and the source package to edit instead, and its
+    edit is recorded. One git now tracks, with bytes other than its receipt's or other
+    than the recorded edit, is named once as replaced; once the install commits its
+    receipt row and record are dropped, so it is never retired, re-excluded or named
+    again. Unedited files are never named.
+
+    cost: the state file read once (the receipt and the record share it); one lstat per
+    receipted file (an aged stat token proves its bytes, else one hash) and one hash per
+    recorded edit; one ``git ls-files`` only when some file changed; +1 state write only
+    when the recorded set changes.
+    """
+    from apm_cli.install.harness_overlay import _after_commit
+    from apm_cli.install.overlay_state import (
+        _bytes_held,
+        _offset,
+        contained_file,
+        file_digest,
+        load_receipt,
+        save_receipt,
+        tracked_if_known,
+    )
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, _read_state, _write_state
+    from apm_cli.integration.write_seam import is_previewing
+    from apm_cli.lens.ci_scope import is_ci
+
+    root = ctx.project_root
+    if ctx.logger is None or is_previewing() or is_ci():  # personal runs outside CI only
+        return
+    if getattr(ctx, "personal_exclude_refused", None):
+        return  # the personal layer is off and already named; the team install goes on
+    try:
+        state = _read_state(root)
+    except OverlayStateUnreadable:  # a personal-layer failure never aborts the team install
+        return
+    receipt = load_receipt(root, state=state)
+    every = _warned(state)  # keyed by worktree path: sibling projects share the file
+    prefix = "" if (offset := _offset(root)) == "." else offset + "/"
+    recorded = {k[len(prefix) :]: v for k, v in every.items() if k.startswith(prefix)}
+    recorded = {k: v for k, v in recorded.items() if k in receipt}
+    present = {  # a deleted file is missing, not edited: the install restores it
+        name for name in receipt if contained_file(root, name) and (root / name).is_file()
+    }
+    # An unreadable file is never classified: it keeps its receipt and record (C3i).
+    unreadable = {name for name in present if not os.access(root / name, os.R_OK)}
+    present -= unreadable
+    changed = {name for name in present if not _bytes_held(root / name, receipt[name])}
+    lost = {
+        name
+        for name in present & set(recorded)
+        if name not in changed and file_digest(root / name) != recorded[name]
+    }
+    if not changed and not lost and not recorded:
+        return
+    replaced = sorted(tracked_if_known(root, changed | lost)) if changed | lost else []
+    _note_replaced(root, replaced)  # the cleanup this run never retires them (cleanup_keeps)
+    for name in replaced:
+        ctx.logger.warning(PERSONAL_REPLACED.format(path=name))
+    # A harness promoted to the team this run is named by the promotion path (one line).
+    promoted = set(getattr(ctx, "promoted_claims", None) or ())
+    at_risk = sorted(_excluded(root, changed - set(replaced) - promoted))
+    for name in at_risk:
+        owner = receipt[name].owner or "the package that deployed it"
+        ctx.logger.warning(PERSONAL_OVERWRITE_RISK.format(path=name, owner=owner))
+    others = {
+        k: v
+        for k, v in every.items()
+        if k[len(prefix) :] not in recorded or k[: len(prefix)] != prefix
+    }
+    keep = {name: recorded[name] for name in (*replaced, *unreadable) if name in recorded}
+    mine = {**keep, **{name: file_digest(root / name) or "" for name in at_risk}}
+    named = {**others, **{prefix + k: v for k, v in mine.items()}}
+    if named != every:
+
+        def record() -> None:
+            _write_state(root, _WARNED, {"files": named})
+
+        _after_commit(ctx, record)  # a refused install records nothing (I7)
+    if replaced:
+
+        def forget() -> None:
+            from apm_cli.core.receipt_orphans import release_team_replaced
+
+            # Records first: if that fails, the claim stays and cleanup_keeps still
+            # keeps the file (fail closed), never a claim gone with its record left.
+            freed = release_team_replaced(root, replaced)  # none after an unreadable lock
+            save_receipt(root, {k: v for k, v in load_receipt(root).items() if k not in freed})
+            left, gone = _warned(_read_state(root)), {prefix + name for name in freed}
+            if left.keys() & gone:
+                kept = {k: v for k, v in left.items() if k not in gone}
+                _write_state(root, _WARNED, {"files": kept})
+
+        _after_commit(ctx, forget)
+
+
+def warned_pending(project_root: Path, receipt, state: dict) -> bool:
+    """Whether a recorded warned edit sits on one of *receipt*'s paths: a replay never
+    stands in for the run that names it replaced or clears it (#6840). *state* is the
+    overlay state the caller already read; the offset walk runs only with a record."""
+    from apm_cli.install.overlay_state import _offset
+
+    every = _warned(state)
+    if not every:
+        return False
+    prefix = "" if (offset := _offset(project_root)) == "." else offset + "/"
+    return any(key.startswith(prefix) and key[len(prefix) :] in receipt for key in every)
+
+
+# The paths this run's scan found replaced by a file git tracks, per project root.
+_REPLACED_MEMO = "pull-risk-replaced-by-tracked"
+
+
+def _note_replaced(root: Path, names: list[str]) -> None:
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_REPLACED_MEMO)
+    if memo is not None and names:
+        memo.setdefault(os.path.abspath(root), set()).update(names)
+
+
+def cleanup_keeps(project_root: Path, paths: list[str]) -> frozenset[str]:
+    """The tracked *paths* orphan and stale cleanup never retire: the one ownership
+    predicate for a personal output git tracks (#5955 t5a, 8eXZ, J29).
+
+    Kept: a path this run's scan classified as replaced by a file git tracks (a
+    teammate commit holds it now, even with APM's own bytes), and any path this
+    clone's personal receipt claims that git tracks (a personal output since
+    force-added). An unreadable personal record claims every path, and git that
+    cannot say keeps every claimed path (fail closed). A path the team lock claims
+    is a team record and is not kept (the lock wins; an unreadable lock keeps), and a
+    team deployment no lock records is not kept, tracked or not (J29, I1).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.install.overlay_state import load_receipt, tracked_or_all
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_state
+
+    try:
+        unreadable = unreadable_state(project_root) is not None
+        claimed = frozenset(paths) if unreadable else frozenset(load_receipt(project_root))
+    except OverlayStateUnreadable:
+        claimed = frozenset(paths)
+    memo = invocation_memo(_REPLACED_MEMO)
+    replaced = (memo or {}).get(os.path.abspath(project_root), set())
+    claimed = (claimed | replaced).intersection(paths)
+    if claimed:  # the lock wins: a path the team lock claims is a team record (J29)
+        from apm_cli.install.overlay_lock_claims import LockUnreadableError, lock_claimed
+
+        with contextlib.suppress(LockUnreadableError):  # unreadable: keep (fail closed)
+            claimed -= lock_claimed(project_root, claimed, strict=True)
+    return tracked_or_all(project_root, claimed) if claimed else frozenset()

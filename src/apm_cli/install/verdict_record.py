@@ -124,6 +124,8 @@ ENV_ALLOWLIST = (
     "PROXY_REGISTRY_URL",
     "PYTHONIOENCODING",
     "SOURCE_DATE_EPOCH",
+    # Keyed by value, not a miss (#6578): a hit runs no CLI and makes no TLS
+    # connection, and a record expires with the policy cache it was served from.
     "SSL_CERT_DIR",
     "TERM",
     "USER",
@@ -141,6 +143,11 @@ ENV_NOT_VERDICT = (
     "APM_TEST_FAIL_LOCK_REPLACE",
     "APM_TEST_FOREIGN_OWNED",
     "APM_TEST_LOCK_COMMIT",
+    # Perf instrumentation (tests/fixtures/perf/counters.py): it counts a run and
+    # never changes its verdict or output, so a counted run can measure a hit (#6578).
+    "APM_PERF_SPAWN_LOG",
+    "APM_PERF_COUNT_FS",
+    "APM_PERF_COUNT_CALLS",
     # CI detection for the record only: CI never hits or records (QL D2).
     "TF_BUILD",
     "JENKINS_URL",
@@ -176,7 +183,6 @@ _NO_HIT_ENV = (
     "ARTIFACTORY_BASE_URL",
     "ARTIFACTORY_ONLY",
     "APM_NO_CACHE",
-    "SSL_CERT_DIR",  # a CA directory: its files are not keyed
 )
 
 # Project target roots: every file in them (listing and bytes) is a verdict input,
@@ -407,6 +413,7 @@ def _inputs(
     deployed: frozenset[str],
     notice: str,
     policy_files: list[str],
+    home_roots: list[str],
 ) -> None:
     """Every verdict input, read live (QL D3-D6, O3); a writer reads the run's entry state."""
     if os.path.lexists(os.path.join(root, ".apm")):
@@ -444,6 +451,10 @@ def _inputs(
     user = Path(os.path.expanduser("~"))
     for rel in _USER_SURFACES:
         digest.file(f"user:{rel}", user / rel)
+    from apm_cli.install import verdict_inputs
+
+    for path in home_roots:  # a harness installed later is a personal target (#6608 C3d)
+        digest.put(f"home-harness:{path}", verdict_inputs.home_root_kind(path))
     from apm_cli.native_plugins import claude_managed_policy
 
     # Read-only system policy whose allowlist changes install output (#6411).
@@ -727,7 +738,7 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
     lock_text = _read_nofollow(root / "apm.lock.yaml")
     run_env, surfaces = record.get("run_env"), record.get("surfaces")
     git_system, notice = record.get("git_system"), record.get("notice")
-    policy_files = record.get("policy_files")
+    policy_files, home_roots = record.get("policy_files"), record.get("home_roots")
     if (record.get("kind") == ATTESTED) is not attested:
         raise _Miss("")  # an attested record has no output: only the engine consumes it
     if (
@@ -735,7 +746,7 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
         or record.get("v") != RECORD_VERSION
         or int(record.get("exit", 1)) != 0
         or not (_names(run_env) and _names(surfaces) and _names([git_system, notice]))
-        or not _names(policy_files)
+        or not (_names(policy_files) and _names(home_roots))
     ):
         raise _Miss("")
     lock_tag = hmac.new(key, lock_text, hashlib.sha256).hexdigest()[:16]
@@ -744,25 +755,46 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
     lock = _replay_lock(record, key, lock_tag, lock_text)
     if not isinstance(lock, dict):
         raise _Miss("lock")
-    digest = _Digest(key)
     rels = _deployed_rels(lock)
     keyed = _keyed_argv(record, argv) if attested else argv
-    _inputs(
-        digest, root, keyed, lock_text, run_env, surfaces, git_system, rels, notice, policy_files
-    )
-    if attested:
-        digest.put("disposition", str(record.get("disposition")).encode())
-    _body(digest, record)
+
+    def live(tagged: bool) -> Any:
+        digest = _Digest(key, tagged=tagged)
+        _inputs(
+            digest,
+            root,
+            keyed,
+            lock_text,
+            run_env,
+            surfaces,
+            git_system,
+            rels,
+            notice,
+            policy_files,
+            home_roots,
+        )
+        if attested:
+            digest.put("disposition", str(record.get("disposition")).encode())
+        _body(digest, record)
+        return digest
+
+    digest = live(tagged=False)
     now = time.time()
     issued, expires = float(record.get("issued_at", 0)), float(record.get("expires_at", 0))
     if now > expires or now < issued - _CLOCK_SKEW:
         raise _Miss("expired")
     if not hmac.compare_digest(digest.hexdigest(), str(record.get("mac", ""))):
         old = dict(record.get("tags") or [])
-        changed = sorted(t for t, h in digest.tags if old.get(t) != h)
+        # Only a miss re-reads its inputs to name the ones that changed (#6578).
+        changed = sorted(t for t, h in live(tagged=True).tags if old.get(t) != h)
         raise _Miss(f"inputs changed: {', '.join(changed[:6])}")
     if not _deployed_intact(root, lock):
         raise _Miss("deployed bytes")
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    refusal = personal_replay_refusal
+    if why := refusal(root, None, policy_constrains=bool(policy_files), probe_home=False):
+        raise _Miss(why)  # the overlay owner proves the personal deploy (#6608)
     from apm_cli.install import verdict_policy
 
     return record, verdict_policy._render_ages(str(record.get("stdout", "")))

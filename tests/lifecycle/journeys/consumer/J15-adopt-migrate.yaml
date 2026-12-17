@@ -7,7 +7,7 @@ schema: 1
 id: J15
 persona: consumer
 title: Adopt existing agent files and migrate
-docs: [getting-started/coming-from.md, reference/cli/init.md]
+docs: [getting-started/coming-from.md, reference/cli/init.md, reference/cli/targets.md]
 world:
   project: empty
   git: init
@@ -35,7 +35,7 @@ steps:
   - n: 3
     run: [apm init --discover --apply --yes]
     exit: 0
-    files: [apm.yml]
+    files: [apm.yml, apm.lock.yaml]
     key_lines:
       - "[i] apm.yml dependencies.apm: path: ./.claude/skills/review"
       - "[*] Updated consumer apm.yml. Run 'apm install' separately."
@@ -58,4 +58,97 @@ steps:
     run: [apm audit]
     exit: 0
     key_lines: ["[+] No drift detected"]
+  - n: 7
+    run:
+      - "python -c \"import yaml; from pathlib import Path as P; f = P('apm.lock.yaml'); d = yaml.safe_load(f.read_text()); d['lockfile_version'] = '1'; [r.update(content_hash='sha256:' + '0' * 64) if r.get('local_path') else r.pop('content_hash', None) for r in d['dependencies']]; f.write_text(yaml.safe_dump(d, sort_keys=False))\""
+    exit: 0
+    files: [apm.lock.yaml]
+    note: the lock an APM v0.8.6-v0.31 install wrote (lockfile_version '1', legacy content-hash stream on local rows)
+  - n: 8
+    edit:
+      - {append: .github/skills/notes/SKILL.md, text: "---\nname: notes\ndescription: Notes.\n---\n\nKeep notes.\n"}
+    run: [apm init --discover --apply --yes]
+    exit: 1
+    files: []
+    key_lines:
+      - "[x] apm.lock.yaml predates the format a pin needs. Run 'apm install' to upgrade it to content-hash format 4, then apply discovery again."
+    note: a lockfile_version '1' lock (legacy content-hash stream) never takes an init pin (#6550)
+    remediate:
+      - advice: apm install
+        outcome:
+          has: {apm.lock.yaml: ["lockfile_version: '4'"]}
+  - n: 9
+    remediate_from: 8
+    run: [apm init --discover --apply --yes]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml]
+    key_lines: ["[i] apm.yml dependencies.apm: path: ./.github/skills/notes"]
+    note: the step-8 advice (apm install, which promotes the lock to format 4) runs first, then apply pins the skill
+  # Steps 10-15 (#6608): Bob starts his own clone of a team project that declares
+  # claude and tracks .cursor/mcp.json, adds cursor for himself, then follows the
+  # two hints the install prints, exactly as printed.
+  - n: 10
+    run: [git init -q --initial-branch=main ../bob]
+    exit: 0
+    chdir: ../bob
+    files: []
+  - n: 11
+    edit:
+      - {append: packages/style/apm.yml, text: "name: style\nversion: 1.0.0\n"}
+      - {append: packages/style/.apm/instructions/style.instructions.md, text: "---\napplyTo: \"**\"\ndescription: Style\n---\nUse tabs.\n"}
+      - {append: .gitignore, text: "apm_modules/\n"}
+      - {append: CLAUDE.md, text: "# Team\n"}
+      - {append: .cursor/mcp.json, text: "{\"mcpServers\": {}}\n"}
+      - {append: apm.yml, text: "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n    - path: ./packages/style\n  mcp:\n    - name: echo-tool\n      registry: false\n      transport: stdio\n      command: echo\n"}
+    run: [apm install]
+    exit: 0
+    files: ["*"]
+    key_lines: ["[*] Installed 1 APM dependency and 1 MCP server"]
+    forbidden_lines: ["[x]"]
+  - n: 12
+    run:
+      - git add -A
+      - git -c user.name=ana -c user.email=ana@example.com commit -qm team
+      - apm targets add cursor --local
+    exit: 0
+    # Step 11's detection already saved cursor for this clone: the add is a no-op.
+    files: []
+    key_lines: ["Your harnesses in this clone: cursor (not in apm.yml or apm.lock.yaml)"]
+    forbidden_lines: ["[x]"]
+  # Step 13: codex appears in the home folder after the choice was saved, and the
+  # team's tracked .cursor/mcp.json is never written for one developer.
+  - n: 13
+    edit:
+      - {append: $HOME/.codex/config.toml, text: "model = \"o4\"\n"}
+    run: [apm install]
+    exit: 0
+    files: []
+    key_lines:
+      - "Found codex (installed in your home folder); to deploy to it too, run: apm targets add codex --local"
+      - "Not writing your cursor MCP servers: git tracks .cursor/mcp.json, and APM never writes your entries into a shared file. To share cursor with the team, run: apm targets add cursor"
+    forbidden_lines: ["[x]"]
+  # Step 14 runs step 13's found-harness hint as printed: the clone's saved choice gains codex.
+  - n: 14
+    hint:
+      from: 13
+      advice: apm targets add codex --local
+      outcome: {has: {.git/apm/harness-overlay.json: ["\"codex\""]}}
+    run: [apm targets add codex --local]
+    exit: 0
+    # The saved choice lives under .git/ (outside O9's project view); the hint
+    # outcome above proves it gains codex.
+    files: []
+    key_lines: ["Your harnesses in this clone: codex, cursor (not in apm.yml or apm.lock.yaml)"]
+    forbidden_lines: ["[x]"]
+  # Step 15 runs step 13's share hint as printed: apm.yml targets: gains cursor.
+  - n: 15
+    hint:
+      from: 13
+      advice: apm targets add cursor
+      outcome: {has: {apm.yml: ["targets: [claude, cursor]"]}}
+    run: [apm targets add cursor]
+    exit: 0
+    files: [apm.yml]
+    key_lines: ["Team targets in apm.yml: claude, cursor"]
+    forbidden_lines: ["[x]"]
 known_cells:

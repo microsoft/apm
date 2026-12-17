@@ -76,8 +76,9 @@ def _load_raw_apm_yml(project_root: Path, *, quiet: bool = False) -> dict | None
     if not apm_yml_path.exists():
         return None
     try:
-        with open(apm_yml_path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+        from apm_cli.utils.yaml_io import read_served_text
+
+        data = yaml.safe_load(read_served_text(apm_yml_path))
     except FileNotFoundError:
         # TOCTOU: file disappeared between exists() check and open(); normal condition.
         return None
@@ -1232,6 +1233,7 @@ def _check_unmanaged_files(
     dependency_deny: tuple[str, ...] | None = None,
     mcp_deny: tuple[str, ...] | None = None,
     projected_writes: Iterable[str] = (),
+    personal_files: Iterable[str] = (),
 ) -> CheckResult:
     """Check 16: surface files in governance dirs not tracked in apm.lock.yaml.
 
@@ -1269,6 +1271,11 @@ def _check_unmanaged_files(
                 if f.endswith("/"):
                     deployed_dir_prefixes.append(cleaned + "/")
 
+    # Personal files are never locked, but receipt-proven ones APM keeps out of git are
+    # APM's, not unmanaged (#5955 (c)); an install adds the ones it proved or wrote.
+    from apm_cli.install.overlay_state import excluded_personal_files
+
+    deployed |= {*personal_files, *excluded_personal_files(project_root)}
     dir_prefix_tuple = tuple(deployed_dir_prefixes)
 
     scan = unmanaged_scan.scan_governed_files(project_root, policy.directories)
@@ -1288,8 +1295,13 @@ def _check_unmanaged_files(
 
     details: list[str] = []
     flagged: set[str] = set(scan.exempt)
+    from .unmanaged_scan import absolute_claims
+
+    absolute = absolute_claims(project_root, deployed, dir_prefix_tuple, scan.files)
     for rel, file_path in scan.files:
-        if (rel in deployed or rel.startswith(dir_prefix_tuple)) and file_path.is_file():
+        if (
+            rel in deployed or rel.startswith(dir_prefix_tuple) or rel in absolute
+        ) and file_path.is_file():
             continue
         if first_matching_pattern(rel, exclude) is not None:
             continue

@@ -795,9 +795,9 @@ def test_a_replay_serves_only_the_target_set_the_install_would_choose(
     targets = [KNOWN_TARGETS[recorded]]
     if declines:
         with pytest.raises(Decline, match="target set"):
-            diff_apply._refuse_target_switch(tmp_path, targets)
+            diff_apply._refuse_target_switch(tmp_path, targets, None)
     else:
-        _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets)
+        _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets, None)
         assert resolved.targets == [chosen]  # resolved once, reused by the render
 
 
@@ -896,7 +896,7 @@ def test_an_abandoned_journal_declines_and_the_full_run_recovers_it(
             f"{base.name}/{p.relative_to(base).as_posix()}": p.read_bytes()
             for base in (project, store)
             for p in sorted(base.rglob("*"))
-            if p.is_file()
+            if p.is_file() and p.name != "journal.owner"  # the live owner lock (Windows locks it)
         }
 
     untouched = contents()
@@ -1104,3 +1104,51 @@ def test_a_proven_subdirectory_copy_is_planned_and_a_missing_one_declines(
     shutil.rmtree(copy)
     with pytest.raises(Decline, match="virtual package copy missing"):
         diff_apply._plan_packages(tmp_path, lock)
+
+
+def _personal_clone(tmp_path: Path, team: str, saved: list[str], served: list[str]):
+    """A clone whose team declares *team*, with a saved personal choice and a receipt."""
+    from apm_cli.install.harness_overlay import save_choice
+    from apm_cli.install.overlay_state import ReceiptEntry, file_digest, save_receipt
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    # A git checkout written by hand: a unit module spawns no process.
+    for folder in (".git/objects", ".git/refs/heads"):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (tmp_path / "apm.yml").write_text(
+        f"name: demo\nversion: 1.0.0\ntargets: [{team}]\n", encoding="utf-8"
+    )
+    save_choice(tmp_path, saved)
+    if served:  # each served row's file is on disk with the receipt's bytes
+        rows = {}
+        for name in served:
+            path = tmp_path / f".{name}" / "rules" / "r.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("rule\n", encoding="utf-8")
+            rows[f".{name}/rules/r.md"] = ReceiptEntry(name, file_digest(path))
+        save_receipt(tmp_path, rows)
+    return [KNOWN_TARGETS[team]]
+
+
+@pytest.mark.parametrize(
+    ("saved", "served", "declines"),
+    [
+        # #6608 item 6 (red at 782054ff: the replay served a saved harness it never deployed).
+        (["cursor"], [], True),
+        (["cursor", "codex"], ["cursor"], True),
+        (["cursor"], ["cursor"], False),
+        (["claude"], [], False),  # a team harness is never personal
+        ([], [], False),
+    ],
+)
+def test_a_replay_never_skips_a_newly_saved_personal_harness(
+    tmp_path: Path, saved: list[str], served: list[str], declines: bool
+) -> None:
+    targets = _personal_clone(tmp_path, "claude", saved, served)
+    if declines:
+        with pytest.raises(Decline, match="personal harness"):
+            diff_apply._refuse_target_switch(tmp_path, targets, None)
+    else:
+        _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets, None)
+        assert resolved.targets == ["claude"]

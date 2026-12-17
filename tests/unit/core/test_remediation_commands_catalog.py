@@ -58,6 +58,11 @@ _PROFILE_PROOF = (
 )
 
 COMPONENT_ONLY: dict[str, str] = {
+    "update-json-project-required": (
+        "executed as printed inside a project by tests/lifecycle/journeys J33:2 "
+        "(remedy inventory); tests/unit/commands/test_update_command.py::"
+        "test_a_json_update_outside_a_project_prints_its_own_selection pins its argv (#6727)"
+    ),
     "bundle-hooks-unchecked": (
         "needs target resolution to fail mid-prune; tests/unit/test_prune_command.py "
         "drives that branch"
@@ -93,6 +98,10 @@ COMPONENT_ONLY: dict[str, str] = {
     "local-dependency-unmapped": "needs a hand-edited lockfile local key",
     "local-dependency-unresolved": _FAULT,
     "lockfile-records-inconsistent": "needs duplicate or invalid lockfile rows",
+    "lockfile-pin-format-upgrade": (
+        "executed end to end by tests/integration/test_brownfield_lifecycle.py::"
+        "test_apply_over_a_legacy_hashed_lock_names_a_remedy_that_converges and J15 step 8 (#6550)"
+    ),
     "lockfile-version-upgrade-apm": _NETWORK,
     "lockfile-state-unreconciled": _FAULT,
     "marketplace-add-failed": _OUTSIDE,

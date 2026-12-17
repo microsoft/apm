@@ -42,7 +42,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import LIFECYCLE_SCRIPTS_UNTRUSTED
 from apm_cli.core.scope import manifest_file
@@ -548,6 +548,15 @@ class LifecycleScriptRunner:
         self._policy_notice_emitted = False
         # How build_runner_from_context built this runner, to re-authorize later.
         self._rebuild_options: dict | None = None
+        # An apm install pre-install held until the root checks (#6448).
+        self._held_pre_install: DeferredPreInstall | None = None
+
+    @contextlib.contextmanager
+    def hold_pre_install(self, request: Any) -> Iterator[DeferredPreInstall | None]:
+        """Hold *request*'s ``pre-install`` until its root checks when it defers (#6448)."""
+        with holding_install_pre_install(request.apm_package, request.plan_callback) as gate:
+            self._held_pre_install = gate
+            yield gate
 
     def _emit_policy_notice(self) -> None:
         """Warn once, before scripts run, that org policy was not applied (#4913).
@@ -599,14 +608,17 @@ class LifecycleScriptRunner:
             _logger.warning("%s", msg)
 
     def fire_pre_install(self, event: LifecycleEvent, *, deferrable: bool) -> None:
-        """Fire ``pre-install`` now, or arm the bound ``apm update`` gate (#6425).
+        """Fire ``pre-install`` now, or arm the bound gate (#6425, #6448).
 
         *deferrable* is true for an update request (one with a plan callback).
         When ``apm update`` has bound a :class:`DeferredPreInstall`, the script
-        waits for consent and fires after ``pre-update``; otherwise it fires
-        immediately, as ``apm install`` always does.
+        waits for consent; when ``apm install`` has bound a root-checks gate
+        (:func:`holding_install_pre_install`), it waits for the root checks.
+        Otherwise it fires now.
         """
-        gate = deferred_pre_install() if deferrable else None
+        gate = deferred_pre_install()
+        if gate is not None and not (deferrable or gate.at_root_checks):
+            gate = None
         if gate is None:
             self.fire("pre-install", event)
         else:
@@ -642,6 +654,8 @@ class LifecycleScriptRunner:
         from apm_cli.core.script_executors import dispatch_http_batch, execute_script
         from apm_cli.core.termination import termination_deferred
 
+        if event_name == "post-install" and self._held_pre_install is not None:
+            self._held_pre_install.fire()  # never released: the install ran no root checks
         self._emit_skip_notice()
 
         matching = [s for s in self._scripts if s.event == event_name]
@@ -934,18 +948,25 @@ def build_runner_from_context(
 
 
 class DeferredPreInstall:
-    """Holds ``pre-install`` back until ``apm update`` reaches consent (#6425).
+    """Holds ``pre-install`` back until consent or the root checks (#6425, #6448).
 
     ``apm update`` binds one with :func:`deferring_pre_install`. The install
     service then arms it instead of firing ``pre-install`` before resolution,
     and the update's consent point fires it right after ``pre-update``, so an
     approved update runs ``pre-update`` then ``pre-install`` and a refused one
-    runs neither. ``apm install`` binds none and fires as before.
+    runs neither.
+
+    ``apm install`` binds one with *at_root_checks* when
+    :func:`install_defers_pre_install` says so: the resolver releases it
+    (:func:`release_pre_install_after_root_checks`) once the root declarations
+    pass, so a duplicate-source refusal (#6406) comes before any script and a
+    valid install still runs ``pre-install`` before the first package fetch.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, at_root_checks: bool = False) -> None:
         self._fire: Callable[[], None] | None = None
         self._fired = False
+        self.at_root_checks = at_root_checks
 
     def arm(self, fire: Callable[[], None]) -> None:
         self._fire = fire
@@ -956,6 +977,11 @@ class DeferredPreInstall:
         self._fired = True
         self._fire()
 
+    @property
+    def fired(self) -> bool:
+        """Whether the held ``pre-install`` has run."""
+        return self._fired
+
 
 _DEFERRED_PRE_INSTALL: ContextVar[DeferredPreInstall | None] = ContextVar(
     "apm_deferred_pre_install", default=None
@@ -963,8 +989,71 @@ _DEFERRED_PRE_INSTALL: ContextVar[DeferredPreInstall | None] = ContextVar(
 
 
 def deferred_pre_install() -> DeferredPreInstall | None:
-    """The gate bound by the running ``apm update``, or None (fire as usual)."""
+    """The gate bound by the running ``apm update`` or ``apm install``, or None."""
     return _DEFERRED_PRE_INSTALL.get()
+
+
+def release_pre_install_after_root_checks() -> None:
+    """Fire an ``apm install`` gate once the root declarations pass (#6448).
+
+    The resolver calls this after its root checks; an ``apm update`` gate
+    waits for consent instead and is left alone.
+    """
+    gate = deferred_pre_install()
+    if gate is not None and gate.at_root_checks:
+        gate.fire()
+
+
+@contextlib.contextmanager
+def holding_install_pre_install(
+    apm_package: Any, plan_callback: Any
+) -> Iterator[DeferredPreInstall | None]:
+    """Bind an ``apm install`` root-checks gate when the install defers (#6448).
+
+    Yields the gate, or None for an update (*plan_callback* set, it binds its
+    own) and for an install that fires ``pre-install`` at once.
+    """
+    if plan_callback is not None or not install_defers_pre_install(apm_package):
+        yield None
+        return
+    with deferring_pre_install(DeferredPreInstall(at_root_checks=True)) as gate:
+        yield gate
+
+
+def install_defers_pre_install(apm_package: Any) -> bool:
+    """Whether ``apm install`` holds ``pre-install`` until the root checks (#6448).
+
+    The one decision: only root declarations whose refusal needs a catalog read
+    defer: two or more marketplace declarations can share a Git source (#6406),
+    and one beside a direct Git root, or an aliased local root, can resolve inside
+    it (#3699). Only a
+    catalog that exists before the script can be read before it. A local catalog
+    a ``pre-install`` script generates is absent beforehand, so the script then
+    fires first, as it always has.
+    """
+    from apm_cli.marketplace.client import local_catalog_present
+    from apm_cli.marketplace.errors import MarketplaceNotFoundError
+    from apm_cli.marketplace.project_marketplaces import declared_catalog_metadata
+    from apm_cli.marketplace.registry import get_marketplace_by_name
+
+    roots = (*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies())
+    declared = [ref for ref in roots if ref.is_marketplace]
+    # An aliased local root materializes at apm_modules/<alias>, so it can hold a
+    # catalog plugin's path just as a direct Git root can.
+    nesting_root = any(not ref.is_marketplace and (not ref.is_local or ref.alias) for ref in roots)
+    if not declared or (len(declared) < 2 and not nesting_root):
+        return False
+    for ref in declared:
+        try:
+            # apm.yml's map wins over a registration and is read without a fetch.
+            source = declared_catalog_metadata(ref.marketplace_name)
+            if source is None:
+                source = get_marketplace_by_name(ref.marketplace_name)
+        except (MarketplaceNotFoundError, ValueError):
+            continue  # the resolver refuses an unknown or malformed marketplace first
+        if source.kind == "local" and not local_catalog_present(source):
+            return False
+    return True
 
 
 @contextlib.contextmanager

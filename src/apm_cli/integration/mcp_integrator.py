@@ -1402,7 +1402,7 @@ class MCPIntegrator:
                 verify=owner("claude", user_client),
             )
 
-        from apm_cli.install.mcp.write_receipts import (
+        from apm_cli.install.mcp.cleanup_evidence import (
             forget_mcp_writes,
             forget_removed_mcp_writes,
         )
@@ -1787,6 +1787,7 @@ class MCPIntegrator:
             ConflictingTargetsError,
             EmptyTargetsListError,
             UnknownTargetError,
+            declares_empty_team,
         )
         from apm_cli.integration.targets import RUNTIME_TO_CANONICAL_TARGET
         from apm_cli.models.manifest_targets import manifest_target_restriction
@@ -1815,6 +1816,8 @@ class MCPIntegrator:
             try:
                 parsed = manifest_target_restriction(apm_config)
                 yaml_targets = parsed if parsed else None
+                if declares_empty_team(apm_config) and explicit_target is None:
+                    return []  # the team commits no harness files (req-mf-030)
             except (
                 ConflictingTargetsError,
                 EmptyTargetsListError,

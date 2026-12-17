@@ -505,6 +505,7 @@ def run_mcp_integration(  # noqa: PLR0913
         restore_pending_retired_claims,
         split_mcp_claims,
     )
+    from apm_cli.install.overlay_services import judged_service_writes
     from apm_cli.integration.mcp_config_view import select_integration
     from apm_cli.integration.mcp_integrator import MCPIntegrator
 
@@ -557,6 +558,7 @@ def run_mcp_integration(  # noqa: PLR0913
     )
     recorded = (old_mcp_servers, old_mcp_configs)
     mcp_deps, current_view, retained, deferred = select_integration(prepared, targeted, recorded)
+    mcp_deps = judged_service_writes(mcp_deps, target_decision, logger, "MCP")  # FPpH4
     if frozen and current_view is not None:
         mcp_deps = current_view.replay_recorded_roots(mcp_deps, old_mcp_configs)
 

@@ -12,7 +12,7 @@ import os
 import stat
 import sys
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -104,6 +104,17 @@ class DeployableSourcePlan:
     skill_discovery_complete: bool = False
     skill_source_roots: frozenset[str] = frozenset()
     skill_source_files: frozenset[str] = frozenset()
+    # Builds this plan again with another hook admission (#6802).
+    rebuild: Callable[[Any], DeployableSourcePlan] | None = field(
+        default=None, compare=False, repr=False
+    )
+
+    def with_hook_admission(self, admission: Callable[[Path], bool]) -> DeployableSourcePlan:
+        """This plan built again from the same inputs, each hook file judged by *admission*.
+
+        A file another primitive authorizes stays planned when a hook is dropped.
+        """
+        return self if self.rebuild is None else self.rebuild(admission)
 
     def __post_init__(self) -> None:
         """Index authorized parents for constant-time copy filtering."""
@@ -139,6 +150,7 @@ class DeployableSourcePlan:
         *shadowed_skills* names skills the project ships itself: local files win
         on collision, so a dependency's skill of the same name is not deployed.
         """
+        inputs = {k: v for k, v in locals().items() if k not in ("cls", "hook_file_admitted")}
         from apm_cli.integration.base_integrator import BaseIntegrator
 
         source_root = Path(package_info.install_path).resolve()
@@ -332,6 +344,8 @@ class DeployableSourcePlan:
                 candidates = _bundle_skill_candidates(
                     package_info, source_root, selected, has_root_skill, source_directory
                 )
+                if is_marketplace_plugin:
+                    candidates = _with_receipt_children(candidates, source_root, selected)
 
             for skill_dir in _unshadowed(candidates, shadowed_skills):
                 if not (
@@ -361,6 +375,7 @@ class DeployableSourcePlan:
         _require_sealed_members_present(source_root, paths, Path(package_info.install_path))
 
         return cls(
+            rebuild=lambda admission: cls.create(**inputs, hook_file_admitted=admission),
             source_root=source_root,
             paths=frozenset(paths),
             selected_skill_names=selected_skill_names,
@@ -573,6 +588,22 @@ def _unshadowed(candidates: list[Path], shadowed: frozenset[str]) -> list[Path]:
     from apm_cli.integration.skill_bundle_routes import promoted_skill_name
 
     return [path for path in candidates if promoted_skill_name(path.name) not in shadowed]
+
+
+def _with_receipt_children(candidates: list[Path], source_root: Path, selected: Any) -> list[Path]:
+    """A root-skill plugin's children: its receipt's sources replace same-name
+    candidates, and a declared child outside skills/ (``.apm/authored/x``) joins
+    them (#5838: a raw-hashed local install writes no .apm/skills mirror)."""
+    from apm_cli.deps.plugin_parser import receipt_skill_children
+
+    receipt = receipt_skill_children(source_root)  # the native root is never a child
+    if not receipt:
+        return candidates
+    by_name = {path.name: path for path in candidates}
+    for name, path in receipt.items():
+        if selected is None or name in selected:
+            by_name[name] = path
+    return list(by_name.values())
 
 
 def _bundle_skill_candidates(

@@ -125,6 +125,59 @@ def _bundle_key(package_path: Path, path: Path) -> str:
     return normalized_hook_source(relative, package_path) or relative
 
 
+def _pinned_bytes(path: Path) -> bytes:
+    """A pinned member's bytes: the sealed copy when one is bound, else the file."""
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    data = verified_bytes(path)
+    return path.read_bytes() if data is None else data
+
+
+def _hook_pin_inputs(package_path: Path, hook_file: Path, data: Any) -> tuple[list, list, list]:
+    """What a hook's pin binds besides its document: one enumeration for the
+    fingerprint and for the seal of the bytes it is checked on (#6802).
+
+    Returns the referenced scripts, the bundle files as ``(key, path)`` and the
+    source root whose Node module type governs each script.
+    """
+    from apm_cli.integration.hook_bundle import (
+        _hook_source_root,
+        iter_deployable_hook_bundle_files,
+    )
+    from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.hook_source_selection import _referenced_hook_source_files
+
+    referenced = sorted(_referenced_hook_source_files(data, package_path, hook_file.parent))
+    descriptors = {path.resolve() for path in HookIntegrator().find_hook_files(package_path)}
+    script_roots = [_hook_source_root(package_path, hook_file.parent, s) for s in referenced]
+    bundle: dict[str, tuple[str, Path]] = {}
+    for root in sorted(set(script_roots)):
+        for path in iter_deployable_hook_bundle_files(
+            root,
+            descriptor_files=descriptors,
+            include_package_metadata=True,
+            dereference_within=package_path,
+        ):
+            # Keyed by where the file deploys (a link's own name), as a copy
+            # that dereferenced the link lays it out.
+            key = _bundle_key(package_path, path)
+            bundle[key] = (key, path)
+    return referenced, [bundle[key] for key in sorted(bundle)], script_roots
+
+
+def hook_pin_members(package_path: Path, hook_file: Path, data: Any) -> list[Path]:
+    """Every file whose bytes a hook's pin binds: the document, its scripts, its
+    bundle and each governing ``package.json`` (the module-type input)."""
+    from apm_cli.integration.hook_bundle import governing_package_json
+
+    package_path = package_path.resolve()
+    hook_file = hook_file.resolve()
+    referenced, bundle, script_roots = _hook_pin_inputs(package_path, hook_file, data)
+    module_inputs = [governing_package_json(package_path, root) for root in script_roots]
+    members = [hook_file, *referenced, *(path for _key, path in bundle)]
+    return list(dict.fromkeys([*members, *(path for path in module_inputs if path is not None)]))
+
+
 def hook_file_fingerprint(package_path: Path, hook_file: Path, *, document: Any = _READ) -> str:
     """Fingerprint one hook file and the whole bundle that deploys with it.
 
@@ -135,17 +188,11 @@ def hook_file_fingerprint(package_path: Path, hook_file: Path, *, document: Any 
     Sibling hook documents stay out: each is pinned on its own. *document* is
     the parsed hook file when the caller already read it (``None`` when that
     read failed), so what an approval shows and what it pins are one read.
+    Every byte is read through the seal first: a hook sealed for its write is
+    judged on exactly the bytes that are written (#6802).
     """
-    from apm_cli.integration.hook_bundle import (
-        _hook_module_type,
-        _hook_source_root,
-        iter_deployable_hook_bundle_files,
-    )
-    from apm_cli.integration.hook_integrator import HookIntegrator
-    from apm_cli.integration.hook_source_selection import (
-        _parse_hook_json,
-        _referenced_hook_source_files,
-    )
+    from apm_cli.integration.hook_bundle import _hook_module_type
+    from apm_cli.integration.hook_source_selection import _parse_hook_json
 
     package_path = package_path.resolve()
     hook_file = hook_file.resolve()
@@ -159,43 +206,164 @@ def hook_file_fingerprint(package_path: Path, hook_file: Path, *, document: Any 
 
     def _digest(path: Path, key: str | None = None) -> list[str]:
         key = key or hook_item_key(package_path, path)
-        return [key, hashlib.sha256(path.read_bytes()).hexdigest()]
+        return [key, hashlib.sha256(_pinned_bytes(path)).hexdigest()]
 
-    referenced = sorted(_referenced_hook_source_files(data, package_path, hook_file.parent))
-    descriptors = {path.resolve() for path in HookIntegrator().find_hook_files(package_path)}
-    roots = sorted({_hook_source_root(package_path, hook_file.parent, s) for s in referenced})
-    bundle: dict[str, list[str]] = {}
-    for root in roots:
-        for path in iter_deployable_hook_bundle_files(
-            root,
-            descriptor_files=descriptors,
-            include_package_metadata=True,
-            dereference_within=package_path,
-        ):
-            # Keyed by where the file deploys (a link's own name), as a copy
-            # that dereferenced the link lays it out.
-            item = _digest(path, _bundle_key(package_path, path))
-            bundle[item[0]] = item
+    referenced, bundle, script_roots = _hook_pin_inputs(package_path, hook_file, data)
     return definition_fingerprint(
         KIND_HOOK,
         hook_item_key(package_path, hook_file),
         {
             "document": data,
             "scripts": [_digest(script) for script in referenced],
-            "bundle": [bundle[key] for key in sorted(bundle)],
+            "bundle": [_digest(path, key) for key, path in bundle],
             # Keyed by each script's publisher key: a root directory has no
             # normalized spelling, so source and normalized trees would differ.
             "module_types": [
-                [
-                    hook_item_key(package_path, script),
-                    _hook_module_type(
-                        package_path, _hook_source_root(package_path, hook_file.parent, script)
-                    ),
-                ]
-                for script in referenced
+                [hook_item_key(package_path, script), _hook_module_type(package_path, root)]
+                for script, root in zip(referenced, script_roots, strict=True)
             ],
         },
     )
+
+
+def seal_native_plugin(plugin_root: Path) -> None:
+    """Read a native plugin's file set once and serve those bytes for the run (#6802).
+
+    Its whole-plugin pin, the lock fingerprint and the staged copy are then all
+    taken from these bytes, so the copy published is the content approved.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.utils.content_hash import native_plugin_files
+    from apm_cli.utils.path_security import PathTraversalError
+    from apm_cli.utils.sealed_files import bind_files
+
+    snapshots = invocation_memo(_NATIVE_SNAPSHOTS)
+    try:
+        listed = native_plugin_files(plugin_root)
+    except (OSError, PathTraversalError):
+        if snapshots is not None:
+            snapshots[_snapshot_key(plugin_root)] = None  # nothing verifiable was sealed
+        return  # unlistable (a link, a missing root): the native admission refuses it
+    files: dict[str, bytes] = {}
+    sealed: dict[str, str] = {}
+    for relative in listed:
+        path = plugin_root / relative
+        if path.is_symlink() or not path.is_file():
+            continue  # never followed: the native admission refuses a linked plugin
+        data = path.read_bytes()
+        files.update({str(path): data, str(path.resolve()): data})
+        sealed[str(relative)] = hashlib.sha256(data).hexdigest()
+    bind_files(files)
+    if snapshots is not None:
+        snapshots[_snapshot_key(plugin_root)] = sealed
+
+
+_NATIVE_SNAPSHOTS = "native-plugin-seal-snapshots"
+
+
+def _snapshot_key(plugin_root: Path) -> str:
+    return str(Path(plugin_root).resolve())
+
+
+def native_seal_changed(plugin_root: Path) -> str | None:
+    """Why the live plugin tree no longer equals the snapshot sealed this command, or
+    ``None`` when it does or nothing was sealed (#6802, #6825 FY0II).
+
+    The trust checks classify the live tree while the copy publishes the sealed
+    bytes; they agree only while every listed file still holds its sealed bytes.
+
+    cost: none when nothing was sealed (planning, gate off); otherwise one listing
+    and one read and sha256 of each listed file, the same work as the plugin's
+    whole-plugin fingerprint, paid once per admission of a sealed plugin (the
+    final verdict), so O(plugin bytes) per sealed native plugin per command.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.utils.content_hash import native_plugin_files
+    from apm_cli.utils.path_security import PathTraversalError
+
+    snapshots = invocation_memo(_NATIVE_SNAPSHOTS)
+    key = _snapshot_key(plugin_root)
+    if snapshots is None or key not in snapshots:
+        return None
+    sealed = snapshots[key]
+    if sealed is None:
+        return "the plugin could not be read when it was sealed"
+    try:
+        listed = {str(relative) for relative in native_plugin_files(Path(plugin_root))}
+    except (OSError, PathTraversalError):
+        return "the plugin can no longer be listed"
+    for relative in sorted(listed ^ set(sealed)):
+        return f"{relative} was {'added' if relative in listed else 'removed'} after its seal"
+    for relative, digest in sorted(sealed.items()):
+        path = Path(plugin_root) / relative
+        try:
+            current = path.read_bytes() if not path.is_symlink() else None
+        except OSError:
+            current = None
+        if current is None or hashlib.sha256(current).hexdigest() != digest:
+            return f"{relative} changed after its seal"
+    return None
+
+
+def seal_hook_bundle(package_path: Path, hook_file: Path) -> list[Path]:
+    """Read once every file a hook's pin binds and serve those bytes for the run (#6802).
+
+    The document is bound first, so its members are enumerated from the bound
+    bytes; each member is then read once and bound. The fingerprint, the merged
+    hooks parse and the bundle copy all read through the seal, so the bytes a
+    pin is checked on are the bytes deployed. Returns the bound members.
+    """
+    from apm_cli.integration.hook_source_selection import _parse_hook_json
+    from apm_cli.utils.path_security import (
+        PathTraversalError,
+        ensure_path_within,
+        read_regular_file,
+    )
+    from apm_cli.utils.sealed_files import bind_files
+
+    def bind(paths: list[Path]) -> None:
+        files = {}
+        for path in paths:
+            if path.name == "package.json":
+                # Module-type metadata is read contained, as _hook_module_type reads it.
+                try:
+                    data = read_regular_file(ensure_path_within(path, package_path))
+                except (OSError, PathTraversalError):
+                    if path.exists():
+                        # A refused read is frozen too: these bytes read as no
+                        # type, the answer the lookup gave, whatever replaces it.
+                        files[str(path)] = b""
+                    continue
+            elif path.is_file():
+                data = path.read_bytes()
+            else:
+                continue
+            files.update({str(path): data, str(path.resolve()): data})
+        bind_files(files)
+
+    bind([hook_file])
+    data = _parse_hook_json(hook_file.resolve(), logger=logging.getLogger(__name__))
+    if data is None:
+        return [hook_file]
+    members = hook_pin_members(package_path, hook_file, data)
+    bind([member for member in members if member != hook_file.resolve()])
+    # Which package.json governs each script is part of the pin: every level the
+    # lookup passes is bound, absent ones as absent, so a file created later does
+    # not change a hook's module type under its approval.
+    from apm_cli.integration.hook_bundle import package_json_chain
+    from apm_cli.utils.sealed_files import bind_absent
+
+    _referenced, _bundle, script_roots = _hook_pin_inputs(
+        package_path.resolve(), hook_file.resolve(), data
+    )
+    absent: list[Path] = []
+    for root in dict.fromkeys(script_roots):
+        for candidate in package_json_chain(package_path.resolve(), root):
+            if candidate.exists():
+                break
+            absent.append(candidate)
+    bind_absent(absent)
+    return members
 
 
 def native_plugin_fingerprint(plugin_root: Path) -> str:

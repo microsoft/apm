@@ -122,6 +122,7 @@ _TARGET_EXEMPT_CONCEPTS: frozenset[str] = frozenset(
         "ledger-row",
         "display-row",
         "bootstrap-writer",
+        "team-set-writer",  # apm targets add/remove edit apm.yml targets: (#5955)
         "compilation-target-field",
     }
 )

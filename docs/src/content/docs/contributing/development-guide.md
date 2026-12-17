@@ -545,6 +545,16 @@ python scripts/release_scorecard.py --from v0.40.3 --to v0.41.0 --scorecard
   whose "Last working release" line names a release are listed separately as
   candidates and never counted. R confirmed 0 does not mean no regressions:
   a regression without a labelled issue shows only as K.
+- Criterion 7 (#6278): the scorecard prints "oldest untriaged repository
+  advisory: N days" from the repository security advisories in triage state
+  (GitHub repository security advisories API), read when the script runs, so
+  run it at release time. It requests only each advisory's creation date and
+  prints no identifier, title or detail. More than 14 days is not met; no
+  advisory in triage is 0 days; a token that cannot read advisories prints
+  "not measured", never 0. Reports routed to MSRC through `SECURITY.md`
+  follow MSRC's own timeline and are not counted. The 3-consecutive-minors
+  clock starts at the 1.0.0 release, pending a maintainer decision to keep
+  that start or drop the criterion as a 1.0 gate.
 
 After each release, post the `--scorecard` table on #6272. It marks each
 criterion met, not met, pending or not yet measurable, with an evidence link.

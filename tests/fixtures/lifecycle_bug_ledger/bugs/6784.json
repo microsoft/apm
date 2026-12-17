@@ -1,8 +1,8 @@
 {
   "issue": 6784,
-  "pr": 6785,
+  "pr": [6785, 6838],
   "fixed_in": "Unreleased",
-  "summary": "apm init --discover reads each target's skills where apm install places them, at both scopes: user skills under ~/.pi/agent/skills, ~/.hermes/skills, ~/.gemini/config/skills (antigravity) and, with its experimental flag on, ~/.openclaw/skills, and grok-bot skills under agent-data/workflows at project and user scope, are found and can be recorded. The targets that already worked report the same findings.",
+  "summary": "apm init --discover reads each target's skills where apm install places them, at both scopes: user skills under ~/.pi/agent/skills, ~/.hermes/skills, ~/.gemini/config/skills (antigravity) and, with its experimental flag on, ~/.openclaw/skills, and grok-bot skills under agent-data/workflows at project and user scope, are found and can be recorded. The targets that already worked report the same findings. An env-configured user root outside HOME (HERMES_HOME=/mnt/hermes) is read within that root, the target's known skills layout only, in traversal and admission; a link out of it is unsafe, and a root that is not a real directory, holds HOME, or sits inside the project is named with why and not scanned (one inside the project is left to the project scan). Other primitive folders of an outside root are never read, and a junction root is refused like a link.",
   "failure_modes": [
     "observation"
   ],
@@ -14,7 +14,18 @@
     "tests/integration/test_init_discover_target_matrix.py::test_discover_global_finds_the_user_skill_install_g_places",
     "tests/integration/test_init_discover_target_matrix.py::test_discover_finds_grok_bot_skills_where_install_places_them",
     "tests/integration/test_init_discover_target_matrix.py::test_discover_findings_for_the_roots_that_already_worked_are_unchanged",
-    "tests/integration/test_init_discover_target_matrix.py::test_discover_global_keeps_install_s_experimental_gate_for_openclaw"
+    "tests/integration/test_init_discover_target_matrix.py::test_discover_global_keeps_install_s_experimental_gate_for_openclaw",
+    "tests/integration/test_init_discover_target_matrix.py::test_a_hermes_home_outside_the_home_folder_is_read_within_its_root",
+    "tests/integration/test_init_discover_target_matrix.py::test_a_hermes_home_that_holds_the_home_folder_is_not_read",
+    "tests/integration/test_init_discover_target_matrix.py::test_a_link_out_of_an_outside_hermes_home_is_refused",
+    "tests/unit/adopt/test_discovery_target_parity.py::test_an_outside_env_root_is_read_only_through_the_harness_layout",
+    "tests/unit/adopt/test_discovery_target_parity.py::test_an_env_root_inside_the_project_is_left_to_the_project_scan",
+    "tests/unit/adopt/test_discovery_target_parity.py::test_an_outside_env_root_admits_its_skills_only",
+    "tests/unit/adopt/test_discovery_target_parity.py::test_an_env_root_that_is_a_junction_is_refused",
+    "tests/unit/adopt/test_discovery_target_parity.py::test_one_skill_reached_through_an_alias_of_home_is_recorded_once",
+    "tests/unit/adopt/test_discovery_target_parity.py::test_an_escaping_link_stays_unsafe_beside_an_outside_root_notice",
+    "tests/unit/adopt/test_discovery_target_parity.py::test_a_ledger_owned_skill_reached_through_an_alias_stays_managed",
+    "tests/unit/adopt/test_discovery_target_parity.py::test_nested_package_roots_reached_through_an_alias_are_refused"
   ],
   "why_missed": "discovery kept its own target list instead of install's resolver; no cell compared them",
   "negative_control": "On main 5633b8df the parity cell is red for pi, hermes and antigravity at user scope and for grok-bot at both scopes; the shipped-CLI cells are red for pi, hermes, antigravity, openclaw (flag on) and grok-bot at both scopes. The findings control and the grok-bot install control pass on main and at the fix."

@@ -1624,7 +1624,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             return resolved
 
         # ---- legacy mode, registry list shape ----
-        from rich.prompt import Prompt
 
         env_overrides = env_overrides or {}
         skip_prompting = self._should_skip_env_prompts(env_overrides)
@@ -1646,7 +1645,9 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                 prompt_text = f"Enter value for {name}"
                 if description := env_var.get("description", ""):
                     prompt_text += f" ({description})"
-                value = Prompt.ask(prompt_text, password=True)
+                from apm_cli.utils import interactive
+
+                value = interactive.rich_prompt(prompt_text, password=True)
 
             if value and value.strip():
                 resolved[name] = value
@@ -1681,8 +1682,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                 self._last_env_placeholder_keys.add(match.group(1))
             return self._translate_env_placeholder_for_runtime(value)
 
-        from rich.prompt import Prompt
-
         env_overrides = env_overrides or {}
         skip_prompting = self._should_skip_env_prompts(env_overrides)
 
@@ -1694,7 +1693,9 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             env_name = match.group(1) or match.group(2)
             env_value = env_overrides.get(env_name) or os.getenv(env_name)
             if not env_value and not skip_prompting:
-                env_value = Prompt.ask(f"Enter value for {env_name}", password=True)
+                from apm_cli.utils import interactive
+
+                env_value = interactive.rich_prompt(f"Enter value for {env_name}", password=True)
             config_journal.note_resolved_value(self, env_value)
             return env_value if env_value else match.group(0)
 
@@ -2071,15 +2072,15 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             required = registry_field_is_required(env_var)
 
             if not skip_prompting and required:
-                from rich.prompt import Prompt
-
                 description = env_var.get("description", "")
                 prompt_text = f"Enter value for {name}"
                 if description:
                     prompt_text += f" ({description})"
                 # A value with no registry default is usually a credential: never echo it.
                 is_secret = "token" in name.lower() or "key" in name.lower()
-                user_input = Prompt.ask(
+                from apm_cli.utils import interactive
+
+                user_input = interactive.rich_prompt(
                     prompt_text, default=default_value, password=is_secret or not default_value
                 )
                 resolved[name] = user_input

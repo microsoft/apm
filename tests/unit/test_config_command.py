@@ -214,6 +214,31 @@ class TestConfigSet:
         assert "Default install target set to: claude" in flat(result.output)
         assert cfg_module.get_install_target() == "claude"
 
+    def test_set_target_still_works_and_names_its_replacement_once(self, runner, isolated_config):
+        """'apm config set target' keeps today's write and exit code, plus one [!] line."""
+        result = runner.invoke(config, ["set", "target", "claude"])
+        output = flat(result.output)
+        assert result.exit_code == 0
+        assert read_config(isolated_config)["install_target"] == "claude"
+        assert "Default install target set to: claude" in output
+        line = (
+            "[!] 'apm config set target' is deprecated; use 'apm targets add <harness> "
+            "--local' (just you) or 'apm targets add <harness>' (the team)."
+        )
+        assert output.count(line) == 1, output
+        assert output.count("[!]") == 1, output
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [("self-update.channel", "prerelease"), ("prefer-ssh", "true"), ("temp-dir", "{tmp}")],
+    )
+    def test_other_keys_print_no_target_deprecation(
+        self, runner, isolated_config, tmp_path, key, value
+    ):
+        result = runner.invoke(config, ["set", key, value.format(tmp=tmp_path)])
+        assert result.exit_code == 0, result.output
+        assert "apm config set target" not in flat(result.output)
+
     def test_set_target_invalid_value(self, runner, isolated_config):
         """Reject invalid target value."""
         result = runner.invoke(config, ["set", "target", "oops"])

@@ -18,10 +18,7 @@ from apm_cli.core.scope import manifest_file
 from ..bundle.local_bundle import route_agent_plugin_package
 from ..core.errors import TargetResolutionError
 from ..models.apm_package import APMPackage, DependencyReference
-from ..models.dependency.materialization import (
-    MaterializationSlots,
-    nested_materialization_pairs,
-)
+from ..models.dependency.materialization import MaterializationSlots
 from ..models.dependency.replacement import build_replacement_index
 from ..models.dependency.subsets import EdgeSelection, merge_edge_selections
 from ..models.validation import PackageType, detect_package_type, validate_apm_package
@@ -945,6 +942,8 @@ class APMDependencyResolver:
             queued_keys.add(dep_ref.get_resolution_key())
 
         # Add root devDependencies to queue (marked is_dev=True)
+        from .root_declarations import dev_root_kept
+
         root_dev_deps = root_package.get_dev_apm_dependencies()
         for dep_ref in root_dev_deps:
             if dep_ref.is_parent_repo_inheritance:
@@ -968,18 +967,15 @@ class APMDependencyResolver:
             )
             # Record before the prod-wins skip: a dev edge still selects skills.
             self._record_edge_selection(dep_ref, None)
-            key = dep_ref.get_resolution_key()
-            if key not in queued_keys:
+            if dev_root_kept(dep_ref, queued_keys):  # already queued as prod: prod wins
                 processing_queue.append((dep_ref, 1, None, True))
-                queued_keys.add(key)
-            # If already queued as prod, prod wins — skip
 
         root_local_dirs = collect_root_local_dirs(
             [item[0] for item in processing_queue], consumer_root
         )
-        if self._reject_nested_root_declarations(
-            tree, [item[0] for item in processing_queue], modules_dir
-        ):
+        from .root_declarations import root_declarations_refused
+
+        if root_declarations_refused(tree, [item[0] for item in processing_queue], modules_dir):
             # Structural manifest error: report it before fetching anything, even
             # if other root declarations would also fail during the walk.
             return tree
@@ -1291,22 +1287,6 @@ class APMDependencyResolver:
                 if child.is_dev:
                     child.is_dev = False
                     pending.append(child)
-
-    @staticmethod
-    def _reject_nested_root_declarations(
-        tree: DependencyTree,
-        root_refs: list[DependencyReference],
-        modules_dir: Path,
-    ) -> bool:
-        """Record nesting root declarations (#3699); also stop on a shared source (#6406)."""
-        nested = nested_materialization_pairs(root_refs, modules_dir)
-        for outer, inner in nested:
-            tree.add_declaration_error(
-                f"{outer.get_identity()} and its subdirectory package {inner.get_identity()} "
-                "cannot both be declared in apm.yml: the subdirectory package would be "
-                "installed inside the repository package. Keep only one of them."
-            )
-        return bool(nested) or tree.shared_marketplace_source
 
     @staticmethod
     def _reject_shared_slots(
@@ -1787,12 +1767,15 @@ class APMDependencyResolver:
             PackageType.SKILL_BUNDLE,
             PackageType.HOOK_PACKAGE,
         ):
-            validation = validate_apm_package(
+            from apm_cli.deps.resolved_package_validation import validate_resolved_package
+
+            validation = validate_resolved_package(
                 install_path,
+                dep_ref,
                 source_path=dep_source_path,
                 read_only=self._read_only,
                 create_config=self._create_config,
-                detected=detected,  # nothing is written to install_path in between (#5838)
+                detected=detected,
             )
             if not validation.is_valid:
                 self._raise_downloaded_package_error(

@@ -128,6 +128,8 @@
     "lockfile-write-authority": {
       "accepted_survivors": [],
       "equivalent_survivors": {
+        "apm_cli.deps.lockfile_write_authority._commit__mutmut_39": "Codec names are case-insensitive: 'UTF-8' and 'utf-8' encode identically, so the journal note gets the same bytes.",
+        "apm_cli.deps.lockfile_write_authority._commit__mutmut_43": "normalize_line_endings=None vs False: atomic_write_text tests truthiness, so both write the rendered text as given.",
         "apm_cli.deps.lockfile_write_authority._refused__mutmut_11": "getattr default None vs False: both are falsy, so a class without refuses_commit is never a refusal.",
         "apm_cli.deps.lockfile_write_authority._scope__mutmut_7": "_WriteScope.writer is stored but never read; observers record the _Writer's own writer.",
         "apm_cli.deps.lockfile_write_authority.remove_lockfile__mutmut_7": "Only reorders a removal marker among pending writes; _commit writes nothing for a removal, so commit order and bytes are unchanged.",

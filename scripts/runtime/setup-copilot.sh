@@ -166,7 +166,7 @@ test_copilot_installation() {
         local expected=""
         # An exact version must be what the installed CLI reports; a dist-tag cannot be checked.
         [[ "$COPILOT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] && expected="$COPILOT_VERSION"
-        require_runnable copilot "Copilot CLI" "Reinstall it with 'npm install -g @github/copilot', or install a known-good release with 'npm install -g @github/copilot@<version>'." "$expected"
+        require_runnable copilot "Copilot CLI" "Set up a Copilot CLI release that runs on this machine: apm runtime setup copilot --version <version>" "$expected"
     else
         log_error "Copilot CLI not found in PATH after installation"
         log_info "You may need to restart your terminal or check your npm global installation path"

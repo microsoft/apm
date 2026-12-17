@@ -1645,6 +1645,7 @@ class LockFile:
         path: Path,
         *,
         existing_lockfile: LockFile | None | _ExistingLockfileUnset = (_EXISTING_LOCKFILE_UNSET),
+        pending_manifest: Any = None,
     ) -> bool:
         """Write lock file to disk, preserving legacy timestamp behavior.
 
@@ -1714,7 +1715,9 @@ class LockFile:
         self.manifest_targets = (
             existing.manifest_targets
             if unchanged
-            else _declared_target_names(path.parent, user_scope=user_scope)
+            else _declared_target_names(
+                path.parent, user_scope=user_scope, pending=pending_manifest
+            )
         )
         if existing is not None and existing.generated_at is not None:
             if unchanged:

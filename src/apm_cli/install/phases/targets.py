@@ -92,6 +92,16 @@ def _read_yaml_targets(ctx) -> list[str] | None:
     return package_target_declaration(ctx.apm_package).restriction()
 
 
+def _empty_team_targets(ctx):
+    """apm.yml ``targets: []`` selects no team target, never auto-detect (req-mf-030 (a))."""
+    from apm_cli.core.target_detection import ResolvedTargets, declares_empty_team
+
+    decision = getattr(ctx, "target_decision", None)
+    if decision is None or not declares_empty_team(decision):
+        return None
+    return ResolvedTargets(targets=[], source="apm.yml targets: []", auto_create=False)
+
+
 def declared_target_profiles(ctx: InstallContext) -> list[TargetProfile] | None:
     """Return the scope-applied target profiles whose lockfile entries are legitimate.
 
@@ -358,7 +368,6 @@ def _resolve_targets_by_scope(
     """
     import click as _click
 
-    from apm_cli.core.target_detection import format_provenance
     from apm_cli.core.target_detection import resolve_targets as _resolve_targets_v2
 
     if is_user:
@@ -423,7 +432,7 @@ def _resolve_targets_by_scope(
         return targets
 
     try:
-        _resolved = _resolve_targets_v2(
+        _resolved = _empty_team_targets(ctx) or _resolve_targets_v2(
             ctx.project_root,
             flag=_v2_flag,
             yaml_targets=_v2_yaml,
@@ -434,7 +443,10 @@ def _resolve_targets_by_scope(
             ctx.logger.error(str(exc), symbol="error")
         raise SystemExit(2) from exc
 
-    _provenance_msg = format_provenance(_resolved)
+    from apm_cli.install.harness_overlay import personal_profiles as selection_personal_profiles
+    from apm_cli.install.harness_overlay import selection_line
+
+    _provenance_msg = selection_line(_resolved, ctx)
     from apm_cli.install import verdict_attest
 
     verdict_attest.note_run_targets(_provenance_msg)
@@ -449,7 +461,9 @@ def _resolve_targets_by_scope(
 
     try:
         _v2_targets = materialize_project_target_profiles(
-            ctx.project_root, _resolved.targets, ctx.created_target_roots
+            ctx.project_root,
+            [*_resolved.targets, *(t for t in ctx.personal_targets if t not in _resolved.targets)],
+            ctx.created_target_roots,
         )
     except PermissionError as exc:
         if ctx.logger:
@@ -459,6 +473,7 @@ def _resolve_targets_by_scope(
             )
         raise SystemExit(1) from None
 
+    _v2_targets = selection_personal_profiles(ctx, _v2_targets)
     _v2_names = {t.name for t in _v2_targets}
     _legacy_only = [t for t in targets if t.name not in _v2_names and t.name not in _CANONICAL]
     return _v2_targets + _legacy_only
@@ -514,6 +529,20 @@ def run(ctx: InstallContext) -> None:
         from apm_cli.core.target_catalog import expand_all
 
         _explicit = list(expand_all("install"))
+    from apm_cli.install.harness_overlay import select_personal_targets
+    from apm_cli.install.overlay_pull_risk import personal_state_present, warn_personal_at_risk
+
+    personal = select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER)
+    from apm_cli.install.target_hints import gate_personal_targets
+
+    gate_personal_targets(ctx, target_decision.value if target_decision.from_flag else None)
+    if ctx.scope is not InstallScope.USER and (
+        personal or personal_state_present(ctx.project_root)
+    ):
+        # Before any write: a pull can destroy an edit (#5955), also one a local remove
+        # kept after its harness stopped being selected (#6840). With no personal
+        # harness and no overlay state file, nothing is read (one stat).
+        warn_personal_at_risk(ctx)
 
     # ------------------------------------------------------------------
     # Deprecation warning for legacy '--target agents' alias (cli-review §1)

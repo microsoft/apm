@@ -36,17 +36,20 @@ def record_writes() -> int:
     return _writes
 
 
-def _record_path(project_root: Path, user_scope: bool) -> Path:
-    """Where the record is written; raises ``CheckoutError`` for a checkout marker not followed."""
+def _record_path(project_root: Path, user_scope: bool, *, refuse_links: bool = True) -> Path:
+    """Where the record is written; raises ``CheckoutError`` for a checkout marker not followed,
+    or (with *refuse_links*) a link on the record's path."""
     if not user_scope:
-        from apm_cli.core.git_checkout import find_git_checkout
+        from apm_cli.core.git_checkout import checkout_state_file, find_git_checkout
         from apm_cli.utils.paths import portable_relpath, spelling_key
 
         checkout = find_git_checkout(project_root)
         if checkout is not None:
             folder = spelling_key(portable_relpath(checkout.project, checkout.worktree))
             key = hashlib.sha256(folder.encode("utf-8")).hexdigest()[:24]
-            return checkout.git_dir / "apm" / "released-sources" / f"{key}.json"
+            return checkout_state_file(
+                checkout.git_dir, f"released-sources/{key}", refuse_links=refuse_links
+            )
     return _state_record(project_root, user_scope)
 
 
@@ -234,7 +237,10 @@ def warn_unreadable(
     try:
         path = _readable_record(project_root, user_scope)
     except CheckoutError:
-        path = Path(project_root) / ".git"
+        try:  # a link on the record's path: name that path, never a silent ignore
+            path = _record_path(project_root, user_scope, refuse_links=False)
+        except CheckoutError:
+            path = Path(project_root) / ".git"
     memo = invocation_memo("released_sources")
     if memo is not None:
         if memo.get(("warned", str(path))):

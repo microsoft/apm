@@ -55,6 +55,7 @@ from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.fixtures.perf.count_budgets import (
     CLAUDE_JOURNEYS,
+    JOURNAL_JOURNEYS,
     LIST_JOURNEYS,
     LOOSE_PLUGIN_JOURNEYS,
     NATIVE_JOURNEYS,
@@ -129,6 +130,11 @@ class TightenNote(UserWarning):
     """A counter is under its budget by more than the slack."""
 
 
+# Each journey's in-process ref listings that ran git instead, by reason: not a
+# budget row, named in an over-budget message so a +1 ls-remote says why.
+_FALLBACKS: dict[str, dict[str, int]] = {}
+
+
 @pytest.fixture(scope="module")
 def journey_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
     """Run every journey once, in order; each journey's result, lockfile and counters."""
@@ -165,6 +171,7 @@ def _run_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             )
             locked = (project / "apm.lock.yaml").is_file()
             runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
+            _FALLBACKS[journey] = counts.get("fallbacks", {})
 
         world.clear_cache()
         checkout()
@@ -258,6 +265,69 @@ def _run_claude_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             if hooked:
                 runs.update(_run_dropped_journeys(work, apm, world, env, project))
     return runs
+
+
+@pytest.fixture(scope="module")
+def journal_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """A converged claude project adding one local package: both journals' success path."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_journal_journeys(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_journal_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
+    """``apm install <package>`` on a converged project, journal writes counted (#6383).
+
+    The success path of an add writes the deploy journal and the manifest record;
+    the commit marks follow the lockfile, so it pays no marker before it.
+    """
+    runs: dict[str, tuple] = {}
+    first_journey, add_journey = JOURNAL_JOURNEYS
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        installed = _skills_package(isolated.package_root / f"{first_journey}-package")
+        added = _skills_package(isolated.package_root / f"{add_journey}-package")
+        project = isolated.work_root / "journaled"
+        (project / ".claude").mkdir(parents=True)
+        manifest = {
+            "name": "journaled-project",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(installed)]},
+        }
+        dump_yaml(manifest, project / "apm.yml")
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        for journey, args in ((first_journey, ()), (add_journey, (str(added),))):
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*apm, "install", *args],
+                cwd=project,
+                env=env,
+                log=work / f"{journey}.jsonl",
+                journal=True,
+            )
+            declared = all(a in (project / "apm.yml").read_text(encoding="utf-8") for a in args)
+            locked = (project / "apm.lock.yaml").is_file() and declared
+            observed = flatten(counts, world.traffic().as_dict())
+            runs[journey] = (result, locked, observed, counts["written"])
+        # Then a no-op install of the converged project: what it writes, path by path.
+        before = _project_tree(project)
+        result, counts = run_counted(
+            [*apm, "install"], cwd=project, env=env, log=work / "noop.jsonl", journal=True
+        )
+        runs["noop"] = (result, counts["written"], project, before, _project_tree(project))
+    return runs
+
+
+def _project_tree(project: Path) -> dict[str, tuple[bytes, int]]:
+    """Every file of *project* with its bytes and modification time (ns)."""
+    return {
+        path.relative_to(project).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in sorted(project.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
 
 
 def _run_dropped_journeys(work: Path, apm: list[str], world, env: dict, project: Path) -> dict:
@@ -513,6 +583,10 @@ def _run_list_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
 
 
 _NOOP_REPLAY = "install fast path: no-op (desired state already deployed)"
+# The setup install attests its state, so a user's next install is this no-op (#6578).
+_NOOP_ATTESTED = "install fast path: no-op (attested record)"
+# A counted run can hit (#6578), so a later repeat is served by the run's own record.
+_NOOP_VERIFIED = "install fast path: no-op (verified-state record)"
 
 
 @pytest.fixture(scope="module")
@@ -521,7 +595,12 @@ def loose_plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
     work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
     try:
         yield _run_plugin_noop_journey(
-            work, list(apm_engine_command), "install-noop-loose-plugin", ("opencode",)
+            work,
+            list(apm_engine_command),
+            "install-noop-loose-plugin",
+            ("opencode",),
+            fast_path=_NOOP_ATTESTED,
+            replay_journey="install-noop-loose-plugin-replay",
         )
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -571,14 +650,19 @@ def _run_plugin_noop_journey(
     targets: tuple[str, ...],
     pin_clock: bool = False,
     overlays: tuple[dict[str, str], ...] = ({},),
+    *,
+    fast_path: str = _NOOP_REPLAY,
+    replay_journey: str | None = None,
 ) -> dict[str, tuple]:
-    """Converge the plugin project, then count a repeat install that must replay.
+    """Converge the plugin project, then count a repeat install that takes *fast_path*.
 
     *pin_clock* gives every timestamp a verdict record hashes one width: the clock
     in whole seconds, and the update check (its expiry) fresh at a whole second.
     Each env overlay counts one more replay of the same converged project, keyed
     ``journey`` then ``journey+1`` and on: one root, so one root identity (its
     ``st_dev:st_ino`` text is a verdict input of the width its digits have).
+    *replay_journey* then counts the engine replay on a path users hit: the user adds
+    a note of their own under a target root, so no record proves the run any more.
     """
     tree = _claude_plugin_tree(work / "plugin", targets)
     with serve_offline(tree, work / "world") as world:
@@ -606,9 +690,19 @@ def _run_plugin_noop_journey(
             result, counts = run_counted(
                 [*apm, "install"], cwd=project, env={**env, **overlay}, log=work / f"{name}.jsonl"
             )
-            replayed = _NOOP_REPLAY in result.stderr
+            replayed = fast_path in result.stderr
             runs[name] = (result, replayed, flatten(counts, world.traffic().as_dict()))
             assert _root_identity(project) == identity  # like with like: one root
+        if replay_journey is not None:
+            note = project / ".agents" / "notes.md"
+            note.parent.mkdir(exist_ok=True)
+            note.write_text("My own notes.\n", encoding="utf-8")
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*apm, "install"], cwd=project, env=env, log=work / f"{replay_journey}.jsonl"
+            )
+            traffic = world.traffic().as_dict()
+            runs[replay_journey] = (result, _NOOP_REPLAY in result.stderr, flatten(counts, traffic))
         return runs
 
 
@@ -637,11 +731,12 @@ def test_the_loose_plugin_row_hashes_the_same_bytes_on_any_host_env(
     """Rule (e): a long host PATH and a long checkout path leave hashed_bytes unchanged.
 
     The verdict key hashes the env the run reads; the row's pinned env keeps those
-    inputs one length on every host. Both compared replays count the same converged
-    project (one root, so one root-identity width), after one warm-up replay (the
-    first replay after the setup install hashes a fixed extra once). The clock is
-    pinned to whole seconds, so a verdict record's timestamps have one ``repr()``
-    width too: the bytes are equal.
+    inputs one length on every host. Both compared repeats count the same converged
+    project (one root, so one root-identity width), after one warm-up repeat (the
+    first repeat after the setup install is its attested no-op and hashes a fixed
+    extra once; a counted run can hit since #6578, so the compared repeats are
+    verified-state record hits). The clock is pinned to whole seconds, so a verdict
+    record's timestamps have one ``repr()`` width too: the bytes are equal.
     """
     journey = LOOSE_PLUGIN_JOURNEYS[0]
     pad = "x" * 300
@@ -660,9 +755,11 @@ def test_the_loose_plugin_row_hashes_the_same_bytes_on_any_host_env(
     finally:
         shutil.rmtree(work, ignore_errors=True)
     hashed = []
-    for name in (journey, f"{journey}+1", f"{journey}+2"):  # warm-up, plain, padded
-        result, replayed, observed = runs[name]
-        assert result.returncode == 0 and replayed, result.stderr[-3000:]
+    paths = {journey: _NOOP_ATTESTED, f"{journey}+1": _NOOP_VERIFIED}  # warm-up, plain
+    paths[f"{journey}+2"] = _NOOP_VERIFIED  # padded
+    for name, path in paths.items():
+        result, _, observed = runs[name]
+        assert result.returncode == 0 and path in result.stderr, result.stderr[-3000:]
         hashed.append(observed["fs.hashed_bytes"])
     assert hashed[2] == hashed[1], hashed
 
@@ -681,6 +778,59 @@ def _seed_update_check(home: Path) -> None:
 def test_list_journey_stays_within_its_count_budget(journey: str, list_runs) -> None:
     """v25: apm list compares 50 copy pairs by content within its read budget (#5916)."""
     _assert_within_budget(journey, *list_runs[journey])
+
+
+@pytest.mark.parametrize("journey", JOURNAL_JOURNEYS)
+def test_journal_journey_stays_within_its_count_budget(journey: str, journal_runs) -> None:
+    _assert_within_budget(journey, *journal_runs[journey])
+
+
+def test_a_noop_install_writes_no_file_inside_the_project(journal_runs) -> None:
+    """QL (#6467): an install that changes nothing writes no project file; the deploy
+    journal's owner lock lives in APM home, never in the project tree. A local package
+    always takes the full run, which stages its resolution under ``apm_modules`` and
+    removes it; nothing else in the project changes, bytes or modification times."""
+    result, written, project, before, after = journal_runs["noop"]
+    assert result.returncode == 0, result.stderr[-3000:]
+    root = project.resolve()
+    inside = [
+        (root / path).resolve().relative_to(root)
+        for path in written
+        if not path.isdigit() and (root / path).resolve().is_relative_to(root)
+    ]
+    journal = [p for p in inside if p.name.endswith(".owner") or p.name.startswith("journal.")]
+    assert journal == [], journal
+    stray = [
+        p
+        for p in inside
+        if p.parts[:2] not in (("apm_modules", ".apm-resolution-staging"), _LOCAL_COPIES)
+    ]
+    assert stray == [], stray
+    assert not (project / "apm_modules" / ".apm-resolution-staging").exists()
+    changed = set(after.items()) ^ set(before.items())
+    assert sorted(c for c in changed if not c[0].startswith("apm_modules/_local/")) == []
+
+
+# The local package copies under apm_modules/_local: a no-op install leaves them
+# untouched since #6704 (it recopied them, same bytes and new inodes, before).
+_LOCAL_COPIES = ("apm_modules", "_local")
+
+
+def test_a_noop_install_never_recopies_a_local_package(journal_runs) -> None:
+    """The one write the no-op cell above leaves to this cell: the local package copies
+    under ``apm_modules/_local`` are neither rewritten nor touched by a no-op install."""
+    result, written, project, before, after = journal_runs["noop"]
+    assert result.returncode == 0, result.stderr[-3000:]
+    root = project.resolve()
+    recopied = [
+        (root / path).resolve().relative_to(root)
+        for path in written
+        if not path.isdigit()
+        and (root / path).resolve().is_relative_to(root / "apm_modules" / "_local")
+    ]
+    assert recopied == [], recopied[:5]
+    changed = set(after.items()) ^ set(before.items())
+    assert sorted(c[0] for c in changed if c[0].startswith("apm_modules/_local/")) == []
 
 
 @pytest.mark.parametrize("journey", CLAUDE_JOURNEYS)
@@ -732,7 +882,9 @@ def test_journey_stays_within_its_count_budget(journey: str, journey_runs) -> No
     _assert_within_budget(journey, *journey_runs[journey])
 
 
-def _assert_within_budget(journey: str, result, locked: bool, observed: dict[str, int]) -> None:
+def _assert_within_budget(
+    journey: str, result, locked: bool, observed: dict[str, int], written: list[str] = ()
+) -> None:
     output = f"{result.stdout[-3000:]}\n{result.stderr[-3000:]}"
     assert result.returncode == 0, f"{journey} exited {result.returncode}:\n{output}"
     assert locked, f"{journey} left no apm.lock.yaml (or deployed too few skills):\n{output}"
@@ -743,6 +895,11 @@ def _assert_within_budget(journey: str, result, locked: bool, observed: dict[str
     over, tighten = compare(journey, observed, load_budgets().get(journey, {}))
     for note in tighten:
         warnings.warn(note, TightenNote, stacklevel=1)
+    fallbacks = _FALLBACKS.get(journey)
+    if over and fallbacks:
+        over.append(f"{journey} in-process ref listings that ran git instead: {fallbacks}")
+    if any(line.split(" ", 2)[1].startswith("fs.files_written") for line in over if " " in line):
+        over = [*over, "files written:", *sorted(written)]
     assert not over, "count budget exceeded:\n" + "\n".join(over)
 
 

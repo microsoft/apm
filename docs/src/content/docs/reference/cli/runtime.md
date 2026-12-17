@@ -47,7 +47,9 @@ apm runtime setup RUNTIME [--version VERSION] [--vanilla]
 
 Downloads the runtime binary from its official source and writes a default APM configuration that points at GitHub Models (free) where applicable. On Windows, setup scripts run through PowerShell automatically.
 
-After installing, setup runs the runtime's `--version` check. If that check fails, setup exits `1` with a remedy (reinstall, or pin a known-good version with `--version` or `npm install -g <package>@<version>`) and does not report success.
+After installing, setup runs the runtime's `--version` check. If that check fails, setup exits `1` with a remedy and does not report success. For Copilot the remedy is one command, `apm runtime setup copilot --version <version>`; the other runtimes name a reinstall, or a known-good version pinned with `--version` (Codex) or `npm install -g <package>@<version>` (Gemini).
+
+On Intel Macs, upstream Copilot CLI 1.0.128 crashes at load (`dyld: failed to set up thread local variables`). Run `apm runtime setup copilot --version 1.0.127` until a fixed release ships.
 
 For Codex, APM verifies the GitHub Releases SHA-256 asset digest before extracting the archive and fails if the digest is missing or mismatched.
 

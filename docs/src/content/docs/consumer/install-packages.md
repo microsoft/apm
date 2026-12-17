@@ -181,8 +181,10 @@ class.
 In a git repository, `apm install`, `apm update`, `apm uninstall` and
 `apm prune` keep one block at the top of the repository-root
 `.gitattributes` that marks every file `apm.lock.yaml` records as deployed.
-APM adds the block when it creates the project's first `apm.lock.yaml`. A
-project that already has a lockfile gets no block unless you opt in (see below),
+APM adds the block when it creates the project's first `apm.lock.yaml`, or on
+the first install after `apm init --discover --apply` wrote a lockfile holding
+only its pins. A project that already has an installed lockfile gets no block
+unless you opt in (see below),
 so upgrading APM never leaves new files in `git status`.
 
 ```text frame="none"

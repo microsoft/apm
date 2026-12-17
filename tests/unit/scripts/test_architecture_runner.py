@@ -640,6 +640,7 @@ contracts-tooling-policy-content-hash
 contracts-tooling-policy-identity
 contracts-tooling-project-yaml-write-delegation
 contracts-tooling-python-artifact-membership
+contracts-tooling-recreated-root-proof-every-os
 contracts-tooling-remediation-advice
 contracts-tooling-remediation-drift-kinds
 contracts-tooling-remediation-part-importers
@@ -681,6 +682,7 @@ install-deployment-effective-selection
 install-deployment-executable-item-admission
 install-deployment-executable-trust-context
 install-deployment-explicit-policy-source-owner
+install-deployment-user-policy-source-scope
 install-deployment-frozen-flag-reader
 install-deployment-frozen-mutation-eligibility
 install-deployment-git-object-field-authority
@@ -701,6 +703,7 @@ install-deployment-locked-source-cache
 install-deployment-package-content-hash
 install-deployment-project-manifest-discovery
 install-deployment-reanchor-receipt-history
+install-deployment-stat-token-racy
 install-deployment-reanchor-writer-prediction
 install-deployment-receipt-collection
 install-deployment-skill-layout
@@ -718,9 +721,11 @@ install-deployment-lsp-target-contract
 install-deployment-manifest-inheritance-includes
 install-deployment-manifest-snapshot
 install-deployment-manifest-text-read
+install-deployment-journal-fs-safety
 install-deployment-package-hash-writer
 install-deployment-sealed-registry-probe
 install-deployment-sealed-source-reader
+install-deployment-approved-bytes
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
@@ -745,6 +750,7 @@ install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
 install-deployment-policy-violation-attribution
 install-deployment-policy-violation-subjects
+install-deployment-pre-install-deferral
 install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
@@ -758,6 +764,7 @@ install-deployment-link-creation-sites
 install-deployment-install-commit-order
 install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam
+install-deployment-harness-overlay-owner
 install-deployment-provenance-state
 install-deployment-ref-recheck-ownership
 install-deployment-immutable-requirements
@@ -866,12 +873,14 @@ registry_delegation.apm_home_resolution
 registry_delegation.audit_target_selection
 registry_delegation.bootstrap_project_name
 registry_delegation.build_id_verification
+registry_delegation.checkout_state_owner
 registry_delegation.cli_startup_imports
 registry_delegation.command_machine_output
 registry_delegation.compile_inventory_authority
 registry_delegation.compiled_output_writes
 registry_delegation.console_construction
 registry_delegation.console_streams
+registry_delegation.deny_refusal_owner
 registry_delegation.deprecation_catalog
 registry_delegation.diagnostic_ascii_owner
 registry_delegation.experimental_flags
@@ -883,6 +892,7 @@ registry_delegation.init_discovery_user_profiles
 registry_delegation.install_layering
 registry_delegation.install_target_selection
 registry_delegation.intentional_stdout
+registry_delegation.interactive_questions
 registry_delegation.json_error_source_free
 registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate
@@ -906,6 +916,7 @@ registry_delegation.runtime_descriptors
 registry_delegation.runtime_setup_runnable
 registry_delegation.scope_manifest_path
 registry_delegation.sigterm_termination_request
+registry_delegation.skill_copy_collision
 registry_delegation.target_vocabulary
 registry_delegation.user_invocable_resolution
 registry_delegation.version_rendering

@@ -943,11 +943,17 @@ def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Invento
         and not ctx.get("ci")
         and _has_manifest(ctx.get("cwd"))
     ):
+        from .overlay_layer import read_overlay_layer
         from .personal_layer import read_personal_layer
 
         personal, profiles_applied = read_personal_layer(ctx["cwd"])
         if personal is not None:
             layers.append(personal)
+        # A personal harness's files come from this clone's overlay receipt,
+        # never from the lock (#6608).
+        overlay = read_overlay_layer(ctx["cwd"])
+        if overlay is not None:
+            layers.append(overlay)
     detected = detect(ctx, layers, readers)
     chosen = list(ctx.get("harnesses") or ()) or None
     scan_ctx = {**ctx, "harnesses": chosen or list(detected), "detected": list(detected)}

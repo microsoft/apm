@@ -1,0 +1,138 @@
+{
+  "gaps": [],
+  "per_oracle": {
+    "FORBID": {
+      "controls": 1,
+      "killed": 1,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "I3": {
+      "controls": 1,
+      "killed": 1,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "I4": {
+      "controls": 1,
+      "killed": 1,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "I5": {
+      "controls": 1,
+      "killed": 1,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "KEY": {
+      "controls": 1,
+      "killed": 1,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "O1": {
+      "controls": 2,
+      "killed": 2,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "O10": {
+      "controls": 1,
+      "killed": 1,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "O11": {
+      "controls": 1,
+      "killed": 1,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "O12": {
+      "controls": 1,
+      "killed": 1,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "O13": {
+      "controls": 1,
+      "killed": 1,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "O2": {
+      "controls": 1,
+      "killed": 1,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "O3": {
+      "controls": 1,
+      "killed": 1,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "O4": {
+      "controls": 3,
+      "killed": 3,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "O5": {
+      "controls": 3,
+      "killed": 3,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "O6": {
+      "controls": 2,
+      "killed": 2,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "O7": {
+      "controls": 1,
+      "killed": 1,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "O8a": {
+      "controls": 1,
+      "killed": 1,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "O8b": {
+      "controls": 1,
+      "killed": 1,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    },
+    "O9": {
+      "controls": 2,
+      "killed": 2,
+      "known_survivors": [],
+      "rate": 1.0,
+      "survivors": []
+    }
+  }
+}

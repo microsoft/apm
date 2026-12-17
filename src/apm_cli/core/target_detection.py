@@ -23,7 +23,7 @@ family for Copilot is still spelled "vscode".
 """
 
 import warnings
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from functools import cached_property
 from pathlib import Path
 from typing import Literal, Union
@@ -658,11 +658,14 @@ def warn_deprecated_target_alias_flag(
 def canonical_runtime_option(
     ctx: click.Context | None, param: click.Parameter | None, value: str | None
 ) -> str | None:
-    """Click callback: read a deprecated alias passed as ``--runtime`` as its target."""
+    """Click callback: read a deprecated alias passed as ``--runtime`` as its target, and
+    refuse an unknown name exactly as ``--target`` does (exit 2, #6608 C3i S4)."""
     if value is None:
         return value
     warn_deprecated_target_alias_flag(value, flag="--runtime")
-    return canonical_target_token(value.strip().lower())
+    token = canonical_target_token(value.strip().lower())
+    TargetParamType().convert(token, param, ctx)
+    return token
 
 
 def install_runtime_option(func):
@@ -932,6 +935,128 @@ class EffectiveTargetDecision:
         return tuple(targets)
 
 
+@dataclass(frozen=True)
+class TargetSplit:
+    """A run's target request split against the team set (#5955, team model v2).
+
+    ``mode`` is ``declared`` (apm.yml ``targets:``), ``inferred`` (no ``targets:``;
+    the team set inferred from the committed lock and tracked markers) or
+    ``legacy`` (neither: today's selection, kept as-is). ``declared`` is the
+    apm.yml set (``None`` unless declared); ``team`` is what the run deploys for
+    the team and the lockfile records; ``outside`` is what ``--target`` asked
+    for beyond the team set.
+    """
+
+    declared: tuple[str, ...] | None
+    team: tuple[str, ...]
+    outside: tuple[str, ...]
+    source: str
+    mode: Literal["declared", "inferred", "legacy"] = "legacy"
+
+
+def _target_tokens(value: str | Iterable[str] | None) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    parts = value.split(",") if isinstance(value, str) else [str(part) for part in value]
+    return tuple(
+        dict.fromkeys(canonical_target_token(part.strip()) for part in parts if part.strip())
+    )
+
+
+def _deployed_profiles(value: str | Iterable[str] | None) -> tuple[str, ...]:
+    """The harness profiles *value* deploys: aliases resolved, ``all`` expanded.
+
+    The split compares what the run deploys, so ``agents`` is copilot and
+    ``all`` is every harness it installs. An unknown token is kept as written
+    (its own validation reports it).
+    """
+    tokens = _target_tokens(value)
+    if not tokens:
+        return tokens
+    try:
+        profiles = EffectiveTargetDecision(list(tokens), FLAG_TARGET_SOURCE).canonical_targets
+    except (KeyError, ValueError):
+        return tokens
+    return tuple(profiles) if profiles else tokens
+
+
+def _split_against(team_set: tuple[str, ...], requested: tuple[str, ...]):
+    """``(team, outside)`` of *requested* against *team_set*."""
+    if not requested or "all" in requested:
+        return team_set, ()
+    if "all" in team_set:
+        return requested, ()
+    inside = tuple(name for name in requested if name in team_set)
+    return inside, tuple(name for name in requested if name not in team_set)
+
+
+def split_declared_targets(
+    manifest_target: str | list[str] | None,
+    explicit_target: str | list[str] | None,
+    inferred: object | None = None,
+    *,
+    user_scope: bool = False,
+) -> TargetSplit:
+    """Split *explicit_target* against the team set; pure, no filesystem.
+
+    *inferred* is ``core.team_inference``'s ``InferredTeam`` (``team``, ``source``)
+    when apm.yml declares no ``targets:``; without it the run is legacy and the
+    request is kept as-is. A team set is a project-manifest concept: at user
+    scope (``-g``) the run is always legacy, whatever ``~/.apm/apm.yml`` declares.
+    """
+    requested = _deployed_profiles(explicit_target)
+    flag_source = FLAG_TARGET_SOURCE if requested else None
+    if user_scope:
+        return TargetSplit(None, requested, (), flag_source or "auto-detect", "legacy")
+    if manifest_target is not None:
+        # ``all`` expands to the harnesses it deploys: personal comparisons and
+        # team-root lookups need names, never the sentinel (#6608 C3d).
+        declared = _deployed_profiles(manifest_target)
+        team, outside = _split_against(declared, requested)
+        return TargetSplit(
+            declared, team, outside, flag_source or MANIFEST_TARGET_SOURCE, "declared"
+        )
+    if inferred is not None:
+        inferred_team = tuple(sorted(inferred.team))
+        team, outside = _split_against(inferred_team, requested)
+        return TargetSplit(None, team, outside, flag_source or inferred.source, "inferred")
+    return TargetSplit(None, requested, (), flag_source or "auto-detect", "legacy")
+
+
+def lock_records_for(split: TargetSplit, records: dict, prior: Iterable = ()) -> dict:
+    """The deployment records the team lockfile keeps, called once at the lockfile seam.
+
+    Declared mode drops a record this run made for a harness outside the team set
+    (S4 routes those to personal receipts). A record the prior lockfile already
+    held stays: dropping it silently would orphan its files, so an existing lock's
+    per-developer records wait for the explicit migration. Records of non-harness
+    owners (MCP, LSP, legacy) always stay. An empty team set (``targets: []``,
+    amendment 0.1.89 req-mf-030 (c)) keeps every record the prior lockfile holds,
+    taken from *prior* when it maps keys to records, even one this run did not
+    make (its harness is now the developer's own), and adds none. The prior
+    harness record wins over one this run made for the same key (a source update):
+    clause (c) keeps it unchanged until the migration.
+    """
+    if split.mode != "declared" or "all" in split.declared:
+        return dict(records)
+    team = set(split.declared)
+    held = set(prior)
+    kept = {
+        key: record
+        for key, record in records.items()
+        if key in held
+        or record.locator.target in _NON_HARNESS_LEDGER_TARGETS
+        or canonical_target_token(record.locator.target) in team
+    }
+    if not team and isinstance(prior, Mapping):
+        for key, record in prior.items():
+            if record.locator.target in _NON_HARNESS_LEDGER_TARGETS:
+                kept.setdefault(key, record)  # MCP/LSP state stays this run's
+            else:
+                kept[key] = record
+    return kept
+
+
 def resolve_effective_target_decision(
     project_root: Path,
     *,
@@ -949,10 +1074,12 @@ def resolve_effective_target_decision(
     remains unrestricted in that final case because it probes user-capable
     runtimes rather than project harness markers.
     """
+    if user_scope:
+        reject_user_scope_empty_team(manifest_target)
     if explicit_target is not None:
         return EffectiveTargetDecision(explicit_target, FLAG_TARGET_SOURCE)
 
-    if manifest_target:
+    if manifest_target is not None:
         return EffectiveTargetDecision(manifest_target, MANIFEST_TARGET_SOURCE)
 
     from apm_cli.config import get_install_target
@@ -966,6 +1093,27 @@ def resolve_effective_target_decision(
 
     resolved = resolve_targets(project_root)
     return EffectiveTargetDecision(list(resolved.targets), resolved.source)
+
+
+def reject_user_scope_empty_team(manifest_target: str | list[str] | None) -> None:
+    """Reject ``targets: []`` read from the user manifest (req-mf-030 (g)), before any write.
+
+    The one check for every user-scope reader: ``apm install -g`` and ``apm compile -g``.
+    """
+    if manifest_target != []:
+        return
+    from apm_cli.core.errors import TargetResolutionError
+
+    raise TargetResolutionError(
+        "'targets: []' in the user manifest (~/.apm/apm.yml) declares no harness, "
+        "which has no meaning at user scope.\n"
+        "Name the harnesses to install into, or remove 'targets:' to detect them."
+    )
+
+
+def declares_empty_team(decision: EffectiveTargetDecision) -> bool:
+    """Whether *decision* is apm.yml ``targets: []``: the team commits no harness files."""
+    return decision.value == [] and decision.source == MANIFEST_TARGET_SOURCE
 
 
 def resolve_package_target_decision(
@@ -1005,7 +1153,7 @@ def resolve_deployment_target_decision(
     deployment; *fallback* (default: unrestricted ``auto-detect``) runs only
     when nothing is declared or recorded.
     """
-    if manifest_target:
+    if manifest_target is not None:
         return EffectiveTargetDecision(manifest_target, MANIFEST_TARGET_SOURCE)
     if recorded_targets:
         return EffectiveTargetDecision(list(recorded_targets), "deployment ledger")

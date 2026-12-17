@@ -59,6 +59,7 @@ from ..models.results import InstallDisposition, InstallResult
 from ..utils.console import _rich_error
 from ..utils.diagnostics import DiagnosticCollector
 from ..utils.path_security import PathTraversalError
+from . import empty_team
 from .commit_gate import check_before_lockfile, check_before_release
 from .errors import (
     AuthenticationError,
@@ -83,6 +84,7 @@ from .source_helpers import (
     ref_update_operation_label,
 )
 from .transaction import InstallTransaction, transactional_pipeline
+from .user_link_pins import pin_recorded_user_links
 
 if TYPE_CHECKING:
     from ..core.auth import AuthResolver
@@ -122,34 +124,13 @@ def _run_phase(name: str, phase, ctx):
             logger.verbose_detail(f"Phase: {name} -> {elapsed:.3f}s")
 
 
-def _pin_recorded_user_links(project_root, lockfile) -> None:
-    """Pin the user-owned links on the paths the lockfile recorded, before the first write.
-
-    R-5720: install/update -g stale cleanup removes through the links install -g wrote
-    through, and only those: they are judged and pinned here, before any change, so a
-    delete never follows a link that appeared later. A foreign link is not pinned; its
-    deletes are refused by name where they happen.
-    """
-    if lockfile is None:
-        return
-    from pathlib import Path
-
-    from apm_cli.utils.path_security import pin_user_links_before_changes
-
-    pin_user_links_before_changes(
-        project_root / path
-        for dep in lockfile.dependencies.values()
-        for path in dep.deployed_files
-        if "://" not in path and not Path(path).is_absolute()
-    )
-
-
 def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSession | None:
     """Bound durable ownership reads to integration, before lockfile persistence."""
     from apm_cli.core.deployment_ledger import (
         DeploymentMaterializationSession,
         retire_receipts_of_missing_projects,
     )
+    from apm_cli.core.deployment_rebind import rebind_moved_owners
     from apm_cli.integration.skill_adoption import locked_skill_sources
 
     from .phases import integrate as _integrate_phase
@@ -165,6 +146,7 @@ def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSess
         session.locked_sources = locked
         session.verify_only = InstallService.frozen_disposition(ctx).replay
         session.admit_proven_renames()
+        rebind_moved_owners(session)  # a package moved: unchanged bytes follow the lock
         ctx.old_local_deployed = session.adopt_root_receipts(ctx.old_local_deployed, ctx.targets)
         retire_receipts_of_missing_projects()
     try:
@@ -456,9 +438,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         marketplace_provenance: Marketplace provenance data for packages
         retired_dep_keys: Locked roots `apm update` migrated; a partial install retires them
     """
-    # Late import: the ``APM_DEPS_AVAILABLE`` guard in commands/install.py
-    # already prevents callers from reaching here when deps are missing, but
-    # keep the check as a defensive belt-and-suspenders measure.
+    # Late import: commands/install.py guards APM_DEPS_AVAILABLE; this is a backstop.
     try:
         from ..deps.lockfile import LockFile, get_lockfile_path
     except ImportError:
@@ -479,7 +459,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
 
     from .errors import reject_manifest_before_write
 
-    reject_manifest_before_write(apm_package, logger)
+    reject_manifest_before_write(apm_package, logger, preview=dry_run, scope=scope)
 
     apm_deps = apm_package.get_apm_dependencies()
     dev_apm_deps = apm_package.get_dev_apm_dependencies()
@@ -489,12 +469,11 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     source_root = get_source_root(scope)  # source reads (apm.yml, .apm/)
     apm_dir = get_apm_dir(scope)
 
-    # Check whether the source root has local .apm/ primitives (#714).
-    # Sources resolve from $PWD even when --root redirects writes, so the
-    # check uses source_root rather than project_root.
-    from apm_cli.install.phases.local_content import scope_root_has_primitives
+    from apm_cli.install import root_primitives  # the source root's .apm/ (#714, #6448)
 
-    _root_has_local_primitives = scope_root_has_primitives(source_root, scope, logger)
+    _root_has_local_primitives = root_primitives.source_root_has_primitives(
+        source_root, scope, logger
+    )
 
     # Read old local deployed files from the existing lockfile so the
     # post-deps-local phase can run stale cleanup even when no current
@@ -582,6 +561,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
             user_scope=scope is InstallScope.USER,
             auto_detect=not defer_auto_detection,
         )
+    lockfile_only |= empty_team.lock_only(project_root, target_decision, scope, logger)
 
     # ------------------------------------------------------------------
     # Build InstallContext from function args + computed state
@@ -662,6 +642,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         refused = True  # --dry-run only: the preview reports ctx.preview_errors
     finally:
         ctx.tui.__exit__()
+    root_primitives.recheck_after_held_pre_install(ctx, source_root, scope, logger)
 
     if dry_run:
         return _preview_install(ctx, run_gates=not refused)
@@ -899,8 +880,9 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
 
         ctx.tui.start_phase("integrate", total=len(ctx.deps_to_install) or 1)
         if scope == InstallScope.USER and not lockfile_only:
-            _pin_recorded_user_links(ctx.project_root, existing_lockfile)
+            pin_recorded_user_links(ctx.project_root, existing_lockfile)
         transaction.journal_deploy_writes(ctx)
+        empty_team.protect_preserved(ctx)  # req-mf-030 (c): prior team files stay as they are
         materialization_session = _run_integration_phase(ctx)
 
         # A direct dependency failing integration fails the install; transitive ones continue.

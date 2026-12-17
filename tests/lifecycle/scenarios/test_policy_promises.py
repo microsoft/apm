@@ -789,6 +789,32 @@ def test_unmanaged_files_deny_skips_harness_owned_local_files(
     assert _text(audit).count(_LOCAL_SETTINGS_NOTE) == 1, _text(audit)
 
 
+def test_unmanaged_files_deny_refuses_an_edited_personal_copy(lifecycle_world) -> None:
+    """QL (a), #5955 (c): a personal harness's copy APM wrote is APM's only while the
+    clone's receipt proves its bytes; once the developer edits it, unmanaged_files: deny
+    refuses it like any unmanaged file, and the edit is kept byte for byte."""
+    project = lifecycle_world.project
+    _unmanaged_policy(lifecycle_world, "personal-edited", action="deny")
+    local = project / _LOCAL_SETTINGS  # an untracked .claude/ makes claude personal
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_text('{"permissions": {"allow": []}}\n', encoding="utf-8")
+    first = driver.run(lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec])
+    assert first.returncode == 0, _text(first)
+    skill = project / ".claude" / "skills" / "p-skill" / "SKILL.md"
+    assert skill.is_file(), _text(first)
+    assert ".claude" not in (project / "apm.lock.yaml").read_text(encoding="utf-8")
+    edited = skill.read_bytes() + b"\nmy own edit\n"
+    skill.write_bytes(edited)
+
+    again = driver.run(lifecycle_world, ["install"])
+
+    text = _text(again)
+    assert again.returncode == 1, text
+    assert ".claude/skills/p-skill/SKILL.md" in text, text
+    assert "unmanaged_files.exclude" in text, text
+    assert skill.read_bytes() == edited
+
+
 def test_unmanaged_files_warn_enforcement_audit_keeps_the_harness_local_skip_line(
     lifecycle_world,
 ) -> None:
@@ -924,7 +950,7 @@ _TARGET_DECLARATIONS = {
     "singular-list": ({"target": ["copilot"]}, "satisfied"),
     "absent": ({}, "violation"),
     "legacy-all": ({"targets": ["all"]}, "violation"),
-    "empty-plural": ({"targets": []}, "malformed"),
+    "empty-plural": ({"targets": []}, "satisfied"),  # the explicit empty team (req-mf-030)
     "empty-singular": ({"target": ""}, "malformed"),
     "invalid": ({"targets": ["not-a-harness"]}, "malformed"),
     "conflicting": ({"targets": ["copilot"], "target": "claude"}, "malformed"),

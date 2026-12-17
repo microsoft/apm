@@ -101,7 +101,11 @@ def test_committed_expectations_name_only_known_cells() -> None:
     known = {
         f"{harness}-{env}-{scope}"
         for harness in probe.HARNESSES
-        for env in probe.ENVS + probe.DIAG_ENVS + probe.COLLISION_ENVS + probe.HOOK_ENVS
+        for env in probe.ENVS
+        + probe.DIAG_ENVS
+        + probe.COLLISION_ENVS
+        + probe.HOOK_ENVS
+        + probe.PACKED_ENVS
         for scope in probe.SCOPES
     }
     known |= _strict_cells()

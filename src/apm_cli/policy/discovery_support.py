@@ -65,6 +65,9 @@ class PolicyFetchResult:
     # masked private-repo 404 (#3754). Data only: CommandLogger renders it
     # in verbose output, ``apm policy status`` and fail-closed errors.
     discovery_hint: str | None = None
+    # One row per composed policy layer, admin first (#3703 slice 3): each has
+    # ``layer``, ``source`` and ``state``; ``apm policy status`` lists them.
+    layers: tuple[dict[str, str], ...] = field(default=(), repr=False)
 
     # -- Hash-pin fields (#827 supply-chain hardening) --
     # raw_bytes_hash is the digest of the leaf policy bytes off the wire,

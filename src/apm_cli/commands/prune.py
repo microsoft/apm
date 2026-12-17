@@ -850,6 +850,8 @@ def prune(ctx, dry_run):
                 project_root, lockfile, prior_lockfile, logger, unclaimed_targets
             )
         )
+        if pruned_keys and not (dry_run or failed_count or lsp_cleanup_error is not None):
+            _retire_personal_outputs(project_root, lockfile, logger)
 
         _resync_native_plugins(
             project_root,
@@ -970,6 +972,20 @@ def _restore_rekeyed_dirs(rekey, apm_modules_dir: Path, logger) -> None:
 
         _report_unrestored(_restore_reanchored_dirs(rekey[2], apm_modules_dir), logger)
     logger.render_summary()
+
+
+def _retire_personal_outputs(project_root: Path, lockfile, logger) -> None:
+    """A pruned package's personal-harness files go too, as uninstall's (#5955 S4)."""
+    from ..install.overlay_state import retire_uninstalled
+    from ..install.overlay_state_file import OverlayStateUnreadable, name_unreadable
+
+    try:
+        notes = retire_uninstalled(project_root, lockfile)
+    except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
+        name_unreadable(error, logger.warning)
+        return
+    for note in notes:
+        logger.warning(note)
 
 
 def _harness_targets(project_root: Path, apm_package) -> list:

@@ -410,7 +410,10 @@ def _normalize_legacy_local_plugin_for_replay(
 
     # install_path is the scratch image from materialize_local_package_for_replay;
     # the canonical loader has already excluded native Agent Plugin inputs.
-    normalize_plugin_directory(install_path, plugin_json)
+    from apm_cli.deps.plugin_parser import one_copy_skill_layout
+
+    with one_copy_skill_layout():  # a local package, raw-hashed (#5838)
+        normalize_plugin_directory(install_path, plugin_json)
     return install_path
 
 
@@ -853,16 +856,16 @@ def diff_scratch_against_project(
     scratch_root = scratch_root.resolve()
     project_root = project_root.resolve()
     governed = governed_roots if governed_roots is not None else _governed_root_dirs(targets)
-    scratch_files = _walk_managed(scratch_root, governed)
+    from apm_cli.install.drift_replay_support import merged_config_paths, without_personal
+
+    scratch_files = without_personal(project_root, _walk_managed(scratch_root, governed))
     # A -g audit reads a config link -g writes through; scope from the targets (#5587).
     user_scope = any(getattr(target, "user_scope", False) is True for target in targets or ())
-    from apm_cli.install.drift_replay_support import merged_config_paths
-
     linked = merged_config_paths(project_root, targets) if user_scope else frozenset()
-    project_files = _walk_managed(project_root, governed, linked_configs=linked, follow=user_scope)
-    # Hook merge targets are shared with the user, never in deployed_files, so never
-    # "unrecorded": their APM-owned slice compares through hook_ownership; sidecars
-    # compare all owned content, ignoring the live merge's JSON key order.
+    walked = _walk_managed(project_root, governed, linked_configs=linked, follow=user_scope)
+    project_files = without_personal(project_root, walked)
+    # Hook merge targets (shared with the user, never in deployed_files) are never
+    # "unrecorded": their APM-owned slice compares through hook_ownership; sidecars too.
     from apm_cli.install.drift_replay_support import own_hook_entries_remain, own_scope
     from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
 

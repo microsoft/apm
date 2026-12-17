@@ -283,6 +283,42 @@ def _refuse_native_mcp_collision(
         logger.verbose_detail(f"MCP collision preflight deferred to install: {exc}")
 
 
+def refuse_out_of_team_target(manifest_path: Path, requested, scope) -> None:
+    """Refuse ``--mcp --target <h>`` for a harness outside the declared team (#6609).
+
+    An MCP server for a personal harness has no overlay route (its config is a
+    file whose entries merge), so the install stops before it writes anything
+    and names how to share that harness with the team. Inferred and legacy
+    runs, a project outside git, user scope and a team harness install as before.
+    """
+    from apm_cli.core.scope import is_user_scope
+
+    if not requested or is_user_scope(scope) or not manifest_path.is_file():
+        return
+    from apm_cli.install.overlay_state import in_git_checkout
+
+    if not in_git_checkout(manifest_path.parent):
+        return  # outside git a project is legacy: every harness is the team's (#6608)
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.models.apm_package import APMPackage, package_target_selection
+
+    try:
+        package = APMPackage.from_apm_yml(manifest_path, create_config=False)
+    except Exception:
+        return  # an unreadable apm.yml fails later with its own error
+    split = split_declared_targets(package_target_selection(package), requested)
+    if split.mode != "declared" or not split.outside:
+        return
+    from apm_cli.install.overlay_withhold import share_remedy
+
+    raise click.UsageError(
+        f"--target {', '.join(split.outside)} is not a team target of this project "
+        f"(apm.yml targets: {', '.join(split.declared or ()) or 'none'}), and an MCP "
+        f"server is not installed for a personal harness; nothing was written. "
+        f"{share_remedy(split.outside[0])}."
+    )
+
+
 def run_mcp_install(  # noqa: PLR0913
     *,
     mcp_name: str,

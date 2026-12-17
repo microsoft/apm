@@ -52,6 +52,7 @@ OUTPUT_HOOKS: list[OutputHook] = []
 
 class DriverWorld(Protocol):
     project: Path
+    apm_home: Path
     env: dict[str, str]
 
 
@@ -60,6 +61,10 @@ def command_cwd(world: DriverWorld, scope: str) -> Path:
 
     ``apm approve --user`` reads the cwd's apm.yml first (commands/approve.py).
     """
+    if scope == "apm-home":
+        # A command run from APM_HOME itself (no flag): apm audit reads the user
+        # manifest there, kept apart from HOME (#6635).
+        return world.apm_home
     user_cwd = getattr(world, "user_cwd", None)
     return user_cwd if scope == "user" and user_cwd is not None else world.project
 
@@ -98,7 +103,7 @@ def command_args(argv: str | Sequence[str], *, scope: str = "project") -> tuple[
         if flag not in args and "-g" not in args:
             nested = args[0] in _SCOPE_ON_SUBCOMMAND and len(args) > 1
             args.insert(2 if nested and not args[1].startswith("-") else 1, flag)
-    elif scope != "project":
+    elif scope not in ("project", "apm-home"):
         raise ValueError(f"unknown scope {scope!r}")
     return tuple(args)
 
@@ -112,6 +117,15 @@ def _preload_dir(preload: str) -> Path:
     if key not in _PRELOAD_DIRS:
         _PRELOAD_DIRS[key] = Path(tempfile.mkdtemp(prefix=f"apm-preload-{key}-"))
     return _PRELOAD_DIRS[key]
+
+
+def _seed_world_homes(world: DriverWorld) -> None:
+    """A user-scope command runs for a developer who has the world's harnesses."""
+    from tests.lifecycle.world.builder import seed_home_harnesses_once
+    from tests.lifecycle.world.contract import World
+
+    if isinstance(world, World):
+        seed_home_harnesses_once(world.home)
 
 
 def run(
@@ -128,6 +142,8 @@ def run(
     release's rule, a fault); it always runs the engine, never the binary.
     """
     args = command_args(argv, scope=scope)
+    if scope == "user":
+        _seed_world_homes(world)
     if preload is not None:
         if entry_point is not None:
             raise ValueError("pass entry_point or preload, not both")

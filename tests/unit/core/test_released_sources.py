@@ -141,3 +141,29 @@ def test_a_released_source_matches_any_case_spelling_of_its_path(tmp_path: Path)
     assert is_released(released, root / ".github" / "skills" / "review" / "SKILL.md")
     assert is_released(released, root / ".GITHUB" / "Skills" / "REVIEW")
     assert not is_released(released, root / ".github" / "skills" / "reviewer")
+
+
+def test_a_linked_record_path_fails_closed_and_is_named(tmp_path: Path) -> None:
+    """A link on <git-dir>/apm/released-sources is never followed: the record reads as
+    unreadable (every path stays released, so no render deletes anything) and the one
+    warning names the record's path, as for any unreadable record."""
+    from apm_cli.core.released_sources import warn_unreadable
+
+    project = tmp_path / "project"
+    (project / ".git" / "apm").mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    try:
+        (project / ".git" / "apm" / "released-sources").symlink_to(elsewhere, True)
+    except OSError:
+        pytest.skip("this platform cannot create a folder link")
+    warned: list[str] = []
+
+    released = load_released(project, user_scope=False)
+    warn_unreadable(project, False, type("D", (), {"warn": lambda self, m: warned.append(m)})())
+
+    assert released is None
+    assert is_released(released, project / ".github" / "skills" / "x" / "SKILL.md")
+    assert not list(elsewhere.iterdir())
+    record = _record_path(project, False, refuse_links=False)
+    assert len(warned) == 1 and str(record) in warned[0], warned

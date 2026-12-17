@@ -332,11 +332,12 @@ def _persist_uninstall_lockfile(
     and a teammate's pull keeps a baseline to clean up against (#3188).
     """
     from ...deps.lockfile import LockfileSymlinkError, ensure_lockfile_writable
+    from ...deps.lockfile_write_authority import persist_retired_lockfile
     from .lockfile_state import lockfile_has_persisted_state
 
     try:
         if keep_empty or lockfile_has_persisted_state(lockfile):
-            lockfile.write(lockfile_path)
+            persist_retired_lockfile(lockfile, lockfile_path)
         else:
             ensure_lockfile_writable(lockfile_path)
             remove_lockfile(lockfile_path)
@@ -353,7 +354,22 @@ def _persist_uninstall_lockfile(
         if integration_cleanup.materialization_session is not None:
             integration_cleanup.materialization_session.bind_committed_claims(lockfile)
         saved = True
+        _retire_personal_outputs(lockfile, lockfile_path, logger)
     return _LockPersistence(saved=saved)
+
+
+def _retire_personal_outputs(lockfile, lockfile_path, logger: CommandLogger) -> None:
+    """A removed package's personal-harness files go too (#5955 S4); edits are kept."""
+    from ...install.overlay_state import retire_uninstalled
+    from ...install.overlay_state_file import OverlayStateUnreadable, name_unreadable
+
+    try:
+        notes = retire_uninstalled(lockfile_path.parent, lockfile)
+    except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
+        name_unreadable(error, logger.warning)
+        return
+    for note in notes:
+        logger.warning(note)
 
 
 def _hold_native_registration(native_before, logger: CommandLogger) -> None:
@@ -495,6 +511,8 @@ def _preflight_uninstall_writes(
     if refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope, targets=names):
         sys.exit(1)
     if not surviving_deps:
+        if user_scope:
+            _refuse_unusable_user_policy_source(deploy_root, logger)
         return (None, False)
     try:
         apm_package = APMPackage.from_apm_yml(manifest_path)
@@ -509,6 +527,35 @@ def _preflight_uninstall_writes(
         logger.progress("Resolve the org policy issue above and retry; no APM writes were made.")
         sys.exit(1)
     return (allow_map, True)
+
+
+def _refuse_unusable_user_policy_source(deploy_root, logger) -> None:
+    """A -g uninstall that keeps no package still enforces the policy-source key (#3703).
+
+    Survivor trust resolves the policy only when a package survives; the
+    selected source must still load before the first removal, or nothing changes.
+    """
+    from ...core.scope import manifest_root
+    from ...policy.outcome_routing import resolve_trust_policy
+    from ...policy.selected_source import scope_selected_source
+
+    if scope_selected_source(user_scope=True) is None:
+        return
+    try:
+        resolve_trust_policy(manifest_root(deploy_root, user_scope=True), logger=logger)
+    except PolicyViolationError as exc:
+        logger.error(str(exc))
+        logger.progress("Resolve the org policy issue above and retry; no APM writes were made.")
+        sys.exit(1)
+
+
+def _user_policy_preflight(scope, deploy_root, logger):
+    """The -g policy-source preflight a plain uninstall runs, for the local-bundle path."""
+    from ...core.scope import is_user_scope
+
+    if not is_user_scope(scope):
+        return None
+    return lambda: _refuse_unusable_user_policy_source(deploy_root, logger)
 
 
 def _refuse_unvalidated_paths(
@@ -1121,6 +1168,9 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
 
     scope = InstallScope.USER if global_ else InstallScope.PROJECT
     _enter_user_link_policy(ctx, global_)
+    from .._helpers import note_ignored_policy_variable
+
+    note_ignored_policy_variable(user_scope=global_)
 
     manifest_path = get_manifest_path(scope)
     apm_dir = require_current_cli(get_apm_dir(scope), command="apm uninstall")
@@ -1194,6 +1244,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             manifest_path=manifest_path,
             logger=logger,
             dry_run=dry_run,
+            preflight=_user_policy_preflight(scope, deploy_root, logger),
         ):
             return
 

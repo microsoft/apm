@@ -23,6 +23,7 @@ def refuse_unmanaged_files(
     dry_run: bool,
     source: str | None = None,
     projected_writes: Sequence[str] = (),
+    personal_files: Sequence[str] = (),
 ) -> Any:
     """Refuse a governed file no row of *lockfile* claims under ``unmanaged_files: deny``.
 
@@ -40,6 +41,7 @@ def refuse_unmanaged_files(
         lockfile,
         policy.unmanaged_files,
         projected_writes=projected_writes,
+        personal_files=personal_files,
     )
     from .commit_gate import _report_install_policy_checks
 

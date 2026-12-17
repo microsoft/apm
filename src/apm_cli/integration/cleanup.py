@@ -188,6 +188,10 @@ class DeploymentEvidence(DisprovedClaims):
         self._released: frozenset[str] | None | bool = False  # loaded on first render use
         self._released_writes = -1  # the record's write count it was loaded at
 
+    def receipted_hashes(self) -> dict[str, str]:
+        """Each receipted physical path (resolved POSIX) and the hash APM wrote there."""
+        return dict(self._receipts)
+
     @classmethod
     def none(cls, deploy_root: Path) -> DeploymentEvidence:
         """Evidence that authorizes nothing: every lockfile-listed file is kept."""

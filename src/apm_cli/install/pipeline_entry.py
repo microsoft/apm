@@ -181,12 +181,14 @@ def declared_policy_subjects(
 
 def preview_declared_policy(ctx: Any, plan: Any, logger: Any, apm_package: Any) -> None:
     """Preview org policy on the declared dependencies of *apm_package* when no pipeline ran."""
+    from apm_cli.core.scope import is_user_scope, manifest_root
     from apm_cli.policy.install_preflight import run_policy_preflight
     from apm_cli.policy.mcp_version_pinning import mcp_policy_subjects
 
     selected = list(plan.selected_mcp_dependencies)
     run_policy_preflight(
-        project_root=ctx.project_root,
+        # The real run's policy root: -g reads the user source at $APM_HOME (#3703).
+        project_root=manifest_root(ctx.project_root, user_scope=is_user_scope(ctx.scope)),
         apm_deps=declared_policy_subjects(ctx.project_root, list(plan.selected_apm_dependencies)),
         mcp_deps=mcp_policy_subjects(selected, apm_package) if selected else None,
         no_policy=ctx.no_policy,

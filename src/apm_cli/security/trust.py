@@ -520,21 +520,38 @@ def hook_subject(
 class HookFileAdmission:
     """Per-hook-file admission predicate; remembers what it parked and why."""
 
-    def __init__(self, ctx: ExecTrustContext, package_keys: tuple[str, ...], package_path: Path):
+    def __init__(
+        self,
+        ctx: ExecTrustContext,
+        package_keys: tuple[str, ...],
+        package_path: Path,
+        *,
+        seal: bool = False,
+    ):
         self._ctx = ctx
         self._keys = package_keys
         self._path = package_path
+        self._seal = seal
         self.parked: list[tuple[str, str]] = []
         self._verdicts: dict[str, bool] = {}
 
     def __call__(self, hook_file: Path) -> bool:
         item = hook_item_key(self._path, hook_file)
         if item not in self._verdicts:
+            if self._seal:
+                from .trust_fingerprint import seal_hook_bundle
+
+                seal_hook_bundle(self._path, hook_file)
             verdict = admit(self._ctx, hook_subject(self._keys, self._path, hook_file))
             if not verdict.allowed:
                 self.parked.append((item, str(verdict.reason)))
             self._verdicts[item] = verdict.allowed
         return self._verdicts[item]
+
+    def fresh(self) -> HookFileAdmission:
+        """The admission a package's write uses: each hook file's bundle is read once
+        and sealed, then judged on those bytes, which are the bytes written (#6802)."""
+        return HookFileAdmission(self._ctx, self._keys, self._path, seal=True)
 
     def admits_any(self) -> bool:
         """Return whether some hook file of the package is admitted on its pin."""
@@ -877,6 +894,13 @@ def admit_native_plugin(
     reference = apm_owned_reference(Path(plugin_root)) or unpinned_apm_copy(Path(plugin_root))
     if reference is not None:
         return Admission(False, REASON_APM_REFERENCE, LAYER_DEFAULT_DENY, detail=reference)
+    from .trust_fingerprint import native_seal_changed
+
+    # The checks above read the live tree; the copy publishes the sealed bytes. They
+    # judge the same content only while the tree still equals its seal (#6802).
+    changed = native_seal_changed(Path(plugin_root))
+    if changed is not None:
+        return Admission(False, REASON_DEFINITION_CHANGED, LAYER_DEFAULT_DENY, detail=changed)
     if pinned is not None:
         layer, pin = pinned
         try:
@@ -899,10 +923,12 @@ def admit_native_plugin(
 
 
 def native_declaration(declaration: Any, plugin_root: Path) -> Any:
-    """Return *declaration* carrying the native gate's type set for *plugin_root*."""
+    """Return *declaration* as the native gate judges it: one plugin, its type set."""
     from dataclasses import replace
 
-    return replace(declaration, native_exec_types=native_plugin_exec_types(plugin_root))
+    return replace(
+        declaration, native_plugin=True, native_exec_types=native_plugin_exec_types(plugin_root)
+    )
 
 
 def parked_plugin_message(

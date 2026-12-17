@@ -429,6 +429,8 @@ class InstallLogger(CommandLogger):
         self._dry_run_apm_update_count = 0
         self._dry_run_incomplete = False
         self._lockfile_written = False
+        self._personal_changed = 0  # personal (receipted) files written or retired
+        self._kept_edited: set[str] = set()  # edited files kept in place, each named once
         # MCP servers this run removed from native config; a change on their own.
         self._mcp_removed: set[str] = set()
         # The project's own .apm/ content changed on disk; never an APM dependency.
@@ -618,6 +620,14 @@ class InstallLogger(CommandLogger):
     def record_lockfile_write(self) -> None:
         """Keep metadata-only persistence out of the unchanged summary."""
         self._lockfile_written = True
+
+    def record_personal_changes(self, count: int) -> None:
+        """Personal-harness files this run wrote or retired: never an unchanged run."""
+        self._personal_changed += count
+
+    def record_kept_edited(self, paths) -> None:
+        """Edited files this run kept instead of deploying: never an unchanged run."""
+        self._kept_edited.update(paths)
 
     def record_local_content_updated(self) -> None:
         """Record that the project's own .apm/ content changed deployed files (#4184)."""
@@ -1388,6 +1398,9 @@ class InstallLogger(CommandLogger):
             summary = " and ".join(parts)
             if self._local_content_updated:
                 summary = f"{summary} and updated local content"
+            if self._personal_changed:  # personal writes are named too (#6608 R5)
+                noun = "file" if self._personal_changed == 1 else "files"
+                summary = f"{summary} and updated {self._personal_changed} personal {noun}"
             if errors > 0:
                 _rich_warning(
                     f"Installed {summary}{cleanup_suffix}{timing_suffix} with {errors} error(s).",
@@ -1433,6 +1446,17 @@ class InstallLogger(CommandLogger):
             )
         elif self._lockfile_written:
             _rich_success(f"Updated apm.lock.yaml{timing_suffix}.", symbol="success")
+        elif self._personal_changed:
+            count = self._personal_changed
+            noun = "file" if count == 1 else "files"
+            _rich_success(f"Updated {count} personal {noun}{timing_suffix}.", symbol="success")
+        elif self._kept_edited:
+            count = len(self._kept_edited)
+            noun = "file" if count == 1 else "files"
+            _rich_info(
+                f"{count} edited {noun} left in place; nothing else changed{timing_suffix}.",
+                symbol="info",
+            )
         else:
             _rich_info(
                 f"No changes -- install state already up to date{timing_suffix}.",

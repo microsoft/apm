@@ -278,11 +278,15 @@ def test_denied_exec_policy_refuses_native_registration_and_records_status(tmp_p
 
 
 def test_approved_exec_policy_admits_native_registration(tmp_path: Path) -> None:
-    """The same plugin with MCP approved is queued for Copilot native activation."""
+    """The same plugin with its executables approved is queued for Copilot native activation.
+
+    An Agent Plugin's native gate set is MCP and bin (security.trust), so both are
+    granted: the queue re-judges the grant the booleans stand for (#6802).
+    """
     root = write_agent_plugin(tmp_path / "plugin", name="plugin")
     trust_ctx = build_exec_trust_context(
         policy=None,
-        project_data={"executables": {"allow": {"owner/plugin": {"mcp": True}}}},
+        project_data={"executables": {"allow": {"owner/plugin": {"mcp": True, "bin": True}}}},
     )
     ctx = SimpleNamespace(
         exec_trust_ctx=trust_ctx,
@@ -320,6 +324,60 @@ def test_approved_exec_policy_admits_native_registration(tmp_path: Path) -> None
         frozenset({"copilot"}),
     )
     assert queued.bundle_hash.startswith("sha256:")
+
+
+@pytest.mark.parametrize("earlier", [None, "deployed", TRUST_DENIED])
+def test_a_late_native_refusal_records_its_verdict_in_the_lock_status(
+    tmp_path: Path, earlier: str | None
+) -> None:
+    """#6802 (#6825 FY0KT): the saved whole-plugin verdict refuses after the gate passed.
+
+    The types are granted but the whole-plugin approval pins other content, so the
+    saved verdict parks the plugin: the lock never keeps the gate's ``deployed``,
+    it records the pending approval, and a ``denied`` is never downgraded.
+    """
+    root = write_agent_plugin(tmp_path / "plugin", name="plugin")
+    before = {path: path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+    grant = {"mcp": True, "bin": True, "plugin": "sha256:" + "0" * 64}
+    ctx = SimpleNamespace(
+        exec_trust_ctx=build_exec_trust_context(
+            policy=None, project_data={"executables": {"allow": {"owner/plugin": grant}}}
+        ),
+        package_exec_status={} if earlier is None else {"owner/plugin": earlier},
+        package_exec_allowed_types={"owner/plugin": ("mcp",)},
+        native_rejected_names=set(),
+        scope=InstallScope.PROJECT,
+        claude_native_plugins={},
+    )
+    package_info = _native_package_info(tmp_path / "base")
+    package_info.install_path = root
+    package_info.package = SimpleNamespace(
+        agent_plugin=SimpleNamespace(identity=SimpleNamespace(name="plugin"))
+    )
+
+    finalized = finalize_native_plugin(
+        {"native_plugin": False},
+        package_info,
+        "owner/plugin",
+        [SimpleNamespace(name="copilot")],
+        hooks_approved=True,
+        mcp_approved=True,
+        bin_approved=True,
+        canvas_approved=True,
+        lsp_approved=True,
+        ctx=ctx,
+        diagnostics=DiagnosticCollector(),
+        logger=None,
+    )
+
+    assert finalized["native_plugin"] is False
+    assert ctx.claude_native_plugins == {}
+    assert ctx.native_rejected_names == {"plugin"}
+    expected = earlier if earlier == TRUST_DENIED else TRUST_GATED
+    assert ctx.package_exec_status["owner/plugin"] == expected
+    assert "owner/plugin" not in ctx.package_exec_allowed_types
+    # A park never touches the source it judged.
+    assert {p: p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()} == before
 
 
 @pytest.mark.parametrize(
