@@ -1907,10 +1907,10 @@
         "pr": "#6578"
       },
       "fs.hashed_bytes": {
-        "budget": 109861,
-        "measured": 104629,
-        "reason": "MACs lock + governed dirs + home config; metadata trust excluded by scope; baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
-        "pr": "#6578"
+        "budget": 116502,
+        "measured": 110954,
+        "reason": "MACs lock + governed dirs + home config + every harness home root's kind (#6608 C3d: a harness installed after the record must miss it; 10 roots, +774 B) + the wheel RECORD as code identity (+1079 B for #6608's 12 new modules); metadata trust excluded by scope; the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), measured by CI job 154019893711 on the composed stack-1 tree 7fca6269 (train-s1, main ae70dd5a + t3c2 + #6608 1835087b), Linux",
+        "pr": "#6608"
       },
       "fs.lockfile_reads": {
         "budget": 2,

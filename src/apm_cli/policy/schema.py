@@ -320,3 +320,14 @@ class ApmPolicy:
     # ``executables:`` instead.
     bin_deploy: BinDeployPolicy = field(default_factory=BinDeployPolicy)
     executables: ExecutablesPolicy = field(default_factory=ExecutablesPolicy)
+
+
+def unmanaged_deny_refuses(policy: ApmPolicy | None) -> bool:
+    """Whether ``unmanaged_files: deny`` refuses (fails the install) under *policy*: only
+    with blocking enforcement. Under ``enforcement: warn`` a denied file is warned and
+    kept, never a failure (#6836 FWc8a); the one predicate every personal-edit site reads."""
+    return (
+        policy is not None
+        and policy.enforcement == "block"
+        and policy.unmanaged_files.effective_action == "deny"
+    )

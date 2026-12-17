@@ -51,11 +51,7 @@ PATHS = ("untracked", "tracked", "symlink-out", "hook-config", "apm-local")
 MODES = ("declared", "inferred")
 
 
-def _thread(line: str, why: str, match: str) -> KnownFailure:
-    return KnownFailure("#6608", f"review thread {line}: {why}", match, kind="deferred-design")
-
-
-# Observed at #6608 737d80f4: (op, path, mode) -> the thread each red row proves.
+# (op, path, mode) -> the known failure each red row proves (none open since #6608 landed).
 _KNOWN: dict[tuple[str, str, str], KnownFailure] = {}
 
 
