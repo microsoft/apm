@@ -1465,9 +1465,13 @@ def test_audit_s_verdict_on_a_pending_row_is_what_install_then_does(
 
     reported = " ".join((audit.stdout + audit.stderr).split())
     output = " ".join((install.stdout + install.stderr).split())
+    # A project with .claude/ and .codex/ and no listed targets is undecided: a plain
+    # install refuses there, so audit promises no removal (this cell's install passes
+    # --target). An entry audit cannot confirm is still reported.
+    undecided = not listed and not scenario.user_scope
     if expected in ("gone", "retire"):
         assert audit.returncode == 0, reported
-        assert (_PENDING_NOTE in reported) is (expected == "retire"), reported
+        assert (_PENDING_NOTE in reported) is (expected == "retire" and not undecided), reported
         assert install.returncode == 0, output
         assert "notes" not in scenario.servers("claude"), output
     elif expected == "keep":
