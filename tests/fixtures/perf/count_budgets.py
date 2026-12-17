@@ -94,6 +94,10 @@ _FS_COUNTERS = (
     "hashed_bytes",
 )
 _HTTP_COUNTERS = ("requests", "connects")
+# Who read apm.lock.yaml, ``lockfile_read_by.<module>:<function>``: attribution that an
+# over-budget ``fs.lockfile_reads`` line names, never a budgeted counter (rule (b), Smoke 4).
+_READ_BY = "lockfile_read_by."
+READ_BY = f"fs.{_READ_BY}"
 _PR = re.compile(r"#[1-9]\d*")
 
 
@@ -128,6 +132,7 @@ def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> dict[st
     flat.update({f"http.{name}": int(traffic.get(name, 0)) for name in _HTTP_COUNTERS})
     fs = counts.get("fs") or {}
     flat.update({f"fs.{name}": int(fs.get(name, 0)) for name in _FS_COUNTERS})
+    flat.update({f"fs.{name}": int(n) for name, n in fs.items() if name.startswith(_READ_BY)})
     # Engine invariants, present only when a journey counts them (#5838).
     calls = counts.get("calls") or {}
     flat.update({f"calls.{name}": int(n) for name, n in calls.items()})
@@ -162,7 +167,11 @@ def compare(
 ) -> tuple[list[str], list[str]]:
     """(over-budget lines, tighten notes) for *journey*'s *observed* counters."""
     over, tighten = [], []
-    for counter in sorted(set(observed) | set(rows)):
+    readers = sorted(
+        ((n, key.removeprefix(READ_BY)) for key, n in observed.items() if key.startswith(READ_BY)),
+        key=lambda item: (-item[0], item[1]),
+    )
+    for counter in sorted(c for c in set(observed) | set(rows) if not c.startswith(READ_BY)):
         value = observed.get(counter, 0)
         row = rows.get(counter)
         budget = int(row["budget"]) if row else 0
@@ -171,10 +180,13 @@ def compare(
             continue  # never a tighten note: a lucky schedule is not a smaller budget
         if value > budget:
             label = "unbudgeted" if row is None else f"budget {budget}"
-            over.append(
+            line = (
                 f"{journey} {counter}: {label}, observed {value} (+{value - budget}); "
                 "a regression, or a justified change that needs a budget row with reason and pr"
             )
+            if counter == "fs.lockfile_reads" and readers:
+                line += "; read by: " + ", ".join(f"{n}x {who}" for n, who in readers)
+            over.append(line)
         elif row and value < int(row["measured"]) - counter_slack(counter, int(row["measured"])):
             # Below the measured baseline by more than its slack: a real drop, not jitter.
             tighten.append(
