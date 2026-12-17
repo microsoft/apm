@@ -8,12 +8,13 @@ unrecorded paths a failing frozen install reports. Consumed by
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from apm_cli.deps.lockfile import LockFile
 
@@ -97,3 +98,9 @@ def _outermost(paths: set[str]) -> list[str]:
         if not any(path.startswith(f"{parent}/") for parent in outermost):
             outermost.append(path)
     return outermost
+
+
+def ci_selects_frozen(environ: Mapping[str, str] | None = None) -> bool:
+    """req-lk-018: ``CI`` is truthy when present and not ``""``, ``"0"`` or ``"false"``."""
+    value = (os.environ if environ is None else environ).get("CI")
+    return value is not None and value.lower() not in {"", "0", "false"}

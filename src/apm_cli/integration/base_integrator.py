@@ -403,6 +403,9 @@ class BaseIntegrator:
         unexcludable = line_break_personal_refusal(rel_path) or negated_personal_refusal(
             rel_path, target_path
         )
+        from apm_cli.install.empty_team import preserved_refusal
+
+        unexcludable = unexcludable or preserved_refusal(rel_path)  # req-mf-030 (c)
         if unexcludable is not None:
             diagnostics.warn(unexcludable) if diagnostics is not None else _rich_warning(
                 unexcludable

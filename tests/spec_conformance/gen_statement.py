@@ -118,14 +118,8 @@ PARTIAL_CONFORMANCE = {
         "documented by #6057, and pinned by tests/unit/deps/"
         "test_github_downloader_single_file_sha.py::TestProxyRouteResidual"
     ),
-    # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.94 before adoption.
-    "req-tg-001": (
-        "amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working "
-        "copy, a personal harness chosen by a saved choice, config default, home session or home "
-        "folder deploys outside the lockfile; team targets still activate only by registered "
-        "predicates"
-    ),
-    # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.87 before adoption.
+    # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.87, 0.1.89 and 0.1.94
+    # before adoption.
     "req-mf-005": (
         "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted under `target:`, "
         "which v0.1 requires rejecting; every other unregistered value is rejected"
@@ -133,7 +127,17 @@ PARTIAL_CONFORMANCE = {
     "req-tg-008": (
         "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical "
         "`targets:` tokens, which v0.1 does not register; every other unregistered token is "
-        "rejected"
+        "rejected. Amendment-ahead 0.1.89 (INT R-6613): an empty `targets:` list is accepted "
+        "in a project manifest (a declared empty team) and in a dependency package's manifest "
+        "(no package-side restriction), where v0.1 requires rejection. A null or empty-string "
+        "`targets:`, an empty singular `target:` and an empty `targets:` list in a user-scope "
+        "manifest are still rejected"
+    ),
+    "req-tg-001": (
+        "amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working "
+        "copy, a personal harness chosen by a saved choice, config default, home session or home "
+        "folder deploys outside the lockfile; team targets still activate only by registered "
+        "predicates"
     ),
 }
 
@@ -214,7 +218,8 @@ def _aggregate_status(rows: list[dict[str, str]]) -> str:
         return "text-only"
     statuses = {r["status"] for r in rows}
     if "active" in statuses:
-        return "active"
+        # A red (xfail) cell beside a green one is partial conformance, never active.
+        return "partial" if "xfail" in statuses else "active"
     if "xfail" in statuses:
         return "xfail"
     return "skipped"
@@ -245,7 +250,7 @@ def build_json() -> dict:
             entry["oracle"] = r.oracle
         if r.id in waivers:
             entry["waivers"] = sorted(waivers[r.id])
-        if entry["status"] == "active" and r.id in PARTIAL_CONFORMANCE:
+        if entry["status"] in ("active", "partial") and r.id in PARTIAL_CONFORMANCE:
             entry["status"] = "partial"
             entry["partial"] = PARTIAL_CONFORMANCE[r.id]
         entries.append(entry)

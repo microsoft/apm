@@ -22,7 +22,6 @@ the blast radius of a deeper DI rewrite.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
@@ -36,6 +35,7 @@ from apm_cli.install.errors import reject_manifest_before_write
 from apm_cli.install.frozen_selection import (
     _changed_selections,
     _outermost,  # noqa: F401 -- re-exported for install.frozen_withdrawal and tests
+    ci_selects_frozen,
     frozen_selection_changes,
 )
 from apm_cli.install.request import InstallRequest
@@ -83,12 +83,6 @@ class FrozenDisposition:
     def withhold_lockfile_writes(self) -> bool:
         """apm.lock.yaml is never rewritten, so nothing new may be recorded."""
         return self.replay
-
-
-def ci_selects_frozen(environ: Mapping[str, str] | None = None) -> bool:
-    """req-lk-018: ``CI`` is truthy when present and not ``""``, ``"0"`` or ``"false"``."""
-    value = (os.environ if environ is None else environ).get("CI")
-    return value is not None and value.lower() not in {"", "0", "false"}
 
 
 def resolve_frozen(
@@ -333,7 +327,9 @@ class InstallService:
         event = self._build_event("pre-install", request)
 
         with marketplace_scope, runner.hold_pre_install(request):
-            reject_manifest_before_write(request.apm_package, request.logger)  # before scripts
+            reject_manifest_before_write(  # before scripts
+                request.apm_package, request.logger, scope=request.scope
+            )
             if request.frozen:
                 # A changed local-catalog selection refuses before any script (#4639).
                 self._verify_frozen_local_catalogs(request)

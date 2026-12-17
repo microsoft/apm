@@ -106,10 +106,6 @@ def test_a_personal_harness_gets_the_team_skill_and_names_its_source(tmp_path: P
     assert len(selection) == 1 and "cursor yours" in selection[0], (selection, args)
 
 
-@_known(
-    "an empty declared team set is refused as an empty targets list",
-    r"'targets:' in apm\.yml is empty",
-)
 def test_two_personal_harnesses_both_deploy_beside_an_empty_team_set(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world, declared=())
