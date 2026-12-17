@@ -302,3 +302,51 @@ components:
     spdx: MIT
     copyright_snippet: Copyright (c) 2022 Seth Michael Larson
     notes: Verifies HTTPS against the operating-system trust store by default so `apm` works behind a corporate CA / TLS-inspecting proxy.
+  - name: cryptography
+    pyproject_name: cryptography
+    upstream: https://github.com/pyca/cryptography
+    spdx: Apache-2.0 OR BSD-3-Clause
+    copyright_snippet: Copyright (c) Individual contributors (PyCA Cryptography)
+    notes: Dual licensed; the upstream LICENSE file only points to LICENSE.APACHE and LICENSE.BSD, so the BSD-3-Clause text is forwarded below. Wheels statically link OpenSSL (Apache-2.0) and vendored Rust crates; those nested components need the separate review this generator does not cover. Used by the OCI source (#6989) to verify cosign and Notation signatures.
+    additional_attribution:
+      source: upstream LICENSE.BSD file
+      text: |
+        Copyright (c) Individual contributors.
+        All rights reserved.
+
+        Redistribution and use in source and binary forms, with or without
+        modification, are permitted provided that the following conditions are met:
+
+            1. Redistributions of source code must retain the above copyright notice,
+               this list of conditions and the following disclaimer.
+
+            2. Redistributions in binary form must reproduce the above copyright
+               notice, this list of conditions and the following disclaimer in the
+               documentation and/or other materials provided with the distribution.
+
+            3. Neither the name of PyCA Cryptography nor the names of its contributors
+               may be used to endorse or promote products derived from this software
+               without specific prior written permission.
+
+        THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+        ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+        WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+        DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+        ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+        (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+        LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+        ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+        (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+        SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+  - name: cffi
+    pyproject_name: cffi
+    upstream: https://github.com/python-cffi/cffi
+    spdx: MIT-0
+    copyright_snippet: 'MIT No Attribution (no copyright statement in the upstream LICENSE file)'
+    notes: Transitive runtime dependency of cryptography; curated ahead of transitive enumeration and not rendered while it is not a direct dependency.
+  - name: pycparser
+    pyproject_name: pycparser
+    upstream: https://github.com/eliben/pycparser
+    spdx: BSD-3-Clause
+    copyright_snippet: Copyright (c) 2008-2027, Eli Bendersky
+    notes: Transitive runtime dependency of cffi; curated ahead of transitive enumeration and not rendered while it is not a direct dependency.
