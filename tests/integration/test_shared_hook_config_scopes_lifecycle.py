@@ -2536,7 +2536,7 @@ def test_upgrade_never_retires_a_user_edited_copy_of_a_home_root_local_hook(
     for row in config["hooks"]["PreToolUse"]:
         for handler in row.get("hooks", []):
             if f"{marker}.sh" in handler["command"]:
-                handler["command"] += " --strict"  # the user's edit: no record matches it
+                handler["command"] += " strict"  # the user's edit: no record matches it
     shared.config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     (edited,) = shared.entries(marker)
     user_lock = shared.user_dir / "apm.lock.yaml"
@@ -2549,7 +2549,7 @@ def test_upgrade_never_retires_a_user_edited_copy_of_a_home_root_local_hook(
 
     assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
     assert edited in shared.entries(marker), "a user-edited entry was retired"
-    assert sum("--strict" in json.dumps(e) for e in shared.entries(marker)) == 1
+    assert sum(" strict" in json.dumps(e) for e in shared.entries(marker)) == 1
     assert script.is_file(), "the script a kept entry runs was deleted"
 
 

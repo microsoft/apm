@@ -66,6 +66,10 @@ from scripts.architecture_linter.checks.install_deploy_write_seam import (
     check_deploy_write_seam,
 )
 from scripts.architecture_linter.checks.install_deployment_shared import _rule
+from scripts.architecture_linter.checks.install_diff_apply_personal import (
+    GUARD_DIFF_APPLY_PERSONAL,
+    check_diff_apply_personal,
+)
 from scripts.architecture_linter.checks.install_dry_run_plan import (
     _GUARD_DRY_RUN_PLAN,
     check_prospective_dry_run_plan,
@@ -317,6 +321,8 @@ from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT,
     GUARD_LOCAL_BUNDLE_HOOK_TRUST,
     GUARD_TRUST_POLICY_OUTCOME,
+    GUARD_TRUST_POLICY_SKIP,
+    GUARD_TRUST_POLICY_SKIP_WRAPPERS,
     GUARD_UNPACK_EXECUTABLES,
     GUARD_UPDATE_CONTENT_INTEGRITY,
     GUARD_UPDATE_MARKETPLACE_PROVENANCE,
@@ -327,6 +333,8 @@ from scripts.architecture_linter.checks.install_trust_integrity import (
     check_local_bundle_hook_retirement,
     check_local_bundle_hook_trust,
     check_trust_policy_outcome,
+    check_trust_policy_skip,
+    check_trust_policy_skip_wrappers,
     check_unpack_executable_refusal,
     check_update_content_integrity,
     check_update_marketplace_provenance,
@@ -579,6 +587,16 @@ RULES: tuple[Rule, ...] = (
         check_trust_policy_outcome,
     ),
     _rule(
+        GUARD_TRUST_POLICY_SKIP,
+        "Only entry readers that refused --no-policy may skip resolve_trust_policy.",
+        check_trust_policy_skip,
+    ),
+    _rule(
+        GUARD_TRUST_POLICY_SKIP_WRAPPERS,
+        "Trust-reader wrappers get only refused-at-entry flags or allowlisted literals.",
+        check_trust_policy_skip_wrappers,
+    ),
+    _rule(
         GUARD_UPDATE_CONTENT_INTEGRITY,
         "apm update keeps the content-hash check for an unchanged commit.",
         check_update_content_integrity,
@@ -732,6 +750,12 @@ RULES: tuple[Rule, ...] = (
         GUARD_HARNESS_OVERLAY,
         "One owner keeps personal harness files out of git and holds their receipts.",
         check_harness_overlay_owner,
+    ),
+    _rule(
+        GUARD_DIFF_APPLY_PERSONAL,
+        "Only diff_apply reaches the personal-overlay replay proof, which keeps the lock's "
+        "one matcher and the receipt's one reader.",
+        check_diff_apply_personal,
     ),
     _rule(
         _GUARD_SOURCE_PLAN,

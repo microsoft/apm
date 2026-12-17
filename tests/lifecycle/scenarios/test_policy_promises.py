@@ -321,6 +321,35 @@ def test_a_policy_that_states_nothing_keeps_transitive_servers_admitted(lifecycl
     assert _configured(lifecycle_world, _CONFIGURED_NAME["registry"]), _text(result)
 
 
+def test_an_empty_policy_that_starts_enforcing_is_judged_live_on_the_next_install(
+    lifecycle_world,
+) -> None:
+    """#6616 (QL staleness control): the empty-policy banner never blocks a recorded
+    outcome, so a converged install may replay; once the same org's policy starts
+    enforcing, the next install re-judges it live instead of replaying a stale verdict."""
+    world = lifecycle_world
+    parent, child, _name = _author(world, "registry")
+    _activation_policy(world, "turns-enforcing", None)
+    for _ in range(2):
+        result = _install(world, "registry", parent, child)
+        assert result.returncode == 0, _text(result)
+        assert "present but empty" in _text(result), _text(result)
+    assert _configured(world, _CONFIGURED_NAME["registry"]), _text(result)
+
+    enforcing = {"name": "g1", "version": "1.0", "enforcement": "block"}
+    enforcing["mcp"] = _ACTIVATION["explicit-false-alone"]
+    world.services.publish_revision(
+        "policy-g1-activation-turns-enforcing/.github",
+        {"apm-policy.yml": yaml.safe_dump(enforcing)},
+    )
+    shutil.rmtree((world.cache_root or world.root / "cache") / "policy_v1", ignore_errors=True)
+    result = _install(world, "registry", parent, child)
+
+    assert result.returncode == 1, _text(result)
+    assert "trust_transitive" in _text(result), _text(result)
+    assert "present but empty" not in _text(result), _text(result)
+
+
 @pytest.mark.parametrize("case", sorted(_ACTIVATION))
 def test_an_active_policy_refuses_an_unlisted_transitive_server(lifecycle_world, case) -> None:
     """An explicit false, or the default false under any other non-default field, refuses."""

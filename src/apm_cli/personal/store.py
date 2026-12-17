@@ -28,6 +28,7 @@ from ..core.git_checkout import CheckoutError, find_git_checkout
 from ..core.git_checkout import checkout_state_file as _state_path
 from ..core.git_checkout import norm_path as _norm
 from ..core.git_checkout import read_small as _read_small
+from ..utils.paths import claim_key as claim_key  # re-exported: the shared owner
 
 PROFILES_DIRNAME = "profiles"
 RECORD_NAME = "personal-skills"
@@ -174,16 +175,6 @@ def find_checkout(project: Path) -> Checkout | None:
     except CheckoutError as exc:
         raise ProfileError(str(exc)) from exc
     return None if found is None else Checkout(project=found.project, git_dir=found.git_dir)
-
-
-def claim_key(path: str) -> str:
-    """One spelling of a project-relative claim: caseless, ``./`` and trailing ``/`` dropped."""
-    import posixpath
-
-    from ..utils.paths import spelling_key
-
-    normalized = posixpath.normpath(path.replace("\\", "/"))
-    return "" if normalized in (".", "") else spelling_key(normalized)
 
 
 def bytes_digest(data: bytes) -> str:

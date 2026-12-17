@@ -30,7 +30,14 @@ _DELETED, _MISSING, _EDITED, _MOVED = "deleted", "missing", "edited", "moved"
 
 
 def folder_identity(folder: Path) -> object | None:
-    """The final path of *folder* on Windows, ``None`` when it is not a plain directory."""
+    """The final path of *folder* on Windows (its ``(dev, ino)`` elsewhere, so the branch
+    that uses it runs on any OS), ``None`` when it is not a plain directory."""
+    if os.name != "nt":
+        try:
+            info = os.lstat(folder)
+        except OSError:
+            return None
+        return (info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else None
     from apm_cli.utils.realpath_win import final_directory_path
 
     return final_directory_path(str(folder))
@@ -121,15 +128,34 @@ def _retire_windows(path: Path, expected: str) -> str:
     if path.is_symlink() or not path.is_file():
         return _MISSING
     try:  # a denied read is kept and named, never dropped as missing (FSN04)
-        data = path.read_bytes()
+        with open(path, "rb") as handle:  # the token is the handle's: the bytes it read
+            token = stamp_of(os.fstat(handle.fileno()))
+            data = handle.read()
     except OSError:
         return _EDITED
     if hashlib.sha256(data).hexdigest() != expected:
         return _EDITED
     if folder_identity(path.parent) != pinned:
         return _MOVED
+    if (changed := _changed_since(path, token)) is not None:
+        return changed
     path.unlink()
     return _DELETED
+
+
+def _changed_since(path: Path, token: tuple[int, ...]) -> str | None:
+    """Whether the name still holds the hashed file, unchanged, as on POSIX (FWc6S):
+    ``"missing"``, ``"moved"`` (another file took the name) or ``"edited"`` (rewritten
+    in place after the hash), else ``None``."""
+    try:
+        named = os.lstat(path)
+    except FileNotFoundError:
+        return _MISSING
+    if (named.st_dev, named.st_ino) != token[:2]:
+        return _MOVED
+    if stamp_of(named) != token:
+        return _EDITED
+    return None
 
 
 def prune_empty_parents(project_root: Path, folder: Path) -> None:

@@ -307,7 +307,9 @@ def _personal_claimed(ctx, skill) -> frozenset[str]:
     claims = {**promoted, **personal_claims(ctx.project_root, ctx.personal_targets)}
     session = getattr(skill, "_materialization_session", None)
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
-    denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
+    from apm_cli.policy.schema import unmanaged_deny_refuses
+
+    denied = unmanaged_deny_refuses(policy)
     kept: set[str] | None = None if denied else set()  # deny: an edit refuses, any route
     refused: set[str] = set()
     ctx.personal_claimed |= adopt_personal_receipts(session, claims, ctx.targets, kept, refused)

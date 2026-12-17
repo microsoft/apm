@@ -306,6 +306,14 @@ def spelling_key(path: str) -> str:
     return caseless(path.replace("\\", "/"))
 
 
+def claim_key(path: str) -> str:
+    """One spelling of a project-relative claim: caseless, ``./`` and trailing ``/`` dropped."""
+    import posixpath
+
+    normalized = posixpath.normpath(path.replace("\\", "/"))
+    return "" if normalized in (".", "") else spelling_key(normalized)
+
+
 _spelling_key = spelling_key
 
 

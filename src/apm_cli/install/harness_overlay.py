@@ -93,6 +93,7 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     withheld_kinds,
     withhold_unreadable_state,
 )
+from apm_cli.policy.schema import unmanaged_deny_refuses
 
 if TYPE_CHECKING:
     from apm_cli.core.target_detection import TargetSplit
@@ -639,7 +640,9 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
             _record_hint(ctx, hint)
     if not personal.harnesses:
         return ()
-    if saved is None and personal.source != SOURCE_FLAG:  # kept only if the install commits
+    # A config default stays live, so `apm config set target` re-targets (#6616 (a));
+    # only a detected choice is saved, and only if the install commits.
+    if saved is None and personal.source not in (SOURCE_FLAG, SOURCE_CONFIG):
         _after_commit(ctx, lambda h=personal.harnesses: save_choice(ctx.project_root, h))
     harnesses = _withhold_tracked_merges(ctx, personal.harnesses)
     if not harnesses:
@@ -735,7 +738,7 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
     """
     personal = set(getattr(ctx, "personal_targets", ()) or ())
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
-    denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
+    denied = unmanaged_deny_refuses(policy)
     owners = _team_root_owners(ctx) if personal and not denied else {}
     dropped: dict[str, list[str]] = {}
     collided: dict[str, list[str]] = {}
@@ -776,7 +779,7 @@ def keep_edited_promoted(ctx, conflicts) -> list:
     """
     promoted = getattr(ctx, "promoted_claims", None) or {}
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
-    denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
+    denied = unmanaged_deny_refuses(policy)
     if not promoted:
         return list(conflicts)
     remaining, kept, named = [], [], []

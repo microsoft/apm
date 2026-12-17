@@ -96,7 +96,9 @@ apm targets remove cursor --local   # removes its deployed files
   recorded in `apm.lock.yaml`.
 - With no saved choice, install picks a personal harness from your
   `apm config` target, the harness you run in, a harness installed in your
-  home folder, or an untracked harness folder in the project.
+  home folder, or an untracked harness folder in the project. A harness it
+  finds is saved for this clone; your `apm config` target is not, so
+  changing it re-targets the next install.
 - `remove --local` deletes the files APM deployed for that harness. A file
   you edited is kept and named.
 - A personal harness never fails the team install. If its copy would replace
