@@ -8,7 +8,10 @@ at such a destination is settled, never removed.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +90,89 @@ def held_destinations(
 
 
 _WRITE_SET = "mcp-write-set"
+# Set while the held check resolves read only: the gate's notices stay unsaid.
+_QUIET: ContextVar[bool] = ContextVar("apm_mcp_quiet_resolution", default=False)
+
+
+def resolving_quietly() -> bool:
+    """Whether MCP target resolution runs for a read-only judgment (announce nothing)."""
+    return _QUIET.get()
+
+
+@contextmanager
+def quiet_resolution() -> Iterator[None]:
+    """Resolve MCP targets for a read-only judgment: the gate announces nothing."""
+    token = _QUIET.set(True)
+    try:
+        yield
+    finally:
+        _QUIET.reset(token)
+
+
+@dataclass(frozen=True)
+class McpWriteInputs:
+    """What install resolves its MCP write set from: one builder for install and audit."""
+
+    decision: Any
+    apm_config: dict
+    project_root: Path
+    user_scope: bool
+
+
+def mcp_write_inputs(
+    manifest: Any, decision: Any, project_root: Path, user_scope: bool, *, record: bool = False
+) -> McpWriteInputs:
+    """Build the MCP stage's inputs: scripts and the manifest's canonical targets.
+
+    Raises ``TargetResolutionError`` for an invalid target declaration (install
+    refuses it). *record* keeps them for this command's held check, on every
+    install path, so it never re-reads a manifest from another root (#6655).
+    """
+    from apm_cli.models.apm_package import canonical_package_target_config
+
+    config: dict = {"scripts": getattr(manifest, "scripts", None) or {}}
+    config.update(canonical_package_target_config(manifest))
+    inputs = McpWriteInputs(decision, config, Path(project_root), user_scope)
+    if record:
+        from apm_cli.core.invocation_memo import invocation_memo
+
+        memo = invocation_memo(_WRITE_SET)
+        if memo is not None:
+            memo["inputs"] = inputs
+    return inputs
+
+
+def audit_mcp_write_inputs(
+    manifest: Any, project_root: Path, user_scope: bool
+) -> McpWriteInputs | None:
+    """The inputs install would build at *project_root* without a ``--target`` flag.
+
+    The same decision chain (apm.yml's targets, then ``apm config target``, then
+    project auto-detection) and the same team-set filter, through
+    :func:`mcp_write_inputs`. None when the chain cannot decide (install stops).
+    """
+    from types import SimpleNamespace
+
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.core.target_detection import resolve_effective_target_decision
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.models.apm_package import package_target_selection
+
+    try:
+        decision = resolve_effective_target_decision(
+            project_root,
+            explicit_target=None,
+            manifest_target=None if manifest is None else package_target_selection(manifest),
+            user_scope=user_scope,
+            create_config=False,
+        )
+        scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+        ctx = SimpleNamespace(project_root=project_root, scope=scope, target_decision=decision)
+        decision = team_service_decision(ctx, decision, manifest)
+        return mcp_write_inputs(manifest, decision, project_root, user_scope)
+    except TargetResolutionError:
+        return None
 
 
 def record_mcp_write_set(runtimes: Iterable[str] | None) -> None:
@@ -98,26 +184,10 @@ def record_mcp_write_set(runtimes: Iterable[str] | None) -> None:
         memo["runtimes"] = tuple(runtimes or ())
 
 
-def mcp_write_config(manifest: Any) -> dict | None:
-    """The config install resolves its MCP runtimes from: scripts and canonical targets."""
-    if manifest is None:
-        return None
-    from apm_cli.core.errors import TargetResolutionError
-    from apm_cli.models.apm_package import canonical_package_target_config
-
-    config: dict = {"scripts": getattr(manifest, "scripts", None) or {}}
-    try:
-        config.update(canonical_package_target_config(manifest))
-    except TargetResolutionError:
-        return None
-    return config
-
-
 def mcp_runtime_selection(
     project_root: Path,
     *,
     user_scope: bool,
-    decision: Any = None,
     manifest: Any = None,
     exclude: str | None = None,
     recorded: bool = False,
@@ -125,37 +195,26 @@ def mcp_runtime_selection(
     """The runtimes a run writes MCP config to: the one source install and audit read (#6655).
 
     A target-less declaration holds its entry only where the run writes it. Install
-    reads (*recorded*) the write set its MCP install resolved once this command
-    (:func:`record_mcp_write_set`). Audit resolves the same set read only and
-    silently, from install's inputs: the decision install's chain makes without a
-    ``--target`` flag (apm.yml's targets, then ``apm config target``, then project
-    auto-detection), its value as the explicit target, the canonical config of
-    *manifest*, and the deployment root as *project_root*. None (the chain cannot
+    (*recorded*) reads the write set its MCP install resolved once this command,
+    else resolves from the inputs its MCP stage recorded (a run that wrote nothing).
+    Audit resolves from :func:`audit_mcp_write_inputs` of *manifest* at the
+    deployment root. Resolution here is read only and quiet. None (the chain cannot
     decide, so that install stops before any cleanup) reads as every runtime: no
     entry is ever promised away.
     """
+    inputs = None
     if recorded:
         from apm_cli.core.invocation_memo import invocation_memo
 
-        memo = invocation_memo(_WRITE_SET)
-        if memo and "runtimes" in memo:
+        memo = invocation_memo(_WRITE_SET) or {}
+        if "runtimes" in memo:
             return memo["runtimes"]
-    if decision is None:
-        from apm_cli.core.errors import TargetResolutionError
-        from apm_cli.core.target_detection import resolve_effective_target_decision
-        from apm_cli.models.apm_package import package_target_selection
-
-        try:
-            decision = resolve_effective_target_decision(
-                project_root,
-                explicit_target=None,
-                manifest_target=None if manifest is None else package_target_selection(manifest),
-                user_scope=user_scope,
-                create_config=False,
-            )
-        except TargetResolutionError:
-            return None
-    return _resolve_silently(project_root, decision, manifest, user_scope, exclude)
+        inputs = memo.get("inputs")
+    if inputs is None:
+        inputs = audit_mcp_write_inputs(manifest, project_root, user_scope)
+    if inputs is None:
+        return None
+    return _resolve_quietly(inputs, exclude)
 
 
 class _Silent:
@@ -165,34 +224,27 @@ class _Silent:
         return lambda *args, **kwargs: None
 
 
-def _resolve_silently(
-    project_root: Path, decision: Any, manifest: Any, user_scope: bool, exclude: str | None
-) -> tuple[str, ...] | None:
-    import contextlib
-    import io
-
+def _resolve_quietly(inputs: McpWriteInputs, exclude: str | None) -> tuple[str, ...] | None:
     from apm_cli.core.scope import InstallScope
     from apm_cli.integration.mcp_integrator_install import resolve_mcp_targets
 
-    sink = io.StringIO()
     try:
-        # The gate prints through the console itself; nothing reaches the user.
-        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+        with quiet_resolution():
             targets = resolve_mcp_targets(
                 runtime=None,
                 exclude=exclude,
-                apm_config=mcp_write_config(manifest),
-                project_root=project_root,
-                user_scope=user_scope,
-                explicit_target=decision.value,
-                target_decision=decision,
-                scope=InstallScope.USER if user_scope else InstallScope.PROJECT,
+                apm_config=inputs.apm_config,
+                project_root=inputs.project_root,
+                user_scope=inputs.user_scope,
+                explicit_target=None if inputs.decision is None else inputs.decision.value,
+                target_decision=inputs.decision,
+                scope=InstallScope.USER if inputs.user_scope else InstallScope.PROJECT,
                 logger=_Silent(),
                 verbose=False,
                 console=None,
                 materialize=False,
             )
-    except Exception:  # an unloadable manifest: that install stops too
+    except Exception:  # an unloadable configuration: that install stops too
         return None
     return tuple(targets.runtimes or ())
 

@@ -1793,6 +1793,7 @@ class MCPIntegrator:
             EmptyTargetsListError,
             UnknownTargetError,
         )
+        from apm_cli.install.mcp.mcp_destinations import resolving_quietly
         from apm_cli.integration.targets import RUNTIME_TO_CANONICAL_TARGET
         from apm_cli.models.manifest_targets import manifest_target_restriction
 
@@ -1807,11 +1808,12 @@ class MCPIntegrator:
             if dropped:
                 active_csv = ", ".join(sorted(active)) or "<none>"
                 scope_label = ", scope: global" if user_scope else ""
-                _rich_info(
-                    f"Skipped MCP config for {', '.join(dropped)} "
-                    f"(active targets: {active_csv}{scope_label})",
-                    symbol="info",
-                )
+                if not resolving_quietly():  # a read-only judgment announces nothing
+                    _rich_info(
+                        f"Skipped MCP config for {', '.join(dropped)} "
+                        f"(active targets: {active_csv}{scope_label})",
+                        symbol="info",
+                    )
             return out
 
         # --- step 1: parse declared targets (fail-closed on any invalid form)
@@ -1825,11 +1827,12 @@ class MCPIntegrator:
                 EmptyTargetsListError,
                 UnknownTargetError,
             ) as exc:
-                _rich_error(
-                    "Skipping all MCP config writes -- apm.yml 'targets' field is invalid.",
-                    symbol="error",
-                )
-                _rich_error(str(exc), symbol="error")
+                if not resolving_quietly():  # a read-only judgment announces nothing
+                    _rich_error(
+                        "Skipping all MCP config writes -- apm.yml 'targets' field is invalid.",
+                        symbol="error",
+                    )
+                    _rich_error(str(exc), symbol="error")
                 _log.debug(
                     "manifest target declaration invalid; failing closed (no MCP writes)",
                     exc_info=True,
@@ -1873,10 +1876,11 @@ class MCPIntegrator:
             dropped = sorted(set(target_runtimes) - set(out))
             if dropped:
                 active_csv = ", ".join(sorted(active)) or "<none>"
-                _rich_info(
-                    f"Skipped MCP config for {', '.join(dropped)} (active targets: {active_csv}, scope: global)",
-                    symbol="info",
-                )
+                if not resolving_quietly():  # a read-only judgment announces nothing
+                    _rich_info(
+                        f"Skipped MCP config for {', '.join(dropped)} (active targets: {active_csv}, scope: global)",
+                        symbol="info",
+                    )
                 _log.debug(
                     "Active-targets gate dropped (user scope): %s (active=%s)",
                     dropped,

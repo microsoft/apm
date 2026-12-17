@@ -56,12 +56,25 @@ def _sourced(node: ast.AST | None, *, owner_module: bool) -> bool:
     return False
 
 
+# The install sites that resolve MCP targets for their own writes, and the owner.
+_RESOLVERS = {
+    _OWNER_MODULE,
+    "install/config_writes.py",
+    "install/mcp/collision_preflight.py",
+    "install/service_integration.py",
+    "integration/mcp_integrator_install.py",
+}
+
+
 def _offenders(text: str, label: str) -> list[str]:
     owner_module = label == _OWNER_MODULE
     found = []
     for node in ast.walk(ast.parse(text)):
         if isinstance(node, ast.Call):
             if _call_name(node) == _OWNER and not _owner_call_ok(node):
+                found.append(f"{label}:{node.lineno}")
+            if _call_name(node) == "resolve_mcp_targets" and label not in _RESOLVERS:
+                # A second builder of the write set (audit re-deriving install's chain).
                 found.append(f"{label}:{node.lineno}")
             for keyword in node.keywords:
                 if keyword.arg == "selected_runtimes" and not _sourced(
@@ -102,8 +115,45 @@ def test_only_the_owner_computes_the_runtime_set_install_and_audit_judge_by() ->
         "pending_mcp_verdicts(lock, root, user_scope=s, selected_runtimes=None)\n",
         # an annotated assignment
         "selected_runtimes: tuple = tuple(lock.manifest_targets)\n",
+        # r8: a second builder of the write set outside the owner
+        "runtimes = resolve_mcp_targets(runtime=None, apm_config=None, project_root=root)\n",
     ],
-    ids=["profile-names", "second-projection", "ledger-first", "literal-none", "annotated"],
+    ids=[
+        "profile-names",
+        "second-projection",
+        "ledger-first",
+        "literal-none",
+        "annotated",
+        "second-builder",
+    ],
 )
 def test_a_runtime_set_derived_outside_the_owner_is_caught(mutant: str) -> None:
     assert _offenders(mutant, "policy/ci_checks.py") == ["policy/ci_checks.py:1"]
+
+
+def test_the_read_only_resolve_announces_nothing(tmp_path: Path, capfd) -> None:
+    """r8: the gate's notices are unsaid while the held check resolves read only, and
+    said otherwise (no process-wide stream swap does the hiding)."""
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+    from apm_cli.install.mcp.mcp_destinations import quiet_resolution
+    from apm_cli.integration.mcp_integrator import MCPIntegrator
+
+    def gate() -> list[str]:
+        return MCPIntegrator._gate_project_scoped_runtimes(
+            ["claude", "codex"],
+            user_scope=False,
+            project_root=tmp_path,
+            apm_config={},
+            explicit_target=None,
+            target_decision=EffectiveTargetDecision(["claude"], "apm.yml"),
+        )
+
+    with quiet_resolution():
+        quiet = gate()
+    silent = capfd.readouterr()
+    loud = gate()
+    said = capfd.readouterr()
+
+    assert quiet == loud == ["claude"]
+    assert silent.out == silent.err == ""
+    assert "Skipped MCP config for codex" in said.out + said.err

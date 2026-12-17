@@ -224,11 +224,7 @@ def retire_unowned_mcp_writes(
         UNKNOWN_RUNTIMES
         if target_decision is None
         else mcp_runtime_selection(
-            project_root,
-            user_scope=user_scope,
-            decision=target_decision,
-            exclude=exclude,
-            recorded=True,
+            project_root, user_scope=user_scope, exclude=exclude, recorded=True
         )
     )
     from apm_cli.deps.lockfile import LockFile
