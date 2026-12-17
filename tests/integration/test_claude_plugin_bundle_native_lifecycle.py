@@ -1,0 +1,295 @@
+"""``apm install [-g] <claude-plugin bundle>`` loads its plugin-root artifacts natively (#6823).
+
+A bundle made by ``apm pack --format claude-plugin`` whose MCP server and hook
+run from ``${CLAUDE_PLUGIN_ROOT}`` loads in Claude Code only as a plugin:
+Claude sets the variable for a plugin root. Installed imperatively, the
+local-bundle trust owner decides every executable artifact by the bundle's
+content-bound key (``name#version@sha256``). An approved plugin-root artifact is
+registered natively: the plugin is copied to the bundle plugins root and
+enabled through ``extraKnownMarketplaces`` and ``enabledPlugins``. An
+unapproved one is skipped with the approve hint and nothing is registered.
+Revoking the grant, or uninstalling the bundle, retires both the registration
+and the copy.
+
+Step 1 of option B (Refs #6823): these cells are red until the owner lands.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from apm_cli.bundle.local_bundle import detect_local_bundle
+from apm_cli.security.executables import local_bundle_approval_key
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-LAW-outcome.status_matches_state"),
+]
+
+_VARIABLE = "${CLAUDE_PLUGIN_ROOT}"
+_PLUGIN = "rh-pack"
+_SERVER = "pack-mcp"
+
+
+class _World:
+    """One isolated HOME with a packed claude-plugin bundle and a consumer."""
+
+    def __init__(self, root: Path, binary: Path) -> None:
+        isolated = IsolatedApmEnvironment.create(root, base_env=dict(os.environ))
+        self.env = isolated.subprocess_env()
+        self.home = isolated.home
+        self.work = isolated.work_root
+        self.binary = str(binary)
+
+    def apm(self, cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [self.binary, *args],
+            cwd=cwd,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=180,
+            check=False,
+        )
+
+    def pack(self) -> tuple[Path, str]:
+        """A hooked claude-plugin bundle: a skill, a plugin-root hook and MCP server."""
+        source = self.work / "source"
+        (source / ".apm" / "skills" / "s").mkdir(parents=True)
+        (source / ".apm" / "skills" / "s" / "SKILL.md").write_text(
+            "---\nname: s\ndescription: marker\n---\nReply.\n", encoding="utf-8"
+        )
+        (source / ".apm" / "skills" / "s" / "server.js").write_text("// server\n", "utf-8")
+        (source / "scripts").mkdir()
+        (source / "scripts" / "start.sh").write_text("#!/bin/sh\necho hi\n", "utf-8")
+        (source / "scripts" / "start.sh").chmod(0o755)
+        (source / ".apm" / "hooks").mkdir(parents=True)
+        hook = {"type": "command", "command": f"{_VARIABLE}/scripts/start.sh"}
+        (source / ".apm" / "hooks" / "start.json").write_text(
+            json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}), encoding="utf-8"
+        )
+        server = {
+            "name": _SERVER,
+            "registry": False,
+            "transport": "stdio",
+            "command": "node",
+            "args": [f"{_VARIABLE}/skills/s/server.js"],
+        }
+        (source / "apm.yml").write_text(
+            f"name: {_PLUGIN}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
+            "targets: [claude]\ndependencies:\n  apm: []\n  mcp:\n"
+            f"    - {json.dumps(server)}\n",
+            encoding="utf-8",
+        )
+        for args in (
+            ("install", "--no-policy"),
+            ("pack", "--format", "claude-plugin", "-o", "dist"),
+        ):
+            result = self.apm(source, *args)
+            assert result.returncode == 0, _evidence(result)
+        (bundle,) = sorted((source / "dist").glob(f"{_PLUGIN}-*"))
+        info = detect_local_bundle(bundle)
+        key = local_bundle_approval_key(
+            info.package_id,
+            str(info.plugin_json.get("version") or ""),
+            info.source_dir,
+            info.lockfile,
+        )
+        return bundle, key
+
+    def project(self) -> Path:
+        project = self.work / "consumer"
+        (project / ".claude").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=project, env=self.env, check=True)
+        (project / "apm.yml").write_text(
+            "name: consumer\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8"
+        )
+        return project
+
+
+class _Scope:
+    """Project scope (a consumer) or user scope (``-g``) of one world."""
+
+    def __init__(self, world: _World, scope: str) -> None:
+        self.world = world
+        self.user = scope == "user"
+        if self.user:
+            self.root = world.home
+            self.cwd = world.work
+            self.manifest = world.home / ".apm" / "apm.yml"
+            self.manifest.parent.mkdir(parents=True, exist_ok=True)
+            self.manifest.write_text(
+                "name: user\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8"
+            )
+            (world.home / ".claude").mkdir(exist_ok=True)
+        else:
+            self.root = self.cwd = world.project()
+            self.manifest = self.root / "apm.yml"
+        self.flags = ("-g",) if self.user else ()
+
+    @property
+    def settings(self) -> Path:
+        return self.root / ".claude" / "settings.json"
+
+    def apm(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return self.world.apm(self.cwd, *args)
+
+    def install(self, bundle: Path) -> subprocess.CompletedProcess[str]:
+        return self.apm("install", *self.flags, "--no-policy", "--target", "claude", str(bundle))
+
+    def grant(self, key: str | None) -> None:
+        """Approve *key*'s hooks and MCP servers in the scope manifest; None revokes."""
+        manifest = load_yaml(self.manifest)
+        manifest["executables"] = {
+            "allow": {} if key is None else {key: {"hooks": True, "mcp": True}}
+        }
+        dump_yaml(manifest, self.manifest)
+
+
+def _evidence(result: subprocess.CompletedProcess[str]) -> str:
+    return f"exit={result.returncode}\nstdout={result.stdout}\nstderr={result.stderr}"
+
+
+def _text(result: subprocess.CompletedProcess[str]) -> str:
+    return " ".join((result.stdout + result.stderr).split())
+
+
+def _registered(settings: Path) -> Path | None:
+    """The plugin root Claude loads for ``rh-pack``, resolved only through *settings*.
+
+    Follows the observable contract: an ``enabledPlugins`` key ``rh-pack@<m>``
+    that is true, ``extraKnownMarketplaces[<m>]`` naming a directory source, and
+    that directory's catalog listing the plugin's root.
+    """
+    if not settings.is_file():
+        return None
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    enabled = [
+        key.split("@", 1)[1]
+        for key, value in (data.get("enabledPlugins") or {}).items()
+        if key.startswith(f"{_PLUGIN}@") and value is True
+    ]
+    if len(enabled) != 1:
+        return None
+    source = (data.get("extraKnownMarketplaces") or {}).get(enabled[0], {}).get("source", {})
+    if source.get("source") != "directory":
+        return None
+    marketplace = Path(source["path"])
+    if not marketplace.is_absolute():
+        marketplace = settings.parent.parent / marketplace
+    catalog = json.loads(
+        (marketplace / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8")
+    )
+    (entry,) = [plugin for plugin in catalog["plugins"] if plugin["name"] == _PLUGIN]
+    return (marketplace / entry["source"]).resolve()
+
+
+def _plugin_servers(plugin: Path) -> dict:
+    return json.loads((plugin / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+
+
+def _plugin_hook_commands(plugin: Path) -> list[str]:
+    hooks = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    return [hook["command"] for entry in hooks["SessionStart"] for hook in entry["hooks"]]
+
+
+def _unresolved(root: Path) -> list[str]:
+    """Config files under *root*, outside plugin roots, that carry the literal variable."""
+    hits = []
+    for path in sorted(root.rglob("*.json")):
+        rel = path.relative_to(root).as_posix()
+        if "plugins/" in rel or "apm_modules/" in rel or "source/" in rel:
+            continue
+        if _VARIABLE in path.read_text(encoding="utf-8", errors="replace"):
+            hits.append(rel)
+    return hits
+
+
+@pytest.fixture(params=["project", "user"])
+def scope(request: pytest.FixtureRequest, tmp_path: Path, apm_binary_path: Path) -> _Scope:
+    return _Scope(_World(tmp_path / "world", apm_binary_path), request.param)
+
+
+def test_an_approved_bundle_registers_its_plugin_root_artifacts_natively(scope: _Scope) -> None:
+    """The approved hook and MCP server load from a registered plugin root, unrendered."""
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+
+    result = scope.install(bundle)
+
+    assert result.returncode == 0, _evidence(result)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, _evidence(result)
+    assert _plugin_servers(plugin)[_SERVER]["args"] == [f"{_VARIABLE}/skills/s/server.js"]
+    assert (plugin / "skills" / "s" / "server.js").is_file()
+    assert _plugin_hook_commands(plugin) == [f"{_VARIABLE}/scripts/start.sh"]
+    assert (plugin / "scripts" / "start.sh").is_file()
+    assert _unresolved(scope.root) == []
+    assert "CLAUDE_PLUGIN_ROOT is not set" not in _text(result)
+
+
+def test_an_unapproved_bundle_registers_nothing_and_names_the_approval(scope: _Scope) -> None:
+    """Without a grant no plugin is registered or copied; the skip names ``apm approve``."""
+    bundle, key = scope.world.pack()
+    before = scope.settings.read_bytes() if scope.settings.exists() else None
+
+    result = scope.install(bundle)
+
+    text = _text(result)
+    assert _registered(scope.settings) is None, text
+    assert _SERVER in text, text
+    assert "apm approve" in text, text
+    assert key in text, text
+    assert _unresolved(scope.root) == []
+    if before is not None:
+        settings = json.loads(scope.settings.read_text(encoding="utf-8"))
+        assert not any(k.startswith(f"{_PLUGIN}@") for k in settings.get("enabledPlugins") or {})
+
+
+def test_revoking_the_grant_retires_the_registration_and_the_copy(scope: _Scope) -> None:
+    """Approve, install, revoke, install: the plugin root and its settings entries are gone."""
+    bundle, key = scope.world.pack()
+    before = json.loads(scope.settings.read_text()) if scope.settings.exists() else {}
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    plugin = _registered(scope.settings)
+    assert plugin is not None
+
+    scope.grant(None)
+    result = scope.apm("install", *scope.flags, "--no-policy")
+
+    assert result.returncode == 0, _evidence(result)
+    assert _registered(scope.settings) is None, _evidence(result)
+    assert not plugin.exists()
+    after = json.loads(scope.settings.read_text(encoding="utf-8"))
+    for section in ("enabledPlugins", "extraKnownMarketplaces"):
+        assert after.get(section, {}) == before.get(section, {}), section
+
+
+def test_uninstalling_the_bundle_retires_the_registration_and_the_copy(scope: _Scope) -> None:
+    """Approve, install, uninstall: Claude's settings are back to their pre-install state."""
+    bundle, key = scope.world.pack()
+    before = json.loads(scope.settings.read_text()) if scope.settings.exists() else {}
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    plugin = _registered(scope.settings)
+    assert plugin is not None
+
+    result = scope.apm("uninstall", *scope.flags, str(bundle))
+
+    assert result.returncode == 0, _evidence(result)
+    assert _registered(scope.settings) is None
+    assert not plugin.exists()
+    after = json.loads(scope.settings.read_text(encoding="utf-8"))
+    for section in ("enabledPlugins", "extraKnownMarketplaces"):
+        assert after.get(section, {}) == before.get(section, {}), section
