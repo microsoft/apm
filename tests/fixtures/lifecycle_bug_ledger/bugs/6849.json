@@ -1,0 +1,18 @@
+{
+  "issue": 6849,
+  "pr": 6849,
+  "fixed_in": "Unreleased",
+  "summary": "VerdictStage.remember promised one computation per attempt, but it checked and then computed outside its lock, so parallel workers each ran the same includeIf git config probe. apm update spawned git config 7 or 8 times per run, and the count budget was not deterministic. One caller now computes each key while the others wait.",
+  "failure_modes": [
+    "idempotency"
+  ],
+  "properties": [
+    "portability.byte_deterministic"
+  ],
+  "regression_tests": [
+    "tests/unit/deps/test_commit_listing_memo.py::test_concurrent_callers_of_one_key_compute_it_once",
+    "tests/integration/test_perf_update_counts_determinism.py::test_update_gives_identical_network_counts_on_five_fresh_worlds"
+  ],
+  "why_missed": "the count budgets ran each journey once and allowed 5 percent slack, so a race that changed git.config by one spawn between runs stayed inside the budget; no cell ran a journey twice and compared counts",
+  "negative_control": "tests/integration/test_perf_update_counts_determinism.py::test_a_forced_ref_listing_fallback_is_recorded_with_its_reason (a forced fallback still moves the counts and is named)"
+}

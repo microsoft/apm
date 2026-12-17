@@ -32,6 +32,14 @@ With the gate on, an unapproved executable is **parked**: `apm install`
 succeeds, skips it and says so. If the block does not exist yet, `apm approve`
 creates it and lists every other package that will be parked from then on.
 
+In an interactive terminal, `apm install` asks `Trust <package>? [y/N]` for
+each package it would park, before deploying anything from it. The progress
+display pauses while the question is on screen. Answering `y` saves the
+approval to your personal config, pinned to the fingerprints listed above the
+question, and deploys the executables in the same install; answering `n`
+parks them. Non-interactive runs (CI, `APM_NON_INTERACTIVE`, no terminal on
+stdin) never ask: they park and print the `apm approve` command.
+
 Two cases are held back even without the gate: an MCP server that comes from
 a transitive package and defines its own command, registry or overrides, and
 `bin/` executables in non-interactive runs such as CI.

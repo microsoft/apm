@@ -15,21 +15,27 @@ from pathlib import Path
 _RENDERED = "rendered"  # overlay state: the revision each package's personal files hold
 
 
-def package_revision(dep) -> str:
-    """The locked revision a package's outputs are rendered from: commit and content."""
+def package_revision(dep, personal=()) -> str:
+    """The locked revision a package's personal outputs are rendered from: commit and
+    content, and the personal harnesses they were rendered for (#6616), so a note left
+    by another selection never proves this one's files."""
     commit = getattr(dep, "resolved_commit", None) or ""
-    return f"{commit}:{getattr(dep, 'content_hash', None) or ''}"
+    selection = ",".join(sorted({str(name) for name in personal}))
+    return f"{commit}:{getattr(dep, 'content_hash', None) or ''}|{selection}"
 
 
-def note_rendered(project_root: Path, dependencies) -> None:
-    """Record every one of *dependencies* as rendered at its locked revision."""
-    _save(project_root, {str(key): package_revision(dep) for key, dep in dependencies.items()})
+def note_rendered(project_root: Path, dependencies, personal=()) -> None:
+    """Record every one of *dependencies* as rendered at its locked revision for *personal*."""
+    _save(
+        project_root,
+        {str(key): package_revision(dep, personal) for key, dep in dependencies.items()},
+    )
 
 
-def note_committed_revisions(project_root: Path, *, deployed: frozenset[str]) -> None:
+def note_committed_revisions(project_root: Path, *, deployed: frozenset[str], personal=()) -> None:
     """Advance the note for the packages this committed run *deployed* (#6616): an
-    untouched package keeps the revision its personal files still hold (a named
-    install never renders another package), and a package gone from the lock loses
+    untouched package keeps the revision and selection its personal files still hold (a
+    named install never renders another package), and a package gone from the lock loses
     its note. An unreadable lock notes nothing, so a later replay still declines.
     cost: one lock read and, when the note changes, one state write, on committed runs
     with personal targets only."""
@@ -43,7 +49,7 @@ def note_committed_revisions(project_root: Path, *, deployed: frozenset[str]) ->
         return
     held = _rendered(project_root)
     table = {
-        str(key): package_revision(dep) if key in deployed else held.get(str(key))
+        str(key): package_revision(dep, personal) if key in deployed else held.get(str(key))
         for key, dep in lock.dependencies.items()
     }
     _save(project_root, {key: rev for key, rev in table.items() if rev is not None})

@@ -1,0 +1,80 @@
+"""Ask the executable trust question where the gate decides, before deploying (#6802).
+
+An interactive ``apm install`` asks ``Trust <package>?`` at the moment the trust
+gate would park a package's executables, before any of that package is
+written. A "yes" is saved to the personal config and the package is judged
+again against the refreshed approval map, so the approved hook deploys in the
+same run, pinned to the definition the question listed. A "no" leaves the gate
+verdict as it was: the executables stay parked. Non-interactive runs never
+ask here; the post-loop gate reports them as before.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from typing import Any
+
+
+def _interactive() -> bool:
+    if os.environ.get("APM_NON_INTERACTIVE") or os.environ.get("CI"):
+        return False
+    return hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
+
+
+def not_yet_asked(ctx: Any) -> list[Any]:
+    """Blocked executables whose package was not already asked at its gate.
+
+    InstallContext always carries ``trust_asked``; getattr only spares test doubles.
+    """
+    asked = getattr(ctx, "trust_asked", ())
+    return [d for d in ctx.blocked_executables if d.package_name not in asked]
+
+
+def ask_trust_before_deploying(
+    ctx: Any, package_name: str, package_info: Any, allow_executables: Any, *, read_only: bool
+) -> Any:
+    """Return the approval map to judge *package_name* by, asking first when it would park."""
+    asked = getattr(ctx, "trust_asked", None)
+    if (
+        asked is None
+        or read_only
+        or getattr(ctx, "dry_run", False)
+        or package_name in asked
+        or not _interactive()
+    ):
+        return allow_executables
+    from .exec_gate import check_executable_approval
+
+    blocked = ctx.blocked_executables
+    before = len(blocked)
+    check_executable_approval(package_name, package_info, allow_executables, ctx=ctx)
+    pending = blocked[before:]
+    del blocked[before:]  # the real verdict below records the package again
+    if not pending:
+        return allow_executables
+    asked.add(package_name)
+
+    from apm_cli.security.executables import (
+        load_user_executables,
+        prompt_executable_approval,
+        save_user_executables,
+    )
+
+    policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
+    recommend = tuple(getattr(getattr(policy, "executables", None), "recommend", None) or ())
+    allow_exec, deny_exec = load_user_executables()
+    updated = prompt_executable_approval(pending, allow_executables=allow_exec, recommend=recommend)
+    if not updated or updated == allow_exec:
+        return allow_executables
+    save_user_executables(updated, deny_exec)
+    if ctx.logger:
+        from apm_cli import config
+
+        ctx.logger.info(f"Updated {config.CONFIG_FILE}.", symbol="info")
+    from .template import effective_allow_map
+
+    # The approval is part of the trust context now: rebuild it, then judge again.
+    ctx.exec_trust_ctx = None
+    ctx.exec_allow_map = None
+    return effective_allow_map(ctx)

@@ -319,3 +319,286 @@ def test_several_onedrive_tenants_never_abort_discovery_through_another_dynamic_
     assert found.get("copilot-cowork") == ("unsupported" if cowork else None), found
     assert found.get(".claude/skills/kept") == "supported", found
     assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
+
+
+def test_an_outside_env_root_is_read_only_through_the_harness_layout(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6784 (QL): a mis-set HERMES_HOME such as /opt costs a few listings of the known
+    layout (<root>/skills/*), never a walk of the rest of the root."""
+    opt = tmp_path / "opt"
+    skill = opt / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    deep = opt / "unrelated"
+    for depth in range(30):
+        deep = deep / f"d{depth}"
+    deep.mkdir(parents=True)
+    for index in range(50):
+        (opt / f"file{index}.txt").write_text("x", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(opt))
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    listed: list[Path] = []
+    real_iterdir = Path.iterdir
+
+    def recording_iterdir(self: Path):
+        listed.append(self)
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", recording_iterdir)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    under_opt = [path.relative_to(opt).as_posix() for path in listed if path.is_relative_to(opt)]
+    assert set(under_opt) <= {"skills", "skills/demo"}, under_opt
+    # By the dependency path: CI redacts an outside root's finding path (GITHUB_ACTIONS).
+    found = {
+        f["dependency"]["path"]: f["status"]
+        for f in report["findings"]
+        if f["dependency"] and f["dependency"]["path"].startswith(opt.as_posix())
+    }  # package_entry spells a global dependency path with forward slashes
+    assert found == {skill.as_posix(): "supported"}, report["findings"]
+    # Discovery is read-only: no manifest is written and the skill keeps its bytes.
+    assert not (home / "apm.yml").exists()
+    assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
+
+
+@pytest.mark.parametrize("variable", ["CLAUDE_CONFIG_DIR", "CODEX_HOME"])
+def test_an_outside_env_root_admits_its_skills_only(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    """#6784 (QL): an env root outside the home folder is read through its skills
+    layout only; its rules, agents, commands and hooks are never listed or recorded."""
+    outside = tmp_path / "outside"
+    skill = outside / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    for folder in ("rules", "agents", "commands", "hooks"):
+        (outside / folder).mkdir()
+        (outside / folder / "other.md").write_text("# other\n", encoding="utf-8")
+    monkeypatch.setenv(variable, str(outside))
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    listed: list[Path] = []
+    real_iterdir = Path.iterdir
+
+    def recording_iterdir(self: Path):
+        listed.append(self)
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", recording_iterdir)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    under = {
+        path.relative_to(outside).as_posix() for path in listed if path.is_relative_to(outside)
+    }
+    assert under <= {"skills", "skills/demo"}, under
+    recorded = [f["status"] for f in report["findings"] if f["status"] == "supported"]
+    assert recorded == ["supported"], report["findings"]
+    # Discovery is read-only: no manifest is written and the skill keeps its bytes.
+    assert not (home / "apm.yml").exists()
+    assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
+
+
+def test_an_env_root_that_is_a_junction_is_refused(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6784: a configured root that is a link of any kind is refused, including a
+    Windows junction, which ``Path.is_symlink`` does not report (simulated here)."""
+    real = tmp_path / "real-hermes"
+    skill = real / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    link = tmp_path / "hermes"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a directory link")
+    monkeypatch.setenv("HERMES_HOME", str(link))
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)  # a junction's answer
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    assert [f for f in report["findings"] if f["status"] == "supported"] == [], report
+    named = [f["reason"] for f in report["findings"] if f["reason"].startswith("hermes ")]
+    assert len(named) == 1 and named[0].endswith("is not a real directory"), named
+    # Discovery is read-only: no manifest is written and the skill keeps its bytes.
+    assert not (home / "apm.yml").exists()
+    assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
+
+
+def test_one_skill_reached_through_an_alias_of_home_is_recorded_once(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6784 review: HERMES_HOME=/alias/.claude with /alias -> HOME reaches HOME's own
+    claude skill a second time. Both paths pass their own checks, and the one source is
+    recorded once, so --apply never refuses it as an install-identity collision."""
+    skill = home / ".claude" / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(home, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a directory link")
+    monkeypatch.setenv("HERMES_HOME", str(alias / ".claude"))
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    assert [f for f in report["findings"] if f["status"] == "unsafe"] == [], report["findings"]
+    assert len(report["additions"]) == 1, report["findings"]
+    assert Path(report["additions"][0]["path"]).resolve() == skill.resolve(), report["additions"]
+    # Discovery is read-only: no manifest is written and the skill keeps its bytes.
+    assert not (home / "apm.yml").exists()
+    assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
+
+
+def test_an_env_root_inside_the_project_is_left_to_the_project_scan(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6784 (QL): an env root inside the project is named once as left to the project
+    scan, never recorded at user scope too; the project scan records its skill once."""
+    project = tmp_path / "project"
+    skill = project / ".claude" / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(project / ".claude"))
+    monkeypatch.chdir(project)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    named = [f for f in report["findings"] if f["reason"].startswith("claude ")]
+    assert [f["status"] for f in named] == ["unsupported"], report["findings"]
+    assert named[0]["reason"].endswith("is inside the project, so it is left to the project scan")
+    assert "not scanned" not in named[0]["reason"], named
+    assert report["additions"] == [], report["additions"]
+    project_report = discover(project, project / "apm.yml", user_scope=False)
+    recorded = [f for f in project_report["findings"] if f["path"] == ".claude/skills/demo"]
+    assert [f["status"] for f in recorded] == ["supported"], project_report["findings"]
+    # Discovery is read-only: no manifest is written and the skill keeps its bytes.
+    assert not (home / "apm.yml").exists() and not (project / "apm.yml").exists()
+    assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
+
+
+_LOCK_OWNING_DEMO = (
+    "lockfile_version: '1'\ngenerated_at: '2025-01-01T00:00:00Z'\ndependencies:\n"
+    "  - repo_url: org/pkg\n    deployed_files:\n      - .agents/skills/demo\n"
+)
+
+
+def _alias(tmp_path: Path, home: Path) -> Path:
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(home, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a directory link")
+    return alias
+
+
+def _cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+
+def test_an_escaping_link_stays_unsafe_beside_an_outside_root_notice(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6838 review (:151): a configured root that is itself an escaping link under
+    another admitted root keeps its 'unsafe' finding; the outside-root notice never
+    overwrites it, so --apply still refuses."""
+    hermes = tmp_path / "mnt" / "hermes"
+    (hermes / "skills").mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    escaped = hermes / "skills" / "escaped"
+    try:
+        escaped.symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a directory link")
+    monkeypatch.setenv("HERMES_HOME", str(hermes))
+    monkeypatch.setenv("CODEX_HOME", str(escaped))
+    _cwd(tmp_path, monkeypatch)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    assert [f["status"] for f in report["findings"] if f["status"] == "unsafe"] == ["unsafe"], (
+        report["findings"]
+    )
+    assert report["additions"] == []
+    assert not (home / "apm.yml").exists()
+
+
+def test_a_ledger_owned_skill_reached_through_an_alias_stays_managed(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6838 review (:365): ~/.agents/skills/demo is owned by the ledger; reached again
+    through /alias -> HOME it is still owned, so --apply adds no dependency for it."""
+    skill = home / ".agents" / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    (home / "apm.lock.yaml").write_text(_LOCK_OWNING_DEMO, encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(_alias(tmp_path, home) / ".agents"))
+    _cwd(tmp_path, monkeypatch)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    assert report["additions"] == [], report["findings"]
+    assert [f for f in report["findings"] if f["status"] == "supported"] == []
+    assert not (home / "apm.yml").exists()
+    assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
+
+
+def test_nested_package_roots_reached_through_an_alias_are_refused(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6838 review (:417): .claude/skills/parent and, through /alias -> HOME,
+    parent/runtime/skills/child are physically nested package roots: both are refused."""
+    parent = home / ".claude" / "skills" / "parent"
+    child = parent / "runtime" / "skills" / "child"
+    child.mkdir(parents=True)
+    (parent / "SKILL.md").write_bytes(_SKILL_BODY)
+    (child / "SKILL.md").write_bytes(_SKILL_BODY)
+    alias = _alias(tmp_path, home)
+    monkeypatch.setenv("HERMES_HOME", str(alias / ".claude" / "skills" / "parent" / "runtime"))
+    _cwd(tmp_path, monkeypatch)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    assert report["additions"] == [], report["findings"]
+    overlapping = [f for f in report["findings"] if "Overlapping" in f["reason"]]
+    assert len(overlapping) == 2, report["findings"]
+    assert not (home / "apm.yml").exists()
+
+
+def test_a_plain_world_reports_what_its_aliased_twin_reports(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Negative control: the same skills and ledger with no alias give the same
+    statuses and additions as before (managed stays managed, a free skill is added)."""
+    owned = home / ".agents" / "skills" / "demo"
+    free = home / ".claude" / "skills" / "free"
+    for folder in (owned, free):
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_bytes(_SKILL_BODY)
+    (home / "apm.lock.yaml").write_text(_LOCK_OWNING_DEMO, encoding="utf-8")
+    _cwd(tmp_path, monkeypatch)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    statuses = {f["path"]: f["status"] for f in report["findings"]}
+    assert statuses.get(".agents/skills/demo") == "managed", statuses
+    assert statuses.get(".claude/skills/free") == "supported", statuses
+    assert len(report["additions"]) == 1, report["additions"]
+    assert not (home / "apm.yml").exists()
+    assert (free / "SKILL.md").read_bytes() == _SKILL_BODY
