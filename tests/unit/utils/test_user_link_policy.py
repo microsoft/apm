@@ -625,15 +625,18 @@ def test_a_g_link_verdict_is_about_the_exact_chain_it_judged(
     real_lstat = os.lstat
     replaced = []
     deleting = []
+    fresh = tmp_path / "hop.new"
 
     def lstat(path, *args, **kwargs):
         # While the delete runs, every read of the hop is followed by a new link to the
-        # same target: no two reads see the same link, whatever reads it first.
+        # same target: no two reads see the same link, whatever reads it first. The new
+        # link is made before the old one goes, so it never reuses the old inode (Linux
+        # filesystems hand a freed inode straight back).
         result = real_lstat(path, *args, **kwargs)
         if deleting and os.fspath(path) == str(hop):
-            replaced.append(True)
-            hop.unlink()
-            hop.symlink_to(dotfiles, target_is_directory=True)
+            fresh.symlink_to(dotfiles, target_is_directory=True)
+            os.replace(fresh, hop)
+            replaced.append((result.st_ino, real_lstat(hop).st_ino))
         return result
 
     monkeypatch.setattr(os, "lstat", lstat)
@@ -646,7 +649,7 @@ def test_a_g_link_verdict_is_about_the_exact_chain_it_judged(
         deleting.clear()
         memo = invocation_memo("path-security-followed-user-link") or {}
         assert not [key for key in memo if key[0] == str(claude)]
-    assert replaced
+    assert replaced and all(old != new for old, new in replaced), replaced
     assert _tree(dotfiles) == before
 
 
