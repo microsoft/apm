@@ -116,6 +116,9 @@ def _drop_pick(dep: DependencyReference) -> None:
     """Forget a pass's diamond pick; the next pass reapplies any pick it forces."""
     dep.range_pick = dep.range_tag = dep.range_sha = None
     dep.range_constraint = dep.range_parent = None
+    # A same-repository child pins its parent's commit for the pass that chose it
+    # (same_repo_pin); a later pass must not fetch that release (Copilot :118).
+    dep.fetch_commit = None
 
 
 class ImmutableRequirements:

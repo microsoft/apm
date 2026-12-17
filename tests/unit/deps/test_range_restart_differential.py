@@ -260,9 +260,11 @@ def test_the_oracle_sees_a_dropped_carried_constraint(tmp_path) -> None:
 def test_a_restart_drops_the_discarded_passes_pick_annotations() -> None:
     """#6797 (Copilot immutable_requirements:533): a cached parent manifest keeps its
     dependency objects across restarts. Restoring the declared ranges also drops the
-    pass's diamond pick (release, tag, commit, constraint, parent), so a final single
-    range never materializes or records a discarded diamond's pick."""
+    pass's diamond pick (release, tag, commit, constraint, parent) and any same-repository
+    child's commit pin, so a final single range never materializes or records a
+    discarded release."""
     from apm_cli.deps.immutable_requirements import ImmutableRequirements
+    from apm_cli.drift import build_download_ref
     from apm_cli.models.dependency.reference import DependencyReference
 
     requirements = ImmutableRequirements("consumer")
@@ -270,10 +272,17 @@ def test_a_restart_drops_the_discarded_passes_pick_annotations() -> None:
     edge.range_pick, edge.range_tag, edge.range_sha = "1.0.0", "v1.0.0", "a" * 40
     edge.range_constraint = "<2.0.0"
     edge.range_parent = DependencyReference.parse("org/a#v2.0.0")
+    # A same-repository child pinned the discarded release's commit (Copilot :118).
+    edge.fetch_commit = "b" * 40
     requirements.pinned("org/b", (edge,), False)
 
     requirements.restore_declared()
 
-    picked = (edge.range_pick, edge.range_tag, edge.range_sha)
-    assert (*picked, edge.range_constraint, edge.range_parent) == (None,) * 5
+    picked = (edge.range_pick, edge.range_tag, edge.range_sha, edge.fetch_commit)
+    assert (*picked, edge.range_constraint, edge.range_parent) == (None,) * 6
     assert edge.reference == ">=1.0.0"
+    # The next pass's selection (B@2, no pick) is fetched by its own tag, never the
+    # discarded B@1's retained commit.
+    edge.reference = "v2.0.0"
+    fetched = build_download_ref(edge, None, update_refs=False, ref_changed=False)
+    assert fetched.reference == "v2.0.0"

@@ -9,7 +9,7 @@
   "properties": [
     "resolution.highest_release_satisfying_every_range"
   ],
-  "why_missed": "diamonds only covered agreeing ranges and the empty intersection; the outcome oracle checked the picked version, never the materialized commit against the lock's resolved_commit and any literal pin, nor the egress order (a policy-denied origin listed before its refusal), so an equal-version tag at another commit and a pre-policy tag listing both passed; the replay oracle never varied a literal lock row's manifest version against its tag, so a replayed range pick that carried the manifest's version (1.0.0 for v1.5.0) passed (Copilot :524)",
+  "why_missed": "diamonds only covered agreeing ranges and the empty intersection; the outcome oracle checked the picked version, never the materialized commit against the lock's resolved_commit and any literal pin, nor the egress order (a policy-denied origin listed before its refusal), so an equal-version tag at another commit and a pre-policy tag listing both passed; the replay oracle never varied a literal lock row's manifest version against its tag, so a replayed range pick that carried the manifest's version (1.0.0 for v1.5.0) passed (Copilot :524); the restart oracle checked only the range annotations, never the fetch pin a pick leaves behind (Copilot immutable_requirements:118)",
   "regression_tests": [
     "tests/lifecycle/scenarios/test_graph_version.py::test_a_diamond_one_release_satisfies_installs_the_highest_common_release",
     "tests/lifecycle/scenarios/test_graph_version.py::test_a_deeper_range_that_excludes_the_root_pick_selects_it_again_lower",
