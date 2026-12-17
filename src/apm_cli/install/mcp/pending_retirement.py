@@ -88,11 +88,15 @@ def retire_pending_mcp_rows(
     hashes = DeploymentLedgerCodec.mcp_native_hashes(written)
     settled: dict[str, builtins.set] = {}
     for runtime in filter_excluded_mcp_runtimes(sorted(pending), exclude):
+        shared = _owned_by_active_peers(written, runtime, pending[runtime], user_scope)
         for name in sorted(pending[runtime]):
             content_hash = hashes.get(runtime, {}).get(name)
             if content_hash is None:
                 continue
-            if _retire(name, runtime, content_hash, written, project_root, user_scope, logger):
+            if name in shared:
+                # A peer writing the same file claims the entry now: only the row is obsolete.
+                settled.setdefault(runtime, set()).add(name)
+            elif _retire(name, runtime, content_hash, written, project_root, user_scope, logger):
                 settled.setdefault(runtime, set()).add(name)
     if settled:
         _drop_rows(written, lock_path, hashes, settled)
@@ -123,7 +127,8 @@ def pending_mcp_verdicts(
             existing = _existing_servers(client, None) if names else {}
         except (ValueError, OSError):
             continue
-        for name in sorted(names):
+        shared = _owned_by_active_peers(lock, runtime, names, user_scope)
+        for name in sorted(names - shared):
             stored = lock.mcp_configs.get(name)
             if _native_config_key(client, name, stored_config=stored) not in existing:
                 continue
@@ -134,6 +139,17 @@ def pending_mcp_verdicts(
             display = _display(runtime, project_root, user_scope)
             verdicts.append((runtime, name, display, not conflicts))
     return verdicts
+
+
+def _owned_by_active_peers(
+    lock: LockFile, runtime: str, names: Iterable[str], user_scope: bool
+) -> builtins.set:
+    """Pending *names* a runtime sharing *runtime*'s config file claims, so they stay."""
+    from apm_cli.install.mcp.ownership import names_owned_by_active_peers
+
+    return names_owned_by_active_peers(
+        runtime, set(names), lock.mcp_target_servers, user_scope=user_scope
+    )
 
 
 def _retire(

@@ -303,7 +303,11 @@ def compare_native_mcp_connection(
     if _pending_retirement(client, name, stored_config, native, native_hash, removal=removal):
         # A claim the declaration no longer targets (#4864): only the fingerprint of
         # what APM wrote there proves it, never a render of the current declaration.
-        matches_baseline = proves_managed_fingerprint(
+        # A masked fingerprint hid the resolved values, so it cannot show they were
+        # not edited: the entry is kept and reported, as receipt retirement does.
+        from apm_cli.install.mcp.fingerprint import is_masked_fingerprint
+
+        matches_baseline = not is_masked_fingerprint(native_hash) and proves_managed_fingerprint(
             client, client.managed_server_config(native), native_hash
         )
     elif managed and isinstance(stored_config, dict):

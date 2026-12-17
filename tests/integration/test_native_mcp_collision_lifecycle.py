@@ -1818,6 +1818,40 @@ def test_a_shared_mcp_json_handed_from_claude_to_copilot_is_not_kept(
     assert "notes" in scenario.servers("claude")
 
 
+def test_a_pending_retirement_never_removes_an_entry_a_shared_file_peer_claims(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """After a refused claude deselection, the user removes the leftover and the
+    original server deploys through copilot, which writes the same .mcp.json entry.
+    Claude's pending row is obsolete: the install that deploys copilot settles it
+    and keeps the entry copilot just wrote, and a repeat install converges."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if scenario.user_scope:
+        pytest.skip("claude and copilot share a native MCP file only at project scope")
+    _refuse_deselection(scenario, {"url": _PERSONAL})
+    config = scenario.path("claude")
+    data = json.loads(config.read_text(encoding="utf-8"))
+    del data["mcpServers"]["notes"]
+    config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest["targets"] = ["claude", "codex", "copilot"]
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    scenario.declare([{**_http(), "targets": ["copilot"]}])
+
+    deployed = scenario.install(targets="claude,codex,copilot")
+
+    output = deployed.stdout + deployed.stderr
+    assert deployed.returncode == 0, output
+    assert "Removed stale MCP server 'notes' from .mcp.json" not in output, output
+    assert scenario.servers("claude")["notes"]["url"] == _http()["url"]
+    assert scenario.lock().mcp_target_servers.get("copilot") == ["notes"]
+    before = config.read_bytes()
+    _success(scenario.install(targets="claude,codex,copilot"))
+    assert config.read_bytes() == before
+    _success(scenario.audit())
+
+
 def test_a_dropped_claim_is_reported_without_this_machine_s_records(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
