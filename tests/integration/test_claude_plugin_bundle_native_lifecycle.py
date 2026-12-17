@@ -566,3 +566,64 @@ def test_a_native_install_in_a_fresh_directory_bootstraps_apm_yml(
     removed = world.apm(project, "uninstall", str(bundle))
     assert removed.returncode == 0, _evidence(removed)
     assert _registered(project / ".claude" / "settings.json") is None
+
+
+def _state(scope: _Scope) -> dict[str, str]:
+    """sha256 of every file the registration owns: scope tree (no apm_modules) and receipt."""
+    files = {}
+    for path in sorted(scope.root.rglob("*")):
+        rel = path.relative_to(scope.root).as_posix()
+        if path.is_file() and not rel.startswith(("apm_modules/", ".apm/cache", "cache/")):
+            files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    receipt = scope.receipt()
+    files["<receipt>"] = (
+        hashlib.sha256(receipt.read_bytes()).hexdigest() if receipt.is_file() else ""
+    )
+    return files
+
+
+@_SCOPES
+def test_reinstalling_the_same_bundle_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """QL D4 (5): a second install of the same approved bundle is a no-op: the copy, the
+    registration, the receipt and the lockfile keep their bytes, and the plugin stays listed."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    before = _state(scope)
+
+    again = scope.install(bundle)
+
+    assert again.returncode == 0, _evidence(again)
+    assert _registered(scope.settings) is not None, _evidence(again)
+    changed = sorted(
+        k for k in set(before) | set(_state(scope)) if before.get(k) != _state(scope).get(k)
+    )
+    assert changed == [], f"a repeated install churned {changed}: {_evidence(again)}"
+
+
+@_SCOPES
+def test_frozen_and_audit_replay_a_native_registration_without_refusing(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """QL D4 (5): ``install --frozen`` replays the registered bundle and (project scope)
+    ``audit --ci`` passes;
+    neither refuses the native registration nor changes a byte of it."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    before = _state(scope)
+
+    frozen = scope.apm("install", *scope.flags, "--frozen", "--no-policy", "--target", "claude")
+    # apm audit has no user scope (no -g): its replay is a project check.
+    audit = None if scope.user else scope.apm("audit", "--ci", "--no-policy")
+
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert _registered(scope.settings) is not None, _evidence(frozen)
+    assert audit is None or audit.returncode == 0, _evidence(audit)
+    after = _state(scope)
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    assert changed == [], f"a replay churned {changed}: {_evidence(frozen)}"
