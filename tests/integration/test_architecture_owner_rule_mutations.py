@@ -6842,6 +6842,25 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         intent="Bin admission reads stdout's TTY itself instead of the owner's pinned verdict.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-mcp-env-prompt-owner",
+        rule_id="mutation_writes.mcp_env_prompt_owner",
+        path="src/apm_cli/adapters/client/codex.py",
+        old='        default_github_env = {"GITHUB_TOOLSETS": "context", "GITHUB_DYNAMIC_TOOLSETS": "1"}\n',
+        new=(
+            "        from apm_cli.utils import interactive\n\n"
+            '        default_github_env = {"GITHUB_TOOLSETS": interactive.prompt("GITHUB_TOOLSETS")}\n'
+        ),
+        intent="An unlisted adapter asks through interactive.prompt without the prompt owner's gate.",
+    ),
+    MutationCase(
+        guard_id="hooks-integrations-mcp-env-prompt-owner",
+        rule_id="mutation_writes.mcp_env_prompt_owner",
+        path="src/apm_cli/install/trust_question.py",
+        old="    return trust_prompt_allowed()\n",
+        new="    import sys\n\n    return sys.stdin.isatty()\n",
+        intent="The install trust question reads stdin's TTY itself instead of trust_prompt_allowed.",
+    ),
+    MutationCase(
         guard_id="transport-platform-userinfo-redaction-owner",
         rule_id="transport-platform-userinfo-redaction-owner",
         path="src/apm_cli/core/plugin_manifest.py",
