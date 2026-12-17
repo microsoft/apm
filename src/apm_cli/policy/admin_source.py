@@ -778,7 +778,8 @@ def _below_row(
         rows.append(layer_row(below.source or override, below, "--policy"))
     elif not user_scope:
         rows.append(layer_row(below.source or "none", below, "project discovery"))
-    elif below.outcome != "absent":
+    elif below.outcome != "absent" or below.explicit:
+        # A configured key that fails to load is still the layer, shown with its failure.
         rows.append(layer_row(below.source or "none", below, "user key"))
     return rows
 
