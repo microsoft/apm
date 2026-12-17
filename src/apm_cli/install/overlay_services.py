@@ -36,6 +36,10 @@ def team_service_decision(ctx, decision, package):
         names = [*(decision.canonical_targets or ()), *(n for n in names if n != "all")]
     # The run's team (declared, or inferred for this run) through its one owner (#6616).
     split = split_against_team(ctx, package, names or None)
+    if split.mode == "inferred" and not decision.from_flag:
+        # Config, detection or a service-only re-resolution gives way to the whole
+        # inferred team, possibly an explicit empty set (#6616): never unrestricted.
+        return EffectiveTargetDecision(sorted(split.declared or ()), split.source)
     outside = {*split.outside, *(getattr(ctx, "personal_targets", ()) or ())}
     # A service-only target (intellij) is judged through its primitive profile (copilot,
     # #6608 8eVL): a personal profile never puts its service records in the team lock.
@@ -46,9 +50,11 @@ def team_service_decision(ctx, decision, package):
     if kept:
         return EffectiveTargetDecision(kept, decision.source)
     if split.mode == "inferred":
-        # The team set, possibly empty, never config or detection again (#6616): a
-        # personal harness never reaches a shared MCP/LSP file or the team lock.
-        return EffectiveTargetDecision(sorted(split.team), split.source or decision.source)
+        # The team's whole set (--target narrowed only the run), possibly empty, never
+        # config or detection again (#6616): no personal harness in a shared file or lock.
+        return EffectiveTargetDecision(
+            sorted(split.declared or ()), split.source or decision.source
+        )
     from apm_cli.core.target_detection import resolve_package_target_decision
 
     return resolve_package_target_decision(
