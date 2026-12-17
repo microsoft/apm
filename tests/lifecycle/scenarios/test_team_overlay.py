@@ -2763,6 +2763,7 @@ def test_force_still_refreshes_an_untracked_personal_rule_apm_wrote(tmp_path: Pa
     assert rule.read_bytes() != old and b"Also q." in rule.read_bytes(), args
 
 
+@pytest.mark.lifecycle_smoke  # pinned after the t4b #6840 regression (bisect 06d56868)
 @pytest.mark.parametrize("enforcement", ["block", "warn", "off"])
 def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(
     tmp_path: Path, enforcement: str
@@ -2843,6 +2844,7 @@ def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(
     assert len(named) == 1 and "unmanaged_files: deny" in named[0], (named, args)
 
 
+@pytest.mark.lifecycle_smoke  # pinned after the t4b #6840 regression (bisect 06d56868)
 @pytest.mark.parametrize("policy", ["none", "deny"])
 @pytest.mark.parametrize("copy", ["identical", "edited"])
 def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(
@@ -3093,6 +3095,7 @@ def test_a_package_move_rebinds_the_teams_unchanged_skill_to_the_new_owner(
     assert again.returncode == 0, (args, _args(bob, again))
 
 
+@pytest.mark.lifecycle_smoke  # pinned after the t4b #6840 regression (bisect 06d56868)
 @pytest.mark.parametrize("promote", ["targets-add", "manifest-edit"])
 def test_widening_the_team_skips_an_edited_personal_file_and_names_it_once(
     tmp_path: Path, promote: str
