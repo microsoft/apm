@@ -130,6 +130,11 @@ class TightenNote(UserWarning):
     """A counter is under its budget by more than the slack."""
 
 
+# Each journey's in-process ref listings that ran git instead, by reason: not a
+# budget row, named in an over-budget message so a +1 ls-remote says why.
+_FALLBACKS: dict[str, dict[str, int]] = {}
+
+
 @pytest.fixture(scope="module")
 def journey_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
     """Run every journey once, in order; each journey's result, lockfile and counters."""
@@ -166,6 +171,7 @@ def _run_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             )
             locked = (project / "apm.lock.yaml").is_file()
             runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
+            _FALLBACKS[journey] = counts.get("fallbacks", {})
 
         world.clear_cache()
         checkout()
@@ -891,6 +897,9 @@ def _assert_within_budget(
         warnings.warn(note, TightenNote, stacklevel=1)
     if any(line.split(" ", 2)[1].startswith("fs.files_written") for line in over if " " in line):
         over = [*over, "files written:", *sorted(written)]
+    fallbacks = _FALLBACKS.get(journey)
+    if over and fallbacks:
+        over.append(f"{journey} in-process ref listings that ran git instead: {fallbacks}")
     assert not over, "count budget exceeded:\n" + "\n".join(over)
 
 

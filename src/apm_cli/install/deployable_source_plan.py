@@ -12,7 +12,7 @@ import os
 import stat
 import sys
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -104,6 +104,17 @@ class DeployableSourcePlan:
     skill_discovery_complete: bool = False
     skill_source_roots: frozenset[str] = frozenset()
     skill_source_files: frozenset[str] = frozenset()
+    # Builds this plan again with another hook admission (#6802).
+    rebuild: Callable[[Any], DeployableSourcePlan] | None = field(
+        default=None, compare=False, repr=False
+    )
+
+    def with_hook_admission(self, admission: Callable[[Path], bool]) -> DeployableSourcePlan:
+        """This plan built again from the same inputs, each hook file judged by *admission*.
+
+        A file another primitive authorizes stays planned when a hook is dropped.
+        """
+        return self if self.rebuild is None else self.rebuild(admission)
 
     def __post_init__(self) -> None:
         """Index authorized parents for constant-time copy filtering."""
@@ -139,6 +150,7 @@ class DeployableSourcePlan:
         *shadowed_skills* names skills the project ships itself: local files win
         on collision, so a dependency's skill of the same name is not deployed.
         """
+        inputs = {k: v for k, v in locals().items() if k not in ("cls", "hook_file_admitted")}
         from apm_cli.integration.base_integrator import BaseIntegrator
 
         source_root = Path(package_info.install_path).resolve()
@@ -361,6 +373,7 @@ class DeployableSourcePlan:
         _require_sealed_members_present(source_root, paths, Path(package_info.install_path))
 
         return cls(
+            rebuild=lambda admission: cls.create(**inputs, hook_file_admitted=admission),
             source_root=source_root,
             paths=frozenset(paths),
             selected_skill_names=selected_skill_names,

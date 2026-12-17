@@ -43,18 +43,21 @@ def _replay_pairing(
     return None if pairing.is_product else pairing
 
 
-def _declared_target_names(root: Path, *, user_scope: bool) -> list[str] | None:
+def _declared_target_names(
+    root: Path, *, user_scope: bool, pending: Any = None
+) -> list[str] | None:
     """Targets the apm.yml beside a lockfile declares ([] for auto-detect).
 
-    ``None`` when no manifest sits beside it (a scratch snapshot).
+    ``None`` when no manifest sits beside it (a scratch snapshot). *pending* is the
+    manifest a caller writes right after the lock (#6550), so the pair agrees.
     """
     from apm_cli.core.scope import manifest_file
 
-    if not manifest_file(root).is_file():
+    if pending is None and not manifest_file(root).is_file():
         return None
     from apm_cli.install.manifest_reconcile import declared_target_names
 
-    return declared_target_names(root, user_scope=user_scope)
+    return declared_target_names(root, user_scope=user_scope, data=pending)
 
 
 def recorded_generator(data: Mapping[str, Any]) -> object:

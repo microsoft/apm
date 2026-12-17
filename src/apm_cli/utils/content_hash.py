@@ -618,10 +618,17 @@ def _hash_native_files(
     include_mode: bool = True,
 ) -> str:
     """Digest *files* under *root_path*, bound to the directory *identity* it was listed as."""
+    from apm_cli.utils.sealed_probe import verified_bytes
+
     hasher = hashlib.sha256()
     with _opened_root(root_path, identity) as root:
         for relative in files:
-            data, mode = _read_native_member(root, relative)
+            # A plugin sealed for its write is hashed on the bytes that are copied (#6802).
+            sealed = verified_bytes(root_path / relative)
+            if sealed is not None:
+                data, mode = sealed, os.lstat(root_path / relative).st_mode
+            else:
+                data, mode = _read_native_member(root, relative)
             flag = (b"x" if mode & stat.S_IXUSR else b"-") if include_mode else b""
             hasher.update(_frame_entry(relative, data, flag))
     return f"sha256:{hasher.hexdigest()}"

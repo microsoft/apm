@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from apm_cli.utils import interactive
+
 from ..core.token_manager import GitHubTokenManager
 from ..mcp_required_marker import registry_field_is_required
 from ..utils.console import _rich_info
@@ -615,7 +617,9 @@ class MCPServerOperations:
 
         try:
             # Try to use Rich for better prompts
-            from rich.prompt import Prompt
+            from rich.prompt import (
+                Prompt,  # noqa: F401  # availability probe for the click fallback
+            )
 
             from apm_cli.utils.console import new_console
 
@@ -657,7 +661,7 @@ class MCPServerOperations:
                         prompt_text += f" ({description})"
 
                     prompt_default = "" if is_sensitive else default_value
-                    value = Prompt.ask(
+                    value = interactive.rich_prompt(
                         prompt_text,
                         default=prompt_default,
                         show_default=bool(prompt_default),
@@ -710,7 +714,7 @@ class MCPServerOperations:
                     )
                     prompt_default = "" if is_sensitive else default_value
 
-                    value = click.prompt(
+                    value = interactive.prompt(
                         prompt_text,
                         hide_input=is_sensitive or not prompt_default,
                         default=prompt_default,
