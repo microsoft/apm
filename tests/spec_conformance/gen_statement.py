@@ -120,6 +120,14 @@ PARTIAL_CONFORMANCE = {
         "documented by #6057, and pinned by tests/unit/deps/"
         "test_github_downloader_single_file_sha.py::TestProxyRouteResidual"
     ),
+    # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.94 before adoption.
+    "req-tg-001": (
+        "amendment-ahead 0.1.94: beside a team target set declared in apm.yml `targets:` in a "
+        "git working copy, a personal harness chosen by a saved choice, config default, home "
+        "session or home folder deploys outside the lockfile; without a declaration the install "
+        "keeps legacy inference and no overlay; team targets still activate only by registered "
+        "predicates"
+    ),
     # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.87 before adoption.
     "req-mf-005": (
         "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted under `target:`, "

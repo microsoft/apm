@@ -65,7 +65,11 @@ def publish_revision(
         _git(repository, "read-tree", parent, env=index)
         for path, content in files.items():
             if content is None:
-                _git(repository, "update-index", "--force-remove", path, env=index)
+                # Mode 0 drops the entry; --force-remove needs a work tree a bare repo lacks.
+                # A NUL-terminated record keeps any path literal; the null id has the
+                # repository's own object-id length (SHA-1 or SHA-256).
+                removal = f"0 {'0' * len(parent)}\t{path}\0".encode()
+                _git(repository, "update-index", "-z", "--index-info", env=index, data=removal)
                 continue
             data = content.encode("utf-8") if isinstance(content, str) else content
             blob = _git(repository, "hash-object", "-w", "--stdin", data=data)

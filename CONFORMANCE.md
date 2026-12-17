@@ -49,7 +49,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | Class | Active | Partial | Skipped | Xfail | Text-only | Unbound |
 |-------|-------:|--------:|--------:|------:|----------:|--------:|
 | Producer | 8 | 1 | 0 | 0 | 3 | 0 |
-| Consumer | 108 | 5 | 2 | 0 | 3 | 0 |
+| Consumer | 107 | 6 | 2 | 0 | 3 | 0 |
 | Registry | 0 | 0 | 0 | 0 | 1 | 0 |
 | Governance | 21 | 1 | 0 | 0 | 0 | 0 |
 
@@ -192,9 +192,9 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | [req-sc-014](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-014) | MUST | 10.15 | consumer | active | 4 / 5 | - |
 | [req-sc-015](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-015) | MUST | 10.16 | consumer | active | 7 / 8 | tests/fixtures/spec-conformance/source-plan/req-sc-015.json |
 | [req-sc-016](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-016) | MUST | 10.13 | consumer | active | 7 / 7 | - |
-| [req-tg-001](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-001) | MUST | 8.4 | consumer | active | 11 / 12 | - |
-| [req-tg-002](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-002) | MUST | 8.5 | consumer | active | 3 / 4 | - |
-| [req-tg-003](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-003) | MUST | 8.5 | consumer | active | 1 / 2 | - |
+| [req-tg-001](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-001) | MUST | 8.4 | consumer | partial | 11 / 12 | - |
+| [req-tg-002](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-002) | MUST | 8.5 | consumer | active | 4 / 5 | - |
+| [req-tg-003](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-003) | MUST | 8.5 | consumer | active | 2 / 3 | - |
 | [req-tg-004](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-004) | MUST | 4.2.1 | consumer | active | 2 / 3 | - |
 | [req-tg-005](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-005) | MUST | 8.5 | consumer | active | 21 / 22 | - |
 | [req-tg-006](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-006) | MUST | 8.5 | consumer | active | 3 / 3 | - |
@@ -230,6 +230,9 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 
 ### req-rs-015
 - deviation, held for the 1.0.0 final text (amendment 0.1.79): an entry whose dependency reference itself names a registry proxy route (an explicit Artifactory reference) is exempt from the reachability verification even without a consumer proxy configuration, where v0.1 exempts only consumer-configured proxy routes; decided on #5021 and documented by #6057, and pinned by tests/unit/deps/test_github_downloader_single_file_sha.py::TestProxyRouteResidual
+
+### req-tg-001
+- amendment-ahead 0.1.94: beside a team target set declared in apm.yml `targets:` in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile; without a declaration the install keeps legacy inference and no overlay; team targets still activate only by registered predicates
 
 ### req-tg-008
 - amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical `targets:` tokens, which v0.1 does not register; every other unregistered token is rejected
