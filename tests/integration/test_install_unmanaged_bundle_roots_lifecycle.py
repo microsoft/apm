@@ -374,3 +374,53 @@ def test_user_scope_bundle_dry_run_still_skips_an_unapproved_hook_script(
     assert "Skipped 2 bundle hook file(s) from p-scripthook" in text, _evidence(preview)
     assert _count(r"Would deploy (\d+) file\(s\) from local bundle", text) == 0, text
     assert ".claude/hooks/" not in text, text
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["kept", "forced"])
+def test_user_scope_bundle_dry_run_skips_a_script_a_user_file_occupies(
+    lifecycle_world: World,  # noqa: F811
+    force: bool,
+) -> None:
+    """#6927 Fkvwl: the preview counts a hook script exactly as the real install treats a
+    user-authored file at its destination: skipped without --force, replaced with it."""
+    world = lifecycle_world
+    bundle = _script_bundle(world, "p-scripthook")
+    _approve_parked(world, bundle, "claude", scope="user")
+    shutil.rmtree(world.home / ".claude", ignore_errors=True)
+    probe_home = world.root / "probe-home"
+    shutil.copytree(world.home, probe_home, symlinks=True)
+    env = {key: value.replace(str(world.home), str(probe_home)) for key, value in world.env.items()}
+    _ok(
+        replace(world, home=probe_home, env=env),
+        "install",
+        "--target",
+        "claude",
+        bundle,
+        scope="user",
+    )
+    [script] = [p for p in (probe_home / ".claude" / "hooks").rglob("run.sh")]
+    mine = world.home / script.relative_to(probe_home)
+    mine.parent.mkdir(parents=True)
+    mine.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+    other_home = world.root / "other-home"
+    shutil.copytree(world.home, other_home, symlinks=True)
+    flags = ("--force",) if force else ()
+
+    preview = _ok(world, "install", "--dry-run", *flags, "--target", "claude", bundle, scope="user")
+
+    assert mine.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    env = {key: value.replace(str(world.home), str(other_home)) for key, value in world.env.items()}
+    real = _ok(
+        replace(world, home=other_home, env=env),
+        "install",
+        *flags,
+        "--target",
+        "claude",
+        bundle,
+        scope="user",
+    )
+    planned = _count(
+        r"Would deploy (\d+) file\(s\) from local bundle", " ".join(preview.stdout.split())
+    )
+    deployed = _count(r"Installed (\d+) file\(s\) from local bundle", " ".join(real.stdout.split()))
+    assert planned == deployed == (1 if force else 0), (_evidence(preview), _evidence(real))

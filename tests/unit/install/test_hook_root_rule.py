@@ -39,3 +39,32 @@ def test_the_plan_and_the_writers_share_one_root_rule(
 
     assert bool(planned) == reaches
     assert reaches == (state != "absent" or name not in ("cursor", "codex", "gemini", "kiro"))
+
+
+@pytest.mark.parametrize(
+    "root", ["C:/external/claude", "C:claude", "//server/share/claude", "/abs/claude", "../out"]
+)
+def test_a_user_preview_never_stands_a_scratch_in_for_a_root_outside_home(root: str) -> None:
+    """#6927 Fkvv2: a root a scratch dir cannot contain (any absolute flavour, or '..')
+    plans no scripts, so a -g dry run never creates it on disk."""
+    from apm_cli.install.local_bundle_hooks import _scratch_roots
+
+    assert _scratch_roots([f"{root}/settings.json"]) == set()
+
+
+@pytest.mark.parametrize(
+    ("record", "roots", "under"),
+    [
+        ("hooks/p/run.sh", {"."}, True),
+        (".claude/hooks/p/run.sh", {".claude"}, True),
+        (".claudex/hooks/p/run.sh", {".claude"}, False),
+    ],
+    ids=["home-root", "harness-root", "sibling-prefix"],
+)
+def test_a_planned_script_is_kept_by_root_ancestry(record: str, roots: set, under: bool) -> None:
+    """#6927 FkvxF: CLAUDE_CONFIG_DIR=$HOME makes the root '.', whose scripts carry no
+    './' prefix; ancestry, not a string prefix, keeps them."""
+    from apm_cli.install.local_bundle_hooks import _scratch_roots, _under_roots
+
+    assert _scratch_roots(["./settings.json"]) == {"."}
+    assert _under_roots(record, roots) is under
