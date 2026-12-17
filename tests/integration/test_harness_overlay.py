@@ -344,16 +344,24 @@ def test_a_folder_swapped_for_a_link_mid_retirement_never_deletes_outside(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands in for a junction")
+@pytest.mark.parametrize("entry", ["swapped-root", "linked-root"])
 def test_a_project_root_swapped_for_a_link_mid_retirement_never_deletes_outside(
-    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, entry: str
 ) -> None:
     """#6608 C3i (security, pinned_delete:73): the project root itself renamed and
     replaced by a link after the receipt and containment checks. The root open never
     follows it, so a same-named file of the same bytes outside survives; the project's
-    own file is kept and named. Cost: none (the root open only gains O_NOFOLLOW)."""
+    own file is kept and named. Control (QL): a project reached through a linked root
+    path is resolved once first, so its file retires normally. Cost: one realpath."""
     project = _repo(tmp_path / "p")
     target = ".cursor/rules/a.mdc"
     overlay.save_receipt(project, {target: _written(project, target)})
+    if entry == "linked-root":
+        linked = tmp_path / "p-link"
+        linked.symlink_to(project, target_is_directory=True)
+        result = overlay.retire_personal(linked, keep=[])
+        assert result.deleted == (target,) and not (project / target).exists(), result
+        return
     outside = tmp_path / "outside"
     _written(outside, target)
     real_open, swapped = os.open, [False]

@@ -836,6 +836,8 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     leaves the receipt and is never deleted. A path reached through a linked folder is never read
     or deleted, so nothing outside the project is touched.
     """
+    # Resolved once, before every check: the pinned open then refuses only a later swap.
+    project_root = Path(os.path.realpath(project_root))
     receipt = load_receipt(project_root)
     wanted = set(keep)
     try:
