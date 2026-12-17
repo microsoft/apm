@@ -715,12 +715,19 @@ def _readable_replay_refusal(
     if policy_constrains:
         return "policy judges a personal harness"
     from apm_cli.install.overlay_pull_risk import warned_pending
-    from apm_cli.install.overlay_state import _bytes_held
 
     if warned_pending(project_root, receipt, state):
         return "personal edit warned"  # the full run names it replaced or clears it
+    return _receipt_refusal(project_root, receipt)
+
+
+def _receipt_refusal(project_root: Path, receipt) -> str | None:
+    """Why the receipted personal files on disk are not what a replay would leave: one
+    is missing or edited (an edit is never replayed: the full run names its pull risk)."""
+    from apm_cli.install.overlay_state import _bytes_held
+
     for path, entry in receipt.items():  # one lstat each: missing, then the same owner
-        try:  # an edit is never replayed: the full run names its pull risk (#6840)
+        try:
             status = os.lstat(project_root / path)
         except OSError:
             return "personal output missing"
