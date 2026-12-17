@@ -47,9 +47,20 @@ CASES = [
 _OPENED: list[str] | None = None
 # One-shot action run on the first open of a matching path (a mid-read swap).
 _ON_OPEN: list = []
+# One-shot action run on a later path listing of a matching directory (a mid-walk
+# growth): [path, listings to let pass first, action].
+_ON_LIST: list = []
 
 
 def _audit(event: str, args: tuple) -> None:
+    if _ON_LIST and event == "os.scandir" and args and isinstance(args[0], (str, os.PathLike)):
+        path, skip, action = _ON_LIST[0]
+        if os.fsdecode(args[0]) == path:
+            if skip:
+                _ON_LIST[0] = (path, skip - 1, action)
+            else:
+                _ON_LIST.clear()
+                action()
     if _ON_OPEN and event == "open" and args and isinstance(args[0], (str, os.PathLike)):
         suffix, action = _ON_OPEN[0]
         name = os.fsdecode(args[0])
@@ -577,6 +588,44 @@ def test_an_exhausted_budget_is_unverifiable(world: World) -> None:
     assert note[0] == (
         f"{_label('copilot', 'project')} unverifiable: the root is over the read budget"
     )
+
+
+@pytest.mark.parametrize("growth", ["entries", "depth"])
+def test_a_tree_that_outgrows_the_walk_budget_after_sizing_is_never_digested(
+    world: World, growth: str
+) -> None:
+    """The digest's own listing stops at the preflight's entry and depth budget (#6342)."""
+    from apm_cli.lens.plugin_roots import MAX_ROOT_DEPTH, MAX_ROOT_ENTRIES
+
+    root = world.install("copilot", "project")
+    grown = "00000.txt" if growth == "entries" else "deep.txt"
+
+    def grow() -> None:
+        global _OPENED
+        recording, _OPENED = _OPENED, None  # the test's own writes are no digest read
+        try:
+            if growth == "entries":
+                for index in range(MAX_ROOT_ENTRIES):
+                    _write(root / "data" / f"{index:05d}.txt", "x")
+            else:
+                _write(root.joinpath(*["d"] * MAX_ROOT_DEPTH, grown), "x")
+        finally:
+            _OPENED = recording
+
+    # The first listing of the root is the preflight's sizing walk; the tree grows
+    # once that has passed, as the digest starts its own listing.
+    _ON_LIST.append((str(root), 1, grow))
+    token = _record()
+    try:
+        result = _list(PLUGIN)
+    finally:
+        _ON_LIST.clear()
+        opened = _stop(token)
+    assert (root / "data" / "00000.txt").exists() or (root / "d").is_dir()
+    assert _note(result.output)[0] == (
+        f"{_label('copilot', 'project')} unverifiable: the root is over the read budget"
+    )
+    assert not [path for path in opened if path.endswith(grown)]
 
 
 def test_a_copied_cache_entry_is_unverifiable_and_never_read(world: World) -> None:

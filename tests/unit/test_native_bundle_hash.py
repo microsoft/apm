@@ -187,3 +187,36 @@ def test_a_real_plugin_root_still_hashes(tmp_path: Path) -> None:
     first = compute_native_plugin_hash(root)
     assert first.startswith("sha256:") and compute_native_plugin_hash(root) == first
     assert (root / "skills" / "review" / "SKILL.md").read_bytes() == b"inside"
+
+
+@pytest.mark.parametrize("over", ["entries", "depth"])
+def test_a_bounded_listing_stops_past_its_entry_or_depth_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over: str
+) -> None:
+    """apm list's walk budget bounds the digest's own listing, not only its reads (#6342)."""
+    import errno
+
+    from apm_cli.utils.content_hash import bounded_native_reads, compute_native_plugin_hash
+
+    if over == "entries":
+        for index in range(5):
+            (tmp_path / f"{index}.txt").write_text("x", encoding="utf-8")
+    else:
+        deep = tmp_path / "a" / "b" / "c"
+        deep.mkdir(parents=True)
+        (deep / "f.txt").write_text("x", encoding="utf-8")
+    ample = compute_native_plugin_hash(tmp_path)
+    opened: list[str] = []
+    real_open = os.open
+
+    def recording_open(path, *args, **kwargs):
+        opened.append(os.fsdecode(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    limits = {"max_entries": 3} if over == "entries" else {"max_depth": 3}
+    with pytest.raises(OSError) as raised, bounded_native_reads(1 << 20, **limits):
+        compute_native_plugin_hash(tmp_path)
+    assert raised.value.errno == errno.EFBIG
+    assert not [name for name in opened if name.endswith(".txt")]
+    assert ample.startswith("sha256:")
