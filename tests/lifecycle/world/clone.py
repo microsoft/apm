@@ -43,7 +43,11 @@ def remove_tree(path: Path, *, missing_ok: bool = True) -> None:
         raise FileNotFoundError(path)
     for root, _dirs, files in os.walk(path):
         for name in files:
-            os.chmod(os.path.join(root, name), stat.S_IWRITE | stat.S_IREAD)
+            entry = os.path.join(root, name)
+            # Never through a link: chmod follows one onto a file outside the tree, and
+            # a link is unlinked whatever its target's mode (Linux has no lchmod).
+            if not os.path.islink(entry):
+                os.chmod(entry, stat.S_IWRITE | stat.S_IREAD)
     shutil.rmtree(path)
 
 
