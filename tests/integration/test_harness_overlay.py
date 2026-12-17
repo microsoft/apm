@@ -617,6 +617,32 @@ def test_a_folder_or_case_variant_lock_claim_makes_a_receipted_file_the_teams(
     assert result.deleted == () and (project / ".cursor" / "rules" / "a.mdc").is_file(), result
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, reason="POSIX mode 000"
+)
+def test_an_unreadable_receipted_file_is_named_once_and_never_aborts_the_check(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#6846 Copilot (overlay_state:498): a receipted personal file that cannot be read
+    is not proven personal; the check names it once and goes on, never aborting the
+    team install or audit (#5955: a personal-layer failure never stops the team's)."""
+    project = _repo(tmp_path / "p")
+    overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
+    unreadable = project / ".cursor" / "a.mdc"
+    unreadable.chmod(0o000)
+    capsys.readouterr()
+    from apm_cli.install import overlay_state
+
+    try:
+        personal = overlay_state.excluded_personal_files(project)
+    finally:
+        unreadable.chmod(0o644)
+
+    assert personal == frozenset(), personal
+    said = capsys.readouterr()
+    assert (said.out + said.err).count(".cursor/a.mdc") == 1, said
+
+
 def test_retire_prunes_only_folders_it_emptied(tmp_path: Path, home: Path) -> None:
     project = _repo(tmp_path / "p")
     overlay.save_receipt(project, {".cursor/rules/a.mdc": _written(project, ".cursor/rules/a.mdc")})
