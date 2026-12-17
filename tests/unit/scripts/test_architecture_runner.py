@@ -776,6 +776,8 @@ install-deployment-skill-discovery
 install-deployment-target-file-contraction
 install-deployment-trust-fingerprint
 install-deployment-trust-policy-outcome
+install-deployment-trust-policy-skip-callers
+install-deployment-trust-policy-skip-wrappers
 install-deployment-local-bundle-hook-trust
 install-deployment-bundle-markdown-recheck-once
 install-deployment-unfinished-gate-liveness
@@ -857,6 +859,7 @@ mutation_writes.user_hook_home_reference
 mutation_writes.user_root_scope
 onboarding-metadata-only
 contracts-tooling-root-context-write-eligibility
+hooks-integrations-body-description
 hooks-integrations-native-instruction-projection
 registry_delegation.agents_source_attribution
 registry_delegation.apm_home_resolution

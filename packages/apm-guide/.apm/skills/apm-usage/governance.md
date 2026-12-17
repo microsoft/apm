@@ -22,6 +22,16 @@ git remote. `apm install -g` (user scope) has no git remote, so user-scope
 installs, updates and uninstalls are not governed by org policy today
 (including lifecycle `executables.deny_all`).
 
+- **Machine (admin) policy:** `/etc/apm/policy.yml` (Linux),
+  `/Library/Application Support/apm/policy.yml` (macOS) or
+  `%ProgramData%\apm\policy.yml` (Windows) applies at user and project scope,
+  beneath every other source (they only tighten it). APM refuses a linked file
+  or one writable by a non-administrator, and one it cannot read, parse or
+  validate (or whose local `extends:` parent is missing). `extends:` may name
+  only a local file (URLs and `owner/repo`/`org` shorthand are refused before
+  any fetch). `required: true` refuses `--no-policy` and `APM_POLICY_DISABLE=1`. Recovery is
+  administrator-only: edit or remove the file; `apm policy status` prints its path.
+
 Do not embed credentials in direct policy URLs. APM omits URL userinfo, query
 strings, and fragments from policy cache metadata and diagnostics; prefer
 repository references with the normal host authentication chain.

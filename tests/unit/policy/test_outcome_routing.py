@@ -419,7 +419,7 @@ def test_classify_project_policy_discovers_when_no_result_is_given(
 
 def test_no_policy_skips_discovery(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(DISCOVERY, Mock(side_effect=AssertionError))
-    assert resolve_trust_policy(tmp_path, no_policy=True) is None
+    assert resolve_trust_policy(tmp_path, consult_policy=False) is None
 
 
 def test_a_trust_reader_does_not_reannounce_and_reports_the_miss_after_routing(

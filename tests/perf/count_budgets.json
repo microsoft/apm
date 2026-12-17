@@ -1685,10 +1685,10 @@
         "pr": "#6376"
       },
       "fs.lstat_calls": {
-        "budget": 404,
-        "measured": 384,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 431; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 405,
+        "measured": 385,
+        "reason": "admin policy existence probe (lstat, #6724): +1 lstat of /etc/apm/policy.yml per install, the minimal cost of knowing a required admin layer is absent (CI run 49719171580 observed 405); was: baseline: a converged claude + copilot project with one git native plugin, insta...",
+        "pr": "#6724"
       },
       "fs.open_reads": {
         "budget": 128,

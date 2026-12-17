@@ -3062,6 +3062,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The journaled apm.yml write renders without the BOM keeper and drops the BOM.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-body-description",
+        rule_id="hooks-integrations-body-description",
+        path="src/apm_cli/integration/agent_integrator.py",
+        old="    return body_description(body, headings_only=True) or name",
+        new=(
+            '    first = next((line.strip() for line in body.splitlines() if line.strip()), "")\n'
+            '    return first.lstrip("#").strip() or name'
+        ),
+        intent="The Codex agent derives its description from the first line again.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-claude-mcp-paths",
         rule_id="mutation_writes.claude_mcp_paths",
         path="src/apm_cli/integration/mcp_integrator.py",
@@ -4220,16 +4231,35 @@ MUTATIONS: tuple[MutationCase, ...] = (
         rule_id="install-deployment-trust-policy-outcome",
         path="src/apm_cli/security/executables.py",
         old=(
-            "    policy = resolve_trust_policy(\n"
-            "        manifest_root(project_root, user_scope=user_scope), no_policy=no_policy, "
-            "logger=logger\n"
-            "    )\n"
+            "    policy = resolve_trust_policy(root, consult_policy=not no_policy, logger=logger)\n"
         ),
         new=(
             "    from apm_cli.policy.discovery import discover_policy_with_chain\n\n"
             '    policy = getattr(discover_policy_with_chain(project_root), "policy", None)\n'
         ),
         intent="A trust reader drops the policy discovery outcome and keeps only .policy.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-trust-policy-skip-callers",
+        rule_id="install-deployment-trust-policy-skip-callers",
+        path="src/apm_cli/core/script_runner.py",
+        old="            policy = resolve_trust_policy(root)\n",
+        new="            policy = resolve_trust_policy(root, consult_policy=False)\n",
+        intent="A new caller skips the trust reader, and with it the bypass refusal.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-trust-policy-skip-wrappers",
+        rule_id="install-deployment-trust-policy-skip-wrappers",
+        path="src/apm_cli/policy/ci_checks.py",
+        old=(
+            "        return resolve_project_exec_allow_map(\n"
+            "            deployment_root, manifest, user_scope=user_scope, no_policy=no_policy\n"
+        ),
+        new=(
+            "        return resolve_project_exec_allow_map(\n"
+            "            deployment_root, manifest, user_scope=user_scope, no_policy=skip_policy\n"
+        ),
+        intent="A caller passes its own flag to a trust-reader wrapper, outside the closed world.",
     ),
     MutationCase(
         guard_id="install-deployment-unfinished-gate-liveness",
