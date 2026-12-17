@@ -49,8 +49,20 @@ def test_audit_ci_fails_a_declared_empty_team_under_enforce(tmp_path: Path) -> N
     assert "apm targets add claude" in out, args
 
 
+def _git_apm_state(dev: Dev) -> dict[str, bytes]:
+    root = dev.project / ".git" / "apm"
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
 def test_a_blocking_install_refuses_a_declared_empty_team_under_enforce(tmp_path: Path) -> None:
+    """Law C: the refused install writes nothing: every checkout file (apm.yml, the
+    lock, harness roots) and .git/apm are byte-identical."""
     bob = _empty_team(tmp_path, harness="claude")
+    before, state_before = bob.snapshot(), _git_apm_state(bob)
 
     result = bob.apm("install")
 
@@ -58,6 +70,43 @@ def test_a_blocking_install_refuses_a_declared_empty_team_under_enforce(tmp_path
     out = result.stdout + result.stderr
     assert result.returncode != 0, args
     assert "apm targets add claude" in out, args
+    assert bob.snapshot() == before, args
+    assert _git_apm_state(bob) == state_before, args
+    assert not (bob.project / ".claude").exists(), args
+
+
+_PERSONAL_UNDER_ENFORCE = (
+    'name: enforce-copilot\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    enforce: copilot\n    allow:\n      - copilot\n      - claude\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("harness", "deployed"),
+    [("claude", True), ("cursor", False)],
+    ids=["personal-in-allow-installs", "personal-outside-allow-withheld"],
+)
+def test_a_personal_harness_is_judged_by_allow_never_by_enforce(
+    tmp_path: Path, harness: str, deployed: bool
+) -> None:
+    """The team [copilot] meets enforce: copilot. A personal harness is judged by allow
+    only: claude (allowed) deploys for the developer; cursor (outside allow) is withheld
+    with a warning and the team install still succeeds. Enforce never refuses either."""
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world, declared=("copilot",))
+    bob = world.dev("bob", harness=harness)
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(_PERSONAL_UNDER_ENFORCE, encoding="utf-8")
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, args
+    assert "Enforced target" not in out, args
+    root = bob.project / f".{harness}" / "skills" / "review" / "SKILL.md"
+    assert root.is_file() is deployed, args
 
 
 def test_control_an_undeclared_team_is_judged_as_before(tmp_path: Path) -> None:
