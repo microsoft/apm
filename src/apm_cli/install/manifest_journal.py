@@ -817,7 +817,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
                 f"changed since, so it was kept as is. {kept.sentence()}"
             )
         return
-    from apm_cli.install.manifest_restore import ManifestKept, remove_created_manifest
+    from apm_cli.install.manifest_restore import ManifestKept, mark_kept, remove_created_manifest
 
     try:
         if prior is None:  # the file the install created, never a link to it
@@ -825,7 +825,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         else:
             restore_manifest_from_snapshot(restore_to, prior, judged)  # a link stays a link
     except ManifestKept as exc:  # the record stays, marked: the next run retires it (#6649)
-        _write(path, {**record, "kept": True})
+        mark_kept(path, workspace, manifest)
         if logger is not None:
             logger.error(
                 f"{exc}; the interrupted install's record is kept at {path}. {retry_advice}"
@@ -921,6 +921,7 @@ def rollback_manifest(
         from apm_cli.install.manifest_restore import (
             ManifestKept,
             mark_kept,
+            note_kept,
             remove_created_manifest,
         )
         from apm_cli.utils.atomic_io import entries_identity
@@ -937,10 +938,7 @@ def rollback_manifest(
             if logger is not None:
                 logger.progress("Removed apm.yml created by the failed install.")
         except ManifestKept as exc:
-            if journal is not None:
-                mark_kept(journal.path, journal.workspace, manifest_path)
-            if logger is not None:
-                logger.warning(f"{exc}.")
+            note_kept(journal, manifest_path, logger, exc)
         except Exception as exc:
             if logger is not None:
                 logger.warning(
@@ -948,7 +946,7 @@ def rollback_manifest(
                     "Inspect and remove that new manifest before retrying."
                 )
         return
-    from apm_cli.install.manifest_restore import keep_unrestored_snapshot
+    from apm_cli.install.manifest_restore import ManifestKept, keep_unrestored_snapshot, note_kept
     from apm_cli.utils.atomic_io import entries_identity
 
     try:  # the entries the ownership check below proves: a save after it is kept (#6649)
@@ -963,6 +961,8 @@ def rollback_manifest(
         restore_manifest_from_snapshot(manifest_path, snapshot, judged)  # a link stays a link
         if logger is not None:
             logger.progress("apm.yml restored to its previous state.")
+    except ManifestKept as exc:  # a save since the check: replay never restores over it
+        note_kept(journal, manifest_path, logger, exc)
     except Exception as exc:
         if logger is not None:
             logger.warning(
