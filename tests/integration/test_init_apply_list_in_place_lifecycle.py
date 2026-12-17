@@ -82,3 +82,81 @@ def test_apm_list_shows_a_skill_apply_recorded_in_place_as_managed(
     assert [location["status"] for location in review["locations"]] == ["edits not tracked"]
     assert unrecorded["source"]["layer"] == "unrecorded", unrecorded
     assert unrecorded["state"] == "found" and unrecorded["source"].get("package") is None
+
+
+def test_a_nested_skill_apply_recorded_in_place_is_listed_as_managed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot on #6950 (inventory:229): discovery offers a nested skill folder the
+    native readers never emit; once applied, apm list still shows it as its package's."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    consumer = LocalPackageFactory(isolated.work_root).create("consumer", targets=("copilot",))
+    consumer.manifest_path.unlink()
+    root = consumer.root
+    nested = root / ".claude" / "skills" / "team" / "review"
+    nested.mkdir(parents=True)
+    (nested / "SKILL.md").write_text(_skill("review"), encoding="ascii")
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    env = isolated.subprocess_env()
+    applied = runner.run(("init", "--discover", "--apply", "--yes"), cwd=root, env=env)
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert "./.claude/skills/team/review" in (root / "apm.yml").read_text(encoding="utf-8")
+
+    listed = runner.run(("list", "-f", "json"), cwd=root, env=env)
+
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    items = [
+        item
+        for item in json.loads(listed.stdout)["items"]
+        if item["kind"] == "skill" and item["name"] == "review"
+    ]
+    assert len(items) == 1, items
+    assert items[0]["source"]["layer"] == "apm-project", items
+    assert items[0]["source"]["package"] == "./.claude/skills/team/review", items
+    assert [loc["status"] for loc in items[0]["locations"]] == ["edits not tracked"], items
+
+
+def test_a_transitive_local_path_never_claims_the_projects_own_skill(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot on #6950 (apm_layers:907): a transitive row's local_path is relative to
+    the package that declared it, so './.claude/skills/review' declared by
+    ./packages/parent never makes the project's own .claude/skills/review its copy."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    consumer = LocalPackageFactory(isolated.work_root).create("consumer", targets=("copilot",))
+    root = consumer.root
+    parent = root / "packages" / "parent"
+    (parent / ".claude" / "skills" / "review").mkdir(parents=True)
+    (parent / ".claude" / "skills" / "review" / "SKILL.md").write_text(
+        _skill("review"), encoding="ascii"
+    )
+    (parent / "apm.yml").write_text(
+        "name: parent\nversion: 1.0.0\n"
+        "dependencies:\n  apm:\n    - path: ./.claude/skills/review\n",
+        encoding="ascii",
+    )
+    (root / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/parent\n",
+        encoding="ascii",
+    )
+    own = root / ".claude" / "skills" / "review"
+    own.mkdir(parents=True)
+    (own / "SKILL.md").write_text(_skill("review"), encoding="ascii")
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    env = isolated.subprocess_env()
+    installed = runner.run(("install",), cwd=root, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert "resolved_by" in (root / "apm.lock.yaml").read_text(encoding="utf-8")
+
+    listed = runner.run(("list", "-f", "json"), cwd=root, env=env)
+
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    ours = [
+        item
+        for item in json.loads(listed.stdout)["items"]
+        if item["kind"] == "skill" and any(loc["path"] == str(own) for loc in item["locations"])
+    ]
+    assert len(ours) == 1, ours
+    assert ours[0]["source"]["layer"] == "unrecorded", ours
+    assert ours[0]["source"].get("package") is None, ours
