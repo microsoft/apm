@@ -181,12 +181,22 @@ def announce_inferred_team(ctx) -> None:
         return
     from apm_cli.core.team_inputs import inferred_team_notice, uncommitted_harness_hint
 
-    for line in (
-        inferred_team_notice(ctx.project_root, inferred),
-        uncommitted_harness_hint(ctx.project_root, inferred),
-    ):
+    team_line = inferred_team_notice(ctx.project_root, inferred)  # claims the clone's line
+    if _named_by_recorded_fallback(ctx, inferred):
+        team_line = None  # one [i] per decision: the fallback line already names this team
+    for line in (team_line, uncommitted_harness_hint(ctx.project_root, inferred)):
         if line:
             logger.info(line)
+
+
+def _named_by_recorded_fallback(ctx, inferred) -> bool:
+    """Whether the run's targets are the lock's recorded fallback for this same team."""
+    from apm_cli.core.target_detection import RECORDED_TARGETS_SOURCE
+
+    decision = getattr(ctx, "target_decision", None)
+    if getattr(decision, "source", None) != RECORDED_TARGETS_SOURCE:
+        return False
+    return set(getattr(decision, "canonical_targets", None) or ()) == set(inferred.team)
 
 
 def _user_scope(ctx) -> bool:
