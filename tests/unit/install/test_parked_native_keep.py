@@ -266,13 +266,19 @@ def test_a_kept_spelling_of_a_written_path_follows_the_volume(
     assert parked_kept_values_after_writes(ctx) == expected
 
 
-@pytest.mark.parametrize("held", [False, True], ids=["parked", "held-control"])
+@pytest.mark.parametrize(
+    ("held", "native"),
+    [(False, "gated_pending_approval"), (True, "gated_pending_approval"), (False, "deployed")],
+    ids=["parked", "held-control", "parked-not-refused-control"],
+)
 def test_a_parked_whole_plugin_records_the_native_refusal_not_the_split_status(
-    tmp_path: Path, held: bool
+    tmp_path: Path, held: bool, native: str
 ) -> None:
     """#6825 review FfJjl (QL): a whole-only plugin parked on a stale whole-plugin pin
     records the native refusal; the split gate's ``deployed`` (its loose hook pins
-    still match) never reaches the lock. A held plugin keeps its carried row."""
+    still match) never reaches the lock. A held plugin keeps its carried row, and a
+    plugin parked for its bin/ (--no-trust-bin) whose pin still matches is never
+    recorded as deployed (capture #3)."""
     from unittest.mock import patch
 
     from apm_cli.claude_plugins.admission import queue_native_claude
@@ -284,7 +290,7 @@ def test_a_parked_whole_plugin_records_the_native_refusal_not_the_split_status(
         blocked_executables=[],
         claude_native_plugins={},
         exec_trust_ctx=object(),
-        package_exec_status={"acme/clawd": "deployed"},
+        package_exec_status={"acme/clawd": "deployed" if native != "deployed" else "gated"},
         package_exec_allowed_types={"acme/clawd": ("hooks",)},
     )
     plugin = ClaudeNativePlugin(
@@ -292,13 +298,15 @@ def test_a_parked_whole_plugin_records_the_native_refusal_not_the_split_status(
     )
     with patch(
         "apm_cli.install.exec_gate.current_exec_decision",
-        return_value=("gated_pending_approval", ()),
+        return_value=(native, ()),
     ):
         queue_native_claude(ctx, "acme/clawd", plugin, None, whole_package=SimpleNamespace())
 
     if held:
         assert ctx.package_exec_status == {"acme/clawd": "deployed"}
         assert ctx.native_carried_keys == {"acme/clawd"}
+    elif native == "deployed":
+        assert ctx.package_exec_status == {"acme/clawd": "gated"}  # the split refusal stands
     else:
         assert ctx.package_exec_status == {"acme/clawd": "gated_pending_approval"}
         assert ctx.package_exec_allowed_types == {}

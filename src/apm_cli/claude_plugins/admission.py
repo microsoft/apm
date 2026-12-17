@@ -803,15 +803,20 @@ def queue_native_claude(
         if diagnostics is not None:
             diagnostics.warn(plugin.parked, package=package_name)
         if whole_package is not None:
-            # The lock records the native refusal, never the split gate's status (#6825).
-            _settle_whole_plugin(ctx, package_name, whole_package, plugin.source_root)
+            # The lock records the native refusal, never the split gate's status (#6825);
+            # a plugin parked for its bin/ or by policy was not refused: nothing to settle.
+            _settle_whole_plugin(
+                ctx, package_name, whole_package, plugin.source_root, refusal_only=True
+            )
         return
     ctx.claude_native_plugins[package_name] = plugin
     if whole_package is not None:
         _settle_whole_plugin(ctx, package_name, whole_package, plugin.source_root)
 
 
-def _settle_whole_plugin(ctx: Any, package_name: str, package_info: Any, root: Path) -> None:
+def _settle_whole_plugin(
+    ctx: Any, package_name: str, package_info: Any, root: Path, *, refusal_only: bool = False
+) -> None:
     """A package that loads whole (:func:`loads_whole`) records the gate's native
     verdict, the one ``--frozen`` and ``audit --ci`` replay (#6825 review): the split
     gate parked a type the whole-plugin pin admits. Deployed, it leaves the pending list.
@@ -824,7 +829,7 @@ def _settle_whole_plugin(ctx: Any, package_name: str, package_info: Any, root: P
     if trust is None or statuses is None or package_name not in statuses:
         return
     status, allowed = current_exec_decision(lambda: trust, package_info, package_name, whole=True)
-    if status is None:
+    if status is None or (refusal_only and status == TRUST_DEPLOYED):
         return
     statuses[package_name] = status
     allowed_types = getattr(ctx, "package_exec_allowed_types", {})
