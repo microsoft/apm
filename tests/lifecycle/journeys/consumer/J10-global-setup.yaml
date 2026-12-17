@@ -222,6 +222,22 @@ steps:
     exit: 0
     files: []
     key_lines: ["User-scope (-g) installs, updates and uninstalls now enforce it."]
+  # Step 18 (#6912 review, #6277 lane 3): Copilot Cowork deploys at user scope only,
+  # so 'targets add --local' refuses it (before any clone state is read) and prints
+  # the user-scope install, which runs as printed. The Cowork skills folder is
+  # APM_COPILOT_COWORK_SKILLS_DIR under HOME (no OneDrive); the project is untouched.
+  - n: 18
+    env: {APM_COPILOT_COWORK_SKILLS_DIR: ~/cowork-skills}
+    run: [apm experimental enable copilot-cowork, apm targets add copilot-cowork --local]
+    exit: [0, 2]
+    files: []
+    key_lines:
+      - "The 'copilot-cowork' target requires --global (user scope)"
+      - "Run 'apm install --target copilot-cowork --global' to deploy to Copilot Cowork at user scope."
+    remediate:
+      - advice: apm install --target copilot-cowork --global
+        outcome: {has: {$HOME/cowork-skills/p-skill/SKILL.md: [p-skill]}}
+    rerun: [apm install --target copilot-cowork --global]
 harness_variants:
   targets: [pi]
   replace:
