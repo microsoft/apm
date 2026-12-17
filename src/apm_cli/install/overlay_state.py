@@ -817,10 +817,11 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     """Remove personal files no longer wanted: only bytes APM recorded writing.
 
     A missing file leaves the receipt; an edited one is kept, named once and stays
-    excluded. Emptied folders are pruned up to the root. A git-tracked or lock-recorded
-    path is the team's: it leaves the receipt, never deleted. Nothing behind a link is
-    read or deleted, nor anything when git cannot say what it tracks or the exclude
-    block cannot be saved (FXQej): a personal failure never half-applies.
+    excluded. Emptied folders are pruned up to the root. A lock-recorded path is the
+    team's: it leaves the receipt; a git-tracked one (force-added) keeps its claim
+    (#6886). Neither is deleted. Nothing behind a link is read or deleted, nor anything
+    when git cannot say what it tracks or the exclude block cannot be saved (FXQej): a
+    personal failure never half-applies.
     """
     from apm_cli.install.overlay_withhold import establish_exclude
 
@@ -829,9 +830,8 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     wanted = set(keep)
     held = tuple(sorted(name for name in receipt if name not in wanted))
     try:
-        tracked = tracked_paths(project_root, receipt) | lock_claimed(
-            project_root, receipt, strict=True
-        )
+        locked = lock_claimed(project_root, receipt, strict=True)
+        tracked = tracked_paths(project_root, receipt) | locked
     except TrackingUnknownError as unknown:  # git cannot say what it tracks: delete nothing
         return RetireResult((), (), held, f"git could not say whether it is tracked ({unknown})")
     except LockUnreadableError as unknown:  # the lock cannot be read: delete nothing
@@ -848,6 +848,8 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     wanted |= keep_orphaned(project_root, set(receipt) - wanted - tracked)
     for name, entry in sorted(receipt.items()):
         if name in tracked:
+            if name not in locked:  # force-added: the claim stays, so it is never an orphan
+                remaining[name] = entry
             continue
         if name in wanted:
             remaining[name] = entry

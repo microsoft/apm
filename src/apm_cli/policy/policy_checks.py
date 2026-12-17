@@ -76,8 +76,9 @@ def _load_raw_apm_yml(project_root: Path, *, quiet: bool = False) -> dict | None
     if not apm_yml_path.exists():
         return None
     try:
-        with open(apm_yml_path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+        from apm_cli.utils.yaml_io import read_served_text
+
+        data = yaml.safe_load(read_served_text(apm_yml_path))
     except FileNotFoundError:
         # TOCTOU: file disappeared between exists() check and open(); normal condition.
         return None
