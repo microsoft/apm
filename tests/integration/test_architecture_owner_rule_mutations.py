@@ -3537,6 +3537,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Orphan cleanup reads the frozen flag instead of the owner's disposition.",
     ),
     MutationCase(
+        guard_id="install-deployment-frozen-flag-reader-ci-freeze-init-pin",
+        rule_id="install-deployment-frozen-flag-reader",
+        path="src/apm_cli/deps/lockfile_pins.py",
+        old="if ci_freezes_lockfile(lock_path.parent):",
+        new='if os.environ.get("CI") and lock_path.is_file():',
+        intent="The init pin re-decides the CI freeze instead of asking ci_frozen (#6658).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-frozen-flag-reader-ci-freeze-install",
+        rule_id="install-deployment-frozen-flag-reader",
+        path="src/apm_cli/install/service.py",
+        old="if not ci_freezes_lockfile(lockfile_dir, environ):",
+        new='if not (lockfile_dir / "apm.lock.yaml").is_file():',
+        intent="resolve_frozen re-decides the CI freeze instead of asking ci_frozen (#6658).",
+    ),
+    MutationCase(
         guard_id="install-deployment-frozen-mutation-eligibility",
         rule_id="install-deployment-frozen-mutation-eligibility",
         path="src/apm_cli/install/service.py",
@@ -6973,9 +6989,38 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
-EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
+# init --discover --apply's lockfile edges (#6550) extend the write-authority and
+# onboarding guards; like the routing edges they allocate no competing guard.
+INIT_PIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-write-authority",
+        rule_id="contracts-tooling-lockfile-write-authority",
+        path="src/apm_cli/adopt/materialize.py",
+        old="return lockfile_writer(LockfileWriter.INIT)(_record)(report, root, manifest)",
+        new="return _record(report, root, manifest)",
+        intent="apm init --discover --apply writes the lockfile without its INIT writer scope.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-write-authority",
+        rule_id="contracts-tooling-lockfile-write-authority",
+        path="src/apm_cli/adopt/materialize.py",
+        old='    current["applied"] = write_manifest(',
+        new='    flush_lockfile_writes()\n    current["applied"] = write_manifest(',
+        intent="apm init commits the lockfile early from a function that is not a flush site.",
+    ),
+    MutationCase(
+        guard_id="onboarding-metadata-only",
+        rule_id="onboarding-metadata-only",
+        path="src/apm_cli/adopt/lock_pin.py",
+        old="return pin_local_skills(path, references, manifest, source=source)",
+        new="return LockFile().write(path, pending_manifest=manifest)",
+        intent="Onboarding writes the lockfile itself instead of handing pins to its owner.",
+    ),
+)
+
+EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(
-    case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS
+    case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
 )
 
 

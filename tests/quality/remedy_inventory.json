@@ -3327,6 +3327,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/deps/lockfile_pins.py::pin_local_skills | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "lockfile-pin-format-upgrade"
+      ],
+      "step": "J15:8",
+      "outcome": "apm install promotes apm.lock.yaml to lockfile_version '4', then apply pins the skill"
+    },
+    {
       "id": "src/apm_cli/deps/lockfile_version_remedy.py::_with_regenerate_remedy | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -3430,6 +3440,7 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
+        "dependencies-not-installed",
         "lockfile-missing",
         "replacement-sources-unrecorded"
       ]
