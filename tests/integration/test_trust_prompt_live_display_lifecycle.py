@@ -544,6 +544,7 @@ _AP_SWAPPED = _HOOK.replace("echo guard", "echo swapped")
         "during-later-question",
         "apm-reference-during-later-question",
         "after-check",
+        "after-staging",
     ],
 )
 def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
@@ -561,13 +562,16 @@ def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
         source.write_bytes(_HOOK.replace("echo guard", "bash .apm/run.sh").encode("ascii"))
 
     command: Path | tuple[str, ...] = apm_binary_path
-    if timing == "after-check":
+    if timing in ("after-check", "after-staging"):
+        # after-check: as the copy starts, before the layout's seal check (#6825
+        # d15bff9c); after-staging: once the staged copy exists, as its pin is checked.
+        phase = "deploy_plugin" if timing == "after-check" else "pin_native_claude_source"
         env = _with_write_phase_swap(
             env,
             tmp_path,
             APM_TEST_SWAP_TARGET=str(source),
             APM_TEST_SWAP_BYTES=_AP_SWAPPED,
-            APM_TEST_SWAP_PHASE="deploy_plugin",
+            APM_TEST_SWAP_PHASE=phase,
         )
         command = apm_engine_command
     later = {
@@ -588,6 +592,13 @@ def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
 
     text = " ".join(_ANSI.sub(b"", run.output).decode("utf-8", "replace").split())
     deployed = project / ".agents" / "plugins" / "ap-hook" / "hooks" / "hooks.json"
+    if timing == "after-check":
+        # #6825 FaJRW: changed after its seal, before staging: the layout refuses the
+        # tree as not the content admitted, and nothing is published.
+        assert run.code == 1, text
+        assert "is not the content admitted: hooks/hooks.json changed after its seal" in text
+        assert not deployed.exists(), text
+        return
     assert run.code == 0, text
     if timing == "unchanged-control":
         assert deployed.read_bytes() == _AP_HOOK.encode("ascii"), text
@@ -601,7 +612,7 @@ def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
         parked = r"Parked native plugin \S*ap-hook: hooks/hooks\.json references '\.apm/run\.sh'"
         assert re.search(parked, text), text
     else:
-        # Changed as the copy starts: the copy is made from the bytes judged.
+        # Changed once the verified copy is staged: it publishes the bytes judged.
         assert source.read_bytes() == _AP_SWAPPED.encode("ascii"), text  # the swap landed
         assert deployed.read_bytes() == _AP_HOOK.encode("ascii"), text
 
