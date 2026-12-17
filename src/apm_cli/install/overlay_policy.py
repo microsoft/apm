@@ -105,11 +105,11 @@ def _refused_beside_team(ctx, names, policy) -> tuple[str, ...]:
     set itself is refused (the team check blocks that run)."""
     decision = getattr(ctx, "target_decision", None)
     value = decision.value if decision is not None else None
-    named = [] if value is None else ([value] if isinstance(value, str) else list(value))
-    team = [name for name in named if name not in names]
-    if not names or _refused(team, policy) or not _refused([*team, *names], policy):
+    named = None if value is None else ([value] if isinstance(value, str) else list(value))
+    team = None if named is None else [name for name in named if name not in names]
+    if not names or _refused(team, (), policy) or not _refused(team, names, policy):
         return ()  # a selection that passes as a whole refuses no member alone (#6915)
-    return tuple(name for name in names if _refused([*team, name], policy))
+    return tuple(name for name in names if _refused(team, [name], policy))
 
 
 def cleanup_withheld(ctx) -> tuple[str, ...]:
@@ -154,12 +154,16 @@ def _drop_created_roots(ctx, profiles) -> None:
     ctx.created_target_roots[:] = [root for root in created if root not in mine]
 
 
-def _refused(names: list[str], policy) -> bool:
+def _refused(team: list[str] | None, personal, policy) -> bool:
+    """Whether *policy* refuses *personal* beside *team*: ``enforce`` judges the team
+    selection (``None`` when undeclared), ``allow`` the personal harnesses too (#6968)."""
     from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.policy.policy_checks import _check_compilation_target
 
-    decision = EffectiveTargetDecision(names, "personal")  # no names: () either way
-    return not _check_compilation_target(decision.canonical_targets, policy.compilation).passed
+    judged = EffectiveTargetDecision(team, "apm.yml")  # None stays undeclared
+    mine = EffectiveTargetDecision(list(personal), "personal").canonical_targets or ()
+    check = _check_compilation_target(judged.canonical_targets, policy.compilation, personal=mine)
+    return not check.passed
 
 
 def _rule(policy) -> str:
