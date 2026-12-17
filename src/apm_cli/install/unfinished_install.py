@@ -188,8 +188,9 @@ def _named_destination(
     from apm_cli.core.scope import InstallScope
 
     if verb == "unpack":  # it reads and writes its --output destination, not cwd (#6649)
+        # The folder the writes land in: a link resolved before its "..", as --root is.
         output = Path(str(params.get("output") or "."))
-        return [(InstallScope.PROJECT, Path(os.path.abspath(cwd / output)), True)]
+        return [(InstallScope.PROJECT, Path(os.path.realpath(cwd / output)), True)]
     if not root:
         return None
     # install reads only its source apm.yml there; compile also its installed packages.
