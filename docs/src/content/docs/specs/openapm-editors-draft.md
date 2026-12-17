@@ -38,6 +38,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.99 | #6298 | Deprecation notice (deprecated in 1.0.0; removed no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
 | 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
+| 0.1.102 | #6989 ([scope record](https://github.com/microsoft/apm/issues/879#issuecomment-7822270249)) | Normative addition, non-breaking (Section 9.2: a new reference kind, a new `source` value, and new optional policy blocks) | Section 1.1 non-goal on signature verification (narrowed for OCI); Sections 4.3.1 and 7.1 (sixth reference kind); [req-lk-003](/apm/specs/openapm-v01/#req-lk-003) and [req-lk-013](/apm/specs/openapm-v01/#req-lk-013) (OCI meaning of `resolved_url` and `resolved_hash`); Section 5.4 (lockfile version); new consumer MUST statements, IDs allocated at adoption | Proposed, not adopted; amendment-ahead in APM after the 1.0 tag |
 
 ## Amendment text
 
@@ -1429,6 +1430,72 @@ manifest's current range is as
 clause (1) Replay defines, and a difference that clause permits in
 `resolved_by`, `constraint` or `depth` MUST NOT trigger re-resolution."
 The rest of each requirement is unchanged.
+
+### 0.1.102 (proposed): read-only OCI source
+
+Scope record:
+https://github.com/microsoft/apm/issues/879#issuecomment-7822270249;
+specification issue #6989. APM's client testing for the pilot proposed in
+the CNCF initiative cncf/toc#2377. Class: normative addition, non-breaking
+under Section 9.2. A consumer built to v0.1 refuses the new lockfile version
+(Section 5.4) rather than misreading it, and nothing changes for manifests
+without an `oci://` entry.
+
+1. **Reference kind.** Section 4.3.1 gains the string form
+   `oci://<registry>[:<port>]/<repository>[:<tag>]@sha256:<64 lowercase hex>`.
+   Repository and tag follow the OCI distribution specification. The
+   digest is the identity and is REQUIRED. A consumer MUST refuse an
+   `oci://` entry without a digest, or with a malformed registry,
+   repository, tag or digest, before any network request. It MUST NOT echo
+   credentials found in the registry part. Section 7.1 lists `oci` as the
+   sixth reference kind, decided from the string alone.
+2. **Lockfile.** An OCI entry records `source: oci`. `resolved_url` is
+   `oci://<registry>/<repository>@<digest>` (the canonical origin, never a
+   mirror), and `resolved_hash` is the manifest digest. A replay fetches by
+   that digest and never reads the tag. Under
+   [req-lk-013](/apm/specs/openapm-v01/#req-lk-013), the consumer verifies
+   the manifest bytes against `resolved_hash`, and every referenced
+   descriptor against its digest and size, before anything is written. A
+   lockfile containing any `source: oci` entry declares the next
+   `lockfile_version` (Section 5.4), so a v0.1 consumer refuses it.
+3. **Authenticity before writing.** For an OCI entry, a consumer MUST verify
+   an applicable signature before writing anything to the project or to any
+   target. The default evidence is a signature over the manifest digest
+   (for example cosign or Notation, discovered through the OCI referrers
+   API), verified before the config or payload blobs are fetched. A policy
+   MAY accept, per registry path, a content-only signature carried inside
+   the payload. If it does, the consumer verifies that signature in memory
+   and records that the manifest was not authenticated. Trust anchors (keys
+   or roots, by fingerprint) come only from user or organization policy; a
+   project policy MAY narrow them but MUST NOT add one. This narrows the
+   Section 1.1 non-goal for this source only.
+4. **Payload.** For artifacts in the Agent Package Specification profiles
+   (skill and plugin), the consumer applies that specification's
+   installation checks (types, inventory, per-file digests, unsafe paths,
+   limits) in memory. It then projects the payload into each target under
+   [req-tg-001](/apm/specs/openapm-v01/#req-tg-001), as for any other
+   source.
+5. **Withdrawal.** This reserves Section 7.9 for its first instance. When a
+   status source is configured, a digest it reports withdrawn MUST NOT be
+   installed, even when pinned and under a frozen replay. A record that is
+   stale, rolled back, conflicting, badly signed, or signed by an authority
+   not entitled to the state it asserts MUST block, and no override can
+   waive it. A publisher's record can only withdraw. When status is
+   genuinely unavailable, the consumer reports it as unknown, never as
+   clear, and policy decides whether that warns or blocks. The record
+   format is left to the CNCF group. APM's test format is informative only.
+6. **Overrides.** A consumer MAY offer a local override for a withdrawn or
+   unknown digest. It MUST record who, when, which digest and why, durably,
+   before anything is activated. The override MUST NOT travel in the
+   manifest or the lockfile.
+7. **Outcomes (informative).** The machine-readable outcome uses the pilot
+   vocabulary `withdrawn`, `unknown`, `missing-evidence` and
+   `override-recorded`, so different clients can be compared.
+
+> **Note (non-normative).** Publishing stays with ORAS and the registries;
+> this amendment defines no publish client. Section 10.12 (attestations,
+> reserved) stays reserved; manifest signatures are the first evidence
+> type, and evaluation attestations may follow.
 
 ## OpenAPM 1.0.0-rc.2 cut: migration ledger (seed)
 
