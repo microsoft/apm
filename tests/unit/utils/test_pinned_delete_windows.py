@@ -57,3 +57,33 @@ def test_an_unchanged_file_is_deleted_on_windows(tmp_path: Path) -> None:
 
     assert outcome == "deleted"
     assert not target.exists()
+
+
+@pytest.mark.parametrize("replacement", ["directory", "link"])
+def test_a_receipted_file_replaced_by_another_entry_is_kept_on_windows(
+    tmp_path: Path, replacement: str
+) -> None:
+    """#6836 FYurY: ``missing`` is reserved for an absent entry. A directory or link
+    that took the receipted name is kept and named (``edited``), as on POSIX, so
+    its receipt and exclude line stay and the path never becomes stageable."""
+    target = tmp_path / ".github" / "instructions" / "mine.instructions.md"
+    target.parent.mkdir(parents=True)
+    if replacement == "directory":
+        target.mkdir()
+    else:
+        (tmp_path / "elsewhere.md").write_bytes(b"receipted bytes\n")
+        target.symlink_to(tmp_path / "elsewhere.md")
+
+    outcome = pinned_delete._retire_windows(
+        target, hashlib.sha256(b"receipted bytes\n").hexdigest()
+    )
+
+    assert outcome == "edited"
+    assert target.is_symlink() or target.is_dir()
+
+
+def test_an_absent_receipted_file_is_missing_on_windows(tmp_path: Path) -> None:
+    """Control: nothing at the receipted name reads as ``missing``."""
+    outcome = pinned_delete._retire_windows(tmp_path / "gone.md", "0" * 64)
+
+    assert outcome == "missing"
