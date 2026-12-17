@@ -1584,7 +1584,7 @@ def test_audit_and_install_agree_on_a_held_entry_whatever_selects_the_runtimes(
         assert claude["notes"] == held, output
 
 
-@pytest.mark.parametrize("world", ["ambiguous", "no-harness"])
+@pytest.mark.parametrize("world", ["ambiguous", "ambiguous-explicit-codex", "no-harness"])
 @pytest.mark.parametrize("shape", ["proven", "edited"])
 def test_an_ambiguous_target_world_promises_no_removal_and_install_refuses_unchanged(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
@@ -1598,21 +1598,24 @@ def test_an_ambiguous_target_world_promises_no_removal_and_install_refuses_uncha
     MCP-only project: .mcp.json committed, no .claude/ or .codex/, and the lock's
     recorded targets drop MCP configs). audit --ci makes no "the next install removes
     it" promise, install refuses (naming why), and every config's bytes are unchanged,
-    the pending entry included."""
+    the pending entry included. ambiguous-explicit-codex: the current declaration names
+    ``targets: [codex]`` explicitly; the run still selects no runtime, so audit never
+    judges claude's row by that explicit list while install refuses before cleanup."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     if scenario.user_scope:
         pytest.skip("auto-detect ambiguity is a project-scope refusal")
     original = _refuse_deselection(scenario, {"url": _PERSONAL})
     if shape == "proven":
         scenario.edit("claude", "notes", original)
-    scenario.declare([_http()])
+    explicit = world == "ambiguous-explicit-codex"
+    scenario.declare([{**_http(), "targets": ["codex"]} if explicit else _http()])
     manifest = load_yaml(scenario.root / "apm.yml")
     manifest.pop("targets", None)
     dump_yaml(manifest, scenario.root / "apm.yml")
     _pin_path(scenario)
     targets = ("claude", "codex")
     refusal = "Multiple harnesses detected"
-    if world == "ambiguous":
+    if world != "no-harness":
         (scenario.project / ".claude").mkdir(exist_ok=True)
     else:
         shutil.rmtree(scenario.project / ".codex", ignore_errors=True)
@@ -1629,8 +1632,43 @@ def test_an_ambiguous_target_world_promises_no_removal_and_install_refuses_uncha
     assert install.returncode != 0, output
     assert refusal in output, output
     assert {t: scenario.path(t).read_bytes() for t in before} == before, output
-    assert world == "ambiguous" or not (scenario.project / ".codex").exists(), output
+    assert world != "no-harness" or not (scenario.project / ".codex").exists(), output
     assert scenario.lock()._pending_mcp_retirements.get("claude") == {"notes"}, output
+
+
+def test_a_peer_runtime_retarget_keeps_the_shared_entry_it_declares(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#6655 (data loss): claude's pending ``notes`` row with APM's render restored in
+    the project .mcp.json; the declaration then moves to copilot, whose project MCP
+    config is that same .mcp.json. Copilot accepts the identical entry without a new
+    write, so the still-declared entry is a held destination: install never deletes
+    it (bytes unchanged) and audit --ci never promises its removal."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if scenario.user_scope:
+        pytest.skip("copilot shares claude's MCP config file only at project scope")
+    original = _refuse_deselection(scenario, {"url": _PERSONAL})
+    scenario.edit("claude", "notes", original)
+    scenario.declare([{**_http(), "targets": ["copilot"]}])
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest["targets"] = ["claude", "codex", "copilot"]
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    _pin_path(scenario)
+    shared = scenario.path("claude")
+    assert scenario.lock()._pending_mcp_retirements.get("claude") == {"notes"}
+    entry = json.dumps(scenario.servers("claude")["notes"], sort_keys=True)
+
+    audit = scenario.audit("--no-fail-fast")
+    install = scenario.run("install", "--no-policy")
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    output = " ".join((install.stdout + install.stderr).split())
+    assert _REMOVES not in reported, reported
+    assert install.returncode == 0, output
+    assert "notes" in scenario.servers("claude"), output
+    assert json.dumps(scenario.servers("claude")["notes"], sort_keys=True) == entry, output
+    assert shared == scenario.project / ".mcp.json", shared
 
 
 @pytest.mark.parametrize("write_set", ["scripts-filtered", "undetected", "written"])
