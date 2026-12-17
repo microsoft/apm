@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
+from apm_cli.install import manifest_journal as _mj  # apm.yml journal and restore owner
 from apm_cli.install.locking import acquire_lifecycle_lock
 from apm_cli.install.manifest_journal import manifest_link_identity, register_manifest_owner
 from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
@@ -425,7 +426,7 @@ class InstallTransaction:
         if self._manifest_journal is not None:
             self._manifest_journal.publish(text)
             return
-        self.manifest_path.write_text(text, encoding="utf-8")  # platform newlines, as before
+        _mj.write_manifest(self.manifest_path, text)  # platform newlines, as before
 
     def record_validation(self, validation: _ValidationOutcome) -> None:
         """Attach the validation outcome produced after transaction creation."""
@@ -463,12 +464,12 @@ class InstallTransaction:
             after_lockfile_commit(settle if staged else journal.discard, first=True)
 
     def _manifest_restored(self) -> bool:
-        """Whether apm.yml holds its pre-attempt state; otherwise replay keeps trying."""
+        """Whether apm.yml holds its pre-attempt state or a kept user save (#6664)."""
         try:
             current = self.manifest_path.read_bytes() if self.manifest_path.exists() else None
         except OSError:
             return False
-        return current == self._manifest_snapshot
+        return current == self._manifest_snapshot or _mj.user_save_kept(self.manifest_path)
 
     def _discard_manifest_journal(self) -> None:
         journal, self._manifest_journal = self._manifest_journal, None

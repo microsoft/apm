@@ -511,6 +511,14 @@ class TestRestoreManifestFromSnapshot:
         assert target.read_bytes() == original
 
 
+def _command_writes(path: Path, data: bytes) -> None:
+    """apm.yml bytes the command itself wrote, so a rollback may restore over them (#6664)."""
+    from apm_cli.utils.atomic_io import note_manifest_write
+
+    path.write_bytes(data)
+    note_manifest_write(path, data)
+
+
 class TestMaybeRollbackManifest:
     """Direct tests for _maybe_rollback_manifest."""
 
@@ -533,7 +541,7 @@ class TestMaybeRollbackManifest:
         from apm_cli.install.transaction import _maybe_rollback_manifest
 
         target = tmp_path / "apm.yml"
-        target.write_bytes(b"mutated")
+        _command_writes(target, b"mutated")
 
         logger = MagicMock()
         _maybe_rollback_manifest(target, b"original", logger)
@@ -648,7 +656,7 @@ def test_a_rollback_through_the_same_link_still_restores_its_referent(tmp_path: 
     manifest.write_bytes(b"name: old\n")
     link = manifest_link_identity(manifest)
     snapshot = manifest.read_bytes()
-    manifest.write_bytes(b"name: old\nadded: x\n")
+    _command_writes(manifest, b"name: old\nadded: x\n")
 
     rollback_manifest(manifest, snapshot, MagicMock(), True, link=link)
 

@@ -302,6 +302,31 @@ def normalize_crlf_to_lf(data: str) -> str:
     return data.replace("\r\n", "\n")
 
 
+# sha256 of every apm.yml this process wrote (#6664): a failed command's rollback
+# restores only over bytes a command wrote, never over a save the user made meanwhile.
+_MANIFEST_NAMES = frozenset({"apm.yml", "apm.yaml"})
+_WRITTEN_MANIFESTS: set[str] = set()
+
+
+def note_manifest_write(path: Path, payload: bytes | None = None, *, digests=()) -> None:
+    """Record that this process wrote *payload* (or the sha256 *digests*) to the
+    manifest at *path*; any other file name is not recorded."""
+    if Path(path).name not in _MANIFEST_NAMES:
+        return
+    import hashlib
+
+    _WRITTEN_MANIFESTS.update(digests)
+    if payload is not None:
+        _WRITTEN_MANIFESTS.add(hashlib.sha256(payload).hexdigest())
+
+
+def wrote_manifest(payload: bytes) -> bool:
+    """Whether this process wrote exactly *payload* to an apm.yml (#6664)."""
+    import hashlib
+
+    return hashlib.sha256(payload).hexdigest() in _WRITTEN_MANIFESTS
+
+
 def write_text_lf(path: Path, data: str) -> None:
     """Write ``data`` to ``path`` as UTF-8 with deterministic LF line endings.
 
@@ -311,6 +336,7 @@ def write_text_lf(path: Path, data: str) -> None:
     bytes (and therefore their content hash) are identical on every OS.
     """
     path.write_text(normalize_crlf_to_lf(data), encoding="utf-8", newline="")
+    note_manifest_write(path, normalize_crlf_to_lf(data).encode("utf-8"))
 
 
 def _validate_temp_name_fragment(fragment: str, parameter: str) -> None:
@@ -369,6 +395,7 @@ def atomic_write_text(
     On any failure, the temp file is removed and the original target
     file (if any) remains untouched.
     """
+    named = path
     path = publish_target(path)
     existed = path.exists()
     existing_mode = stat.S_IMODE(path.stat().st_mode) if existed else None
@@ -388,8 +415,9 @@ def atomic_write_text(
                 os.fchmod(fd, mode)
         fh = os.fdopen(fd, "w", encoding="utf-8", errors=errors, newline="")
         fd_wrapped = True
+        text = normalize_crlf_to_lf(data) if normalize_line_endings else data
         with fh:
-            fh.write(normalize_crlf_to_lf(data) if normalize_line_endings else data)
+            fh.write(text)
         if before_publish is not None and not before_publish():
             os.unlink(tmp_name)
             return False
@@ -398,6 +426,8 @@ def atomic_write_text(
             os.unlink(tmp_name)
         else:
             _replace_atomic_file(tmp_name, path)
+        for name in {Path(named).name, path.name} & _MANIFEST_NAMES:
+            note_manifest_write(Path(name), text.encode("utf-8", errors))
     except BaseException:  # a cancellation still removes the staged file
         if not fd_wrapped:
             # fdopen never took ownership of the descriptor; close it so

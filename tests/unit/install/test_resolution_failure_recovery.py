@@ -204,6 +204,14 @@ def test_failed_directory_removal_is_not_reported_as_success(
     assert staging.is_dir()
 
 
+def _command_writes(path: Path, data: bytes) -> None:
+    """apm.yml bytes the command itself wrote, so a rollback may restore over them (#6664)."""
+    from apm_cli.utils.atomic_io import note_manifest_write
+
+    path.write_bytes(data)
+    note_manifest_write(path, data)
+
+
 def test_cleanup_denial_preserves_original_failure_and_restores_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -224,7 +232,7 @@ def test_cleanup_denial_preserves_original_failure_and_restores_manifest(
     )
     candidate.mkdir()
     (candidate / "partial").write_bytes(b"downloaded candidate")
-    manifest.write_bytes(b"name: modified\n")
+    _command_writes(manifest, b"name: modified\n")
 
     def denied_cleanup() -> None:
         raise PermissionError("cleanup obstruction")
@@ -400,7 +408,7 @@ def test_manifest_restoration_denial_retains_byte_exact_snapshot(
         logger=logger,
         acquire_lock=False,
     )
-    manifest.write_bytes(b"name: changed\n")
+    _command_writes(manifest, b"name: changed\n")
 
     def denied_replace(source: str, destination: Path) -> None:
         raise PermissionError("manifest is locked")

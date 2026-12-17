@@ -644,13 +644,19 @@ def dump_yaml_roundtrip(data: Any, path: str | Path) -> None:
     """
     import os
 
-    from .atomic_io import atomic_write_text, umask_file_mode
+    from .atomic_io import (
+        atomic_write_text,
+        normalize_crlf_to_lf,
+        note_manifest_write,
+        umask_file_mode,
+    )
 
     text = yaml_roundtrip_for(path, data)
     target = Path(path)
     if target.is_symlink():
         target = Path(os.path.realpath(target))
     atomic_write_text(target, text, new_file_mode=umask_file_mode(target))
+    note_manifest_write(Path(path), normalize_crlf_to_lf(text).encode("utf-8"))  # a link (#6664)
 
 
 _UTF8_BOM = b"\xef\xbb\xbf"

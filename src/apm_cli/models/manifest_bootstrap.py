@@ -154,3 +154,6 @@ def write_minimal_manifest(config, plugin=False, target_path=None, publish=None)
         publish(content)
         return
     out_file.write_text(content, encoding="utf-8")
+    from ..utils.atomic_io import note_manifest_write
+
+    note_manifest_write(out_file, out_file.read_bytes())  # sealed-source-exempt: just written

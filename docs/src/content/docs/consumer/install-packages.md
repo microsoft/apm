@@ -18,7 +18,8 @@ APM adds the entry to `apm.yml`, downloads the package and its dependencies
 into `apm_modules/`, and writes files where each harness (the agent tool that
 reads them) looks: `.github/` for GitHub Copilot, `.claude/` for Claude Code.
 It records the commit and file hashes in `apm.lock.yaml`. A failed install
-restores `apm.yml`.
+restores `apm.yml`, unless you saved it while the install ran: your save is
+kept and named once.
 
 You can also edit the manifest and run a bare `apm install`:
 

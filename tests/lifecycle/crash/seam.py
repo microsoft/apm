@@ -13,8 +13,8 @@ raises ``OSError`` instead of a call (so a scenario reaches rollback), and
 ``APM_TEST_DROP_PHASE`` turns a phase into a no-op (the seeded "dropped
 journal phase"), and ``APM_TEST_EDIT_PHASE`` (``<phase>:<side>``) writes the
 bytes of ``APM_TEST_EDIT_FROM`` to ``APM_TEST_EDIT_PATH`` once, as a user saving
-a file while the command runs (#6664). Every hit is appended to
-``APM_TEST_KILL_LOG``.
+a file while the command runs (or re-points that link to ``APM_TEST_EDIT_LINK``)
+(#6664). Every hit is appended to ``APM_TEST_KILL_LOG``.
 """
 
 from __future__ import annotations
@@ -87,9 +87,15 @@ def _apm_test_arm():
                 return
             edited[0] = True
             _apm_test_log("edit " + edit)
+            path = os.environ["APM_TEST_EDIT_PATH"]
+            relink = os.environ.get("APM_TEST_EDIT_LINK", "")
+            if relink:
+                os.unlink(path)
+                os.symlink(relink, path)
+                return
             with open(os.environ["APM_TEST_EDIT_FROM"], "rb") as source:
                 data = source.read()
-            with open(os.environ["APM_TEST_EDIT_PATH"], "wb") as target:
+            with open(path, "wb") as target:
                 target.write(data)
 
         def editing(*args, **kwargs):

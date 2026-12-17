@@ -583,7 +583,8 @@ def restore_manifest(
     The proof is both: the lock bytes changed since the migration wrote apm.yml,
     and the lock now holds a migrated key. A key already locked beside the root
     proves nothing (#5676 review). Once committed, apm.yml keeps naming the key
-    the lock holds (C1). Returns whether apm.yml was restored.
+    the lock holds (C1). A save the user made while the update ran is kept
+    (#6664). Returns whether apm.yml was restored.
     """
     from ..deps.lockfile import LockFile
 
@@ -594,6 +595,16 @@ def restore_manifest(
             lock = None
         if lock is not None and any(key in lock.dependencies for key in new_keys):
             return False
+    from ..install.manifest_journal import kept_user_save
+
+    try:
+        current = _written_path(manifest_path).read_bytes()
+    except OSError:
+        current = None
+    if current == original.encode("utf-8"):
+        return True  # the install rollback already put it back
+    if kept_user_save(manifest_path):
+        return False  # the user saved apm.yml meanwhile: never restore over it (#6664)
     _write(manifest_path, original)
     return True
 

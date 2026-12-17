@@ -1,0 +1,20 @@
+{
+  "issue": 6664,
+  "pr": 6948,
+  "fixed_in": "Unreleased",
+  "summary": "An apm.yml save the user made while apm install or apm update ran was overwritten when the command failed: the rollback, and the update's restore of its pre-migration manifest, put the old bytes back unconditionally. In-process restores now put back only bytes the command wrote and name the kept save once.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/crash/test_failed_command_keeps_user_manifest_edit.py::test_a_failed_command_keeps_the_apm_yml_edit_the_user_saved_while_it_ran",
+    "tests/lifecycle/crash/test_failed_command_keeps_user_manifest_edit.py::test_a_failed_command_leaves_the_file_a_relinked_apm_yml_now_names",
+    "tests/lifecycle/crash/test_failed_command_keeps_user_manifest_edit.py::test_a_failed_command_with_no_user_edit_restores_apm_yml",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_a_failed_migrating_update_keeps_the_apm_yml_save_the_user_made_while_it_ran"
+  ],
+  "why_missed": "No cell saved apm.yml while a command ran and then failed it: every restore cell assumed the bytes on disk were the ones the failed command wrote, and the crash seam had no user-save fault.",
+  "negative_control": "mutation: src/apm_cli/marketplace/subdir_migration.py restore_manifest skips the kept_user_save guard -> tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_a_failed_migrating_update_keeps_the_apm_yml_save_the_user_made_while_it_ran fails (the update restore writes the pre-migration apm.yml over the save); dropping the kept_user_save guard in manifest_journal.rollback_manifest turns every cell of test_a_failed_command_keeps_the_apm_yml_edit_the_user_saved_while_it_ran red"
+}

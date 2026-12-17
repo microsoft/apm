@@ -4,13 +4,16 @@ PROMISE: P-LAW-transaction.failed_command_preserves_state -- a recovery restores
 only bytes the failed command itself wrote; bytes the user wrote meanwhile stay
 (source: tests/fixtures/lifecycle_bug_ledger/bugs/6664.json).
 
-CELL: OP={install <package>, update (revision pin)} SRC=git SCOPE=project
-GATE=user-saves-apm.yml-mid-run FAILURE=lockfile commit. Owner: the manifest
-commit point, ``apm_cli.install.manifest_journal.rollback_manifest``.
+CELL: OP={install, install <package>, update (revision pin)} SRC=git SCOPE=project
+GATE={user saves apm.yml mid-run, user re-points the apm.yml link, no edit}
+FAILURE={lockfile commit, the apm.yml publish}. Owner: the manifest commit point,
+``apm_cli.install.manifest_journal.rollback_manifest`` (``kept_user_save``).
 
 The seam saves the user's bytes over apm.yml when the integrate phase starts
 (after resolve, after the command wrote apm.yml), then fails the lockfile commit,
-so the command rolls back with the user's save on disk.
+so the command rolls back with the user's save on disk. The ``before-write``
+cell saves right before ``apm install <package>`` would publish apm.yml and
+fails that publish: the command wrote nothing, so nothing may be restored.
 """
 
 from __future__ import annotations
@@ -41,14 +44,23 @@ pytestmark = [
 ]
 
 # After resolve and after the command wrote apm.yml, before anything is deployed.
-_EDIT_PHASE = "apm_cli.install.transaction:InstallTransaction.journal_deploy_writes:before"
+_INTEGRATE = "apm_cli.install.transaction:InstallTransaction.journal_deploy_writes"
+_PUBLISH = "apm_cli.install.manifest_journal:ManifestJournal.publish"
 _USER_LINE = b"# my own note, saved while apm ran\n"
+_KEPT = "apm.yml changed while this command ran, so that save was kept"
+_RESTORED = "apm.yml restored to its previous state"
 
 
-@pytest.mark.parametrize("scenario", ["install-package", "update-revision-pin"])
-def test_a_failed_command_keeps_the_apm_yml_edit_the_user_saved_while_it_ran(
-    tmp_path: Path, scenario: str
-) -> None:
+def _fail(
+    tmp_path: Path,
+    scenario: str,
+    edit: str | None,
+    fail: str,
+    *,
+    relink: bool = False,
+    rerun: bool = False,
+):
+    """Run *scenario* failing at *fail*; the user saves (or relinks) apm.yml at *edit*."""
     command = candidate_command()
     hook = tmp_path / "hook"
     hook.mkdir()
@@ -59,6 +71,11 @@ def test_a_failed_command_keeps_the_apm_yml_edit_the_user_saved_while_it_ran(
     with world.sel.serve() as served:
         env = _env(world, served)
         require_setup(world.setup, [_run(command, world, args, env) for args in world.setup])
+        if relink:  # the user's apm.yml is a link to a file the user owns
+            owned = world.project / "team.yml"
+            owned.write_bytes(manifest.read_bytes())
+            manifest.unlink()
+            manifest.symlink_to("team.yml")
         pre = snapshot(world.roots)
         user_bytes = manifest.read_bytes() + _USER_LINE
         saved = tmp_path / "user-apm.yml"
@@ -66,26 +83,85 @@ def test_a_failed_command_keeps_the_apm_yml_edit_the_user_saved_while_it_ran(
         faulted = {
             **env,
             "PYTHONPATH": os.pathsep.join([str(hook), env.get("PYTHONPATH", "")]),
-            "APM_TEST_FAIL_PHASE": _FAILURE,
-            "APM_TEST_EDIT_PHASE": _EDIT_PHASE,
-            "APM_TEST_EDIT_FROM": str(saved),
-            "APM_TEST_EDIT_PATH": str(manifest),
+            "APM_TEST_FAIL_PHASE": fail,
             "APM_TEST_KILL_LOG": str(log),
         }
-        why = "the seam fails the lockfile commit by design; the test asserts the failure"
+        if edit is not None:
+            faulted |= {
+                "APM_TEST_EDIT_PHASE": f"{edit}:before",
+                "APM_TEST_EDIT_PATH": str(manifest),
+            }
+            if relink:
+                (world.project / "other.yml").write_bytes(user_bytes)
+                faulted["APM_TEST_EDIT_LINK"] = "other.yml"
+            else:
+                faulted["APM_TEST_EDIT_FROM"] = str(saved)
+        why = "the seam fails the command by design; the test asserts the failure"
         failed = _run(command, world, world.command, faulted, why=why)
         after = snapshot(world.roots)
-
+        kept = manifest.read_bytes()
+        # The printed remedy: check apm.yml, then run the command again.
+        again = _run(command, world, world.command, env) if rerun else None
+        rerun_manifest = manifest.read_bytes()
     text = failed.stdout + failed.stderr
     hits = log.read_text(encoding="ascii") if log.is_file() else ""
-    assert f"edit {_EDIT_PHASE}" in hits and f"fail {_FAILURE}" in hits, (hits, text)
+    assert f"fail {fail}" in hits, (hits, text)
+    assert edit is None or f"edit {edit}:before" in hits, (hits, text)
     assert failed.returncode != 0, text
-    # The decisive oracle: the user's save survives the rollback, byte for byte.
-    assert manifest.read_bytes() == user_bytes, text
-    # Nothing else moved: the lockfile and every deployed file are the pre-state.
-    root = world.root
-    assert differences(pre, root, after, root) == ["differs: project/apm.yml"], text
-    # The kept save is named exactly once, never claimed as restored.
-    assert "apm.yml restored to its previous state" not in text, text
-    assert text.count("changed while this command ran") == 1, text
     assert all(ord(ch) < 128 for ch in text), text
+    return world, kept, pre, after, user_bytes, text, (again, rerun_manifest)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "edit", "fail"),
+    [
+        pytest.param("install", _INTEGRATE, _FAILURE, id="install"),
+        pytest.param("install-package", _INTEGRATE, _FAILURE, id="install-package"),
+        pytest.param("update-revision-pin", _INTEGRATE, _FAILURE, id="update-revision-pin"),
+        pytest.param("install-package", _PUBLISH, _PUBLISH, id="install-package-before-write"),
+    ],
+)
+def test_a_failed_command_keeps_the_apm_yml_edit_the_user_saved_while_it_ran(
+    tmp_path: Path, scenario: str, edit: str, fail: str
+) -> None:
+    world, kept_bytes, pre, after, user_bytes, text, (rerun, rerun_manifest) = _fail(
+        tmp_path, scenario, edit, fail, rerun=True
+    )
+    # The decisive oracle: the user's save survives the rollback, byte for byte.
+    assert kept_bytes == user_bytes, text
+    # Nothing else moved: the lockfile and every deployed file are the pre-state.
+    assert differences(pre, world.root, after, world.root) == ["differs: project/apm.yml"], text
+    # The kept save is named exactly once, as one [!] line, never claimed as restored.
+    kept = [line for line in text.splitlines() if _KEPT in line]
+    assert len(kept) == 1 and kept[0].lstrip().startswith("[!]"), text
+    assert _RESTORED not in text, text
+    # Running the command again, as the line says, succeeds and keeps the user's line.
+    assert rerun.returncode == 0, rerun.stdout + rerun.stderr
+    assert _USER_LINE in rerun_manifest, rerun.stdout + rerun.stderr
+
+
+def test_a_failed_command_leaves_the_file_a_relinked_apm_yml_now_names(tmp_path: Path) -> None:
+    """The user re-points the apm.yml link mid-run: neither file is written to."""
+    world, _kept, pre, _after, user_bytes, text, _rerun = _fail(
+        tmp_path, "install-package", _INTEGRATE, _FAILURE, relink=True
+    )
+    assert os.readlink(world.project / "apm.yml") == "other.yml", text
+    assert (world.project / "other.yml").read_bytes() == user_bytes, text
+    # The old link's file is never restored through a link that moved (#5707): its
+    # pre-command bytes are kept beside it as recovery data.
+    kept = [p.read_bytes() for p in world.project.glob("apm-yml-before-install-*")]
+    assert kept == [pre["project/team.yml"]], text
+    assert _RESTORED not in text, text
+    named = [line for line in text.splitlines() if "links to a different file" in line]
+    assert len(named) == 1 and named[0].lstrip().startswith("[!]"), text
+    assert _KEPT not in text, text
+
+
+def test_a_failed_command_with_no_user_edit_restores_apm_yml(tmp_path: Path) -> None:
+    """Control: with no edit, the rollback puts the pre-command apm.yml back, as today."""
+    world, _manifest, pre, after, _user, text, _rerun = _fail(
+        tmp_path, "install-package", None, _FAILURE
+    )
+    assert differences(pre, world.root, after, world.root) == [], text
+    assert text.count(_RESTORED) == 1, text
+    assert _KEPT not in text, text

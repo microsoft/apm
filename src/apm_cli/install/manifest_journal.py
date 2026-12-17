@@ -154,6 +154,9 @@ def _scope_prefix(options: list[str]) -> list[str]:
 
 
 _ACTIVE: ManifestJournal | None = None
+# The apm.yml paths whose save by the user a restore kept (#6664). It outlives the
+# journal's record: ``apm update`` restores its pre-migration manifest after the rollback.
+_KEPT: set[Path] = set()
 # The command a later write-through journal repeats in its replay advice (#5676).
 _COMMAND: ContextVar[tuple[str, tuple[str, ...], tuple[str, ...]]] = ContextVar(
     "apm_manifest_journal_command", default=("update", (), ())
@@ -228,8 +231,12 @@ class ManifestJournal:
         }
         _write(self.path, self._record, own=True)
         _ACTIVE = self
+        _KEPT.discard(self.manifest_path)  # a new attempt
 
     def _add(self, digests: list[str]) -> None:
+        from apm_cli.utils.atomic_io import note_manifest_write
+
+        note_manifest_write(self.manifest_path, digests=digests)
         new = [d for d in digests if d not in self._record["written"]]
         if new:
             self._record["written"].extend(new)
@@ -581,7 +588,7 @@ def rollback_manifest(
     if manifest_existed is None:
         manifest_existed = snapshot is not None or manifest_path.exists()
     if not manifest_existed:
-        if not manifest_path.exists():
+        if not manifest_path.exists() or kept_user_save(manifest_path, logger):
             return
         try:
             manifest_path.unlink()
@@ -599,8 +606,11 @@ def rollback_manifest(
             return
         if link is not None and manifest_link_identity(manifest_path) != link:
             _keep_unrestored_snapshot(manifest_path, snapshot, logger)
+            _KEPT.add(Path(os.path.abspath(manifest_path)))  # named once: no later restore
             return
         if manifest_path.exists() and manifest_path.read_bytes() == snapshot:
+            return
+        if kept_user_save(manifest_path, logger):
             return
         restore_manifest_from_snapshot(manifest_path, snapshot)  # a link stays a link
         if logger is not None:
@@ -610,6 +620,55 @@ def rollback_manifest(
             logger.warning(
                 f"Failed to restore apm.yml: {exc}. Inspect the recovery data before retrying."
             )
+
+
+def kept_user_save(manifest_path: Path, logger: Any = None) -> bool:
+    """Whether *manifest_path* holds a save the user made while this command ran (#6664).
+
+    The manifest commit point's guard for every in-process restore: ``True``
+    when the bytes on disk (a link's referent) are none this process wrote
+    (:func:`~apm_cli.utils.atomic_io.wrote_manifest`), so a restore would
+    overwrite the user's save. The save is kept and named once. ``False`` when
+    the bytes are the command's, or nothing is on disk: the restore stands.
+    Call it only once the bytes on disk differ from the restore's snapshot.
+    """
+    from apm_cli.utils.atomic_io import wrote_manifest
+
+    path = Path(os.path.abspath(manifest_path))
+    if path in _KEPT:
+        return True
+    try:
+        current = _resolved(path).read_bytes()  # sealed-source-exempt: the user's apm.yml
+    except OSError:
+        return False
+    if wrote_manifest(current):
+        return False
+    _KEPT.add(path)
+    message = (
+        f"{path.name} changed while this command ran, so that save was kept and nothing "
+        f"was restored over it. Check that {path.name} declares what you want, "
+        "then run the command again."
+    )
+    if logger is not None:
+        logger.warning(message)
+    else:
+        from apm_cli.utils.console import _rich_warning
+
+        _rich_warning(message, symbol="warning")
+    return True
+
+
+def write_manifest(manifest_path: Path, text: str) -> None:
+    """Write a bootstrapped apm.yml in platform newlines, as before, naming its bytes (#6664)."""
+    from apm_cli.utils.atomic_io import note_manifest_write
+
+    manifest_path.write_text(text, encoding="utf-8")
+    note_manifest_write(manifest_path, text.replace("\n", os.linesep).encode("utf-8"))
+
+
+def user_save_kept(manifest_path: Path) -> bool:
+    """Whether a restore this process ran kept the user's save of *manifest_path* (#6664)."""
+    return Path(os.path.abspath(manifest_path)) in _KEPT
 
 
 def _keep_unrestored_snapshot(manifest_path: Path, snapshot: bytes, logger: Any) -> None:
