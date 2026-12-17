@@ -236,7 +236,7 @@
       "reference_cells": [
         "tests/integration/test_personal_receipt_malformed_row.py::test_a_malformed_receipt_row_keeps_every_force_added_claim"
       ],
-      "notes": "#6934; params [null-root|text-root|no-roots]; bugs/6934.json | B2 00:0x: Law A A7 cell (b2/law-a-ownership, PR #6999), params no-hash|null-root|text-root|no-roots; replay pending (N1b).",
+      "notes": "#6934; params [null-root|text-root|no-roots]; bugs/6934.json | B2 00:0x: Law A A7 cell (b2/law-a-ownership, PR #6999), params no-hash|null-root|text-root|no-roots; replay pending (N1b).; seed replay 2026-12-18 (runner 60c4e4ad): ADEQUATE, 46s; A7 fires on [null-root|text-root|no-roots] ([no-hash] passes at pre, not a seed param); blocking once Law A (#6999) lands",
       "status": "pending-law:A",
       "cells": [
         "tests/lifecycle/scenarios/test_law_a_ownership.py::test_a_reinstall_never_rewrites_a_personal_receipt_with_a_malformed_row"
@@ -255,7 +255,7 @@
         "tests/integration/test_harness_overlay.py::test_a_lock_claim_in_any_spelling_keeps_the_personal_compile_off_the_teams_file",
         "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_lock_claim_in_another_spelling_keeps_compile_off_the_teams_file"
       ],
-      "notes": "#6761; bugs/6761.json | B2 00:0x: Law A A2 cell (PR #6999), params dot-slash|case; replay pending (N1b). On main the personal compile is absent (#6761 open), so the cell is plain green there.",
+      "notes": "#6761; bugs/6761.json | B2 00:0x: Law A A2 cell (PR #6999), params dot-slash|case; replay pending (N1b). On main the personal compile is absent (#6761 open), so the cell is plain green there.; seed replay 2026-12-18 (runner 60c4e4ad): ADEQUATE, 32s; A2 fires on [dot-slash] and [case]; blocking once Law A (#6999) lands",
       "status": "pending-law:A",
       "cells": [
         "tests/lifecycle/scenarios/test_law_a_ownership.py::test_a_personal_compile_never_claims_a_path_the_team_lock_claims"
@@ -362,7 +362,7 @@
       "reference_cells": [
         "tests/lifecycle/scenarios/test_team_empty.py::test_removing_the_last_team_harness_keeps_the_users_apm_yml_comments"
       ],
-      "notes": "VER 21:55 seed S1 (c2/s1-targets-comment; ledger 6613). B2 00:0x: Law A A4 cell (PR #6999); replay pending (N1b).",
+      "notes": "VER 21:55 seed S1 (c2/s1-targets-comment; ledger 6613). B2 00:0x: Law A A4 cell (PR #6999); replay pending (N1b).; seed replay 2026-12-18 (runner 60c4e4ad): ADEQUATE, 31s; A4 fires; blocking once Law A (#6999) lands",
       "status": "pending-law:A",
       "cells": [
         "tests/lifecycle/scenarios/test_law_a_ownership.py::test_removing_the_last_team_harness_keeps_the_users_apm_yml_comments"
