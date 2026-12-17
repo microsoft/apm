@@ -528,7 +528,7 @@ def _cached_v1(manifest: Path):
     return APMPackage
 
 
-# A different size from v1: the read-side token must not hinge on mtime resolution.
+# The rewrite APM makes; the next read in the same process must see it.
 _V2 = "name: demo\nversion: 2.0.10\n"
 
 
@@ -570,8 +570,8 @@ def test_a_write_under_another_name_for_the_same_file_drops_the_cached_parse(
     tmp_path: Path, spelling: str
 ) -> None:
     """#6826 FcJIG, FdpRT: another name for the same file (a hard link, even one named
-    apm.yml in another folder; on Windows, another casing) is caught on read by the
-    file's stat token, not by the name the write used."""
+    apm.yml in another folder; on Windows, another casing) is matched by the written
+    file's identity, not by the name the write used."""
     import os
 
     manifest = tmp_path / "apm.yml"

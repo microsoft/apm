@@ -27,7 +27,9 @@
     "tests/unit/utils/test_atomic_io.py::test_a_write_through_a_differently_named_symlink_drops_the_cached_parse",
     "tests/unit/utils/test_atomic_io.py::test_a_write_under_another_name_for_the_same_file_drops_the_cached_parse",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_the_missing_script_warning_never_prints_a_literal_credential_the_command_hid",
-    "tests/unit/install/test_local_bundle_hook_roots.py::test_a_short_credential_value_never_prints_on_the_skip_line"
+    "tests/unit/install/test_local_bundle_hook_roots.py::test_a_short_credential_value_never_prints_on_the_skip_line",
+    "tests/unit/install/test_local_bundle_hook_roots.py::test_a_credential_in_a_label_never_prints_on_the_skip_line",
+    "tests/unit/install/test_local_bundle_hook_roots.py::test_the_same_handler_in_two_hook_files_is_named_for_each_file"
   ],
   "negative_control": "main ae70dd5a src (git checkout <main> -- src): test_a_folder_install_for_claude_writes_nothing_broken_and_its_remedy_loads_natively fails at both scopes (no skip line; .mcp.json carries ${CLAUDE_PLUGIN_ROOT} and the 'not currently set' warning fires); test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named fails (the unrewritable hook command is written with the variable unresolved)"
 }
