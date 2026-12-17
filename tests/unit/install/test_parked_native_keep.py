@@ -406,3 +406,46 @@ def test_a_parked_plugin_replays_with_its_own_scope_harnesses(
     targets = [KNOWN_TARGETS["claude"], KNOWN_TARGETS["copilot"]]
 
     assert replays_whole(dep, info, targets, dep.get_unique_key()) is whole
+
+
+@pytest.mark.parametrize("paired", [True, False], ids=["claude-paired-to-one-skill", "product"])
+def test_a_parked_plugin_replays_with_installs_per_target_skill_selection(
+    tmp_path: Path, paired: bool
+) -> None:
+    """#6802 (#6825 review, scopes:124): a record-less parked plugin replays with the
+    skill selection install judged, per-target pairing included (req-rs-018). A lock
+    that pairs Claude with one skill while Copilot takes all has a flat subset of
+    "all", yet Claude cannot load the plugin whole: it replays split. Control: the
+    same dependency without a pairing replays whole."""
+    import json
+
+    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.models.apm_package import APMPackage, PackageInfo, PackageType
+    from apm_cli.models.dependency.subsets import merge_edge_pairings
+    from apm_cli.native_plugins.scopes import replays_whole
+
+    root = tmp_path / "project" / "apm_modules" / "acme" / "clawd"
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "clawd"}), encoding="utf-8"
+    )
+    for skill in ("alpha", "beta"):
+        (root / "skills" / skill).mkdir(parents=True)
+        (root / "skills" / skill / "SKILL.md").write_text(f"# {skill}\n", encoding="utf-8")
+    info = PackageInfo(
+        package=APMPackage(name="clawd", version="1.0.0"),
+        install_path=root,
+        package_type=PackageType.MARKETPLACE_PLUGIN,
+    )
+    edges = [(["alpha"], ["claude"]), (None, ["copilot"])] if paired else [(None, None)]
+    pairing = merge_edge_pairings(edges)
+    dep = LockedDependency(
+        repo_url="acme/clawd",
+        skill_subset=list(pairing.skill_subset) if pairing.skill_subset else None,
+        target_subset=list(pairing.target_subset) if pairing.target_subset else None,
+        subset_pairings=None if pairing.is_product else pairing.to_lock_records(),
+    )
+
+    whole = replays_whole(dep, info, [KNOWN_TARGETS["claude"]], dep.get_unique_key())
+
+    assert whole is not paired
