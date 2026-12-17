@@ -137,17 +137,25 @@ def _retire_windows(path: Path, expected: str) -> str:
         return _EDITED
     if folder_identity(path.parent) != pinned:
         return _MOVED
-    # The hashed file must still be the one at the name, unchanged, as on POSIX (FWc6S).
+    if (changed := _changed_since(path, token)) is not None:
+        return changed
+    path.unlink()
+    return _DELETED
+
+
+def _changed_since(path: Path, token: tuple[int, ...]) -> str | None:
+    """Whether the name still holds the hashed file, unchanged, as on POSIX (FWc6S):
+    ``"missing"``, ``"moved"`` (another file took the name) or ``"edited"`` (rewritten
+    in place after the hash), else ``None``."""
     try:
         named = os.lstat(path)
     except FileNotFoundError:
         return _MISSING
     if (named.st_dev, named.st_ino) != token[:2]:
-        return _MOVED  # another file took the name after the hash
+        return _MOVED
     if stamp_of(named) != token:
-        return _EDITED  # the hashed file was rewritten in place after the hash
-    path.unlink()
-    return _DELETED
+        return _EDITED
+    return None
 
 
 def prune_empty_parents(project_root: Path, folder: Path) -> None:

@@ -734,6 +734,12 @@ def _readable_replay_refusal(
         return None
     if policy_constrains:
         return "policy judges a personal harness"
+    return _receipt_refusal(project_root, receipt)
+
+
+def _receipt_refusal(project_root: Path, receipt) -> str | None:
+    """Why the receipted personal state on disk is not what a replay would leave: a
+    receipted file is missing, or its exclude block is not current (FWc55)."""
     if any(not os.path.lexists(project_root / path) for path in receipt):
         return "personal output missing"
     from apm_cli.install.overlay_state import exclude_current
