@@ -35,7 +35,7 @@ def team_service_decision(ctx, decision, package):
         # Compare expanded harness names, not the sentinel (--target all).
         names = [*(decision.canonical_targets or ()), *(n for n in names if n != "all")]
     # The run's team (declared, or inferred for this run) through its one owner (#6616).
-    split = split_against_team(ctx, package, names or None)
+    split = split_against_team(ctx, package, names or None, from_flag=decision.from_flag)
     if split.mode == "inferred" and not decision.from_flag and _team_recorded(root, split):
         # Config, detection or a service-only re-resolution gives way to the whole
         # inferred team, possibly an explicit empty set (#6616): never unrestricted. A

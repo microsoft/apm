@@ -977,6 +977,48 @@ def test_removing_a_personal_harness_cleans_only_its_files(tmp_path: Path) -> No
     oracles.no_cross_dev_deletes(bob, args=args)
 
 
+def test_a_personal_harness_added_back_after_a_team_only_run_is_deployed_again(
+    tmp_path: Path,
+) -> None:
+    # #6616 (Copilot overlay_withhold:621, QL T1): remove Cursor, converge a team-only
+    # install, add Cursor back. The last committed run served no personal harness, so
+    # nothing may stand in for the run that deploys Cursor again (I1, I7).
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    oracles.harness_receives(bob, "cursor", ["review"], args=_args(bob, first))
+    removed = bob.apm("targets", "remove", "cursor", "--local")
+    assert removed.returncode == 0, _args(bob, removed)
+    team_only = bob.apm("install")
+    assert team_only.returncode == 0, _args(bob, team_only)
+    assert not [p for p in bob.snapshot() if p.startswith(".cursor/")], _args(bob, team_only)
+    added = bob.apm("targets", "add", "cursor", "--local")
+    assert added.returncode == 0, _args(bob, added)
+
+    again = bob.apm("install")
+
+    args = _args(bob, again)
+    assert again.returncode == 0, args
+    oracles.harness_receives(bob, "cursor", ["review"], args=args)
+    assert _exclude_block(bob), args
+
+
+def test_a_project_without_personal_state_never_gets_a_served_note(tmp_path: Path) -> None:
+    # #6616 QL T1 negative control: recording "no personal harness served" writes
+    # nothing where no personal state exists, so a team-only clone gains no state file.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+
+    again = ana.apm("install")
+
+    args = _args(ana, again)
+    assert again.returncode == 0, args
+    state = ana.project / ".git" / "apm" / "harness-overlay.json"
+    assert not state.exists() or "served" not in json.loads(state.read_text("utf-8")), args
+
+
 def test_a_tracked_shared_config_withholds_only_that_output(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     ana = _team_project(world)

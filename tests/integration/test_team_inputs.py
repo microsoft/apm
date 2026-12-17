@@ -659,3 +659,130 @@ def test_a_personal_aware_target_line_settles_the_verdict_record(
 
     assert settled is not widened
     assert (project / "apm.lock.yaml").exists()
+
+
+def test_a_structurally_malformed_committed_lock_makes_the_team_unknown(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#6616 (Copilot team_inputs:105): a committed lock that parses as YAML but not as a
+    lock (a dependency row without repo_url) is unknown, never an aborted install, even
+    after the working-tree lock is repaired: the split falls back to legacy and says why."""
+    from apm_cli.core.team_inputs import TeamInputsUnknown
+    from apm_cli.install.team_split import manifest_split
+    from apm_cli.models.apm_package import APMPackage
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.yml", "name: team\nversion: 1.0.0\n")
+    _write(project, "apm.lock.yaml", "lockfile_version: '1'\ndependencies:\n- {}\n")
+    _commit(project, "apm.yml", "apm.lock.yaml")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))  # repaired, not yet committed
+    manifest = APMPackage.from_apm_yml(project / "apm.yml")
+    before = _tree(project)
+    capsys.readouterr()
+
+    with pytest.raises(TeamInputsUnknown, match=r"committed apm\.lock\.yaml cannot be read"):
+        gather_team_inputs(project)
+    split = manifest_split(project, manifest, ["cursor"])
+
+    out = capsys.readouterr()
+    said = [line for line in (out.out + out.err).splitlines() if "[!]" in line]
+    assert split.mode == "legacy"
+    assert len(said) == 1 and "cannot be read" in said[0], said
+    _assert_tree_unchanged(project, before)
+
+
+def _linked_git_project(tmp_path: Path) -> tuple[Path, InferredTeam]:
+    real = _repo(tmp_path / "real")
+    _write(real, "apm.lock.yaml", _lock_text("claude"))
+    _commit(real, "apm.lock.yaml")
+    inferred = infer_team_set(*gather_team_inputs(real))
+    assert inferred is not None
+    project = tmp_path / "project"
+    project.mkdir()
+    try:
+        os.symlink(real / ".git", project / ".git", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are unavailable on this host")
+    return project, inferred
+
+
+def test_a_linked_git_marker_withholds_the_notice_and_never_raises(tmp_path: Path) -> None:
+    """#6616 (Copilot team_inputs:213/:189): a .git that is a link is refused by checkout
+    discovery (ProfileError); an informational line is withheld, never an aborted install."""
+    from apm_cli.core.team_inputs import team_notice_pending, uncommitted_harness_hint
+
+    project, inferred = _linked_git_project(tmp_path)
+    _write(project, ".cursor/rules/a.md")
+    before = _tree(project)
+
+    notice = inferred_team_notice(project, inferred)
+    hint = uncommitted_harness_hint(project, inferred)
+    pending = team_notice_pending(project)
+
+    assert (notice, hint, pending) == (None, None, False)
+    assert not (tmp_path / "real" / ".git" / "apm" / "notices.json").exists()
+    _assert_tree_unchanged(project, before)
+
+
+def test_each_project_in_one_checkout_gets_its_own_first_notice(tmp_path: Path) -> None:
+    """#6616 (Copilot team_inputs:220): the projects of a monorepo share the clone's
+    notices file; each project claims its own line, identical teams included, and the
+    pending check reads that project's claim."""
+    from apm_cli.core.team_inputs import team_notice_pending
+
+    repo = _repo(tmp_path / "repo")
+    for name in ("a", "b"):
+        _write(repo, f"{name}/apm.lock.yaml", _lock_text("claude"))
+    _commit(repo, "a/apm.lock.yaml", "b/apm.lock.yaml")
+    first, second = repo / "a", repo / "b"
+    inferred = infer_team_set(*gather_team_inputs(first))
+    assert inferred is not None and inferred == infer_team_set(*gather_team_inputs(second))
+    before = _tree(repo)
+
+    claimed_first = inferred_team_notice(first, inferred)
+    pending_second = team_notice_pending(second)
+    claimed_second = inferred_team_notice(second, inferred)
+
+    assert claimed_first is not None and claimed_second is not None
+    assert pending_second is True
+    assert (team_notice_pending(first), team_notice_pending(second)) == (False, False)
+    assert inferred_team_notice(first, inferred) is None
+    assert inferred_team_notice(second, inferred) is None
+    _assert_tree_unchanged(repo, before)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [(FLAG_TARGET_SOURCE, ["cursor"]), ("apm config target", ["claude"])],
+    ids=["target-flag-selects-the-team", "saved-config-gives-way-to-the-team"],
+)
+def test_a_new_projects_target_flag_selects_the_service_team_too(
+    tmp_path: Path, source: str, expected: list[str]
+) -> None:
+    """#6616 (Copilot team_split:167): in a new project (no lock anywhere) a real
+    --target selects the team for the package split (P01), and the MCP/LSP stage,
+    whose command context carries no package, makes the same decision: Cursor's
+    servers land in Cursor, never in the tracked marker's Claude. A saved config
+    choice is no flag: the services keep the inferred team."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.install.team_split import manifest_split
+    from apm_cli.models.apm_package import APMPackage
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.yml", "name: team\nversion: 1.0.0\n")
+    _write(project, "CLAUDE.md")
+    _commit(project, "apm.yml", "CLAUDE.md")
+    package = APMPackage.from_apm_yml(project / "apm.yml")
+    command_ctx = SimpleNamespace(project_root=project, scope=None)
+    decision = EffectiveTargetDecision(["cursor"], source)
+    before = _tree(project)
+
+    package_split = manifest_split(project, package, ["cursor"] if decision.from_flag else None)
+    service = team_service_decision(command_ctx, decision, package)
+
+    assert sorted(service.canonical_targets or ()) == expected
+    if decision.from_flag:
+        assert package_split.mode != "inferred"  # the package split: the flag is the team
+    _assert_tree_unchanged(project, before)

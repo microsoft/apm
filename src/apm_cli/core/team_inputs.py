@@ -102,7 +102,9 @@ def _parsed_records(data: bytes, unreadable: str) -> dict[str, DeploymentRecord]
 
     try:
         lock = LockFile.from_yaml(decode_lockfile_bytes(data))
-    except (ValueError, LockfileRefusal) as error:  # UnicodeDecodeError is a ValueError
+    # A row that parses as YAML but not as a lock raises KeyError or TypeError, as
+    # LockFile._read_document maps; UnicodeDecodeError is a ValueError (#6616).
+    except (ValueError, KeyError, TypeError, LockfileRefusal) as error:
         raise TeamInputsUnknown(unreadable) from error
     ledger = lock.deployment_ledger
     return dict(ledger.records) if ledger is not None else {}
@@ -116,7 +118,8 @@ def inferred_team_notice(project_root: Path, inferred: InferredTeam | None) -> s
     line shows once per clone and touches nothing shared. Outside git, or when
     the claim cannot be written, the line is withheld: silence over repeating it.
     """
-    if inferred is None or not _claim_notice(project_root, _NOTICE_KEY, sorted(inferred.team)):
+    key = _project_key(project_root, _NOTICE_KEY)
+    if inferred is None or not _claim_notice(project_root, key, sorted(inferred.team)):
         return None
     from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
 
@@ -165,7 +168,7 @@ def uncommitted_harness_hint(project_root: Path, inferred: InferredTeam | None) 
             if target not in inferred.team and (root / path.rstrip("/")).exists()
         }
     )
-    if not names or not _claim_notice(root, _UNCOMMITTED_KEY):
+    if not names or not _claim_notice(root, _project_key(root, _UNCOMMITTED_KEY)):
         return None
     from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
 
@@ -186,16 +189,29 @@ def team_notice_pending(project_root: Path) -> bool:
 
     from apm_cli.personal.store import ProfileError, checkout_state_file, find_checkout
 
-    checkout = find_checkout(project_root)
-    if checkout is None:
-        return False
-    try:
+    try:  # a refused checkout (a linked .git) withholds the line, never the install
+        checkout = find_checkout(project_root)
+        if checkout is None:
+            return False
         notices = json.loads(checkout_state_file(checkout, "notices").read_text(encoding="utf-8"))
     except FileNotFoundError:
         return True
     except (OSError, ValueError, ProfileError):
         return False
-    return not (isinstance(notices, dict) and _NOTICE_KEY in notices)
+    return not (isinstance(notices, dict) and _project_key(project_root, _NOTICE_KEY) in notices)
+
+
+def _project_key(project_root: Path, key: str) -> str:
+    """*key* for this project within its checkout: a monorepo's projects share the
+    clone's notices, so each claims its own lines; the checkout's root project keeps
+    the bare key its earlier claims used (#6616). cost: the cached ``.git`` walk."""
+    from apm_cli.utils.paths import nearest_git_entry, portable_relpath
+    from apm_cli.utils.realpath import resolve_path
+
+    project = resolve_path(Path(project_root))
+    top = nearest_git_entry(project)
+    relative = "." if top is None else portable_relpath(project, top)
+    return key if relative == "." else f"{key}@{relative}"
 
 
 def _claim_notice(project_root: Path, key: str, value: object = True) -> bool:
@@ -206,10 +222,10 @@ def _claim_notice(project_root: Path, key: str, value: object = True) -> bool:
     from apm_cli.personal.store import ProfileError, checkout_state_file, find_checkout
     from apm_cli.utils.atomic_io import atomic_write_text
 
-    checkout = find_checkout(project_root)
-    if checkout is None:
-        return False
-    try:
+    try:  # a refused checkout (a linked .git) withholds the line, never the install
+        checkout = find_checkout(project_root)
+        if checkout is None:
+            return False
         path = checkout_state_file(checkout, "notices", create=True)
         try:
             notices = json.loads(path.read_text(encoding="utf-8"))
