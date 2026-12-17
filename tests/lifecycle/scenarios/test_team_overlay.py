@@ -1867,6 +1867,65 @@ def test_an_exclude_block_apm_cannot_establish_withholds_every_personal_file(
         assert _receipt_digests(bob) == {}, args
 
 
+_UNREACHABLE_STATE = {
+    "linked-apm-folder": ".git/apm",
+    "fifo-exclude": "not a regular file",
+    "unsearchable-info": ".git/info/exclude",
+}
+
+
+@pytest.mark.parametrize("broken", sorted(_UNREACHABLE_STATE))
+def test_a_personal_state_path_apm_cannot_reach_disables_only_the_personal_layer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    # #6608 C3i (#5955 promise): a personal-layer failure while reaching its state (a
+    # linked .git/apm, a FIFO at .git/info/exclude, an unsearchable .git/info) disables
+    # only the personal layer under ONE [!]; the team's claude install continues.
+    # The FIFO run is bounded by the driver timeout, so a blocking read fails, never hangs.
+    if broken == "unsearchable-info" and (os.name == "nt" or os.geteuid() == 0):
+        pytest.skip("an unsearchable folder does not stop this user from reading")
+    if broken == "fifo-exclude" and not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs are POSIX")
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    git_dir = bob.project / bob.git("rev-parse", "--git-common-dir").stdout.strip()
+    info, state_dir = git_dir / "info", git_dir / "apm"
+    foreign = tmp_path / "foreign-apm"
+    if broken == "linked-apm-folder":
+        if state_dir.is_dir():
+            shutil.copytree(state_dir, foreign)
+            shutil.rmtree(state_dir)
+        else:
+            foreign.mkdir()
+        try:
+            state_dir.symlink_to(foreign, target_is_directory=True)
+        except OSError:
+            pytest.skip("this host cannot create a directory symlink")
+    elif broken == "fifo-exclude":
+        info.mkdir(exist_ok=True)
+        (info / "exclude").unlink(missing_ok=True)
+        os.mkfifo(info / "exclude")
+        monkeypatch.setattr(driver, "TIMEOUT_SECONDS", 60.0)
+    else:
+        info.mkdir(exist_ok=True)
+        info.chmod(0o000)
+    try:
+        result = bob.apm("install")  # cursor is detected as yours
+    finally:
+        if broken == "unsearchable-info":
+            info.chmod(0o755)
+
+    args = _args(bob, result)
+    warned = _warned(result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert len(warned) == 1 and _UNREACHABLE_STATE[broken] in warned[0], (warned, args)
+    assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
+    assert _receipt_digests(bob) == {}, args
+    assert not (foreign / "harness-overlay.json").exists(), args
+
+
 # Kills the install at its first post-commit state write (the saved choice), after
 # the personal files are written and before the publish settles the exclude block.
 _CRASH_BEFORE_SETTLE = """
