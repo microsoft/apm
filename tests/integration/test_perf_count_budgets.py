@@ -834,6 +834,33 @@ def test_the_fs_counters_skip_the_interpreters_bytecode_writes(tmp_path: Path) -
     assert runs[0]["scandir_calls"] >= 1, runs
 
 
+def test_the_lockfile_read_counter_names_the_apm_cli_code_that_read_it(tmp_path: Path) -> None:
+    """Each apm.lock.yaml read is attributed to the first apm_cli frame past the read
+    plumbing (here ``install/read_set.py``), so an over-budget red names its reader."""
+    lock = tmp_path / "apm.lock.yaml"
+    lock.write_text("lockfile_version: '1'\n", encoding="utf-8")
+    script = (
+        "import sys\n"
+        "plumbing, probe = {}, {}\n"
+        "exec(compile('def wrapper(p):\\n    with open(p, \"rb\") as h:\\n        return h.read()\\n',"
+        " '/x/apm_cli/install/read_set.py', 'exec'), plumbing)\n"
+        "probe['wrapper'] = plumbing['wrapper']\n"
+        "exec(compile('def read_twice(p):\\n    wrapper(p)\\n    wrapper(p)\\n',"
+        " '/x/apm_cli/install/probe_lock_reader.py', 'exec'), probe)\n"
+        "probe['read_twice'](sys.argv[1])\n"
+    )
+    result, counts = run_counted(
+        [sys.executable, "-c", script, str(lock)],
+        cwd=tmp_path,
+        env=dict(os.environ),
+        log=tmp_path / "c.jsonl",
+    )
+    assert result.returncode == 0, result.stderr
+    assert counts["fs"]["lockfile_reads"] == 2, counts["fs"]
+    callers = {k: v for k, v in counts["fs"].items() if k.startswith("lockfile_read_by.")}
+    assert callers == {"lockfile_read_by.install/probe_lock_reader.py:read_twice": 2}, callers
+
+
 def test_the_fs_counters_still_count_program_writes_into_bytecode_paths(tmp_path: Path) -> None:
     """The filter keys on the import system as caller, not on the path written."""
     package = tmp_path / "pkg"
