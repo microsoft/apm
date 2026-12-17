@@ -408,6 +408,9 @@ def remove_receipt_orphans(
         # A file git tracks is the team's (a personal output since force-added, 8eXZ):
         # never an orphan to delete; when git cannot say, nothing is deleted.
         tracked = tracked_or_all(deploy_root, [orphan.path for orphan in orphans])
+        # A receipt-proven personal file (a policy-withheld harness's, under a shared
+        # root) is the overlay owner's to retire, never a team orphan (#5955 clause 8).
+        tracked |= _personal_or_all(deploy_root, [orphan.path for orphan in orphans])
         orphans = [orphan for orphan in orphans if orphan.path not in tracked]
     if not orphans:
         return CleanupResult(user_scope=user_scope)
@@ -432,3 +435,14 @@ def remove_receipt_orphans(
     )
     BaseIntegrator.cleanup_empty_parents(result.deleted_targets, stop_at=root)
     return result
+
+
+def _personal_or_all(project_root: Path, paths: list[str]) -> frozenset[str]:
+    """The *paths* this clone's personal receipt claims; all of them when it is unreadable."""
+    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
+    try:
+        return frozenset(load_receipt(project_root)).intersection(paths)
+    except OverlayStateUnreadable:  # nothing proves a path is not personal: delete none
+        return frozenset(paths)
