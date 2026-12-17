@@ -30,6 +30,7 @@ from apm_cli.install.overlay_state_file import (
     OverlayStateUnreadable,
     _read_state,
     _write_state,
+    held_or_named,
     name_unreadable,
 )
 from apm_cli.install.overlay_withhold import exclude_bytes
@@ -434,31 +435,9 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
         if name not in locked
         and exclude_pattern(name if offset == "." else f"{offset}/{name}") in listed
         and contained_file(project_root, name)
-        and _held_or_named(project_root, name, entry)
+        and held_or_named(lambda n=name, e=entry: _bytes_held(project_root / n, e), name)
     )
     return _effectively_ignored(project_root, candidates)
-
-
-def _held_or_named(project_root: Path, name: str, entry: ReceiptEntry) -> bool:
-    """Whether *name* still holds its receipted bytes; a file APM cannot read is
-    unverifiable: named once, it earns no personal exemption and never aborts (#6628)."""
-    try:
-        return _bytes_held(project_root / name, entry)
-    except OSError as error:
-        from apm_cli.core.invocation_memo import invocation_memo
-        from apm_cli.utils.console import _rich_warning
-
-        named = invocation_memo("unreadable-personal-file-named")
-        if named is not None and name in named:
-            return False
-        if named is not None:
-            named[name] = True
-        _rich_warning(
-            f"Could not read your personal file {name} ({error.strerror or error}): "
-            "it is not counted as personal, so the team checks judge it like any other file.",
-            symbol="warning",
-        )
-        return False
 
 
 def _effectively_ignored(project_root: Path, candidates: list[str]) -> frozenset[str]:
