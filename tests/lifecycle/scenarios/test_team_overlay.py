@@ -2356,6 +2356,14 @@ def test_a_personal_force_install_keeps_a_tracked_sub_skill(
     args = _args(bob, result)
     assert skill.read_bytes() == team_bytes, args
     lines = (result.stdout + result.stderr).splitlines()
+    if git_state == "no-git":
+        # #6608 security (QL): with no git the exclude block cannot be located, so every
+        # personal write is withheld up front, named once; nothing claims a write.
+        named = [ln for ln in lines if "[!]" in ln and "Not writing your personal files" in ln]
+        assert len(named) == 1 and "could not locate" in named[0], (named, args)
+        assert "personal file -> .agents/skills/foo-skill" not in result.stdout, args
+        assert _summary_personal(result.stdout) == 0, args
+        return
     if route == "parent" and git_state != "healthy":
         # Rule (e), QL: with tracking unknown the package's own skill folder is withheld
         # first, so the sub-skill is never reached; nothing claims it was written.

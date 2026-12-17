@@ -366,7 +366,7 @@ def establish_exclude(ctx) -> str | None:
         if recognized_checkout(ctx.project_root):  # git could not locate it: withheld
             return (
                 f"git could not locate {EXCLUDE_DISPLAY} in this checkout, so git could "
-                "stage them; run 'git status' to repair the checkout, then retry"
+                "stage them; make git runnable here (on PATH, the checkout readable), then retry"
             )
         return None  # outside git there is nothing to exclude
     exclude = located[0]
