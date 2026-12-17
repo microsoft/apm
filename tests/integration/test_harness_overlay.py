@@ -1741,6 +1741,41 @@ def _no_ci(monkeypatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.mark.parametrize("swap", [True, False], ids=["unreadable-after-scan", "readable"])
+def test_a_record_unreadable_after_the_scan_never_fails_the_publish(
+    tmp_path: Path, monkeypatch, swap: bool
+) -> None:
+    """#6938 Copilot overlay_pull_risk.py:172 (QL FOLD): the state becomes unreadable
+    between the pull-risk scan and its deferred record write (after the lockfile
+    commits). The publish step names the record once with its remedy and keeps its bytes,
+    never raising into the team install. Control: a readable state records the edit."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/a.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel)})
+    (repo / rel).write_text("mine, edited\n", encoding="utf-8")
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    warn_personal_at_risk(ctx)  # the scan: names the edit and queues its record
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    if swap:
+        state.write_text("{not json", encoding="utf-8")
+    before = state.read_bytes()
+
+    for action in ctx.personal_publish:  # the lockfile committed: publish runs
+        action()
+
+    if swap:
+        assert state.read_bytes() == before
+        named = [line for line in lines if str(state) in line or "harness record" in line]
+        assert len(named) == 1 and "move it aside" in named[0], lines
+    else:
+        recorded = json.loads(state.read_text(encoding="utf-8"))["at_risk"]["files"]
+        assert list(recorded) == [rel], recorded
+
+
 def _committed(warn, ctx) -> None:
     """Run *warn*, then the personal steps a committed install publishes (#6840 I7)."""
     warn(ctx)

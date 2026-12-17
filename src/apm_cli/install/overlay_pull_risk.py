@@ -163,12 +163,18 @@ def warn_personal_at_risk(ctx) -> None:
 
 
 def _unfailing(ctx, root: Path, write):
-    """*write*, but a state folder APM cannot write never fails the team install (#6913):
-    the record is not saved, so the warning may repeat; it is named once with the repair."""
+    """*write*, but a state folder APM cannot write, or a record that became unreadable
+    since the scan, never fails the team install (#6913, #6938): the record is not saved
+    (so the warning may repeat) and is named once with its repair; its bytes are kept."""
+
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
     def run() -> None:
         try:
             write()
+        except OverlayStateUnreadable as error:  # unreadable since the scan: kept, named once
+            logger = getattr(ctx, "logger", None)
+            name_unreadable(error, logger.warning) if logger is not None else name_unreadable(error)
         except OSError as exc:
             folder = _state_folder(root, exc)
             logger = getattr(ctx, "logger", None)
