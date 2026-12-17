@@ -4842,3 +4842,87 @@ def test_a_personal_mcp_server_is_never_cross_read_even_when_policy_allows(
     receipt = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
     assert not [p for p in receipt["receipt"]["files"] if "mcp" in p.lower()], args
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+
+
+def test_a_nested_personal_agent_a_team_harness_cross_reads_is_withheld(tmp_path: Path) -> None:
+    """#6909 Copilot deployable_source_plan:399: an agent nested below .apm/agents
+    (.apm/agents/nested/helper.agent.md) is still an agent. The team's cursor reads
+    .claude/agents, so Bob's personal claude is withheld for that package, named once,
+    and nothing lands in .claude/agents."""
+    world = TeamWorld(tmp_path)
+    _team_with_extra(world, "cursor", {".apm/agents/nested/helper.agent.md": _AGENT})
+    bob = world.dev("bob", harness="claude")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, args
+    agents = bob.project / ".claude" / "agents"
+    assert not agents.exists() or not any(agents.rglob("*.md")), args
+    named = [
+        line
+        for line in output.splitlines()
+        if "Not deploying" in line and "cursor reads .claude/agents" in line
+    ]
+    assert len(named) == 1 and named[0].lstrip().startswith("[!]"), (named, args)
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+
+
+def test_a_nested_skill_folder_is_still_guarded_shared(tmp_path: Path) -> None:
+    """Negative control for the nested-primitive rule: a skill below .apm/skills is a
+    skill, judged by guarded sharing, not withheld as other content. With policy
+    allowing it, Bob's personal claude writes it where the team's copilot reads it."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/kit/apm.yml", "name: kit\nversion: 1.0.0\n")
+    ana.write("packages/kit/.apm/skills/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/kit\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="claude")
+    _policy(world, bob, "d1", ("copilot", "claude"))
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert "Not deploying" not in f"{result.stdout}\n{result.stderr}", args
+
+
+def test_only_the_selected_skills_of_a_package_are_named_as_cross_read(tmp_path: Path) -> None:
+    """#6909 Copilot overlay_shared_root:150: a package ships review and build and the
+    team selects only review (skills: [review]). The [i] names only review: build is
+    never deployed, so announcing it would be false."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/kit/apm.yml", "name: kit\nversion: 1.0.0\n")
+    ana.write("packages/kit/skills/review/SKILL.md", _SKILL)
+    ana.write("packages/kit/skills/build/SKILL.md", _SKILL.replace("review", "build"))
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/kit\n      skills: [review]\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="claude")
+    _policy(world, bob, "d1", ("copilot", "claude"))
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert not (bob.project / ".claude" / "skills" / "build").exists(), args
+    told = [line for line in output.splitlines() if "is also read by your team's" in line]
+    assert len(told) == 1 and "'review'" in told[0], (told, args)

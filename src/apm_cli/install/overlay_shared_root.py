@@ -6,6 +6,8 @@ team harness reads. Extracted from install/overlay_withhold.py (line budget).
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from apm_cli.install.overlay_cross_read import (
     _primitive_folder,
     _skill_folder,
@@ -113,7 +115,7 @@ class SharedRootVeto:
             if refusal is not None:
                 self.warned[(target.name, folder)] = refusal.rules
             entry = self.crossed.setdefault((target.name, folder), (set(), readers))
-            entry[0].update(self._skill_names(package_info) or {key})
+            entry[0].update(self._skill_names(plan, package_info) or {key})
         return withheld
 
     @staticmethod
@@ -135,12 +137,19 @@ class SharedRootVeto:
                 return folder, cross[folder]
         return None
 
-    def _skill_names(self, package_info) -> set[str]:
+    def _skill_names(self, plan, package_info) -> set[str]:
+        """The skills *plan* deploys: its source plan's authorized skill roots, after the
+        subset filter and shadowing (#6909), never every skill the package ships."""
         if self.skill is None or package_info is None:
             return set()
+        source = getattr(plan, "source_plan", None)
         chosen = self.skill.selected_skill_sources(package_info)
-        names = set(chosen.children)
-        if chosen.native_root is not None:
+        if source is None:
+            roots = set(chosen.children) | {"."}
+        else:
+            roots = {Path(root).name or "." for root in source.skill_source_roots}
+        names = {root for root in roots if root != "."}
+        if "." in roots and chosen.native_root is not None:
             names.add(chosen.native_root.name)
         return names
 

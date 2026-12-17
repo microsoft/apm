@@ -387,16 +387,20 @@ class DeployableSourcePlan:
     def primitive_of(self, relative_path: str) -> str | None:
         """The primitive a planned source file deploys as, by the selection :meth:`create`
         makes: ``prompts``, ``agents`` or ``instructions``; ``None`` for anything else
-        (skills, hooks, canvas, plugin files), which their own rules judge."""
+        (skills, hooks, canvas, plugin files), which their own rules judge. A file nested
+        below a primitive folder (``.apm/agents/nested/x.agent.md``) is that primitive."""
         from fnmatch import fnmatch
 
         path = Path(relative_path)
         parent, name = path.parent.as_posix(), path.name
-        for kind, pattern in (("prompts", "*.prompt.md"), ("agents", "*.md")):
-            if parent == f".apm/{kind}" and fnmatch(name, pattern):
+        for kind, pattern in (
+            ("prompts", "*.prompt.md"),
+            ("agents", "*.md"),
+            ("instructions", "*.instructions.md"),
+        ):
+            folder = f".apm/{kind}"
+            if (parent == folder or parent.startswith(f"{folder}/")) and fnmatch(name, pattern):
                 return kind
-        if parent == ".apm/instructions" and fnmatch(name, "*.instructions.md"):
-            return "instructions"
         for kind, pattern in DIRECT_SOURCE_PATTERNS.items():
             if parent == "." and fnmatch(name, pattern):
                 return kind
