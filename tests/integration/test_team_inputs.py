@@ -587,3 +587,32 @@ def test_the_verdict_git_key_reads_a_packed_or_detached_head_without_git(
         if head == "packed-ref"
         else (project / ".git" / "HEAD").read_text(encoding="utf-8").strip() == commit
     )
+
+
+@pytest.mark.parametrize("head", ["dotdot", "absolute", "linked-ref"])
+def test_the_verdict_git_key_never_reads_outside_the_git_dir(tmp_path: Path, head: str) -> None:
+    """#6616 (QL I hardening): HEAD naming a ref that leaves the git dir (``..``, an
+    absolute path, or a loose ref linked outside it) is never read: the key carries no
+    outside bytes, so the replay misses and the full run decides."""
+    from apm_cli.install.verdict_inputs import team_git_inputs
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+    outside = tmp_path / "outside"
+    outside.write_text("outside-bytes\n", encoding="utf-8")
+    git = project / ".git"
+    if head == "dotdot":
+        (git / "HEAD").write_text("ref: ../../outside\n", encoding="utf-8")
+    elif head == "absolute":
+        (git / "HEAD").write_text(f"ref: {outside}\n", encoding="utf-8")
+    else:
+        if os.name == "nt":
+            pytest.skip("symlinks need privileges on Windows")
+        (git / "refs" / "heads" / "evil").symlink_to(outside)
+        (git / "HEAD").write_text("ref: refs/heads/evil\n", encoding="utf-8")
+
+    key = team_git_inputs(project)
+
+    assert b"outside-bytes" not in key
+    assert outside.read_text(encoding="utf-8") == "outside-bytes\n"
