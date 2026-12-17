@@ -51,6 +51,8 @@ class AdminPolicyFile:
     label: str
     required: bool
     system: bool = True
+    #: Why the layer was refused (trust, read or parse); it then counts as required.
+    refused: str | None = None
 
 
 def system_admin_policy_path() -> Path:
@@ -621,7 +623,8 @@ def required_admin_file() -> AdminPolicyFile | None:
     required system file, which comes first."""
     for read in _read_layers():
         if read.refused is not None:
-            return AdminPolicyFile(Path(), read.refused.label or ADMIN_FILE_LABEL, True, False)
+            label = read.refused.label or ADMIN_FILE_LABEL
+            return AdminPolicyFile(Path(), label, True, False, refused=str(read.refused))
         if read.layer is not None and read.layer.required:
             return read.layer
     return None
@@ -635,6 +638,8 @@ def bypass_refusal(*, no_policy: bool, disabled_by_env: bool) -> str | None:
     if layer is None:
         return None
     bypass = "--no-policy" if no_policy else "APM_POLICY_DISABLE=1"
+    if layer.refused is not None:  # it cannot be shown optional: name the real failure
+        return f"{bypass} is refused: {admin_failure_line(layer.label, layer.refused)}"
     return (
         f"{bypass} is refused: {layer.label} sets required: true. "
         "Only an administrator can change or remove that file."
