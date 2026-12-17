@@ -325,7 +325,9 @@ def forget_manifest_parse(path: Path) -> None:
     whose name may differ (#6826). Nothing is cached before the parser loads.
     """
     parser = sys.modules.get("apm_cli.models.apm_package")
-    if parser is not None:
+    # Only a file a cached parse was read from pays the resolve and the
+    # invalidation; an install writes many unrelated files.
+    if parser is not None and parser.caches_manifest_named(Path(path).name):
         parser.invalidate_apm_yml_cache_entry(Path(path))
 
 

@@ -70,6 +70,7 @@ __all__ = [  # noqa: RUF022
     "APMPackage",
     "PackageInfo",
     "build_installed_package_info",
+    "caches_manifest_named",
     "clear_apm_yml_cache",
     "invalidate_apm_yml_cache_entry",
     "surviving_dependency_refs_for_reintegration",
@@ -113,6 +114,16 @@ def clear_apm_yml_cache() -> None:
     with _apm_yml_cache_lock:
         _apm_yml_cache_generation += 1
         _apm_yml_cache.clear()
+
+
+def caches_manifest_named(name: str) -> bool:
+    """Whether a cached parse's resolved path has this file *name* (cheap, no I/O).
+
+    Cache keys are resolved paths, so a write through a symlinked apm.yml lands
+    on a referent whose name the key carries; any other write skips the resolve.
+    """
+    with _apm_yml_cache_lock:
+        return any(key[0].name == name for key in _apm_yml_cache)
 
 
 def invalidate_apm_yml_cache_entry(apm_yml_path: Path) -> None:
