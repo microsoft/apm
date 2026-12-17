@@ -639,7 +639,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     # The records' discovery and the executables gate share one policy fetch.
     config = served.config
     gated_allow_map = ReplayExecAllowMap(
-        project_root, config.policy_provider, user_scope=config.user_scope
+        project_root, config.policy_provider, user_scope=config.user_scope, targets=targets
     )
     local_parent_index = build_local_parent_index(lock)
     local_resolved_cache: dict[str, Path] = {}

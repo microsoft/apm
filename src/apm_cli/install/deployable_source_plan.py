@@ -12,7 +12,7 @@ import os
 import stat
 import sys
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -112,9 +112,34 @@ class DeployableSourcePlan:
     def with_hook_admission(self, admission: Callable[[Path], bool]) -> DeployableSourcePlan:
         """This plan built again from the same inputs, each hook file judged by *admission*.
 
-        A file another primitive authorizes stays planned when a hook is dropped.
+        A file another primitive authorizes stays planned when a hook is dropped. The
+        rebuild only ever narrows this plan: a file the preflight checks never saw is
+        never added (#6825 review).
         """
-        return self if self.rebuild is None else self.rebuild(admission)
+        if self.rebuild is None:
+            return self
+        rebuilt = self.rebuild(admission)
+        selection = rebuilt.hook_source_selection
+        if selection is not None:
+            seen = (
+                self.hook_source_selection.files
+                if self.hook_source_selection is not None
+                else frozenset()
+            )
+            selection = replace(
+                selection,
+                descriptor_files={t: f & seen for t, f in selection.descriptor_files.items()},
+                bundle_files={t: f & seen for t, f in selection.bundle_files.items()},
+            )
+        return replace(
+            rebuilt,
+            paths=rebuilt.paths & self.paths,
+            authorized_parent_prefixes=frozenset(),
+            hook_source_selection=selection,
+            plugin_bin_deployable=rebuilt.plugin_bin_deployable and self.plugin_bin_deployable,
+            skill_source_roots=rebuilt.skill_source_roots & self.skill_source_roots,
+            skill_source_files=rebuilt.skill_source_files & self.skill_source_files,
+        )
 
     def __post_init__(self) -> None:
         """Index authorized parents for constant-time copy filtering."""

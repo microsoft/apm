@@ -23,6 +23,7 @@ from apm_cli.install.manifest_journal import (
     rollback_manifest as _maybe_rollback_manifest,
 )
 from apm_cli.install.resolution_staging import ResolutionStagingSession
+from apm_cli.install.transaction_journal import kept_journal_remedy
 from apm_cli.marketplace.version_pins import open_ref_pin_stage
 from apm_cli.models.results import InstallDisposition, InstallResult
 from apm_cli.utils.path_security import entries_named, present, read_regular_or_none, rename_in
@@ -257,21 +258,6 @@ def _report_kept_journal(exc: Any, logger: Any) -> None:
     logger.error(kept_journal_remedy(exc.store))
 
 
-def kept_journal_remedy(store: Path, *, windows: bool = os.name == "nt") -> str:
-    """The one next step after a kept journal: review, remove the journal, rerun (#5648)."""
-    import shlex
-
-    if windows:  # PowerShell: a literal path, single quotes doubled
-        quoted = "'" + str(store).replace("'", "''") + "'"
-        remove = f"Remove-Item -Recurse -LiteralPath {quoted}"
-    else:
-        remove = f"rm -r {shlex.quote(str(store))}"
-    return (
-        f"Review the listed paths against their pre-install copies in {store}, then run "
-        f'"{remove}" and run the command again.'
-    )
-
-
 def _report_group_writable_home(exc: Any, logger: Any) -> None:
     """Name APM_HOME, its fix and the paths an interrupted install left (#5385)."""
     logger.warning(
@@ -355,6 +341,7 @@ class InstallTransaction:
             self._ref_pins = open_ref_pin_stage(accept_changes=accept_ref_changes)
             # Commit reachability verdicts of this attempt; written on commit only.
             self._verdicts = open_verdict_stage()
+            self._staged_consent: tuple | None = None  # a trust "yes" and its baseline (#6825)
             if journal_packages:
                 self._journal_manifest(list(journal_packages), journal_options)
         except BaseException:
@@ -504,6 +491,11 @@ class InstallTransaction:
                     self._settle_materialization_moves()
                     self._ref_pins.commit()
                     self._verdicts.commit()
+                    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+                    from apm_cli.install.trust_question import persist_staged_trust
+
+                    # A trust "yes" is saved once the lockfile write lands (#6825 review).
+                    after_lockfile_commit(lambda: persist_staged_trust(self._staged_consent))
                     self._completed = True
                     cleanup_issues.extend(self._resolution.remove_abandoned_roots())
                     self._report_resolution_cleanup_issues(cleanup_issues)
@@ -863,6 +855,10 @@ class InstallTransaction:
         from apm_cli.install.deploy_replay_state import report_deploy_restore
 
         report_deploy_restore(self._logger, journal.restore())
+
+    def stage_consent(self, *consent: Any) -> None:
+        """Hold a trust "yes" (allow, deny, baseline, user scope) until the lockfile lands."""
+        self._staged_consent = consent
 
     def rollback(self) -> None:
         """Restore the manifest, journaled deploy paths and resolution paths."""

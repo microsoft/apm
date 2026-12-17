@@ -18,7 +18,6 @@ See also: ``apm approve`` / ``apm deny`` CLI commands.
 from __future__ import annotations
 
 import contextlib
-import os
 import sys
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field, replace
@@ -818,10 +817,10 @@ def scan_package_executables(
 
 
 def _is_interactive() -> bool:
-    """Return True when stdin is a TTY and not suppressed by env vars."""
-    if os.environ.get("APM_NON_INTERACTIVE") or os.environ.get("CI"):
-        return False
-    return hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
+    """Whether the approval prompt can reach a user (the one trust-prompt owner)."""
+    from apm_cli.utils.env_prompt import trust_prompt_allowed
+
+    return trust_prompt_allowed()
 
 
 def prompt_executable_approval(
@@ -944,16 +943,25 @@ def _record_prompt_approval(
 ) -> None:
     """Record an approval pinned to the definitions *listed* to the user (#3902).
 
-    ``--trust-all`` lists nothing, so it pins the definitions as they are now.
+    ``--trust-all`` lists nothing, so it pins the definitions as they are now. A
+    native plugin is approved only by its whole-plugin pin: without a usable one the
+    stored approval is left as it was, never a content-blind grant (#6825 review).
     """
     from .trust import record_pins
 
+    shown = [] if decl.install_path is None else (_prompt_pins(decl) if listed is None else listed)
+    pins = [pin for pin in shown if pin.fingerprint is not None]
+    if decl.native_plugin and not any(pin.exec_type == PLUGIN_GRANT_KEY for pin in pins):
+        return
     if decl.install_path is None:
         result[decl.package_key] = {t: True for t in decl.exec_types}
         return
-    shown = _prompt_pins(decl) if listed is None else listed
-    pins = [pin for pin in shown if pin.fingerprint is not None]
-    record_pins(result, _strip_version(decl.package_key), decl.exec_types, pins)
+    # A native plugin's whole-plugin pin decides every type: no content-blind true for
+    # bin, LSP or canvas beside it, only the item pins listed (#6825 review).
+    types = decl.exec_types
+    if decl.native_plugin:
+        types = [t for t in types if t in ITEM_EXEC_TYPES]
+    record_pins(result, _strip_version(decl.package_key), types, pins)
 
 
 def _is_fully_approved(
@@ -1732,16 +1740,83 @@ def _migrate_legacy_approvals(
     return allow
 
 
-def load_user_executables(
-    *,
-    migrate_legacy: bool = True,
-) -> tuple[dict[str, dict[str, bool]], dict[str, dict[str, bool]]]:
-    """Load personal executable consent from ``~/.apm/config.json``.
+_STAGED_CONSENT = "staged-user-executables"
 
-    Returns ``(allow, deny)``. On first read, any legacy
-    ``~/.apm/approvals.yml`` is folded into ``allow`` and deleted, and the
-    migrated state is persisted back to the config so the fold happens once.
+
+def stage_user_executables(allow: dict, deny: dict, baseline: dict | None = None) -> bool:
+    """Hold personal consent for this command until its install commits (#6825 review).
+
+    :func:`load_user_executables` serves it for the rest of the command. False
+    outside a command scope, where there is no commit to wait for. *baseline* is the
+    allow map the question was seeded from (read before it was asked); the first
+    staged "yes" keeps it.
     """
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_STAGED_CONSENT)
+    if memo is None:
+        return False
+    # What the saved consent was when this command's first question was seeded: the
+    # commit merges only this command's changes onto the consent saved by then, so a
+    # revoke made while the question was open stays revoked (#6940 review).
+    seed = dict(baseline) if baseline is not None else _saved_user_executables()[0]
+    memo.setdefault("baseline", seed)
+    memo["consent"] = (allow, deny)
+    return True
+
+
+def staged_consent_baseline() -> dict | None:
+    """The saved personal allow map this command's first staged "yes" started from."""
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_STAGED_CONSENT)
+    return None if memo is None else memo.get("baseline")
+
+
+def merge_staged_consent(allow: dict, baseline: dict) -> tuple[dict, dict, list[str]]:
+    """``(allow, deny, refused)`` to save: the saved consent read now, plus each entry
+    this command changed against *baseline* (#6940 review).
+
+    A deny saved meanwhile wins, and an entry whose saved value changed since the
+    question (a revoke or another approval) is never overwritten: both are *refused*.
+    A key this command removed (a re-approval replacing a versioned alias) is removed
+    too, unless its saved value changed meanwhile.
+    """
+    saved_allow, saved_deny = _saved_user_executables()
+    merged = dict(saved_allow)
+    refused = []
+    for key, entry in allow.items():
+        if baseline.get(key) == entry:
+            continue
+        if _denies_a_granted_type(entry, saved_deny.get(key)) or (
+            saved_allow.get(key) != baseline.get(key)
+        ):
+            refused.append(key)
+            continue
+        merged[key] = entry
+    for key, entry in baseline.items():
+        if key not in allow and saved_allow.get(key) == entry:
+            merged.pop(key, None)
+    return merged, saved_deny, refused
+
+
+def _denies_a_granted_type(entry: Any, denied: Any) -> bool:
+    """Whether a saved deny refuses a type *entry* grants: a deny of another type
+    (a ``bin`` deny next to a hooks grant) does not conflict (#6940 review).
+
+    A whole-plugin pin (``plugin``) grants every type the plugin declares, so any
+    saved deny of the package conflicts with it: a contested pin is never saved.
+    """
+    if not isinstance(denied, dict) or not isinstance(entry, dict):
+        return bool(denied)
+    if entry.get(PLUGIN_GRANT_KEY) and any(denied.values()):
+        return True
+    return any(value and denied.get(exec_type) for exec_type, value in entry.items())
+
+
+def _saved_user_executables(*, presence: bool = False) -> tuple:
+    """``(allow, deny)`` as ``~/.apm/config.json`` holds them now, nothing staged; with
+    *presence*, also whether the config has an ``executables`` section at all."""
     import json
 
     cfg_path = _user_config_file()
@@ -1752,13 +1827,39 @@ def load_user_executables(
         except (OSError, ValueError):
             cfg = {}
     section = cfg.get("executables") if isinstance(cfg.get("executables"), dict) else {}
-    allow = dict(section.get("allow") or {})
-    deny = dict(section.get("deny") or {})
+    saved = dict(section.get("allow") or {}), dict(section.get("deny") or {})
+    return (*saved, "executables" in cfg) if presence else saved
+
+
+def staged_user_executables() -> tuple[dict, dict] | None:
+    """The consent :func:`stage_user_executables` holds for this command, if any."""
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_STAGED_CONSENT)
+    return None if memo is None else memo.get("consent")
+
+
+def load_user_executables(
+    *,
+    migrate_legacy: bool = True,
+) -> tuple[dict[str, dict[str, bool]], dict[str, dict[str, bool]]]:
+    """Load personal executable consent from ``~/.apm/config.json``.
+
+    Returns ``(allow, deny)``. On first read, any legacy
+    ``~/.apm/approvals.yml`` is folded into ``allow`` and deleted, and the
+    migrated state is persisted back to the config so the fold happens once.
+    Consent staged by this command (not yet committed) is served instead.
+    """
+
+    staged = staged_user_executables()
+    if staged is not None:
+        return dict(staged[0]), dict(staged[1])
+    allow, deny, in_config = _saved_user_executables(presence=True)
 
     migrate_legacy = migrate_legacy and not _SPECULATIVE_CONSENT
     original_allow = {key: dict(value) for key, value in allow.items()}
     migrated = _migrate_legacy_approvals(allow, persist=migrate_legacy)
-    if migrate_legacy and (migrated != original_allow or (allow and "executables" not in cfg)):
+    if migrate_legacy and (migrated != original_allow or (allow and not in_config)):
         allow = migrated
         save_user_executables(allow, deny)
     else:

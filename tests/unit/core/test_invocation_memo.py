@@ -49,3 +49,45 @@ def test_a_nested_checkout_created_mid_run_is_found_after_the_forget(tmp_path, b
         checkout(nested)  # what a lifecycle script did
         forget_invocation_memos()
         assert find_git_checkout(nested).worktree == nested.resolve()
+
+
+@pytest.mark.parametrize("caller", ["other-thread", "same-thread-control"])
+def test_a_scoped_install_on_another_thread_never_joins_the_open_scope(
+    tmp_path, caller: str
+) -> None:
+    """#6802 (#6940 review, invocation_memo:82): an invocation-scoped call (as
+    ``InstallService.run``) reuses an open scope only in the context that opened it.
+    One on another thread overlaps instead: it sees none of the first scope's memos
+    (staged consent lives there) and its exit leaves the first scope's sealed files
+    bound. Control: a nested call on the same thread reuses the scope and its memo."""
+    import threading
+
+    from apm_cli.core.invocation_memo import invocation_scoped
+    from apm_cli.utils.sealed_files import bind_files
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    seen: list[object] = []
+
+    @invocation_scoped
+    def second_install() -> None:
+        memo = invocation_memo("staged-consent")
+        seen.append(None if memo is None else dict(memo))
+
+    sealed = tmp_path / "sealed-member"
+    sealed.write_bytes(b"sealed")
+    with invocation_scope():
+        invocation_memo("staged-consent")["owner/plugin"] = "sha256:approved"
+        bind_files({str(sealed): b"sealed"})
+        if caller == "other-thread":
+            worker = threading.Thread(target=second_install)
+            worker.start()
+            worker.join(timeout=10)
+        else:
+            second_install()
+        still_bound = verified_bytes(sealed)
+
+    if caller == "other-thread":
+        assert seen == [None]
+    else:
+        assert seen == [{"owner/plugin": "sha256:approved"}]
+    assert still_bound == b"sealed"
