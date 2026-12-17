@@ -1036,6 +1036,58 @@ def test_a_pending_row_never_removes_a_separately_added_entry_at_its_other_key(
     assert not scenario.lock()._pending_mcp_retirements.get("claude")
 
 
+def test_an_ambiguous_pending_row_is_kept_even_where_a_peer_holds_its_copy(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#6655 Copilot pending_retirement:110: the #4899 world with ``registered``
+    edited and APM's render at ``io.example/registered``, which a declaration now
+    deploys to project copilot (the same .mcp.json). Two present keys stay ambiguous
+    even where a peer holds one of them: install keeps and reports the row, which
+    stays pending (never settled away), and audit reports it unproven."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if scenario.user_scope:
+        pytest.skip("copilot shares claude's MCP config file only at project scope")
+    with _registry(scenario) as registry:
+        scenario.declare([{"name": "io.example/registered", "registry": registry.url}])
+        _success(scenario.install())
+    original = scenario.servers("claude")["registered"]
+    edited = {**original, "url": "http://127.0.0.1:9/personal"}
+    scenario.edit("claude", "registered", edited)
+    document = tomlkit.parse(scenario.path("codex").read_text(encoding="utf-8"))
+    document["mcp_servers"].pop("registered")
+    scenario.path("codex").write_text(tomlkit.dumps(document), encoding="utf-8")
+    declaration = {
+        **_http("http://127.0.0.1:8000/registered"),
+        "name": "io.example/registered",
+        "targets": ["codex"],
+    }
+    scenario.declare([declaration])
+    refused = scenario.install()
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    scenario.edit("claude", "io.example/registered", original)
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+    scenario.declare([{**declaration, "targets": ["codex", "copilot"]}])
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest["targets"] = ["claude", "codex", "copilot"]
+    dump_yaml(manifest, scenario.root / "apm.yml")
+
+    audit = scenario.audit("--no-fail-fast")
+    result = scenario.run("install", "--no-policy")
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    output = " ".join((result.stdout + result.stderr).split())
+    assert _REMOVES not in reported and _PENDING_NOTE not in reported, reported
+    assert "cannot confirm it is the entry APM wrote" in reported, reported
+    assert result.returncode == 0, output
+    assert scenario.servers("claude").get("registered") == edited, output
+    assert scenario.servers("claude").get("io.example/registered") == original, output
+    assert scenario.lock()._pending_mcp_retirements.get("claude", set()) == {
+        "io.example/registered"
+    }, output
+
+
 @pytest.mark.parametrize("listed", [True, False], ids=["targets-listed", "targets-none"])
 def test_a_pending_row_never_removes_an_entry_a_new_claim_owns_at_its_native_key(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
