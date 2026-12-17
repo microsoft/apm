@@ -349,6 +349,32 @@ def _run_cleanup(
 
         unlocked_hook_entries.remove(ctx)  # entries a pulled lock no longer accounts for (#6260)
 
+    _cleanup_stale_files(
+        ctx,
+        receipt_retirements,
+        surviving_files,
+        package_cleanup_retained,
+        frozen_disposition=frozen_disposition,
+    )
+
+
+def _cleanup_stale_files(
+    ctx: InstallContext,
+    receipt_retirements: list[Path],
+    surviving_files: frozenset[str],
+    package_cleanup_retained: dict,
+    *,
+    frozen_disposition: FrozenDisposition,
+) -> None:
+    """The stale-file half of :func:`_run_cleanup` (moved verbatim; complexity budget)."""
+    existing_lockfile = ctx.existing_lockfile
+    project_root = ctx.project_root
+    _targets = ctx.targets
+    diagnostics = ctx.diagnostics
+    logger = ctx.logger
+    user_scope = is_user_scope(getattr(ctx, "scope", None))
+    package_deployed_files = ctx.package_deployed_files
+
     # ------------------------------------------------------------------
     # Stale-file cleanup: within each package still present in the
     # manifest, remove files that were in the previous lockfile's
