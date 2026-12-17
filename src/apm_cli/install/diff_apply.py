@@ -150,12 +150,13 @@ def _within(root: Path, rel: str, prefixes: tuple[str, ...] | None = None) -> Pa
 def _package_records(lock: Any, targets: Any, deploy: Any, root: Any = None) -> dict[str, dict]:
     """Each dependency's package-bound render record; it must equal the lock's hashes."""
     from apm_cli.core.scope import InstallScope
-    from apm_cli.install.diff_apply_personal import personal_record
+    from apm_cli.install.diff_apply_personal import native_personal_declines, personal_record
     from apm_cli.version import get_version
 
     records: dict[str, dict] = {}
     for key, dep in lock.dependencies.items():
         if getattr(dep, "native_plugin", None) is not None:
+            native_personal_declines(root, targets)
             continue  # deploys no files; native_replay verified its root against the lock
         record = deploy.package_record(
             dep.repo_url,

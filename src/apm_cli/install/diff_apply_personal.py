@@ -55,6 +55,18 @@ def personal_record(
     return record
 
 
+def native_personal_declines(project_root: Path | None, targets: Any) -> None:
+    """A native plugin row has no package record, so nothing proves its skills reached
+    this clone's personal harnesses (selected since, or never deployed there): with any
+    personal harness selected the replay declines and the full run projects them
+    (#6616). cost: the selection is decided once per command."""
+    from apm_cli.install.diff_apply import Decline
+
+    team = {str(getattr(target, "name", target)) for target in targets}
+    if any(name not in team for name in _personal_names(project_root)):
+        raise Decline("native plugin with a personal harness selected")
+
+
 def _prove_revision(project_root: Path | None, dep: Any) -> None:
     """The record binds only the team's files: the personal files are proven for this
     revision only when this clone's committed run rendered them at it, for the personal
