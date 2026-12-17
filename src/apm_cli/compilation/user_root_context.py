@@ -409,12 +409,15 @@ def compile_target_declaration(
 ) -> tuple[list[str] | None, ManifestTargetDeclaration | None]:
     """:func:`declared_compile_targets` and the declaration that holds them (or ``None``)."""
     from ..core.scope import manifest_file
+    from ..core.target_detection import reject_user_scope_empty_team
     from ..models.manifest_targets import read_manifest_target_declaration
 
     declaration = read_manifest_target_declaration(manifest_file(source_root))
     if declaration is None or declaration.spelling is None:
         return None, None
-    return declaration.restriction(strict=True) or None, declaration
+    restriction = declaration.restriction(strict=True)
+    reject_user_scope_empty_team(restriction)  # [] is never "nothing declared" (#6613)
+    return restriction or None, declaration
 
 
 def _write_pending(

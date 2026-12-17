@@ -964,7 +964,10 @@ def _declared_manifest_target_runtimes(
     except (ConflictingTargetsError, EmptyTargetsListError, UnknownTargetError):
         return None, False
     if not parsed:
-        return None, True
+        from apm_cli.core.apm_yml import declares_empty_team
+
+        # An empty team selects no runtime and never falls back to discovery (req-mf-030).
+        return ([] if declares_empty_team(apm_config) else None), True
     from apm_cli.core.target_detection import EffectiveTargetDecision
 
     projected = EffectiveTargetDecision(parsed, "apm.yml").runtime_targets

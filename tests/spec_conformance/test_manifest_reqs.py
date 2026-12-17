@@ -11,6 +11,7 @@ or (c) a real apm_cli loader call where the surface exists.
 
 from __future__ import annotations
 
+import re
 import shutil
 import tomllib
 from pathlib import Path
@@ -22,6 +23,7 @@ import pytest
 
 from apm_cli.adapters.client.base import MCPClientAdapter
 from apm_cli.adapters.client.opencode import OpenCodeClientAdapter
+from apm_cli.core.errors import TargetResolutionError
 from apm_cli.core.scope import InstallScope
 from apm_cli.deps.plugin_parser import normalize_plugin_directory
 from apm_cli.install.phases.finalize import _hint_project_compile_needed
@@ -98,6 +100,171 @@ def test_manifest_target_enum_is_pinned():
         "hermes, grok-bot, all"
     )
     assert_spec_contains("x-[a-z][a-z0-9-]*-[a-z][a-z0-9-]*")
+
+
+_EDITORS_DRAFT = (
+    Path(__file__).resolve().parents[2] / "docs/src/content/docs/specs/openapm-editors-draft.md"
+)
+
+
+def _draft_contains(*needles: str) -> None:
+    """Every needle appears in the editor's draft, blockquote prefixes and wrapping ignored."""
+    lines = [re.sub(r"^>\s?", "", line) for line in _EDITORS_DRAFT.read_text("utf-8").splitlines()]
+    text = " ".join(" ".join(lines).split())
+    missing = [n for n in needles if " ".join(n.split()) not in text]
+    assert not missing, f"the editor's draft MUST contain: {missing}"
+
+
+def test_empty_targets_list_is_a_declared_empty_team_in_the_schema():
+    """0.1.89: the new resource admits `targets: []`; null and "" stay invalid.
+
+    Amendment 0.1.89 is proposed in the editor's draft (R-6299): OpenAPM v0.1 keeps its
+    bytes, so this cell binds no v0.1 requirement and pins the amendment text there.
+
+    Behavioral trace for req-mf-030: clauses (a)-(d) and (f) run through the real CLI in
+    tests/lifecycle/scenarios/test_team_empty.py. Clause (e), personal output, runs in
+    the S4 overlay cells (#6608) of tests/lifecycle/scenarios/test_team_overlay.py:
+    test_two_personal_harnesses_both_deploy_beside_an_empty_team_set,
+    test_personal_outputs_are_kept_out_of_git_by_one_managed_block,
+    test_a_personal_output_never_overwrites_a_tracked_file and
+    test_a_tracked_shared_config_withholds_only_that_output.
+    """
+    empty_team = load_yaml_fixture("manifest", "valid-empty-targets.yml")
+    assert empty_team["targets"] == []
+    validate_against("manifest-v0.1.89.schema.json", empty_team)
+    for invalid in (
+        load_yaml_fixture("manifest", "invalid-null-targets.yml"),
+        {"name": "blank-targets", "version": "1.0.0", "targets": ""},
+    ):
+        with pytest.raises(jsonschema.ValidationError):
+            validate_against("manifest-v0.1.89.schema.json", invalid)
+    # Compatibility: every published resource keeps its bytes and still refuses [].
+    for published in (
+        "manifest-v0.1.schema.json",
+        "manifest-v0.1.41.schema.json",
+        "manifest-v0.1.48.schema.json",
+    ):
+        with pytest.raises(jsonschema.ValidationError):
+            validate_against(published, empty_team)
+    _draft_contains(
+        "an empty list declares no team harness in a project manifest and adds no package-side "
+        "restriction in a dependency (see [req-mf-030](#req-mf-030))",
+        "empty list under `targets:` in a project manifest as a declared, empty",
+        "read the empty list as an omitted field: it MUST NOT select a team",
+        "lockfile it writes MUST NOT add a deployed harness output record that",
+        "the prior lockfile does not hold, and MUST omit such a field when it",
+        "integrity state. (c) It MUST preserve unchanged a deployed harness",
+        "team output because a prior lockfile records it, and MUST NOT delete or",
+        "records is an explicit, user-invoked operation that removes the last",
+        "the evidence of [req-lk-024](/apm/specs/openapm-v01/#req-lk-024), never a lockfile hash alone,",
+        "lockfile, and MUST write it only to a path that the project's version",
+        "MUST emit a diagnostic naming it. (f) It MUST NOT natively activate a",
+        "lockfile requires nothing because of it, and the consumer removes the",
+        "otherwise skips its deployment with the req-tg-011 diagnostic. (g)",
+        "apply the root-digest drift check of this requirement to the plugin",
+        "team target only under clause (d) of [req-mf-030](#req-mf-030) or",
+        "project manifest that declares an empty `targets:` list, term (a) is the",
+        "consumer MUST reject an empty `targets:` list before any write, with a",
+        "records are preserved and migrated under clauses (c) and (d) of",
+        "empty `targets:` list states that package's own team choice under",
+        "`targets:` list counts as none), a consumer MAY infer an",
+        "a null or empty-string `targets:` value, a `targets:` token that is not",
+        "consumers built to that text (APM releases before",
+        "and clause (c) preserves a prior `native_plugin` record byte for byte;",
+        "auto-detection selects no team target for it ([req-mf-030](#req-mf-030)",
+        "consumer refuses every project that depends on it. Because an empty",
+    )
+
+
+def _write_manifest(root: Path, body: str) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    manifest = root / "apm.yml"
+    manifest.write_text(f"name: probe\nversion: 1.0.0\n{body}", encoding="ascii")
+    return manifest
+
+
+@pytest.mark.req("req-tg-008")
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#6299: deviation ahead of proposed amendment 0.1.89 (#6615, INT R-6613): APM accepts an "
+        "empty targets: list that OpenAPM v0.1 req-tg-008 rejects; remove this mark in the cut "
+        "that adopts 0.1.89 (req-tg-008 revised in the editor's draft)"
+    ),
+)
+def test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests(
+    tmp_path: Path,
+) -> None:
+    """The ONE cell pinning the deviation (INT R-AHEAD). OpenAPM v0.1 req-tg-008: an empty
+    `targets:` value is rejected. Ahead of amendment 0.1.89 APM accepts it in a project
+    manifest (a declared empty team) and in a dependency package's manifest (no
+    package-side restriction), so this v0.1 cell is a strict xfail until the cut."""
+    from apm_cli.core.target_detection import resolve_manifest_target_decision
+
+    project = tmp_path / "project"
+    manifest = _write_manifest(project, "targets: []\n")
+    dependency = _write_manifest(tmp_path / "dependency", "targets: []\n")
+
+    with pytest.raises((ValueError, TargetResolutionError)):
+        resolve_manifest_target_decision(
+            project, manifest_path=manifest, explicit_target=None, create_config=False
+        )
+    with pytest.raises((ValueError, TargetResolutionError)):
+        APMPackage.from_apm_yml(dependency, create_config=False)
+
+    assert manifest.read_text(encoding="ascii").endswith("targets: []\n")
+
+
+@pytest.mark.req("req-tg-008")
+@pytest.mark.parametrize(
+    "body",
+    ["targets: null\n", 'targets: ""\n', "target: []\n", 'target: ""\n'],
+    ids=["null-targets", "empty-string-targets", "empty-singular-list", "empty-singular-string"],
+)
+def test_every_other_empty_target_declaration_is_still_rejected(tmp_path: Path, body: str) -> None:
+    """R-6613 pins the deviation: only an empty `targets:` list is accepted ahead of 0.1.89;
+    a null or empty-string `targets:` and an empty singular `target:` stay rejected (v0.1)."""
+    from apm_cli.core.target_detection import resolve_manifest_target_decision
+
+    project = tmp_path / "project"
+    manifest = _write_manifest(project, body)
+
+    with pytest.raises((ValueError, TargetResolutionError)):
+        resolve_manifest_target_decision(
+            project, manifest_path=manifest, explicit_target=None, create_config=False
+        )
+
+    assert manifest.read_text(encoding="ascii").endswith(body)
+
+
+@pytest.mark.req("req-tg-008")
+@pytest.mark.parametrize("explicit_target", [None, "claude"], ids=["no-flag", "target-flag"])
+def test_user_scope_empty_targets_is_rejected_before_any_write(
+    tmp_path: Path, explicit_target: str | None
+) -> None:
+    """Control: at user scope `targets: []` has no team meaning and stays refused
+    (amendment 0.1.89 clause (g), editor's draft), even when `-g --target` names a
+    harness: the manifest is validated before flag precedence applies."""
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.target_detection import resolve_manifest_target_decision
+
+    project = tmp_path / "project"
+    project.mkdir()
+    user_manifest = tmp_path / "home" / ".apm" / "apm.yml"
+    user_manifest.parent.mkdir(parents=True)
+    user_manifest.write_text("name: user-scope\nversion: 0.1.0\ntargets: []\n", encoding="ascii")
+    before = sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*"))
+
+    with pytest.raises(TargetResolutionError):
+        resolve_manifest_target_decision(
+            project,
+            manifest_path=user_manifest,
+            explicit_target=explicit_target,
+            user_scope=True,
+            create_config=False,
+        )
+
+    assert sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*")) == before
 
 
 # --- req-mf-006..013, 016..020: consumer parsing -----------------------

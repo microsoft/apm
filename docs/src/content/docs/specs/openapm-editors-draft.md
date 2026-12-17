@@ -25,6 +25,7 @@ sequence of OpenAPM v0.1 until the next cut.
 |--------|-------|-------|--------------------------|--------|
 | 0.1.87 | #5772 | Substantive, not behavior-neutral (Section 9.2) | req-mf-005, req-tg-008, req-tg-001 (verdicts only, no text change) | Proposed, not adopted |
 | 0.1.88 | #5542 | Additive: optional policy field `mcp.require_pinned_version` | None (no requirement ID, keyword or statement count changes) | Proposed; pending editor decision, not adopted |
+| 0.1.89 | #6615 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-030](#req-mf-030) (new); [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (revised in place); back-references in [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), [req-lk-021](/apm/specs/openapm-v01/#req-lk-021), [req-na-002](/apm/specs/openapm-v01/#req-na-002), [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) and Section 8.4 | Proposed, not adopted; amendment-ahead in APM |
 | 0.1.91 | #6300 | Errata, behavior-neutral (Section 9.4) | None (informative note after Section 8.3.1) | Adopted by the editor, 2026-12-15 |
 | 0.1.92 | #6626, #6638 | minor | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | Proposed |
 | 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Proposed: Section 9.3 panel and public comment pending |
@@ -97,6 +98,242 @@ v0.1 records no MCP server version or digest in the lockfile. Because
 the key is nested under `mcp`, an implementation that predates it may
 ignore it without a diagnostic ([req-pl-009](/apm/specs/openapm-v01/#req-pl-009) covers only
 top-level keys).
+
+### 0.1.89: an empty `targets:` list declares no team harness (proposed)
+
+Proposed 2026-12-15 in pull request #6613 for accepted issue #6615 (scope
+record https://github.com/microsoft/apm/issues/6615#issuecomment-7741143966;
+part of epic #6609). Pending editor decision; the number is provisional. On
+adoption the published text changes as follows; until then OpenAPM v0.1,
+its requirements manifest and its schemas keep their bytes, and a v0.1
+consumer still rejects an empty `targets:` list.
+
+**Section 4.2, `targets` row of the field table**, replaced by:
+
+| Field | Required | Type |
+|-------|----------|------|
+| `targets`       | no       | string or list of lowercase canonical identifiers, the alias `vscode` (deprecated by amendment 0.1.61, adopted 2026-11-19; denotes `copilot`), or `all`; an empty list declares no team harness in a project manifest and adds no package-side restriction in a dependency (see [req-mf-030](#req-mf-030)); mutually exclusive with `target` (see [Section 4.2.1](/apm/specs/openapm-v01/#421-target) and [req-tg-008](/apm/specs/openapm-v01/#req-tg-008)) |
+
+**Section 4.2.1, new statement** (consumer MUST, after the `targets` text):
+
+<a id="req-mf-030"></a>
+**[req-mf-030]** A conforming **consumer** implementation MUST accept an
+empty list under `targets:` in a project manifest as a declared, empty
+team target set: the team commits no harness files, and every harness is
+the individual developer's own. For such a project the consumer MUST
+meet clauses (a) to (f); clause (g) governs user scope. (a) It MUST NOT
+read the empty list as an omitted field: it MUST NOT select a team
+target from auto-detection, from the expansion of `all`, or from the
+`minimal` fallback ([req-tg-001](/apm/specs/openapm-v01/#req-tg-001)); a manifest with neither
+`targets:` nor `target:` keeps its omitted-field meaning, and a null
+`targets:` value stays invalid under [req-tg-008](/apm/specs/openapm-v01/#req-tg-008). (b) A
+lockfile it writes MUST NOT add a deployed harness output record that
+the prior lockfile does not hold, and MUST omit such a field when it
+would be empty ([req-lk-011](/apm/specs/openapm-v01/#req-lk-011)); dependency resolution and
+integrity state are recorded as for any other project. Deployed harness
+output is every lockfile field that records a deployed file or a
+deployed root: at this revision `deployed_files`,
+`local_deployed_files`, `deployed_file_hashes`,
+`local_deployed_file_hashes` and `native_plugin`; `mcp_servers`,
+`mcp_configs`, `target_subset` and every other field are resolution and
+integrity state. (c) It MUST preserve unchanged a deployed harness
+output record the prior lockfile holds (a path with its hash entry, a
+`native_plugin` mapping byte for byte) as one whose governing target it
+cannot determine under [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), and MUST treat a
+consumer-owned merge-based hook entry or ownership record that a prior
+install wrote for a team target as indeterminate under
+[req-lk-021](/apm/specs/openapm-v01/#req-lk-021). It MUST NOT deploy, restore or natively
+activate anything, or write a [req-na-004](/apm/specs/openapm-v01/#req-na-004) enable value, as
+team output because a prior lockfile records it, and MUST NOT delete or
+modify the file of a preserved record except under clause (d) or, when
+the owning dependency itself is removed, under
+[req-lk-024](/apm/specs/openapm-v01/#req-lk-024). (d) The conforming migration of preserved
+records is an explicit, user-invoked operation that removes the last
+declared team target or, for a manifest that already declares the empty
+list, the team targets the lockfile still records. That operation MUST
+leave the empty list declared; MUST delete a team output file only when
+the evidence of [req-lk-024](/apm/specs/openapm-v01/#req-lk-024), never a lockfile hash alone,
+shows that the bytes on disk are the ones the consumer deployed; MUST
+keep every other such file and name each kept file once with its manual
+resolution; MUST apply [req-lk-021](/apm/specs/openapm-v01/#req-lk-021) to the merge-based hook
+state that clause (c) preserved as for a removed target; and MUST drop
+every deployed harness output record, with its hash entry, from the
+lockfile. (e) Deployment for a harness that the individual developer
+selects (for example one the consumer detects in that developer's
+environment) is personal output: the consumer MUST NOT record it in the
+lockfile, and MUST write it only to a path that the project's version
+control does not track and that a rule which is not itself
+version-controlled excludes (a version-controlled rule does not qualify,
+because a later commit can withdraw it; in a project without version
+control every path is eligible). When a path is not eligible, or the
+consumer cannot establish that it is, the consumer MUST NOT write it and
+MUST emit a diagnostic naming it. (f) It MUST NOT natively activate a
+plugin at project scope under [Section 8.5.11](/apm/specs/openapm-v01/#8511-native-plugin-activation-profile): it MUST NOT deploy a plugin
+root under the project profile root, generate or change the project
+marketplace file, or write a project-scope activation entry, except
+removal under clause (d) or [req-lk-024](/apm/specs/openapm-v01/#req-lk-024). Notwithstanding
+[req-na-004](/apm/specs/openapm-v01/#req-na-004), a `native_plugin` record that clause (c) preserves adds
+nothing to the set of plugins activated at project scope, the next
+lockfile requires nothing because of it, and the consumer removes the
+plugin root, marketplace entry and activation entries that it names
+only under clause (d) or req-lk-024. A plugin's content for a harness
+the developer selects is personal output under clause (e). For a
+schema-bearing Agent Plugins v1 dependency,
+[req-tg-011](/apm/specs/openapm-v01/#req-tg-011) governs that output:
+the consumer registers the dependency under
+[req-tg-013](/apm/specs/openapm-v01/#req-tg-013) only where the
+registration writes solely to paths that clause (e) admits, and
+otherwise skips its deployment with the req-tg-011 diagnostic. (g) In a user-scope manifest, the
+consumer MUST reject an empty `targets:` list before any write, with a
+diagnostic naming the declaration.
+
+> **Compatibility note (non-normative).** Before amendment 0.1.89,
+> [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) required a consumer to reject an empty
+> `targets:` list, and consumers built to that text (APM releases before
+> the one that ships this amendment) refuse such a manifest before any write. The refusal fails
+> closed, so an older consumer never mistakes an empty team for
+> auto-detection, but it cannot install the project. A project that
+> declares `targets: []` is expected to state the minimum consumer
+> version it needs where its contributors read install instructions, and
+> a consumer that refuses a manifest shape that a later revision admits
+> is expected to name the upgrade in its diagnostic. The same refusal
+> applies when a dependency package declares `targets: []`: an older
+> consumer refuses every project that depends on it. Because an empty
+> list in a dependency adds no package-side restriction, a package meant
+> to install on older consumers omits the field, which has the same
+> effect. Omitting the field also restores its omitted-field meaning,
+> auto-detection included, for the package's own repository, so a
+> package that also declares no team harness for its own contributors
+> cannot do both until those contributors run a consumer that admits
+> the empty list.
+
+**Section 8.5.3, [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) revised in place.** The
+sentences that read:
+
+> A null value under singular `target:` is treated as field omission for
+> legacy compatibility; a consumer MUST reject an empty string or empty
+> list. A declaration with both fields (even when either value is null),
+> a null or empty `targets:` value, a `targets:` token that is not
+> canonical, `vscode`, or `all`, or a `target:` token that does not satisfy
+> [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) MUST be rejected before target-scoped
+> deployment with a diagnostic naming the invalid declaration or token.
+>
+> When no explicit package field exists, a consumer MAY infer an
+> additional legacy hook-only restriction from the final path component.
+
+read instead:
+
+> A null value under singular `target:` is treated as field omission for
+> legacy compatibility; a consumer MUST reject an empty string or empty
+> list under singular `target:`. In a dependency package's declaration, an
+> empty `targets:` list states that package's own team choice under
+> [req-mf-030](#req-mf-030) and adds no package-side restriction. For a
+> project manifest that declares an empty `targets:` list, term (a) is the
+> set of harnesses the developer selects under clause (e) of
+> [req-mf-030](#req-mf-030). An
+> empty `targets:` list in a user-scope manifest is rejected under
+> [req-mf-030](#req-mf-030). A declaration with both fields (even when either value is null),
+> a null or empty-string `targets:` value, a `targets:` token that is not
+> canonical, `vscode`, or `all`, or a `target:` token that does not satisfy
+> [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) MUST be rejected before target-scoped
+> deployment with a diagnostic naming the invalid declaration or token.
+>
+> When no explicit package field exists (for this inference an empty
+> `targets:` list counts as none), a consumer MAY infer an
+> additional legacy hook-only restriction from the final path component.
+
+**Back-references, in place.** [req-lk-020](/apm/specs/openapm-v01/#req-lk-020) gains:
+
+> For a project manifest that declares an empty `targets:` list, prior
+> records are preserved and migrated under clauses (c) and (d) of
+> [req-mf-030](#req-mf-030).
+
+[req-lk-021](/apm/specs/openapm-v01/#req-lk-021) gains:
+
+> For a project manifest that declares an empty `targets:` list, clause
+> (c) of [req-mf-030](#req-mf-030) treats merge-based hook state that a
+> prior install wrote for a team target as indeterminate, and clause (d)
+> retires it.
+
+[req-na-002](/apm/specs/openapm-v01/#req-na-002) gains:
+
+> For a project manifest that declares an empty `targets:` list, clause
+> (f) of [req-mf-030](#req-mf-030) forbids project-scope native activation,
+> and clause (c) preserves a prior `native_plugin` record byte for byte;
+> the deployed plugin roots and the generated marketplace file that such a
+> record names stay project files under this requirement. Until clause
+> (d) of [req-mf-030](#req-mf-030) or [req-lk-024](/apm/specs/openapm-v01/#req-lk-024) removes the record, the consumer MUST
+> apply the root-digest drift check of this requirement to the plugin
+> roots it names, without writing to them, and MUST report a mismatch
+> with the drift diagnostic this requirement defines.
+
+[req-tg-011](/apm/specs/openapm-v01/#req-tg-011) gains:
+
+> For a project manifest that declares an empty `targets:` list, the
+> consumer retires a registration that an earlier operation made for a
+> team target only under clause (d) of [req-mf-030](#req-mf-030) or
+> [req-lk-024](/apm/specs/openapm-v01/#req-lk-024); until then clause (c)
+> of req-mf-030 preserves it, and the retirement duty above does not apply
+> to it.
+
+The req-na-002 lockfile-only derivation, its ignore-file prohibition and
+its requirements-manifest note are unchanged, as are
+[req-na-003](/apm/specs/openapm-v01/#req-na-003),
+[req-na-004](/apm/specs/openapm-v01/#req-na-004) and Section 10.18.
+
+[Section 8.4](/apm/specs/openapm-v01/#84-target-detection-signals-normative), opening sentence, reads:
+
+> When the user has not specified a target via `--target` or in the
+> manifest's `targets:` or `target:` field, the consumer auto-detects from
+> filesystem signals. A declared empty `targets:` list is specified:
+> auto-detection selects no team target for it ([req-mf-030](#req-mf-030)
+> clause (a)), and a harness detected in the developer's environment is
+> personal output under clause (e).
+
+**Appendix A.** A distinct manifest resource,
+[`schemas/manifest-v0.1.89.schema.json`](/apm/specs/schemas/manifest-v0.1.89.schema.json)
+(the 0.1.48 contract without `minItems` on the `targets` list), is selected;
+the v0.1, 0.1.41 and 0.1.48 resources keep their IDs and bytes and still
+reject the empty list. The schema note gains:
+
+> Amendment 0.1.89
+> selects a further manifest resource that admits an empty `targets` list
+> ([req-mf-030](#req-mf-030)) on the 0.1.48 contract. All use distinct `$id`
+> URLs. The earlier v0.1, 0.1.41 and 0.1.48 manifest resources and the 0.1.41,
+> 0.1.46 and 0.1.60 lockfile resources remain available with unchanged IDs
+> and bytes.
+
+The manifest row of the schema table becomes:
+
+| Manifest (`apm.yml`)  | [`schemas/manifest-v0.1.89.schema.json`](/apm/specs/schemas/manifest-v0.1.89.schema.json) (JSON Schema 2020-12; proposed). |
+
+and the validator paragraph reads:
+
+> Consumers checking the structural constraints for [req-mf-025](/apm/specs/openapm-v01/#req-mf-025)
+> can use the 0.1.41 resources (noting their known rejections of valid dependency
+> forms described below) or the selected 0.1.89 manifest resource, the corrected 0.1.48 contract
+> that also admits an empty `targets` list ([req-mf-030](#req-mf-030)).
+> The latter checks Git subpaths, registry identities and the MCP forms already
+> defined in Sections 4.3.2 and 4.3.6, including [req-mf-011](/apm/specs/openapm-v01/#req-mf-011) and
+> [req-mf-012](/apm/specs/openapm-v01/#req-mf-012), in both dependency blocks. Consumers checking
+> dependency source-identity constraints under req-mf-011 and MCP transport
+> obligations under req-mf-012 should validate against the 0.1.89 resource (or the 0.1.48 resource, which
+> additionally rejects an empty `targets` list) or the prose directly; the older resources reject valid forms for those
+> requirements.
+
+**Appendix C** gains the row below, Sections 4.9 and 11.3.2 list
+[req-mf-030](#req-mf-030), and the statement count rises to 154 (149 MUST,
+5 SHOULD):
+
+| Requirement ID | Keyword | Section | Class |
+|----------------|---------|---------|-------|
+| [req-mf-030](#req-mf-030)                | MUST    | 4.2.1   | consumer    |
+
+**Appendix D** gains this row:
+
+| Version | Date | Change |
+|---------|------|--------|
+| 0.1.89 (proposed) | 2026-12-15 | Amendment for accepted issue #6615 (scope record https://github.com/microsoft/apm/issues/6615#issuecomment-7741143966; part of epic #6609, team model: the lockfile is the team's, your harness is yours). Pending editor decision; the number is provisional. Added [req-mf-030](#req-mf-030) (Section 4.2.1, consumer MUST, one statement with lettered clauses): `targets: []` in a project manifest is a declared, empty team target set; the team commits no harness files and every harness is the individual developer's own. (a) It is never read as an omitted field (no team target from auto-detection, `all` or `minimal`); an absent field keeps its auto-detection meaning and null stays invalid. (b) The lockfile adds no deployed harness output record (`deployed_files`, `local_deployed_files`, `deployed_file_hashes`, `local_deployed_file_hashes`, `native_plugin`) and omits such a field when empty; `mcp_servers`, `mcp_configs` and `target_subset` stay resolution and integrity state. (c) Prior records are preserved unchanged (paths with hash entries, `native_plugin` byte for byte) under the [req-lk-020](/apm/specs/openapm-v01/#req-lk-020) indeterminate branch, and merge-hook state under [req-lk-021](/apm/specs/openapm-v01/#req-lk-021); nothing is deployed, restored, natively activated or enabled as team output from a prior record, and a preserved file is deleted or modified only by the migration or by removal of its dependency. (d) The conforming migration is the explicit, user-invoked operation that removes the last declared team target, or the recorded team targets of a manifest that already declares the empty list: it deletes only files the [req-lk-024](/apm/specs/openapm-v01/#req-lk-024) evidence proves unchanged, keeps and names edited ones, retires merge-hook state and drops every harness output record. (e) Personal output stays out of the lockfile and is written only to an untracked path excluded by a rule that is not itself version-controlled, else withheld with a diagnostic naming the path. (f) Nothing is natively activated at project scope; a plugin's content for a developer-selected harness is personal output under (e). (g) A user-scope `targets: []` is rejected before any write. Revised [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Section 8.5.3) in place: an empty `targets:` list is no longer rejected in a dependency package's declaration and adds no package-side restriction there, for a project that declares the empty list its term (a) is the set of harnesses the developer selects under clause (e), and for the legacy hook filename inference it counts as no explicit field; a null or empty-string `targets:` value and an empty singular `target:` stay rejected. In-place back-references in [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), [req-lk-021](/apm/specs/openapm-v01/#req-lk-021), [req-na-002](/apm/specs/openapm-v01/#req-na-002) and [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) point to clauses (c), (d) and (f), req-tg-011 retiring a prior team registration only under clause (d) or req-lk-024; the req-na-002 back-reference states that clause (f) forbids project-scope native activation and that a prior `native_plugin` record and the files it names stay project files, and req-na-002, req-na-003 and req-na-004 are otherwise unchanged. The Section 8.4 opening sentence names `targets:` and states that auto-detection selects no team target for a declared empty list (clause (a)), a harness detected in the developer's environment being personal output under clause (e). The Section 4.2 field table drops the non-empty constraint on `targets`, and Appendix A selects a distinct manifest resource, `manifest-v0.1.89.schema.json` (the 0.1.48 contract without `minItems` on the `targets` list), named in its validator paragraph and in E.5; the v0.1, 0.1.41 and 0.1.48 resources keep their IDs and bytes and still reject the empty list. This change is not in the Section 9.2 non-breaking list: it relaxes a fail-closed rejection and adds a consumer MUST; it is proposed within the v0.1 working draft before 1.0 under Section 9.3, and the version skew (consumers built to the earlier text, APM releases before the one that ships this amendment, refuse a project or dependency that declares the empty list, before any write) is named by the Section 4.2.1 compatibility note. Appendix C, Sections 4.9 and 11.3.2, the requirements manifest and conformance coverage are updated; the statement count rises to 154 (149 MUST, 5 SHOULD). `lockfile_version` is unchanged. |
 
 ### 0.1.91 (errata): Section 8.3 shared-skill note
 
@@ -459,6 +696,14 @@ consumer deploys personal targets it MUST:
   evidence; native activation for a personal target follows 0.1.89
   clause (f).
 
+Through that cross-reference, adopting 0.1.94 forbids project-scope
+native activation for the personal targets of any team, not only an
+empty one (accepted by the #6608 scope owner, INT, 16 Dec), and the
+[req-na-002](/apm/specs/openapm-v01/#req-na-002) back-reference of 0.1.89
+adds "or a personal target under amendment 0.1.94". Under
+[req-tg-008](/apm/specs/openapm-v01/#req-tg-008), term (a) also includes
+the personal targets that 0.1.94 admits beside any team target set.
+
 Outside a git working copy, or with no team target set, there are no
 personal targets and selection is as in OpenAPM v0.1 Section 8.4.
 
@@ -471,6 +716,20 @@ without (a) to (f) does not. Version skew: a consumer built to v0.1
 ignores the personal choice and deploys the team set only. APM ships
 this ahead of adoption (ruling R-AHEAD): CONFORMANCE reports req-tg-001
 partial with an amendment-ahead 0.1.94 note until the cut adopts it.
+
+Final-cut fallback: if OpenAPM 1.0.0 is cut without 0.1.94, the
+conformance statement carries for req-tg-001, in place of its
+amendment-ahead note: "Beside a declared or inferred team target set in a
+git working copy, APM deploys a personal target chosen by `--target`
+naming a target outside the team set, a choice saved for the working copy
+outside version control, the user's configured default, the session
+marker of a harness installed in the user's home, a harness folder in the
+user's home, or an untracked project folder; OpenAPM 1.0.0 req-tg-001
+admits none of these as a selection signal (amendment 0.1.94, not adopted
+in 1.0.0). APM records no personal output in the lockfile, writes it only
+to paths that a rule which is not itself version-controlled excludes, and
+still activates a team target only by its registered detection
+predicate."
 
 ### 0.1.95 (proposed): user-scope operator-selected policy source
 
