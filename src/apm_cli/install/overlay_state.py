@@ -179,10 +179,7 @@ def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
 
 
 def _checkout(project_root: Path):
-    """This project's checkout, read without running git; ``None`` outside git or on a link.
-
-    The ``.git`` walk is kept once per command by :func:`~apm_cli.core.git_checkout.find_git_checkout`.
-    """
+    """This checkout, walked once per command without git; ``None`` outside git or on a link."""
     from apm_cli.personal.store import ProfileError, find_checkout
 
     try:
@@ -234,9 +231,11 @@ def _rev_parse(project_root: Path, *flags: str) -> Path | None:
 def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
     """``(info/exclude path, worktree root)``, or ``None`` outside git.
 
-    The exclude file lives in the COMMON git dir, so every worktree of a
-    repository shares it; each worktree keeps its own block.
+    The exclude file lives in the COMMON git dir: every worktree shares it, each with its
+    own block. No checkout identity (a worktree moved without git) means no target.
     """
+    if _checkout(project_root) is None:
+        return None
     common = _rev_parse(project_root, "--git-common-dir")
     top = _rev_parse(project_root, "--show-toplevel")
     if common is None or top is None:
