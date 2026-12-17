@@ -106,6 +106,7 @@
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_only_skill_never_lands_on_the_teams_shared_root",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_only_dependency_on_the_teams_shared_root_is_withheld_and_named",
     "tests/unit/utils/test_pinned_delete_windows.py::test_a_receipted_file_replaced_by_another_entry_is_kept_on_windows",
+    "tests/unit/utils/test_pinned_delete_windows.py::test_an_unchanged_file_is_deleted_when_the_path_stat_lags_the_handle",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_team_only_install_with_a_linked_exclude_keeps_the_one_off_personal_files",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_force_added_personal_file_is_unmanaged_under_deny",
     "tests/integration/test_json_output_shapes.py::test_list_json_pins_the_personal_harness_additions"
