@@ -1237,6 +1237,45 @@ def test_the_pre_write_cover_after_a_folder_swap_excludes_the_other_projects_own
     assert "b/.cursor/only-p.mdc" not in status and "b/.cursor/x.mdc" not in status, status
 
 
+def test_an_interrupted_install_then_a_checkout_move_keeps_the_covered_file_excluded(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6858 review, FYXRF): an install covers a new personal file, writes it and
+    stops before publishing its receipt; the checkout then moves. The next install's
+    pre-write cover keeps the lines of the block the receipt was saved under, so that
+    file stays excluded at the new location if this run stops before publishing too."""
+    old = _repo(tmp_path / "old" / "repo")
+    p_dir = old / "a"
+    p_dir.mkdir()
+    name, extra = ".cursor/x.mdc", ".cursor/extra.mdc"
+    overlay.save_receipt(p_dir, {name: _written(p_dir, name)})
+    from types import SimpleNamespace
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
+
+    with invocation_scope():  # the first install covers and writes extra, then stops
+        assert establish_exclude(SimpleNamespace(project_root=p_dir)) is None
+        assert cover_personal(p_dir, [extra]) is None
+        _written(p_dir, extra, "extra\n")
+    (tmp_path / "new").mkdir()
+    old.rename(tmp_path / "new" / "repo")
+    repo = tmp_path / "new" / "repo"
+    p_now = repo / "a"
+
+    with invocation_scope():  # the next install covers its paths, then stops too
+        assert establish_exclude(SimpleNamespace(project_root=p_now)) is None
+        assert cover_personal(p_now, [name, ".cursor/new.mdc"]) is None
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "a/.cursor/extra.mdc" not in status and "a/.cursor/x.mdc" not in status, status
+
+
 def test_a_displaced_projects_note_never_claims_its_moved_files_are_excluded(
     tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
