@@ -1,0 +1,20 @@
+{
+  "issue": 5955,
+  "pr": 6855,
+  "fixed_in": "Unreleased",
+  "summary": "apm install -g never selected the agent-skills target, even with an existing ~/.agents/skills/ folder: user-scope detection read only each harness's root. An existing ~/.agents/skills/ now selects agent-skills alongside the other detected harnesses (OpenAPM 0.1.102, req-tg-001).",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_scope.py::test_an_existing_user_skills_folder_selects_agent_skills",
+    "tests/unit/core/test_autodetect_corpus.py::test_each_user_scope_class_selects_its_harnesses_under_an_isolated_home[C21]",
+    "tests/unit/core/test_autodetect_corpus.py::test_each_user_scope_class_selects_its_harnesses_under_an_isolated_home[C22]",
+    "tests/spec_conformance/test_targets_behavior_reqs.py::test_agent_skills_is_detected_at_user_scope_only_by_its_skills_folder"
+  ],
+  "why_missed": "The user-scope probe asked whether each profile's effective root existed; agent-skills' root (~/.agents/) is the weak signal it is at project scope, so it stayed explicit-only, and the lifecycle world seeds a declared targets: [copilot], so no CLI cell ever ran user-scope detection.",
+  "negative_control": "corpus C23: a bare ~/.agents/ without skills/ selects only claude; with targets: [copilot] declared in ~/.apm/apm.yml detection is not consulted (corpus C17)"
+}
