@@ -7,6 +7,7 @@ deleted, on the Windows branch too, as the POSIX stat-token check keeps it.
 from __future__ import annotations
 
 import hashlib
+import sys
 from pathlib import Path
 
 import pytest
@@ -122,3 +123,71 @@ def test_an_unchanged_file_is_deleted_when_the_path_stat_lags_the_handle(
 
     assert outcome == "deleted"
     assert not target.exists()
+
+
+def _swap_on_the_recheck_open(monkeypatch: pytest.MonkeyPatch, target: Path, aside: Path) -> None:
+    """At the I/O boundary: the open that follows the hashed read finds the file moved
+    aside and a link back to it at the name (the race between a check and an open)."""
+    import builtins
+    import os
+
+    opens = {"count": 0}
+
+    def swap_before(path) -> None:
+        if os.fspath(path) == os.fspath(target):
+            opens["count"] += 1
+            if opens["count"] == 2:
+                os.rename(target, aside)
+                os.symlink(aside, target)
+
+    real_open, real_os_open = builtins.open, os.open
+
+    def tracking_open(file, *args, **kwargs):
+        swap_before(file)
+        return real_open(file, *args, **kwargs)
+
+    def tracking_os_open(path, *args, **kwargs):
+        swap_before(path)
+        return real_os_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", tracking_open)
+    monkeypatch.setattr(os, "open", tracking_os_open)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the swap is injected at os.open; Windows opens via CreateFileW"
+)
+def test_a_link_swapped_in_after_the_hash_is_kept_as_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6890 review: the recheck opens the name without following a link, so a file
+    moved aside with a link put at its name is reported 'moved'; the link and the
+    moved bytes both stay."""
+    target = tmp_path / "SKILL.md"
+    aside = tmp_path / "aside.md"
+    target.write_bytes(b"receipted bytes\n")
+    _swap_on_the_recheck_open(monkeypatch, target, aside)
+
+    outcome = pinned_delete._retire_windows(
+        target, hashlib.sha256(b"receipted bytes\n").hexdigest()
+    )
+
+    assert outcome == "moved"
+    assert target.is_symlink()
+    assert aside.read_bytes() == b"receipted bytes\n"
+
+
+def test_a_link_at_the_name_is_never_followed_by_the_recheck(tmp_path: Path) -> None:
+    """The recheck's own open refuses a link at the name (the Windows branch rejects a
+    reparse point on the opened handle): it is 'moved', never compared through."""
+    import os
+
+    real = tmp_path / "real.md"
+    real.write_bytes(b"receipted bytes\n")
+    with open(real, "rb") as handle:
+        token = pinned_delete.stamp_of(os.fstat(handle.fileno()))
+    link = tmp_path / "SKILL.md"
+    link.symlink_to(real)
+
+    assert pinned_delete._changed_since(link, token) == "moved"
+    assert link.is_symlink() and real.read_bytes() == b"receipted bytes\n"
