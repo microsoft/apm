@@ -179,17 +179,33 @@ def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
 
 
 def _checkout(project_root: Path):
-    """This project's checkout, read without running git; ``None`` outside git or on a link.
-
-    The ``.git`` walk is kept once per command by its owner
-    (:func:`apm_cli.core.git_checkout.find_git_checkout`).
-    """
+    """This checkout, walked once per command without git; ``None`` outside git or on a link."""
     from apm_cli.personal.store import ProfileError, find_checkout
 
     try:
         return find_checkout(project_root)
-    except ProfileError:
+    except ProfileError as exc:
+        _name_moved_worktree(project_root, exc)
         return None
+
+
+def _name_moved_worktree(project_root: Path, exc: Exception) -> None:
+    """One [i] per command for a worktree moved without git: no personal writes or exclude edits."""
+    from apm_cli.core.git_checkout import MovedWorktreeError
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.utils.console import _rich_info
+
+    named = invocation_memo("moved-worktree-named")
+    if not isinstance(exc.__cause__, MovedWorktreeError) or (named is not None and named):
+        return
+    if named is not None:
+        named[True] = project_root
+    _rich_info(
+        "This worktree was moved without git, so its link to the repository is broken and "
+        "your personal harness files are not managed here. Run 'git worktree repair' "
+        "(or move it back and use 'git worktree move').",
+        symbol="info",
+    )
 
 
 def in_git_checkout(project_root: Path) -> bool:
@@ -217,9 +233,11 @@ def _rev_parse(project_root: Path, *flags: str) -> Path | None:
 def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
     """``(info/exclude path, worktree root)``, or ``None`` outside git.
 
-    The exclude file lives in the COMMON git dir, so every worktree of a
-    repository shares it; each worktree keeps its own block.
+    The exclude file lives in the COMMON git dir: every worktree shares it, each with its
+    own block. No checkout identity (a worktree moved without git) means no target.
     """
+    if _checkout(project_root) is None:
+        return None
     common = _rev_parse(project_root, "--git-common-dir")
     top = _rev_parse(project_root, "--show-toplevel")
     if common is None or top is None:

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from apm_cli.core.scope import manifest_file
 from apm_cli.core.target_catalog import canonical_target_token
-from apm_cli.models.manifest_targets import ManifestTargetDeclaration
+from apm_cli.models.manifest_targets import ManifestTargetDeclaration, rewrite_target_names
 
 
 class LastTeamTargetError(ValueError):
@@ -26,12 +26,18 @@ class LastTeamTargetError(ValueError):
 
 
 def _declared(declaration: ManifestTargetDeclaration) -> list[str]:
-    """The team set apm.yml declares, read and validated by the declaration owner."""
+    """The team set apm.yml declares, read and validated by the declaration owner.
+
+    A singular ``target:`` is spelled by the one rewrite owner, so a token with no
+    ``targets:`` equivalent (``intellij``) refuses before anything is written.
+    """
     if declaration.legacy_all:
         raise ValueError(
             "apm.yml declares the legacy 'all' target; list the team's harnesses "
             "in targets: instead"
         )
+    if declaration.spelling == "target":
+        return list(rewrite_target_names(declaration) or ())
     return [*declaration.canonical, *declaration.vendor_targets]
 
 
