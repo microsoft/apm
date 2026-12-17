@@ -103,7 +103,12 @@ _ITEM_ADMISSION_CALLS = ("native_install", "hooks_package_admissible")
 _NATIVE_STATUS = ("package_exec_status", "package_exec_decision")
 # Grants are persisted only by the approve command and the install prompt.
 _GRANT_WRITERS = ("write_project_executables", "save_user_executables")
-_GRANT_WRITER_PATHS = ("src/apm_cli/commands/approve.py", "src/apm_cli/install/phases/integrate.py")
+# The install prompt runs at the gate (install/trust_question.py, #6802) and after it.
+_GRANT_WRITER_PATHS = (
+    "src/apm_cli/commands/approve.py",
+    "src/apm_cli/install/phases/integrate.py",
+    "src/apm_cli/install/trust_question.py",
+)
 _AST_PREFILTER = (
     *_APPROVAL_INPUTS,
     "trust_bin",

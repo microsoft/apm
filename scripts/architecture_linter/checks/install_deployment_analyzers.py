@@ -19,6 +19,10 @@ from scripts.architecture_linter.checks.install_agent_render_adopt import (
     check_agent_render_then_adopt,
     check_command_render_then_adopt,
 )
+from scripts.architecture_linter.checks.install_approved_bytes import (
+    GUARD_APPROVED_BYTES,
+    check_approved_bytes,
+)
 from scripts.architecture_linter.checks.install_base_integrator_and_contraction import (
     _GUARD_BASE_INTEGRATOR,
     _GUARD_CLEANUP_RELEASE,
@@ -707,6 +711,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_SEALED_SOURCE_READER,
         "Deploy-path readers read sealed members through utils/sealed_probe.py.",
         check_sealed_source_reader,
+    ),
+    _rule(
+        GUARD_APPROVED_BYTES,
+        "Approval-pinned bytes are judged and written from one seal (utils/sealed_files).",
+        check_approved_bytes,
     ),
     _rule(
         _GUARD_DRY_RUN_PLAN,
