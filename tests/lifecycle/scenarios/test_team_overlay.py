@@ -218,6 +218,27 @@ def test_an_enabled_experimental_harness_can_be_a_personal_target(tmp_path: Path
     assert "openclaw" in (_saved_choice(bob) or []), _args(bob, added)
 
 
+def test_a_saved_experimental_harness_stays_removable_after_its_flag_is_off(
+    tmp_path: Path,
+) -> None:
+    # #6912 Copilot review (harness_overlay._personal_names): the flag gate also ran for
+    # `targets remove --local`, so a harness saved while enabled could not be removed once
+    # its flag was off. A saved name is removable; adding still needs the flag.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    for step in (("experimental", "enable", "openclaw"), ("targets", "add", "openclaw", "--local")):
+        done = bob.apm(*step)
+        assert done.returncode == 0, _args(bob, done)
+    disabled = bob.apm("experimental", "disable", "openclaw")
+    assert disabled.returncode == 0, _args(bob, disabled)
+
+    removed = bob.apm("targets", "remove", "openclaw", "--local")
+
+    assert removed.returncode == 0, _args(bob, removed)
+    assert "openclaw" not in (_saved_choice(bob) or []), _args(bob, removed)
+
+
 def test_a_disabled_experimental_harness_is_still_refused_as_a_personal_target(
     tmp_path: Path,
 ) -> None:

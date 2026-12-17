@@ -456,11 +456,11 @@ def reconcile_writes(
 # --- apm targets add/remove <h> --local --------------------------------------
 
 
-def _personal_names(names: Iterable[str]) -> list[str]:
+def _personal_names(names: Iterable[str], saved: Iterable[str] = ()) -> list[str]:
     from apm_cli.core.target_detection import canonical_target_token, validate_manifest_targets
 
     tokens = list(dict.fromkeys(canonical_target_token(str(n).strip().lower()) for n in names))
-    validate_manifest_targets(tokens)
+    validate_manifest_targets([t for t in tokens if t not in saved])  # a saved name stays removable
     return tokens
 
 
@@ -483,8 +483,8 @@ def remove_personal_target(
     project_root: Path, names: Iterable[str]
 ) -> tuple[list[str], list[str], RetireResult]:
     """Drop *names* from this clone's harnesses and retire only their files."""
-    removed = _personal_names(names)
     current = _current_personal(project_root)
+    removed = _personal_names(names, saved=current)
     unchanged = [name for name in removed if name not in current]
     updated = sorted(name for name in current if name not in removed)
     save_choice(project_root, updated)

@@ -11,7 +11,8 @@
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_team_overlay.py::test_an_enabled_experimental_harness_can_be_a_personal_target",
-    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_disabled_experimental_harness_is_still_refused_as_a_personal_target"
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_disabled_experimental_harness_is_still_refused_as_a_personal_target",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_saved_experimental_harness_stays_removable_after_its_flag_is_off"
   ],
   "why_missed": "The --local cells (#6608) only ever added stable harnesses (cursor, codex), and the experimental-gate lifecycle rows (test_experimental_gates_lifecycle) drove install --target and the manifest, never the personal-target editor, so the second validator that the --local path called (target_detection._validate_canonical_v2, stable-only) was never exercised with an enabled experimental flag.",
   "negative_control": "tests/lifecycle/scenarios/test_team_overlay.py::test_a_disabled_experimental_harness_is_still_refused_as_a_personal_target; mutation: making _personal_names accept every known capability name (dropping the flag check) -> the disabled cell exits 0 and saves openclaw"
