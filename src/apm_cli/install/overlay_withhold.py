@@ -715,7 +715,10 @@ def _readable_replay_refusal(
         from apm_cli.models.apm_package import APMPackage
 
         manifest = APMPackage.from_apm_yml(manifest_file(project_root))
-    if unserved_personal(project_root, manifest) or unstated_receipt(project_root, manifest):
+    gone = unstated_receipt(project_root, manifest)
+    if gone and saved is None:  # the harnesses the full run would choose are stated (#6616)
+        gone -= set(found if probe else personal_choice(project_root).harnesses)
+    if unserved_personal(project_root, manifest) or gone:
         return "personal harness set changed"
     from apm_cli.install.team_split import manifest_split
 

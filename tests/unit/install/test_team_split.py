@@ -132,3 +132,18 @@ def test_a_service_split_uses_the_runs_inferred_team(tmp_path: Path) -> None:
     split = split_against_team(ctx, package, ["claude", "cursor"])
 
     assert (split.mode, split.team, split.outside) == ("inferred", ("claude",), ("cursor",))
+
+
+def test_an_explicit_target_narrows_the_run_but_not_team_ownership() -> None:
+    """#6616 (Copilot target_detection:1024): --target claude in an inferred
+    {claude, cursor} team deploys claude only, yet cursor stays the team's, so a saved
+    cursor is never made personal."""
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.harness_overlay import PersonalChoice, personal_targets
+
+    inferred = InferredTeam(frozenset({"claude", "cursor"}), INFERRED_FROM_LOCK)
+    split = split_declared_targets(None, "claude", inferred)
+
+    assert (split.mode, split.team) == ("inferred", ("claude",))
+    assert personal_targets(split, PersonalChoice(("cursor",), "saved")).harnesses == ()

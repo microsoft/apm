@@ -1055,7 +1055,7 @@ def test_recorded_targets_do_not_satisfy_require_explicit_targets(lifecycle_worl
 def test_require_explicit_targets_never_changes_an_up_to_date_install(
     lifecycle_world, monkeypatch
 ) -> None:
-    """Audit-only: with the rule on and no targets, a repeated install stays the verified no-op."""
+    """Audit-only: with the rule on and no targets, a repeated install changes no byte."""
     _explicit_targets_policy(lifecycle_world, "policy-g9b-noop", require_explicit_targets=True)
     _declare_targets(lifecycle_world, {})
     (lifecycle_world.project / ".claude").mkdir(exist_ok=True)  # install autodetects claude
@@ -1065,7 +1065,9 @@ def test_require_explicit_targets_never_changes_an_up_to_date_install(
     before = _project_bytes(lifecycle_world)
     again = driver.run(lifecycle_world, ["install"])
     assert again.returncode == 0, _text(again)
-    assert "install fast path: no-op (desired state already deployed)" in again.stderr, _text(again)
+    # Rule (e) (#6616, QL): the untracked .claude is personal (rule B), and #6608's guard
+    # re-judges a personal harness under an org policy with a full run; bytes never change.
+    assert "install fast path: full run" in again.stderr, _text(again)
     assert _project_bytes(lifecycle_world) == before
 
 
