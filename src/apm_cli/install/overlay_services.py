@@ -26,19 +26,16 @@ def team_service_decision(ctx, decision, package):
     if decision is None or package is None or not in_git_checkout(root):
         return decision
     from apm_cli.core.scope import InstallScope
-    from apm_cli.core.target_detection import EffectiveTargetDecision, split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+    from apm_cli.install.team_split import split_against_team
 
     value = decision.value
     names = [] if value is None else ([value] if isinstance(value, str) else list(value))
     if "all" in names:
         # Compare expanded harness names, not the sentinel (--target all).
         names = [*(decision.canonical_targets or ()), *(n for n in names if n != "all")]
-    split = split_declared_targets(
-        package_target_selection(package),
-        names or None,
-        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
-    )
+    # The run's team (declared, or inferred for this run) through its one owner (#6616).
+    split = split_against_team(ctx, package, names or None)
     outside = {*split.outside, *(getattr(ctx, "personal_targets", ()) or ())}
     # A service-only target (intellij) is judged through its primitive profile (copilot,
     # #6608 8eVL): a personal profile never puts its service records in the team lock.

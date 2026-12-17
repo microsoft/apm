@@ -567,11 +567,10 @@ def unserved_personal(project_root: Path, manifest) -> list[str]:
     saved = read_saved_choice(project_root)
     if not saved:
         return []
-    from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.install.overlay_state import load_receipt
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import manifest_split
 
-    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    split = manifest_split(project_root, manifest)
     if split.mode == "legacy":
         return []
     team = {*split.team, *(split.declared or ())}
@@ -698,10 +697,9 @@ def _readable_replay_refusal(
         manifest = APMPackage.from_apm_yml(manifest_file(project_root))
     if unserved_personal(project_root, manifest) or unstated_receipt(project_root, manifest):
         return "personal harness set changed"
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import manifest_split
 
-    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    split = manifest_split(project_root, manifest)
     if split.mode == "legacy":
         return None
     team = {*split.team, *(split.declared or ())}
@@ -719,10 +717,9 @@ def _readable_replay_refusal(
 
 def unstated_receipt(project_root: Path, manifest) -> set[str]:
     """For a replay (no --target): receipted harnesses a full run would retire."""
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import manifest_split
 
-    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    split = manifest_split(project_root, manifest)
     if split.mode == "legacy":
         return set()
     return unstated_personal(project_root, (), {*split.team, *(split.declared or ())})

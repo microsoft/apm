@@ -1,0 +1,185 @@
+"""The run's one team split: the single ``split_declared_targets`` call (#5955).
+
+Personal routing (``install/harness_overlay.py``) and the team lockfile seam
+both read this split, so a run splits once and both sides agree. Without
+apm.yml ``targets:`` the team is inferred from git (``core/team_inputs``);
+with ``targets:`` declared nothing is read from git.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from apm_cli.core.target_detection import (
+    CONFIG_TARGET_SOURCE,
+    EffectiveTargetDecision,
+    TargetSplit,
+)
+
+
+def team_split(ctx) -> TargetSplit | None:
+    """Split this run's ``--target`` against the team set, once per run.
+
+    Only a real ``--target`` flag is split. A saved ``apm config target`` is
+    this developer's personal default, never a team selection (#6612).
+    """
+    cached = getattr(ctx, "target_split", None)
+    if isinstance(cached, TargetSplit):
+        return cached
+    package = getattr(ctx, "apm_package", None)
+    if package is None:
+        return None
+    decision = getattr(ctx, "target_decision", None)
+    # Before the targets phase resolves a decision, target_override holds only the
+    # CLI --target value, so a missing decision means the override is the flag.
+    from_flag = not isinstance(decision, EffectiveTargetDecision) or decision.from_flag
+    explicit = getattr(ctx, "target_override", None) if from_flag else None
+    ctx.inferred_team, ctx.target_split = _split(
+        getattr(ctx, "project_root", None), package, explicit, user_scope=_user_scope(ctx)
+    )
+    return ctx.target_split
+
+
+def _split(project_root, package, explicit, *, user_scope: bool):
+    """``(inferred team, split)``: the one core of :func:`team_split` and
+    :func:`manifest_split`. Without apm.yml ``targets:`` (project scope) the team is
+    inferred from the committed lock and git-tracked root markers."""
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.models.apm_package import package_target_selection
+
+    manifest_target = package_target_selection(package)
+    inferred = None
+    if manifest_target is None and project_root is not None and not user_scope:
+        inferred = _inferred_team(Path(project_root))
+    split = split_declared_targets(
+        manifest_target, explicit, inferred=inferred, user_scope=user_scope
+    )
+    return inferred, split
+
+
+def _inferred_team(project_root: Path):
+    """The inferred team of a project without ``targets:``; ``None`` outside git or unknown."""
+    from apm_cli.core.team_inference import infer_team_set
+    from apm_cli.core.team_inputs import TeamInputsUnknown, gather_team_inputs
+
+    try:
+        return infer_team_set(*gather_team_inputs(project_root))
+    except TeamInputsUnknown as unknown:
+        # Never a guessed team: legacy mode has no personal harness, so no
+        # personal file is written this run (QL condition 2 on #6616).
+        _name_unknown_team(project_root, str(unknown))
+        return None
+
+
+def defers_markerless(project_root) -> bool:
+    """Whether a checkout without ``targets:`` and with no harness marker defers its
+    target decision to the targets phase: it has an inferred team (#6616), which
+    deploys with this developer's harnesses (:func:`inferred_resolution`)."""
+    return _inferred_team(Path(project_root)) is not None
+
+
+_NAMED_UNKNOWN: set[str] = set()
+
+
+def _name_unknown_team(project_root: Path, reason: str) -> None:
+    """Say once per project and process that the team could not be inferred."""
+    key = project_root.resolve().as_posix()
+    if key in _NAMED_UNKNOWN:
+        return
+    _NAMED_UNKNOWN.add(key)
+    from apm_cli.utils.console import _rich_warning
+
+    _rich_warning(
+        f"The team's harnesses could not be inferred ({reason}), so no personal "
+        "harness files are written this run. Declare the team in apm.yml targets:, "
+        "or let git read the checkout, then install again.",
+        symbol="warning",
+    )
+
+
+def manifest_split(
+    project_root, manifest, explicit=None, *, user_scope: bool = False
+) -> TargetSplit:
+    """The team split for a caller holding only the project and its manifest (no run).
+
+    The same core as :func:`team_split` (:func:`_split`): without apm.yml ``targets:`` the team is
+    inferred from git, so a replay check, the MCP refusal and a promotion see the
+    team a full run would (#5955).
+    """
+    return _split(project_root, manifest, explicit, user_scope=user_scope)[1]
+
+
+def split_against_team(ctx, package, names: list[str] | None) -> TargetSplit:
+    """Split a service decision's *names* against the run's team set.
+
+    MCP and LSP decide their runtimes apart from the targets phase; this keeps
+    that split in the one owner, against the same team (declared, or inferred
+    for this run) the package targets use.
+    """
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.models.apm_package import package_target_selection
+
+    inferred = getattr(ctx, "inferred_team", None) if team_split(ctx) is not None else None
+    return split_declared_targets(
+        package_target_selection(package), names, inferred=inferred, user_scope=_user_scope(ctx)
+    )
+
+
+def team_decision(ctx, decision: EffectiveTargetDecision) -> EffectiveTargetDecision:
+    """Deploy the inferred team when only a saved default chose the targets (#6612).
+
+    ``--target``, apm.yml ``targets:`` and auto-detection keep their decision;
+    so does a run with no inferred team, an empty one, or a default that already
+    names exactly the team (today's selection and output).
+    """
+    if decision.source != CONFIG_TARGET_SOURCE or decision.value is None:
+        return decision
+    split = team_split(ctx)
+    if split is None or split.mode != "inferred" or not split.team:
+        return decision
+    if set(decision.canonical_targets or ()) == set(split.team):
+        return decision
+    return EffectiveTargetDecision(list(split.team), split.source)
+
+
+def inferred_resolution(ctx):
+    """The targets of an inferred run whose checkout holds no harness marker, else ``None``.
+
+    The inferred team (possibly empty, e.g. no lock and no tracked folder) is what
+    the team deploys; this developer's harnesses deploy next to it. With neither,
+    there is nothing to deploy and the caller's "No harness detected" stands.
+    """
+    from apm_cli.core.target_detection import ResolvedTargets
+
+    split = team_split(ctx)
+    if split is None or split.mode != "inferred":
+        return None
+    if not split.team and not getattr(ctx, "personal_targets", ()):
+        return None
+    return ResolvedTargets(targets=sorted(split.team), source=split.source, auto_create=True)
+
+
+def announce_inferred_team(ctx) -> None:
+    """Print the one ``[i]`` line about the inferred team, once per clone.
+
+    Silent under ``--dry-run`` and ``apm lock``: neither claims the clone's line.
+    """
+    inferred = getattr(ctx, "inferred_team", None)
+    logger = getattr(ctx, "logger", None)
+    quiet = getattr(ctx, "dry_run", False) or getattr(ctx, "lockfile_only", False)
+    if inferred is None or quiet or logger is None:
+        return
+    from apm_cli.core.team_inputs import inferred_team_notice, uncommitted_harness_hint
+
+    for line in (
+        inferred_team_notice(ctx.project_root, inferred),
+        uncommitted_harness_hint(ctx.project_root, inferred),
+    ):
+        if line:
+            logger.info(line)
+
+
+def _user_scope(ctx) -> bool:
+    from apm_cli.core.scope import InstallScope
+
+    return getattr(ctx, "scope", None) is InstallScope.USER
