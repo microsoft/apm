@@ -174,6 +174,7 @@ def _outcome(base: Path, argv: tuple[str, ...], *, policy: bool) -> tuple:
         pytest.param("install", "cursor", True, id="install-policy-allows-only-claude"),
         pytest.param("install", "openclaw", False, id="install-disabled-experimental"),
         pytest.param("update", "openclaw", False, id="update-disabled-experimental"),
+        pytest.param("install", "bogus", False, id="install-unknown-target"),
     ],
 )
 def test_every_spelling_of_the_selection_gets_the_target_flag_outcome(
@@ -194,3 +195,7 @@ def test_every_spelling_of_the_selection_gets_the_target_flag_outcome(
 
     assert result.returncode == reference.returncode, (spelled, outcome, expected)
     assert outcome == expected, (spelled, outcome, expected)
+    if harness == "bogus":  # #6608 C3i S4: refused before any lock work, as --target is
+        assert result.returncode == 2, (spelled, outcome)
+        said = (result.stdout + result.stderr, reference.stdout + reference.stderr)
+        assert all("Unknown target 'bogus'" in text for text in said), (spelled, said)
