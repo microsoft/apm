@@ -1595,16 +1595,11 @@ def test_an_in_place_save_of_the_installs_own_bytes_loses_nothing(
     rollback_manifest(manifest, prior, logger, True, journal=journal)
 
     held = manifest.read_bytes()
-    named = [
-        str(call.args[0])
-        for call in logger.warning.call_args_list
-        if call.args and "apm.yml" in str(call.args[0]) and "changed" in str(call.args[0])
-    ]
-    assert held in (prior, text), f"rollback left a third content: {held!r}"
-    if held == prior:
-        assert named == [], f"a restored install named a kept save: {named}"
-    else:
-        assert len(named) == 1 and "kept" in named[0], f"the kept save is not named once: {named}"
+    lines = [str(call.args[0]) for call in logger.warning.call_args_list]
+    restored = held == prior and lines == []
+    kept = held == text and len(lines) == 1 and "your save was kept" in lines[0]
+    assert restored != kept, f"not exactly one designed outcome: {held!r}, {lines}"
+    assert not logger.error.called, logger.error.call_args_list
 
 
 def test_a_kept_save_retires_only_its_record_and_the_deploy_journal_still_replays(
