@@ -2462,7 +2462,10 @@ def test_force_still_refreshes_an_untracked_personal_rule_apm_wrote(tmp_path: Pa
     assert rule.read_bytes() != old and b"Also q." in rule.read_bytes(), args
 
 
-def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(tmp_path: Path) -> None:
+@pytest.mark.parametrize("enforcement", ["block", "warn"])
+def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(
+    tmp_path: Path, enforcement: str
+) -> None:
     # #6608 R17c (J, QL F-B): a personal Cursor rule (an instruction, not a skill) the
     # developer edited before a teammate's pull adds Cursor to the team. Under
     # unmanaged_files: deny the install refuses (rc 1) and the refusal line itself
@@ -2503,7 +2506,8 @@ def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(tmp_path: Pat
     bob.pull()
     source = tmp_path / "deny-policy.yml"
     source.write_text(
-        'name: deny\nversion: "1.0"\nenforcement: block\nunmanaged_files:\n  action: deny\n',
+        f'name: deny\nversion: "1.0"\nenforcement: {enforcement}\n'
+        "unmanaged_files:\n  action: deny\n",
         encoding="utf-8",
     )
     bob.env["APM_POLICY_SOURCE"] = str(source)
@@ -2514,6 +2518,14 @@ def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(tmp_path: Pat
     result = bob.apm("install")
 
     args = (_args(bob, first), _args(bob, result))
+    if enforcement == "warn":
+        # #6836 FWc8a: enforcement: warn warns and continues; the edit is kept, named once.
+        output = result.stdout + result.stderr
+        named = [ln for ln in output.splitlines() if rules[0] in ln and "[!]" in ln]
+        assert result.returncode == 0, args
+        assert rule.read_bytes() == mine, args
+        assert len(named) == 1, (named, args)
+        return
     assert result.returncode == 1, args
     assert rule.read_bytes() == mine, args
     assert world.lock_bytes(bob) == lock_before, args
