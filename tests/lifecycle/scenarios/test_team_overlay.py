@@ -2733,14 +2733,30 @@ def test_a_target_policy_judges_where_the_team_lsp_write_lands(tmp_path: Path) -
     assert "copilot" in result.stdout + result.stderr, args
 
 
-@pytest.mark.parametrize("policy_present", [True, False], ids=["policy", "no-policy"])
+_ORG_TARGET_POLICIES = {
+    "block": 'name: claude-only\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    allow:\n      - claude\n",
+    "warn": 'name: copilot-only\nversion: "1.0"\nenforcement: warn\n'
+    "compilation:\n  target:\n    allow:\n      - copilot\n",
+    "unrestricted": 'name: open\nversion: "1.0"\nenforcement: block\n'
+    "dependencies:\n  deny:\n    - evil/*\n",
+}
+
+
+@pytest.mark.parametrize(
+    "policy_kind",
+    ["block", None, "warn", "unrestricted"],
+    ids=["policy", "no-policy", "warn-only", "unrestricted"],
+)
 def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
-    tmp_path: Path, policy_present: bool
+    tmp_path: Path, policy_kind: str | None
 ) -> None:
     # #6608 QL FPpH4 (fail closed): a server only a dependency's manifest declares is
     # unknown to the policy check on a first install, so the service stage writes it
     # to no target policy did not judge: one [!] names it, the rest of the run proceeds.
     # Control (QL): with no org target policy the server is written as before.
+    # QL (#6608 :121): only a blocking target rule withholds it; a warn-only policy
+    # (still printing its warning) or one without a target rule writes it as before.
     from tests.lifecycle.world.packages import INERT_COMMAND
 
     world = TeamWorld(tmp_path)
@@ -2765,13 +2781,9 @@ def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
     lsp = bob.project / ".github" / "lsp.json"
     lsp.unlink(missing_ok=True)  # the service write would create it for this run
     (bob.project / "apm.lock.yaml").unlink(missing_ok=True)  # a first install
-    policy = tmp_path / "claude-only.yml"
-    policy.write_text(
-        'name: claude-only\nversion: "1.0"\nenforcement: block\n'
-        "compilation:\n  target:\n    allow:\n      - claude\n",
-        encoding="utf-8",
-    )
-    if policy_present:
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(_ORG_TARGET_POLICIES[policy_kind or "block"], encoding="utf-8")
+    if policy_kind:
         bob.env["APM_POLICY_SOURCE"] = str(policy)
 
     result = bob.apm("install", "--target", "claude")
@@ -2780,12 +2792,14 @@ def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
     assert result.returncode == 0, args
     warned = [line for line in result.stdout.splitlines() if "[!]" in line and "dep-lsp" in line]
     assert (bob.project / ".claude" / "skills" / "review").is_dir(), args
-    if policy_present:
+    if policy_kind == "block":
         assert not lsp.exists(), args
         assert len(warned) == 1, args
     else:
         assert lsp.is_file() and "dep-lsp" in lsp.read_text(encoding="utf-8"), args
         assert warned == [], args
+    if policy_kind == "warn":
+        assert "[compilation-target]" in result.stdout, args
 
 
 def test_outside_git_an_undeclared_target_gets_its_mcp_servers_as_before(tmp_path: Path) -> None:
