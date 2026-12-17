@@ -27,7 +27,6 @@ from apm_cli.install.overlay_state import (
     git_run,
     in_git_checkout,
     load_receipt,
-    lock_claims,
     sync_exclude,
 )
 
@@ -290,7 +289,7 @@ def _withheld(project_root: Path, name: str) -> str | None:
         tracked = _tracked(project_root, [name, "CLAUDE.md"])
     except _TrackingUnknown as unknown:
         return _unknown_tracking(str(unknown))
-    if name in tracked or name in lock_claims(project_root):
+    if name in tracked or lock_claimed(project_root, [name]):  # any spelling of a claim
         return "it is the team's file (git tracks it), so it is left as it is"
     if not contained_file(project_root, name) and (project_root / name).exists():
         return "it is not a regular file inside this project"

@@ -2558,3 +2558,32 @@ def test_a_records_write_that_fails_keeps_the_claim_and_the_record(
     assert (repo / rel).read_text(encoding="utf-8") == "theirs\n"
     fresh = DeploymentMaterializationSession(repo, InstallScope.PROJECT, None)
     assert any(path.endswith(rel) for path in fresh.receipt_records()), "the record was lost"
+
+
+@pytest.mark.parametrize(
+    ("claim", "claimed"),
+    [("./CLAUDE.local.md", True), ("claude.LOCAL.md", True), ("notes/CLAUDE.local.md", False)],
+    ids=["dot-slash", "case-variant", "unclaimed"],
+)
+def test_a_lock_claim_in_any_spelling_keeps_the_personal_compile_off_the_teams_file(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, claim: str, claimed: bool
+) -> None:
+    """#6761 Copilot (personal_instructions.py:293): the lock claims CLAUDE.local.md in
+    another spelling while the team's file is absent. The one claim predicate
+    (lock_claimed) makes it the team's, so the personal compile writes and records
+    nothing there; a claim on another path leaves the personal file written."""
+    from apm_cli.compilation import personal_instructions as personal
+
+    project = _personal_claude_project(_repo(tmp_path / "p"), monkeypatch, "Team rule.\n")
+    _lock_claiming(project, claim)
+
+    written = _compile_personal(project)
+
+    local = project / "CLAUDE.local.md"
+    if claimed:
+        assert written == [], written
+        assert not local.exists()
+        assert personal.instruction_paths(project) == []
+    else:
+        assert written == ["CLAUDE.local.md"], written
+        assert b"Team rule." in local.read_bytes()

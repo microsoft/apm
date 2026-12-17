@@ -1099,3 +1099,28 @@ def test_a_project_moved_onto_another_projects_path_never_takes_its_record(
     else:
         assert not (bob.project / "c" / _LOCAL).exists(), args
         assert f"c/{_LOCAL}" not in rows(), (rows(), args)
+
+
+def test_a_lock_claim_in_another_spelling_keeps_compile_off_the_teams_file(
+    tmp_path: Path,
+) -> None:
+    # The lock claims ./CLAUDE.local.md (another spelling of the same path) and the
+    # team's file is absent: the claim makes it the team's, so compile writes no
+    # personal file there, adds no exclude line for it and names the path.
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    bob.write(
+        "apm.lock.yaml",
+        "lockfile_version: '1'\ngenerated_at: '2025-01-01T00:00:00Z'\ndependencies:\n"
+        "  - repo_url: owner/repo\n    resolved_ref: v1.0.0\n    deployed_files:\n"
+        f"      - ./{_LOCAL}\n",
+    )
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert not (bob.project / _LOCAL).exists(), args
+    assert exclude_pattern(_LOCAL) not in _exclude_block(bob), args
+    assert _LOCAL in result.stdout + result.stderr, args
