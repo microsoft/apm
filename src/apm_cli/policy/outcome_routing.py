@@ -669,3 +669,23 @@ def effective_policy_fingerprint(fetch: Any | None, *, disabled: bool = False) -
 
 def _digest(body: str) -> str:
     return hashlib.sha256((_DOMAIN + body).encode("utf-8")).hexdigest()
+
+
+def composed_outcome(outcome: str, merged: ApmPolicy | None) -> str:
+    """The outcome of a lower layer once composed over the admin layer (#3703 slice 3).
+
+    An allow-only lower policy is ``empty`` alone, never once the admin layer's rules
+    join it: a loaded result is re-judged on the merged policy; any other is kept.
+    """
+    if outcome not in ("empty", "found"):
+        return outcome
+    from .discovery import _is_policy_empty
+
+    return "empty" if _is_policy_empty(merged) else "found"
+
+
+def layer_state(result: PolicyFetchResult) -> str:
+    """One policy layer's ``apm policy status`` state: ``found`` when it loaded, else its outcome."""
+    if result.policy is not None and result.outcome in ("found", "empty"):
+        return "found"
+    return result.outcome

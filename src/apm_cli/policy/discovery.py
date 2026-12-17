@@ -240,6 +240,7 @@ def discover_policy_with_chain(
     additive_sources: tuple[str, ...] = (),
     no_cache: bool = False,
     cache_only: bool = False,
+    user_scope: bool = False,
 ) -> PolicyFetchResult:
     """Discover policy with full inheritance chain resolution.
 
@@ -264,6 +265,8 @@ def discover_policy_with_chain(
     additive_sources:
         Ordered, concrete ``audit --ci --policy-add`` sources (req-pl-022).
         The project pin applies to the selected base, not these layers.
+    user_scope:
+        Names the layer below the admin file for ``result.layers`` (#3703 slice 3).
 
     Notes
     -----
@@ -285,22 +288,17 @@ def discover_policy_with_chain(
     if policy_disabled_by_env():
         return PolicyFetchResult(outcome="disabled")
 
-    from .admin_source import compose_admin_layer, discover_admin_layer
+    from .admin_source import discover_policy_layers
 
-    admin, admin_failure = discover_admin_layer(
-        project_root, no_cache=no_cache, cache_only=cache_only
-    )
-    if admin_failure is not None:
-        return admin_failure
-    result = _discover_policy_below_admin(
+    return discover_policy_layers(
         project_root,
         expected_hash=expected_hash,
         policy_override=policy_override,
         additive_sources=additive_sources,
         no_cache=no_cache,
         cache_only=cache_only,
+        user_scope=user_scope,
     )
-    return compose_admin_layer(project_root, admin, result)
 
 
 def _discover_policy_below_admin(

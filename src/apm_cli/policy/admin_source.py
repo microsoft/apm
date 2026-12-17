@@ -220,13 +220,15 @@ def bypass_refusal(*, no_policy: bool, disabled_by_env: bool) -> str | None:
 
 
 def discover_admin_layer(
-    project_root: Path, *, no_cache: bool, cache_only: bool
+    project_root: Path, *, no_cache: bool, cache_only: bool, rows: list | None = None
 ) -> tuple[PolicyFetchResult | None, PolicyFetchResult | None]:
     """The admin layer (#3703 slice 2): ``(policy, None)``, ``(None, failure)`` or ``(None, None)``.
 
     An untrusted admin file always fails closed; an unloadable one fails
-    closed when it sets ``required: true`` and is skipped otherwise.
+    closed when it sets ``required: true`` and is skipped otherwise. *rows*
+    collects one status row per admin file (slice 3).
     """
+    rows = [] if rows is None else rows
     from dataclasses import replace
 
     from .discovery import _discover_one_with_chain
@@ -237,6 +239,7 @@ def discover_admin_layer(
         layers = admin_policy_files()
     except AdminPolicyRefused as exc:
         failed = PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
+        rows.append(layer_row(exc.label or ADMIN_FILE_LABEL, failed))
         return None, selected_source_failure(failed, "", label=exc.label or ADMIN_FILE_LABEL)
     composed: PolicyFetchResult | None = None
     for layer in layers:
@@ -246,6 +249,7 @@ def discover_admin_layer(
             )
         except POLICY_DISCOVERY_ERRORS as exc:
             result = PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
+        rows.append(layer_row(layer.label, result))
         if not is_usable(result) or result.policy is None:
             if layer.required:
                 return None, selected_source_failure(result, "", label=layer.label)
@@ -259,10 +263,13 @@ def _merge_admin(parent: PolicyFetchResult, child: PolicyFetchResult) -> PolicyF
     from dataclasses import replace
 
     from .inheritance import merge_policies
+    from .outcome_routing import composed_outcome
 
+    merged = merge_policies(parent.policy, child.policy)
     return replace(
         child,
-        policy=merge_policies(parent.policy, child.policy),
+        policy=merged,
+        outcome=composed_outcome(child.outcome, merged),
         source=f"{parent.source} + {child.source}",
     )
 
@@ -281,3 +288,64 @@ def compose_admin_layer(
             return result
         return admin
     return _merge_admin(admin, result)
+
+
+def layer_row(source: str, result: PolicyFetchResult, name: str | None = None) -> dict[str, str]:
+    """One ``apm policy status`` layer: its name, its source, and whether it loaded.
+
+    An admin file is the ``admin`` layer; the seam file is ``test seam``, never admin.
+    """
+    from .outcome_routing import layer_state
+
+    if name is None:
+        name = "test seam" if source.startswith("test seam:") else "admin"
+    return {"layer": name, "source": source, "state": layer_state(result)}
+
+
+def discover_policy_layers(
+    project_root: Path,
+    *,
+    expected_hash: str | None = None,
+    policy_override: str | None = None,
+    additive_sources: tuple[str, ...] = (),
+    no_cache: bool = False,
+    cache_only: bool = False,
+    user_scope: bool = False,
+) -> PolicyFetchResult:
+    """The effective policy, carrying every layer it composes in ``layers`` (#3703 slice 3).
+
+    The single owner of the composition ``discover_policy_with_chain`` returns:
+    every other policy composes on top of the admin layer and only tightens it.
+    """
+    from .discovery import _discover_policy_below_admin
+
+    rows: list[dict[str, str]] = []
+    admin, admin_failure = discover_admin_layer(
+        project_root, no_cache=no_cache, cache_only=cache_only, rows=rows
+    )
+    if admin_failure is not None:
+        return _with_layers(admin_failure, rows)
+    result = _discover_policy_below_admin(
+        project_root,
+        expected_hash=expected_hash,
+        policy_override=policy_override,
+        additive_sources=additive_sources,
+        no_cache=no_cache,
+        cache_only=cache_only,
+    )
+    if policy_override:
+        rows.append(layer_row(result.source or policy_override, result, "--policy"))
+    elif not user_scope:
+        rows.append(layer_row(result.source or "none", result, "project discovery"))
+    elif result.outcome != "absent":
+        rows.append(layer_row(result.source or "none", result, "user scope"))
+    return _with_layers(compose_admin_layer(project_root, admin, result), rows)
+
+
+def _with_layers(result: PolicyFetchResult, rows: list[dict[str, str]]) -> PolicyFetchResult:
+    """*result* carrying *rows*; a duck-typed result without the field is returned as is."""
+    import contextlib
+
+    with contextlib.suppress(AttributeError):
+        result.layers = tuple(rows)
+    return result
