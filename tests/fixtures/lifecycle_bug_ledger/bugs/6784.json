@@ -22,7 +22,10 @@
     "tests/unit/adopt/test_discovery_target_parity.py::test_an_env_root_inside_the_project_is_left_to_the_project_scan",
     "tests/unit/adopt/test_discovery_target_parity.py::test_an_outside_env_root_admits_its_skills_only",
     "tests/unit/adopt/test_discovery_target_parity.py::test_an_env_root_that_is_a_junction_is_refused",
-    "tests/unit/adopt/test_discovery_target_parity.py::test_one_skill_reached_through_an_alias_of_home_is_recorded_once"
+    "tests/unit/adopt/test_discovery_target_parity.py::test_one_skill_reached_through_an_alias_of_home_is_recorded_once",
+    "tests/unit/adopt/test_discovery_target_parity.py::test_an_escaping_link_stays_unsafe_beside_an_outside_root_notice",
+    "tests/unit/adopt/test_discovery_target_parity.py::test_a_ledger_owned_skill_reached_through_an_alias_stays_managed",
+    "tests/unit/adopt/test_discovery_target_parity.py::test_nested_package_roots_reached_through_an_alias_are_refused"
   ],
   "why_missed": "discovery kept its own target list instead of install's resolver; no cell compared them",
   "negative_control": "On main 5633b8df the parity cell is red for pi, hermes and antigravity at user scope and for grok-bot at both scopes; the shipped-CLI cells are red for pi, hermes, antigravity, openclaw (flag on) and grok-bot at both scopes. The findings control and the grok-bot install control pass on main and at the fix."

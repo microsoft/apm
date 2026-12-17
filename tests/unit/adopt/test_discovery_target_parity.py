@@ -488,3 +488,117 @@ def test_an_env_root_inside_the_project_is_left_to_the_project_scan(
     # Discovery is read-only: no manifest is written and the skill keeps its bytes.
     assert not (home / "apm.yml").exists() and not (project / "apm.yml").exists()
     assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
+
+
+_LOCK_OWNING_DEMO = (
+    "lockfile_version: '1'\ngenerated_at: '2025-01-01T00:00:00Z'\ndependencies:\n"
+    "  - repo_url: org/pkg\n    deployed_files:\n      - .agents/skills/demo\n"
+)
+
+
+def _alias(tmp_path: Path, home: Path) -> Path:
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(home, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a directory link")
+    return alias
+
+
+def _cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+
+def test_an_escaping_link_stays_unsafe_beside_an_outside_root_notice(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6838 review (:151): a configured root that is itself an escaping link under
+    another admitted root keeps its 'unsafe' finding; the outside-root notice never
+    overwrites it, so --apply still refuses."""
+    hermes = tmp_path / "mnt" / "hermes"
+    (hermes / "skills").mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    escaped = hermes / "skills" / "escaped"
+    try:
+        escaped.symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a directory link")
+    monkeypatch.setenv("HERMES_HOME", str(hermes))
+    monkeypatch.setenv("CODEX_HOME", str(escaped))
+    _cwd(tmp_path, monkeypatch)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    assert [f["status"] for f in report["findings"] if f["status"] == "unsafe"] == ["unsafe"], (
+        report["findings"]
+    )
+    assert report["additions"] == []
+    assert not (home / "apm.yml").exists()
+
+
+def test_a_ledger_owned_skill_reached_through_an_alias_stays_managed(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6838 review (:365): ~/.agents/skills/demo is owned by the ledger; reached again
+    through /alias -> HOME it is still owned, so --apply adds no dependency for it."""
+    skill = home / ".agents" / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    (home / "apm.lock.yaml").write_text(_LOCK_OWNING_DEMO, encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(_alias(tmp_path, home) / ".agents"))
+    _cwd(tmp_path, monkeypatch)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    assert report["additions"] == [], report["findings"]
+    assert [f for f in report["findings"] if f["status"] == "supported"] == []
+    assert not (home / "apm.yml").exists()
+    assert (skill / "SKILL.md").read_bytes() == _SKILL_BODY
+
+
+def test_nested_package_roots_reached_through_an_alias_are_refused(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6838 review (:417): .claude/skills/parent and, through /alias -> HOME,
+    parent/runtime/skills/child are physically nested package roots: both are refused."""
+    parent = home / ".claude" / "skills" / "parent"
+    child = parent / "runtime" / "skills" / "child"
+    child.mkdir(parents=True)
+    (parent / "SKILL.md").write_bytes(_SKILL_BODY)
+    (child / "SKILL.md").write_bytes(_SKILL_BODY)
+    alias = _alias(tmp_path, home)
+    monkeypatch.setenv("HERMES_HOME", str(alias / ".claude" / "skills" / "parent" / "runtime"))
+    _cwd(tmp_path, monkeypatch)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    assert report["additions"] == [], report["findings"]
+    overlapping = [f for f in report["findings"] if "Overlapping" in f["reason"]]
+    assert len(overlapping) == 2, report["findings"]
+    assert not (home / "apm.yml").exists()
+
+
+def test_a_plain_world_reports_what_its_aliased_twin_reports(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Negative control: the same skills and ledger with no alias give the same
+    statuses and additions as before (managed stays managed, a free skill is added)."""
+    owned = home / ".agents" / "skills" / "demo"
+    free = home / ".claude" / "skills" / "free"
+    for folder in (owned, free):
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_bytes(_SKILL_BODY)
+    (home / "apm.lock.yaml").write_text(_LOCK_OWNING_DEMO, encoding="utf-8")
+    _cwd(tmp_path, monkeypatch)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    statuses = {f["path"]: f["status"] for f in report["findings"]}
+    assert statuses.get(".agents/skills/demo") == "managed", statuses
+    assert statuses.get(".claude/skills/free") == "supported", statuses
+    assert len(report["additions"]) == 1, report["additions"]
+    assert not (home / "apm.yml").exists()
+    assert (free / "SKILL.md").read_bytes() == _SKILL_BODY

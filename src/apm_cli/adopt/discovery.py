@@ -147,9 +147,11 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str, Path]]:
                 pending.append((child, kind, depth + 1, boundary))
             elif not child.is_dir() or kind != "native":
                 found[child] = "unsafe"
+    # A notice never overwrites an inventory finding: an escaping link stays unsafe.
     for name, (path, why) in outside.items():
-        found[path] = f"outside:{name}:{why}"
-    found.update((root / name, f"unresolved:{name}") for name in unresolved)
+        found.setdefault(path, f"outside:{name}:{why}")
+    for name in unresolved:
+        found.setdefault(root / name, f"unresolved:{name}")
     return sorted(
         ((path, kind, within.get(path, root)) for path, kind in found.items()),
         key=lambda item: item[0].as_posix(),
@@ -159,16 +161,26 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str, Path]]:
 _LEFT_TO_PROJECT = "inside-project"
 
 
-def _one_per_source(supported: list, root: Path) -> list:
+def _one_per_source(supported: list, root: Path, settled: dict | None = None) -> list:
     """One candidate per resolved source (#6784): a folder reached twice, under the
     scan root and through an alias (HERMES_HOME=/alias/.claude, /alias -> HOME), passed
-    each path's own checks and is recorded once, at its path under the scan root."""
+    each path's own checks and is recorded once, at its path under the scan root. A
+    source another path already settled (managed, declared, unsafe) is never added."""
+    settled = settled or {}
     chosen: dict[Path, tuple] = {}
     for candidate in sorted(supported, key=lambda item: not item[1].is_relative_to(root)):
         chosen.setdefault(candidate[1].resolve(), candidate)
     out = []
     for candidate in supported:
-        first = chosen[candidate[1].resolve()]
+        resolved = candidate[1].resolve()
+        if (other := settled.get(resolved)) is not None:
+            candidate[0].update(
+                status="unsupported",
+                dependency=None,
+                reason=f"The same folder as {other['path']}, {other['status']} there.",
+            )
+            continue
+        first = chosen[resolved]
         if first is candidate:
             out.append(candidate)
         else:
@@ -290,7 +302,10 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
             identity = local_directory(ref, consumer) if ref.is_local else ref.get_unique_key()
             slot = ref.get_install_path(consumer / "apm_modules")
             slots.setdefault(slot, set()).add(identity)
-    managed = _managed_paths(consumer, root)
+    managed = {Path(os.path.realpath(owned)) for owned in _managed_paths(consumer, root)}
+    declared = {Path(os.path.realpath(source)) for source in declared}
+    real_consumer = Path(os.path.realpath(consumer))
+    settled: dict[Path, dict[str, Any]] = {}
     findings: list[dict[str, Any]] = []
     for slot, identities in slots.items():
         if len(identities) > 1:
@@ -365,8 +380,11 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
             checked_path(path, boundary)
             if kind == "unsafe":
                 raise ValueError("Unsafe path; use a regular directory within the discovery root.")
-            if any(path == owned or path.is_relative_to(owned) for owned in managed) or (
-                path.is_dir() and any(owned.is_relative_to(path) for owned in managed)
+            # Ownership and overlap are judged on real paths: an alias of HOME reaches
+            # the same folder (#6838 review); the lexical check above stays the safety one.
+            real = Path(os.path.realpath(path))
+            if any(real == owned or real.is_relative_to(owned) for owned in managed) or (
+                path.is_dir() and any(owned.is_relative_to(real) for owned in managed)
             ):
                 finding.update(
                     status="managed", reason="Already managed by the installation ledger."
@@ -375,7 +393,7 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
             if kind != "package":
                 checked_file(path, boundary)
                 continue
-            if path == consumer or consumer.is_relative_to(path):
+            if real == real_consumer or real_consumer.is_relative_to(real):
                 finding.update(
                     status="unsafe",
                     reason="Source contains the consumer; self-dependencies are refused.",
@@ -392,12 +410,12 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
                 continue
             entry = package_entry(path, consumer, user_scope=user_scope)
             finding["dependency"] = entry
-            if path.resolve() in declared:
+            if real in declared:
                 finding.update(
                     status="already-declared", reason="Existing dependency and options preserved."
                 )
                 continue
-            if any(path.is_relative_to(other) or other.is_relative_to(path) for other in declared):
+            if any(real.is_relative_to(other) or other.is_relative_to(real) for other in declared):
                 finding.update(
                     status="unsafe", reason="Package overlaps an existing dependency source."
                 )
@@ -414,7 +432,9 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
                 status="unsafe",
                 reason=f"{type(exc).__name__}: package/path rejected. Repair it and retry.",
             )
-    supported = _one_per_source(supported, root)
+        if kind == "package" and finding["status"] != "supported":
+            settled.setdefault(Path(os.path.realpath(path)), finding)
+    supported = _one_per_source(supported, root, settled)
     by_slot: dict[Path, list[dict[str, Any]]] = {}
     for finding, path, slot in supported:
         by_slot.setdefault(slot, []).append(finding)
@@ -429,9 +449,12 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
                     status="unsafe",
                     reason="Install identity collision: packages share an install path.",
                 )
-    for index, (finding, path, _) in enumerate(supported):
-        for other_finding, other, _ in supported[index + 1 :]:
-            if path.is_relative_to(other) or other.is_relative_to(path):
+    reals = [Path(os.path.realpath(path)) for _, path, _ in supported]
+    for index, (finding, _path, _) in enumerate(supported):
+        for offset, (other_finding, _other, _) in enumerate(supported[index + 1 :], index + 1):
+            if reals[index].is_relative_to(reals[offset]) or reals[offset].is_relative_to(
+                reals[index]
+            ):
                 finding.update(
                     status="unsafe",
                     reason="Overlapping package roots cannot be onboarded together.",
