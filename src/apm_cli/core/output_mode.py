@@ -31,7 +31,25 @@ def _option_has_value(
         for prefix in (f"{long_name}=", f"{short_name}=", short_name):
             if lower.startswith(prefix) and lower[len(prefix) :] in values:
                 return True
+        if (grouped := _grouped_short_value(args, index, short_name)) is not None:
+            if grouped.lower() in values:
+                return True
     return False
+
+
+def _grouped_short_value(args: tuple[str, ...], index: int, short_name: str) -> str | None:
+    """The value Click reads for *short_name* inside grouped short flags (``-gf json``,
+    ``-gfjson``): the flags before its letter, then the rest of the token or the next
+    argument. ``None`` when the token at *index* is not such a group."""
+    arg = args[index]
+    if arg.startswith("--") or not arg.startswith("-") or len(arg) < 3:
+        return None
+    position = arg.find(short_name[1], 2)
+    if position < 0 or not arg[1:position].isalpha():
+        return None
+    if rest := arg[position + 1 :]:
+        return rest
+    return args[index + 1] if index + 1 < len(args) else None
 
 
 def _contains_command(args: tuple[str, ...], command: tuple[str, ...]) -> bool:
