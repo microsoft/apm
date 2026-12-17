@@ -208,6 +208,25 @@ def _block(*lines: str) -> bytes:
             (),
             "A9 retired the lock ledger record of team",
         ),
+        # Mutation guard for the lock-edited exemption: neither the lock nor the
+        # receipt proves the bytes, so the edited file is the user's.
+        (
+            _state(
+                {_SKILL: _TEAM + b"my edit\n"},
+                team={_SKILL: _sha(b"tampered")},
+                applied={_SKILL: _sha(_TEAM)},
+            ),
+            _state({}),
+            (),
+            "A1 removed user-owned",
+        ),
+        # Mutation guard for the sidecar exemption: only the sidecar's name is APM's.
+        (
+            _state({".github/apm-hooks.json.bak": b"{}"}),
+            _state({}),
+            (),
+            "A1 removed user-owned",
+        ),
     ],
     ids=[
         "hand-authored-root",
@@ -228,6 +247,8 @@ def _block(*lines: str) -> bytes:
         "exclude-cleared-record-unreadable",
         "team-receipt-record-retired",
         "team-ledger-record-retired",
+        "lock-and-receipt-disagree-with-bytes",
+        "sidecar-lookalike",
     ],
 )
 def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) -> None:
@@ -287,6 +308,17 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
             _state({}, record=_record({**_ROW, "sha256": "b" * 64})),
             (),
         ),
+        # Integrity row lock-edited: the lock's hash was tampered, the receipt proves
+        # APM wrote the bytes, so uninstall may remove the file.
+        (
+            _state(
+                {_SKILL: _TEAM}, team={_SKILL: _sha(b"tampered")}, applied={_SKILL: _sha(_TEAM)}
+            ),
+            _state({}),
+            (),
+        ),
+        # A local-bundle install retires APM's hook sidecar.
+        (_state({".github/apm-hooks.json": b"{}"}), _state({}), ()),
         # Uninstall: the lock drops its claim, so the records go with it.
         (
             _state({_SKILL: _TEAM}, team={_SKILL: None}, applied={_SKILL: _sha(_TEAM)}),
@@ -327,6 +359,8 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         "gitignore-append",
         "personal-unclaimed-excluded",
         "record-well-formed",
+        "lock-edited-receipt-proven",
+        "hook-sidecar",
         "uninstall-drops-claim-and-record",
         "personal-retired-with-its-line",
         "mcp-write-recorded",
