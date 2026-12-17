@@ -4686,3 +4686,77 @@ def test_a_teammate_clone_gets_nothing_a_personal_skill_crossed(tmp_path: Path) 
     assert result.returncode == 0, args
     assert not (cara.project / ".claude" / "skills").exists(), args
     assert ".claude/skills" not in (world.lock_bytes(cara) or b"").decode(), args
+
+
+_AGENT = "---\nname: helper\ndescription: Helper\n---\nHelp.\n"
+_PROMPT = "---\ndescription: Run it\n---\nRun.\n"
+_HOOKS_JSON = (
+    '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": '
+    '[{"type": "command", "command": "echo personal-hook"}]}]}}\n'
+)
+
+
+def _team_with_extra(world: TeamWorld, team: str, files: dict[str, str]) -> Dev:
+    """Ana's project for a *team* harness, whose package ships *files* besides a skill."""
+    ana = world.dev("ana", harness=team)
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/kit/SKILL.md", _SKILL.replace("name: review", "name: kit"))
+    for rel, text in files.items():
+        ana.write(f"packages/kit/{rel}", text)
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\ntargets: [{team}]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/kit\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    ana.commit_push("team setup")
+    return ana
+
+
+@pytest.mark.parametrize(
+    ("team", "files", "withheld", "reader"),
+    [
+        ("cursor", {".apm/agents/helper.agent.md": _AGENT}, ".claude/agents/helper.md", "cursor"),
+        ("copilot", {".apm/hooks/hooks.json": _HOOKS_JSON}, ".claude/settings.json", "copilot"),
+    ],
+    ids=["agents-read-by-cursor", "hooks-read-by-copilot"],
+)
+def test_other_personal_content_a_team_harness_cross_reads_is_withheld(
+    tmp_path: Path, team: str, files: dict[str, str], withheld: str, reader: str
+) -> None:
+    """#5955 D1 (QL option 2): only personal SKILLS are guarded-shared; other personal
+    content whose folder a team harness reads through the reader catalog (claude agents
+    in .claude/agents for cursor, claude hooks merged into .claude/settings.json for
+    copilot) keeps the withhold rule: that personal claude is not deployed, one [!]
+    names the reading harness, and nothing lands there."""
+    world = TeamWorld(tmp_path)
+    _team_with_extra(world, team, files)
+    bob = world.dev("bob", harness="claude")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, args
+    target = bob.project / withheld
+    assert not target.exists() or "personal-hook" not in target.read_text("utf-8"), args
+    named = [line for line in output.splitlines() if "Not deploying" in line and reader in line]
+    assert len(named) == 1 and named[0].lstrip().startswith("[!]"), (named, args)
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+
+
+def test_personal_commands_in_a_folder_no_team_harness_reads_are_written(tmp_path: Path) -> None:
+    """D1 option 2 negative control: claude commands land in .claude/commands, which the
+    team's cursor does not read, so the personal claude still deploys them."""
+    world = TeamWorld(tmp_path)
+    _team_with_extra(world, "cursor", {".apm/prompts/run.prompt.md": _PROMPT})
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "commands" / "run.md").is_file(), args
+    assert "Not deploying" not in f"{result.stdout}\n{result.stderr}", args
