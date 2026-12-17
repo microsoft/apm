@@ -5096,3 +5096,454 @@ journeys:
     - O5
     - O6
     - O9
+- id: J37
+  persona: consumer
+  title: User scope target change with MCP
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/choose-harnesses.mdx
+  - consumer/install-mcp-servers.md
+  - reference/manifest-schema.md
+  fixtures:
+  - content twin acme/live-kit#main (one skill, one instruction)
+  - harness homes claude and codex
+  steps:
+  - n: 1
+    cmd: 'write ~/.apm/apm.yml with targets: [claude]; apm install -g acme/live-kit#main'
+    argv:
+    - - apm
+      - install
+      - -g
+      - acme/live-kit#main
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
+    - I5
+  - n: 2
+    cmd: apm install -g --mcp fetch -- npx -y @modelcontextprotocol/server-fetch
+    argv:
+    - - apm
+      - install
+      - -g
+      - --mcp
+      - fetch
+      - --
+      - npx
+      - -y
+      - '@modelcontextprotocol/server-fetch'
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
+  - n: 3
+    cmd: user adds my-srv to Claude's user MCP config; apm install -g (converged)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 4
+    cmd: add codex to ~/.apm/apm.yml targets:; apm install -g (codex skill and MCP entry added, claude kept)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I5
+  - n: 5
+    cmd: edit the deployed claude skill; drop claude from ~/.apm/apm.yml targets:; apm install -g (the edited skill is kept and named)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 6
+    cmd: apm compile -g twice (the second run converges)
+    argv:
+    - - apm
+      - compile
+      - -g
+    - - apm
+      - compile
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 7
+    cmd: 'in the project: apm targets add cursor; apm targets remove cursor (user scope untouched)'
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+    - - apm
+      - targets
+      - remove
+      - cursor
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I5
+  - n: 8
+    cmd: 'targets: [] in ~/.apm/apm.yml; apm install -g and apm install -g <pkg> are refused before any write'
+    argv:
+    - - apm
+      - install
+      - -g
+    - - apm
+      - install
+      - -g
+      - acme/release-kit#v1.0.0
+    kind: apm
+    exit: 2
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 9
+    cmd: restore targets:; apm uninstall -g acme/live-kit is refused and keeps the edited claude skill
+    argv:
+    - - apm
+      - uninstall
+      - -g
+      - acme/live-kit
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 10
+    cmd: move the edited claude skill aside; apm install -g; apm uninstall -g acme/live-kit; apm deps list -g (step 9's advice)
+    argv:
+    - - apm
+      - install
+      - -g
+    - - apm
+      - uninstall
+      - -g
+      - acme/live-kit
+    - - apm
+      - deps
+      - list
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I5
+- id: E08
+  persona: enterprise
+  title: Policy refusals on target changes write nothing
+  golden: false
+  tier: nightly
+  docs:
+  - enterprise/apm-policy.mdx
+  - reference/policy-schema.md
+  - reference/cli/targets.md
+  fixtures:
+  - content twin acme/live-kit#main
+  - contoso/.github serves a target policy (allow copilot, claude; enforce copilot; block)
+  - admin machine policy via APM_TEST_ADMIN_POLICY_FILE
+  steps:
+  - n: 1
+    cmd: publish the target policy; apm policy status --check --json
+    argv:
+    - - apm
+      - policy
+      - status
+      - --check
+      - --json
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
+  - n: 2
+    cmd: apm targets add cursor (edits apm.yml); apm install refused before any write; apm audit --ci fails
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I4
+  - n: 3
+    cmd: apm targets remove cursor; apm install; apm audit --ci
+    argv:
+    - - apm
+      - targets
+      - remove
+      - cursor
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I4
+  - n: 4
+    cmd: apm targets add cursor --local; apm install refused before any write; apm targets remove cursor --local
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+      - --local
+    - - apm
+      - install
+    - - apm
+      - targets
+      - remove
+      - cursor
+      - --local
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I4
+  - n: 5
+    cmd: apm install --target cursor refused before any write
+    argv:
+    - - apm
+      - install
+      - --target
+      - cursor
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 6
+    cmd: 'team [copilot] + personal claude (--local, then --target): installs not blocked; no left_team record'
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+      - --local
+    - - apm
+      - install
+    - - apm
+      - targets
+      - remove
+      - claude
+      - --local
+    - - apm
+      - install
+      - --target
+      - claude
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I4
+    - I5
+  - n: 7
+    cmd: apm targets add claude; apm install (claude deploys)
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 8
+    cmd: 'apm targets remove copilot under enforce copilot: install refused, audit fails, both name apm targets add copilot'
+    argv:
+    - - apm
+      - targets
+      - remove
+      - copilot
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O8a
+    - I3
+  - n: 9
+    cmd: 'apm targets remove claude writes targets: []: enforce fails in install and audit (ruling B)'
+    argv:
+    - - apm
+      - targets
+      - remove
+      - claude
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O8a
+    - I3
+  - n: 10
+    cmd: 'empty team + personal claude only under enforce copilot: install blocked, naming apm targets add copilot (ruling B)'
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+      - --local
+    - - apm
+      - install
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I4
+  - n: 11
+    cmd: apm targets add copilot; apm install; apm audit --ci --policy org -f sarif -o apm.sarif
+    argv:
+    - - apm
+      - targets
+      - remove
+      - claude
+      - --local
+    - - apm
+      - targets
+      - add
+      - copilot
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+      - --policy
+      - org
+      - -f
+      - sarif
+      - -o
+      - apm.sarif
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O11
+  - n: 12
+    cmd: 'admin policy required: true; apm install --no-policy is refused naming the file'
+    argv:
+    - - apm
+      - install
+      - --no-policy
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 13
+    cmd: apm policy status; apm policy explain acme/live-kit
+    argv:
+    - - apm
+      - policy
+      - status
+    - - apm
+      - policy
+      - explain
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
