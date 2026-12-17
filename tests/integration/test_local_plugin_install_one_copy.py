@@ -3,8 +3,9 @@
 The plugin's files go from its source folder to the deploy root in one copy:
 normalization maps them in memory and never stages a scratch ``.apm/`` tree, never
 hardlinks and never writes into the source folder. Observed at the I/O boundary
-(every opened-for-write path and every ``shutil.copyfile``) through a preload that
-only records, so the count holds on any host.
+(every ``open`` audit event opened for writing, whichever opener raised it) through
+a preload that only records, and on the tree: no ``.apm/skills`` is left under
+``apm_modules`` (a clone that raises no open event still leaves a tree).
 """
 
 from __future__ import annotations
@@ -24,31 +25,26 @@ from tests.utils.apm_launcher import preloaded_env
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I5")]
 
 _TRACE = """
-import builtins as _b, os as _os, shutil as _sh
+import os as _os, sys as _sys
 _LOG = {log!r}
-_open = _b.open
+_WRITE = _os.O_WRONLY | _os.O_RDWR | _os.O_CREAT | _os.O_APPEND | _os.O_TRUNC
+_log = open(_LOG, "a", encoding="utf-8", buffering=1)
 
 
-def _note(kind, path):
-    with _open(_LOG, "a", encoding="utf-8") as handle:
-        handle.write(kind + " " + _os.fspath(path) + "\\n")
+def _hook(event, args):
+    # Every opener reaches the 'open' audit event: builtins and io.open,
+    # Path.write_bytes, os.open (the reflink path) and shutil's copies.
+    if event != "open" or not args or not isinstance(args[0], (str, bytes, _os.PathLike)):
+        return
+    path, mode, flags = (list(args) + [None, None])[:3]
+    writes = (isinstance(mode, str) and any(c in mode for c in "wax+")) or (
+        isinstance(flags, int) and flags & _WRITE
+    )
+    if writes:
+        _log.write("W " + _os.fsdecode(path) + "\\n")
 
 
-def _traced_open(file, mode="r", *args, **kwargs):
-    if any(flag in mode for flag in "wax+") and isinstance(file, (str, _os.PathLike)):
-        _note("W", file)
-    return _open(file, mode, *args, **kwargs)
-
-
-_copyfile = _sh.copyfile
-
-
-def _traced_copyfile(src, dst, *args, **kwargs):
-    _note("C", dst)
-    return _copyfile(src, dst, *args, **kwargs)
-
-
-_b.open, _sh.copyfile = _traced_open, _traced_copyfile
+_sys.addaudithook(_hook)
 """
 
 
@@ -61,7 +57,8 @@ def _tree(root: Path) -> dict[str, tuple[bytes, int]]:
 
 
 def test_a_local_plugin_install_copies_each_skill_file_once(apm_engine_command) -> None:
-    work = Path(tempfile.mkdtemp(prefix="apm-5838-", dir=os.path.realpath("/tmp")))
+    # Link-free root (macOS /tmp is a link), on every host's default temp dir.
+    work = Path(os.path.realpath(tempfile.mkdtemp(prefix="apm-5838-")))
     log = work / "writes.log"
     with serve_offline((), work / "world") as world:
         isolated = world.isolated
@@ -90,11 +87,17 @@ def test_a_local_plugin_install_copies_each_skill_file_once(apm_engine_command) 
 
         assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
         writes = [line.split(" ", 1)[1] for line in log.read_text("utf-8").splitlines()]
-        marker = f"{os.sep}.apm{os.sep}"
-        staged = sorted(
-            {w for w in writes if "apm_modules" in w and marker in w.split("apm_modules", 1)[1]}
-        )
+        below = [Path(w.split("apm_modules", 1)[1]).parts for w in writes if "apm_modules" in w]
+        # The skill receipt is the in-memory mapping's one record per plugin; nothing
+        # else is written below any .apm/ (main: 152 skill files into .apm/skills).
+        receipt = (".apm", ".plugin-skill-sources.json")
+        receipts = [p for p in below if p[-2:] == receipt]
+        staged = sorted("/".join(p) for p in below if ".apm" in p[:-1] and p[-2:] != receipt)
         assert staged == [], f"{len(staged)} scratch .apm writes, e.g. {staged[:3]}"
+        assert len(receipts) == len(plugins.new), receipts  # the probe is live
+        modules = isolated.config_root / "apm_modules"
+        mirrors = sorted(str(p) for p in modules.rglob(".apm/skills"))
+        assert mirrors == [], f"a .apm/skills tree is left under apm_modules: {mirrors[:3]}"
         deployed = {k: v for k, v in _tree(skills).items() if k not in before}
         for source, tree in sources.items():
             assert _tree(source) == tree, f"source {source.name} changed (bytes or mtime)"
@@ -119,7 +122,7 @@ def test_a_crafted_skill_scans_the_same_without_a_scratch_copy(
     main (ae70dd5a) gives the same exit code, the same single named file and the same
     summary line for each of these three skills (QL ruling, #6828).
     """
-    work = Path(tempfile.mkdtemp(prefix="apm-5838-scan-", dir=os.path.realpath("/tmp")))
+    work = Path(os.path.realpath(tempfile.mkdtemp(prefix="apm-5838-scan-")))
     with serve_offline((), work / "world") as world:
         isolated = world.isolated
         (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
