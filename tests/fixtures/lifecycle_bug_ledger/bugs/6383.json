@@ -25,6 +25,8 @@
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_failed_commit_mark_puts_the_lockfile_back_byte_for_byte",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_failed_deploy_mark_of_a_migrating_update_restores_apm_yml",
     "tests/lifecycle/journeys/test_journeys.py::test_journey[J32]",
-    "tests/unit/install/test_unfinished_marker.py::test_settling_under_another_apm_home_keeps_the_marker_a_killed_install_left"
+    "tests/unit/install/test_unfinished_marker.py::test_settling_under_another_apm_home_keeps_the_marker_a_killed_install_left",
+    "tests/unit/install/test_unfinished_marker.py::test_a_fifo_planted_as_the_marker_is_refused_without_hanging_the_install",
+    "tests/unit/install/test_unfinished_marker.py::test_an_oversized_marker_is_refusal_evidence_never_read_whole"
   ]
 }
