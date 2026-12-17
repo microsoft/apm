@@ -920,6 +920,14 @@ USER_MANIFEST_MISSING = _entry(
     "apm install -g <org/repo>",
     "create the user manifest with that package",
 )
+# init --discover --apply pins only into a content-hash format 4 lock (#6550); a plain
+# install promotes a legacy-stream lock (install/phases/content_hash_stream.py).
+LOCKFILE_PIN_FORMAT_UPGRADE = _entry(
+    "lockfile-pin-format-upgrade",
+    "apm install",
+    "upgrade it to content-hash format 4",
+    then="apply discovery again",
+)
 DEPENDENCIES_NOT_INSTALLED = _entry(
     "dependencies-not-installed", "apm install", "install the dependencies apm.yml declares"
 )
