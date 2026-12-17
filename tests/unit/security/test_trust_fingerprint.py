@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 
 import pytest
 
@@ -188,3 +189,36 @@ def test_a_package_json_created_after_the_seal_never_changes_the_module_type(
         module_type = _hook_module_type(package.resolve(), (package / "scripts").resolve())
     assert module_type == "commonjs"
     assert (after == before) is (level == "package-root")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_refused_package_json_replaced_after_the_seal_never_changes_the_module_type(
+    tmp_path,
+) -> None:
+    """#6802: a package.json the contained read refused is sealed as refused.
+
+    The root package.json links outside the package, so the lookup reads it as
+    no type (commonjs). Replacing the link with a regular {"type": "module"}
+    file after the pin check keeps the sealed answer: the pin and the module
+    type the copy emits are unchanged.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.hook_bundle import _hook_module_type
+    from apm_cli.security.trust_fingerprint import hook_file_fingerprint, seal_hook_bundle
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    hook = _hook_package(package)
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"type": "module"}', encoding="utf-8")
+    root_json = package / "package.json"
+    root_json.symlink_to(outside)
+    before = hook_file_fingerprint(package, hook)
+    with invocation_scope():
+        seal_hook_bundle(package, hook)
+        root_json.unlink()
+        root_json.write_text('{"type": "module"}', encoding="utf-8")
+        after = hook_file_fingerprint(package, hook)
+        module_type = _hook_module_type(package.resolve(), (package / "scripts").resolve())
+    assert module_type == "commonjs"
+    assert after == before
