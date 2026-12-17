@@ -45,6 +45,10 @@ def rehome_displaced(
     kept = [o for o in orphans or () if isinstance(o, dict) and o.get("root") != identity]
     here = project_root.resolve().as_posix()
     displaced = [ident for root, ident in roots.items() if root == here and ident != identity]
+    if not displaced and (
+        swap := _swap_after_move(project_root, previous, roots, identity, offset)
+    ):
+        displaced, recorded = [swap[0]], swap[1]  # the checkout moved, then they swapped
     if not displaced:
         return dict(previous), dict(roots), kept
     moved = None
@@ -102,6 +106,68 @@ def rehomed_paths(project_root: Path) -> set[str]:
         writing=False,
     )
     return set(rows)
+
+
+def _swap_after_move(
+    project_root: Path,
+    previous: Mapping[str, dict],
+    roots: Mapping[str, list],
+    identity: list,
+    offset: str,
+) -> tuple[list, str] | None:
+    """``(the other identity, this project's old offset)`` when the whole checkout moved
+    and this project then swapped folders with another (#6853 review, FXrBz), else None.
+
+    The roots still name the old checkout (under the new one too, after a move up into
+    its parent folder, #6863 review), so neither absolute path matches. Each project's
+    old checkout is its root minus the offset its rows recorded (never any other
+    ancestor, #6863 review): another identity with the same old checkout, recorded at
+    this project's current offset, is the candidate, and only the folder at this
+    project's old offset in the current checkout holding that identity proves the swap
+    (one stat).
+    """
+    import json
+
+    from apm_cli.install.overlay_state import _worktree_root
+
+    # Identities nest lists (the git dirs' (dev, ino) pairs): keyed by their JSON text.
+    recorded: dict[str, str] = {}
+    for row in previous.values():
+        if isinstance(row, dict) and isinstance(row.get("root"), list):
+            recorded.setdefault(json.dumps(row["root"]), row.get("project", "."))
+
+    def checkout(root: str, ident: list) -> Path | None:
+        project = recorded.get(json.dumps(ident))
+        parts = () if project in (None, ".") else Path(project).parts
+        if project is None or Path(root).parts[len(Path(root).parts) - len(parts) :] != parts:
+            return None
+        return Path(*Path(root).parts[: len(Path(root).parts) - len(parts)])
+
+    old = recorded.get(json.dumps(identity))
+    if old in (None, offset):
+        return None
+    worktree = _worktree_root(project_root)
+    for root, ident in roots.items():
+        if ident != identity or (base := checkout(root, ident)) is None:
+            continue
+        here = [
+            other
+            for path, other in roots.items()
+            if other != identity
+            and recorded.get(json.dumps(other)) == offset
+            and checkout(path, other) == base
+        ]
+        if not here:
+            continue
+        try:
+            # lstat: a link left at the old folder is never swap proof (#6863 review).
+            status = os.lstat(worktree if old == "." else worktree / old)
+        except OSError:
+            continue
+        for other in here:
+            if list(other)[:2] == [status.st_dev, status.st_ino]:
+                return other, old
+    return None
 
 
 def _orphaned(previous, roots, displaced, kept, here) -> tuple[dict, dict, list[dict]]:
