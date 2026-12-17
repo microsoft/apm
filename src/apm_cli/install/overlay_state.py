@@ -278,6 +278,10 @@ def sync_exclude(
         for path, entry in (_receipt_files(project_root) if rows is None else rows).items()
         if not _owned_by(entry, identity, offset)
     ]
+    if rows is None:  # a pre-write cover: orphans stay excluded too (#6841 :280)
+        from apm_cli.install.overlay_rehome import orphan_paths
+
+        others += orphan_paths(project_root, identity, offset)
     rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
     try:  # no newline translation, no decode loss: foreign bytes keep every byte (FERjR)
         data = exclude_bytes(exclude)  # a linked info folder or file is refused (FN7M0)
