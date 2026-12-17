@@ -33,6 +33,9 @@ if TYPE_CHECKING:
 # target names deploy user-scope instructions natively or have no verified
 # user-scope root-context reader, so they should not receive the hint.
 _ROOT_CONTEXT_ONLY_FAMILIES = frozenset({"agents", "claude", "gemini"})
+# Claude loads a path-scoped instruction from its .claude/rules/ copy; it needs
+# ``apm compile`` only for one routed to a compiled AGENTS.md (#3939, G4/G9 S3).
+_RULES_FED_FAMILIES = frozenset({"claude"})
 _ROOT_CONTEXT_HINT_EXCLUDED_TARGETS = frozenset(
     {"antigravity", "copilot", "cursor", "intellij", "kiro", "windsurf"}
 )
@@ -113,7 +116,11 @@ def _warn_unpinned(ctx: Any) -> None:
 
 
 def _compile_hint_targets(
-    targets: Iterable[object], *, user_scope: bool, scoped_instructions_only: bool = False
+    targets: Iterable[object],
+    *,
+    user_scope: bool,
+    scoped_instructions_only: bool = False,
+    exclude_families: frozenset[str] = frozenset(),
 ) -> tuple[list[str], frozenset[str]]:
     """Return display names and compiler families that need root-context hints."""
     target_names: list[str] = []
@@ -125,7 +132,7 @@ def _compile_hint_targets(
             continue
         if scoped.name.lower() in _ROOT_CONTEXT_HINT_EXCLUDED_TARGETS:
             continue
-        if scoped.compile_family not in _ROOT_CONTEXT_ONLY_FAMILIES:
+        if scoped.compile_family not in _ROOT_CONTEXT_ONLY_FAMILIES - exclude_families:
             continue
         if scoped_instructions_only and not scoped.include_scoped_in_user_root_context:
             continue
@@ -274,8 +281,14 @@ def _hint_project_compile_needed(ctx: InstallContext) -> None:
     if not target_names:
         return
 
-    if not routed_to_agents_md and not _has_dep_instruction_files(ctx):
-        return
+    if not routed_to_agents_md:
+        if not _has_dep_instruction_files(ctx):
+            return
+        target_names, families = _compile_hint_targets(
+            ctx.targets, user_scope=False, exclude_families=_RULES_FED_FAMILIES
+        )
+        if not target_names:
+            return
 
     if ctx.logger:
         hint = _project_compile_hint(target_names, families, "installed", ctx.project_root)
@@ -290,6 +303,9 @@ class CompileInputSnapshot:
     families: frozenset[str] = frozenset()
     instruction_files: frozenset[str] = frozenset()
     project_root: Path | None = None
+    targets: tuple = ()
+    # Instruction files a compiled AGENTS.md Claude loads carries (G4/G9 S3).
+    claude_carried: frozenset[str] = frozenset()
 
 
 def snapshot_compile_inputs(
@@ -313,12 +329,38 @@ def snapshot_compile_inputs(
     target_names, families = _compile_hint_targets(targets, user_scope=False)
     if not target_names:
         return CompileInputSnapshot()
-    return CompileInputSnapshot(
-        tuple(target_names),
-        families,
-        frozenset(_iter_dep_instruction_files(apm_modules)),
-        Path(project_root),
+    files = frozenset(_iter_dep_instruction_files(apm_modules))
+    carried = (
+        _claude_carried(apm_modules, files, Path(project_root))
+        if families & _RULES_FED_FAMILIES
+        else frozenset()
     )
+    return CompileInputSnapshot(
+        tuple(target_names), families, files, Path(project_root), tuple(targets), carried
+    )
+
+
+def _claude_carried(apm_modules: Path, files: frozenset[str], project_root: Path) -> frozenset[str]:
+    """The *files* a compiled file Claude loads carries: a routed instruction in a
+    compiled ``AGENTS.md``, or any one in your personal ``CLAUDE.local.md``."""
+    from apm_cli.compilation.claude_agents_md import CompiledCoverage, routes_to_agents_md
+    from apm_cli.integration.instruction_integrator import InstructionIntegrator
+
+    if (project_root / "CLAUDE.local.md").is_file():
+        return files
+    coverage = CompiledCoverage(project_root)
+    carried: set[str] = set()
+    for relative in sorted(files):
+        try:
+            text = (apm_modules / relative).read_text(encoding="utf-8")
+            metadata, body = InstructionIntegrator._parse_frontmatter(text)
+        except Exception:  # unreadable: keep the remedy rather than guess
+            carried.add(relative)
+            continue
+        apply_to = metadata.get("applyTo")
+        if routes_to_agents_md(apply_to) and coverage.has(apply_to, body):
+            carried.add(relative)
+    return frozenset(carried)
 
 
 def hint_compile_after_removal(
@@ -332,10 +374,19 @@ def hint_compile_after_removal(
     """
     if not snapshot.instruction_files:
         return
-    if snapshot.instruction_files <= frozenset(_iter_dep_instruction_files(apm_modules)):
+    removed = snapshot.instruction_files - frozenset(_iter_dep_instruction_files(apm_modules))
+    if not removed:
         return
+    target_names, families = list(snapshot.target_names), snapshot.families
+    if snapshot.targets and not removed & snapshot.claude_carried:
+        # Claude dropped these with their .claude/rules/ copies; no AGENTS.md carries them.
+        target_names, families = _compile_hint_targets(
+            snapshot.targets, user_scope=False, exclude_families=_RULES_FED_FAMILIES
+        )
+        if not target_names:
+            return
     root = snapshot.project_root or apm_modules.parent
-    message = _project_compile_hint(list(snapshot.target_names), snapshot.families, "removed", root)
+    message = _project_compile_hint(target_names, families, "removed", root)
     logger.info(message, symbol="info")
 
 
