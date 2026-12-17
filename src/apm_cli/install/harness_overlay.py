@@ -38,7 +38,6 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
     WITHHELD_EDITED,
     ReceiptEntry,
     RetireResult,
-    _checkout,
     _lock_roots,
     _read_state,
     _receipt_roots,
@@ -612,8 +611,12 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
         return ()
     # Outside git the overlay is off: no personal state and no APM_HOME write (I5).
     # An unreadable record is named once and withholds every personal write.
-    if _checkout(ctx.project_root) is None or withhold_unreadable_state(ctx):
+    if not in_git_checkout(ctx.project_root):
         return ()
+    stated = personal_targets(split, PersonalChoice((), "")).harnesses
+    if withhold_unreadable_state(ctx, stated):  # a stated outside harness stays personal
+        ctx.personal_targets, ctx.personal_source = stated, SOURCE_FLAG if stated else ""
+        return stated
     from apm_cli.install.service import InstallService
 
     if is_ci() or InstallService.frozen_disposition(ctx).replay:
