@@ -1414,16 +1414,24 @@ def test_the_rendered_revisions_are_read_once_per_command(
     """#6616 (Copilot overlay_revisions:40, QL gamma): the replay asks once per package;
     the note is read once per command and looked up in O(1). A write in the same
     command is seen by the next lookup (the memo is invalidated where it is written)."""
+    import importlib
+
     from apm_cli.core.invocation_memo import invocation_scope
-    from apm_cli.install import overlay_state_file
     from apm_cli.install.overlay_revisions import note_rendered, rendered_revision
 
     _personal_clone(tmp_path, "claude", ["cursor"], ["cursor"])
     lock = _lock(**{"o/a": {}, "o/b": {}})
     note_rendered(tmp_path, lock.dependencies)
-    reads = []
-    real = overlay_state_file.load_state
-    monkeypatch.setattr(overlay_state_file, "load_state", lambda p: reads.append(p) or real(p))
+    reads = []  # counted at the I/O boundary: reads of the clone's overlay state file
+    boundary = importlib.import_module("apm_cli.utils.path_security")
+    real = boundary.read_regular_file
+
+    def counted_read(path, **kwargs):
+        if Path(path).name == "harness-overlay.json":
+            reads.append(path)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(boundary, "read_regular_file", counted_read)
 
     with invocation_scope():
         first = [rendered_revision(tmp_path, key) for key in ("o/a", "o/b")]
@@ -1435,6 +1443,8 @@ def test_the_rendered_revisions_are_read_once_per_command(
     assert first[0] is not None and first[1] is not None
     assert counted == 1, reads
     assert after is not None and after.startswith("f" * 40)
+    state = (tmp_path / ".git" / "apm" / "harness-overlay.json").read_text(encoding="utf-8")
+    assert "f" * 40 in state
 
 
 def _edit_personal(root: Path) -> None:
