@@ -153,8 +153,10 @@ def finalize_native_plugin(
 
     # The copy is bound to the saved whole-plugin approval, judged on the bytes
     # as they are now: a change since the question parks it by name (#6802).
+    from apm_cli.security.trust import REASON_DEFINITION_CHANGED
+
     verdict = _saved_plugin_verdict(ctx, package_name, package_info)
-    if verdict is not None and not verdict.allowed:
+    if verdict is not None and verdict.reason == REASON_DEFINITION_CHANGED:
         from apm_cli.core.scope import is_user_scope
         from apm_cli.security.trust import parked_plugin_message
 
@@ -182,13 +184,23 @@ def finalize_native_plugin(
 
 
 def _saved_plugin_verdict(ctx: InstallContext | None, package_name: str, package_info: Any) -> Any:
-    """The trust owner's whole-plugin verdict against the run's current approvals."""
-    if ctx is None:
-        return None
-    from apm_cli.install.plan_admission import native_plugin_verdict
-    from apm_cli.install.template import effective_allow_map
+    """The trust owner's whole-plugin verdict against the run's current approvals.
 
-    return native_plugin_verdict(package_name, package_info, effective_allow_map(ctx), ctx=ctx)
+    ``None`` when the run carries no trust context (the gate is off): there is
+    no approval to bind the copy to.
+    """
+    if getattr(ctx, "exec_trust_ctx", None) is None:
+        return None
+    from pathlib import Path
+
+    from apm_cli.install.plan_admission import native_plugin_verdict
+    from apm_cli.security.executables import materialize_exec_map
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+    allow = getattr(ctx, "exec_allow_map", None) or materialize_exec_map(ctx.exec_trust_ctx)
+    # Judged, recorded and copied from one read of the plugin (#6802).
+    seal_native_plugin(Path(package_info.install_path))
+    return native_plugin_verdict(package_name, package_info, allow, ctx=ctx)
 
 
 def _record_rejected(ctx: InstallContext | None, package_info: Any) -> None:

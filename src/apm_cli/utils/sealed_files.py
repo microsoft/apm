@@ -179,6 +179,22 @@ def seal_image(
     return token
 
 
+def bind_files(files: dict[str, bytes]) -> None:
+    """Serve these exact bytes for these paths for the rest of the command (#6802).
+
+    No image root is sealed, so every other path reads as before. An approved
+    hook bundle is bound when its package is written: the pin is checked on
+    these bytes and the parse and the copy consume them.
+    """
+    import hashlib
+
+    with _LOCK:
+        for path, data in files.items():
+            key = _key(path)
+            _FILES[key] = data
+            _MEMBERS[key] = hashlib.sha256(data).hexdigest()
+
+
 def _index_directories(base: str, keys) -> None:
     """File each member key under every directory from its parent up to *base*."""
     indexed = _ROOT_DIRS.setdefault(base, set())

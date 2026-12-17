@@ -1,10 +1,11 @@
-"""Swap one package file's bytes as the install's write phase first opens it.
+"""Swap one package file's bytes as an install write phase starts opening files.
 
-Loaded only by tests that put this directory on a subprocess PYTHONPATH. It
-sits at the I/O boundary (``os.open``): when the file whose path ends with
-``APM_TEST_SWAP_SUFFIX`` is first opened from inside the write phase
-(``APM_TEST_SWAP_PHASE``, default ``integrate_hooks_for_target``, the hook
-writer), its bytes become ``APM_TEST_SWAP_BYTES`` before the open proceeds. Every check before the write saw the original.
+Loaded only by tests that put this directory on a subprocess PYTHONPATH, and
+inert without ``APM_TEST_SWAP_TARGET``. It sits at the I/O boundary
+(``os.open`` and ``open``): on the first open of any file from inside the write
+phase (``APM_TEST_SWAP_PHASE``, default ``integrate_hooks_for_target``, the hook
+writer), the file at ``APM_TEST_SWAP_TARGET`` gets the bytes
+``APM_TEST_SWAP_BYTES``. Every check before that phase saw the original.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from __future__ import annotations
 import os
 import sys
 
-_SUFFIX = os.environ.get("APM_TEST_SWAP_SUFFIX", "")
+_TARGET = os.environ.get("APM_TEST_SWAP_TARGET", "")
 _BYTES = os.environ.get("APM_TEST_SWAP_BYTES", "").encode("ascii")
 _PHASE = os.environ.get("APM_TEST_SWAP_PHASE", "integrate_hooks_for_target")
 _real_open = os.open
@@ -28,10 +29,10 @@ def _in_write_phase() -> bool:
     return False
 
 
-def _swap(path) -> None:
+def _swap() -> None:
     global _done
     _done = True
-    fd = _real_open(path, os.O_WRONLY | os.O_TRUNC)
+    fd = _real_open(_TARGET, os.O_WRONLY | os.O_TRUNC)
     try:
         os.write(fd, _BYTES)
     finally:
@@ -39,18 +40,18 @@ def _swap(path) -> None:
 
 
 def _open(path, flags, *args, **kwargs):
-    if not _done and _SUFFIX and str(path).endswith(_SUFFIX) and _in_write_phase():
-        _swap(path)
+    if not _done and _in_write_phase():
+        _swap()
     return _real_open(path, flags, *args, **kwargs)
 
 
 def _io_open(file, mode="r", *args, **kwargs):
-    if not _done and _SUFFIX and str(file).endswith(_SUFFIX) and _in_write_phase():
-        _swap(file)
+    if not _done and _in_write_phase():
+        _swap()
     return _real_io_open(file, mode, *args, **kwargs)
 
 
-if _SUFFIX:
+if _TARGET:
     import builtins
     import io
 

@@ -345,7 +345,7 @@ _SWAP_SITE = Path(__file__).resolve().parents[1] / "utils" / "write_phase_swap"
 
 
 def test_the_write_phase_swap_site_is_inert_without_its_variable() -> None:
-    """The test-only swap site patches nothing unless a cell sets APM_TEST_SWAP_SUFFIX."""
+    """The test-only swap site patches nothing unless a cell sets APM_TEST_SWAP_TARGET."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("APM_TEST_SWAP")}
     env["PYTHONPATH"] = str(_SWAP_SITE)
     probe = "import builtins, io, os; o, b = os.open, builtins.open; import sitecustomize; "
@@ -358,9 +358,6 @@ def test_the_write_phase_swap_site_is_inert_without_its_variable() -> None:
     assert (os_open_untouched, open_untouched) == ("True", "True")
 
 
-@pytest.mark.xfail(
-    strict=True, reason="#6807 S1: the write re-reads checked bytes; S2 adds write_approved"
-)
 def test_a_hook_changed_after_its_last_check_never_deploys(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -370,16 +367,19 @@ def test_a_hook_changed_after_its_last_check_never_deploys(
     after every admission check passed on the approved bytes.
     """
     project, env, _ = _world(tmp_path)
+    hook = project / "apm_modules" / "acme" / "hooky" / ".apm" / "hooks" / "guard.json"
+    swapped = _HOOK.replace("echo guard", "echo swapped")
     env["PYTHONPATH"] = str(_SWAP_SITE)
-    env["APM_TEST_SWAP_SUFFIX"] = "acme/hooky/.apm/hooks/guard.json"
-    env["APM_TEST_SWAP_BYTES"] = _HOOK.replace("echo guard", "echo swapped")
+    env["APM_TEST_SWAP_TARGET"] = str(hook)
+    env["APM_TEST_SWAP_BYTES"] = swapped
 
     run = _install_answering(apm_binary_path, project, env, b"y\n")
 
     text = run.output.decode("utf-8", "replace")
     assert run.code == 0, text
-    assert "echo swapped" not in _deployed_hook_commands(project), text
-    assert "(acme/hooky): definition changed since approval" in text
+    assert hook.read_bytes() == swapped.encode("ascii"), text  # the swap landed mid-write
+    # The write consumed the bytes its pin was checked on, never the swapped file.
+    assert _deployed_hook_commands(project) == ["echo guard"], text
 
 
 def _agent_plugin_world(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
@@ -405,17 +405,12 @@ _AP_HOOK = _HOOK.replace("echo guard", "echo ap")
 _AP_SWAPPED = _HOOK.replace("echo guard", "echo swapped")
 
 
-_S2A = pytest.mark.xfail(
-    strict=True, reason="#6807 S2a: a copy that differs at the write fails the run, not parked"
-)
-
-
 @pytest.mark.parametrize(
     "timing",
     [
         "unchanged-control",
         "during-later-question",
-        pytest.param("after-check", marks=_S2A),
+        "after-check",
     ],
 )
 def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
@@ -430,7 +425,7 @@ def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
 
     if timing == "after-check":
         env["PYTHONPATH"] = str(_SWAP_SITE)
-        env["APM_TEST_SWAP_SUFFIX"] = "_local/ap-hook/hooks/hooks.json"
+        env["APM_TEST_SWAP_TARGET"] = str(source)
         env["APM_TEST_SWAP_BYTES"] = _AP_SWAPPED
         env["APM_TEST_SWAP_PHASE"] = "deploy_plugin"
     later = swap if timing == "during-later-question" else None
@@ -452,10 +447,14 @@ def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
     if timing == "unchanged-control":
         assert deployed.read_bytes() == _AP_HOOK.encode("ascii"), text
         assert "1 native plugin(s) deployed to .agents/plugins/" in text
-    else:
-        # Nothing but the approved bytes is ever published, and the refusal is named.
-        assert not deployed.exists() or deployed.read_bytes() == _AP_HOOK.encode("ascii"), text
+    elif timing == "during-later-question":
+        # Changed before it was queued: parked by name, nothing published.
+        assert not deployed.exists(), text
         assert re.search(r"Parked native plugin \S*ap-hook: content changed since approval", text)
+    else:
+        # Changed as the copy starts: the copy is made from the bytes judged.
+        assert source.read_bytes() == _AP_SWAPPED.encode("ascii"), text  # the swap landed
+        assert deployed.read_bytes() == _AP_HOOK.encode("ascii"), text
 
 
 def test_a_non_interactive_install_parks_without_a_question(
