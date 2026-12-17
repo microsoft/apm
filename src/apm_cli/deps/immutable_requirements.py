@@ -467,7 +467,7 @@ class ImmutableRequirements:
         if source is None:
             self._no_release(key, ranges)
         self._release_list(key, source.dependency)
-        releases = self._tier(key, ranges)
+        releases = self._tier(key, ranges, literals)
         # The highest admitted release, scanning from the top (req-rs-014: an equal-
         # precedence build-metadata tie goes to the bytewise-highest full tag).
         # The newest range is checked first: it is the one most likely to exclude, so a
@@ -615,20 +615,27 @@ class ImmutableRequirements:
         version = parse_semver(pick.version)
         # N: the lowest release above the pick that an ATTRIBUTABLE chain admits; a
         # discarded or ghost range never moves the forcing chain (#6809, QL N ruling).
-        releases = self._tier(key, self._seen(key))
+        releases = self._tier(key, self._seen(key), self._live_literals(key))
         higher = [v for v, *_ in releases if v > version and any(_admits(r, v) for r in final)]
         bounding = [r for r in final if higher and not _admits(r, min(higher))]
         return (bounding or final)[0]
 
-    def _tier(self, key: str, ranges: list[_Requirement]) -> list[tuple[SemVer, str, str]]:
+    def _tier(
+        self, key: str, ranges: list[_Requirement], literals: list[_Requirement] = ()
+    ) -> list[tuple[SemVer, str, str]]:
         """The resolver's tag policy (GitSemverResolver.resolve): primary-pattern tags
-        when one satisfies every range, else the bare-version fallback when one does."""
+        when one satisfies every range and live literal pin, else the bare-version
+        fallback when one does (#6655 Copilot :631: a pin may name only a bare tag)."""
         listed = self._releases.get(key, [])
         tiers = [
             [(v, t, sha) for v, t, sha, primary in listed if primary is p] for p in (True, False)
         ]
         for tier in tiers:
-            if any(all(_admits(r, v) for r in ranges) for v, *_ in tier):
+            if any(
+                all(_admits(r, v) for r in ranges)
+                and all(self._literal_admits(lit, sha) for lit in literals)
+                for v, _tag, sha in tier
+            ):
                 return tier
         return tiers[0]
 

@@ -1,0 +1,18 @@
+{
+  "issue": 6809,
+  "pr": 6809,
+  "fixed_in": "Unreleased",
+  "summary": "A satisfiable pin set failed to resolve: with a range, a prefixed tag above it and a live commit pin to a bare-only tag, the tier choice looked at the ranges alone, took the prefixed tier, rejected its release against the pin and reported conflicting ranges, although the bare release satisfied every requirement; the tier now honours live literal pins",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "resolution.highest_release_satisfying_every_range"
+  ],
+  "why_missed": "the tier oracle only checked the ranges, never the live literal pins: bare-tier cells covered ranges no prefixed tag satisfies, and literal cells used prefixed tags only, so a pin naming only a bare-tier commit next to a range-admitted prefixed tag was never exercised (Copilot #6655 immutable_requirements:631)",
+  "regression_tests": [
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_live_pin_to_a_bare_tag_selects_the_fallback_tier",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_commit_pin_to_a_bare_tag_resolves_beside_a_higher_prefixed_tag"
+  ],
+  "negative_control": "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_reselection_never_moves_off_a_literal_tag: a literal pin no range admits still fails closed naming the ranges and the literal"
+}
