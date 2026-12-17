@@ -205,11 +205,17 @@ def _has_dep_instruction_files(ctx: InstallContext) -> bool:
     return any(True for _ in _iter_dep_instruction_files(apm_modules, diagnostics))
 
 
-def _project_compile_hint(target_names: list[str], families: frozenset[str], verb: str) -> str:
-    """Render the single project-scope ``apm compile`` hint line."""
+def _project_compile_hint(
+    target_names: list[str], families: frozenset[str], verb: str, project_root: Path
+) -> str:
+    """Render the single project-scope ``apm compile`` hint line (a command that runs:
+    under an empty team it names the harness, G1/J34 S4)."""
+    from apm_cli.core.remediation import runnable_compile
+
     targets = ", ".join(target_names)
     outputs = " / ".join(_root_context_outputs(families))
-    advice = ROOT_CONTEXT_COMPILE.bind(outputs=outputs).sentence()
+    remedy = runnable_compile(ROOT_CONTEXT_COMPILE, project_root, target_names)
+    advice = remedy.bind(outputs=outputs).sentence()
     return f"Instructions {verb} for {targets}. {advice}"
 
 
@@ -272,7 +278,8 @@ def _hint_project_compile_needed(ctx: InstallContext) -> None:
         return
 
     if ctx.logger:
-        ctx.logger.info(_project_compile_hint(target_names, families, "installed"), symbol="info")
+        hint = _project_compile_hint(target_names, families, "installed", ctx.project_root)
+        ctx.logger.info(hint, symbol="info")
 
 
 @dataclass(frozen=True)
@@ -282,6 +289,7 @@ class CompileInputSnapshot:
     target_names: tuple[str, ...] = ()
     families: frozenset[str] = frozenset()
     instruction_files: frozenset[str] = frozenset()
+    project_root: Path | None = None
 
 
 def snapshot_compile_inputs(
@@ -306,7 +314,10 @@ def snapshot_compile_inputs(
     if not target_names:
         return CompileInputSnapshot()
     return CompileInputSnapshot(
-        tuple(target_names), families, frozenset(_iter_dep_instruction_files(apm_modules))
+        tuple(target_names),
+        families,
+        frozenset(_iter_dep_instruction_files(apm_modules)),
+        Path(project_root),
     )
 
 
@@ -323,7 +334,8 @@ def hint_compile_after_removal(
         return
     if snapshot.instruction_files <= frozenset(_iter_dep_instruction_files(apm_modules)):
         return
-    message = _project_compile_hint(list(snapshot.target_names), snapshot.families, "removed")
+    root = snapshot.project_root or apm_modules.parent
+    message = _project_compile_hint(list(snapshot.target_names), snapshot.families, "removed", root)
     logger.info(message, symbol="info")
 
 
