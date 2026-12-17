@@ -229,6 +229,33 @@ def test_a_first_install_names_an_uncommitted_harness_folder_once(tmp_path: Path
     assert "claude" in hints[0] and "'apm targets add claude'" in hints[0], (hints, args)
     assert hints[0].isascii(), hints
     assert _UNCOMMITTED not in again.stdout + again.stderr, args
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "target: claude" not in lock, lock  # boundary: no flag, no team row
+
+
+def test_a_new_projects_explicit_target_selects_its_team(tmp_path: Path) -> None:
+    """INT on #6616 (P01, HC-LIST-04): no lock anywhere and no targets:, an explicit
+    --target is the user's choice of the team, as before team inference."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("project")
+    ana.write(".claude/settings.json", "{}\n")
+
+    result = ana.apm("install", "--target", "claude")
+
+    args = _args(ana, result)
+    assert result.returncode == 0, args
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "target: claude" in lock, (lock, args)
+    assert _UNCOMMITTED not in result.stdout + result.stderr, args
+    assert "(team): none" not in result.stdout + result.stderr, args
+    oracles.harness_receives(ana, "claude", ["review"], args=args)
 
 
 def test_an_existing_project_with_a_lock_gets_no_new_line(tmp_path: Path) -> None:
