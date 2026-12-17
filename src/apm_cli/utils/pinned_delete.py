@@ -14,7 +14,8 @@ the hash saw: a file swapped in after the hash is kept as moved, the same inode
 rewritten in place (size, mtime or ctime changed) is kept as edited.
 
 Cost (POSIX): one open and one close per path component, one open, fstat and
-hashed read of the file, one fstatat and one unlinkat, per retired file.
+hashed read of the file, one fstatat and one unlinkat, per retired file. The
+read streams: memory stays bounded by one 1 MiB chunk, whatever the file size.
 """
 
 from __future__ import annotations
@@ -23,10 +24,11 @@ import os
 import stat
 from pathlib import Path
 
-from apm_cli.utils.content_hash import canonical_digest
+from apm_cli.utils.content_hash import canonical_digest_of_chunks
 from apm_cli.utils.stat_token import stamp_of
 
 _DELETED, _MISSING, _EDITED, _MOVED = "deleted", "missing", "edited", "moved"
+_CHUNK = 1 << 20  # the digest streams: memory stays bounded by one chunk, not the file
 
 
 def folder_identity(folder: Path) -> object | None:
@@ -114,10 +116,8 @@ def _held_file(parent: int, name: str) -> tuple[str, tuple[int, ...]] | str:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             return _EDITED
-        chunks = []
-        while chunk := os.read(descriptor, 1 << 20):
-            chunks.append(chunk)
-        return canonical_digest(b"".join(chunks)), stamp_of(info)
+        chunks = iter(lambda: os.read(descriptor, _CHUNK), b"")
+        return canonical_digest_of_chunks(chunks), stamp_of(info)
     finally:
         os.close(descriptor)
 
@@ -126,15 +126,11 @@ def _retire_windows(path: Path, expected: str) -> str:
     pinned = folder_identity(path.parent)
     if pinned is None:
         return _MOVED
-    if path.is_symlink() or not path.is_file():
-        return _MISSING
-    try:  # a denied read is kept and named, never dropped as missing (FSN04)
-        with open(path, "rb") as handle:  # the token is the handle's: the bytes it read
-            token = stamp_of(os.fstat(handle.fileno()))
-            data = handle.read()
-    except OSError:
-        return _EDITED
-    if canonical_digest(data) != expected:
+    held = _read_named(path)
+    if isinstance(held, str):
+        return held
+    digest, token = held
+    if digest != expected:
         return _EDITED
     if folder_identity(path.parent) != pinned:
         return _MOVED
@@ -142,6 +138,26 @@ def _retire_windows(path: Path, expected: str) -> str:
         return changed
     path.unlink()
     return _DELETED
+
+
+def _read_named(path: Path) -> tuple[str, tuple[int, ...]] | str:
+    """``(canonical digest, stat token)`` of the regular file at *path*, as ``_held_file``
+    reads it on POSIX; ``"missing"`` only for ENOENT (or no regular file), ``"edited"``
+    for a name whose metadata or bytes cannot be read, kept and named (FSN04)."""
+    try:
+        named = os.lstat(path)
+    except FileNotFoundError:
+        return _MISSING
+    except OSError:
+        return _EDITED
+    if not stat.S_ISREG(named.st_mode):
+        return _MISSING
+    try:
+        with open(path, "rb") as handle:  # the token is the handle's: the bytes it read
+            token = stamp_of(os.fstat(handle.fileno()))
+            return canonical_digest_of_chunks(iter(lambda: handle.read(_CHUNK), b"")), token
+    except OSError:
+        return _EDITED
 
 
 def _changed_since(path: Path, token: tuple[int, ...]) -> str | None:
