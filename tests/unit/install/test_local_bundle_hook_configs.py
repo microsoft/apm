@@ -117,3 +117,29 @@ def test_a_dropped_bundle_config_names_the_reinstall_before_the_copy_back(
         f"If you still need it, reinstall a version of local bundle 'b' that ships its hooks "
         f"('{command}'), then copy {shown} back to {_VALUE}."
     ) in notice, notice
+
+
+def test_a_skipped_hook_masks_a_credential_env_value_the_shaping_keeps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6872 review (#6868 FYebK): the command's leading word survives shaping, so the
+    credential env value written there is masked by value (mask_known_values) on the
+    skip line itself, never relying on the CLI's process-wide output masker."""
+    import json
+
+    from apm_cli.install.local_bundle_hook_roots import skip_unrewritable_hooks
+
+    monkeypatch.setenv("GITHUB_APM_PAT", "customrunner")
+    command = "customrunner ${CLAUDE_PLUGIN_ROOT}/bin/absent.sh"
+    hooks = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}
+    (tmp_path / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
+    warned: list[str] = []
+
+    class _Logger:
+        def warning(self, message: str) -> None:
+            warned.append(message)
+
+    skip_unrewritable_hooks(tmp_path, "bundle.zip", "fix", _Logger())
+
+    assert len(warned) == 1 and "(SessionStart in hooks.json)" in warned[0], warned
+    assert "customrunner" not in warned[0], warned
