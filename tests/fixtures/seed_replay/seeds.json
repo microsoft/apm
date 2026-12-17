@@ -128,10 +128,14 @@
         "tests/unit/commands/test_update_command.py::test_a_json_update_outside_a_project_prints_its_own_selection",
         "tests/integration/test_update_machine_output_lifecycle.py::test_a_no_project_json_preview_never_widens_the_user_selection"
       ],
-      "notes": "alternate fix b09f107e; bugs/6727.json",
+      "notes": "alternate fix b09f107e; bugs/6727.json; witness: J35 S companion (ver/journey-g3-g10), bot CI=true outside the checkout with an absolute-path selection, then the printed preview run in the project; J35 step 3 runs in-project and never reaches this no-project path, so it cannot witness this seed",
       "status": "pending-law:remedy",
-      "cells": [],
-      "oracle_ref": "TBD"
+      "cells": [
+        "tests/lifecycle/scenarios/test_team_empty_update.py::test_a_bot_json_update_outside_the_project_previews_only_its_selection"
+      ],
+      "oracle_ref": "be7fa0556169a2445932a49c9aee729bab1d3c1f",
+      "fires": "preview widened to every dependency",
+      "runxfail": true
     },
     {
       "id": "09-failed-install-mid-run-save",
