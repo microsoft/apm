@@ -205,8 +205,8 @@ For project-scope commands, when both fields are omitted, APM auto-detects from 
 Once set, the field is authoritative.
 An org policy can require the declaration: with
 [`manifest.require_explicit_targets`](../policy-schema/#manifest), `apm audit --ci`
-fails unless `apm.yml` declares valid, non-empty targets. Install and compile still
-auto-detect.
+fails unless `apm.yml` has a valid `targets:` declaration, including an explicit empty
+list. Install and compile still auto-detect.
 
 ```yaml
 # Single target
@@ -232,7 +232,8 @@ the team's content as personal output: kept out of git and out of
 (CI, a fresh clone) the install prints
 `Targets: none, the team commits no harness files`. A lockfile written earlier keeps
 its records and files until you remove the last team harness with
-`apm targets remove <harness>`. An empty list in `~/.apm/apm.yml`, and `targets: null`
+`apm targets remove <harness>`; after a hand edit to `[]`, name a harness the
+lockfile still records. An empty list in `~/.apm/apm.yml`, and `targets: null`
 or `""`, are parse errors. The empty list needs the first APM release that
 implements req-mf-030; older releases refuse it before writing anything.
 

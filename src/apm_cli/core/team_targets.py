@@ -48,6 +48,11 @@ def _validated(names: Iterable[str]) -> list[str]:
     return _declared(ManifestTargetDeclaration.from_mapping({"targets": tokens}))
 
 
+def requested_team_targets(names: Iterable[str]) -> list[str]:
+    """*names* as canonical harness names, each once, in the order first given."""
+    return list(dict.fromkeys(_validated(names)))
+
+
 def _edit_in_place(declared: list, targets: list[str]) -> None:
     """Drop and append single items so every kept item keeps its style and comments."""
     for index in reversed(range(len(declared))):

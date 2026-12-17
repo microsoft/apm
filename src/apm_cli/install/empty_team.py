@@ -30,6 +30,25 @@ def declared(ctx) -> bool:
     return declaration is not None and declaration.empty_team
 
 
+def removal_migrates(project_root: Path, requested: list[str], unchanged: list[str]) -> bool:
+    """Whether a removal that leaves ``targets: []`` migrates the lock (req-mf-030 (d)).
+
+    Decided from canonical names, never argument counts: the removal took a harness
+    out of apm.yml, or it names a harness the lockfile recorded as a team harness
+    (apm.yml was hand-edited to ``[]``). Naming any other harness is a no-op.
+    """
+    if any(name not in unchanged for name in requested):
+        return True
+    from apm_cli.deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
+
+    try:
+        lock = LockFile.read(get_lockfile_path(project_root))
+    except (LockfileFormatError, OSError):  # named by the next command that reads it
+        return False
+    recorded = set(getattr(lock, "manifest_targets", None) or ())
+    return any(name in recorded for name in requested)
+
+
 _PRESERVED = "empty-team-preserved"
 
 

@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import team_oracles as oracles
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
@@ -863,3 +864,66 @@ def test_compile_honors_an_explicit_target_under_an_empty_team(tmp_path: Path) -
     assert "No compile-capable target" not in flagged.stdout + flagged.stderr, args
     assert bare.returncode != 0, _evidence("ana", bare)
     assert "--target" in bare.stdout + bare.stderr, _evidence("ana", bare)
+
+
+def test_a_repeated_absent_harness_on_an_empty_team_changes_nothing(tmp_path: Path) -> None:
+    """req-mf-030 (c)(d): after a hand edit to [], `apm targets remove cursor cursor` is the
+    same no-op as naming cursor once: the preserved Claude files, hooks and lock stay."""
+    world = TeamWorld(tmp_path)
+    ana = _hooked_team(world, "[claude]")
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("targets: [claude]", "targets: []"))
+    lock_before = world.lock_bytes(ana)
+    before = ana.snapshot()
+
+    result = ana.apm("targets", "remove", "cursor", "cursor")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert ana.snapshot() == before, f"a repeated absent harness retired files: {args}"
+    assert world.lock_bytes(ana) == lock_before, f"a repeated absent harness moved the lock: {args}"
+
+
+def test_removing_the_recorded_harness_after_a_hand_edit_migrates(tmp_path: Path) -> None:
+    """req-mf-030 (d): after a hand edit of [claude] to [], `apm targets remove claude`
+    is the explicit migration of the records the lock holds for claude: its merge hook
+    is disabled and the lock records no deployed harness file."""
+    world = TeamWorld(tmp_path)
+    ana = _hooked_team(world, "[claude]")
+    settings = ana.project / ".claude" / "settings.json"
+    assert "echo hooked" in settings.read_text(encoding="utf-8")
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("targets: [claude]", "targets: []"))
+
+    result = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert not settings.is_file() or "echo hooked" not in settings.read_text("utf-8"), args
+    assert not any(_harness_records(ana).values()), f"the lock kept harness records: {args}"
+
+
+_PERSONAL_COMPILE_GATE = KnownFailure(
+    "#6885",
+    "compile under targets: [] leaves CLAUDE.md and AGENTS.md stageable (req-mf-030 (e))",
+    r"a personal compile left stageable files",
+)
+
+
+@_PERSONAL_COMPILE_GATE.mark()
+def test_a_personal_compile_under_an_empty_team_is_never_stageable(tmp_path: Path) -> None:
+    """req-mf-030 (e): with targets: [], `apm compile --local-only --target claude` compiles
+    for ana's own claude only; nothing it writes is stageable for the team (withheld, or
+    excluded by git)."""
+    ana = _team(TeamWorld(tmp_path), "[]", harness=None)
+    (ana.project / "CLAUDE.md").unlink()  # no team-authored root file to mistake for output
+    ana.write(".apm/instructions/style.instructions.md", "---\napplyTo: '**'\n---\nBe terse.\n")
+    assert ana.apm("install").returncode == 0
+    before = set(ana.status())
+
+    result = ana.apm("compile", "--local-only", "--target", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    stageable = sorted(set(ana.status()) - before)
+    assert stageable == [], f"a personal compile left stageable files {stageable}: {args}"

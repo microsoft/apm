@@ -372,9 +372,12 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     state = "already a team target" if action == "add" else "not a team target"
     for name in unchanged:
         _rich_info(f"{name} is {state}; apm.yml unchanged for it")
-    # Only a removal that empties the team migrates; naming an absent harness is a no-op.
-    if action == "remove" and not team and len(unchanged) < len(names):
-        _retire_team_outputs(names, original)
+    if action == "remove" and not team:
+        from apm_cli.core.team_targets import requested_team_targets
+        from apm_cli.install.empty_team import removal_migrates
+
+        if removal_migrates(Path.cwd(), requested_team_targets(names), unchanged):
+            _retire_team_outputs(names, original)
     shown = ", ".join(team) if team else "none (the team commits no harness files)"
     _rich_success(f"Team targets in apm.yml: {shown}")
 
