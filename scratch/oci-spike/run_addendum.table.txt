@@ -1,0 +1,15 @@
+cell     exit decision outcome             pilot_code        status.result/problem              authenticity             codes                                  req      ms
+A0       0    allow    unknown             unknown           unknown/unavailable                verified/payload-oms     unknown                                 10  6966.5
+A1       0    allow    unknown             unknown           unknown/unauthorized-authority     verified/payload-oms     unknown                                  6   307.5
+A2       1    block    unknown             unknown           unknown/bad-signature              not-checked/None         unknown                                  1    66.1
+A2O      1    block    unknown             unknown           unknown/bad-signature              not-checked/None         unknown                                  1    46.8
+A3-warm  0    allow    unknown             unknown           unknown/unavailable                verified/manifest        unknown                                  7   195.4
+A3       1    block    missing-evidence    missing-evidence  unknown/unavailable                missing-evidence/None    unknown,missing-evidence                 2    18.9
+A3R      0    allow    unknown             unknown           unknown/unavailable                verified/manifest        unknown                                  4    74.7
+A4-lock  0    allow    unknown             unknown           unknown/unavailable                verified/manifest        unknown                                  7   270.0
+A4-seen  1    block    withdrawn           withdrawn         withdrawn/None                     not-checked/None         withdrawn                                1    42.0
+A4       1    block    withdrawn           withdrawn         withdrawn/unavailable              not-checked/None         withdrawn                                1    13.3
+A5a      2    block    insecure-transport  None              unknown/unavailable                not-checked/None         unknown,insecure-transport               5    33.5
+A5b      0    allow    unknown             unknown           unknown/unavailable                verified/payload-oms     unknown                                 10   419.3
+A6       0    allow    unknown             unknown           unknown/offline                    verified/payload-oms     unknown                                  0   193.1
+A7       2    block    insecure-transport  None              None/None                          not-checked/None         insecure-transport                       0     0.9

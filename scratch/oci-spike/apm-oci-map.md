@@ -435,3 +435,31 @@ Persisted per digest in the client cache: `{sequence, status, authority, ever_wi
 cost (run_final): status check 0-1 request; manifest evidence +3 requests (referrers, sig
 manifest, sig payload), all before the 2 data blobs; OCSP 1 request (~0.4 s), cacheable until
 nextUpdate (24 h); payload evidence 0 requests.
+
+## E. D5 rulings (rev 4, 22:20 CET) -- supersede D.3 exit/JSON and D.4 where stated
+Evidence: run_addendum.out, sha256 152c3429a484f8d8845143fffcef608a907ba0358586bef08682d95179aa0f75
+(run_final.out untouched, still 9116477b...). Prototype sha256 89e3545e... printed inside.
+- JSON adds `outcome` (single decisive code), `pilot_code` (withdrawn|unknown|missing-evidence|
+  override-recorded|null) and `status: {result: active|deprecated|withdrawn|unknown, problem:
+  null|unavailable|offline|stale|rollback|conflict|skew|bad-signature|unauthorized-authority|
+  policy-rejected-endpoint}`; `codes` keeps the full list.
+- Publisher-signed status records are accepted ONLY as withdrawal assertions. A publisher
+  active/deprecated record is `unknown` / unauthorized-authority (soft on a cold client: A1;
+  hard withdrawn once a withdrawal was seen: run_final W4). Never "clear".
+- Bad signature (A2) is hard: block, `--override unknown` still blocks (A2O).
+- Status state lives in `$HOME/.apm/state/oci-status.json` (policy/config dir), keyed
+  `<canonical origin repo_url>@<digest>`, outside the evictable artifact cache: a withdrawal
+  survives a cache wipe, an origin outage and a mirror replay (A4).
+- Evidence discovery is per endpoint on every install; only the crypto result for the same
+  signature object (sig manifest digest + payload digest + signature + key) is reused (A3
+  missing-evidence on a warm client via a mirror without referrers; A3R verified via a mirror
+  with referrers, "crypto result reused").
+- `--offline` means 0 requests, including the status source: problem offline (A6).
+- Transport: every hop (including redirects and token realms) must be HTTPS, or http to
+  loopback for tests; violations are refused before connecting (A5a: 307 to
+  http://example.invalid, not connected). Bearer tokens are sent only when scheme, host AND
+  port equal the registry origin (A5b: same host, other port -> 0 requests with Authorization
+  at the redirect target, server-side audit).
+- Exit rule (supersedes the C.4 table): 0 allow (incl. warn), 1 artifact or policy block,
+  2 invalid input or configuration (usage, invalid reference, insecure-transport incl. an
+  insecure endpoint config or redirect: A5a, A7).

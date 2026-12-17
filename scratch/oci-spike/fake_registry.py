@@ -27,9 +27,21 @@ NAME = r"(?P<name>[a-z0-9]+(?:[._/-][a-z0-9]+)*)"
 DIG = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
-def make_handler(root: str):
+def make_handler(root: str, port: int = 0, require_token: bool = False, redirect_blobs_to: str | None = None):
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def _audit(self):
+            sys.stderr.write(f"req {self.command} {self.path.split('?')[0][:90]} auth={'yes' if self.headers.get('Authorization') else 'no'}\n")
+
+        def _need_token(self, head):
+            if not require_token or self.path.startswith("/token") or self.path == "/v2/":
+                return False
+            if self.headers.get("Authorization") == "Bearer faketoken":
+                return False
+            self._send(401, b'{"errors":[{"code":"UNAUTHORIZED"}]}',
+                       {"WWW-Authenticate": f'Bearer realm="http://127.0.0.1:{port}/token",service="fake-registry"'}, head)
+            return True
 
         def log_message(self, fmt, *args):
             sys.stderr.write("registry: " + (fmt % args) + "\n")
@@ -47,7 +59,12 @@ def make_handler(root: str):
             return os.path.join(root, "blobs", d.split(":")[1])
 
         def _route(self, head=False):
+            self._audit()
             p = self.path.split("?")[0]
+            if p == "/token":
+                return self._send(200, b'{"token":"faketoken"}', {"Content-Type": "application/json"}, head)
+            if self._need_token(head):
+                return
             if p == "/v2/":
                 return self._send(200, b"{}", {"Content-Type": "application/json"}, head)
             m = re.match(rf"^/v2/{NAME}/manifests/(?P<ref>[^/]+)$", p)
@@ -60,6 +77,8 @@ def make_handler(root: str):
                 mt = json.loads(body).get("mediaType", "application/vnd.oci.image.manifest.v1+json")
                 return self._send(200, body, {"Content-Type": mt, "Docker-Content-Digest": d}, head)
             m = re.match(rf"^/v2/{NAME}/blobs/(?P<d>sha256:[0-9a-f]{{64}})$", p)
+            if m and redirect_blobs_to:
+                return self._send(307, b"", {"Location": f"{redirect_blobs_to}/v2/{m.group('name')}/blobs/{m.group('d')}"}, head)
             if m:
                 bp = self._blob_path(m.group("d"))
                 if not os.path.isfile(bp):
@@ -256,6 +275,8 @@ def main():
     s = sp.add_parser("serve")
     s.add_argument("--root", required=True)
     s.add_argument("--port", type=int, required=True)
+    s.add_argument("--require-token", action="store_true", help="GET/HEAD need Bearer faketoken (realm /token)")
+    s.add_argument("--redirect-blobs-to", help="307 every blob GET to <base>/v2/<name>/blobs/<digest>")
     p = sp.add_parser("push")
     p.add_argument("--cache", required=True)
     p.add_argument("--manifest", required=True)
@@ -280,7 +301,7 @@ def main():
     if a.cmd == "copy":
         sys.exit(copy(a.src, a.to, a.digest, a.tag, a.referrers))
     if a.cmd == "serve":
-        srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(a.root))
+        srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(a.root, a.port, a.require_token, a.redirect_blobs_to))
         print(f"registry listening on 127.0.0.1:{a.port}", flush=True)
         srv.serve_forever()
     else:
