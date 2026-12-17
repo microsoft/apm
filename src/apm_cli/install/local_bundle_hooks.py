@@ -16,7 +16,7 @@ import stat
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any
 
 from ..utils.path_security import ensure_path_within, validate_path_segments
@@ -343,7 +343,8 @@ def _preview_hook_claims(
     sidecar. A target root the bundle's own files create (*materialized*)
     exists in the scratch project too (#5488). The project and its lockfile
     are untouched. A user-scope install writes under HOME, which a scratch
-    project cannot stand in for, so its hook configs are planned read-only.
+    project cannot stand in for, so its hook configs are planned read-only and
+    only its scripts come from the scratch run, under the roots that plan reaches.
     """
     from ..core.scope import InstallScope
     from ..integration.config_file_provenance import replay_render
@@ -351,15 +352,28 @@ def _preview_hook_claims(
     from ..utils.content_hash import compute_file_hash
     from ..utils.paths import portable_relpath
 
-    if scope == InstallScope.USER:
-        result.configs = _planned_user_hook_configs(project_root, hook_targets, materialized)
-        return
-    managed_files = _prior_bundle_claims(project_root)
+    # A user-scope install writes under HOME, which the scratch project only stands in
+    # for when planning scripts (#6826 FfeD9); its configs are planned read-only.
+    user = scope == InstallScope.USER
+    planned = _planned_user_hook_configs(project_root, hook_targets, materialized) if user else None
+    reached = None if planned is None else _scratch_roots(planned)
+    if reached is not None:
+        hook_targets = [t for t in hook_targets if _target_root(t) in reached]
+        if not hook_targets:
+            result.configs = planned
+            return
+    managed_files = _prior_bundle_claims(project_root, user_scope=user)
     with tempfile.TemporaryDirectory(prefix="apm-bundle-hook-preview-") as tmp:
         scratch = Path(tmp) / "project"
         scratch.mkdir()
-        spec_files = _seed_preview_destinations(project_root, scratch, hook_targets, materialized)
-        seeded = _file_hashes(scratch)
+        if reached is None:
+            spec_files = _seed_preview_destinations(
+                project_root, scratch, hook_targets, materialized
+            )
+            seeded = _file_hashes(scratch)
+        else:  # HOME is never copied: only the roots its writers reach exist here
+            for root in reached:
+                (scratch / root).mkdir(parents=True, exist_ok=True)
         try:
             package_info = _bundle_hook_package(
                 bundle_info, verified_files, Path(tmp) / "stage" / slug, slug
@@ -393,10 +407,17 @@ def _preview_hook_claims(
             for target_path in preview.target_paths:
                 record = portable_relpath(Path(target_path), scratch)
                 scripts.add(record)
+                if reached is not None and not any(
+                    record.startswith(f"{root}/") for root in reached
+                ):
+                    continue  # the writer never reaches this root under HOME
                 if record not in result.script_hashes:
                     result.scripts.append(record)
                     result.script_hashes[record] = compute_file_hash(Path(target_path))
         integrator.take_rendered_writes()
+        if planned is not None:
+            result.configs = planned
+            return
         after = _file_hashes(scratch)
         result.configs = [
             rel
@@ -448,6 +469,20 @@ def created_roots(deployed: Sequence[str], root: Path | None = None) -> frozense
     return frozenset(rels)
 
 
+def _target_root(target: Any) -> str:
+    return Path(str(target.root_dir)).as_posix().rstrip("/")
+
+
+def _scratch_roots(planned: list[str]) -> set[str]:
+    """The planned roots a scratch project can stand in for: plain paths inside HOME."""
+    roots = {config.rsplit("/", 1)[0] for config in planned}
+    return {
+        root
+        for root in roots
+        if not PurePosixPath(root).is_absolute() and ".." not in PurePosixPath(root).parts
+    }
+
+
 def _planned_user_hook_configs(
     home: Path, hook_targets: Any, materialized: frozenset[str]
 ) -> list[str]:
@@ -466,7 +501,7 @@ def _planned_user_hook_configs(
     created = {root_key(root) for root in materialized}
     planned: list[str] = []
     for target in hook_targets:
-        root = Path(str(target.root_dir)).as_posix().rstrip("/")
+        root = _target_root(target)
         merge = _MERGE_HOOK_TARGETS.get(target.name)
         auto_create = bool(getattr(target, "auto_create", False))
         # The writers' own rule, asked of the root as it will stand at write time.
