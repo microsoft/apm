@@ -42,9 +42,11 @@ def test_a_native_plugin_with_no_whole_plugin_pin_records_no_approval(tmp_path) 
 
 
 def test_a_native_plugin_with_its_whole_plugin_pin_is_recorded_by_it(tmp_path) -> None:
+    """FaJQD: a "yes" to the whole-plugin pin records that pin and nothing broader: no
+    content-blind ``bin`` (or LSP, canvas) grant the loose route could reuse."""
     pinned = PinnedItem(PLUGIN_GRANT_KEY, "acme/plugin", "sha256:" + "a" * 64, "")
     result: dict = {}
 
     _record_prompt_approval(result, _native(tmp_path), listed=[pinned])
 
-    assert result["acme/plugin"][PLUGIN_GRANT_KEY] == "sha256:" + "a" * 64
+    assert result == {"acme/plugin": {PLUGIN_GRANT_KEY: "sha256:" + "a" * 64}}
