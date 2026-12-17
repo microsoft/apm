@@ -620,6 +620,44 @@ def test_the_verdict_git_key_follows_a_symbolic_branch_ref(tmp_path: Path) -> No
     assert after.split(b"|")[1] == moved.encode()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks")
+def test_a_symlinked_loose_branch_ref_never_keys_a_replay_from_packed_refs(
+    tmp_path: Path,
+) -> None:
+    """#6616 (Copilot verdict_inputs:280): a loose branch ref that is a link is refused,
+    and that refusal must not fall back to packed-refs, which still names the commit
+    before the team's new lock. Committing through the link leaves the index alone, so
+    a key read from packed-refs would not change and a replay would serve the old team.
+    Only an absent loose ref reads packed-refs; any other failure declines the replay."""
+    from apm_cli.install.verdict_inputs import team_git_inputs
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+
+    def out(*args: str) -> str:
+        done = subprocess.run(["git", "-C", str(project), *args], capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    branch = out("symbolic-ref", "HEAD")
+    old = out("rev-parse", "HEAD")
+    _git(project, "pack-refs", "--all", "--prune")
+    _write(project, "apm.lock.yaml", _lock_text("cursor"))
+    _git(project, "add", "--", "apm.lock.yaml")
+    new = out("commit-tree", out("write-tree"), "-p", old, "-m", "the team adopts cursor")
+    loose = project / ".git" / branch
+    target = loose.parent / "linked-target"
+    target.write_text(old + "\n", encoding="ascii")
+    loose.symlink_to(target.name)
+    target.write_text(new + "\n", encoding="ascii")  # a commit through the link
+
+    with pytest.raises(OSError):
+        team_git_inputs(project)  # the replay declines: never the stale packed commit
+    assert loose.is_symlink() and loose.read_text(encoding="ascii").strip() == new
+    assert f"{old} {branch}" in (project / ".git" / "packed-refs").read_text(encoding="ascii")
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX-only")
 def test_a_fifo_at_packed_refs_never_blocks_the_verdict_git_key(tmp_path: Path) -> None:
     """#6616 (Copilot verdict_inputs:299): a FIFO where git keeps packed-refs is no
