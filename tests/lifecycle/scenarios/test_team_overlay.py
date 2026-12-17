@@ -3053,6 +3053,10 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
     args = _args(bob, result)
     output = result.stdout + result.stderr
     named = [ln for ln in result.stdout.splitlines() if "[!]" in ln and "cursor" in ln]
+    if case == "receipted-shared-root":  # QL: solo's package skip is a separate, accurate [!]
+        skip = [ln for ln in named if "[./packages/solo] Package targets [cursor]" in ln]
+        assert len(skip) == 1, args
+        named = [ln for ln in named if ln not in skip]
     if case == "tracked-mcp":
         assert result.returncode == 0, args
         assert len(named) == 1 and "compilation.target" in named[0], args
