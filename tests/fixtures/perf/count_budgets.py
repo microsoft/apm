@@ -63,7 +63,7 @@ CLAUDE_JOURNEYS = (
 LOOSE_PLUGIN_JOURNEYS = ("install-noop-loose-plugin",)
 # The same plugin on claude + copilot: the lock records it as a native plugin, and
 # the no-op replay serves it once the native phases are settled (#6361).
-NATIVE_JOURNEYS = ("install-noop-native-plugin",)
+NATIVE_JOURNEYS = ("install-noop-native-plugin", "install-noop-native-plugin-record-write")
 JOURNEYS = (
     TREE_JOURNEYS
     + SKILL_JOURNEYS
