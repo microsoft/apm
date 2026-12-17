@@ -18,7 +18,11 @@ import yaml
 from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.team_world import Dev, TeamWorld
 
-pytestmark = [pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise("P-INV-I5", "P-INV-I7"),
+]
 
 _SKILL = "---\nname: review\ndescription: Review\n---\nReview the change.\n"
 _DEPRECATION = (
@@ -64,7 +68,7 @@ def test_a_config_default_outside_the_team_set_deploys_personally(tmp_path: Path
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
     oracles.harness_receives(bob, "cursor", ["review"], args=args)
     oracles.no_personal_files(bob, ["cursor"], args=args)
-    assert "your apm config default" in result.stdout, args
+    assert "your APM config default" in result.stdout, args
 
 
 def _no_git_dev(world: TeamWorld, name: str) -> Dev:
@@ -104,4 +108,4 @@ def test_outside_git_a_config_default_selects_the_target_as_before(tmp_path: Pat
     assert _lock(bob) == _lock(eve), args
     assert _deployed(bob) == _deployed(eve), args
     oracles.harness_receives(bob, "cursor", ["review"], args=args)
-    assert "your apm config default" not in configured.stdout, args
+    assert "your APM config default" not in configured.stdout, args

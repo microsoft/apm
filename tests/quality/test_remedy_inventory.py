@@ -406,3 +406,22 @@ def test_a_double_delimited_remedy_is_inventoried(tmp_path: Path) -> None:
     )
     rows = sorted(row["command"] for row in inventory.collect(src, _NAMES))
     assert rows == ["apm install --root '/a b'", "apm install -g"]
+
+
+def test_a_quoted_command_named_as_deprecated_is_no_remedy() -> None:
+    """QL (#6612): "'apm config set target' is deprecated" names the deprecated surface,
+    not advice, so it is no remedy; the replacement advice on the same line still is."""
+    names = _NAMES | {"targets", "config"}
+    line = (
+        "'apm config set target' is deprecated; use 'apm targets add <harness> --local' "
+        "(just you) or 'apm targets add <harness>' (the team)."
+    )
+    assert inventory.commands_in(line, names) == [
+        "apm targets add <harness> --local",
+        "apm targets add <harness>",
+    ]
+    # Negative controls: only a quoted command immediately followed by "is deprecated".
+    assert inventory.commands_in("run 'apm install' (is deprecated in 2.0)", names) == [
+        "apm install"
+    ]
+    assert inventory.commands_in("'apm install' is the fix", names) == ["apm install"]
