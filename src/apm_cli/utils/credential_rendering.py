@@ -347,13 +347,20 @@ def mask_known_values(text: str, values: Iterable[str]) -> str:
     """Replace every occurrence of each known secret value with ``[REDACTED]``.
 
     Values are replaced longest-first so a shorter secret that is a substring
-    of a longer one cannot split it and leave its tail in cleartext.
+    of a longer one cannot split it and leave its tail in cleartext. A value
+    shorter than ``_MIN_REDACT_LEN`` is replaced only as a whole word (one
+    bounded regex per short value), so ordinary text that merely contains it
+    is never corrupted.
     """
     if not text:
         return text
     redacted = text
     for value in sorted({v for v in values if v}, key=len, reverse=True):
-        redacted = redacted.replace(value, REDACTED)
+        if len(value) >= _MIN_REDACT_LEN:
+            redacted = redacted.replace(value, REDACTED)
+        else:
+            word = rf"(?<![A-Za-z0-9_]){re.escape(value)}(?![A-Za-z0-9_])"
+            redacted = re.sub(word, REDACTED, redacted)
     return redacted
 
 
@@ -986,6 +993,9 @@ _CREDENTIAL_NAME_PREFIX = re.compile(r"^(?:TF_TOKEN_|OP_SESSION_)", re.IGNORECAS
 # and masking them would corrupt unrelated log text; real credential
 # values are long, so an 8-char floor catches secrets without false hits.
 _MIN_REDACT_LEN = 8
+# A shorter credential value (``letmein``) is still masked, as a whole word only,
+# so an ordinary word that merely contains it is left alone (#6872).
+_MIN_WORD_REDACT_LEN = 4
 
 
 def _matches_credential(name: str) -> bool:
@@ -1018,12 +1028,14 @@ def credential_env_values(environ: Any) -> list[str]:
 
     The one collector for script logs and the process-output backstop: a name
     the credential denylist matches (or an APM-namespaced ``..._TOKEN_<NAME>``),
-    a value of at least ``_MIN_REDACT_LEN`` characters, and its newline-normalised
-    form when that differs (captured output rewrites CRLF and CR to LF).
+    a value of at least ``_MIN_WORD_REDACT_LEN`` characters (one shorter than
+    ``_MIN_REDACT_LEN`` is masked as a whole word only, see :func:`mask_known_values`),
+    and its newline-normalised form when that differs (captured output rewrites
+    CRLF and CR to LF).
     """
     values: list[str] = []
     for name, value in environ.items():
-        if not value or len(value) < _MIN_REDACT_LEN:
+        if not value or len(value) < _MIN_WORD_REDACT_LEN:
             continue
         if not (_matches_credential(name) or _CREDENTIAL_SEGMENT_SUFFIX.search(name.upper())):
             continue

@@ -528,6 +528,10 @@ def test_the_credential_collector_reads_apm_credential_vars_only() -> None:
         "APM_REGISTRY_TOKEN_CORP",
     )
     environ = {name: f"{name}-{_SECRET}" for name in names}
-    environ.update(HOME="/home/someone-long", PATH="/usr/bin:/bin", SHORT_TOKEN="abc1234")
+    environ.update(HOME="/home/someone-long", PATH="/usr/bin:/bin", TINY_TOKEN="abc")
+    # #6872: a short credential value is still collected (masked as a whole word).
+    environ["SHORT_TOKEN"] = "abc1234"
 
-    assert sorted(credential_env_values(environ)) == sorted(environ[name] for name in names)
+    assert sorted(credential_env_values(environ)) == sorted(
+        [*(environ[name] for name in names), "abc1234"]
+    )
