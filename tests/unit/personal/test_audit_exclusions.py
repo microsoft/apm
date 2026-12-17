@@ -83,3 +83,33 @@ def test_an_unreadable_checkout_excludes_nothing_and_warns(
     assert _personal_copies(project, {}) == frozenset()
     err = capsys.readouterr().err
     assert err.count("[!]") == 1 and "scanned like any other file" in err
+
+
+def test_a_record_that_cannot_be_examined_is_unreadable_never_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6608 A1 class sweep (QL): read_record took a denied lstat of the record as no
+    record, so nothing was excluded as if no personal skill existed. Only a missing
+    record is absent; one that cannot be examined is unreadable. Control: missing."""
+    from apm_cli.personal.store import read_record
+
+    project = _recorded(tmp_path)
+    checkout = Checkout(
+        project=Path(os.path.realpath(project)), git_dir=Path(os.path.realpath(project / ".git"))
+    )
+    record = os.fspath(checkout.record_path)
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):  # the I/O boundary: examining the record is denied
+        if os.fspath(path) == record:
+            raise PermissionError(13, "Permission denied", record)
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    denied = read_record(checkout)
+    monkeypatch.setattr(os, "lstat", real_lstat)
+    os.remove(record)
+    missing = read_record(checkout)
+
+    assert denied.problem == "unreadable", denied
+    assert missing.problem is None and not missing.profiles, missing
