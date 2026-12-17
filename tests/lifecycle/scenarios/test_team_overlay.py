@@ -4804,3 +4804,41 @@ def test_a_package_with_cross_read_agents_and_unread_commands_is_withheld_whole(
         if "Not deploying" in line and "kit" in line and "cursor reads .claude/agents" in line
     ]
     assert len(named) == 1 and named[0].lstrip().startswith("[!]"), (named, args)
+
+
+def test_a_personal_mcp_server_is_never_cross_read_even_when_policy_allows(
+    tmp_path: Path,
+) -> None:
+    """D1 regression trap (QL (2), green at base): MCP is never guarded-shared. The team is
+    copilot, which also reads claude's .mcp.json (reader catalog); org policy admits
+    Bob's personal claude (block enforcement). The package's MCP server is still not
+    configured for claude: .mcp.json keeps its bytes, the overlay records no MCP file,
+    and the lock does not move."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+        "      command: /bin/true\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with an mcp server")
+    bob = world.dev("bob", harness="claude")
+    _policy(world, bob, "d1", ("copilot", "claude"))
+    mcp_file = bob.project / ".mcp.json"
+    mcp_before = mcp_file.read_bytes() if mcp_file.exists() else None
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert (mcp_file.read_bytes() if mcp_file.exists() else None) == mcp_before, args
+    receipt = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    assert not [p for p in receipt["receipt"]["files"] if "mcp" in p.lower()], args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)

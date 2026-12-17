@@ -104,7 +104,9 @@ apm targets remove cursor --local   # removes its deployed files
   cursor reads `.claude/skills`). A personal skill there is written only when
   org policy allows it for every team harness that reads the folder; one `[i]`
   line names the skill and those harnesses, and the file stays out of git and
-  `apm.lock.yaml`. Other personal content in such a folder (agents, commands,
+  `apm.lock.yaml`. If policy refuses it, one `[!]` names the folder, the rule
+  and the remedy; under `enforcement: warn` the skill is written and a `[!]`
+  names the rule. Other personal content in such a folder (agents, commands,
   instructions) is withheld with one `[!]` naming the reading harness. A
   personal MCP server is never written where a team harness reads it.
 - Outside a git checkout there are no personal harnesses, and

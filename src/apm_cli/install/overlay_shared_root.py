@@ -6,6 +6,12 @@ team harness reads. Extracted from install/overlay_withhold.py (line budget).
 
 from __future__ import annotations
 
+from apm_cli.install.overlay_cross_read import (
+    _primitive_folder,
+    _skill_folder,
+    cross_read_denial,
+    team_readers,
+)
 from apm_cli.install.overlay_withhold import share_remedy
 
 
@@ -25,6 +31,7 @@ class SharedRootVeto:
         # D1 (#5955 record 7800080604): (personal harness, folder) -> (skills, team readers)
         self.crossed: dict[tuple[str, str], tuple[set[str], frozenset[str]]] = {}
         self.denied: dict[str, dict[str, str]] = {}
+        self.warned: dict[tuple[str, str], str] = {}  # (personal, folder) -> rules
 
     def _plans(self, plan, package_info) -> tuple[bool, bool]:
         """Whether *plan* writes skills, and anything else (unknown: both, fail closed)."""
@@ -53,20 +60,22 @@ class SharedRootVeto:
             planned = {r.rstrip("/") for r, on in ((skill_root, skills), (root, other)) if on}
             if shared := planned & team_roots:
                 drop[target.name] = shared
-        self._cross_reads(key, plan, package_info, drop, skills=skills)
+        crossed_out = self._cross_reads(key, plan, package_info, drop, skills=skills)
         if not drop:
             return plan
         for name, shared in drop.items():
-            self.withheld.setdefault(name, {}).setdefault(key, set()).update(shared)
+            if name not in crossed_out:  # a cross-read refusal is named on its own line
+                self.withheld.setdefault(name, {}).setdefault(key, set()).update(shared)
         selection = plan.target_selection
         kept = tuple(t for t in selection.targets if t.name not in drop)
         return replace(plan, target_selection=replace(selection, targets=kept))
 
-    def _cross_reads(self, key: str, plan, package_info, drop: dict, *, skills: bool) -> None:
+    def _cross_reads(self, key: str, plan, package_info, drop: dict, *, skills: bool) -> set[str]:
         """D1 guarded sharing: a personal skill in a folder a team harness reads through
         the reader catalog (not its own root) is written only when org policy allows it
-        for every reading team harness; otherwise that harness is withheld, named."""
-        from apm_cli.install.harness_overlay import team_read_roots, team_readers
+        for every reading team harness; otherwise that harness is withheld, named.
+        Returns the personal harnesses this withheld."""
+        from apm_cli.install.harness_overlay import team_read_roots
         from apm_cli.integration.targets import KNOWN_TARGETS
 
         # A team harness's own skill folder (``.agents/skills``) keeps the shared-root
@@ -74,6 +83,7 @@ class SharedRootVeto:
         own = {*team_read_roots(self.team)}
         own.update(_skill_folder(KNOWN_TARGETS[n]) for n in self.team if n in KNOWN_TARGETS)
         cross = {f: r for f, r in team_readers(self.team).items() if f not in own}
+        withheld: set[str] = set()
         for target in (t for t in plan.projection_targets if t.name in self.personal):
             if target.name in drop:
                 continue
@@ -81,21 +91,30 @@ class SharedRootVeto:
             if other := self._other_cross_read(target, plan, cross):
                 folder_read, who = other
                 drop[target.name] = {folder_read}
+                withheld.add(target.name)
                 self.denied.setdefault(target.name, {})[key] = (
                     f"your team's {', '.join(sorted(who))} reads {folder_read}, and only "
-                    "personal skills are shared there"
+                    f"personal skills are shared there. {share_remedy(target.name)}"
                 )
                 continue
             readers = cross.get(folder) if skills else None
             if not readers:
                 continue
-            denial = self.judge(self.ctx, package_info, readers)
-            if denial is not None:
+            refusal = self.judge(self.ctx, package_info, readers)
+            if refusal is not None and refusal.blocks:
                 drop[target.name] = {folder}
-                self.denied.setdefault(target.name, {})[key] = denial
+                withheld.add(target.name)
+                self.denied.setdefault(target.name, {})[key] = (
+                    f"your team's {', '.join(sorted(readers))} reads {folder}, and org policy "
+                    f"{refusal.rules}. To deploy it, ask your org to allow it there, or stop "
+                    f"using {target.name} as a personal harness in this clone"
+                )
                 continue
+            if refusal is not None:
+                self.warned[(target.name, folder)] = refusal.rules
             entry = self.crossed.setdefault((target.name, folder), (set(), readers))
             entry[0].update(self._skill_names(package_info) or {key})
+        return withheld
 
     @staticmethod
     def _other_cross_read(target, plan, cross: dict) -> tuple[str, frozenset[str]] | None:
@@ -148,8 +167,16 @@ class SharedRootVeto:
             said.add(marker)
             for package, detail in sorted(packages.items()):
                 logger.warning(f"Not deploying {package} to your {name}: {detail}.")
+        for (name, folder), rules in sorted(self.warned.items()):
+            if (marker := f"cross-read-warned:{name}:{folder}") in said:
+                continue
+            said.add(marker)
+            logger.warning(
+                f"Your {name} skills in {folder} are written although org policy "
+                f"(enforcement: warn) {rules}."
+            )
         for name, packages in sorted(self.withheld.items()):
-            if name in said or name in self.denied:
+            if name in said:
                 continue
             said.add(name)
             folders = sorted({root for roots in packages.values() for root in roots})
@@ -158,69 +185,3 @@ class SharedRootVeto:
                 f"{WITHHELD_SHARED_ROOT} ({', '.join(folders)}) and the team does not "
                 f"deploy it there. {share_remedy(name)}"
             )
-
-
-def _skill_folder(target) -> str:
-    """The project folder *target* deploys skills to (``.claude/skills``)."""
-    return _primitive_folder(target, "skills")
-
-
-def _primitive_folder(target, primitive: str) -> str:
-    """The project folder *target* deploys *primitive* to, from its integrator map."""
-    mapping = target.primitives.get(primitive)
-    base = (getattr(mapping, "deploy_root", None) or target.root_dir or "").rstrip("/")
-    subdir = str(getattr(mapping, "subdir", "") or "").strip("/")
-    return f"{base}/{subdir}" if subdir else base
-
-
-def cross_read_denial(ctx, package_info, readers: frozenset[str]) -> str | None:
-    """Why org policy refuses a personal skill to the team harnesses reading its folder,
-    or ``None`` (#5955 D1). The policy owner judges each reader as if the skill's package
-    deployed there as a team dependency: compilation-target admission, then the
-    dependency allow and deny rules. No policy, or non-blocking enforcement, allows it.
-    The writer itself is judged upstream (#6862 clause 8).
-    """
-    fetch = getattr(ctx, "policy_fetch", None)
-    policy = getattr(fetch, "policy", None)
-    if policy is None or getattr(ctx, "no_policy", False):
-        return None
-    if getattr(policy, "enforcement", "block") != "block":
-        return None
-    from apm_cli.core.target_detection import EffectiveTargetDecision
-    from apm_cli.policy.policy_checks import (
-        _check_compilation_target,
-        _check_dependency_allowlist,
-        _check_dependency_denylist,
-    )
-
-    dependency = getattr(package_info, "dependency_ref", None)
-    refused: dict[str, list[str]] = {}
-    for reader in sorted(readers):
-        rules = [
-            (
-                "compilation.target",
-                _check_compilation_target(
-                    EffectiveTargetDecision(reader, "team reader").canonical_targets,
-                    policy.compilation,
-                ),
-            )
-        ]
-        if dependency is not None:
-            rules.append(
-                (
-                    "dependencies.allow",
-                    _check_dependency_allowlist([dependency], policy.dependencies),
-                )
-            )
-            rules.append(
-                ("dependencies.deny", _check_dependency_denylist([dependency], policy.dependencies))
-            )
-        for rule, result in rules:
-            if not result.passed:
-                refused.setdefault(rule, []).append(reader)
-    if not refused:
-        return None
-    named = "; ".join(
-        f"{rule} refuses it for your team's {', '.join(who)}" for rule, who in refused.items()
-    )
-    return f"a team harness reads that folder, and org policy {named}"
