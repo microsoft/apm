@@ -145,7 +145,13 @@ def test_frozen_global_install_from_warm_cache_uses_locked_source_pin(
         return
     # The caller owns executable trust through PATH: GitPython resolves git on
     # first import, which now happens inside the install, not at CLI startup.
-    native = {k: os.environ[k] for k in ("PATH", "PATHEXT", "SYSTEMROOT") if k in os.environ}
+    # SYSTEMDRIVE and ALLUSERSPROFILE: the ProgramData known folder expands from them;
+    # without them the machine policy location is unknown and refused (#6835).
+    native = {
+        k: os.environ[k]
+        for k in ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "ALLUSERSPROFILE")
+        if k in os.environ
+    }
     isolated = IsolatedApmEnvironment.create(tmp_path / "cached-codex", base_env=native)
     for key in list(os.environ):
         monkeypatch.delenv(key)

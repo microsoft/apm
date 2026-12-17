@@ -115,9 +115,10 @@ def active_explicit_policy_source() -> str | None:
 
 
 def explicit_source_needs_standalone_check(apm_package, project_root=None) -> bool:
-    """True when a named source (``--policy`` or a selected APM_POLICY_SOURCE), or an
-    admin policy layer, applies and no APM dependency gate will load it (no APM
-    dependencies): the caller must route it alone."""
+    """True when a named source (``--policy``, a selected APM_POLICY_SOURCE or,
+    at user scope, the policy-source key), or an admin policy layer, applies and
+    no APM dependency gate will load it (no APM dependencies): the caller must
+    route it alone."""
     if apm_package.has_any_apm_dependencies():
         return False
     if active_explicit_policy_source() is not None:
@@ -131,11 +132,12 @@ def explicit_source_needs_standalone_check(apm_package, project_root=None) -> bo
 
     from apm_cli.core.scope import policy_discovery_uses_git_remote
 
-    from .selected_source import selected_policy_source
+    from .selected_source import scope_selected_source, selected_policy_source
 
-    return selected_policy_source() is not None and (
-        project_root is None or policy_discovery_uses_git_remote(Path(project_root))
-    )
+    if project_root is None:
+        return selected_policy_source() is not None
+    user_scope = not policy_discovery_uses_git_remote(Path(project_root))
+    return scope_selected_source(user_scope=user_scope) is not None
 
 
 def _as_unavailable(result: PolicyFetchResult, label: str) -> PolicyFetchResult:

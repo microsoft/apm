@@ -567,6 +567,7 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
             logger.info(remedy, symbol="info")
         return
 
+    from apm_cli.install.trust_question import not_yet_asked
     from apm_cli.security.executables import (
         load_user_executables,
         prompt_executable_approval,
@@ -578,7 +579,7 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
     allow_exec, deny_exec = load_user_executables()
 
     updated = prompt_executable_approval(
-        ctx.blocked_executables,
+        not_yet_asked(ctx),
         allow_executables=allow_exec,
         recommend=recommend,
     )

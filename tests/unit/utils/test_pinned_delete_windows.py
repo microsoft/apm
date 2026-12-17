@@ -73,6 +73,71 @@ def test_an_unchanged_file_is_deleted_on_windows(tmp_path: Path) -> None:
     assert not target.exists()
 
 
+@pytest.mark.parametrize("replacement", ["directory", "link"])
+def test_a_receipted_file_replaced_by_another_entry_is_kept_on_windows(
+    tmp_path: Path, replacement: str
+) -> None:
+    """#6836 FYurY: ``missing`` is reserved for an absent entry. A directory or link
+    that took the receipted name is kept and named (``edited``), as on POSIX, so
+    its receipt and exclude line stay and the path never becomes stageable."""
+    target = tmp_path / ".github" / "instructions" / "mine.instructions.md"
+    target.parent.mkdir(parents=True)
+    if replacement == "directory":
+        target.mkdir()
+    else:
+        (tmp_path / "elsewhere.md").write_bytes(b"receipted bytes\n")
+        target.symlink_to(tmp_path / "elsewhere.md")
+
+    outcome = pinned_delete._retire_windows(
+        target, hashlib.sha256(b"receipted bytes\n").hexdigest()
+    )
+
+    assert outcome == "edited"
+    assert target.is_symlink() or target.is_dir()
+
+
+def test_an_absent_receipted_file_is_missing_on_windows(tmp_path: Path) -> None:
+    """Control: nothing at the receipted name reads as ``missing``."""
+    outcome = pinned_delete._retire_windows(tmp_path / "gone.md", "0" * 64)
+
+    assert outcome == "missing"
+
+
+def test_an_unchanged_file_is_deleted_when_the_path_stat_lags_the_handle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6868 (t4a Windows red): on NTFS a path stat may come from a lazily updated
+    directory entry. The recheck compares a handle stat with the handle stat the
+    token came from, so an unchanged file is retired, never kept as 'edited'."""
+    import os
+
+    target = tmp_path / "SKILL.md"
+    target.write_bytes(b"receipted bytes\n")
+    real_lstat = os.lstat
+
+    class _Stale:
+        def __init__(self, status: os.stat_result) -> None:
+            self._status = status
+
+        def __getattr__(self, name: str):
+            if name == "st_mtime_ns":
+                return self._status.st_mtime_ns - 1_000_000_000  # the lagging entry
+            return getattr(self._status, name)
+
+    def lagging_lstat(path, *args, **kwargs):
+        status = real_lstat(path, *args, **kwargs)
+        return _Stale(status) if os.fspath(path) == os.fspath(target) else status
+
+    monkeypatch.setattr(os, "lstat", lagging_lstat)
+
+    outcome = pinned_delete._retire_windows(
+        target, hashlib.sha256(b"receipted bytes\n").hexdigest()
+    )
+
+    assert outcome == "deleted"
+    assert not target.exists()
+
+
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
 def test_a_file_whose_metadata_cannot_be_read_is_kept_and_named_on_windows(
     tmp_path: Path,

@@ -6,7 +6,8 @@ trusted reader asks this module about every descriptor it checks: an ALLOW
 entry refuses (an administrator removes it with ``chmod -N``) unless it names a
 principal the walk already trusts (root, or an administrator group); DENY
 entries only take rights away. No extended ACL (``ENOENT``) and a volume without ACL
-support (``ENOTSUP`` / ``EOPNOTSUPP``) mean none; any other failure refuses.
+support (``ENOTSUP`` / ``EOPNOTSUPP``) mean none; the entry walk ends only on
+Darwin's ``EINVAL``; any other failure refuses.
 """
 
 from __future__ import annotations
@@ -41,12 +42,17 @@ def extended_acl_problem(fd: int, uids: frozenset[int], gids: frozenset[int]) ->
         code = ctypes.get_errno()
         if code in _NO_ACL:
             return None
-        return f"cannot have its access control list checked ({errno.errorcode.get(code, code)})"
+        return f"cannot have its access control list checked ({_name(code)})"
     try:
         entry = ctypes.c_void_p()
         tag = ctypes.c_int()
         which = _ACL_FIRST_ENTRY
-        while libc.acl_get_entry(acl, which, ctypes.pointer(entry)) == 0:
+        while True:
+            if libc.acl_get_entry(acl, which, ctypes.pointer(entry)) != 0:
+                code = ctypes.get_errno()
+                if code == errno.EINVAL:  # Darwin's documented end of the entries
+                    return None
+                return f"cannot have its access control list checked ({_name(code)})"
             which = _ACL_NEXT_ENTRY
             if libc.acl_get_tag_type(entry, ctypes.pointer(tag)) != 0:
                 return "has an access control entry that cannot be checked"
@@ -62,9 +68,12 @@ def extended_acl_problem(fd: int, uids: frozenset[int], gids: frozenset[int]) ->
                 "has an extended access control list that grants access to a "
                 "non-administrator; an administrator must remove it (chmod -N)"
             )
-        return None
     finally:
         libc.acl_free(acl)
+
+
+def _name(code: int) -> str:
+    return str(errno.errorcode.get(code, code))
 
 
 def _principal(libc, entry) -> tuple[int, int] | None:

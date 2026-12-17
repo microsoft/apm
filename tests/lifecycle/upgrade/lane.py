@@ -26,7 +26,11 @@ from pathlib import Path
 from apm_cli.utils.file_ops import robust_rmtree
 from tests.lifecycle.upgrade.worlds import World
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
-from tests.utils.lifecycle_evidence import OutputOracleError
+from tests.utils.lifecycle_evidence import (
+    OutputOracleError,
+    expect_output_violation,
+    output_violations,
+)
 
 SEQUENCE: tuple[tuple[str, ...], ...] = (
     ("install",),
@@ -48,6 +52,10 @@ _NOISE = (
 )
 
 
+#: The stderr line a seeded fault prints when it fires, before APM runs.
+FAULT_FIRED = "upgrade-lane: seeded fault fired"
+
+
 @dataclass(frozen=True)
 class Engine:
     """One APM build: a label (its version) and the argv that starts it."""
@@ -55,6 +63,8 @@ class Engine:
     label: str
     command: tuple[str, ...]
     env: Mapping[str, str] = field(default_factory=dict)
+    # A seeded engine: its fault may end the interpreter before APM prints anything.
+    seeded: bool = False
 
 
 @dataclass(frozen=True)
@@ -148,10 +158,19 @@ def run_command(world: World, engine: Engine, args: Sequence[str], env: Mapping[
         if name == "PYTHONPATH" and child.get(name):
             value = os.pathsep.join([value, child[name]])
         child[name] = value
+    # A command the seeded fault ended printed nothing of APM's, so JSON mode has no
+    # JSON to check: the fault is its finding, never an I6 one. A seeded command the
+    # fault did not end is held to I6 like any other.
+    fault = (
+        expect_output_violation("I6", reason="a seeded fault ends the interpreter before APM")
+        if engine.seeded
+        else contextlib.nullcontext()
+    )
     try:
-        result: CommandResult = _runner(engine).run(
-            full, scenario_id=f"upgrade-{world.name}-{engine.label}", cwd=world.cwd, env=child
-        )
+        with fault:
+            result: CommandResult = _runner(engine).run(
+                full, scenario_id=f"upgrade-{world.name}-{engine.label}", cwd=world.cwd, env=child
+            )
     except OutputOracleError as error:
         text = str(error)
         code = re.search(r"returncode=(-?\d+)", text)
@@ -163,8 +182,17 @@ def run_command(world: World, engine: Engine, args: Sequence[str], env: Mapping[
             snapshot(world.state_roots),
             oracle_error=text.splitlines()[1] if "\n" in text else text,
         )
+    unchecked = None
+    if engine.seeded and FAULT_FIRED not in result.stderr:
+        i6 = [v for v in output_violations(full, result, child) if v.law == "I6"]
+        unchecked = f"I6: {i6[0].message}" if i6 else None
     return Step(
-        tuple(args), result.returncode, result.stdout, result.stderr, snapshot(world.state_roots)
+        tuple(args),
+        result.returncode,
+        result.stdout,
+        result.stderr,
+        snapshot(world.state_roots),
+        oracle_error=unchecked,
     )
 
 
@@ -304,7 +332,7 @@ def candidate_findings(cell: Cell) -> list[str]:
 
     U1 compares with the state the producer wrote before its baseline run, so
     none of them depends on that run: a known producer refusal (#6332) never
-    hides them.
+    hides them, nor a later candidate step the producer refused to run.
     """
     from tests.lifecycle.upgrade import oracles
 
@@ -312,6 +340,7 @@ def candidate_findings(cell: Cell) -> list[str]:
     control = cell.control.step("install")
     out = oracles.u1_no_churn(cell.producer_state, upgraded)
     out += oracles.u3_candidate(cell.upgraded)
+    out += oracles.unreferenced_candidate(cell.baseline, cell.upgraded, cell.producer_state)
     if control.returncode != 0:
         # No reference without a successful fresh install: an error, never a pass.
         out.append(

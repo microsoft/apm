@@ -86,7 +86,7 @@
         "src/apm_cli/install/phases/lockfile_rekey.py",
         "src/apm_cli/install/phases/lockfile_commit_guard.py"
       ],
-      "guards": ["contracts-tooling-dependency-identity", "contracts-tooling-local-identity", "contracts-tooling-local-path-anchor", "contracts-tooling-policy-identity", "contracts-tooling-required-graph-routing", "contracts-tooling-marketplace-policy-source", "contracts-tooling-source-replacements", "contracts-tooling-update-plan-recorded-ref", "contracts-tooling-lock-commit-backstop"]
+      "guards": ["contracts-tooling-dependency-identity", "contracts-tooling-local-identity", "contracts-tooling-local-path-anchor", "contracts-tooling-policy-identity", "contracts-tooling-required-graph-routing", "contracts-tooling-marketplace-policy-source", "contracts-tooling-source-replacements", "contracts-tooling-update-plan-recorded-ref", "contracts-tooling-lock-commit-backstop", "contracts-tooling-recreated-root-proof-every-os"]
     },
     {
       "id": "native-lifecycle-evidence",
@@ -195,10 +195,11 @@
     {
       "id": "lockfile-write-authority",
       "decision": "When apm.lock.yaml reaches disk and which command may persist it: a closed writer set (install, install --mcp, local bundle install, lock, update, uninstall, prune, compile) commits the lockfile once per command; its first changed commit of the user-scope lockfile keeps the pair the command started from under $APM_HOME/previous/ (#6330)",
-      "owner": "deps/lockfile_write_authority.py (LockfileWriter, lockfile_writer, lockfile_exists, flush_lockfile_writes, commits_on_failure, remove_lockfile, restore_lockfile_bytes); deps/lockfile.py (LockFile.write stages, LockFile.read reads staged); deps/previous_user_state.py (capture, keep), called only from the commit point",
+      "owner": "deps/lockfile_write_authority.py (LockfileWriter, lockfile_writer, lockfile_exists, flush_lockfile_writes, commits_on_failure, remove_lockfile, restore_lockfile_bytes); deps/lockfile.py (LockFile.write stages, LockFile.read reads staged); deps/lockfile_pins.py (pin_local_skills: init --discover --apply pins local_path rows through LockFile.write under INIT, #6550); deps/previous_user_state.py (capture, keep), called only from the commit point",
       "selectors": [
         "src/apm_cli/deps/lockfile_write_authority.py",
         "src/apm_cli/deps/previous_user_state.py",
+        "src/apm_cli/deps/lockfile_pins.py",
         "src/apm_cli/install/phases/services.py",
         "src/apm_cli/deps/lockfile_extensions.py",
         "src/apm_cli/deps/lockfile_fields.py",
