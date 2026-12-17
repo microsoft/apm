@@ -464,10 +464,10 @@ def test_a_replayed_lock_row_is_judged_with_its_place_in_the_graph(
     import json
 
     from apm_cli.deps.lockfile import LockedDependency
-    from apm_cli.install.exec_gate import resolve_package_key
     from apm_cli.install.plan_admission import locked_exec_decision
     from apm_cli.models.apm_package import APMPackage, PackageInfo, PackageType
     from apm_cli.security.executables import build_exec_trust_context
+    from apm_cli.security.executables_support import build_approval_key
 
     root = tmp_path / "project" / "apm_modules" / "acme" / "clawd"
     (root / ".claude-plugin").mkdir(parents=True)
@@ -483,7 +483,7 @@ def test_a_replayed_lock_row_is_judged_with_its_place_in_the_graph(
         package_type=PackageType.MARKETPLACE_PLUGIN,
     )
     dep = LockedDependency(repo_url="acme/clawd", depth=depth)
-    key = resolve_package_key(info, dep.get_unique_key())
+    key = build_approval_key("clawd", "1.0.0")  # the gate's key for this package
     trust = build_exec_trust_context(
         policy=None, project_data={"executables": {"allow": {key: {"mcp": True}}, "deny": {}}}
     )
