@@ -86,27 +86,60 @@ def held_destinations(
     )
 
 
+_WRITE_SET = "mcp-write-set"
+
+
+def record_mcp_write_set(runtimes: Iterable[str] | None) -> None:
+    """Record the runtimes this command's MCP install writes to (its one resolution)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_WRITE_SET)
+    if memo is not None:
+        memo["runtimes"] = tuple(runtimes or ())
+
+
+def mcp_write_config(manifest: Any) -> dict | None:
+    """The config install resolves its MCP runtimes from: scripts and canonical targets."""
+    if manifest is None:
+        return None
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.models.apm_package import canonical_package_target_config
+
+    config: dict = {"scripts": getattr(manifest, "scripts", None) or {}}
+    try:
+        config.update(canonical_package_target_config(manifest))
+    except TargetResolutionError:
+        return None
+    return config
+
+
 def mcp_runtime_selection(
     project_root: Path,
     *,
     user_scope: bool,
     decision: Any = None,
     manifest: Any = None,
-    resolved: Any = None,
     exclude: str | None = None,
+    recorded: bool = False,
 ) -> tuple[str, ...] | None:
     """The runtimes a run writes MCP config to: the one source install and audit read (#6655).
 
     A target-less declaration holds its entry only where the run writes it. Install
-    passes the targets it *resolved* (detection, the scripts filter, gating). Audit
-    passes none: the same decision chain install runs without a ``--target`` flag
-    decides (apm.yml's targets, then ``apm config target``, then project
-    auto-detection), and install's own resolver turns it into the write set, read
-    only. None (the chain cannot decide, so that install stops before any cleanup)
-    reads as every runtime: no entry is ever promised away.
+    reads (*recorded*) the write set its MCP install resolved once this command
+    (:func:`record_mcp_write_set`). Audit resolves the same set read only and
+    silently, from install's inputs: the decision install's chain makes without a
+    ``--target`` flag (apm.yml's targets, then ``apm config target``, then project
+    auto-detection), its value as the explicit target, the canonical config of
+    *manifest*, and the deployment root as *project_root*. None (the chain cannot
+    decide, so that install stops before any cleanup) reads as every runtime: no
+    entry is ever promised away.
     """
-    if resolved is not None:
-        return tuple(resolved.runtimes or ())
+    if recorded:
+        from apm_cli.core.invocation_memo import invocation_memo
+
+        memo = invocation_memo(_WRITE_SET)
+        if memo and "runtimes" in memo:
+            return memo["runtimes"]
     if decision is None:
         from apm_cli.core.errors import TargetResolutionError
         from apm_cli.core.target_detection import resolve_effective_target_decision
@@ -122,25 +155,43 @@ def mcp_runtime_selection(
             )
         except TargetResolutionError:
             return None
-    from apm_cli.core.null_logger import NullCommandLogger
+    return _resolve_silently(project_root, decision, manifest, user_scope, exclude)
+
+
+class _Silent:
+    """A logger that says nothing: the read-only resolve must not announce targets."""
+
+    def __getattr__(self, _name: str) -> Any:
+        return lambda *args, **kwargs: None
+
+
+def _resolve_silently(
+    project_root: Path, decision: Any, manifest: Any, user_scope: bool, exclude: str | None
+) -> tuple[str, ...] | None:
+    import contextlib
+    import io
+
     from apm_cli.core.scope import InstallScope
     from apm_cli.integration.mcp_integrator_install import resolve_mcp_targets
 
+    sink = io.StringIO()
     try:
-        targets = resolve_mcp_targets(
-            runtime=None,
-            exclude=exclude,
-            apm_config=None,
-            project_root=project_root,
-            user_scope=user_scope,
-            explicit_target=None,
-            target_decision=decision,
-            scope=InstallScope.USER if user_scope else InstallScope.PROJECT,
-            logger=NullCommandLogger(),
-            verbose=False,
-            console=None,
-            materialize=False,
-        )
+        # The gate prints through the console itself; nothing reaches the user.
+        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+            targets = resolve_mcp_targets(
+                runtime=None,
+                exclude=exclude,
+                apm_config=mcp_write_config(manifest),
+                project_root=project_root,
+                user_scope=user_scope,
+                explicit_target=decision.value,
+                target_decision=decision,
+                scope=InstallScope.USER if user_scope else InstallScope.PROJECT,
+                logger=_Silent(),
+                verbose=False,
+                console=None,
+                materialize=False,
+            )
     except Exception:  # an unloadable manifest: that install stops too
         return None
     return tuple(targets.runtimes or ())

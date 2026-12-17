@@ -1939,7 +1939,7 @@ def run_baseline_checks(
             no_policy=no_policy,
             # The runtimes install selects, from the one source both read (#6655).
             selected_runtimes=mcp_runtime_selection(
-                project_root, user_scope=user_scope, manifest=manifest
+                deployment_root, user_scope=user_scope, manifest=manifest
             ),
         )
     )

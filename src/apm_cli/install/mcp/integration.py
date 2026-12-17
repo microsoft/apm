@@ -986,9 +986,8 @@ def run_mcp_integration(  # noqa: PLR0913
             target_decision=target_decision,
         )
         if pre_install_lock is not None and not frozen and runtime is None and not targeted:
-            run = (target_decision, resolved_targets)  # its target choice and MCP write set
             retire_unowned_mcp_writes(
-                lock_path, configs, project_root, user_scope, exclude, logger, *run
+                lock_path, configs, project_root, user_scope, exclude, logger, target_decision
             )
 
     if prepared.omission_view is not None and lockfile_exists(lock_path):
