@@ -11,6 +11,7 @@ known reason and turns green when the overlay lands.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -107,10 +108,6 @@ def test_a_personal_harness_gets_the_team_skill_and_names_its_source(tmp_path: P
     assert len(selection) == 1 and "cursor yours" in selection[0], (selection, args)
 
 
-@_known(
-    "an empty declared team set is refused as an empty targets list",
-    r"'targets:' in apm\.yml is empty",
-)
 def test_two_personal_harnesses_both_deploy_beside_an_empty_team_set(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world, declared=())
@@ -1337,6 +1334,98 @@ def test_a_personal_target_names_the_mcp_servers_it_does_not_get(
     assert text.count(line) == 1, args
     receipt = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
     assert not [p for p in receipt["receipt"]["files"] if "mcp" in p.lower()], args
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["install", "dry-run"])
+@pytest.mark.parametrize("harness", ["kiro", "cursor"])
+def test_a_detected_personal_harness_names_the_mcp_servers_it_does_not_get(
+    tmp_path: Path, harness: str, dry_run: bool
+) -> None:
+    # #6608 R9 on the implicit path: Bob names no --target; his detected harness is
+    # personal and gets the package's files but no MCP config, which the run names
+    # once, as it does for a personal --target.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+        "      command: /bin/true\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with an mcp server")
+    bob = world.dev("bob", harness=harness)
+
+    result = bob.apm("install", *(["--dry-run"] if dry_run else []))
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    if not dry_run:
+        oracles.harness_receives(bob, harness, ["review"], args=args)
+    text = " ".join((result.stdout + result.stderr).split())
+    assert text.count(f"MCP servers are not configured for {harness}:") == 1, args
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["install", "dry-run"])
+def test_a_personal_harness_without_mcp_to_withhold_gets_no_mcp_hint(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    # Control for #6608 R9: with no MCP dependency nothing is withheld from the
+    # personal harness, so neither the install nor its preview names MCP.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+
+    result = bob.apm("install", *(["--dry-run"] if dry_run else []))
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "MCP servers are not configured" not in result.stdout + result.stderr, args
+
+
+def _repo_state(dev: Dev) -> dict[str, str]:
+    """The checkout plus the overlay state git keeps: .git/info/exclude and .git/apm."""
+    state = dict(dev.snapshot())
+    git = dev.project / ".git"
+    for path in sorted([git / "info" / "exclude", *(git / "apm").rglob("*")]):
+        if path.is_file():
+            state[path.relative_to(dev.project).as_posix()] = hashlib.sha256(
+                path.read_bytes()
+            ).hexdigest()
+    return state
+
+
+@pytest.mark.parametrize("first_run", [True, False], ids=["first-run", "after-install"])
+def test_a_dry_run_naming_withheld_mcp_writes_nothing(tmp_path: Path, first_run: bool) -> None:
+    # #6926 (QL): the dry run makes the personal selection only to name withheld MCP;
+    # the checkout, .git/info/exclude and every .git/apm record stay byte-identical.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+        "      command: /bin/true\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with an mcp server")
+    bob = world.dev("bob", harness="cursor")
+    if not first_run:
+        assert bob.apm("install").returncode == 0
+    before = _repo_state(bob)
+
+    result = bob.apm("install", "--dry-run")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "MCP servers are not configured for cursor:" in result.stdout + result.stderr, args
+    assert _repo_state(bob) == before, args
 
 
 def test_a_personal_mcp_only_target_never_enters_the_team_lock(tmp_path: Path) -> None:
@@ -2675,6 +2764,7 @@ def test_force_still_refreshes_an_untracked_personal_rule_apm_wrote(tmp_path: Pa
     assert rule.read_bytes() != old and b"Also q." in rule.read_bytes(), args
 
 
+@pytest.mark.lifecycle_smoke  # pinned after the t4b #6840 regression (bisect 06d56868)
 @pytest.mark.parametrize("enforcement", ["block", "warn", "off"])
 def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(
     tmp_path: Path, enforcement: str
@@ -2755,6 +2845,7 @@ def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(
     assert len(named) == 1 and "unmanaged_files: deny" in named[0], (named, args)
 
 
+@pytest.mark.lifecycle_smoke  # pinned after the t4b #6840 regression (bisect 06d56868)
 @pytest.mark.parametrize("policy", ["none", "deny"])
 @pytest.mark.parametrize("copy", ["identical", "edited"])
 def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(
@@ -3005,6 +3096,7 @@ def test_a_package_move_rebinds_the_teams_unchanged_skill_to_the_new_owner(
     assert again.returncode == 0, (args, _args(bob, again))
 
 
+@pytest.mark.lifecycle_smoke  # pinned after the t4b #6840 regression (bisect 06d56868)
 @pytest.mark.parametrize("promote", ["targets-add", "manifest-edit"])
 def test_widening_the_team_skips_an_edited_personal_file_and_names_it_once(
     tmp_path: Path, promote: str
@@ -4489,6 +4581,11 @@ def test_an_edited_personal_copy_warned_before_a_pull_is_named_once_after_it(
     named = [line for line in output if "[!]" in line and rel in line]
     replaced = _said(result, _REPLACED)
     assert named == replaced and len(replaced) == int(edited), (named, args)
+    # The team's tracked file is never cleaned as APM's (t5a, data loss): not deleted,
+    # and no cleanup line names it.
+    assert bob.git("status", "--porcelain", "--", rel).stdout.strip() == "", args
+    cleaned = [line for line in output if "Cleaned" in line or line.strip() == f"- {rel}"]
+    assert not any(rel in line for line in cleaned), args
     again = bob.apm("install")
     output = (again.stdout + again.stderr).splitlines()
     assert again.returncode == 0, _args(bob, again)
@@ -4649,3 +4746,132 @@ def test_a_regular_file_at_the_state_folder_never_hangs_the_install(
     assert command[:2] == ["mv", str(state_dir)], (command, warned)
     assert command[2] == f"{state_dir}.bak", (command, warned)
     assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
+
+
+def _deployment_records_name(dev, rel: str) -> bool:
+    """Whether APM's deployment records for this clone (APM home) still name *rel*."""
+    receipts = dev.home / ".apm" / "deployment-receipts"
+    return any(rel in path.read_text(encoding="utf-8") for path in receipts.glob("*.json"))
+
+
+def test_a_replaced_personal_copy_never_erases_the_team_record_j29_retires_later(
+    tmp_path: Path,
+) -> None:
+    """t5a (QL condition 1, end to end): Bob's personal copy differs (his edit) when the
+    team adopts a harness rendering the same path and commits it with the lock. Bob's
+    install names the replaced copy and drops his claim, but never the TEAM deployment
+    record (the lock wins). When the team then drops the package, audit names the
+    leftover and Bob's install retires it (J29): no record was lost on the way."""
+    world = TeamWorld(tmp_path)
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    personal.write_text(personal.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    assert bob.apm("install").returncode == 0  # warns about the edited personal copy
+    team = "name: team\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+    ana.write("apm.yml", team + "dependencies:\n  apm:\n    - path: ./packages/review\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the team adds copilot, rendering the same path")
+    bob.pull()
+
+    adopted = bob.apm("install")
+
+    args = _args(bob, adopted)
+    assert adopted.returncode == 0, args
+    assert rel in (bob.project / "apm.lock.yaml").read_text(encoding="utf-8"), args
+    assert _deployment_records_name(bob, rel), ("the team record was erased", args)
+    committed = (ana.project / rel).read_text(encoding="utf-8")
+    ana.write("apm.yml", team)
+    assert ana.apm("install").returncode == 0
+    ana.write(rel, committed)  # the team drops the package but commits its file (J29)
+    ana.commit_push("the team drops the package and keeps the file")
+    bob.pull()
+
+    retired = bob.apm("install")
+
+    args = _args(bob, retired)
+    assert retired.returncode == 0, args
+    assert not (bob.project / rel).exists(), args
+    assert f" D {rel}" in bob.git("status", "--porcelain").stdout.splitlines(), args
+    folder = rel.rsplit("/", 1)[0]
+    named = [line for line in (retired.stdout + retired.stderr).splitlines() if folder in line]
+    assert len(named) == 1, args
+
+
+_MCP_DEP = (
+    "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+    "      command: /bin/true\n"
+)
+
+
+def _team_with_mcp(world: TeamWorld, *, package: bool) -> None:
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    apm = ""
+    if package:
+        ana.write("packages/review/SKILL.md", _SKILL)
+        apm = "  apm:\n    - path: ./packages/review\n"
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n{apm}{_MCP_DEP}",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with an mcp server")
+
+
+def test_an_unreadable_record_never_aborts_the_dry_run(tmp_path: Path) -> None:
+    # #6926 review (dry_run.py:332): an MCP-only team has no package preview, so the
+    # dry run's personal selection was the first reader of a malformed record and
+    # aborted the command. The record is checked through its owner: named once, the
+    # personal selection skipped, and the team plan still renders.
+    world = TeamWorld(tmp_path)
+    _team_with_mcp(world, package=False)
+    bob = world.dev("bob", harness="cursor")
+    state = _corrupt_record(bob, _CORRUPT["invalid-json"])
+
+    result = bob.apm("install", "--dry-run")
+
+    args = _args(bob, result)
+    warned = _warned(result)
+    assert result.returncode == 0, args
+    assert len(warned) == 1 and "harness-overlay.json" in warned[0], (warned, args)
+    assert "lit" in result.stdout, args
+    assert "MCP servers are not configured" not in result.stdout + result.stderr, args
+    assert state.read_bytes() == _CORRUPT["invalid-json"], args
+
+
+@pytest.mark.parametrize("frozen", [True, False], ids=["frozen", "unfrozen"])
+def test_a_frozen_dry_run_promises_no_withholding_the_frozen_run_skips(
+    tmp_path: Path, frozen: bool
+) -> None:
+    # #6926 review (dry_run.py:337): --frozen detects no personal harness (T7), so its
+    # preview must not name MCP withheld from one; the unfrozen preview still does.
+    world = TeamWorld(tmp_path)
+    _team_with_mcp(world, package=True)
+    bob = world.dev("bob", harness="cursor")
+
+    result = bob.apm("install", "--dry-run", *(["--frozen"] if frozen else []))
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    text = " ".join((result.stdout + result.stderr).split())
+    assert text.count("MCP servers are not configured for cursor:") == (0 if frozen else 1), args
+
+
+def test_an_unreadable_record_is_named_once_when_a_quiet_preview_read_it_first(
+    tmp_path: Path,
+) -> None:
+    # #6926 review (dry_run.py:339): with a package, the hook-retirement preview reads
+    # the record first under a silent logger. It must not use up the "named once"
+    # latch: the dry run still names the unreadable record, exactly once.
+    world = TeamWorld(tmp_path)
+    _team_with_mcp(world, package=True)
+    bob = world.dev("bob", harness="cursor")
+    _corrupt_record(bob, _CORRUPT["invalid-json"])
+
+    result = bob.apm("install", "--dry-run")
+
+    args = _args(bob, result)
+    unreadable = [ln for ln in _warned(result) if "harness-overlay.json" in ln]
+    assert result.returncode == 0, args
+    assert len(unreadable) == 1, (unreadable, args)
+    assert "MCP servers are not configured" not in result.stdout + result.stderr, args

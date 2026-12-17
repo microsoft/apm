@@ -110,7 +110,7 @@ def test_install_and_both_gates_agree_on_a_tracked_team_orphan(tmp_path: Path) -
     "then", ["once", "reinstall", "harness-removed", "harness-removed-replays"]
 )
 def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path, then: str) -> None:
-    # Negative control (8eXZ): Bob's cursor-only skill on the shared .agents/skills
+    # Negative control (8eXZ): Bob's cursor-only skill in .agents/skills is his personal
     # output; force-added to git it is the team's, never retired, however many installs
     # follow and after Bob drops cursor (Copilot on #6886: the claim survives personal
     # retirement). [harness-removed] is the red-first case; [once] and [reinstall] are
@@ -156,3 +156,51 @@ def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path, then
         # The adopted file's claim is not pending personal work: once cursor is
         # retired, the next install replays fast (Copilot on #6923).
         assert "full run (personal harness set changed)" not in runs[-1].stderr, args
+
+
+@pytest.mark.parametrize("history", ["replaced-then-restored", "untracked-control"])
+def test_a_personal_copy_git_replaced_then_restored_is_never_deleted_as_apms(
+    tmp_path: Path, history: str
+) -> None:
+    # Copilot on #6923 (receipt_orphans:474, QL-routed to #6934): git replaces Bob's personal
+    # copy with a file the team commits, so APM drops his receipt; the deployment record
+    # must go in the same handoff. When git later restores the bytes APM first wrote and
+    # the team drops the package, the team's tracked file is never deleted as APM's.
+    # Negative control: an APM-owned, untracked personal copy is still retired.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/kit/apm.yml", "name: kit\nversion: 1.0.0\n")
+    ana.write("packages/kit/.apm/skills/review/SKILL.md", _skill("review"))
+    ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [cursor]\n")
+    ana.write("packages/solo/.apm/skills/solo/SKILL.md", _skill("solo"))
+    team = "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n"
+    ana.write("apm.yml", team + "    - path: ./packages/kit\n    - path: ./packages/solo\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    rel = ".agents/skills/solo/SKILL.md"
+    solo = bob.project / rel
+    assert first.returncode == 0 and solo.is_file(), _args(first)
+    original = solo.read_text(encoding="utf-8")
+    runs = [first]
+    if history == "replaced-then-restored":
+        ana.write(rel, "---\nname: solo\ndescription: Team\n---\nThe team's own solo.\n")
+        ana.commit_push("the team commits its own solo skill at that path")
+        bob.pull()
+        runs.append(bob.apm("install"))  # names the replacement; the receipt goes
+        ana.write(rel, original)  # git restores the bytes APM first wrote
+    ana.write("apm.yml", team + "    - path: ./packages/kit\n")
+    ana.commit_push("the team drops solo")
+    bob.pull()
+
+    final = bob.apm("install")
+
+    args = tuple(_args(run) for run in (*runs, final))
+    assert all(run.returncode == 0 for run in (*runs, final)), args
+    if history == "untracked-control":
+        assert not solo.exists(), args
+        return
+    assert solo.is_file() and solo.read_text(encoding="utf-8") == original, args
+    assert bob.git("ls-files", "--error-unmatch", rel).returncode == 0, args

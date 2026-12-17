@@ -28,7 +28,7 @@ def _skill(name: str) -> str:
 
 
 def test_a_malformed_receipt_row_keeps_every_force_added_claim(tmp_path: Path) -> None:
-    from apm_cli.core.receipt_orphans import _force_added_personal
+    from apm_cli.install.overlay_pull_risk import cleanup_keeps
 
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
@@ -46,13 +46,13 @@ def test_a_malformed_receipt_row_keeps_every_force_added_claim(tmp_path: Path) -
     first = bob.apm("install")
     assert first.returncode == 0 and (bob.project / _SOLO).is_file(), first.stderr
     bob.git("add", "-f", _SOLO)
-    assert _force_added_personal(bob.project, [_SOLO]) == {_SOLO}
+    assert cleanup_keeps(bob.project, [_SOLO]) == {_SOLO}
     state = bob.project / ".git" / "apm" / "harness-overlay.json"
     data = json.loads(state.read_text(encoding="utf-8"))
     next(iter(data["receipt"]["files"].values())).pop("sha256")
     state.write_text(json.dumps(data), encoding="utf-8")
 
-    kept = _force_added_personal(bob.project, [_SOLO])
+    kept = cleanup_keeps(bob.project, [_SOLO])
 
     assert kept == {_SOLO}, kept
 

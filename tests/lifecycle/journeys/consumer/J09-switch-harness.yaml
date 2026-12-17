@@ -56,13 +56,51 @@ steps:
     exit: 0
     files: []
     key_lines: ["[i] Deployed files verified against apm.lock.yaml."]
-known_cells:
+  # Steps 6-8 (#6613, req-mf-030 (d)): an empty team set whose merge hook cannot be
+  # disabled stops the migration, and the printed retry finishes it (#6277 lane 3).
+  - n: 6
+    edit:
+      - {replace: apm.yml, old: "  - cursor\n", new: "  - cursor\n  - claude\n"}
+      - {replace: apm.yml, old: "    - acme/live-kit#main\n", new: "    - acme/live-kit#main\n    - {git: lifecycle/p-exec, ref: v1.0.0, targets: [claude]}\n"}
+    run: [apm install]
+    exit: 0
+    files: [apm.lock.yaml, apm_modules/, .claude/rules/live.md, .claude/skills/live/SKILL.md, .claude/settings.json, .claude/apm-hooks.json, .mcp.json, .cursor/mcp.json]
+    key_lines: ["[i] Targets: claude, copilot, cursor  (source: apm.yml)"]
+  - n: 7
+    edit:
+      - {append: .claude/settings.json, text: "APM-JOURNEY-CORRUPT"}
+    run: [apm targets remove claude copilot cursor]
+    exit: 1
+    note: a refused migration changes nothing; apm.yml keeps its team targets
+    files: []
+    key_lines: ["Fix the hook settings above, then run: apm targets remove claude copilot cursor"]
+    forbidden_lines: ["then run: apm install"]
+  # Step 8 runs the retry step 7 printed, once the settings file is fixed.
+  - n: 8
+    edit:
+      - {replace: .claude/settings.json, old: "APM-JOURNEY-CORRUPT", new: ""}
+    hint:
+      from: 7
+      advice: apm targets remove <a> <b> <c>
+      values: {<a>: claude, <b>: copilot, <c>: cursor}
+      outcome: {absent: [.claude/skills/live/SKILL.md], lacks: {.claude/settings.json: [echo p-exec]}}
+    run: [apm targets remove claude copilot cursor, apm audit]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, .agents/skills/live/SKILL.md, .claude/apm-hooks.json, .claude/rules/live.md, .claude/settings.json, .claude/skills/live/SKILL.md, .cursor/rules/live.mdc, .github/instructions/live.instructions.md]
+    key_lines:
+      - "Disabled APM's hooks in .claude/settings.json: no team harness uses them now"
+      - "Team targets in apm.yml: none (the team commits no harness files)"
 harness_variants:
   targets: [pi]
   replace:
     "  - cursor\n": "  - {harness}\n"
     "copilot, cursor": "copilot, {harness}"
+    "copilot cursor": "copilot {harness}"
+    ".cursor/mcp.json": ".{harness}/mcp.json"
   steps:
     # The skill already sits in the shared skills dir copilot deployed; nothing new lands, not even a lock row.
     2:
       files: []
+    # So the migration retires no pi-only rule: the cursor rule never existed here.
+    8:
+      files: [apm.yml, apm.lock.yaml, .agents/skills/live/SKILL.md, .claude/apm-hooks.json, .claude/rules/live.md, .claude/settings.json, .claude/skills/live/SKILL.md, .github/instructions/live.instructions.md]

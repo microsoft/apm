@@ -177,3 +177,25 @@ def test_partial_requirement_is_reported_and_still_needs_behavioral_coverage(mon
         "req-zz-001 is reported partial with only text/shape tests; "
         "report it text-only or bind a behavioral test"
     ]
+
+
+def test_a_red_cell_beside_a_green_one_is_partial(monkeypatch, tmp_path):
+    """A requirement whose behavioral cells mix passing and xfail is partial, never active."""
+    rows = [
+        {"test_nodeid": "t.py::test_green", "status": "active", "kind": BEHAVIORAL},
+        {"test_nodeid": "t.py::test_red", "status": "xfail", "kind": BEHAVIORAL},
+    ]
+    monkeypatch.setattr(
+        gen_statement,
+        "load_requirements",
+        lambda: [Requirement("req-zz-004", "MUST", "1", "consumer")],
+    )
+    monkeypatch.setattr(gen_statement, "_ensure_coverage", lambda: {"req-zz-004": rows})
+    monkeypatch.setattr(gen_statement, "_extract_waivers", dict)
+    monkeypatch.setattr(gen_statement, "PARTIAL_CONFORMANCE", {})
+
+    statement = tmp_path / "CONFORMANCE.json"
+    statement.write_text(json.dumps(gen_statement.build_json()), encoding="ascii")
+
+    entry = json.loads(statement.read_text(encoding="ascii"))["requirements"][0]
+    assert entry["status"] == "partial"

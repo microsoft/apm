@@ -1881,8 +1881,9 @@ def _install_apm_packages(ctx, outcome):
 
             preview_declared_policy(ctx, prospective_plan, logger, apm_package)
 
-        from apm_cli.install.presentation.dry_run import render_and_exit
+        from apm_cli.install.presentation.dry_run import preview_personal_mcp, render_and_exit
 
+        preview_personal_mcp(ctx, apm_package, logger, should_install_mcp)
         render_and_exit(
             logger=logger,
             plan=prospective_plan,
