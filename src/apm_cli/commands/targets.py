@@ -22,6 +22,7 @@ import click
 
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
+from apm_cli.install.helpers.gitattributes import keeps_generated_marking
 from apm_cli.install.locking import serialized_lifecycle
 
 
@@ -420,6 +421,8 @@ def _put_manifest_back(original: bytes) -> bool:
     return False
 
 
+# The migration retires the team's records, so the .gitattributes block follows them (G1 S5).
+@keeps_generated_marking
 @lockfile_writer(LockfileWriter.TARGETS)
 def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
     """The empty team's migration (req-mf-030 (d)): retire what the lockfile recorded.
@@ -428,6 +431,7 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
     rerunning this removal migrates it; ``apm install`` would not (req-mf-030 (c)).
     """
     from apm_cli.core.command_logger import CommandLogger
+    from apm_cli.core.team_targets import requested_team_targets
     from apm_cli.install.empty_team import HookRetirementError, retire_team_outputs
     from apm_cli.install.transaction import ApplyRestoreIncomplete
     from apm_cli.utils.console import _rich_error, _rich_info, _rich_warning
@@ -435,8 +439,8 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
 
     diagnostics = DiagnosticCollector()
     try:
-        deleted, kept, hook_files = retire_team_outputs(
-            Path.cwd(), diagnostics, CommandLogger("targets remove")
+        deleted, kept, hook_files, kept_compiled = retire_team_outputs(
+            Path.cwd(), diagnostics, CommandLogger("targets remove"), requested_team_targets(names)
         )
     except BaseException as exc:
         # The migration journal already put every other file back (all or nothing).
@@ -484,3 +488,5 @@ def _retire_team_outputs(names: Iterable[str], original: bytes | None) -> None:
         _rich_warning(
             kept_note(path, "it changed since APM deployed it", "Delete it, or keep it as yours.")
         )
+    for path, why, next_step in kept_compiled:  # Law A: an edited or hand-written file stays
+        _rich_warning(kept_note(path, why, next_step))
