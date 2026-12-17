@@ -153,7 +153,7 @@ def test_a_team_install_that_cannot_save_its_pull_risk_record_never_refuses_afte
 _REFUSED_TARGET_WRITES = KnownFailure(
     "#5955",
     "a policy-refused install --target writes the overlay record and the exclude block",
-    r"Law C: refused install --target cursor \(exit 1\) wrote .*\.git/apm/harness-overlay\.json",
+    r"Law C: refused install \(exit 1\) wrote .*\.git/apm/harness-overlay\.json",
     raises=LawCViolation,
 )
 

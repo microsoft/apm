@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.lifecycle import oracles
+from tests.lifecycle import driver, law_c, oracles
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
@@ -159,3 +159,95 @@ def test_a_refusal_that_records_a_replayable_verdict_is_red(
 def test_a_refusal_may_drop_a_verdict(tmp_path: Path) -> None:
     """Negative control: removing or invalidating a verdict entry is fail-safe."""
     assert _law_c(_World(tmp_path), _dropped_verdict, 1, "[x] refused") == []
+
+
+# QL rulings on Law C's first full-suite run: APM may create its empty home and cache
+# roots (A1); a kept-edit install's I7-X2 contract covers its lockfile and receipt (B).
+_KEPT = "[!] Kept .github/skills/s/SKILL.md: edited since install\n"
+
+
+def _empty_apm_roots(world: _World) -> None:
+    for folder in (".apm", ".apm-local", ".cache/apm"):
+        (world.home / folder).mkdir(parents=True)
+
+
+def test_a_refusal_may_create_the_empty_apm_home_and_cache_roots(tmp_path: Path) -> None:
+    assert _law_c(_World(tmp_path), _empty_apm_roots, 1, "[x] refused") == []
+
+
+def _file_in_cache(world: _World) -> None:
+    _empty_apm_roots(world)
+    (world.home / ".cache" / "apm" / "entry").write_text("x", encoding="utf-8")
+
+
+def _empty_dir_elsewhere(world: _World) -> None:
+    (world.home / ".config" / "apm").mkdir(parents=True)
+
+
+def _bare_cache_parent(world: _World) -> None:
+    (world.home / ".cache").mkdir()
+
+
+@pytest.mark.parametrize(
+    ("write", "hit"),
+    [
+        (_file_in_cache, "home:.cache/apm/entry"),
+        (_empty_dir_elsewhere, "home:.config/apm"),
+        (_bare_cache_parent, "home:.cache"),
+    ],
+    ids=["file-under-a-root", "empty-dir-elsewhere", "cache-parent-alone"],
+)
+def test_only_empty_apm_roots_are_exempt(tmp_path: Path, write, hit: str) -> None:
+    found = _law_c(_World(tmp_path), write, 1, "[x] refused")
+
+    assert found is not None and len(found) == 1, found
+    assert hit in found[0], found
+
+
+def _lockfile_and_receipt(world: _World) -> None:
+    (world.project / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    _receipt(world)
+
+
+def test_a_kept_install_with_no_writes_may_record_its_lockfile_and_receipt(
+    tmp_path: Path,
+) -> None:
+    """I7-X2: a Kept line with zero writes is a contract (an empty set), not no Kept line."""
+    assert _law_c(_World(tmp_path), _lockfile_and_receipt, 1, _KEPT) == []
+
+
+def test_without_a_kept_line_the_lockfile_and_receipt_are_red(tmp_path: Path) -> None:
+    found = _law_c(_World(tmp_path), _lockfile_and_receipt, 1, "[x] refused")
+
+    assert found is not None and len(found) == 1, found
+    assert "project:apm.lock.yaml" in found[0] and "deployment-receipts/r.json" in found[0]
+
+
+def test_the_driver_message_never_echoes_command_arguments(tmp_path: Path) -> None:
+    """A violation names the command, never its arguments (they may carry credentials)."""
+    world = _World(tmp_path)
+    roots = {"project": world.project, "home": world.home}
+    before = law_c.capture(roots)
+    _overlay(world)
+    after = law_c.capture(roots)
+    secret = "https://user:s3cr3t@example.com/repo"
+    result = CommandResult(("apm", "install", secret), 1, "[x] refused", "", world.project)
+
+    with pytest.raises(law_c.LawCViolation) as raised:
+        driver._judge_law_c(("install", secret), result, before, after)
+
+    assert str(raised.value).startswith("Law C: refused install (exit 1) wrote"), raised.value
+    assert "s3cr3t" not in str(raised.value)
+
+
+def test_the_driver_judges_the_empty_apm_roots_as_the_oracle_does(tmp_path: Path) -> None:
+    world = _World(tmp_path)
+    roots = {"project": world.project, "home": world.home}
+    before = law_c.capture(roots)
+    _empty_apm_roots(world)
+    empty = law_c.capture(roots)
+    (world.home / ".apm-local" / "state").write_text("x", encoding="utf-8")
+    written = law_c.capture(roots)
+
+    assert law_c.unexempt(before, empty) == []
+    assert law_c.unexempt(before, written) == ["home:.apm-local", "home:.apm-local/state"]

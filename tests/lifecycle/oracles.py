@@ -1772,16 +1772,17 @@ def refusal_writes(
     observed = isinstance(before, Observation) and isinstance(after, Observation)
     homes = (before.apm_home, after.apm_home) if observed else (None, None)
     report = _requested_report(result.command)
-    kept = _i7_x2_kept_writes(op, result) or frozenset()
+    kept = _i7_x2_kept_writes(op, result)
     retirement = _i7_x1_retirement(before, after, model) if observed and model else None
     if observed and model and retirement is None and kept:
         retirement = _i7_x2_retirement(before, after, model, kept)
-    allowed = {f"project:{path}" for path in kept} | ({"project:apm.lock.yaml"} if kept else set())
+    allowed = law_c.kept_contract(kept) | law_c.empty_apm_dirs(dict(_artifacts(after).snapshots))
     return [
         f"{root_id}:{path}"
         for root_id, path, change in _c_writes(_artifacts(before), _artifacts(after), homes)
         if not law_c.exempt(root_id, path, report, change)
         and f"{root_id}:{path}" not in allowed
+        and not (kept is not None and law_c.kept_receipt(root_id, path))
         and not _within_retirement(f"{root_id}:{path}", retirement or frozenset())
         and not (retirement and _RETIREMENT_BOOKKEEPING in path)
     ]

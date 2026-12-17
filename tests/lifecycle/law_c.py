@@ -33,6 +33,13 @@ PER_PROCESS_NAMES = frozenset({".apm-lifecycle.lock", "last_version_check", "dev
 _VERDICT_STORE = ("verdicts", "verdict.key")
 # APM's own state under .git; everything else there is git's.
 _GIT_APM_STATE = (".git/apm", ".git/info/exclude")
+# APM's home and cache roots in HOME (QL A1): a run may create them EMPTY; one file
+# under any of them is a write. ``.cache`` counts only as the parent of ``.cache/apm``.
+_APM_HOME_DIRS = (".apm", ".apm-local", ".cache/apm")
+_CACHE_PARENT = ".cache"
+# The I7-X2 contract (QL B): an install that kept a user edit records what it wrote in
+# the lockfile and in a deployment receipt.
+_KEPT_RECEIPTS = ".apm/deployment-receipts"
 
 Capture = Mapping[str, ArtifactSnapshot]
 
@@ -75,6 +82,45 @@ def exempt(root_id: str, path: str, report: str | None = None, change: str = "ch
     return report is not None and root_id == "project" and path == report
 
 
+def empty_apm_dirs(after: Capture) -> frozenset[str]:
+    """``home:<dir>`` for each APM home or cache root that holds no file at all."""
+    home = after.get("home")
+    if home is None:
+        return frozenset()
+    entries = {entry.relative_path: entry.kind for entry in home.entries}
+
+    def empty(folder: str) -> bool:
+        return entries.get(folder) == "directory" and not any(
+            path.startswith(folder + "/") for path in entries
+        )
+
+    found = {folder for folder in _APM_HOME_DIRS if empty(folder)}
+    under_cache = {path for path in entries if path.startswith(_CACHE_PARENT + "/")}
+    # An empty .cache/apm and nothing else under .cache: never an empty .cache alone.
+    if (
+        entries.get(_CACHE_PARENT) == "directory"
+        and ".cache/apm" in found
+        and under_cache == {".cache/apm"}
+    ):
+        found.add(_CACHE_PARENT)
+    return frozenset(f"home:{folder}" for folder in found)
+
+
+def kept_contract(kept: frozenset[str] | None) -> frozenset[str]:
+    """The I7-X2 contract writes as ``root:path``: none without a Kept line (None),
+    else the files the install wrote (possibly none) and the lockfile recording them."""
+    if kept is None:
+        return frozenset()
+    return frozenset({f"project:{path}" for path in kept} | {"project:apm.lock.yaml"})
+
+
+def kept_receipt(root_id: str, path: str) -> bool:
+    """The deployment receipt of a kept install's writes (part of its I7-X2 contract)."""
+    if root_id == "home":
+        return _within(path, _KEPT_RECEIPTS) or path == ".apm"
+    return root_id == "apm_home" and _within(path, "deployment-receipts")
+
+
 def writes(before: Capture, after: Capture) -> list[tuple[str, str, str]]:
     """Every raw entry change, ``(root id, path, added|removed|changed)``."""
     changed: list[tuple[str, str, str]] = []
@@ -96,13 +142,16 @@ def unexempt(
     before: Capture,
     after: Capture,
     report: str | None = None,
-    allowed: frozenset[str] = frozenset(),
+    kept: frozenset[str] | None = None,
 ) -> list[str]:
     """Law C's findings: ``root:path`` for every write no exemption covers."""
+    allowed = kept_contract(kept) | empty_apm_dirs(after)
     return [
         f"{root_id}:{path}"
         for root_id, path, change in writes(before, after)
-        if not exempt(root_id, path, report, change) and f"{root_id}:{path}" not in allowed
+        if not exempt(root_id, path, report, change)
+        and f"{root_id}:{path}" not in allowed
+        and not (kept is not None and kept_receipt(root_id, path))
     ]
 
 
@@ -135,6 +184,8 @@ def capture(roots: Mapping[str, Path]) -> dict[str, ArtifactSnapshot]:
 
 
 def message(op: str, result: CommandResult, found: Iterable[str]) -> str:
+    """The violation text. *op* is the command name only: never its arguments, which
+    may carry credentials the output tests must never see (QL A1)."""
     listed = list(found)
     more = f" (+{len(listed) - 12} more)" if len(listed) > 12 else ""
     return f"refused {op} (exit {result.returncode}) wrote {listed[:12]}{more}"
