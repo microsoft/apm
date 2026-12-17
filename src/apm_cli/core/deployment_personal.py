@@ -40,6 +40,8 @@ def adopt_personal_receipts(
     """
     from apm_cli.install.deployed_paths import deployed_path_entry, skill_dir_entry
 
+    from .deployment_rebind import rebind_to_lock
+
     if session is None or not claims or session.verify_only:
         return frozenset()
     adopted: set[str] = set()
@@ -71,7 +73,7 @@ def adopt_personal_receipts(
             # The lock claims the path for another owner or other bytes: it wins (#5955 (4)).
             # An unedited copy is APM's own write, a baseline the deploy may replace; an
             # edited one keeps today's refusal or warning.
-            if not held or not _yield_to_lock(session, key, value, record, locked):
+            if not held or not rebind_to_lock(session, key, value, record, locked):
                 continue
         elif held or (locked and kept is not None):
             # An edited copy of a locked path is still this clone's write: bound, the
@@ -92,21 +94,6 @@ def adopt_personal_receipts(
         for folder in skill_dir_entry(path, session.root, record.locator.target, targets):
             folders[folder] = folders.get(folder, True) and (held or not _not_absent(path))
     return frozenset(adopted | {folder for folder, apm in folders.items() if apm})
-
-
-def _yield_to_lock(session: Any, key: str, value: str, record: Any, locked: list) -> bool:
-    """Rebind this clone's unedited receipt *record* to the lock's claim on *value*, under
-    the lock's owner, so the deploy trusts its bytes as a baseline and replaces them."""
-    import dataclasses
-
-    owner = locked[0].active_owner
-    if owner not in session._valid_owners:
-        return False
-    session._records[key] = dataclasses.replace(record, owners=(owner,), active_owner=owner)
-    session._claims[value] = locked
-    session._bindings[key] = [owner, session._claim_signature(value)]
-    session._migrated[key], session._dirty = value, True
-    return True
 
 
 def _not_absent(path: Path) -> bool:

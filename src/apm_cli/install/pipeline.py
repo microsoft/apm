@@ -150,6 +150,7 @@ def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSess
         DeploymentMaterializationSession,
         retire_receipts_of_missing_projects,
     )
+    from apm_cli.core.deployment_rebind import rebind_moved_owners
     from apm_cli.integration.skill_adoption import locked_skill_sources
 
     from .phases import integrate as _integrate_phase
@@ -165,6 +166,7 @@ def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSess
         session.locked_sources = locked
         session.verify_only = InstallService.frozen_disposition(ctx).replay
         session.admit_proven_renames()
+        rebind_moved_owners(session)  # a package moved: unchanged bytes follow the lock
         ctx.old_local_deployed = session.adopt_root_receipts(ctx.old_local_deployed, ctx.targets)
         retire_receipts_of_missing_projects()
     try:
