@@ -522,6 +522,9 @@ def run(ctx: InstallContext) -> None:
     from apm_cli.install.harness_overlay import select_personal_targets
 
     select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER)
+    from apm_cli.install.target_hints import gate_personal_targets
+
+    gate_personal_targets(ctx, target_decision.value if target_decision.from_flag else None)
 
     # ------------------------------------------------------------------
     # Deprecation warning for legacy '--target agents' alias (cli-review §1)

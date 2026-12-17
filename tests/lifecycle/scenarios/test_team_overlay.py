@@ -2225,6 +2225,38 @@ def test_a_personal_output_force_added_to_git_is_never_overwritten(
     assert staged not in " ".join(_tree_personal(result.stdout)), args
 
 
+def test_a_tracked_receipted_leftover_is_kept_by_install_and_by_both_gates(
+    tmp_path: Path,
+) -> None:
+    # #6608 FSN1l (I3): the team drops the package but commits its skill file as its
+    # own. Bob's receipt still proves APM wrote those bytes; install keeps the file
+    # git tracks, so audit --ci and install --frozen must not report it as an orphan
+    # that only another install could clear.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    skill = ".claude/skills/review/SKILL.md"
+    kept = (bob.project / skill).read_text(encoding="utf-8")
+    ana.write("apm.yml", "name: team\nversion: 1.0.0\ntargets: [claude]\n")
+    assert ana.apm("install").returncode == 0
+    ana.write(skill, kept)
+    ana.commit_push("the team keeps the review skill as its own file")
+    bob.pull()
+
+    installed = bob.apm("install")
+    audited = bob.apm("audit", "--ci")
+    frozen = bob.apm("install", "--frozen")
+
+    args = tuple(_args(bob, result) for result in (installed, audited, frozen))
+    assert installed.returncode == 0, args
+    assert (bob.project / skill).read_text(encoding="utf-8") == kept, args
+    assert audited.returncode == 0 and skill not in audited.stdout, args
+    assert frozen.returncode == 0 and skill not in frozen.stdout + frozen.stderr, args
+    assert (bob.project / skill).read_text(encoding="utf-8") == kept, args
+
+
 def test_a_team_force_install_overwrites_when_git_cannot_say(tmp_path: Path) -> None:
     # QL ruling: team writes never consulted git tracking, so in the unknown state a
     # team --force (copilot on the shared root) still overwrites, as on main.
@@ -2324,6 +2356,14 @@ def test_a_personal_force_install_keeps_a_tracked_sub_skill(
     args = _args(bob, result)
     assert skill.read_bytes() == team_bytes, args
     lines = (result.stdout + result.stderr).splitlines()
+    if git_state == "no-git":
+        # #6608 security (QL): with no git the exclude block cannot be located, so every
+        # personal write is withheld up front, named once; nothing claims a write.
+        named = [ln for ln in lines if "[!]" in ln and "Not writing your personal files" in ln]
+        assert len(named) == 1 and "could not locate" in named[0], (named, args)
+        assert "personal file -> .agents/skills/foo-skill" not in result.stdout, args
+        assert _summary_personal(result.stdout) == 0, args
+        return
     if route == "parent" and git_state != "healthy":
         # Rule (e), QL: with tracking unknown the package's own skill folder is withheld
         # first, so the sub-skill is never reached; nothing claims it was written.
@@ -2430,7 +2470,10 @@ def test_force_still_refreshes_an_untracked_personal_rule_apm_wrote(tmp_path: Pa
     assert rule.read_bytes() != old and b"Also q." in rule.read_bytes(), args
 
 
-def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(tmp_path: Path) -> None:
+@pytest.mark.parametrize("enforcement", ["block", "warn"])
+def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(
+    tmp_path: Path, enforcement: str
+) -> None:
     # #6608 R17c (J, QL F-B): a personal Cursor rule (an instruction, not a skill) the
     # developer edited before a teammate's pull adds Cursor to the team. Under
     # unmanaged_files: deny the install refuses (rc 1) and the refusal line itself
@@ -2471,7 +2514,8 @@ def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(tmp_path: Pat
     bob.pull()
     source = tmp_path / "deny-policy.yml"
     source.write_text(
-        'name: deny\nversion: "1.0"\nenforcement: block\nunmanaged_files:\n  action: deny\n',
+        f'name: deny\nversion: "1.0"\nenforcement: {enforcement}\n'
+        "unmanaged_files:\n  action: deny\n",
         encoding="utf-8",
     )
     bob.env["APM_POLICY_SOURCE"] = str(source)
@@ -2482,6 +2526,14 @@ def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(tmp_path: Pat
     result = bob.apm("install")
 
     args = (_args(bob, first), _args(bob, result))
+    if enforcement == "warn":
+        # #6836 FWc8a: enforcement: warn warns and continues; the edit is kept, named once.
+        output = result.stdout + result.stderr
+        named = [ln for ln in output.splitlines() if rules[0] in ln and "[!]" in ln]
+        assert result.returncode == 0, args
+        assert rule.read_bytes() == mine, args
+        assert len(named) == 1, (named, args)
+        return
     assert result.returncode == 1, args
     assert rule.read_bytes() == mine, args
     assert world.lock_bytes(bob) == lock_before, args
@@ -3708,6 +3760,54 @@ def test_a_deleted_personal_output_is_never_replayed_as_converged(tmp_path: Path
     assert _replay_refusal(bob, policy_constrains=False) == "personal output missing"
     again = bob.apm("install")
     assert again.returncode == 0 and (bob.project / personal[0]).exists(), _args(bob, again)
+
+
+def test_a_removed_exclude_block_is_never_replayed_as_converged(tmp_path: Path) -> None:
+    # #6836 review FWc55 (privacy): a replay hit needs the exclude block present, not
+    # only the personal files; with the block removed the personal files are stageable,
+    # so the replay declines and the full run re-establishes the block.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("targets", "add", "cursor", "--local").returncode == 0
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    exclude = bob.project / ".git" / "info" / "exclude"
+    blocked = exclude.read_bytes()
+    exclude.write_bytes(b"")
+
+    assert _replay_refusal(bob, policy_constrains=False) == "personal exclude block missing"
+    again = bob.apm("install")
+    status = bob.git("status", "--porcelain", "--untracked-files=all").stdout.splitlines()
+    exposed = [line for line in status if line.startswith("??") and ".agents/" in line]
+    assert again.returncode == 0 and exposed == [], (exposed, _args(bob, again))
+    assert exclude.read_bytes() == blocked, _args(bob, again)
+
+
+@pytest.mark.parametrize("spelling", ["flag", "config-default"])
+def test_a_disabled_experimental_harness_is_never_deployed_personally(
+    tmp_path: Path, spelling: str
+) -> None:
+    # #6612 review (targets.py:455), #6608 security (QL): grok-cloud is experimental and
+    # off. Asked for personally (a --target outside the team, or a saved config default)
+    # it passes the same enabled gate as a team target: nothing is written to .grok/,
+    # and the run prints the existing enable hint.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    if spelling == "flag":
+        result = bob.apm("install", "--target", "claude,grok-cloud")
+    else:
+        assert bob.apm("config", "set", "target", "grok-cloud").returncode == 0
+        result = bob.apm("install")
+
+    args = _args(bob, result)
+    grok = bob.project / ".grok"
+    written = sorted(p for p in grok.rglob("*") if p.is_file()) if grok.exists() else []
+    assert result.returncode == 0, args
+    assert written == [], (written, args)
+    hints = (result.stdout + result.stderr).count("apm experimental enable grok-cloud")
+    assert hints == 1, args
 
 
 def test_a_home_harness_installed_after_a_team_only_install_is_never_replayed_past(
