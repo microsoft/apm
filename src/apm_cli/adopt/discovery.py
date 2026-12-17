@@ -283,12 +283,30 @@ def _managed_paths(consumer: Path, root: Path) -> set[Path]:
             profile = scoped_profile_or_none(profile, user_scope=True)
             if profile is None:
                 continue
-        candidate = DeploymentLedgerCodec.resolve_locator(
-            record.locator, project_root=root, target=profile
-        )
-        checked_path(candidate, root)
-        result.add(candidate)
+        claim = _claim_within(record.locator, profile, root)
+        if claim is not None:
+            result.add(claim)
     return result
+
+
+def _claim_within(locator, profile, root: Path) -> Path | None:
+    """A deployment claim resolved and checked within the scan root, else within the
+    env-configured client root install wrote it under (HERMES_HOME outside HOME; the one
+    owner, policy.unmanaged_scan.client_roots). A claim under no such root cannot shadow
+    anything discovery reads, so it is skipped, never an abort (Copilot on #6930)."""
+    from apm_cli.policy.unmanaged_scan import client_roots
+    from apm_cli.utils.path_security import PathTraversalError
+
+    for base in (root, *client_roots()):
+        try:
+            candidate = DeploymentLedgerCodec.resolve_locator(
+                locator, project_root=base, target=profile
+            )
+        except PathTraversalError:
+            continue
+        checked_path(candidate, base)
+        return candidate
+    return None
 
 
 def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[str, Any]:
