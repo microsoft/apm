@@ -16,6 +16,7 @@ Public API::
 """
 
 import copy
+import sys
 import threading
 from io import StringIO
 from pathlib import Path
@@ -415,8 +416,20 @@ def sealed_bytes(path: str | Path) -> bytes | None:
     """
     from .sealed_probe import loaded_sealed_files
 
+    journal = sys.modules.get("apm_cli.install.manifest_journal")
+    staged = None if journal is None else journal.staged_manifest_bytes(path)
+    if staged is not None:  # an apm.yml install staged for its commit point (#6383)
+        return staged
     registry = loaded_sealed_files()
     return None if registry is None else registry.sealed(path)
+
+
+def read_served_text(path: str | Path) -> str:
+    """``Path(path).read_text(encoding="utf-8")``, as this command serves it (:func:`sealed_bytes`)."""
+    served = sealed_bytes(path)
+    if served is None:
+        return Path(path).read_text(encoding="utf-8")
+    return served.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")  # as read_text
 
 
 def load_yaml(path: str | Path) -> dict[str, Any] | None:
