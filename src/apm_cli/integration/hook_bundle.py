@@ -122,15 +122,24 @@ def governing_package_json(package_path: Path, hook_source_root: Path) -> Path |
     A sealed ``package.json`` deleted or left dangling after its seal is refused,
     never skipped: skipping it would silently make the hooks commonjs.
     """
-    from apm_cli.utils.sealed_probe import sealed_member_present
+    from apm_cli.utils.sealed_probe import sealed_absent, sealed_member_present
 
-    current = hook_source_root
-    while True:
-        package_json = current / "package.json"
+    for package_json in package_json_chain(package_path, hook_source_root):
+        if sealed_absent(package_json):
+            continue  # judged absent when the hook was sealed (#6802)
         if package_json.exists() or sealed_member_present(package_json):
             return package_json
+    return None
+
+
+def package_json_chain(package_path: Path, hook_source_root: Path) -> list[Path]:
+    """Every ``package.json`` the module-type lookup may consult, nearest first."""
+    chain = []
+    current = hook_source_root
+    while True:
+        chain.append(current / "package.json")
         if current in (package_path, current.parent):
-            return None
+            return chain
         current = current.parent
 
 

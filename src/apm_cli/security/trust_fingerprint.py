@@ -288,6 +288,22 @@ def seal_hook_bundle(package_path: Path, hook_file: Path) -> list[Path]:
         return [hook_file]
     members = hook_pin_members(package_path, hook_file, data)
     bind([member for member in members if member != hook_file.resolve()])
+    # Which package.json governs each script is part of the pin: every level the
+    # lookup passes is bound, absent ones as absent, so a file created later does
+    # not change a hook's module type under its approval.
+    from apm_cli.integration.hook_bundle import package_json_chain
+    from apm_cli.utils.sealed_files import bind_absent
+
+    _referenced, _bundle, script_roots = _hook_pin_inputs(
+        package_path.resolve(), hook_file.resolve(), data
+    )
+    absent: list[Path] = []
+    for root in dict.fromkeys(script_roots):
+        for candidate in package_json_chain(package_path.resolve(), root):
+            if candidate.exists():
+                break
+            absent.append(candidate)
+    bind_absent(absent)
     return members
 
 
