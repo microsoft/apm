@@ -13,7 +13,6 @@ import pytest
 from apm_cli.core.target_detection import TargetSplit
 from apm_cli.install import harness_overlay as overlay
 from apm_cli.install.harness_overlay import PersonalChoice, PlannedOutput
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I5")]
 
@@ -225,35 +224,87 @@ def _catalog_reads(harness: str) -> set[str]:
     return {s.path_template for s in READERS[harness].sources if s.scope == "project"}
 
 
-_CROSS_READ = KnownFailure(
-    "#5955",
-    "cross-harness read surfaces: record says withhold, pending Daniel's A/B decision before the 1.0 tag (card)",
-    r"cross-harness read not withheld",
-    kind="deferred-design",
-)
+_CROSS_READS = [
+    (team, read)
+    for team in ("cursor", "copilot")
+    for read in (".claude/skills", ".claude/agents", ".codex/skills")
+    if read in _catalog_reads(team)
+]
 
 
-@pytest.mark.parametrize(
-    ("team", "read"),
-    [
-        pytest.param(team, read, marks=_CROSS_READ.mark(), id=f"{team}-{read}")
-        for team in ("cursor", "copilot")
-        for read in (".claude/skills", ".claude/agents", ".codex/skills")
-        if read in _catalog_reads(team)
-    ],
-)
-def test_a_personal_output_where_a_team_harness_reads_is_withheld(team: str, read: str) -> None:
-    # #5955 record 7778116911: personal content is never written into a folder a team
-    # harness also reads. A team cursor or copilot reads these (reader catalog).
-    mine = _out(f"{read}/mine/SKILL.md", harness="claude")
+def _allow(_output: PlannedOutput, _harness: str) -> bool:
+    return True
 
-    plan = overlay.plan_personal([], [mine], team_harnesses=[team])
 
-    withheld = [(w.output, w.reason) for w in plan.withheld]
-    assert withheld == [(mine, overlay.WITHHELD_SHARED_ROOT)], (
-        "cross-harness read not withheld",
-        plan,
+def _deny(_output: PlannedOutput, _harness: str) -> bool:
+    return False
+
+
+@pytest.mark.parametrize(("team", "read"), _CROSS_READS, ids=[f"{t}-{r}" for t, r in _CROSS_READS])
+def test_a_personal_skill_a_team_harness_also_reads_is_written_when_policy_allows(
+    team: str, read: str
+) -> None:
+    """#5955 D1 (record 7800080604, guarded sharing): a team cursor or copilot reads these
+    folders (reader catalog). A personal skill there is written when policy allows it for
+    every reading team harness, and the plan names who also reads it (the [i] line)."""
+    mine = _out(f"{read}/mine/SKILL.md", harness="claude", skill="mine")
+
+    plan = overlay.plan_personal([], [mine], team_harnesses=[team], cross_read=_allow)
+
+    assert plan.write == (mine,) and plan.withheld == (), plan
+    assert plan.crossing == ((mine, (team,)),), plan
+
+
+@pytest.mark.parametrize(("team", "read"), _CROSS_READS, ids=[f"{t}-{r}" for t, r in _CROSS_READS])
+def test_a_personal_skill_policy_denies_a_reader_is_withheld(team: str, read: str) -> None:
+    """D1 negative control: a policy deny for the reading team harness withholds the
+    skill, naming that harness."""
+    mine = _out(f"{read}/mine/SKILL.md", harness="claude", skill="mine")
+
+    plan = overlay.plan_personal([], [mine], team_harnesses=[team], cross_read=_deny)
+
+    assert plan.write == () and plan.crossing == (), plan
+    assert [(w.output, w.reason) for w in plan.withheld] == [(mine, overlay.WITHHELD_SHARED_ROOT)]
+    assert team in plan.withheld[0].detail, plan.withheld
+
+
+def test_one_denying_reader_withholds_a_skill_every_other_reader_allows() -> None:
+    """D1 (QL c): cursor and copilot both read .claude/skills; policy denies copilot only,
+    so the skill is withheld and the line names copilot."""
+    mine = _out(".claude/skills/mine/SKILL.md", harness="claude", skill="mine")
+
+    plan = overlay.plan_personal(
+        [],
+        [mine],
+        team_harnesses=["cursor", "copilot"],
+        cross_read=lambda _o, harness: harness != "copilot",
     )
+
+    assert plan.write == () and plan.crossing == (), plan
+    assert [w.reason for w in plan.withheld] == [overlay.WITHHELD_SHARED_ROOT]
+    assert "copilot" in plan.withheld[0].detail and "cursor" not in plan.withheld[0].detail
+
+
+def test_a_personal_mcp_server_a_team_harness_reads_is_never_written() -> None:
+    """D1: a personal MCP server is never written where a team harness reads it (the root
+    .mcp.json a team copilot reads), even when policy allows every reader."""
+    mine = _out(".mcp.json", harness="claude", entry_key="mine-server")
+
+    plan = overlay.plan_personal([], [mine], team_harnesses=["copilot"], cross_read=_allow)
+
+    assert plan.write == () and plan.crossing == (), plan
+    assert [(w.output, w.reason) for w in plan.withheld] == [(mine, overlay.WITHHELD_SHARED_ROOT)]
+
+
+def test_other_personal_content_a_team_harness_reads_keeps_the_withhold_rule() -> None:
+    """D1 covers personal skills only: a personal agent file in a folder a team cursor
+    reads (.claude/agents) is withheld even when policy allows every reader."""
+    mine = _out(".claude/agents/mine.md", harness="claude")
+
+    plan = overlay.plan_personal([], [mine], team_harnesses=["cursor"], cross_read=_allow)
+
+    assert plan.write == () and plan.crossing == (), plan
+    assert [(w.output, w.reason) for w in plan.withheld] == [(mine, overlay.WITHHELD_SHARED_ROOT)]
 
 
 def test_an_identical_team_output_is_reused_not_written_twice() -> None:
