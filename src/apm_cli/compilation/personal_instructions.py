@@ -450,7 +450,8 @@ def _store(project_root: Path, rows: dict) -> None:
     Another project's row at a path this project moved to takes the path this one
     left only when that project now lives there (two projects swapped folders);
     otherwise both rows stay where they are and the collision is named. A path this
-    project leaves goes to the row of the project now living there (#6761 review)."""
+    project leaves, a deleted row's too, goes to the row of the project now living there
+    (#6761 review)."""
     from apm_cli.install.overlay_state import _root_identity
 
     prefix = _prefix(project_root)
@@ -458,6 +459,7 @@ def _store(project_root: Path, rows: dict) -> None:
     mine = {key for key, _row in owned.values()}
     identity = _root_identity(project_root)
     merged = {key: row for key, row in _all_rows(project_root).items() if key not in mine}
+    written: set[str] = set()
     for name, row in rows.items():
         key, left = prefix + name, owned.get(name, (None,))[0]
         other = merged.get(key)
@@ -468,19 +470,21 @@ def _store(project_root: Path, rows: dict) -> None:
             _name_unmatched(key, left)
             if left is not None:
                 merged.setdefault(left, {**row, "root": identity})
+                written.add(left)
             continue
         if other is not None:
             merged[left] = merged.pop(key)  # the project now in the folder this one left
         merged[key] = {**row, "root": identity}
-        if left is not None and left != key and left not in merged:
-            # The project now living where this one was takes that path, wherever its
-            # row was left, so its personal file there stays out of git.
-            follows = next(
-                (k for k, r in merged.items() if k != key and _lives_at(project_root, left, r)),
-                None,
-            )
-            if follows is not None:
-                merged[left] = merged.pop(follows)
+        written.add(key)
+    # Every path this project left, a deleted row's too, goes to the project now living
+    # there, wherever its row was left, so its personal file stays out of git.
+    for left in sorted(mine - set(merged)):
+        follows = next(
+            (k for k, r in merged.items() if k not in written and _lives_at(project_root, left, r)),
+            None,
+        )
+        if follows is not None:
+            merged[left] = merged.pop(follows)
     # Under "files": overlay state never stores a section that holds no files.
     _write_state(project_root, _STATE_KEY, {"files": merged})
 
