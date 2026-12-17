@@ -29,8 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core import remediation
-from apm_cli.core.invocation_memo import invocation_scoped
+from apm_cli.core import invocation_memo, remediation
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from apm_cli.install import local_edits, verdict_record
 from apm_cli.install.errors import reject_manifest_before_write
@@ -291,7 +290,7 @@ class InstallService:
         return frozenset(deferred)
 
     @lockfile_writer(LockfileWriter.INSTALL)
-    @invocation_scoped
+    @invocation_memo.invocation_scoped
     def run(self, request: InstallRequest) -> InstallResult:
         """Execute the install pipeline and return the structured result.
 
