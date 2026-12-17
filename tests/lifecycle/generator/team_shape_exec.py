@@ -1,0 +1,314 @@
+"""Executor of the TS (team-shape) rows: build the team, run the op, check the laws.
+
+A row is one developer's clone (``tests/lifecycle/team_world.py``) whose
+apm.yml declares the row's TEAM shape over two local skill packages, with the
+member harness installed and its project folder present (so an undeclared team
+autodetects it). Every op but ``install`` first installs; ``prune`` then drops
+one dependency from apm.yml by hand. The measured command runs through
+``tests/lifecycle/driver.py``, with the FAULT preload when the row names one.
+
+The expectations are laws, not per-row exits, so one row holds on every ref
+whatever that ref rules about an empty team (main refuses ``targets: []``; the
+#6615 amendment accepts it). After the measured command:
+
+- I8 / I9: the exit is 0, 1 or 2 and no traceback is printed; I6 ASCII;
+- P-LAW-transaction.failed_command_preserves_state: a failed command leaves
+  the checkout byte-identical;
+- P-LAW-outcome.status_matches_state (``claims_hold``): a ``Removed <path>``
+  line naming a harness output is absent afterwards, and an "apm.yml
+  unchanged" line leaves apm.yml's bytes unchanged;
+- team.noop_edit_keeps_declaration (``declaration_kept``): an op other than
+  targets add/remove never changes the target declaration, and a targets
+  edit that changes no team harness (add a member, remove an outsider)
+  leaves apm.yml byte-identical;
+- ``edit_lands``: a targets edit that exits 0 leaves exactly the requested
+  team set in ``targets:``;
+- I2: a successful command rerun (``install`` after ``uninstall``) changes
+  nothing.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+from apm_cli.integration.targets import KNOWN_TARGETS
+from tests.lifecycle import driver
+from tests.lifecycle.generator.team_shape import TARGETS_OPS, TsRow, team_harnesses
+from tests.lifecycle.partial_progress import designed_partial_progress, named_remedy, run_remedy
+from tests.lifecycle.team_world import Dev, TeamWorld
+
+Snapshot = Mapping[str, str]
+PACKAGES = ("review", "lint")
+DROPPED = "lint"  # the dependency uninstall and prune remove
+TARGET_KEYS = ("target", "targets")
+# ENOSPC on the lockfile's atomic rename (deps/lockfile.py -> utils/atomic_io.py).
+LOCK_WRITE_FAULT = """
+import os as _os
+
+_real_replace = _os.replace
+
+
+def _replace(src, dst, *args, **kwargs):
+    if _os.path.basename(_os.fspath(dst)) == "apm.lock.yaml":
+        raise OSError(28, "No space left on device", _os.fspath(dst))
+    return _real_replace(src, dst, *args, **kwargs)
+
+
+_os.replace = _replace
+"""
+FAULTS: Mapping[str, str | None] = {"none": None, "lock-write": LOCK_WRITE_FAULT}
+_REMOVED = re.compile(r"^\s*(?:\[.\]\s*)?Removed (?P<path>[^\s:]+)", re.MULTILINE)
+_UNCHANGED_CLAIM = "apm.yml unchanged"
+_COMPLETE = re.compile(r"^\s*\[[*+]\] [^\n]*\bcomplete\b", re.MULTILINE | re.IGNORECASE)
+
+
+def declaration_text(team: str, member: str) -> str:
+    """The apm.yml line(s) that spell *team*."""
+    return {
+        "explicit": f"targets: [{member}]\n",
+        "empty": "targets: []\n",
+        "omitted": "",
+        "legacy-null": "target: null\n",
+    }[team]
+
+
+def manifest_text(team: str, member: str, packages: Sequence[str] = PACKAGES) -> str:
+    deps = "".join(f"    - path: ./packages/{name}\n" for name in packages)
+    return (
+        f"name: team\nversion: 1.0.0\n{declaration_text(team, member)}dependencies:\n  apm:\n{deps}"
+    )
+
+
+def named_harness(row: TsRow) -> str | None:
+    member, outsider = team_harnesses()
+    return {"none": None, "member": member, "outsider": outsider}[row.cell["NAMED"]]
+
+
+def measured_argv(row: TsRow) -> tuple[str, ...]:
+    op = row.cell["OP"]
+    if op in TARGETS_OPS:
+        return ("targets", op.removeprefix("targets-"), named_harness(row) or "")
+    if op == "uninstall":
+        return ("uninstall", f"./packages/{DROPPED}")
+    return (op,)
+
+
+def is_noop_edit(row: TsRow) -> bool:
+    """A targets edit that changes no team harness: add a member or remove an outsider."""
+    return (row.cell["OP"], row.cell["NAMED"]) in {
+        ("targets-add", "member"),
+        ("targets-remove", "outsider"),
+    }
+
+
+# --- laws: pure checks, each returns its violation lines -----------------------
+
+
+def changed(before: Snapshot, after: Snapshot) -> list[str]:
+    return sorted(path for path in {*before, *after} if before.get(path) != after.get(path))
+
+
+def failed_command_preserves_state(exit_code: int, before: Snapshot, after: Snapshot) -> list[str]:
+    if exit_code == 0:
+        return []
+    return [f"exit {exit_code} but changed {path}" for path in changed(before, after)]
+
+
+def dropped_outputs(lock_text: str | None) -> tuple[str, ...]:
+    """The deployed files the lockfile records for the dependency uninstall and prune drop."""
+    data = yaml.safe_load(lock_text) if lock_text else None
+    entries = data.get("dependencies") if isinstance(data, dict) else None
+    return tuple(
+        str(path)
+        for entry in entries or ()
+        if isinstance(entry, dict) and entry.get("local_path") == f"./packages/{DROPPED}"
+        for path in entry.get("deployed_files") or ()
+    )
+
+
+def own_writes(row: TsRow, lock_text: str | None) -> tuple[str, ...]:
+    """What the measured op may write: the manifest, the lockfile and its generated-file
+    marking, plus the dropped dependency's recorded outputs for uninstall and prune."""
+    owned = ("apm.yml", "apm.lock.yaml", ".gitattributes")
+    if row.cell["OP"] in ("uninstall", "prune"):
+        owned += dropped_outputs(lock_text)
+    return owned
+
+
+def harness_output_roots() -> frozenset[str]:
+    """First path segments a harness deploys under, from ``KNOWN_TARGETS``."""
+    roots = set()
+    for target in KNOWN_TARGETS.values():
+        roots.add(target.root_dir.split("/")[0])
+        for primitive in target.primitives.values():
+            if primitive.deploy_root:
+                roots.add(primitive.deploy_root.split("/")[0])
+    return frozenset(root for root in roots if root.startswith(".") and root not in (".", ".."))
+
+
+def claims_hold(
+    output: str, project: Path, yml_before: bytes, yml_after: bytes, exit_code: int = 0
+) -> list[str]:
+    """Every removal claim about a harness output and every apm.yml-unchanged claim
+    holds, and a failed command prints no completion line."""
+    roots = harness_output_roots()
+    problems = []
+    if exit_code != 0:
+        problems += [
+            f"exit {exit_code} but printed {m[0].strip()!r}" for m in _COMPLETE.finditer(output)
+        ]
+    for match in _REMOVED.finditer(output):
+        path = match["path"].rstrip("/")
+        if path.split("/")[0] in roots and (project / path).exists():
+            problems.append(f"printed 'Removed {match['path']}' but {path} is still on disk")
+    if _UNCHANGED_CLAIM in output and yml_before != yml_after:
+        problems.append(f"printed '{_UNCHANGED_CLAIM}' but apm.yml changed")
+    return problems
+
+
+def declaration(text: str) -> dict[str, object]:
+    data = yaml.safe_load(text) if text else None
+    data = data if isinstance(data, dict) else {}
+    return {key: data[key] for key in TARGET_KEYS if key in data}
+
+
+def declaration_kept(row: TsRow, yml_before: str, yml_after: str) -> list[str]:
+    if row.cell["OP"] not in TARGETS_OPS:
+        old, new = declaration(yml_before), declaration(yml_after)
+        return [] if old == new else [f"{row.cell['OP']} rewrote the declaration {old} -> {new}"]
+    if is_noop_edit(row) and yml_before != yml_after:
+        old, new = declaration(yml_before), declaration(yml_after)
+        return [f"a no-op {' '.join(measured_argv(row))} rewrote apm.yml: {old} -> {new}"]
+    return []
+
+
+def edit_lands(row: TsRow, exit_code: int, yml_before: str, yml_after: str) -> list[str]:
+    if exit_code != 0 or row.cell["OP"] not in TARGETS_OPS:
+        return []
+    old = declaration(yml_before).get("targets") or []
+    name = named_harness(row)
+    wanted = [n for n in old if n != name]
+    if row.cell["OP"] == "targets-add":
+        wanted = [*old, *([] if name in old else [name])]
+    new = declaration(yml_after)
+    if is_noop_edit(row) and not new.get("targets"):
+        return []  # nothing declared stays nothing declared (declaration_kept judges bytes)
+    if new.get("targets") != wanted or "target" in new:
+        return [f"{' '.join(measured_argv(row))} exited 0 and left {new}, not targets: {wanted}"]
+    return []
+
+
+def output_contract(exit_code: int, stdout: str, stderr: str) -> list[str]:
+    problems = [] if exit_code in (0, 1, 2) else [f"exit {exit_code} outside 0/1/2"]
+    if "Traceback (most recent call last)" in stdout + stderr:
+        problems.append("printed a traceback")
+    if not (stdout.isascii() and stderr.isascii()):
+        problems.append("printed non-ASCII output")
+    return problems
+
+
+# --- the row --------------------------------------------------------------------
+
+
+@dataclass
+class TsOutcome:
+    row: TsRow
+    argv: tuple[str, ...] = ()
+    exit_code: int | None = None
+    given: list[tuple[tuple[str, ...], int]] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+    asserted: list[str] = field(default_factory=list)
+    evidence: str = ""
+
+
+def build_team(tmp_path: Path, row: TsRow) -> Dev:
+    member, _ = team_harnesses()
+    ana = TeamWorld(tmp_path).dev("ana", harness=member)
+    (ana.project / KNOWN_TARGETS[member].root_dir).mkdir(parents=True, exist_ok=True)
+    ana.write(".gitignore", "apm_modules/\n")
+    for name in PACKAGES:
+        ana.write(f"packages/{name}/SKILL.md", f"---\nname: {name}\ndescription: {name}\n---\n")
+    ana.write("apm.yml", manifest_text(row.cell["TEAM"], member))
+    return ana
+
+
+def _given(ana: Dev, row: TsRow, outcome: TsOutcome) -> None:
+    if row.cell["OP"] == "install":
+        return
+    result = ana.apm("install")
+    outcome.given.append((("install",), result.returncode))
+    if row.cell["TEAM"] == "explicit":  # a non-empty team set installs on every ref
+        assert result.returncode == 0, (row.key, result.stdout[-800:], result.stderr[-800:])
+    if row.cell["OP"] == "prune":
+        kept = [name for name in PACKAGES if name != DROPPED]
+        ana.write("apm.yml", manifest_text(row.cell["TEAM"], team_harnesses()[0], kept))
+
+
+def _failed_state(ana, row, exit_code, states, output, lock_before, outcome) -> list[str]:
+    """A failed command keeps state, or (QL ruling on #6966) made designed partial
+    progress: owned writes only, a named remedy, and that remedy converges in one run."""
+    held = failed_command_preserves_state(exit_code, *states)
+    if not held:
+        return []
+    remedy = named_remedy(output)
+    rerun = run_remedy(remedy, run=lambda argv: ana.apm(*argv), snapshot=ana.snapshot)
+    if rerun is not None:
+        outcome.asserted.append(f"named remedy apm {' '.join(rerun.argv)} converges")
+    progress = designed_partial_progress(
+        *states,
+        own_writes=own_writes(row, lock_before),
+        edited=(),
+        failure_output=output,
+        remedy=rerun,
+    )
+    return [*held, *progress] if progress else []
+
+
+def execute(tmp_path: Path, row: TsRow) -> TsOutcome:
+    outcome = TsOutcome(row)
+    ana = build_team(tmp_path, row)
+    _given(ana, row, outcome)
+    manifest, lockfile = ana.project / "apm.yml", ana.project / "apm.lock.yaml"
+    before, yml_before = ana.snapshot(), manifest.read_bytes()
+    lock_before = lockfile.read_text(encoding="utf-8") if lockfile.is_file() else None
+    outcome.argv = measured_argv(row)
+    result = driver.run(ana, outcome.argv, preload=FAULTS[row.cell["FAULT"]])
+    after, yml_after = ana.snapshot(), manifest.read_bytes()
+    outcome.exit_code = result.returncode
+    output = result.stdout + result.stderr
+    outcome.evidence = f"argv={outcome.argv} exit={result.returncode}\n{output[-1500:]}"
+    old_text, new_text = yml_before.decode("utf-8"), yml_after.decode("utf-8")
+    checks = {
+        "I8+I9+I6 exit contract, no traceback, ASCII": output_contract(
+            result.returncode, result.stdout, result.stderr
+        ),
+        "P-LAW-transaction.failed_command_preserves_state": _failed_state(
+            ana, row, result.returncode, (before, after), output, lock_before, outcome
+        ),
+        "P-LAW-outcome.status_matches_state": claims_hold(
+            output, ana.project, yml_before, yml_after, result.returncode
+        ),
+        "team.noop_edit_keeps_declaration": declaration_kept(row, old_text, new_text),
+        "targets edit lands": edit_lands(row, result.returncode, old_text, new_text),
+    }
+    for name, problems in checks.items():
+        outcome.asserted.append(name)
+        outcome.problems.extend(f"{name}: {line}" for line in problems)
+    # uninstall converges through install, which only a ref that installs this team runs.
+    rerun_ok = row.cell["OP"] != "uninstall" or outcome.given == [(("install",), 0)]
+    if result.returncode == 0 and rerun_ok:
+        rerun = ("install",) if row.cell["OP"] == "uninstall" else outcome.argv
+        settled = ana.snapshot()
+        again = ana.apm(*rerun)
+        outcome.asserted.append("I2 rerun no-op")
+        drift = changed(settled, ana.snapshot())
+        if again.returncode != 0 or drift:
+            outcome.problems.append(
+                f"I2: rerun {rerun} exited {again.returncode} and changed {drift[:10]}"
+            )
+    return outcome
