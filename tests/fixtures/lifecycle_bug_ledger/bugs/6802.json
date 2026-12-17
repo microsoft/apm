@@ -2,7 +2,8 @@
   "issue": 6802,
   "pr": [
     6807,
-    6825
+    6825,
+    6940
   ],
   "fixed_in": "Unreleased",
   "summary": "An interactive apm install asked 'Trust <package>? [y/N]' while the install progress display kept repainting over it, so the question was invisible and the install looked hung; a 'y' only saved the approval and deployed nothing until the next install. The question now goes through one owner that pauses any live progress display while it is asked, and it is asked at the trust gate before the package deploys, so a 'y' deploys the approved hook in the same run, pinned to the listed fingerprint, and an 'n' parks it.",
