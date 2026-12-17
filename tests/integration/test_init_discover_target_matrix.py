@@ -591,3 +591,36 @@ def test_discover_findings_for_the_roots_that_already_worked_are_unchanged(
     assert [Path(a["path"]) for a in report["additions"]] == [
         _declared(report, root, f"demo{index}") for index, root in expected
     ]
+
+
+@pytest.mark.parametrize("outside", [True, False], ids=["outside-home", "inside-home"])
+def test_discovery_after_a_global_install_into_an_outside_hermes_home_completes(
+    tmp_path: Path, apm_binary_path: Path, outside: bool
+) -> None:
+    """Copilot on #6930: once apm install -g deployed into HERMES_HOME outside HOME,
+    discovery read that deployment claim against the scan root (HOME) and aborted.
+    Claims are read through the same per-target client-root boundary, so discovery
+    completes and still lists the hermes skill. Inside HOME: unchanged (control)."""
+    env = _env(tmp_path)
+    hermes = (env.work_root / "external-hermes") if outside else (env.home / "alt-hermes")
+    _skill(hermes, "skills")
+    cwd = env.work_root / "cwd"
+    cwd.mkdir()
+    run_env = {**env.subprocess_env(), "HERMES_HOME": str(hermes)}
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    applied = runner.run(
+        ("init", "--discover", "--apply", "--yes", "--global"), cwd=cwd, env=run_env
+    )
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    installed = runner.run(("install", "--global", "--target", "hermes"), cwd=cwd, env=run_env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert (hermes / "skills" / "demo" / "SKILL.md").is_file() or any(
+        "hermes" in line for line in installed.stdout.splitlines()
+    ), installed.stdout
+
+    again = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=run_env)
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    report = json.loads(again.stdout)
+    named = [f for f in report["findings"] if "demo" in f["path"]]
+    assert named, report["findings"]
