@@ -208,14 +208,16 @@ def test_a_target_that_registers_no_plugin_refuses_the_plugin_root_server(
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("root_mcp", [False, True], ids=["apm-yml-mcp", "root-mcp-json"])
 def test_a_folder_install_for_claude_writes_nothing_broken_and_its_remedy_loads_natively(
-    tmp_path: Path, apm_binary_path: Path, scope: str
+    tmp_path: Path, apm_binary_path: Path, scope: str, root_mcp: bool
 ) -> None:
     """#6823's floor: `apm install [-g] --target claude <folder>` registers no plugin, so its
     plugin-root MCP server is skipped and named, never written with the variable unresolved;
     the named remedy, declaring the folder, loads the bundle as a native, listed plugin."""
     world = _World(tmp_path / "world", apm_binary_path)
-    bundle = world.pack(hooked=True)
+    # root_mcp: the server only in the source's root .mcp.json, with no transport key.
+    bundle = world.pack(hooked=True, root_mcp=root_mcp)
     project = None if scope == "user" else world.project("consumer")
     root = _scope_root(world, project)
     flags = ["-g"] if project is None else []
@@ -375,3 +377,44 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
     assert _VARIABLE not in settings, settings
     assert "scripts/start.sh" in settings, settings
     assert "absent.sh" not in settings, settings
+
+
+_SHARE = re.compile(
+    r"install with '(?P<command>apm install)':\n(?P<block>  dependencies:\n    apm:\n      - (?P<entry>\S+))$",
+    re.MULTILINE,
+)
+
+
+def test_the_pack_share_line_runs_verbatim_to_a_native_plugin(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6823: `apm pack --format claude-plugin` prints the declared route. Its apm.yml lines,
+    pasted as printed, and its command, run as printed, load a native, listed plugin."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    source = world.work / "source"
+    world.pack(hooked=True)  # writes the source project
+    shared = world.work / "shared"
+    packed = world.apm(source, "pack", "--format", "claude-plugin", "-o", str(shared))
+    assert packed.returncode == 0, _evidence(packed)
+    share = _SHARE.search(packed.stdout + packed.stderr)
+    assert share, _evidence(packed)
+    assert Path(share["entry"]).is_dir(), share["entry"]
+    consumer = world.project("consumer")
+    manifest = consumer / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8") + share["block"].replace("\n  ", "\n")[2:] + "\n",
+        encoding="utf-8",
+    )
+
+    installed = world.apm(consumer, *share["command"].split()[1:])
+
+    assert installed.returncode == 0, _evidence(installed)
+    plugin = consumer / ".agents" / "plugins" / _PLUGIN
+    assert (plugin / "skills" / "s" / "SKILL.md").is_file(), _evidence(installed)
+    assert (plugin / "hooks.json").is_file(), _evidence(installed)
+    assert (
+        "pack-mcp" in json.loads((plugin / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+    )
+    assert _enabled(consumer / ".claude" / "settings.json"), _evidence(installed)
+    listed = world.apm(consumer, "list")
+    assert _PLUGIN in listed.stdout, _evidence(listed)
