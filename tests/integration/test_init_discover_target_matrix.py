@@ -744,15 +744,22 @@ def test_a_relative_claim_is_never_reanchored_on_a_client_root(
     lock_path = env.home / ".apm" / "apm.lock.yaml"
     lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
     spellings = sorted({str(hermes), os.path.realpath(hermes)}, key=len, reverse=True)
-    rewritten = 0
-    for row in lock.get("deployments") or ():
-        for spelling in spellings:
-            if str(row.get("value", "")).startswith(spelling):
-                row["value"] = "../hermes" + str(row["value"])[len(spelling) :]
-                row["kind"] = "project-relative"
-                rewritten += 1
-                break
-    assert rewritten, lock.get("deployments")
+    rewritten = []
+
+    def relative(value):  # every recorded HERMES_HOME path becomes '../hermes/...'
+        if isinstance(value, dict):
+            return {key: relative(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [relative(item) for item in value]
+        if isinstance(value, str):
+            for spelling in spellings:
+                if value.startswith(spelling + "/"):
+                    rewritten.append(value)
+                    return "../hermes" + value[len(spelling) :]
+        return value
+
+    lock = relative(lock)
+    assert rewritten, lock
     lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
 
     again = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=with_root)
