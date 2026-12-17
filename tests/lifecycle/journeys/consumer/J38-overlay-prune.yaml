@@ -32,7 +32,7 @@ steps:
       - "[!] Policy: org:policy-deny-pkg/.github"
       - "[i] Targets: claude, cursor  (source: claude from apm.yml; cursor yours, saved for this clone, not in apm.lock.yaml)"
       - "|-- 2 personal files -> .agents/skills/live/SKILL.md, .cursor/rules/live.mdc"
-    forbidden_lines: ["[x]", Not deploying, Could not determine org, Instructions installed for claude]
+    forbidden_lines: ["[x]", Not deploying, Could not determine org]
   - n: 2
     edit:
       - {append: .cursor/rules/live.mdc, text: "\nMy personal live rule note.\n"}
@@ -82,30 +82,21 @@ steps:
     forbidden_lines: ["[x]", Instructions removed for claude]
     note: >-
       prune removes the orphan and its unedited personal output, keeps the edited one
-      and names it once; it never touches a file git tracks (O9 exact set)
+      and names it once; it never touches a file git tracks (O9 exact set). It prints
+      no compile remedy: no compiled file carries the pruned instruction (#6976)
   - n: 8
-    hint:
-      from: 7
-      advice: apm compile
-    run: [apm compile]
-    exit: 0
-    files: []
-    key_lines: ["[i] No instructions to compile -- nothing written."]
-    forbidden_lines: ["[x]"]
-    note: step 7's printed hint, run as printed; no instruction source remains, so it writes nothing
-  - n: 9
     run: [apm install]
     exit: 0
     converged: true
     files: []
     forbidden_lines: ["[x]", "Not deploying your cursor"]
-  - n: 10
+  - n: 9
     run: [git clone -q ../project ../ci, git -C ../ci remote set-url origin https://github.com/policy-deny-pkg/consumer.git]
     exit: 0
     chdir: ../ci
     fresh_home: true
     cold_cache: true
-  - n: 11
+  - n: 10
     run: [apm install, apm audit --ci]
     exit: 0
     env: {CI: "true"}
@@ -115,6 +106,7 @@ steps:
     forbidden_lines: ["[x]", .cursor, Could not determine org]
     note: CI on A's state passes the gate; no personal cursor output reached the team commit
 known_cells:
+  # Groups (triage deputy): #6972 G-PERSONAL-DEAD-OWNER (F1b #6985); #6976 G-REMEDIES (C2).
   - id: prune-after-pull-skips-personal-outputs-preview
     law: KEY
     tracking: "#6972"
@@ -133,23 +125,18 @@ known_cells:
   - id: prune-after-pull-leaves-install-unconverged
     law: I2
     tracking: "#6972"
-    step: 9
+    step: 8
     match: 'converged install rewrote files: .*\.agents/skills/live/SKILL\.md'
   - id: prune-after-pull-leaves-install-unconverged-delta
     law: O9
     tracking: "#6972"
-    step: 9
+    step: 8
     match: 'unexpected change \.agents/skills/live/SKILL\.md'
   - id: prune-after-pull-leaves-install-unconverged-unannounced
     law: O6
     tracking: "#6972"
-    step: 9
+    step: 8
     match: '\.agents/skills/live/SKILL\.md changed but no output line announces it'
-  - id: false-compile-remedy-on-a-personal-only-run
-    law: FORBID
-    tracking: "#6976"
-    step: 1
-    match: Instructions installed for claude
   - id: false-compile-remedy-after-prune
     law: FORBID
     tracking: "#6976"

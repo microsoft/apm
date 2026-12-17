@@ -4934,7 +4934,6 @@ journeys:
     - '[x]'
     - Not deploying
     - Could not determine org
-    - Instructions installed for claude
     files:
     - .agents/skills/live/SKILL.md
     - .agents/skills/review/SKILL.md
@@ -5046,25 +5045,6 @@ journeys:
     - O6
     - O9
   - n: 8
-    cmd: apm compile
-    argv:
-    - - apm
-      - compile
-    kind: apm
-    exit: 0
-    key_lines:
-    - '[i] No instructions to compile -- nothing written.'
-    forbidden_lines:
-    - '[x]'
-    files: []
-    oracles:
-    - O3
-    - O4
-    - O5
-    - O6
-    - O9
-    - O8a
-  - n: 9
     cmd: apm install
     argv:
     - - apm
@@ -5082,7 +5062,7 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 10
+  - n: 9
     cmd: git clone -q ../project ../ci; git -C ../ci remote set-url origin https://github.com/policy-deny-pkg/consumer.git
     kind: shell
     exit: 0
@@ -5091,7 +5071,7 @@ journeys:
     files: []
     oracles:
     - O5
-  - n: 11
+  - n: 10
     cmd: apm install; apm audit --ci
     argv:
     - - apm

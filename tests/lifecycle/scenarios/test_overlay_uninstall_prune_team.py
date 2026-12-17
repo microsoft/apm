@@ -44,19 +44,19 @@ _EDIT = "my personal edit\n"
 # the install retires no orphan of a package a teammate dropped.
 _WITHHELD = KnownFailure(
     "#6972",
-    "an edited personal file withholds the whole harness, so a dropped package's personal copies never retire",
+    "G-PERSONAL-DEAD-OWNER: an edited personal file withholds the whole harness, so a dropped package's personal copies never retire",
     r"PERSONAL-ORPHAN",
 )
 # J36 (c): an unrelated uninstall retires every dead-owner personal entry, unnamed.
 _UNINSTALL_SWEEPS = KnownFailure(
     "#6972",
-    "uninstall retires another package's orphaned personal files without naming them",
+    "G-PERSONAL-DEAD-OWNER: uninstall retires another package's orphaned personal files without naming them",
     r"UNINSTALL-SWEEP",
 )
 # J38: prune retires personal outputs only when it drops lock rows; after a pull it drops none.
 _PRUNE_SKIPS = KnownFailure(
     "#6972",
-    "prune after a pull neither previews nor retires the dropped package's personal outputs",
+    "G-PERSONAL-DEAD-OWNER: prune after a pull neither previews nor retires the dropped package's personal outputs",
     r"PRUNE-PERSONAL",
 )
 

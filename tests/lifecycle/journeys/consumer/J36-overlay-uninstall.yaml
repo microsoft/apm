@@ -167,6 +167,7 @@ steps:
     forbidden_lines: ["[x]", ".claude", Could not determine org]
     note: the team state A committed after the uninstall passes the CI gate, with no personal trace
 known_cells:
+  # Group (triage deputy): #6972 G-PERSONAL-DEAD-OWNER (F1b #6985).
   - id: overlay-edit-withholds-harness-skips-retire
     law: O9
     tracking: "#6972"
